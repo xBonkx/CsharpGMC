@@ -24,7 +24,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal long Position {get;}
         internal bool IsIdentity=>Command.Adapter is SqlEstimateIdentityCommand;
         internal bool IsPalette=>!palettePositions.IsDefaultOrEmpty;
-        internal bool OwnsPosition(long id)=>IsPalette?palettePositions.Contains(id):Position==id;
+        internal bool OwnsPosition(long id)=>IsPalette?palettePositions.BinarySearch(id)>=0:Position==id;
         private IndependentRootInput(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand command,long id,
             SqlScopedNumericCell? number,SqlNoteWriteBaseline? note,ImmutableArray<long> palettePositions=default) =>
             (this.source,Command,Position,this.number,this.note,this.palettePositions)=(source,command,id,number,note,palettePositions);

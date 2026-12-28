@@ -13,13 +13,13 @@ public partial class EstimateView
     // The existing graph remains available for the established single-input
     // routes when the small independent-root proof cannot be captured.
     private static ScopedFinancialBasis? WithFinancialRootSeries(ScopedFinancialBasis? basis,
-        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? operands,CancellationToken token)
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? operands,CancellationToken token,bool materialsSale=false)
     {
         if(basis is null) return null;
         try
         {
             return basis with {FinancialRoots=operands is null ? null :
-                SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis.Original,operands,token)};
+                SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis.Original,operands,token,materialsSale)};
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException)
         {return basis with {FinancialRoots=null};}

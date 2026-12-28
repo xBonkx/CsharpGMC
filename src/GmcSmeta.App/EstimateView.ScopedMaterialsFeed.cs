@@ -92,7 +92,7 @@ public partial class EstimateView
         // from the SAME Snapshot batch. No SQL or proof from a later UI row.
         if(snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
             ReferenceEquals(graph.Cursor,plans.Cursor))
-            snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token)};
+            snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token,materialsSale:true)};
         if(snapshot.Financial is {Original.Identity.CompanyId:null or >0} prices && financial && !data.Locked &&
             (prices.Original.Identity.CompanyId.HasValue || data.Positions.Any(p=>p.NativeProcurementId.HasValue)))
         {

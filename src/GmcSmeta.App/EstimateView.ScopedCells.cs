@@ -206,7 +206,8 @@ public partial class EstimateView
 
     private CellReadback? CollectCellReadbackCore(ConfirmedReadbackFailure? retained)
     {
-        if (_inlineStagesOn || _serverConflict || _saveError is not null || _scopedUnresolved is not null ||
+        var refusedPrefix=_scopedCellBurst is {} afterRefusal && CanCollectGroupPrefixAfterRefusal(afterRefusal);
+        if (_inlineStagesOn || (_serverConflict || _saveError is not null) && !refusedPrefix || _scopedUnresolved is not null ||
             (_publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision) &&
                 !CanCollectRetainedConfirmedReadback(retained) ||
             _estimate is not { } document || _scopedCells is not { } cells || _scopedCursor is not { } cursor)
@@ -260,9 +261,9 @@ public partial class EstimateView
         // Both cost tabs use the same complete native group/receipt proof;
         // Summary UI-specific publication still requires SummaryGroupLane.
         if(burst.GroupLane is {} groupLane)
-            return CompleteGroupWorkReceipts(burst)
+            return CompleteGroupWorkReceipts(burst) || refusedPrefix
                 ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),SummaryGroupWork:true,
-                    MaterialsScalarGroupWork:groupLane.Mode=="materials" && groupLane.Reservations.Any(r=>r.Key is null)) : null;
+                    MaterialsScalarGroupWork:groupLane.Mode=="materials" && groupLane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is null)) : null;
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
             burst.Accepted.Count is >=2 and <=SqlTotalsArticlePolicy.MaxMixedSeries && (burst.Accepted.Count==2 || burst.FooterMixed is null) &&
@@ -1523,7 +1524,7 @@ public partial class EstimateView
 
     private bool EstimateGroupPriceNativeReady(EditableEstimateRow row,string field,long[] ids,ScopedCells cells,bool allowTwoMemberPlanException=false,bool allowPreparedGroup=false) =>
         OrdinaryEstimateMoneyOwner && field is ("purchase_price" or "price") && !row.IsAreaSummary &&
-        ids.Length>=2 && ids.Length<=(allowPreparedGroup?SqlPurchasePriceWriteCommand.MaxPositions:SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) &&
+        ids.Length>=2 && ids.Length<=(allowPreparedGroup?SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers:SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) &&
         ids.Distinct().Count() == ids.Length &&
         ids.All(id => id is > 0 and <= int.MaxValue && cells.Numbers.TryGetValue((id, field), out var n) &&
             n.Identity is { ParentId: null, StageSourceId: null, ComponentNumeric: false } && n.FormulaEvidence.Value is null &&
@@ -3270,7 +3271,7 @@ public partial class EstimateView
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
             var targets = ids.ToHashSet();
             var mark = RowColorPalette.Normalize(color);
-            if (TryQueueOrdinaryPhysicalColor(snapshot,rows,mark,groupKeys,systemIds,current,targetsCurrent)) return;
+            if (await TryQueueOrdinaryPhysicalColorAsync(snapshot,rows,mark,groupKeys,systemIds,current,targetsCurrent)) return;
             var operation = Guid.NewGuid();
             var group = Guid.NewGuid();
             var session = _scopedSession;

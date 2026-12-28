@@ -281,7 +281,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 // fact. Its receipt already compared that exact native fact.
                 // Verify the same retained procurement and all root ranges,
                 // without the unrelated NULL-fact requirement of plan clear.
-                if(!displayed.EstimateCells || !AddressedFinancialRoot.HasRetainedFact(operand) ||
+                if(!AddressedFinancialRoot.HasRetainedFact(operand) ||
                     !purchasedSales.TryAdd(root.Position,operand.ProcurementId!.Value))return false;
                 continue;
             }

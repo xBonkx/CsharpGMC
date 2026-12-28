@@ -583,7 +583,8 @@ public partial class EstimateView
         if (inline && ScopedMaterialsFinancialPlan(row, field, cursor) is not null) return [row.PositionId];
         if (inline && field is ("price" or "purchase_price") && row.Source?.NativeProcurementId is > 0)
             return ScopedExistingMaterialsPrice(row, field, cursor) is null ? null : [row.PositionId];
-        if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);
+        if (field == "supplier") return inline ? ScopedInlineMaterialSupplierTargets(row, cursor)
+            : ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
         if (field == "material_fact_markup")
             return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row) ??
@@ -1348,23 +1349,22 @@ public partial class EstimateView
                     ownerBeforeAdmission: InlineOwnerCurrent, cellOutcome: pricePreview);
                 return admitted;
             }
-            if (field == "supplier" && row.IsSub && prepared.Adapter is SqlMaterialSupplierCreateCommand)
+            if (field == "supplier" && prepared.Adapter is SqlMaterialSupplierCreateCommand)
             {
                 // Don't call ScopedMaterialsTargets here: dispatch already
                 // owns one pending write. Recheck the same view and editor
                 // immediately before it is allowed to reserve a FIFO ticket.
                 var contextCurrent = CaptureScopedMaterialsSupplierContext();
+                var markup = _scopedMaterialsMarkup;
+                var parent = _scopedCursor;
                 var admitted = false;
-                bool ComponentOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
+                bool SupplierOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
                     contextCurrent() && ReferenceEquals(editor, _scopedMaterialsEditor) &&
-                    ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) &&
-                    MaterialsGrid is { } currentGrid &&
-                    ReferenceEquals(currentGrid.CurrentCell.Item, row) &&
+                    ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(parent, _scopedCursor) &&
+                    ReferenceEquals(markup, _scopedMaterialsMarkup) &&
+                    MaterialsGrid is { } currentGrid && ReferenceEquals(currentGrid.CurrentCell.Item, row) &&
                     ReferenceEquals(currentGrid.CurrentCell.Column, column);
-                Action<PendingCellOutcome>? settle = null;
-                _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
-                    ownerBeforeAdmission: ComponentOwnerCurrent, cellOutcome: outcome => settle?.Invoke(outcome),
-                    displayAccepted: () => settle = BeginMaterialsSupplierPreview(editor, prepared));
+                _ = SubmitMaterialsMenuEditAsync(prepared, ids, "Материалы: " + row.Name, field, input, SupplierOwnerCurrent);
                 return admitted;
             }
             if (field == "cost_price" && row.IsSub || field == "supplier" && prepared.Adapter is SqlProcurementFieldCommand ||
@@ -1394,7 +1394,7 @@ public partial class EstimateView
     {
         var operation = Guid.NewGuid();
         var value = input.Trim();
-        if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groups);
+        if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groups, markupRow);
         if (field == "cost_price") return groups.Count == 0
             ? PrepareScopedMaterialsInvoiceFact(nonce, ids, value)
             : PrepareScopedMaterialsInvoiceFactGroup(nonce, ids, value, groups.Single());
@@ -2980,7 +2980,9 @@ public partial class EstimateView
                 FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
                 NativeLiteral = priorGroup is not null ? CostGroupMaterialEditorLiteral(field,priorGroup.Input) :
                     groupHandoff && groupPrice?.FormulaEditorText is {} groupFormula ? groupFormula :
-                    repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
+                    repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input ??
+                    (field=="price" && financialRootOffer is {} rootSale
+                        ? SqlScopedNumericCell.DisplayEvidence(rootSale.Original.Sale.Price,rootSale.Original.Sale.FormulaEvidence) : null),
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);

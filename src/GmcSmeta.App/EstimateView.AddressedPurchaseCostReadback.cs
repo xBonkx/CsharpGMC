@@ -327,6 +327,7 @@ public partial class EstimateView
                 // Fold only the display fields, not the receipts or cursor.
                 foreach(var (target,delta) in financialRead!.Values)values.Add(target,delta);
                 var mappedRoots=values.Keys.Where(t=>!IsFinancialPlanningField(t.Field)).Select(t=>t.Id).ToHashSet();
+                var nonSaleRoots=values.Keys.Where(t=>t.Field!="price").Select(t=>t.Id).ToHashSet();
                 foreach(var id in financialRead.Effects.Last.Keys)
                 {
                     token.ThrowIfCancellationRequested();
@@ -337,7 +338,9 @@ public partial class EstimateView
                         operand.ProcurementId is null && (before.IndependentCompanyQuantities?.Contains(id)!=true ||
                             source.Tab.Original.IndependentCompanyQuantities?.Contains(id)!=true ||
                             after.IndependentCompanyQuantities?.Contains(id)!=true) ||
-                        operand.Fact.Value is not null || actual.Fact.Value is not null ||
+                        !operand.Fact.Equals(actual.Fact) || operand.Fact.Value is not null &&
+                            (source.Materials is null || source.CrossTab || operand.ProcurementId is not >0 ||
+                             nonSaleRoots.Contains(id) || !values.ContainsKey(new(SqlWriteEntity.Position,id,"price"))) ||
                         !SqlPlainPositionRead.SameIdentity(operand.Plan.Identity,actual.Plan.Identity) ||
                         !SqlPlainPositionRead.SameIdentity(operand.Sale.Identity,actual.Sale.Identity) ||
                         !operand.Plan.Formulas.Equals(operand.Sale.Formulas) || !actual.Plan.Formulas.Equals(actual.Sale.Formulas) ||
@@ -461,15 +464,19 @@ public partial class EstimateView
                 var plan=source.Readback.Writes.Length==1 && values.Count==1
                     ? values.GetValueOrDefault(new(SqlWriteEntity.Position,original.Id,"purchase_price")):null;
                 (SqlWriteValue Before,SqlWriteValue After)? rootPlans=null;
+                SqlWriteValue? retainedFact=null;
                 if(financialPlanSeries && planOperands.TryGetValue(original.Id,out var prior))
+                {
                     rootPlans=(prior.Plan.Price,financialRead!.Operands[original.Id].Plan.Price);
+                    retainedFact=prior.Fact; // already matched the fresh native operand
+                }
                 else if(financialPlanSeries && noteValues?.ContainsKey(original.Id)==true &&
                     oldSeries!.Operands.TryGetValue(original.Id,out var notePrior) &&
                     financialRead?.MixedNotes?.NoteOperands?.TryGetValue(original.Id,out var noteTerminal)==true)
                     // The exact mixed-note reader already matched all retained
                     // money operands; a note-only DTO must not discard them.
                     rootPlans=(notePrior.Plan.Price,noteTerminal.Plan.Price);
-                var confirmed=next.ConfirmSaleReadback(original,raw.Before,raw.After,plan,confirmedRootPlans:rootPlans) ??
+                var confirmed=next.ConfirmSaleReadback(original,raw.Before,raw.After,plan,confirmedRootPlans:rootPlans,confirmedRootFact:retainedFact) ??
                     throw new InvalidDataException("Stale native Materials sale operands");
                 if(source.Tab.GroupPrices is {Count:>0} && rootPlans is not null)
                     confirmedGroupRows.Add(confirmed.Id,confirmed);
@@ -592,7 +599,9 @@ public partial class EstimateView
                 var projected=MaterialsProjection.PreviewRows(old.Data,displayIds,p=>
                 {
                     token.ThrowIfCancellationRequested();
-                    if(!applied.Add(p.Id) || p.ParentId is not null || p.Work || p.IsAreaSummary || p.Fact is not null)
+                    if(!applied.Add(p.Id) || p.ParentId is not null || p.Work || p.IsAreaSummary ||
+                        p.Fact is not null && (!planOperands.TryGetValue(p.Id,out var prior) ||
+                            p.NativeCostValues?.MatchesBefore("cost_price",prior.Fact)!=true || p.Fact!=Amount(prior.Fact)))
                         throw new InvalidDataException("Stale Materials row");
                     if(noteValues?.TryGetValue(p.Id,out var note)==true)
                     {
@@ -607,7 +616,7 @@ public partial class EstimateView
                     }
                     if(financialPlanSeries)
                     {
-                        if(!planOperands.TryGetValue(p.Id,out var operand) ||
+                        if(!planOperands.TryGetValue(p.Id,out var operand) || p.Fact!=Amount(operand.Fact) ||
                             p.NativeProcurementId!=operand.ProcurementId || operand.Plan.Identity.SystemId!=p.SystemId ||
                             (operand.Plan.Identity.Name.Value as string??"")!=p.Name || (operand.Plan.Identity.Unit.Value as string??"")!=p.Unit ||
                             !MatchesRootDisplay(p.Id,p.Qty,p.Price,p.Plan,terminal:false))throw new InvalidDataException("Stale Materials financial root");
@@ -633,8 +642,8 @@ public partial class EstimateView
                     else
                     {
                         // The terminal parent already verified this same existing
-                        // procurement row and NULL fact. Retain its own unchanged
-                        // supplier/fact witness, advance only any native planned cell.
+                        // procurement row and exact unchanged fact. Retain the
+                        // supplier/fact witness; only the edited rate advances.
                         Dictionary<long,SqlScopedNumericCell>? invoicePlans=null,invoiceSales=null;
                         foreach(var id in ids)
                         {
@@ -646,7 +655,7 @@ public partial class EstimateView
                             if(supplier.Absent.ContainsKey(id) || supplier.Originals.TryGetValue(id,out var supplierWitness) &&
                                 (supplierWitness.Field!=SqlProcurementField.Supplier || !SameProcurement(supplierWitness)))return null;
                             if(invoice?.Originals.TryGetValue(id,out var fact)==true &&
-                                (fact.Field!=SqlProcurementField.FactCost || fact.Value.Value is not null || !SameProcurement(fact)))return null;
+                                (fact.Field!=SqlProcurementField.FactCost || !fact.Value.Equals(operand.Fact) || !SameProcurement(fact)))return null;
                             var actual=financialRead!.Operands[id];
                             if(invoice?.MarkupPlans?.TryGetValue(id,out var cell)==true)
                             {
@@ -672,7 +681,7 @@ public partial class EstimateView
                 }
                 if(old.PlanLeaf is {} leaf && (displayIds.Contains(leaf.Leaf.Id)||displayIds.Contains(leaf.Parent.Id)))return null;
                 var markup=old.Markup is {} m?m with {Cursor=cursor,Originals=AdvancePlans(m.Originals)!}:null;
-                if(!financialPlanSeries)financial=WithFinancialRootSeries(financial,markup?.Originals,token)!;
+                if(!financialPlanSeries)financial=WithFinancialRootSeries(financial,markup?.Originals,token,materialsSale:true)!;
                 // Keep group-only originals in step with exact own addressed
                 // retail/plan receipts, not only a single plan ACK. A missing
                 // optional row witness retires just that changed group key.

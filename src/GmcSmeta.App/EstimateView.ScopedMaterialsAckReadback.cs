@@ -271,7 +271,7 @@ public partial class EstimateView
             IndependentCompanyQuantities=companySupplier?after.IndependentCompanyQuantities:tab.IndependentCompanyQuantities}};
         if(source.Tab.FinancialRoots is not null)
         {
-            financial=WithFinancialRootSeries(financial,newMarkup?.Originals,token)!;
+            financial=WithFinancialRootSeries(financial,newMarkup?.Originals,token,materialsSale:true)!;
             if(financial.FinancialRoots is null)return null;
         }
         if(companyFirstAbsence is {} createdRoot &&

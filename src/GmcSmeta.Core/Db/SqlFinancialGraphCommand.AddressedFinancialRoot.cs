@@ -69,7 +69,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(!IsIndependentCompanyQuantityOwner(owner) || original.SummaryLink is not null ||
                 original.Graph.OwnerId!=owner.ContractId || original.Graph.HasOtherContract ||
                 row.ProcurementId is <=0 || row.Fact.Value is not null &&
-                    !(allowSaleFact && original.EstimateCells && HasRetainedFact(row)) ||
+                    !(allowSaleFact && HasRetainedFact(row)) ||
                 row.ProcurementId is null && original.IndependentCompanyQuantities?.Contains(id)!=true ||
                 row.Sale.Field!=SqlPositionNumericField.SalePrice || row.Plan.Field!=SqlPositionNumericField.PurchasePrice ||
                 identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||

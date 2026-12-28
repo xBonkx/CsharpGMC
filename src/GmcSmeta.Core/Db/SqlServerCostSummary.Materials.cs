@@ -30,7 +30,7 @@ public sealed record CostMaterialsPosition(
     // terminal graph and its retained predecessor were proved.
     internal CostMaterialsPosition? ConfirmSaleReadback(CostMaterialsPosition original,
         Totals.NativeClientValues before,Totals.NativeClientValues after,SqlWriteAppliedChange? confirmedPlan=null,
-        (SqlWriteValue Before,SqlWriteValue After)? confirmedRootPlans=null)
+        (SqlWriteValue Before,SqlWriteValue After)? confirmedRootPlans=null,SqlWriteValue? confirmedRootFact=null)
     {
         if(Id!=original.Id || SystemId!=original.SystemId || ParentId is not null || original.ParentId is not null ||
             Work || original.Work || IsAreaSummary || original.IsAreaSummary || NativeSaleValues is not null ||
@@ -42,9 +42,10 @@ public sealed record CostMaterialsPosition(
         var pair=confirmedRootPlans ?? (confirmedPlan is {} single ? (single.Before,single.After) : null);
         if(pair is {} plans && original.NativeCostValues is {} costs)
         {
+            var nativeFact=confirmedRootFact??SqlWriteValue.From(null);
             if(Name!=original.Name || Unit!=original.Unit || NativeProcurementId!=original.NativeProcurementId ||
-                Fact is not null || original.Fact is not null || Supplier!=original.Supplier ||
-                !costs.MatchesBefore("cost_price",SqlWriteValue.From(null)) || !costs.MatchesBefore("purchase_price",plans.Before) ||
+                Supplier!=original.Supplier || Fact!=original.Fact || Fact!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(nativeFact) ||
+                !costs.MatchesBefore("cost_price",nativeFact) || !costs.MatchesBefore("purchase_price",plans.Before) ||
                 !Totals.NativeClientValues.Bits(plans.After.Value,out var bits) ||
                 original.Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plans.Before) ||
                 Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plans.After))

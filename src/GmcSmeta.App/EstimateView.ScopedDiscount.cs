@@ -2586,7 +2586,8 @@ public partial class EstimateView
                         exactSummaryGroups && (cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} or
                             SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true})) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
-                            ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
+                            ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt) ||
+                                exactSummaryGroups && cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true}
                             : cell.Adapter is SqlSchema32NoteCommand && loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId)==true ||
                               ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
                               exactSummaryGroups && (cell.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} or

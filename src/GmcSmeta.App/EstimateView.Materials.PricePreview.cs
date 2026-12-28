@@ -427,35 +427,16 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome>? BeginMaterialsSupplierPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
     {
-        if (editor.Row.IsSystemHeader || editor.SupplierBasis is not { } basis ||
-            !ReferenceEquals(basis, _scopedMaterialsSupplier)) return null;
-        if (_materialsMode is "sup" or "sup_same" && prepared.Adapter is SqlProcurementFieldCommand)
-            return BeginMaterialSupplierTree(prepared, editor.Ids);
-        object? supplier;
-        if (prepared.Adapter is SqlMaterialSupplierCreateCommand && editor.Row.IsSub &&
-            editor.Ids is [var position] && editor.Row.Source is { NativeProcurementId: null } source && source.Id == position)
-        {
-            // A new/free-form name can resolve to a differently spelled existing SQL name.
-            // Only a directory ID has an exact pre-commit display.
-            if (prepared.Intent.Changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "material_supplier_creation" } target,
-                    Desired.Value: var selected }] || target.Id != position) return null;
-            if (selected is string request && request.Length != 0)
-                return BeginMaterialsCellDisplay(editor, request, MaterialDisplayCell.SupplierRequest);
-            if (_materialsMode is not ("kp" or "same") || selected is not long) return null;
-            supplier = selected;
-        }
-        else if (prepared.Adapter is SqlProcurementFieldCommand { IsMaterialSupplier: true, Field: SqlProcurementField.Supplier })
-        {
-            var ids = new HashSet<long>();
-            foreach (var id in editor.Ids)
-                if (!basis.Originals.TryGetValue(id, out var original) || !ids.Add(original.ProcurementId)) return null;
-            var choices = prepared.Intent.Changes.Where(c => c.Target is { Entity: SqlWriteEntity.Procurement, Field: "supplier_id" }).ToArray();
-            if (choices.Length != ids.Count || choices.Length == 0 ||
-                choices.Any(c => !ids.Remove(c.Target.Id) || !c.Desired.Equals(choices[0].Desired))) return null;
-            supplier = choices[0].Desired.Value;
-        }
-        else return null;
-        var text = PreparedSupplierName(prepared, supplier);
+        if (editor.Row.IsSystemHeader || editor.SupplierBasis is not { } basis || !ReferenceEquals(basis, _scopedMaterialsSupplier) ||
+            prepared.Adapter is not SqlProcurementFieldCommand { IsMaterialSupplier: true, Field: SqlProcurementField.Supplier }) return null;
+        if (_materialsMode is "sup" or "sup_same") return BeginMaterialSupplierTree(prepared, editor.Ids);
+        var ids = new HashSet<long>();
+        foreach (var id in editor.Ids)
+            if (!basis.Originals.TryGetValue(id, out var original) || !ids.Add(original.ProcurementId)) return null;
+        var choices = prepared.Intent.Changes.Where(c => c.Target is { Entity: SqlWriteEntity.Procurement, Field: "supplier_id" }).ToArray();
+        if (choices.Length != ids.Count || choices.Length == 0 ||
+            choices.Any(c => !ids.Remove(c.Target.Id) || !c.Desired.Equals(choices[0].Desired))) return null;
+        var text = PreparedSupplierName(prepared, choices[0].Desired.Value);
         return text is null ? null : BeginMaterialsCellDisplay(editor, text, MaterialDisplayCell.Supplier);
     }
 

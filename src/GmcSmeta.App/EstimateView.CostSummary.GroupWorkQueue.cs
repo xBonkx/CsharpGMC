@@ -34,6 +34,7 @@ public partial class EstimateView
         CellEditRecoveryLedger.Attempt Recovery)
     {
         internal SqlWritePreparedCommand? Prepared { get; set; }
+        internal bool RefusedBeforeTicket {get;set;}
         internal long[]? FullMembership { get; set; }
         internal SqlWritePreparedCommand[]? ConflictFreePrefix { get; set; }
         internal int SummarySlot { get; init; } = -1;
@@ -51,6 +52,7 @@ public partial class EstimateView
         internal string Mode { get; } = mode;
         internal Func<bool> Owner { get; } = owner;
         internal List<CostGroupReservation> Reservations { get; } = new();
+        internal string? RefusedTailError {get;set;}
         internal HashSet<long> Members { get; } = new();
         internal HashSet<long> FullMembers { get; } = new();
         internal bool StartsPreparedEstimate {get;init;}
@@ -426,6 +428,22 @@ public partial class EstimateView
         lane.Reservations.Count==burst.Accepted.Count && burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count &&
         burst.Pending.Count==0 && burst.Preparation.IsCompletedSuccessfully && ExactGroupWorkReceiptPrefix(burst,burst.Accepted.Count);
 
+    // Recovery only. A reserved but provably never submitted tail has no
+    // receipt. Only reconcile the actual, successful prefix with the native
+    // reader; this must never re-open or supersede an editor after refusal.
+    private bool CanCollectGroupPrefixAfterRefusal(ScopedCellBurst burst) =>
+        burst is {Running:false,GroupLane:{} lane,Arrival:null,ReadbackFailure:null} && _saveAwaitingReadback &&
+        _serverConflict && lane.RefusedTailError is not null && ReferenceEquals(lane.RefusedTailError,_saveError) &&
+        !_scopedWritePending && _scopedQueue is {Blocked:false} && ScopedQueuePending==0 && _scopedUnresolved is null &&
+        _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && !_stageReadbackRequired &&
+        ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+        burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString &&
+        burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count && burst.Pending.Count==0 &&
+        burst.Preparation.IsCompletedSuccessfully && lane.Reservations.Count>burst.Accepted.Count &&
+        lane.Reservations.Skip(burst.Accepted.Count).All(r=>r.RefusedBeforeTicket) &&
+        lane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is not null) &&
+        ExactGroupWorkReceiptPrefix(burst,burst.Accepted.Count);
+
     // Historical accepted operations retain their actual positive receipts.
     // The existing target-index map owns only the last confirmed operation
     // at a key; an older same-field receipt is not a newer current value.
@@ -466,7 +484,7 @@ public partial class EstimateView
     {
         if(burst is not {GroupLane:null,CostTabOwner:null,CompanyRows:null,StageSnapshot:null,Arrival:null,
                 PurchasePair:{} pair,Accepted:[var first],CanProjectEstimateMoney:true} ||
-            !burst.Preparation.IsCompletedSuccessfully || pair.IsBulk || pair.Members.Length is <2 or >SqlPurchasePriceWriteCommand.MaxPositions ||
+            !burst.Preparation.IsCompletedSuccessfully || pair.Members.Length is <2 or >SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
             pair.Projection is {MemberQuantity:not null} || pair.Projection is {} sale && !sale.Following.IsEmpty ||
             first.Field is not ("price" or "purchase_price") || first.Field=="price" && pair.Projection is null ||
             first.Command.Adapter is not SqlPurchasePriceKeyCommand {IsIndependentEstimateNumericGroup:true} number ||
@@ -475,9 +493,20 @@ public partial class EstimateView
             !PendingOrConfirmedPrice(first) || first.Completion.IsCompleted && !OwnCellReceipt(burst,first) ||
             !ScopedQueueIntentCurrent(first.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
             _scopedGroupPricePreview is not {} header || !pair.Holds(header) || !GridSelectionScope.IsCurrentRow(EstimateGrid,header) ||
-            _cellMoneyUnknown || _cellMoneyEdits.Count!=(first.Field=="price"?pair.Members.Length:0) ||
+            _cellMoneyUnknown || _cellMoneyEdits.Count!=(first.Field=="price" && !pair.IsBulk?pair.Members.Length:0) ||
             _cellMoneyEdits.Any(e=>e.Field!="price" || !pair.Contains(e.PositionId)))return null;
-        if(pair.Members.Length>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers)
+        if(pair.IsBulk)
+        {
+            if(pair.Projection is not {Prepared:{IsBulk:true} bulk} projection ||
+                !ReferenceEquals(bulk.Command,number) || !ReferenceEquals(projection.Command,number) ||
+                projection.Price!=bulk.Price || projection.Amount!=(bulk.Amount??header.Source.Amount) ||
+                _scopedCells is not {} native || _scopedEstimateIdentity is not {} identity ||
+                !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || !bulk.HoldsIndependentBulk(identity,pair.Key,native.Numbers) ||
+                !header.GroupMemberIds.SequenceEqual(pair.Members) ||
+                (first.Field=="price" ? bulk.MoneyPreview is null || !ReferenceEquals(_bulkMoneyBasis,bulk.MoneyPreview) :
+                    bulk.MoneyPreview is not null || _bulkMoneyBasis is not null))return null;
+        }
+        else if(pair.Members.Length>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers)
         {
             // Both medium rates were proved by the existing worker. A sale
             // owns its native quantities and amount; a plan owns its exact
@@ -542,7 +571,7 @@ public partial class EstimateView
     private bool EstimateGroupFifoEditorReady(EditableEstimateRow row,string? field,bool readingOwn=false)
     {
         if(field is null || row.IsGroup&&(field is not ("price" or "purchase_price") ||
-            row.GroupMemberIds.Count>SqlPurchasePriceWriteCommand.MaxPositions) ||
+            row.GroupMemberIds.Count>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers) ||
             !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || _temporaryGroupMode!=EstimateGroups.Same ||
             _noPriceTemporaryView || _searchPending || _estimateProjectionPublishing || _cellMoneyUnknown ||
             _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible ||
@@ -633,7 +662,8 @@ public partial class EstimateView
             var initial=initialBurst is not null;
             bool EditorReady()=>initial?InitialEstimatePreparedGroupReady(row,field,input,ids,originals,nonce):EstimateGroupFifoEditorReady(row,field);
             var medium=ids.Length>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers;
-            var clearPlan=medium && field=="purchase_price" && string.IsNullOrWhiteSpace(input);
+            var bulk=ids.Length>SqlPurchasePriceWriteCommand.MaxPositions;
+            var clearPlan=medium && !bulk && field=="purchase_price" && string.IsNullOrWhiteSpace(input);
             if(!EditorReady() || (initialBurst??_scopedCellBurst) is not {} burst ||
                 input.Length>32 || !clearPlan && string.IsNullOrWhiteSpace(input) || SqlFormulaKeyEvidence.FromInput(field,input).Value is not null ||
                 !ReferenceEquals(originals,_scopedCells) || !row.GroupMemberIds.SequenceEqual(ids) ||
@@ -666,7 +696,7 @@ public partial class EstimateView
             // the dispatcher while A is still preparing. The same small
             // command is prepared after A on the existing worker. Otherwise
             // retain the established bounded interactive route.
-            if(!medium && !(burst.GroupLane is {StartsPreparedEstimate:true} && burst.Accepted.Count==0))
+            if(!medium && burst.PurchasePair?.IsBulk!=true && !(burst.GroupLane is {StartsPreparedEstimate:true} && burst.Accepted.Count==0))
             {
                 if((quick=PrepareQuick(originals)) is null ||
                     !ScopedQueueIntentCurrent(quick.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
@@ -689,7 +719,7 @@ public partial class EstimateView
             if(quick is not null && !ExactGroupWorkCommand("estimate",reservation,quick.Command,ids))return false;
             if(initial)burst.GroupLane=new CostGroupLane("estimate",Owner){StartsPreparedEstimate=true};
             var promoted=burst.GroupLane is null?EstimateGroupFifoAnchor(burst):null;
-            CostGroupReservation? retainedScalar=null;
+            CostGroupReservation? retainedScalar=null,retainedBulk=null;
             string? scalarKey=null;
             if(burst.GroupLane is null)
             {
@@ -697,12 +727,14 @@ public partial class EstimateView
                 if(promoted is {} anchor)
                 {
                     if(anchor.Input.Command.Adapter is not SqlPurchasePriceKeyCommand first ||
-                        !first.MatchesOwnedEstimateNumericSelection(identity,anchor.Pair.Key,anchor.Pair.Members,anchor.Pair.Members) ||
-                        !EstimateGroupPriceNativeReady(anchor.Header,anchor.Input.Field,anchor.Pair.Members,originals,allowPreparedGroup:true))return false;
+                        (anchor.Pair.IsBulk ? anchor.Pair.Projection?.Prepared?.HoldsIndependentBulk(identity,anchor.Pair.Key,originals.Numbers)!=true :
+                            !first.MatchesOwnedEstimateNumericSelection(identity,anchor.Pair.Key,anchor.Pair.Members,anchor.Pair.Members) ||
+                            !EstimateGroupPriceNativeReady(anchor.Header,anchor.Input.Field,anchor.Pair.Members,originals,allowPreparedGroup:true)))return false;
                     retained=new(new(SqlCostGroupMode.EstimateSame,0,anchor.Pair.Key,""),anchor.Pair.Members,originals,
                         anchor.Input.Field,anchor.Input.Recovery.Input,anchor.Header,anchor.Input.Recovery)
                         {Prepared=anchor.Input.Command,FullMembership=anchor.Pair.Members,ConflictFreePrefix=[]};
-                    if(!ExactGroupWorkCommand("estimate",retained,anchor.Input.Command,anchor.Pair.Members))return false;
+                    if(anchor.Pair.IsBulk)retainedBulk=retained;
+                    else if(!ExactGroupWorkCommand("estimate",retained,anchor.Input.Command,anchor.Pair.Members))return false;
                 }
                 else
                 {
@@ -720,26 +752,29 @@ public partial class EstimateView
             return QueueCostGroup(burst,reservation,row.Source.Name,Owner,CurrentRow,
                 ()=>BeginEnteredGroupPricePreview(row,field,input),(prior,effective)=>
                 {
+                    if(retainedBulk is {} first && !ExactGroupWorkCommand("estimate",first,first.Prepared!,first.MemberIds))
+                        throw new SqlWriteDependencyException("Complete preceding bulk KP group differs from its reservation.");
                     if(retainedScalar is {} scalar && (scalar.Prepared?.Adapter is not SqlPurchasePriceKeyCommand priorNumber ||
                         !priorNumber.MatchesIndependentEstimateLaneScalarOriginal(identity,originals.Numbers[(scalar.MemberIds[0],scalar.Field)]) ||
                         !priorNumber.MatchesOwnedEstimateLaneScalarSelection(identity,scalarKey!,scalar.MemberIds[0])))
                         throw new SqlWriteDependencyException("Complete preceding KP singleton differs from its reservation.");
                     if(!medium)
                         return quick??PrepareQuick(effective)??throw new SqlWriteDependencyException("Exact interactive KP group differs from its reservation.");
-                    // Prepare both medium rates in the same ordered worker.
+                    // Reuse the standalone medium/bulk adapters on the ordered worker.
                     // A purchase proof has no monetary image; a sale's B-only
                     // image must never replace the cumulative A+B projection.
                     var next=PrepareScopedNumeric(field,ids.ToDictionary(id=>id,_=>input),effective,nonce,session,key.Name,
                         formulaCreationFromEstimateEditor:true);
                     if(next.Adapter is not SqlPurchasePriceKeyCommand candidate)
                         throw new SqlWriteDependencyException("Exact prepared KP group differs from its reservation.");
-                    var proof=field=="purchase_price"?
-                        SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromPurchase(candidate,identity,key.Name,document,displayedAmount,effective.Numbers):
+                    var proof=bulk?SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromBulk(candidate,identity,key.Name,document,displayedAmount,effective.Numbers):
+                        field=="purchase_price"?SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromPurchase(candidate,identity,key.Name,document,displayedAmount,effective.Numbers):
                         SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(candidate,identity,key.Name,document,displayedAmount,effective.Numbers);
-                    if(proof is not {IsBulk:false} ||
+                    if(proof is null || proof.IsBulk!=bulk ||
                         (field=="price"?proof.Price is null || proof.Amount is null || proof.MoneyPreview is null:
                             proof.Amount is not null || proof.MoneyPreview is not null || (proof.Price is null)!=clearPlan) ||
-                        !proof.Command.MatchesOwnedEstimateNumericSelection(identity,key.Name,ids,ids))
+                        !(bulk?proof.HoldsIndependentBulk(identity,key.Name,effective.Numbers):
+                            proof.Command.MatchesOwnedEstimateNumericSelection(identity,key.Name,ids,ids)))
                     {
                         if(initial)return null; // no SQL ticket; the sole input may retain its old preparation route
                         throw new SqlWriteDependencyException("Exact prepared KP group differs from its reservation.");
@@ -979,6 +1014,9 @@ public partial class EstimateView
         async Task PrepareReserved(Task prior)
         {
             await Task.Yield();
+            // An exception after handing the command to the enqueue path
+            // cannot prove non-application. A plain false is a pre-ticket refusal.
+            bool submissionPossible=false;
             try
             {
                 await prior;
@@ -1063,6 +1101,7 @@ public partial class EstimateView
                     var accepted=false;
                     try
                     {
+                        submissionPossible=true;
                         accepted=EnqueueScopedBurstInput(burst,ids[0],field,input,caption,prepared,
                             ()=>BeginPreparedGroupPricePreview(header,burst,field,witness),preparedRecovery:recovery);
                     }
@@ -1070,16 +1109,23 @@ public partial class EstimateView
                     {
                         if(!accepted && burst.Accepted.Count==0){burst.GroupLane=lane;burst.PurchasePair=null;}
                     }
-                    if(!accepted)throw new SqlWriteDependencyException("Exact prepared KP pair admission refused.");
+                    if(!accepted){submissionPossible=false;throw new SqlWriteDependencyException("Exact prepared KP pair admission refused.");}
                 }
-                else if(!EnqueueScopedBurstInput(burst,ids[0],field,input,caption,prepared,()=>paint(Current),
-                    finishRow?.Invoke(),preparedRecovery:recovery))
-                    throw new SqlWriteDependencyException("Exact cost group FIFO admission refused.");
+                else
+                {
+                    var finish=finishRow?.Invoke();
+                    submissionPossible=true;
+                    if(!EnqueueScopedBurstInput(burst,ids[0],field,input,caption,prepared,()=>paint(Current),finish,preparedRecovery:recovery))
+                    {submissionPossible=false;throw new SqlWriteDependencyException("Exact cost group FIFO admission refused.");}
+                }
             }
             catch(Exception ex)
             {
                 // No later reserved group can acquire a ticket after this refusal.
+                reservation.RefusedBeforeTicket=!submissionPossible;
+                var firstLocalRefusal=!submissionPossible && !_serverConflict && _saveError is null;
                 _serverConflict=true;_saveError??=ex.Message;
+                if(firstLocalRefusal)lane.RefusedTailError=_saveError;
                 burst.Pending.Remove((ids[0],field));
                 _cellRecovery.RecordFailure(recovery,false,ex.Message);
                 InvalidateScopedBurstMoney(burst);

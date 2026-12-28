@@ -97,6 +97,28 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,inverse.ExpectedGraph));
     }
 
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(9.25d)]
+    public void MaterialsRetainedInvoiceAllowsOnlyAddressedClientSale(double fact)
+    {
+        var (parent,operands)=Basis();var cost=parent with {EstimateCells=false};
+        operands[3]=operands[3] with {Fact=V(fact)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost,operands,materialsSale:true)!;
+        Assert.False(series.CanReserve(cost,3,"purchase_price"));
+        Assert.False(series.CanReserve(cost,3,"qty"));
+        Assert.True(series.TryProject(cost,3,"price","17",null,out var ticket));
+        var session=Guid.NewGuid();var command=series.Prepare(cost,ticket!,Guid.NewGuid(),session);
+        Assert.True(command.IsAddressedFinancialRoot);
+        Assert.Equal(V(fact),ticket!.After.Fact);
+        Assert.Equal(operands[3].Plan.Price,ticket.After.Plan.Price);
+        Assert.Equal(V(17d),command.ExpectedGraph.Cells[P(3,"price")]);
+        var receipt=Receipt(command);
+        Assert.True(series.OwnsReceipt(command,receipt,session));
+        Assert.False(series.OwnsReceipt(command,receipt,Guid.NewGuid()));
+        Assert.True(SqlLinkedFinancialGraph.Same(cost.Graph,command.CreateInverse(session,Confirm(command),Guid.NewGuid()).ExpectedGraph));
+    }
+
     private static SqlWriteReceipt Receipt(SqlFinancialGraphCommand c)=>new(c.Intent,
         c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
     private static SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand c)=>new(SqlWriteExecutionState.ConfirmedApplied,Receipt(c));

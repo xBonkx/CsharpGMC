@@ -282,18 +282,15 @@ public partial class EstimateView
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialSupplier(string nonce, long[] ids, string input,
-        IReadOnlyList<MaterialsRow> groups)
+        IReadOnlyList<MaterialsRow> groups, MaterialsRow? inlineRow)
     {
         if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, _scopedMaterialsCursor))
             throw new SqlWriteDependencyException("Недоступны исходные значения поставщика.");
         if (basis.Locked && input.Trim().Length != 0)
             throw new InvalidOperationException("Подписанный документ: назначение поставщика недоступно, только очистка.");
-        if (groups.Count == 0 && !string.IsNullOrWhiteSpace(input) &&
-            ScopedMaterialsSupplierFirstAssignment(basis, ids) is { ParentId: not null } component)
-        {
-            var componentCommand = PrepareScopedFirstComponentSupplier(nonce, basis, component, input, Guid.NewGuid());
-            return SqlWriteExecutor.Prepare(componentCommand.Intent, componentCommand);
-        }
+        if (inlineRow is not null && !string.IsNullOrWhiteSpace(input) &&
+            PrepareSupplierNameOffer(nonce, basis, [inlineRow], ids, MaterialsSupplierNameOffer(basis, [inlineRow], ids), input) is {} typed)
+            return typed;
         if (ids.Any(id => !basis.Originals.ContainsKey(id)))
             throw new SqlWriteDependencyException(ids.Any(basis.Absent.ContainsKey)
                 ? "Назначение поставщика строке без закупки недоступно. Используйте очистку."
@@ -570,12 +567,6 @@ public partial class EstimateView
         basis.Absent.TryGetValue(ids[0], out var absent) && absent is { Locked: false, OrdinaryRootForm: not null } &&
         (absent.MaterialCompanyId is null || absent is { MaterialCompanyId: > 0, ParentId: null, OrdinaryRootForm: "" or "kp" })
             ? absent : null;
-
-    private SqlMaterialSupplierCreateCommand PrepareScopedFirstComponentSupplier(string nonce,
-        ScopedMaterialsSupplierBasis basis, SqlMaterialSupplierAbsence original, string input, Guid operation) =>
-        SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice) && choice is not null
-            ? SqlMaterialSupplierCreateCommand.CreateComponent(nonce, original, choice, operation, _scopedSession)
-            : SqlMaterialSupplierCreateCommand.CreateComponentByName(nonce, original, input, operation, _scopedSession);
 
     private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
         basis.Locked || ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) && ScopedMaterialsSupplierFirstAssignment(basis, ids) is null ||
@@ -1008,24 +999,18 @@ public partial class EstimateView
         (mode=="materials"?creation.IsKnownFirstMaterialRoot:creation.IsKnownFirstSummaryRoot) &&
         first.ConfirmedReceipt?.GeneratedIdentity is not null && OwnCellReceipt(burst,first);
 
-    private async Task AssignScopedMaterialsSupplierAsync()
+    private sealed record SupplierNameOffer(SqlMaterialSupplierAbsence? First, (string Name, string Unit)? GroupKey,
+        (SqlProcurementFieldOriginal[] Existing, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] Missing,
+            ScopedMaterialsMarkupBasis? Markup, SqlProcurementFieldCommand.SummaryFactWitness[]? Facts)? Mixed,
+        (string Name, string Unit)[]? GroupKeys, SqlMaterialSupplierAbsence[]? FirstBatch,
+        SqlProcurementFieldOriginal[]? Existing, SqlProcurementFieldOriginal? ExistingComponent);
+
+    private SupplierNameOffer MaterialsSupplierNameOffer(ScopedMaterialsSupplierBasis basis, MaterialsRow[] selection, long[] ids)
     {
-        var ids = ScopedMaterialsSupplierSelectedIds();
-        if (_scopedMaterialsSupplier is not { } basis || _scopedReadNonce is null ||
-            ScopedMaterialsSupplierActionSelection(ids) is not { } selection || MaterialsGrid is null)
-        {
-            SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
-            return;
-        }
-        // Keep the entire raw selection as a separate modal/owner fence. The
-        // validated command targets may omit decorative system headings.
-        var menuSelection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
-        bool MenuSelectionCurrent() => GridSelectionScope.MatchesRows(MaterialsGrid, menuSelection);
         // An explicitly selected ordinary component uses the singleton path,
         // never the root batch or an aggregate's selection.
         var first = selection is [{ IsGroup: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
-        var pendingFirst=selection is [var pendingRow] ? PendingFirstMaterialSupplier(pendingRow) : null;
         var groupKey = ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true);
         var mixed = CaptureMixedMaterialsSupplier(basis, ids, selection, groupKey);
         // ScopedMaterialsSelection already checked each displayed group against all roots.
@@ -1038,7 +1023,7 @@ public partial class EstimateView
                 item is { ParentId: null, OrdinaryRootForm: not null })
             ? ids.Select(id => basis.Absent[id]).ToArray() : null;
         var companyFirst = firstBatch?.Any(absence => absence.MaterialCompanyId is not null) == true;
-        if (companyFirst && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) return;
+        if (companyFirst && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) firstBatch = null;
         // One complete group in «Одинаковые» is invariant when only its supplier changes.
         // Supplier-dependent views still require their own transition.
         var existing = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
@@ -1053,6 +1038,70 @@ public partial class EstimateView
             ScopedMaterialsIndependentComponent(basis, ids[0]) &&
             SqlMaterialSupplierCreateCommand.CanReassignComponent(basis.Originals[ids[0]])
             ? basis.Originals[ids[0]] : null;
+        return new(first, groupKey, mixed, groupKeys, firstBatch, existing, existingComponent);
+    }
+
+    // Both the in-cell text editor and the menu must produce the same native operation.
+    // Unknown text is resolved by the existing writer in its transaction, not by inserting from the UI.
+    private SqlWritePreparedCommand? PrepareSupplierNameOffer(string nonce, ScopedMaterialsSupplierBasis basis,
+        MaterialsRow[] selection, long[] ids, SupplierNameOffer offer, string input)
+    {
+        if (basis.Locked || string.IsNullOrWhiteSpace(input) || basis.Directory is not {} directory) return null;
+        input = input.Trim();
+        var resolved = SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice);
+        if (!resolved && directory.Any(s => string.Equals(s.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
+            throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
+        var operation = Guid.NewGuid();
+        var (first, group, mixed, groups, batch, existing, component) = offer;
+        SqlMaterialSupplierCreateCommand? command = null;
+        if (mixed is {} m)
+            command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, m.Existing, m.Missing, choice, choice?.Name ?? input,
+                operation, _scopedSession, wideMaterials: true, groupKey: group, sameGroups: groups,
+                exactFacts: m.Markup is null ? m.Facts : MaterialSupplierFacts(basis, m.Existing));
+        else if (first is not null)
+        {
+            if (first.MaterialCompanyId is not null && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids))
+                throw new SqlWriteDependencyException("Изменился исходный владелец закупки.");
+            command = first.ParentId.HasValue
+                ? choice is null ? SqlMaterialSupplierCreateCommand.CreateComponentByName(nonce, first, input, operation, _scopedSession)
+                    : SqlMaterialSupplierCreateCommand.CreateComponent(nonce, first, choice, operation, _scopedSession)
+                : choice is null ? SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, input, operation, _scopedSession)
+                    : SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, operation, _scopedSession);
+        }
+        else if (batch is not null)
+            command = choice is null ? SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, batch, input, operation, _scopedSession, group, groups)
+                : SqlMaterialSupplierCreateCommand.CreateBatch(nonce, batch, choice, operation, _scopedSession, group, groups);
+        else if (!resolved && component is not null)
+            command = SqlMaterialSupplierCreateCommand.ReassignComponentByName(nonce, component, input, operation, _scopedSession);
+        else if (!resolved && existing is not null)
+            command = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, existing, input, operation, _scopedSession,
+                group, groups, MaterialSupplierFacts(basis, existing));
+        return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
+    private long[]? ScopedInlineMaterialSupplierTargets(MaterialsRow row, SqlWriteFeedCursor cursor)
+    {
+        var ids = row.IsGroup ? row.MemberIds : [row.PositionId];
+        var company = _scopedMaterialsSupplier is {} basis && ScopedMaterialsCompanyFirstBatch(basis, [row], ids);
+        return ScopedMaterialsSupplierTargets(row, cursor, firstGroup: true, companyBatch: company);
+    }
+
+    private async Task AssignScopedMaterialsSupplierAsync()
+    {
+        var ids = ScopedMaterialsSupplierSelectedIds();
+        if (_scopedMaterialsSupplier is not { } basis || _scopedReadNonce is null ||
+            ScopedMaterialsSupplierActionSelection(ids) is not { } selection || MaterialsGrid is null)
+        {
+            SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
+            return;
+        }
+        // Keep the entire raw selection as a separate modal/owner fence. The
+        // validated command targets may omit decorative system headings.
+        var menuSelection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        bool MenuSelectionCurrent() => GridSelectionScope.MatchesRows(MaterialsGrid, menuSelection);
+        var offer = MaterialsSupplierNameOffer(basis, selection, ids);
+        var (first, groupKey, mixed, groupKeys, firstBatch, existing, existingComponent) = offer;
+        var pendingFirst=selection is [var pendingRow] ? PendingFirstMaterialSupplier(pendingRow) : null;
         var ordinaryComponentBatch = ScopedMaterialsOrdinaryComponentBatch(basis, ids, selection);
         // All other admitted multi-component selections still only support clearing.
         if (ScopedMaterialsSupplierClearOnly(basis, ids) && !ordinaryComponentBatch)
@@ -1154,100 +1203,22 @@ public partial class EstimateView
                 return;
             }
             if ((firstBatch is not null || first?.MaterialCompanyId is > 0) && string.IsNullOrWhiteSpace(dialog.Value)) return;
-            if (mixed is { } assignment)
+            if (mixed is not null && string.IsNullOrWhiteSpace(dialog.Value)) return;
+            if (_scopedReadNonce is not {} writeNonce)
+                throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
+            if (PrepareSupplierNameOffer(writeNonce, basis, selection, ids, offer, dialog.Value) is {} preparedName)
             {
-                var input = dialog.Value.Trim();
-                if (input.Length == 0) return; // the new route assigns only; it never clears
-                if (_scopedReadNonce is not { } nonce || basis.Directory is not { } directory)
-                    throw new SqlWriteDependencyException("Изменился режим записи или недоступен справочник поставщиков.");
-                if (!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice) &&
-                    directory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
-                    throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
-                var name = choice?.Name ?? input;
                 var owner = _scopedCursor;
-                bool OwnerCurrent() => contextCurrent() && _visibleEstimateMode == "materials" &&
-                    _materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor) &&
-                    ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) &&
-                    (assignment.Markup is null ? ScopedMaterialsCompanyFirstBatch(basis, selection, ids) :
-                        ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup)) && GroupsCurrent() &&
-                    (!groupKey.HasValue || ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey) &&
-                    MenuSelectionCurrent();
-                var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
-                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true, groupKey: groupKey, sameGroups: groupKeys,
-                    exactFacts: assignment.Markup is null ? assignment.Facts : MaterialSupplierFacts(basis, assignment.Existing));
-                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
-                    "Поставщик материалов", "supplier", name, ownerBeforeAdmission: OwnerCurrent);
-                return;
-            }
-            if (first is not null && dialog.Value.Trim().Length != 0)
-            {
-                if (_scopedReadNonce is not { } nonce)
-                    throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
-                var operation = Guid.NewGuid();
-                if (first.MaterialCompanyId is not null &&
-                    !ScopedMaterialsCompanyFirstBatch(basis, selection, ids))
-                    throw new SqlWriteDependencyException("Изменился исходный владелец закупки.");
-                if (first.MaterialCompanyId is not null &&
-                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _) &&
-                    basis.Directory!.Any(item => string.Equals(item.Name.Trim(), dialog.Value.Trim(), StringComparison.OrdinalIgnoreCase)))
-                    throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
-                var command = first.ParentId.HasValue
-                    ? PrepareScopedFirstComponentSupplier(nonce, basis, first, dialog.Value, operation)
-                    : SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
-                        ? SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, operation, _scopedSession)
-                        : SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, dialog.Value, operation, _scopedSession);
-                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-                bool OwnerBeforeAdmission()=>contextCurrent() && _visibleEstimateMode=="materials" && MenuSelectionCurrent();
-                if(selection is [var firstRow] && SqlSupplierChoice.TryResolveDirectoryName(basis.Directory,dialog.Value,out var knownChoice) &&
-                    knownChoice is not null && TryStartKnownFirstMaterialsSupplier(prepared,firstRow,basis,first,knownChoice,OwnerBeforeAdmission))return;
-                await SubmitMaterialsMenuEditAsync(prepared, ids,"Поставщик материалов","supplier",dialog.Value,OwnerBeforeAdmission);
-            }
-            else if (firstBatch is not null && dialog.Value.Trim().Length != 0)
-            {
-                if (_scopedReadNonce is not { } nonce)
-                    throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
-                var operation = Guid.NewGuid();
-                var known = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null;
-                // A captured ambiguous directory name is not a new supplier.
-                // A unique new name uses the existing transactional typed-name
-                // route, whose receipt freezes the resulting native ID/name.
-                if (companyFirst && !known && basis.Directory!.Any(item =>
-                    string.Equals(item.Name.Trim(), dialog.Value.Trim(), StringComparison.OrdinalIgnoreCase)))
-                    throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
-                var command = known
-                    ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice!, operation, _scopedSession, groupKey, groupKeys)
-                    : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey, groupKeys);
-                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
-                    "Поставщик материалов", "supplier", dialog.Value,
-                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
-                        GroupsCurrent() &&
-                        ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey &&
-                        MenuSelectionCurrent());
-            }
-            else if (existingComponent is not null && dialog.Value.Trim().Length != 0 &&
-                !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _))
-            {
-                if (_scopedReadNonce is not { } nonce)
-                    throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
-                var command = SqlMaterialSupplierCreateCommand.ReassignComponentByName(nonce, existingComponent,
-                    dialog.Value, Guid.NewGuid(), _scopedSession);
-                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
-                    "Поставщик материалов", "supplier", dialog.Value,
-                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
-                        MenuSelectionCurrent());
-            }
-            else if (existing is not null && dialog.Value.Trim().Length != 0 &&
-                !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _))
-            {
-                if (_scopedReadNonce is not { } nonce)
-                    throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
-                var command = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, existing, dialog.Value,
-                    Guid.NewGuid(), _scopedSession, groupKey, groupKeys, MaterialSupplierFacts(basis, existing));
-                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
-                    "Поставщик материалов", "supplier", dialog.Value,
-                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
-                        GroupsCurrent() && ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey &&
-                        MenuSelectionCurrent());
+                bool OwnerCurrent() => contextCurrent() && _visibleEstimateMode=="materials" && MenuSelectionCurrent() &&
+                    GroupsCurrent() && (!groupKey.HasValue ||
+                        ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: firstBatch is not null || mixed is not null) == groupKey) &&
+                    (mixed is not {} m || _materialsRevision==_serverRevision && ReferenceEquals(owner,_scopedCursor) &&
+                        ReferenceEquals(basis.Cursor,_scopedMaterialsCursor) && (m.Markup is null ?
+                            ScopedMaterialsCompanyFirstBatch(basis,selection,ids) : ReferenceEquals(m.Markup,_scopedMaterialsMarkup)));
+                if (first is not null && selection is [var firstRow] &&
+                    SqlSupplierChoice.TryResolveDirectoryName(basis.Directory,dialog.Value,out var knownChoice) && knownChoice is not null &&
+                    TryStartKnownFirstMaterialsSupplier(preparedName,firstRow,basis,first,knownChoice,OwnerCurrent)) return;
+                await SubmitMaterialsMenuEditAsync(preparedName, ids, "Поставщик материалов", "supplier", dialog.Value.Trim(), OwnerCurrent);
             }
             else await SubmitScopedMaterialsSelectionAsync("supplier", ids, dialog.Value, current, "Поставщик материалов",
                 ownerBeforeAdmission: () => contextCurrent() && MenuSelectionCurrent());

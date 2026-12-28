@@ -107,8 +107,8 @@ internal static class SqlPurchasePriceWriteSql
                 SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Desired)));
         if(independentEstimateNumericGroup && (!groupedOwnedEstimateFormula || !recordTerminalGroup || !logicalKey ||
             field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
-            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && !(edits.Count<=SqlPurchasePriceWriteCommand.MaxPositions &&
-                (preparedPurchaseGroup || preparedSaleGroup && edits.All(e=>e.Price.Expected.Value is double old && double.IsFinite(old) &&
+            edits.Count>SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && !(edits.Count<=SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers &&
+                (preparedPurchaseGroup && edits.All(e=>SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Expected) && SqlPurchasePriceKeyCommand.NativePlanOperand(e.Price.Desired)) || preparedSaleGroup && edits.All(e=>e.Price.Expected.Value is double old && double.IsFinite(old) &&
                     e.Price.Desired.Value is double next && double.IsFinite(next)))) || !intent.Expectations.Contains(terminalGroup!.Evidence)))
             throw new SqlWriteDependencyException("Exact literal or prepared KP price group terminal proof required.");
         if (preparedGroupMoney && (!directFormulaJournalProof || !recordTerminalGroup || !logicalKey || markup || componentNumeric ||

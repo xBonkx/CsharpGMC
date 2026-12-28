@@ -132,8 +132,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 bool workPrice=FinancialRootHasPositionWorkPrices(original);
                 var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,original.Identity.ContractId,candidate.Order().ToArray(),
                     snapshotRead:true,token:token,includeQuantity:true,includeWork:true,includeWorkPrice:workPrice).ToDictionary(r=>r.PositionId);
-                // Only the native parent editor owns the purchased sale
-                // role. The cost-tab Capture retains its existing capabilities.
+                // Native parent and explicitly opted-in Materials use the same
+                // retained supplier/fact witness for an ordinary client sale.
                 return Capture(original,operands,candidate,token,allowSaleFact:true);
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
@@ -141,11 +141,11 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         internal static FinancialRootSeries? Capture(SqlFinancialGraphOriginal original,
-            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,CancellationToken token=default)
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,CancellationToken token=default,bool materialsSale=false)
         {
             if(!Owner(original))return null;
             var (candidate,blocked)=CandidateIds(original,token);candidate.ExceptWith(blocked);
-            return Capture(original,operands,candidate,token);
+            return Capture(original,operands,candidate,token,allowSaleFact:materialsSale && !original.EstimateCells);
         }
 
         private static FinancialRootSeries? Capture(SqlFinancialGraphOriginal original,

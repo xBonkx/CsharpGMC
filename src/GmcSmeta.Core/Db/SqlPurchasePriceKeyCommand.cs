@@ -93,6 +93,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Keep synchronous construction/preview independent of the size of the document.
     // Larger selections still use the existing background financial preparation.
     internal const int MaxInteractivePurchaseMembers = 8;
+    internal const int MaxPreparedEstimateFifoMembers = 128;
 
     // Readback eligibility also covers the exact inverse (old prices may be
     // heterogeneous or NULL). The forward editor still proves one literal
@@ -229,7 +230,27 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // The entire command + owner were proved on the worker. A following input
         // belongs only to the same immutable publication, never a refreshed map.
         private IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell>? bulkSource;
+        private SqlEstimateIdentityOriginal? independentBulkIdentity;
+        private string? independentBulkKey;
         internal bool IsBulk => bulkSource is not null;
+
+        private PreparedEstimateGroup BindBulk(bool bulk,SqlEstimateIdentityOriginal identity,string key,
+            IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells)
+        {
+            if(bulk)
+            {
+                bulkSource=cells;
+                if(Command.MatchesIndependentEstimateGroupOwner(identity,key))
+                    (independentBulkIdentity,independentBulkKey)=(identity,key);
+            }
+            return this;
+        }
+
+        // FromBulk checked the whole native membership, quantities and original
+        // values on the worker. Never rebuild a full identity index on the dispatcher.
+        internal bool HoldsIndependentBulk(SqlEstimateIdentityOriginal identity,string key,
+            IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells) =>
+            ReferenceEquals(independentBulkIdentity,identity) && independentBulkKey==key && ReferenceEquals(bulkSource,cells);
         internal bool Contains(long id) => Command.FindMember(id);
         internal bool CanUseBasis(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> source) =>
             IsBulk ? ReferenceEquals(source,bulkSource) : Command.Field==SqlPositionNumericField.PurchasePrice && materialPrices is not null
@@ -375,7 +396,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             var guarded = new SqlPurchasePriceKeyCommand(command.originals,guardedIntent,command.Field,command.displayGroup,
                 command.FixtureNonce,preparedGroupMoney:true);
             if (!bulk && !guarded.MatchesIndependentEstimateGroupOwner(identity,key)) return null;
-            return new PreparedEstimateGroup(guarded,price,[],prices:plans) { bulkSource = bulk ? cells : null };
+            return new PreparedEstimateGroup(guarded,price,[],prices:plans).BindBulk(bulk,identity,key,cells);
         }
 
         internal static PreparedEstimateGroup? FromMoney(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity,
@@ -435,7 +456,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             // literal group. No normal edit, clipboard or formula route changes.
             var guarded = new SqlPurchasePriceKeyCommand(command.originals,command.Intent,field,command.displayGroup,
                 command.FixtureNonce,preparedGroupMoney:true);
-            return new PreparedEstimateGroup(guarded,price,qty,amount,money,prices) { bulkSource = bulk ? cells : null };
+            return new PreparedEstimateGroup(guarded,price,qty,amount,money,prices).BindBulk(bulk,identity,key,cells);
         }
 
         private static bool Displays(SqlWriteValue native, decimal? displayed) => native.Value is null ? displayed is null :
@@ -890,9 +911,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             intent.AtomicGroupId is not null && displayGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
             originals.Length >= 2 && originals.All(o => o.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) &&
             !markup && !materialsPriceClear;
-        // A 9–32 price is eligible only after the worker proved the actual
+        // Only bounded prepared prices are eligible after the worker proved the actual
         // native group and selected its terminally journalled adapter.
-        var preparedSeriesPrice=preparedGroupMoney && originals.Length is >MaxInteractivePurchaseMembers and <=SqlPurchasePriceWriteCommand.MaxPositions &&
+        var preparedSeriesPrice=preparedGroupMoney && originals.Length is >MaxInteractivePurchaseMembers and <=MaxPreparedEstimateFifoMembers &&
             (field==SqlPositionNumericField.SalePrice && originals.Select((_,i)=>Changes(i).Price).All(c=>
                 c.Expected.Value is double old && double.IsFinite(old) && c.Desired.Value is double next && double.IsFinite(next)) ||
              field==SqlPositionNumericField.PurchasePrice && intent.Expectations.Contains(new SqlWriteExpectation(

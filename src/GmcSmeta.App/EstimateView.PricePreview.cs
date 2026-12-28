@@ -530,7 +530,7 @@ public partial class EstimateView
         }
         void Promote()
         {
-            if(!Current() || bulk || groupAmount is null || promoted)return;
+            if(!Current() || groupAmount is null || promoted)return;
             promoted=true;
             _scopedEstimateGroupPreviewRows.Add(header);
             if(_scopedGroupPricePreview is {} mounted)_scopedEstimateGroupPreviewRows.Add(mounted);

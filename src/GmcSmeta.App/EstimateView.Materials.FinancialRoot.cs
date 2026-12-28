@@ -144,9 +144,9 @@ public partial class EstimateView
         return new(cost,markup,operand);
     }
 
-    // One ordinary physical root with the SAME existing procurement row and
-    // an actual SQL NULL invoice cost. Actual zero, component/group, signed
-    // and linked stage rows retain their established admissions.
+    // A client sale does not change billed cost. Retain the exact native
+    // fact (including zero) and procurement identity; other fields still
+    // require a NULL invoice cost.
     private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)?
         MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
@@ -154,8 +154,9 @@ public partial class EstimateView
         if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
-            row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
-                Source:{ParentId:null,Fact:null,Work:false,IsAreaSummary:false} source } ||
+            row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,
+                Source:{ParentId:null,Work:false,IsAreaSummary:false} source } ||
+            row.HasFact!=source.Fact.HasValue || field!="price" && row.HasFact ||
             source.Id!=row.PositionId || _scopedMaterialsFinancial is not {} basis ||
             !FinancialBasisCurrent(basis,cursor) ||
             (field=="cost_note"?_scopedMaterialsCells?.AdditionalText.TryGetValue((row.PositionId,field),out var note)!=true ||
@@ -169,10 +170,11 @@ public partial class EstimateView
             _scopedMaterialsMarkup is not {} snapshot || !ReferenceEquals(snapshot.Cursor,cursor) ||
             !snapshot.Originals.TryGetValue(source.Id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(source.Id,out var native)!=true || !ReferenceEquals(native,operand) ||
-            operand.ProcurementId!=source.NativeProcurementId || operand.Fact.Value is not null ||
+            operand.ProcurementId!=source.NativeProcurementId || source.Fact.HasValue!=(operand.Fact.Value is not null) ||
+            (operand.Fact.Value is not null && (field!="price" || source.NativeCostValues?.MatchesBefore("cost_price",operand.Fact)!=true)) ||
             !_materialsById.TryGetValue(source.Id,out var shown) || !ReferenceEquals(shown,source) ||
             !MatchesScopedMaterialsMarkup(source.Id,snapshot) || row.Name!=source.Name || row.Unit!=source.Unit ||
-            row.Plan!=source.Plan || row.UnitCost!=source.Plan || row.CostRaw!=MaterialsPlanInput(source) ||
+            row.Plan!=source.Plan || row.UnitCost!=source.UnitCost || row.CostRaw!=MaterialsPlanInput(source) ||
             row.Price!=source.Price || row.PriceRaw!=MaterialsSaleInput(source) ||
             row.QtyRaw!=source.Qty.ToString("0.############################",Ru) ||
             !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,source.Id,"qty"),out var qty) ||
@@ -268,7 +270,7 @@ public partial class EstimateView
             _materialsById.TryGetValue(source.Id,out var shown) && ReferenceEquals(source,shown) &&
             ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
             GridSelectionScope.IsCurrentRow(grid,row) && editor.Ids is [var id] && id==source.Id && row.PositionId==id &&
-            source.NativeProcurementId==plan.Original.ProcurementId && source.Fact is null &&
+            source.NativeProcurementId==plan.Original.ProcurementId && (source.Fact is null || field=="price") &&
             !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
             (borrowed is null || ReferenceEquals(borrowed,_crossMaterialsFinancialFrame) && borrowed.Owner());
@@ -278,8 +280,9 @@ public partial class EstimateView
         // A later own pending display does not become a new native original.
         bool Admitting()=>Owns() &&
             row.Name==source.Name && row.Unit==source.Unit && row.Plan==source.Plan &&
-            row.UnitCost==source.Plan && row.Price==source.Price && row.CostRaw==MaterialsPlanInput(source) &&
-            row.PriceRaw==MaterialsSaleInput(source) && row.QtyRaw==source.Qty.ToString("0.############################",Ru) && !row.HasFact;
+            row.UnitCost==source.UnitCost && row.Price==source.Price && row.CostRaw==MaterialsPlanInput(source) &&
+            row.PriceRaw==MaterialsSaleInput(source) && row.QtyRaw==source.Qty.ToString("0.############################",Ru) &&
+            row.HasFact==source.Fact.HasValue;
         if(!Admitting())return false;
         if(field=="cost_note")
         {

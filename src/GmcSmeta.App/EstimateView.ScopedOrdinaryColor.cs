@@ -59,49 +59,102 @@ public partial class EstimateView
 
     // Explicit bounded root palettes use one existing atomic command/ticket.
     // All selected originals (including unchanged members) remain reserved.
-    private bool TryQueueOrdinaryExplicitPalette(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
+    private async Task<bool> TryQueueOrdinaryExplicitPaletteAsync(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
         IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current, Func<bool> targetsCurrent)
     {
         if (rows.Length is <2 or >SqlNoteWriteBatchAdapter.MaxIndependentPalettePositions ||
             groupKeys.Count!=0 || systemIds.Count!=0 || !PhysicalRootMoneyView || !OrdinaryEstimateMoneyOwner ||
             _doc.CompanyId is not null || !ReferenceEquals(snapshot,_estimate) || _scopedCursor is not {IsPartial:false} cursor ||
-            _scopedReadNonce is not {} nonce || _scopedEstimateIdentity is not {} identity ||
+            _scopedReadNonce is not {} nonce || _scopedEstimateIdentity is not {} identity || _scopedCells is not {} cells ||
             !ReferenceEquals(cursor,_scopedIdentityCursor) || _scopedCellBurst is not null ||
             !rows.Any(prior=>!prior.DesiredFromInput(color).Equals(prior.OriginalNote)))return false;
+        var worker=rows.Length>SqlNoteWriteBatchAdapter.MaxPositions;
+        if(worker && (EstimateGrid.Items.Filter is not null || EstimateGrid.Items.GroupDescriptions?.Count>0))return false;
+        var index=RowViewIndex;
         var mounted=new List<EditableEstimateRow>(rows.Length);
         foreach(var prior in rows)
         {
             if(prior.PositionId is <=0 or >int.MaxValue || prior.NumericOwner is not null ||
                 !SqlEstimateIdentityCommand.MatchesPlainRootNote(identity,prior,allowDirectColor:true) ||
-                RowViewIndex.MountedPosition((int)prior.PositionId) is not {IsVirtual:false,IsSystem:false,IsSub:false,
+                index.MountedPosition((int)prior.PositionId) is not {IsVirtual:false,IsSystem:false,IsGroup:false,IsSub:false,
                     IsAreaSummary:false,OutOfKp:false,Source.ParentPositionId:null} row ||
                 RowColorPalette.Normalize(row.Source.CostColor)!=RowColorPalette.Normalize(prior.OriginalNote.Value as string))return false;
             mounted.Add(row);
         }
-        var command=SqlSchema32NoteCommand.CreateEstimateColor(nonce,rows,Guid.NewGuid(),_scopedSession,color,Guid.NewGuid(),
-            groupKeys,systemIds,independentEstimatePalette:true);
-        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-        var id=command.Intent.Changes[0].Target.Id;
-        var ids=command.Intent.Changes.Select(c=>c.Target.Id).ToArray();
+        var ids=rows.Select(o=>o.PositionId).Order().ToArray();
         var targets=ids.ToHashSet();
-        if(!current() || !targetsCurrent() || !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch) ||
-            IndependentRootInput(identity,"estimate",prepared,id,"cost_color") is null)
-            throw new SqlWriteDependencyException("Изменился исходный состав цвета позиций. Запись не отправлена.");
-        var burst=new ScopedCellBurst(snapshot,cursor,nonce,_sqlConnectionString,null);
-        if(!EnqueueScopedBurstInput(burst,id,"cost_color",color,"Цвет строк",prepared,
-            ()=>BeginScopedColorPreview(targets,color,physicalRows:mounted),
-            preparedRecovery:_cellRecovery.Begin(ids,"cost_color",color,"Цвет строк")))
-            throw new SqlWriteDependencyException("Не удалось поставить цвет позиций в очередь S-01.");
-        return true;
+        if(targets.Count!=ids.Length)return false;
+        var connection=_sqlConnectionString;var session=_scopedSession;var operation=Guid.NewGuid();var group=Guid.NewGuid();
+        SqlWritePreparedCommand PreparePalette()
+        {
+            var command=SqlSchema32NoteCommand.CreateEstimateColor(nonce,rows,operation,session,color,group,
+                [],[],independentEstimatePalette:true);
+            if(!command.Intent.Changes.Select(c=>c.Target.Id).SequenceEqual(ids))
+                throw new SqlWriteDependencyException("Изменился состав цвета позиций. Запись не отправлена.");
+            return SqlWriteExecutor.Prepare(command.Intent,command);
+        }
+        void Accept(SqlWritePreparedCommand prepared,Action<PendingCellOutcome>? preview=null)
+        {
+            var id=ids[0];
+            if(!ScopedQueueIntentCurrent(prepared,connection,nonce,cursor.ProtocolEpoch) ||
+                IndependentRootInput(identity,"estimate",prepared,id,"cost_color") is null)
+                throw new SqlWriteDependencyException("Изменился исходный состав цвета позиций. Запись не отправлена.");
+            var burst=new ScopedCellBurst(snapshot,cursor,nonce,connection,null);
+            if(!EnqueueScopedBurstInput(burst,id,"cost_color",color,"Цвет строк",prepared,
+                ()=>preview??BeginScopedColorPreview(targets,color,physicalRows:mounted),
+                preparedRecovery:_cellRecovery.Begin(ids,"cost_color",color,"Цвет строк")))
+                throw new SqlWriteDependencyException("Не удалось поставить цвет позиций в очередь S-01.");
+        }
+        if(!worker)
+        {
+            var prepared=PreparePalette();
+            if(!current() || !targetsCurrent())throw new SqlWriteDependencyException("Исходные данные изменились.");
+            Accept(prepared);
+            return true;
+        }
+
+        // SaveScopedColorAsync already verified selection membership. Freeze that publication and its
+        // physical sources; moving the selection is fine, replacing the source or its rows is not.
+        var items=EstimateGrid.ItemsSource;var publication=EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid);
+        var itemCount=EstimateGrid.Items.Count;var visit=_scopedEstimateVisit;var metadata=_doc;var revision=_serverRevision;
+        var frozen=mounted.Select(row=>(Row:row,Source:row.Source)).ToArray();
+        bool Owner() => session==_scopedSession && connection==_sqlConnectionString && nonce==_scopedReadNonce &&
+            visit==_scopedEstimateVisit && revision==_serverRevision && ReferenceEquals(metadata,_doc) &&
+            ReferenceEquals(snapshot,_estimate) && ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+            ReferenceEquals(cursor,_scopedIdentityCursor) && ReferenceEquals(cells,_scopedCells) &&
+            ReferenceEquals(items,EstimateGrid.ItemsSource) && publication==EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid) &&
+            itemCount==EstimateGrid.Items.Count && EstimateGrid.Items.Filter is null && EstimateGrid.Items.GroupDescriptions?.Count is not >0 &&
+            ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            PhysicalRootMoneyView && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && _scopedCellBurst is null &&
+            EstimateTablePanel.IsVisible && EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
+            ScopedColorReady(snapshot,ids) && frozen.All(p=>ReferenceEquals(index.MountedPosition(p.Row.Id),p.Row) &&
+                ReferenceEquals(p.Row.Source,p.Source));
+        Action<PendingCellOutcome>? entered=null;
+        try
+        {
+            // The preparation guard ends before the real atomic queue ticket. A disjoint next input
+            // can join that same FIFO without waiting for the palette's SQL acknowledgement.
+            await RunScopedPalettePreparationAsync(PreparePalette,Owner,prepared=>
+            {
+                Accept(prepared,entered);
+                return Task.CompletedTask;
+            },progress:null,beforePreparation:()=>entered=BeginScopedColorPreview(targets,color,physicalRows:mounted));
+            return true;
+        }
+        catch
+        {
+            NotifyPendingCellOutcome(entered,PendingCellOutcome.Rejected);
+            throw;
+        }
     }
 
     // One-row and bounded explicit palettes share the ordinary input owner.
     // Company roots share the financial text lane; larger selections,
     // selectors, linked and unsupported roots keep the exclusive palette.
-    private bool TryQueueOrdinaryPhysicalColor(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
+    private async Task<bool> TryQueueOrdinaryPhysicalColorAsync(EstimateDocument snapshot, SqlNoteWriteBaseline[] rows, string color,
         IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current, Func<bool> targetsCurrent)
     {
-        if (rows.Length>=2 && TryQueueOrdinaryExplicitPalette(snapshot,rows,color,groupKeys,systemIds,current,targetsCurrent))return true;
+        if (rows.Length>=2 && await TryQueueOrdinaryExplicitPaletteAsync(snapshot,rows,color,groupKeys,systemIds,current,targetsCurrent))return true;
         if (rows is not [var prior] || groupKeys.Count!=0 || systemIds.Count!=0 ||
             !PhysicalRootMoneyView || !OrdinaryEstimateMoneyOwner ||
             !ReferenceEquals(snapshot,_estimate) || _scopedCursor is not { IsPartial:false } cursor ||
