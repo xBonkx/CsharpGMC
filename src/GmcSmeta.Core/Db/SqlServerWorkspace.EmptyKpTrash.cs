@@ -175,7 +175,8 @@ public static partial class SqlServerWorkspace
                 {
                     using var treeTiming=StartupTrace.LiveMeasure(Phase(step));
                     SqlKpCopyUndoSql.RequireTreeEdges(conn,tx,document,tree.Systems,tree.Positions,removed:false,token,
-                        procurement ? tree.Procurement : null);
+                        procurement ? tree.Procurement : null,
+                        ordinaryPopulatedAreaCorrelation:UseOrdinaryPopulatedScopeBatch(populated,procurement,legacyArea,procurementReduction));
                 }
                 token.ThrowIfCancellationRequested();
                 step="digest";

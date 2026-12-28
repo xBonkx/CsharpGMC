@@ -334,9 +334,14 @@ internal static partial class SqlKpCopyUndoSql
     }
 
     internal static void RequireTreeEdges(SqlConnection conn,SqlTransaction tx,long document,long[] systems,
-        long[] positions,bool removed,CancellationToken token,long[]? procurement=null)
+        long[] positions,bool removed,CancellationToken token,long[]? procurement=null,bool ordinaryPopulatedAreaCorrelation=false)
     {
         var preview=tx.IsolationLevel==IsolationLevel.Snapshot;
+        // Only the ordinary live-tree capture has the exact already-proved
+        // systems.id uniqueness and positive allowed-own owner predicate.
+        if(ordinaryPopulatedAreaCorrelation && (removed || procurement is not null || systems.Length==0 ||
+            !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted)))
+            throw new SqlWriteDependencyException("Invalid ordinary populated area-origin capture.");
         using var cmd=BindTargets(conn,tx,document,systems,positions,DependencySql(removed,preview,procurement is not null));
         cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(document);
         if (procurement is not null) BindProcurement(cmd, procurement);
@@ -348,7 +353,7 @@ internal static partial class SqlKpCopyUndoSql
         physicalTiming?.Dispose();
         using (StartupTrace.MeasureOrdinaryKpTrashDetail("tree_semantic_edges"))
             RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,
-                requireSchema:false,token:token,snapshotPreview:preview);
+                requireSchema:false,token:token,snapshotPreview:preview,ordinaryPopulatedAreaCorrelation:ordinaryPopulatedAreaCorrelation);
     }
 
     // One NO ACTION delete per table, with explicit mapped rows only. A

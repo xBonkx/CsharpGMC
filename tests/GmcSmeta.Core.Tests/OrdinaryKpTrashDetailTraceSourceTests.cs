@@ -60,7 +60,7 @@ public sealed class OrdinaryKpTrashDetailTraceSourceTests
         Ordered(edges,"BindTargets(conn,tx,document,systems,positions,DependencySql(removed,preview,procurement is not null))",
             "SqlReadCancellation.Register(cmd,token)","MeasureOrdinaryKpTrashDetail(\"tree_physical_edges\")","cmd.ExecuteNonQuery();","catch (SqlException ex) when (procurement is not null && ex.Number==51007)",
             "physicalTiming?.Dispose();","MeasureOrdinaryKpTrashDetail(\"tree_semantic_edges\")","RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,",
-            "requireSchema:false,token:token,snapshotPreview:preview);");
+            "requireSchema:false,token:token,snapshotPreview:preview,ordinaryPopulatedAreaCorrelation:ordinaryPopulatedAreaCorrelation);");
         EachOnce(edges,"BindTargets(","cmd.ExecuteNonQuery();","RequireSemanticDeletionEdges(");
     }
 
