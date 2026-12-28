@@ -103,7 +103,11 @@ public partial class RateTransferDialog : Window
         }
         if (loadLegacy) LoadDocs();
         FillSources();
-        Loaded += (_, _) => SourceSearch.Focus();
+        Loaded += (_, _) =>
+        {
+            KeepSuppliersCheck.Visibility = _owned is not null && MaterialsCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            SourceSearch.Focus();
+        };
     }
 
     private void LoadDocs()
@@ -195,6 +199,7 @@ public partial class RateTransferDialog : Window
     }
 
     private bool OwnedPurchaseMode => _owned is not null && _fields is [RateFields.PurchasePrice];
+    private bool PreservePurchaseSuppliers => OwnedPurchaseMode && KeepSuppliersCheck.IsChecked == true;
 
     private int[] OwnedRateFields() => MaterialsCheck.IsChecked == true ? [RateFields.PurchasePrice] :
         SmrCheck.IsChecked == true ? RateFields.Work : [RateFields.Price];
@@ -202,8 +207,8 @@ public partial class RateTransferDialog : Window
     private void Invalidate_Changed(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded) return;
-        if (_owned is not null && (ReferenceEquals(sender, OverwriteCheck) || ReferenceEquals(sender, SmrCheck) ||
-            ReferenceEquals(sender, MaterialsCheck)))
+        if (_owned is not null && (ReferenceEquals(sender, OverwriteCheck) || ReferenceEquals(sender, KeepSuppliersCheck) ||
+            ReferenceEquals(sender, SmrCheck) || ReferenceEquals(sender, MaterialsCheck)))
         {
             if (SmrCheck.IsChecked == true && MaterialsCheck.IsChecked == true)
             {
@@ -211,6 +216,7 @@ public partial class RateTransferDialog : Window
                 return; // the other checkbox's event owns the final mode
             }
             var purchase = MaterialsCheck.IsChecked == true;
+            KeepSuppliersCheck.Visibility = purchase ? Visibility.Visible : Visibility.Collapsed;
             var work = SmrCheck.IsChecked == true;
             OverwriteCheck.Content = purchase ? "Предлагать замену закупочной цены" :
                 work ? "Предлагать замену расценок СМР" : "Предлагать замену цены клиента";
@@ -313,7 +319,8 @@ public partial class RateTransferDialog : Window
         (!original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id) ||
             OwnedPurchaseMode && (!original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id) ||
                 original.NeedsSupplierSwitch(row.Source.Id,target.Id) && row.SupplierChange is null &&
-                    !original.KeepsReviewedSupplier(row, OverwriteCheck.IsChecked == true) ||
+                    (!PreservePurchaseSuppliers || row.HasChanges) &&
+                    !original.KeepsReviewedSupplier(row, OverwriteCheck.IsChecked == true, PreservePurchaseSuppliers) ||
                 row.Changes.Length==0 && row.SupplierChange is not null && !original.HasOwnedSupplierOnlyPair(row.Source.Id,target.Id)) ||
             _fields is [RateFields.Price] && !original.HasOwnedCustomerPriceFormulaPair(row.Source.Id,target.Id));
 
@@ -322,7 +329,7 @@ public partial class RateTransferDialog : Window
         var allRows = _data is null
             ? new List<TransferRow>()
             : RateTransfer.MakePreview(_data, _fields, OverwriteCheck.IsChecked == true,
-                _manual, _owned is null ? _excluded : null, _allowZero);
+                _manual, _owned is null ? _excluded : null, _allowZero, includeSuppliers: !PreservePurchaseSuppliers);
         _rows = allRows;
         bool NeedsReview(TransferRow row) => !_excluded.Contains(row.Source.Id) &&
             (OwnedPairUnavailable(row) || RateTransfer.NeedsReview(row.Status) || row.ZeroReview);
@@ -631,6 +638,7 @@ public partial class RateTransferDialog : Window
         var overwrite = OverwriteCheck.IsChecked == true;
         var work = SmrCheck.IsChecked == true;
         var purchase = OwnedPurchaseMode;
+        var preserveSuppliers = PreservePurchaseSuppliers;
         var native = reviewed.Rows[target.Id];
         var replacing = row.Changes.Any(c => c.Field switch
         {
@@ -641,7 +649,7 @@ public partial class RateTransferDialog : Window
         });
         var replaceFilled = replacing && overwrite && (work || purchase || native.Price != 0d);
         var replaceZero = !work && !purchase && native.Price == 0d && (overwrite || _allowZero.Contains(row.Source.Id));
-        var keepsSupplier = purchase && reviewed.KeepsReviewedSupplier(row, overwrite);
+        var keepsSupplier = purchase && reviewed.KeepsReviewedSupplier(row, overwrite, preserveSuppliers);
         if (replacing || row.SupplierChange is not null || keepsSupplier || !row.Exact || reviewed.SourceObject != reviewed.TargetObject)
         {
             if (replacing && !replaceFilled && !replaceZero) return;
@@ -671,7 +679,7 @@ public partial class RateTransferDialog : Window
         }
         await SubmitOwnedAsync(owned, reviewed, generation, row, () => purchase
             ? reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes, row.SupplierChange)], overwrite,
-                Guid.NewGuid(), owned.Session, manual)
+                Guid.NewGuid(), owned.Session, manual, preserveSuppliers)
             : work
             ? reviewed.PrepareSingleWorkRates(row.Source.Id, target.Id, row.Changes, replaceFilled,
                 Guid.NewGuid(), owned.Session, manualChoice: manual)
@@ -687,6 +695,7 @@ public partial class RateTransferDialog : Window
         var work = SmrCheck.IsChecked == true;
         var purchase = OwnedPurchaseMode;
         var overwrite = OverwriteCheck.IsChecked == true;
+        var preserveSuppliers = PreservePurchaseSuppliers;
         var manual = new Dictionary<int, int>(_manual);
         if (selection.Length < 2 || selection.Length != PreviewGrid.SelectedItems.Count ||
             !owned.Ready() || !owned.SourceCurrent(sourceId) ||
@@ -721,7 +730,7 @@ public partial class RateTransferDialog : Window
         }
         var values = selection.Sum(row => row.Changes.Length);
         var supplierChanges=selection.Count(row=>row.SupplierChange is not null);
-        var keptSuppliers = purchase ? selection.Count(row => reviewed.KeepsReviewedSupplier(row, overwrite)) : 0;
+        var keptSuppliers = purchase ? selection.Count(row => reviewed.KeepsReviewedSupplier(row, overwrite, preserveSuppliers)) : 0;
         var formulas=selection.Sum(row=>row.Changes.Count(c=>reviewed.HasTargetRateFormula(row.Target!.Id,c.Field)));
         if (MessageBox.Show(this,
                 (reviewed.SourceObject != reviewed.TargetObject ? CrossObjectCaption(reviewed) :
@@ -740,7 +749,7 @@ public partial class RateTransferDialog : Window
             return;
         }
         await SubmitOwnedAsync(owned, reviewed, generation, selection[0], () => purchase
-            ? reviewed.PreparePurchaseRates(chosen, overwrite, Guid.NewGuid(), owned.Session, manual)
+            ? reviewed.PreparePurchaseRates(chosen, overwrite, Guid.NewGuid(), owned.Session, manual, preserveSuppliers)
             : reviewed.PrepareBatch(chosen, work, zero, overwrite, Guid.NewGuid(), owned.Session, manual),
             SelectionCurrent);
     }

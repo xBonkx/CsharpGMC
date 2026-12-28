@@ -219,6 +219,64 @@ public sealed class RetainedProcurementRateTests
         var ambiguous=Assert.Single(RateTransfer.MakePreview(sameName.Data,[RateFields.PurchasePrice],false));
         Assert.False(sameName.KeepsReviewedSupplier(ambiguous,false));
         Assert.Throws<SqlWriteDependencyException>(()=>Prepare(sameName));
+        Assert.False(sameName.KeepsReviewedSupplier(ambiguous,true,preserveSuppliers:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>sameName.PreparePurchaseRates([new(11,21,ambiguous.Changes)],true,Guid.NewGuid(),_session,preserveSuppliers:true));
+    }
+
+    [Theory]
+    [InlineData(true,18L)]
+    [InlineData(true,null)]
+    [InlineData(false,null)]
+    public void ExplicitPriceOnlyReplacesPlanWithoutAssigningOrChangingSupplier(bool existing,long? assigned)
+    {
+        var s=Row(true,true,17);
+        var t=Row(false,existing,assigned) with {PurchasePrice=8.125d,
+            Formulas=""" { "qty":"=1+1", "purchase_price":"=65/8" } """, PlanCreationForm=existing?null:"kp"};
+        if(existing)t=t with {RetainedPlan=t.RetainedPlan! with {SupplierName=assigned.HasValue?"Другой":null,
+            FactPrice=13.5d,HistoryProof=new string('a',64)}};
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a,SqlServerRateTransfer.NativeRateRow b) =>
+            Snapshot(a,b,supplierTouchSlot:true,targetCompany:7);
+        var before=Observe(s,t);
+        var combined=Assert.Single(RateTransfer.MakePreview(before.Data,[RateFields.PurchasePrice],overwrite:true));
+        Assert.NotNull(combined.SupplierChange);
+        var pair=Assert.Single(RateTransfer.MakePreview(before.Data,[RateFields.PurchasePrice],overwrite:true,includeSuppliers:false));
+        Assert.Null(pair.SupplierChange);
+        Assert.Equal((RateFields.PurchasePrice,17.25m),Assert.Single(pair.Changes));
+        Assert.False(before.KeepsReviewedSupplier(pair,true));
+        Assert.True(before.KeepsReviewedSupplier(pair,true,preserveSuppliers:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>before.PreparePurchaseRates([new(11,21,pair.Changes)],true,Guid.NewGuid(),_session));
+        Assert.Throws<SqlWriteDependencyException>(()=>before.PreparePurchaseRates([new(11,21,pair.Changes,combined.SupplierChange)],true,Guid.NewGuid(),_session,preserveSuppliers:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>before.PreparePurchaseRates([new(11,21,pair.Changes)],false,Guid.NewGuid(),_session,preserveSuppliers:true));
+        var cmd=before.PreparePurchaseRates([new(11,21,pair.Changes)],true,Guid.NewGuid(),_session,preserveSuppliers:true);
+        Assert.Equal(new[]{"formula_purchase_price","purchase_price"},cmd.Intent.Changes.Select(c=>c.Target.Field).OrderBy(f=>f).ToArray());
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal(SqlWriteEntity.Position,c.Target.Entity));
+        cmd.RequireCurrent(before);
+        var afterRow=t with{PurchasePrice=17.25d,Formulas=(string?)SqlFormulaKeyEvidence.Patch(SqlWriteValue.From(t.Formulas),"purchase_price",
+            SqlFormulaKeyEvidence.Read(SqlWriteValue.From(t.Formulas),"purchase_price"),SqlWriteValue.From(null)).Value};
+        var after=Observe(s,afterRow);var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after));
+        Assert.Null(receipt.GeneratedIdentity);
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,afterRow}}));
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        undo.RequireCurrent(after);
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before));
+        Assert.True(undo.MatchesTargetReadbackRows(undone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,t}}));
+        var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
+        redo.RequireCurrent(before);Assert.Equal(2,redo.RequireResult(before,after).Length);
+        // A newly assigned supplier or a newly created procurement row is a
+        // peer mutation, even when the recipient price itself is unchanged.
+        var peer=afterRow with {Supplier=19,ProcurementId=existing?t.ProcurementId:999,UpdatedAt=Stamp,UpdatedBy="peer",
+            RetainedPlan=new("Шкаф","Peer")};
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(before,Observe(s,peer)));
+        Assert.False(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,peer}}));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(s,peer)));
+        if(existing)
+        {
+            var drift=afterRow with {RetainedPlan=afterRow.RetainedPlan! with{FactPrice=14.5d}};
+            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(s,drift)));
+        }
+        var equal=Assert.Single(RateTransfer.MakePreview(after.Data,[RateFields.PurchasePrice],overwrite:true,includeSuppliers:false));
+        Assert.False(equal.HasChanges);Assert.Null(equal.SupplierChange);
+        Assert.Throws<SqlWriteDependencyException>(()=>after.PreparePurchaseRates([new(11,21,equal.Changes)],true,Guid.NewGuid(),_session,preserveSuppliers:true));
     }
 
     [Fact]
@@ -253,24 +311,27 @@ public sealed class RetainedProcurementRateTests
         Assert.Contains("FactPrice",System.Text.Json.JsonSerializer.Serialize(cleanPlan with {FactPrice=0d}));
     }
 
-    [Fact]
-    public void RetainedBatchChecksEveryPlanAndCannotPublishOrUndoHalfOfIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RetainedBatchChecksEveryPlanAndCannotPublishOrUndoHalfOfIt(bool pricesOnly)
     {
-        var s=Row(true,true,17); var t=Row(false,true,17);
+        var s=Row(true,true,17); var t=Row(false,true,pricesOnly?18:17);
+        if(pricesOnly)t=t with {PurchasePrice=8d,RetainedPlan=t.RetainedPlan! with{SupplierName="Другой",FactPrice=12d}};
         var s2=s with { Id=12,ProcurementId=112,RetainedPlan=new("Муфта","Завод") };
-        var t2=t with { Id=22,ProcurementId=122,RetainedPlan=new("Муфта","Завод") };
+        var t2=t with { Id=22,ProcurementId=122,RetainedPlan=t.RetainedPlan! with{ItemName="Муфта"} };
         SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a,SqlServerRateTransfer.NativeRateRow b)
         {
-            var basis=Snapshot(s,a); var source=basis.Data.Source; var target=basis.Data.Target;
+            var basis=Snapshot(s,a,supplierTouchSlot:pricesOnly); var source=basis.Data.Source; var target=basis.Data.Target;
             RateRow Second(RateRow first,SqlServerRateTransfer.NativeRateRow n) => first with {
                 Id=(int)n.Id,Lineage=(int)n.Id,Name="Муфта", Prices=[null,null,(decimal?)n.PurchasePrice,null] };
             return new(Nonce,_epoch,new(source with { Rows=[source.Rows[0],Second(source.Rows[0],s2)] },
                 target with { Rows=[target.Rows[0],Second(target.Rows[0],b)] },[]),true,
-                [s,s2,a,b],101,202,reviewedObjects:new(101,202));
+                [s,s2,a,b],101,202,reviewedObjects:new(101,202),supplierTouchSlot:pricesOnly);
         }
         var before=Observe(t,t2);
         var cmd=before.PreparePurchaseRates([new(11,21,[(RateFields.PurchasePrice,17.25m)]),
-            new(12,22,[(RateFields.PurchasePrice,17.25m)])],false,Guid.NewGuid(),_session);
+            new(12,22,[(RateFields.PurchasePrice,17.25m)])],pricesOnly,Guid.NewGuid(),_session,preserveSuppliers:pricesOnly);
         Assert.Equal(2,cmd.Intent.Changes.Count); Assert.Equal(cmd.Intent.OperationId,cmd.Intent.AtomicGroupId);
         var post1=t with { PurchasePrice=17.25d }; var post2=t2 with { PurchasePrice=17.25d };
         var after=Observe(post1,post2);

@@ -121,7 +121,7 @@ public static class RateTransfer
     /// <summary>Сопоставление строк источника и приёмника (rate_transfer.make_preview).</summary>
     public static List<TransferRow> MakePreview(TransferData data, IReadOnlyList<int> fields,
         bool overwrite, IReadOnlyDictionary<int, int>? manual = null,
-        IReadOnlySet<int>? excluded = null, IReadOnlySet<int>? allowZero = null)
+        IReadOnlySet<int>? excluded = null, IReadOnlySet<int>? allowZero = null, bool includeSuppliers = true)
     {
         manual ??= new Dictionary<int, int>();
         excluded ??= ImmutableHashSet<int>.Empty;
@@ -253,7 +253,7 @@ public static class RateTransfer
                 changes.Add((field, proposed!.Value));
             }
             // The supplier belongs to the purchase price. Empty source names never erase a supplier.
-            var supplierChange = fields.Contains(RateFields.PurchasePrice)
+            var supplierChange = includeSuppliers && fields.Contains(RateFields.PurchasePrice)
                 && HasRate(row, RateFields.PurchasePrice)
                 && !EstimateStatistics.IsWorkName(chosen.Name)
                 && !string.IsNullOrWhiteSpace(row.Supplier)

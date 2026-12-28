@@ -82,7 +82,8 @@ internal static class RateTransferDialogChecks
         }
         finally { dialog.Close(); }
         CheckOwnedPreviewAndHandoff(showOnIsolatedDesktop);
-        CheckOtherSupplierPriceOnly(showOnIsolatedDesktop);
+        CheckOtherSupplierPriceOnly(showOnIsolatedDesktop,false);
+        CheckOtherSupplierPriceOnly(showOnIsolatedDesktop,true);
     }
 
     private static void CheckOwnedPreviewAndHandoff(bool show)
@@ -180,39 +181,51 @@ internal static class RateTransferDialogChecks
         finally { dialog.Close(); }
     }
 
-    private static void CheckOtherSupplierPriceOnly(bool show)
+    private static void CheckOtherSupplierPriceOnly(bool show,bool replace)
     {
         var session = Guid.NewGuid();
         static SqlServerRateTransfer.NativeRateRow Native(int owner,int id,long supplier,string label,double? price) =>
             new(owner,id,null,null,price,null,null,id+100,supplier,new DateTime(2026,1,1),"test",id+1000,null,null,true,
                 new("Кран",label), PurchaseQuantityNative:SqlWriteValue.From(1d));
         var s=Native(1,11,17,"Завод",10d);
-        var t=Native(2,21,18,"Снаб",null);
+        var t=Native(2,21,18,"Снаб",replace?5d:null);
         static RateDocument Document(SqlServerRateTransfer.NativeRateRow r) => new(r.Owner,"КП",r.Owner,(false,0),0,
             [new RateRow((int)r.Id,(int)r.Id,"Кран","","шт",["ОВ"],"",null,"",null,1,[null,null,(decimal?)r.PurchasePrice,null],"")
                 {SupplierId=r.Supplier}]);
         var data=SqlServerRateTransfer.WithNativeSupplierNames(new(Document(s),Document(t),[]),[s,t]);
         var snapshot=new SqlServerRateTransfer.OwnedOriginal("11111111111111111111111111111111",Guid.NewGuid(),data,true,
             [s,t],100,200,targetCompany:7,reviewedObjects:new(100,200),supplierTouchSlot:true);
-        var submitted=0;
+        var submitted=0;var captures=0;
         var dialog=new RateTransferDialog(2,200,"КП",[(1,100,"Источник")],
             new(session,()=>true,id=>id==1,(id,material,purchase)=>
             {
                 Require(id==1&&material&&purchase,"Expected native purchase preview of selected foreign donor");
-                return Task.FromResult(snapshot);
+                captures++;return Task.FromResult(snapshot);
             },command=>
             {
-                Require(command.Intent.Changes is [{ Target: { Id:21,Field:"purchase_price" } }],"Only the recipient's missing price may change");
+                Require(command.Intent.Changes is [{ Target: { Id:21,Field:"purchase_price" } } change]&&
+                    change.Expected.MatchesNative(replace?5d:null)&&change.Desired.MatchesNative(10d),"Only the reviewed recipient's price may change");
                 submitted++; return Task.CompletedTask;
             }));
         void Prepare()
         {
             dialog.AllObjects.IsChecked=true; dialog.SourceCombo.SelectedIndex=1; dialog.MaterialsCheck.IsChecked=true;
+            dialog.OverwriteCheck.IsChecked=replace;
+            if(replace&&!show)dialog.KeepSuppliersCheck.IsChecked=true;
             dialog.CheckButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             dialog.PreviewGrid.SelectedIndex=0;
-            Require(dialog.OverwriteCheck.IsChecked!=true && dialog.ApplyButton.IsEnabled &&
+            if(replace&&show)
+            {
+                Require(dialog.KeepSuppliersCheck.IsVisible&&dialog.KeepSuppliersCheck.IsChecked!=true&&
+                    dialog.PreviewGrid.SelectedItem is RatePreviewRow{Row.SupplierChange:not null},"Combined purchase mode remains the default");
+                dialog.KeepSuppliersCheck.IsChecked=true;
+                Require(captures==1&&!dialog.ApplyButton.IsEnabled&&dialog.PreviewGrid.SelectedItems.Count==0,
+                    "Explicit mode must replace the preview without a second capture or implicit selection");
+                dialog.PreviewGrid.SelectedIndex=0;
+            }
+            Require(dialog.OverwriteCheck.IsChecked==replace && dialog.ApplyButton.IsEnabled && captures==1&&
                 dialog.PreviewGrid.SelectedItem is RatePreviewRow { Row.SupplierChange:null,Row.Changes.Length:1 },
-                "Existing foreign supplier must not block filling only the blank plan price");
+                "Existing foreign supplier must not block the reviewed price-only transfer");
         }
         try
         {

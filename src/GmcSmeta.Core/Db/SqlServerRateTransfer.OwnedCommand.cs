@@ -65,20 +65,20 @@ public static partial class SqlServerRateTransfer
         internal bool NeedsSupplierSwitch(int donorId,int recipientId) => Rows.TryGetValue(donorId,out var donor) &&
             Rows.TryGetValue(recipientId,out var recipient) && donor.Supplier is >0 && donor.Supplier!=recipient.Supplier;
 
-        // Fill a missing plan price without replacing an already assigned supplier,
-        // exactly as the stock preview specifies with overwrite off. Both real
-        // identities and captions must be visible; equal labels on different IDs
-        // never implicitly authorize either a switch or a retained assignment.
-        internal bool KeepsReviewedSupplier(TransferRow pair, bool overwrite) =>
-            !overwrite && pair.SupplierChange is null && pair.Target is { } target &&
+        // Stock fill-blank behavior, or the explicit price-only mode even
+        // during replacement. Retain the exact native purchase assignment (or
+        // its proved absence); a caption alone never identifies a supplier.
+        internal bool KeepsReviewedSupplier(TransferRow pair, bool overwrite, bool preserveSuppliers = false) =>
+            pair.SupplierChange is null && pair.Target is { } target &&
             pair.Changes.Length == 1 && pair.Changes[0].Field == RateFields.PurchasePrice &&
             Rows.TryGetValue(pair.Source.Id, out var from) && Rows.TryGetValue(target.Id, out var to) &&
-            from.Supplier is > 0 && to.Supplier is > 0 && from.Supplier != to.Supplier &&
+            from.Supplier is > 0 && from.Supplier != to.Supplier &&
             from.Supplier == pair.Source.SupplierId && to.Supplier == target.SupplierId &&
-            to.PurchasePrice is null && target.Rate(RateFields.PurchasePrice) is null &&
-            !string.IsNullOrWhiteSpace(pair.Source.Supplier) && !string.IsNullOrWhiteSpace(target.Supplier) &&
-            from.RetainedPlan?.SupplierName == pair.Source.Supplier && to.RetainedPlan?.SupplierName == target.Supplier &&
-            pair.Source.Supplier != target.Supplier;
+            (preserveSuppliers || !overwrite && to.Supplier is > 0 && to.PurchasePrice is null && target.Rate(RateFields.PurchasePrice) is null) &&
+            !string.IsNullOrWhiteSpace(pair.Source.Supplier) && from.RetainedPlan?.SupplierName == pair.Source.Supplier &&
+            (to.Supplier is > 0 ? !string.IsNullOrWhiteSpace(target.Supplier) && to.RetainedPlan?.SupplierName == target.Supplier &&
+                pair.Source.Supplier != target.Supplier : preserveSuppliers && to.Supplier is null && target.Supplier.Length==0 &&
+                to.RetainedPlan?.SupplierName is null);
 
         internal bool HasOwnedSupplierOnlyPair(int donorId,int recipientId)
         {
@@ -169,16 +169,16 @@ public static partial class SqlServerRateTransfer
         }
 
         internal OwnedCommand PreparePurchaseRates(IReadOnlyList<RateSelection> selection, bool replaceConfirmed,
-            Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice = null)
+            Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice = null, bool preserveSuppliers = false)
         {
             if (selection.Any(s => s.Reviewed is null || s.Reviewed.Count==0 && s.ReviewedSupplier is null ||
                 !HasOwnedPurchaseRatePair(s.DonorId, s.RecipientId)))
                 throw new SqlWriteDependencyException("Закупочная цена требует проверенного плана без счёта, движения и акта, с проверяемыми формулами. При наличии фактической цены поставщик не меняется. Назначение поставщика требует чистого плана либо обычной пустой позиции и защищённой квитанции.");
-            return PrepareRates(selection, [RateFields.PurchasePrice], null, replaceConfirmed, operation, session, manualChoice);
+            return PrepareRates(selection, [RateFields.PurchasePrice], null, replaceConfirmed, operation, session, manualChoice, preserveSuppliers);
         }
 
         private OwnedCommand PrepareRates(IReadOnlyList<RateSelection> selection, int[] fields, IReadOnlySet<int>? zeroConfirmed,
-            bool replaceConfirmed, Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice)
+            bool replaceConfirmed, Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice, bool preserveSuppliers = false)
         {
             if (selection.Count is < 1 or > MaxReadRows || selection.Select(s => s.DonorId).Distinct().Count() != selection.Count ||
                 selection.Select(s => s.RecipientId).Distinct().Count() != selection.Count ||
@@ -197,7 +197,7 @@ public static partial class SqlServerRateTransfer
             // Re-evaluate the exact manual choice on the whole match set;
             // hiding another claimant cannot authorize a different recipient.
             var pairs = RateTransfer.MakePreview(Data, fields, overwrite: replaceConfirmed, manual: manualChoice,
-                allowZero: zeroConfirmed).ToDictionary(r => r.Source.Id);
+                allowZero: zeroConfirmed, includeSuppliers: !preserveSuppliers).ToDictionary(r => r.Source.Id);
             var changes = new List<SqlWriteChange>(selection.Count);
             var dependencies=new List<SqlWriteExpectation>();
             var fromFormula = false;
@@ -215,7 +215,7 @@ public static partial class SqlServerRateTransfer
                 if (fields is [RateFields.PurchasePrice] && (!SamePlanDisplay(donor,pair.Source) || !SamePlanDisplay(recipient,pair.Target!)))
                     throw new SqlWriteDependencyException("Изменились закупочное наименование или поставщик. Повторите предпросмотр.");
                 if(fields is [RateFields.PurchasePrice] && NeedsSupplierSwitch(donorId,recipientId) &&
-                    !KeepsReviewedSupplier(pair, replaceConfirmed))
+                    !KeepsReviewedSupplier(pair, replaceConfirmed, preserveSuppliers))
                 {
                     if(!SupplierTouchSlot || pair.SupplierChange is null ||
                         pair.Changes.Length==0 && !HasOwnedSupplierOnlyPair(donorId,recipientId) ||
