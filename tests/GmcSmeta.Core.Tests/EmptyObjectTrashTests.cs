@@ -122,6 +122,25 @@ public sealed class EmptyObjectTrashTests
     }
 
     [Fact]
+    public void TerminalExternalReferenceAndMalformedArchiveAreKnownProofFailuresNotTransportErrors()
+    {
+        using var root=JsonDocument.Parse("{\"objects\":[{\"id\":24}]}");
+        var scope=TrashDependencyScope.FromSnapshot(root.RootElement);
+        Assert.True(SqlServerTrash.MatchExternalTrashPayload(scope,"{\"ObjectId\":24}",typedDependency:true));
+        Assert.False(SqlServerTrash.MatchExternalTrashPayload(scope,"{\"ObjectId\":25}",typedDependency:true));
+        Assert.IsType<SqlWriteDependencyException>(SqlServerTrash.TrashExternalReferenceFailure("known link",typedDependency:true));
+        Assert.IsType<InvalidOperationException>(SqlServerTrash.TrashExternalReferenceFailure("known link",typedDependency:false));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.MatchExternalTrashPayload(scope,"{",typedDependency:true));
+        Assert.ThrowsAny<JsonException>(()=>SqlServerTrash.MatchExternalTrashPayload(scope,"{",typedDependency:false));
+        var helper=Source("SqlServerTrash.EmptyObject.cs");
+        Assert.Contains("typedDependency:true",helper);
+        var shared=Source("TrashExternalDependencies.cs");
+        Assert.Contains("catch(JsonException error) when(typedDependency)",shared);
+        Assert.Contains("throw new TimeoutException",shared);
+        Assert.DoesNotContain("catch(SqlException",shared);
+    }
+
+    [Fact]
     public void AdministrativeDdlAndRestoreRefusalAddressFixedNativeOwnersOnly()
     {
         Assert.Equal(new[]{"access_lists","shipments","metal_entries"},SqlEmptyFolderTrashRanges.Preparable.Select(s=>s.Table));

@@ -109,7 +109,7 @@ public static partial class SqlServerTrash
     }
 
     private static HashSet<(string Table, long Id)> RequireNoExternalDependencies(
-        SqlConnection conn, SqlTransaction tx, JsonElement snapshot)
+        SqlConnection conn, SqlTransaction tx, JsonElement snapshot,bool typedDependency=false)
     {
         var verified = new HashSet<(string Table, long Id)>();
         // Under the scoped READ COMMITTED writer, retain shared protection
@@ -142,7 +142,7 @@ public static partial class SqlServerTrash
                 if (reader.NextResult()) throw new InvalidDataException("Неоднозначный результат проверки справочника.");
                 foreach (var id in batch)
                     if (!verified.Contains((table, id)))
-                        throw new InvalidOperationException($"Отсутствует {label} (ID {id}). Удаление или восстановление отменено.");
+                        throw TrashExternalReferenceFailure($"Отсутствует {label} (ID {id}). Удаление или восстановление отменено.",typedDependency);
             }
         }
         var scope = TrashDependencyScope.FromSnapshot(snapshot);
@@ -186,7 +186,7 @@ public static partial class SqlServerTrash
             // This native BIGINT is the whole relation: one matching row proves a dependency.
             // Return 0/1 rows, retaining HOLDLOCK; without a leading index SQL may still scan.
             // JSON archives and any nonstandard column shape retain the complete decoder.
-            RequireNoExternalDependencyRows(conn,tx,scope,table,nativeOwner," WITH (HOLDLOCK)");
+            RequireNoExternalDependencyRows(conn,tx,scope,table,nativeOwner," WITH (HOLDLOCK)",typedDependency:typedDependency);
         }
         return verified;
     }
@@ -210,8 +210,22 @@ public static partial class SqlServerTrash
         { throw new SqlWriteDependencyException("Отмена копии КП: не подтверждено отсутствие связей с письмами. " + error.Message); }
     }
 
+    internal static InvalidOperationException TrashExternalReferenceFailure(string message,bool typedDependency)=>
+        typedDependency ? new SqlWriteDependencyException(message) : new InvalidOperationException(message);
+
+    internal static bool MatchExternalTrashPayload(TrashDependencyScope scope,string payload,bool typedDependency)
+    {
+        try { return scope.MatchesPayload(payload); }
+        catch(JsonException error) when(typedDependency)
+        {
+            // A malformed saved archive is a known failed dependency proof;
+            // this translates no SQL operation, timeout, or unknown COMMIT.
+            throw new SqlWriteDependencyException("Некорректный архивный JSON: "+error.Message);
+        }
+    }
+
     private static void RequireNoExternalDependencyRows(SqlConnection conn,SqlTransaction tx,
-        TrashDependencyScope scope,DependencyTable table,long? nativeOwner,string hint,string order="")
+        TrashDependencyScope scope,DependencyTable table,long? nativeOwner,string hint,string order="",bool typedDependency=false)
     {
         using var check = new SqlCommand(nativeOwner.HasValue
             ? $"SELECT TOP(1) object_id FROM dbo.[{table.Name}]{hint} WHERE object_id=@owner"
@@ -229,11 +243,11 @@ public static partial class SqlServerTrash
             {
                 if (reader.IsDBNull(table.PayloadIndex))
                     throw new InvalidDataException("Отсутствует архивный JSON: " + table.Label);
-                referenced = scope.MatchesPayload(reader.GetString(table.PayloadIndex));
+                referenced = MatchExternalTrashPayload(scope,reader.GetString(table.PayloadIndex),typedDependency);
             }
             if (referenced)
-                throw new InvalidOperationException("Есть связанные записи: " + table.Label +
-                    ". Удаление или восстановление со сменой ID требует отдельной процедуры.");
+                throw TrashExternalReferenceFailure("Есть связанные записи: " + table.Label +
+                    ". Удаление или восстановление со сменой ID требует отдельной процедуры.",typedDependency);
         }
     }
 }

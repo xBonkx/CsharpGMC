@@ -69,7 +69,9 @@ internal static class SqlEmptyFolderTrashRanges
         var root=locked?" WITH(UPDLOCK,HOLDLOCK,FORCESEEK)":"";
         var owner=present?$"EXISTS(SELECT 1 FROM dbo.objects{root} WHERE id=@id AND archived=0 AND archived_on IS NULL AND (form IS NULL OR DATALENGTH(form)=0))":
             $"NOT EXISTS(SELECT 1 FROM dbo.objects{hint} WHERE id=@id)";
-        // Escape the underscores in the semantic key; SQL-native collation must catch aliases.
+        // The domain reader ReadMeta uses the same canonical OpeningKey and native SQL
+        // equality. On BIN2 noncanonical case is not a resolved key; on CI the native
+        // range includes collation aliases. Never impose a second collation/whole-meta scan.
         return "SELECT CONVERT(bit,CASE WHEN "+owner+string.Concat(Owners.Select(t=>
             $" AND NOT EXISTS(SELECT 1 FROM dbo.[{t}]{hint} WHERE object_id=@id)"))+
             $" AND NOT EXISTS(SELECT 1 FROM dbo.meta{hint} WHERE [key] LIKE @opening ESCAPE N'~') THEN 1 ELSE 0 END);";
