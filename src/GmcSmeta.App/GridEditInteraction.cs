@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -67,14 +68,33 @@ internal static class GridEditInteraction
     private static InputPhaseObservation? InputObservation(DataGrid grid)=>
         _inputPhaseObservation is {} observation&&ReferenceEquals(observation.Grid,grid)?observation:null;
 
-    internal static IDisposable? MeasureInputPhase(DataGrid grid,string phase)=>
-        InputObservation(grid) is {} observation?new InputPhaseTiming(observation,phase):null;
+    internal static IDisposable? MeasureInputPhase(DataGrid grid,string phase)
+    {
+        var observed=InputObservation(grid) is {} observation?new InputPhaseTiming(observation,phase):null;
+        if(!StartupTrace.LiveInputEnabled || StartupTrace.LiveSequence==0 && phase=="kp_viewport_layout_updated")return observed;
+        var live=CellInputPhase(grid,phase) is {} marker?StartupTrace.LiveMeasure(marker):null;
+        return Pair(observed,live);
+    }
 
     // Row presentation is called synchronously within this measured Enter.
     // Record nested work on the observed EstimateGrid's dispatcher; a row
     // model does not itself know the grid. No observer means no clock/scope.
-    internal static IDisposable? MeasureEstimateRowInputPhase(string phase)=>
-        _inputPhaseObservation is {Grid.Name:"EstimateGrid"} observation?new InputPhaseTiming(observation,phase):null;
+    internal static IDisposable? MeasureEstimateRowInputPhase(string phase)
+    {
+        var observed=_inputPhaseObservation is {Grid.Name:"EstimateGrid"} observation?new InputPhaseTiming(observation,phase):null;
+        return StartupTrace.LiveSequence==0?observed:Pair(observed,StartupTrace.LiveMeasure("ui_input_EstimateGrid_"+phase));
+    }
+
+    private sealed class LiveGesture
+    {
+        internal object? Item;
+        internal DataGridColumn? Column;
+        internal long Sequence;
+        internal bool Committed;
+    }
+    private static readonly ConditionalWeakTable<DataGrid,LiveGesture> LiveGestures=new();
+    private static IDisposable? Pair(IDisposable? first,IDisposable? second)=>
+        first is null?second:second is null?first:new PairedCommitTiming(first,second);
 
     private static void ApplyInputTemplate(DataGrid grid,ContentPresenter presenter,string applied,string current)
     {
@@ -87,7 +107,7 @@ internal static class GridEditInteraction
 
     // Only fixed table/phase names are recorded. With no opt-in trace directory
     // this does not allocate or log, even during rapid ordinary input.
-    private static string? CellInputPhase(DataGrid? grid, string phase) => StartupTrace.Enabled &&
+    private static string? CellInputPhase(DataGrid? grid, string phase) => (StartupTrace.Enabled || StartupTrace.LiveInputEnabled) &&
         grid?.Name is ("EstimateGrid" or "MaterialsGrid" or "SummaryGrid" or "TotalsGrid" or "ActGrid")
         ? $"ui_input_{grid.Name}_{phase}" : null;
 
@@ -96,11 +116,22 @@ internal static class GridEditInteraction
         if(e.EditAction!=DataGridEditAction.Commit||sender is not DataGrid grid)return null;
         // Observe the actual application CellEditEnding callback in the same
         // buffered native Enter sample, even with the CSV trace disabled.
+        IDisposable? bound=null;
+        if(StartupTrace.LiveInputEnabled && CellInputPhase(grid,"commit") is not null)
+        {
+            var gesture=LiveGestures.GetValue(grid,_=>new LiveGesture());
+            if(gesture.Sequence==0 || gesture.Committed || !ReferenceEquals(gesture.Item,e.Row.Item) || !ReferenceEquals(gesture.Column,e.Column))
+            {
+                gesture.Item=e.Row.Item;
+                gesture.Column=e.Column;
+                gesture.Sequence=StartupTrace.NewLiveSequence();
+            }
+            gesture.Committed=true;
+            bound=StartupTrace.BindLiveOperation(gesture.Sequence);
+        }
         var buffered=MeasureInputPhase(grid,"cell_commit_total");
-        var traced=CellInputPhase(grid,"commit") is {} phase?StartupTrace.MeasureElapsed(phase):null;
-        if(buffered is null)return traced;
-        if(traced is null)return buffered;
-        return new PairedCommitTiming(buffered,traced);
+        var traced=StartupTrace.Enabled && CellInputPhase(grid,"commit") is {} phase?StartupTrace.MeasureElapsed(phase):null;
+        return Pair(Pair(buffered,traced),bound);
     }
 
     private sealed class PairedCommitTiming(IDisposable buffered,IDisposable traced):IDisposable
@@ -114,7 +145,18 @@ internal static class GridEditInteraction
 
     private static void TraceCellInput(DataGrid? grid, string phase)
     {
-        if (CellInputPhase(grid, phase) is { } marker) StartupTrace.Mark(marker);
+        if (CellInputPhase(grid, phase) is not {} marker) return;
+        StartupTrace.Mark(marker);
+        if (!StartupTrace.LiveInputEnabled || grid is null) return;
+        var gesture=LiveGestures.GetValue(grid,_=>new LiveGesture());
+        if(phase=="enter")
+        {
+            gesture.Item=grid.CurrentCell.Item;
+            gesture.Column=grid.CurrentCell.Column;
+            gesture.Sequence=StartupTrace.NewLiveSequence();
+            gesture.Committed=false;
+        }
+        StartupTrace.LiveMark(marker,gesture.Sequence);
     }
 
     private static void PasteIntoFinancialCell(object sender, KeyEventArgs e)
@@ -122,10 +164,11 @@ internal static class GridEditInteraction
         if (!e.Handled && sender is DataGrid waiting && e.Key is (Key.Back or Key.Enter or Key.Escape) &&
             EstimateView.HandleWaitingKey(waiting,e.Key))
         {
+            TraceCellInput(waiting,"waiting_key_handled");
             e.Handled=true;
             return;
         }
-        if (StartupTrace.Enabled && e.Key is (Key.Enter or Key.Return) && sender is DataGrid entered &&
+        if ((StartupTrace.Enabled || StartupTrace.LiveInputEnabled) && e.Key is (Key.Enter or Key.Return) && sender is DataGrid entered &&
             EditingCellContent(entered) is not null)
             TraceCellInput(entered, "enter");
         if (e.Handled || e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control ||
@@ -452,7 +495,7 @@ internal static class GridEditInteraction
                 return false;
             // Do not replace the first character or the '=' formula trigger.
             if (e.EditingEventArgs is not TextCompositionEventArgs) editor.SelectAll();
-            if (StartupTrace.Enabled && OwnsEdit() && editor.IsKeyboardFocusWithin)
+            if ((StartupTrace.Enabled || StartupTrace.LiveInputEnabled) && OwnsEdit() && editor.IsKeyboardFocusWithin)
                 TraceCellInput(grid, "editor_ready");
             return true;
         }

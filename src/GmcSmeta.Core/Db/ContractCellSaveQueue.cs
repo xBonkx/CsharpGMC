@@ -42,7 +42,8 @@ public sealed class ContractCellSaveQueue
     }
 
     private sealed record Entry(Edit? Edit, TaskCompletionSource<Receipt> Completion,
-        OrderedWriteGate.Ticket? Reservation, SqlWritePreparedCommand? Command = null, Func<bool>? VerifiedPredecessor = null)
+        OrderedWriteGate.Ticket? Reservation, SqlWritePreparedCommand? Command = null, Func<bool>? VerifiedPredecessor = null,
+        long LiveSequence = 0)
     {
         internal int PayloadBytes => Command?.Intent.EncodedPayloadBytes ?? 0;
     }
@@ -351,7 +352,14 @@ public sealed class ContractCellSaveQueue
             }
             var completion = new TaskCompletionSource<Receipt>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            _items.Enqueue(new Entry(edit, completion, reservation, command, verifiedPredecessor));
+            long live=0;
+            if(command is not null && StartupTrace.LiveInputEnabled)
+            {
+                live=StartupTrace.LiveSequence;
+                if(live==0)live=StartupTrace.NewLiveSequence();
+            }
+            _items.Enqueue(new Entry(edit, completion, reservation, command, verifiedPredecessor,live));
+            if(live!=0)StartupTrace.LiveMark("s01_queue_admitted",live);
             _outstanding++;
             _pendingPayloadBytes += bytes;
             _idle ??= new TaskCompletionSource<bool>(
@@ -453,6 +461,8 @@ public sealed class ContractCellSaveQueue
                 entry = _items.Dequeue();
             }
 
+            using var liveScope=StartupTrace.BindLiveOperation(entry.LiveSequence);
+            if(entry.LiveSequence!=0)StartupTrace.LiveMark("s01_queue_dequeued",entry.LiveSequence);
             Receipt receipt;
             try
             {
@@ -492,6 +502,8 @@ public sealed class ContractCellSaveQueue
                 };
             }
             previous = entry.Reservation;
+            if(entry.LiveSequence!=0)StartupTrace.LiveMark(receipt.UnknownCommit?"s01_queue_receipt_unknown":
+                receipt.Saved?"s01_queue_receipt_confirmed":"s01_queue_receipt_refused",entry.LiveSequence);
 
             lock (_sync)
             {
@@ -523,6 +535,7 @@ public sealed class ContractCellSaveQueue
                 {
                     while (_items.TryDequeue(out var skipped))
                     {
+                        if(skipped.LiveSequence!=0)StartupTrace.LiveMark("s01_queue_not_dispatched",skipped.LiveSequence);
                         _outstanding--;
                         _pendingPayloadBytes -= skipped.PayloadBytes;
                         skipped.Reservation?.Dispose();

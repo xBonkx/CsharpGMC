@@ -8,13 +8,13 @@ public partial class EstimateView
     // never emit document IDs, operation IDs, values, messages or credentials.
     // Repeated unchanged watchdog blockers are coalesced.
     private string? _lastRequiredReadbackBlock;
-    private bool RequiredReadbackTraceEnabled => StartupTrace.Enabled && _scopedReadNonce is not null &&
+    private bool RequiredReadbackTraceEnabled => (StartupTrace.Enabled || StartupTrace.LiveInputEnabled) && _scopedReadNonce is not null &&
         (_saveAwaitingReadback || _scopedConfirmedReadback is not null ||
             _scopedCellReadbacks.Count != 0 || _scopedStageReadbacks.Count != 0 || _scopedUnresolved is not null);
 
     private void TraceRequiredReadback(string phase,bool forced=false,bool coalesce=false)
     {
-        if(!StartupTrace.Enabled || !forced && !RequiredReadbackTraceEnabled)return;
+        if(!(StartupTrace.Enabled || StartupTrace.LiveInputEnabled) || !forced && !RequiredReadbackTraceEnabled)return;
         try
         {
             uint flags=0;
@@ -36,6 +36,7 @@ public partial class EstimateView
             if(coalesce && _lastRequiredReadbackBlock==diagnostic)return;
             _lastRequiredReadbackBlock=coalesce?diagnostic:null;
             StartupTrace.Mark(diagnostic);
+            StartupTrace.LiveMark(diagnostic);
         }
         catch(Exception)
         {

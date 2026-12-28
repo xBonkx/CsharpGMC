@@ -5,7 +5,7 @@ using System.IO;
 namespace GmcSmeta.Core;
 
 /// <summary>Opt-in, per-process startup trace. Only fixed phase names and timings; no SQL or credentials.</summary>
-public static class StartupTrace
+public static partial class StartupTrace
 {
     private static readonly string? DirectoryPath = Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR");
     private static readonly long Started = Stopwatch.GetTimestamp();
@@ -25,7 +25,11 @@ public static class StartupTrace
 
     public static void Mark(string phase)
     {
-        if (!Enabled) return;
+        if (!Enabled)
+        {
+            if (LiveInputEnabled && IsLiveOpeningPhase(phase)) LiveMark("live_ui_" + phase);
+            return;
+        }
         var timestamp = Stopwatch.GetTimestamp();
         try
         {
@@ -56,8 +60,10 @@ public static class StartupTrace
     private static long _operationSequence;
 
     public static IDisposable? BeginOperation() => Enabled ? new OperationScope() : null;
-    public static IDisposable? Measure(string phase) => Enabled ? new PhaseScope(phase, true) : null;
-    public static IDisposable? MeasureElapsed(string phase) => Enabled ? new PhaseScope(phase, false) : null;
+    public static IDisposable? Measure(string phase) => Enabled ? new PhaseScope(phase, true) :
+        LiveInputEnabled && IsLiveOpeningPhase(phase) ? LiveMeasure("live_ui_" + phase) : null;
+    public static IDisposable? MeasureElapsed(string phase) => Enabled ? new PhaseScope(phase, false) :
+        LiveInputEnabled && IsLiveOpeningPhase(phase) ? LiveMeasure("live_ui_" + phase) : null;
 
     // A long-lived FIFO consumer may carry a different ExecutionContext from
     // the submitting editor. Explicit probes use the same CSV and opaque
@@ -79,7 +85,7 @@ public static class StartupTrace
     private sealed class OperationScope : IDisposable
     {
         private readonly long _previous = Operation.Value;
-        public OperationScope() => Operation.Value = System.Threading.Interlocked.Increment(ref _operationSequence);
+        public OperationScope(long? sequence = null) => Operation.Value = sequence ?? System.Threading.Interlocked.Increment(ref _operationSequence);
         public void Dispose() => Operation.Value = _previous;
     }
 

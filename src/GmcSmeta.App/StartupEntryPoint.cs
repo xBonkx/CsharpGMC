@@ -178,6 +178,7 @@ internal static class StartupEntryPoint
             StartupTrace.Sample("app_resource_dictionary_counts",
                 app.Resources.Count, app.Resources.MergedDictionaries.Count);
         StartupTrace.Mark("app_run_begin");
+        StartupTrace.LiveMark("live_ui_session_start");
         return app.Run();
     }
 }

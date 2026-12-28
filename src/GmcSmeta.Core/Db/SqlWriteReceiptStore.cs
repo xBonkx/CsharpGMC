@@ -153,6 +153,7 @@ public static class SqlWriteReceiptStore
     private static void RecordExact(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent,
         SqlWriteReceipt receipt)
     {
+        using var timing = StartupTrace.LiveMeasure("s01_sql_journal_record");
         ArgumentNullException.ThrowIfNull(receipt);
         if (receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
             receipt.RequestFingerprint != intent.RequestFingerprint)
@@ -205,6 +206,7 @@ public static class SqlWriteReceiptStore
     private static void InsertTerminal(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, byte[]? receipt, byte[]? notification, byte[]? generatedIdentity = null)
     {
+        using var timing = StartupTrace.LiveMeasure("s01_sql_journal_insert_verify");
         if ((receipt is null) != (notification is null))
             throw new InvalidOperationException("Receipt and notification must both be present or both absent.");
         // Older fixtures and v1-only operations never reference the optional column.

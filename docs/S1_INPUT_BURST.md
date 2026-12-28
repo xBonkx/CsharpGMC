@@ -610,3 +610,17 @@ Company EstimateSame full 2–128: вместо искусственного lit
 Это устранение конкретной работы, а не утверждение измеренного времени WPF. Владелец проверяет на своей тестовой сборке; ещё необходима адресная публикация parent ACK и физический singleton в группировке. 13/28 остаются открыты.
 
 Проверки прохода: 191/191 адресных actual Core/source harness (121 SQL packet parity, 70 pending legacy m² row token), 12/12 статических width checks и 12/12 group checks; App Release 187 предупреждений / 0 ошибок. Product +204/−50. SQL live/WPF timing отдельно.
+
+
+### 28.12 · Лёгкая диагностика только тестовой сборки
+
+<a id="test-live-input-trace-2812"></a>
+Локальный тестовый ярлык передаёт `GMC_SMETA_TEST_DIAGNOSTICS_DIR` и точный 40-hex `GMC_SMETA_TEST_DIAGNOSTICS_SHA` после проверки установленного SHA/target. Обычный запуск/старый тяжёлый startup trace не меняются. Записаны timestamp, random process session, SHA, opaque local operation, fixed phase, monotonic ticks/duration и счётчик потерь. Имена документов/цен/позиций, raw SQL, credential и DB ID не записываются.
+
+`StartupTrace.LiveInput`: bounded channel 8192 (TryWrite, never wait), один фоновый writer, до 4×16384 строк с кольцевым overwrite в рамках сессии, flush на worker; никаких file/process/GC probes в UI. Live UI: Enter/ready/next, commit subphase, parent paint/width scan, выбранные opening timings, readback flags; FIFO: admission/dequeue/skipped/receipt, wait/prepare/open/combined lock+admission lookup/apply+journal+terminal/commit/reject/unknown, отдельно реальные split phases. Идентификатор действия только process-local, если неизвестен — 0/отдельный номер, не подменять им настоящую SQL квитанцию.
+
+Пользователь: обновить свежий main, перезапустить тестовый ярлык, воспроизвести задержку, сообщить вкладку/действие и примерное время. Отчёт читается локально из `Diagnostics/input-performance-*.csv`, без рабочей БД. Лаунчер уже проверен PowerShell AST и exact test target; запуск пользователем отдельно.
+
+Проверки fresh Core: 20/20 фактических проверок disabled/invalid env, SHA/session, fixed phase privacy, opaque correlation, duration/explicit 0, selected opening phases, bounded saturation/rotation, последнее событие; stress 200000 attempts, four files, 59643 retained rows, reported drop (expected). Не выдавать synthetic stress за живую скорость.
+
+App Release: 187 предупреждений / 0 ошибок; code +303/−40, тестовый harness отдельно. Live Windows trace ещё не создавался (владелец перезапустит тестовую сборку сам).

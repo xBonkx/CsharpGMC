@@ -57,6 +57,7 @@ public static class SqlWriteExecutor
     // the same immutable intent. This is not a second queue or a permission grant.
     internal static SqlWritePreparedCommand Prepare(SqlWriteIntent intent, ISqlWriteAdapter adapter)
     {
+        using var timing = StartupTrace.LiveMeasure("s01_sql_prepare_scope");
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(adapter);
         intent.RequireDurableTargets();
@@ -106,6 +107,7 @@ public static class SqlWriteExecutor
 
     internal static SqlWriteExecutionResult ExecutePrepared(string connectionString, SqlWritePreparedCommand prepared)
     {
+        using var timing = StartupTrace.LiveMeasure("s01_sql_execute_prepared");
         ArgumentNullException.ThrowIfNull(prepared);
         var intent = prepared.Intent;
         var adapter = prepared.Adapter;
@@ -158,11 +160,16 @@ public static class SqlWriteExecutor
         {
             if (prior.State != SqlWriteJournalState.NotRecorded)
             {
+                StartupTrace.LiveMark(prior.State == SqlWriteJournalState.Recorded
+                    ? "s01_sql_prior_recorded" : "s01_sql_prior_fenced");
                 if(prior.State==SqlWriteJournalState.Recorded && adapter is SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true} recorded)
                     prior=SqlWriteJournalResult.Recorded(recorded.HydrateRecordedStagedSummary(conn,tx,prior.Receipt!));
                 return (prior, prior.State == SqlWriteJournalState.Recorded);
             }
-            adapter.Validate(conn, tx, intent);
+            using (StartupTrace.LiveMeasure("s01_sql_adapter_validate")) adapter.Validate(conn, tx, intent);
+            // Many native adapters own their DML, journal and exact terminal
+            // read in one route. Time that real route rather than guessing SQL steps.
+            using var applyTiming = StartupTrace.LiveMeasure("s01_sql_adapter_apply_and_terminal");
             if(adapter is SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true} workbook)
                 return (SqlWriteJournalResult.Recorded(workbook.ApplyAndRecordStagedSummary(conn,tx,intent)),false);
             if (adapter is SqlEstimateIdentityCommand identity)
@@ -344,8 +351,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(shipmentHeader.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPositionOrderCommand { RequiresTerminalJournalProof:true } positionOrder)
                 return (SqlWriteJournalResult.Recorded(positionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
-            var receipt = adapter.Apply(conn, tx, intent);
+            SqlWriteReceipt receipt;
+            using (StartupTrace.LiveMeasure("s01_sql_adapter_apply")) receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            using var terminalTiming = StartupTrace.LiveMeasure("s01_sql_adapter_verify_terminal");
             if (adapter is SqlStageRenameCommand stageRename)
                 stageRename.VerifyTerminalRename(conn, tx);
             if (adapter is SqlAttachmentRegisterCommand attachmentRegister)
@@ -409,6 +418,7 @@ public static class SqlWriteExecutor
     private static SqlWriteExecutionResult ReconcileCore(string connectionString, SqlWriteIntent intent, string? schema32FixtureNonce,
         SqlMixedCellWriteCommand? stagedSummary=null)
     {
+        using var timing = StartupTrace.LiveMeasure("s01_sql_reconcile");
         ArgumentNullException.ThrowIfNull(intent);
         intent.RequireDurableTargets();
         if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind && !intent.NativeLetterDraft)
@@ -436,6 +446,7 @@ public static class SqlWriteExecutor
     private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
         Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null, SqlKpCopyCommand? kpCopy = null,SqlMixedCellWriteCommand? stagedSummary=null)
     {
+        using var timing = StartupTrace.LiveMeasure("s01_sql_transaction");
         // A direct prepared dispatch must not turn a copy into an ordinary writer.
         // Reconciliation remains an exact, journal-only route without a business adapter.
         if (!reconciling && intent.Kind == SqlKpCopyCommand.FixtureKind && kpCopy is null)
@@ -443,9 +454,12 @@ public static class SqlWriteExecutor
         if (kpCopy is not null && (reconciling || !kpCopy.OwnsIntent(intent) || kpCopy.FixtureNonce != schema32FixtureNonce ||
             !kpCopy.OwnsExecutionPlan(plan) || !SqlWriteProtocolAdmission.IsFixture32Kind(intent.Kind)))
             throw new InvalidOperationException("The exact KP copy execution is required.");
-        SqlWriteClientAdmission.RequireScopedPilot(connectionString);
-        if (schema32FixtureNonce is not null)
-            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, schema32FixtureNonce);
+        using (StartupTrace.LiveMeasure("s01_sql_client_admission"))
+        {
+            SqlWriteClientAdmission.RequireScopedPilot(connectionString);
+            if (schema32FixtureNonce is not null)
+                SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, schema32FixtureNonce);
+        }
 
         SqlConnection? conn = null;
         SqlTransaction? tx = null;
@@ -456,17 +470,26 @@ public static class SqlWriteExecutor
         var priorOutcomeUnknown = true;
         try
         {
-            conn = schema32FixtureNonce is null ? SqlServerDatabase.Open(connectionString) :
-                SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, schema32FixtureNonce);
-            tx = conn.BeginTransaction(kpCopy is null ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable);
-            var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling,
-                requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce, kpCopy: kpCopy,stagedSummary:stagedSummary,
-                noMatchingTerminalObserved: () => priorOutcomeUnknown = false);
-            var outcome = work(conn, tx, prior);
+            using (StartupTrace.LiveMeasure("s01_sql_open"))
+                conn = schema32FixtureNonce is null ? SqlServerDatabase.Open(connectionString) :
+                    SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, schema32FixtureNonce);
+            using (StartupTrace.LiveMeasure("s01_sql_begin_transaction"))
+                tx = conn.BeginTransaction(kpCopy is null ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable);
+            SqlWriteJournalResult prior;
+            // Locks, prior journal lookup and admission share one existing SQL
+            // packet. Splitting it for diagnostics would alter the protocol.
+            using (StartupTrace.LiveMeasure("s01_sql_lock_admission_lookup"))
+                prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling,
+                    requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce, kpCopy: kpCopy,stagedSummary:stagedSummary,
+                    noMatchingTerminalObserved: () => priorOutcomeUnknown = false);
+            (SqlWriteJournalResult Journal, bool AlreadyRecorded) outcome;
+            using (StartupTrace.LiveMeasure("s01_sql_work")) outcome = work(conn, tx, prior);
             if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)
                 throw new InvalidOperationException("Transaction work did not produce a recorded or fenced outcome.");
             commitStarted = true;
-            tx.Commit();
+            using (StartupTrace.LiveMeasure("s01_sql_commit")) tx.Commit();
+            StartupTrace.LiveMark(outcome.Journal.State == SqlWriteJournalState.Recorded
+                ? "s01_sql_confirmed" : "s01_sql_fenced");
             return outcome.Journal.State == SqlWriteJournalState.Recorded
                 ? new(SqlWriteExecutionState.ConfirmedApplied, outcome.Journal.Receipt, outcome.AlreadyRecorded)
                 : new(SqlWriteExecutionState.ConfirmedFenced);
@@ -475,17 +498,23 @@ public static class SqlWriteExecutor
         {
             var rollbackConfirmed = tx is null;
             if (!commitStarted && tx is not null)
-                try { tx.Rollback(); rollbackConfirmed = true; }
+                try
+                {
+                    using (StartupTrace.LiveMeasure("s01_sql_rollback")) tx.Rollback();
+                    rollbackConfirmed = true;
+                }
                 catch { rollbackConfirmed = false; }
             // Only proven absence/foreign identity plus rollback permits rejection.
             // Prefix lock, connection and journal read failures leave the prior outcome unknown.
             var (state, retireConnection) = ClassifyFailure(reconciling, priorOutcomeUnknown, commitStarted, rollbackConfirmed);
             retire = retireConnection;
+            StartupTrace.LiveMark(state == SqlWriteExecutionState.Rejected ? "s01_sql_rejected" : "s01_sql_unknown");
             return new(state, errorType: ex.GetType().Name, sqlErrorNumber: ex is SqlException sql ? sql.Number : null,
                 conflict: state == SqlWriteExecutionState.Rejected && ex is SqlWriteConflictException conflict ? conflict.Conflict : null);
         }
         finally
         {
+            using var cleanupTiming = StartupTrace.LiveMeasure("s01_sql_cleanup");
             // Cleanup cannot turn a received COMMIT ACK into an apparent failed mutation.
             try { tx?.Dispose(); }
             catch

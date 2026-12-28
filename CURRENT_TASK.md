@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · [КП: задержка относительно Материалов](docs/S1_INPUT_BURST.md#kp-entry-versus-materials-2812): адресный background width вместо полного viewport fit после каждого Enter; общий company retail SQL proof; меньше group selector/capture; точный m² preview; неизменённые native rows не пересчитывать. Code Ready только для указанных тормозов; 13/28 открыты, владелец измеряет живой ввод. Диагностика только test launcher — следующий шаг.
+- 28.12 · [Тестовая диагностика ввода](docs/S1_INPUT_BURST.md#test-live-input-trace-2812): отдельный opt-in тестового launcher, непрерывный bounded CSV writer в фоне, фиксированные фазы UI/очереди/SQL и SHA, без содержимого БД. [Тормоза КП](docs/S1_INPUT_BURST.md#kp-entry-versus-materials-2812) отправлены в main b540cf0, требуется живая скорость; 13/28 остаются открыты. Владелец просит аудит всех вкладок на тот же класс лишнего расчёта.
 
 - 28.12 · [Ввод при сверке соседнего столбца](docs/DEVELOPMENT_PATTERNS.md#waiting-input-2812). Изолированная проверка трёх таблиц прошла. Прежние сбои Enter и двух проверок исходников см. CHANGELOG.
 - 28.12 · КП. [Устойчивые итоги и цвет кнопок при вводе](docs/DEVELOPMENT_PATTERNS.md#kp-input-2812). Проверено на изолированном WPF, без выпуска.
