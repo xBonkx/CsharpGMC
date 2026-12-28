@@ -10,11 +10,12 @@ internal static class SqlSchema32BulkResponsibleFixture
     internal const string Flag="GMC_S01_PROCUREMENT_RESPONSIBLE_FIXTURE";
     internal const string InvoiceFlag="GMC_S01_PROCUREMENT_BULK_INVOICE_FIXTURE";
     internal const string OrderFlag="GMC_S01_PROCUREMENT_BULK_ORDER_FIXTURE";
+    internal const string NoteFlag="GMC_S01_PROCUREMENT_BULK_NOTE_FIXTURE";
     internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field);
     private static string Kind(SqlProcurementField field)=>field switch
     {
         SqlProcurementField.Responsible=>"responsible",SqlProcurementField.InvoiceRef=>"invoice",
-        SqlProcurementField.OrderRef=>"order",_=>throw new ArgumentOutOfRangeException(nameof(field))
+        SqlProcurementField.OrderRef=>"order",SqlProcurementField.Note=>"note",_=>throw new ArgumentOutOfRangeException(nameof(field))
     };
     private static void Need(bool condition,string why)
     { if(!condition)throw new InvalidOperationException("RESPONSIBLE FIXTURE: "+why); }
@@ -44,7 +45,10 @@ internal static class SqlSchema32BulkResponsibleFixture
             INSERT dbo.procurement(position_id,source,stage,responsible,note,order_ref,invoice_ref,replacement,paid_date)
               SELECT id,N'buy',CASE WHEN @order=1 THEN CASE [order] WHEN 1 THEN N'paid' WHEN 2 THEN N'skip' ELSE N'plan' END ELSE N'plan' END,
                 CASE [order] WHEN 0 THEN N' Old A ' WHEN 1 THEN N'Old B' ELSE N'Independent peer' END,
-                N'S1 retained note',
+                CASE WHEN @note=1 THEN CASE [order]
+                    WHEN 0 THEN N' Old NOTE A '+NCHAR(10)+N'line A '+NCHAR(13)+NCHAR(10)+N' tail A '
+                    WHEN 1 THEN N'Old NOTE B'+NCHAR(13)+NCHAR(10)+N'line B'
+                    ELSE N'Independent peer note'+NCHAR(13)+NCHAR(10)+N'retained line' END ELSE N'S1 retained note' END,
                 CASE WHEN @order=1 THEN CASE [order] WHEN 0 THEN N' Old ORD A ' WHEN 1 THEN N'Old ORD B' ELSE N'Independent peer order' END
                     ELSE N'S1 retained order' END,
                 CASE WHEN @invoice=1 THEN CASE [order] WHEN 0 THEN N' Old INV A ' WHEN 1 THEN N'Old INV B' ELSE N'Independent peer invoice' END
@@ -57,6 +61,7 @@ internal static class SqlSchema32BulkResponsibleFixture
             """,conn,tx);
         sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=field==SqlProcurementField.InvoiceRef;
         sql.Parameters.Add("@order",SqlDbType.Bit).Value=field==SqlProcurementField.OrderRef;
+        sql.Parameters.Add("@note",SqlDbType.Bit).Value=field==SqlProcurementField.Note;
         sql.Parameters.Add("@object",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} object "+nonce;
         sql.Parameters.Add("@document",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} KP "+nonce;
         using var r=sql.ExecuteReader();int document=0;long owner=0;var positions=new List<long>();var procurements=new List<long>();
@@ -105,6 +110,7 @@ internal static class SqlSchema32BulkResponsibleFixture
         {
             SqlProcurementField.InvoiceRef=>new[]{" Old INV A ","Old INV B","Independent peer invoice"},
             SqlProcurementField.OrderRef=>new[]{" Old ORD A ","Old ORD B","Independent peer order"},
+            SqlProcurementField.Note=>new[]{" Old NOTE A \nline A \r\n tail A ","Old NOTE B\r\nline B","Independent peer note\r\nretained line"},
             _=>new[]{" Old A ","Old B","Independent peer"}
         };
         var stages=seed.Field==SqlProcurementField.OrderRef?new[]{"plan","paid","skip"}:new[]{"plan","plan","plan"};
@@ -114,7 +120,7 @@ internal static class SqlSchema32BulkResponsibleFixture
             var row=basis.Snapshot.Rows.Single(r=>r.PositionId==seed.Positions[i]);
             var original=basis.Originals[(row.PositionId,field)];
             Need(row is { Work:false,ParentPositionId:null,OutOfKp:false }&&row.ProcurementId==seed.Procurements[i]&&
-                (field switch {SqlProcurementField.InvoiceRef=>row.InvoiceRef,SqlProcurementField.OrderRef=>row.OrderRef,_=>row.Responsible})==expected[i]&&
+                (field switch {SqlProcurementField.InvoiceRef=>row.InvoiceRef,SqlProcurementField.OrderRef=>row.OrderRef,SqlProcurementField.Note=>row.Note,_=>row.Responsible})==expected[i]&&
                 row.Stage==stages[i]&&(field!=SqlProcurementField.OrderRef||
                     original.Companion?.MatchesNative(stages[i])==true)&&original.ProcurementId==row.ProcurementId&&
                 original.LegalOwner is {Kind:"kp",Locked:false,BaseContractId:null,AgreementId:null,StageOf:null}&&

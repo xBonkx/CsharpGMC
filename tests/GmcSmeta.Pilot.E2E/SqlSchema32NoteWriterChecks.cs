@@ -56,11 +56,12 @@ internal static class SqlSchema32NoteWriterChecks
         var bulkResponsibleFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.Flag)=="1";
         var bulkInvoiceFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.InvoiceFlag)=="1";
         var bulkOrderFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.OrderFlag)=="1";
-        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture}.Count(x=>x)>1)
+        var bulkNoteFixture=Environment.GetEnvironmentVariable(SqlSchema32BulkResponsibleFixture.NoteFlag)=="1";
+        if(new[]{bulkResponsibleFixture,bulkInvoiceFixture,bulkOrderFixture,bulkNoteFixture}.Count(x=>x)>1)
             throw new InvalidOperationException("Run one direct text fixture profile only.");
-        var bulkTextField=bulkOrderFixture?SqlProcurementField.OrderRef:
+        var bulkTextField=bulkNoteFixture?SqlProcurementField.Note:bulkOrderFixture?SqlProcurementField.OrderRef:
             bulkInvoiceFixture?SqlProcurementField.InvoiceRef:SqlProcurementField.Responsible;
-        bulkResponsibleFixture|=bulkInvoiceFixture||bulkOrderFixture;
+        bulkResponsibleFixture|=bulkInvoiceFixture||bulkOrderFixture||bulkNoteFixture;
         if(bulkResponsibleFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||
             firstReceiptFixture||stagedWorkbookFixture||stageTrashFixture||archivedAttachmentReadOnly||
             SqlSchema32ContractHeaderChecks.Enabled||SqlSchema32SystemCreateChecks.Enabled||SqlSchema32MaterialSupplierCreateChecks.Enabled||
