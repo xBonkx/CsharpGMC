@@ -34,6 +34,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
     private static int TargetPositions=>_retained?.TargetPositions??18;
     private static bool Retained=>_retained is not null;
     private static bool ExplicitRetained=>_retained?.PreserveSuppliers==true;
+    private static bool AbsentRetained=>_retained?.TargetProcurementAbsent==true;
     private static double? Before=>Retained?_retained!.TargetPrice:4500d;
     private static double After=>_retained?.SourcePrice??19950d;
     private static int RateField=>Retained?RateFields.PurchasePrice:RateFields.Price;
@@ -103,7 +104,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
         if(Retained)Directory.CreateDirectory(Path.GetDirectoryName(AttemptPath)!);
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
         {
-            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,Target,Donor,Recipient,Retained,ExplicitRetained,Before,StartedUtc=DateTime.UtcNow});
+            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,Target,Donor,Recipient,Retained,ExplicitRetained,AbsentRetained,Before,StartedUtc=DateTime.UtcNow});
             marker.Flush(true); // Once consumed, failures/unknown commits are never replayed.
         }
 
@@ -195,7 +196,8 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                         original.Rows[Donor].RetainedPlan?.SupplierName==_retained!.SourceSupplierName&&original.Rows[Recipient].RetainedPlan?.SupplierName==_retained!.TargetSupplierName&&
                         original.Rows[Donor].Supplier==_retained!.SourceSupplier&&original.Rows[Recipient].Supplier==_retained!.TargetSupplier&&
                         original.Rows[Donor].ProcurementId==_retained!.SourceProcurement&&original.Rows[Recipient].ProcurementId==_retained!.TargetProcurement&&
-                        original.Rows[Recipient].RetainedPlan is {HistoryProof.Length:64} retainedPlan&&retainedPlan.FactPrice==_retained!.TargetFact&&
+                        (AbsentRetained?original.Rows[Recipient] is {CanCreatePurchase:true,ProcurementId:null,Supplier:null,RetainedPlan:null,UpdatedBy:null,UpdatedAt:null}:
+                            original.Rows[Recipient].RetainedPlan is {HistoryProof.Length:64} retainedPlan&&retainedPlan.FactPrice==_retained!.TargetFact)&&
                         original.Rows[Donor].Formulas is (null or "")&&original.Rows[Recipient].Formulas is (null or ""):
                         original.HasOwnedCustomerPriceFormulaPair(Donor,Recipient)&&original.Rows[Donor].Price==After&&original.Rows[Recipient].Price==Before&&
                         original.Rows[Donor].Formulas==""&&original.Rows[Recipient].Formulas==""),
@@ -268,7 +270,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                                 text.Contains($"В: {recipient.SystemLabel} · {recipient.Name}",StringComparison.Ordinal)&&
                                 (Retained?text.Contains($"{RateFields.Short[RateField]}: {Display(Before)?.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))??"пусто"} → {Display(After)!.Value.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))}",StringComparison.Ordinal)&&
                                     text.Contains($"Цена от {_retained!.SourceSupplierName} (№{_retained.SourceSupplier})",StringComparison.Ordinal)&&
-                                    text.Contains($"Поставщик останется: {_retained!.TargetSupplierName} (№{_retained.TargetSupplier})",StringComparison.Ordinal):
+                                    text.Contains(AbsentRetained?"Поставщик останется: -":$"Поставщик останется: {_retained!.TargetSupplierName} (№{_retained.TargetSupplier})",StringComparison.Ordinal):
                                     text.Contains($"{RateFields.Short[RateFields.Price]}: 4500 → 19950",StringComparison.Ordinal))&&
                                 controls.Length==2&&Equals(controls.Single(b=>b.IsDefault).Content,"Нет"),
                                 "confirmation missing exact row/value pair or safe default");
@@ -300,7 +302,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                 cmd.Intent.Changes is [var change]&&change.Target==targetPrice&&change.Expected.MatchesNative(before)&&
                 change.Desired.MatchesNative(after),"wrong native rate command");
             var receipt=SqlWriteReceipt.RequireConfirmed(session,cmd.Intent,step.Result);
-            Need(receipt.Changes.Count==1&&receipt.Changes.Single().Target==targetPrice&&
+            Need((!Retained||receipt.GeneratedIdentity is null)&&receipt.Changes.Count==1&&receipt.Changes.Single().Target==targetPrice&&
                 receipt.Changes.Single().Before.MatchesNative(before)&&receipt.Changes.Single().After.MatchesNative(after),"wrong confirmed rate receipt image");
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -324,7 +326,8 @@ internal static partial class RuntimeFinalQaRateTransferChecks
         Inverse(false,3,Before,After);
         Inverse(true,4,After,Before);
         Need(operations.Count==4,"wrong history operation count");
-        Console.WriteLine(ExplicitRetained?"FINAL_QA_RATE_RETAINED_FILLED PASS: actual cross-object filled purchase price-only replacement, explicit option keeps both distinct suppliers, fact/movement/full collateral unchanged; No journal0, Yes + own Undo/Redo/Undo four exact receipts and original filled price restored.":
+        Console.WriteLine(AbsentRetained?"FINAL_QA_RATE_RETAINED_ABSENT PASS: actual cross-object filled purchase price-only replacement, recipient native procurement/supplier/movement/issue absence unchanged, no generated identity; No journal0, Yes + own Undo/Redo/Undo four exact receipts and original price restored.":
+            ExplicitRetained?"FINAL_QA_RATE_RETAINED_FILLED PASS: actual cross-object filled purchase price-only replacement, explicit option keeps both distinct suppliers, fact/movement/full collateral unchanged; No journal0, Yes + own Undo/Redo/Undo four exact receipts and original filled price restored.":
             Retained?"FINAL_QA_RATE_RETAINED PASS: actual cross-object blank purchase price, distinct verified suppliers retained, native fact/movement/full collateral unchanged; No journal0, Yes + own Undo/Redo/Undo four exact receipts and target NULL restored.":
             "FINAL_QA_RATE PASS: actual admitted toolbar/menu, same-object customer price preview and selected physical row, confirmation No journal0, Yes + own Undo/Redo/Undo exact four native receipts and complete donor/recipient raw graph restored.");
         return 0;

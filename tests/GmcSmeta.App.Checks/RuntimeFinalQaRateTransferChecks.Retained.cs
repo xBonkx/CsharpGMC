@@ -16,9 +16,9 @@ internal static partial class RuntimeFinalQaRateTransferChecks
     private sealed record RetainedFixture(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,
         int Source,int Target,int SourceObject,int TargetObject,int SourcePositions,int TargetPositions,
         int Donor,int Recipient,long SourceSystem,long TargetSystem,double SourceQuantity,double TargetQuantity,
-        double SourcePrice,string Name,string Unit,long SourceProcurement,long TargetProcurement,
-        long SourceSupplier,long TargetSupplier,string SourceSupplierName,string TargetSupplierName,
-        double TargetFact,long TargetMovements,double? TargetPrice=null,bool PreserveSuppliers=false);
+        double SourcePrice,string Name,string Unit,long SourceProcurement,long? TargetProcurement,
+        long SourceSupplier,long? TargetSupplier,string SourceSupplierName,string? TargetSupplierName,
+        double? TargetFact,long TargetMovements,double? TargetPrice=null,bool PreserveSuppliers=false,bool TargetProcurementAbsent=false);
     private static RetainedFixture? _retained;
 
     private static void RequireRetainedTarget(string path,string catalog,Guid guid,string deployment,Guid epoch,int document)
@@ -34,15 +34,19 @@ internal static partial class RuntimeFinalQaRateTransferChecks
             f.Source!=f.Target&&f.SourceObject!=f.TargetObject&&f.Donor!=f.Recipient&&f.SourceSystem!=f.TargetSystem&&
             f.SourceProcurement!=f.TargetProcurement&&f.SourceSupplier!=f.TargetSupplier&&
             new long[]{f.Source,f.Target,f.SourceObject,f.TargetObject,f.Donor,f.Recipient,f.SourceSystem,f.TargetSystem,
-                f.SourceProcurement,f.TargetProcurement,f.SourceSupplier,f.TargetSupplier,f.SourcePositions,f.TargetPositions,f.TargetMovements}.Min()>0&&
+                f.SourceProcurement,f.SourceSupplier,f.SourcePositions,f.TargetPositions}.Min()>0&&
             (long)f.SourcePositions+f.TargetPositions<=5000&&double.IsFinite(f.SourcePrice)&&f.SourcePrice>0&&
             (double)Money.FromDouble(f.SourcePrice)==f.SourcePrice&&
             (f.PreserveSuppliers?f.TargetPrice is double old&&double.IsFinite(old)&&old>=0&&old!=f.SourcePrice&&
-                (double)Money.FromDouble(old)==old:f.TargetPrice is null)&&double.IsFinite(f.TargetFact)&&f.TargetFact>=0&&
+                (double)Money.FromDouble(old)==old:f.TargetPrice is null)&&
             double.IsFinite(f.SourceQuantity)&&double.IsFinite(f.TargetQuantity)&&f.SourceQuantity>0&&f.TargetQuantity>0&&
             !string.IsNullOrWhiteSpace(f.Name)&&!string.IsNullOrWhiteSpace(f.Unit)&&
-            !string.IsNullOrWhiteSpace(f.SourceSupplierName)&&!string.IsNullOrWhiteSpace(f.TargetSupplierName)&&
-            f.SourceSupplierName!=f.TargetSupplierName,"fresh reviewed supplier-retaining scenario required");
+            !string.IsNullOrWhiteSpace(f.SourceSupplierName)&&
+            (f.TargetProcurementAbsent?f.PreserveSuppliers&&f.TargetProcurement is null&&f.TargetSupplier is null&&
+                f.TargetSupplierName is null&&f.TargetFact is null&&f.TargetMovements==0:
+                f.TargetProcurement is >0&&f.TargetSupplier is >0&&!string.IsNullOrWhiteSpace(f.TargetSupplierName)&&
+                f.SourceSupplierName!=f.TargetSupplierName&&f.TargetFact is double fact&&double.IsFinite(fact)&&fact>=0&&f.TargetMovements>0),
+            "fresh reviewed supplier-retaining scenario required");
         _retained=f;
     }
 
@@ -77,7 +81,10 @@ internal static partial class RuntimeFinalQaRateTransferChecks
             SELECT sl.* FROM dbo.shipment_lines sl JOIN @positions x ON x.id=sl.position_id ORDER BY sl.id;
             SELECT v.* FROM dbo.suppliers v WHERE EXISTS(SELECT 1 FROM dbo.procurement pr JOIN @positions x ON x.id=pr.position_id WHERE pr.supplier_id=v.id) ORDER BY v.id;
             SELECT pr.position_id,pr.id,pr.supplier_id,v.name,pr.cost_price,(SELECT COUNT_BIG(*) FROM dbo.movements m WHERE m.position_id=pr.position_id)
-              FROM dbo.procurement pr JOIN dbo.suppliers v ON v.id=pr.supplier_id WHERE pr.position_id IN (@donor,@recipient) ORDER BY pr.position_id;
+              FROM dbo.procurement pr LEFT JOIN dbo.suppliers v ON v.id=pr.supplier_id WHERE pr.position_id IN (@donor,@recipient) ORDER BY pr.position_id;
+            SELECT (SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id=@recipient),
+                (SELECT COUNT_BIG(*) FROM dbo.movements WHERE position_id=@recipient),
+                (SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE position_id=@recipient);
             """,conn,tx);
         foreach(var (name,id) in new[]{("@source",f.Source),("@target",f.Target),("@donor",f.Donor),("@recipient",f.Recipient)})
             cmd.Parameters.AddWithValue(name,id);
@@ -104,12 +111,14 @@ internal static partial class RuntimeFinalQaRateTransferChecks
         while(r.Read())
         {
             long id=SqlInteger.ReadInt64(r,0);bool donor=id==f.Donor;
-            Need((donor||id==f.Recipient)&&seen.Add(id)&&SqlInteger.ReadInt64(r,1)==(donor?f.SourceProcurement:f.TargetProcurement)&&
+            Need((donor||!f.TargetProcurementAbsent&&id==f.Recipient)&&seen.Add(id)&&SqlInteger.ReadInt64(r,1)==(donor?f.SourceProcurement:f.TargetProcurement)&&
                 SqlInteger.ReadInt64(r,2)==(donor?f.SourceSupplier:f.TargetSupplier)&&r.GetString(3)==(donor?f.SourceSupplierName:f.TargetSupplierName)&&
                 (donor||!r.IsDBNull(4)&&SqlWriteValue.From(r.GetValue(4)).MatchesNative(f.TargetFact)&&r.GetInt64(5)==f.TargetMovements),
                 "exact native supplier/fact/movement identity differs");
         }
-        Need(seen.SetEquals(new long[]{f.Donor,f.Recipient})&&!r.NextResult(),"exact two purchase rows required");
+        Need(seen.SetEquals(f.TargetProcurementAbsent?new long[]{f.Donor}:new long[]{f.Donor,f.Recipient})&&r.NextResult()&&r.Read()&&
+            r.GetInt64(0)==(f.TargetProcurementAbsent?0L:1L)&&r.GetInt64(1)==f.TargetMovements&&
+            (!f.TargetProcurementAbsent||r.GetInt64(2)==0)&&!r.Read()&&!r.NextResult(),"exact retained purchase or native procurement/movement/issue absence required");
         return proof;
     }
 }
