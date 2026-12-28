@@ -49,6 +49,8 @@ internal static class RuntimeInputBurstChecks
             }
             string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
             if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
+            if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameThirtyFlag)))
+                RuntimePhysicalInputChecks.RequireMaterialsSameThirtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.MaterialsSameGroupQtyFlag)))
                 RuntimePhysicalInputChecks.RequireMaterialsSameGroupQtyTarget(Env("GMC_SMETA_SQL_CONNECTION"),int.Parse(Env("GMC_COST_DOCUMENT")));
             bool materialsSameQty=Environment.GetEnvironmentVariable(RuntimeMaterialsSameQuantityChecks.Flag)=="1";

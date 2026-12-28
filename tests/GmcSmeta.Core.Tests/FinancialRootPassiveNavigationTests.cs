@@ -78,7 +78,17 @@ public sealed class FinancialRootPassiveNavigationTests
         Assert.Contains("accepted.Id!=ticket.Position || accepted.Field!=ticket.Field",cross);
         Assert.Contains("!series.OwnsReceipt(graph,accepted.Completion.Result.ScopedResult!.Receipt!,source.Session)",cross);
         Assert.Contains("cross.TargetWriterOwner=Owner",queue);
-        Assert.Contains("commandBasis!.FinancialRoots!.Prepare(original!,financialReservation!",queue);
+        // The normal native reservation is unchanged; only the sealed pending
+        // label projection may be rebound after the actual first SQL receipt.
+        Assert.Contains("var series=commandBasis!.FinancialRoots!;",queue);
+        Assert.Contains("var nativeReservation=financialReservation!;",queue);
+        Assert.Contains("if(nativeReservation.PendingLabel is not null)",queue);
+        Assert.Contains("nativeReservation=bound;",queue);
+        Assert.Contains("series.Prepare(original!,nativeReservation,Guid.NewGuid(),session,predecessor,confirmation)",queue);
+        // This special local slot cannot lend a cross-tab passive owner.
+        Assert.Contains("if(field is not (\"work_cost\" or \"work_sell\") || _visibleEstimateMode!=\"summary\" || _summaryMode!=\"kp\" ||",roots);
+        Assert.Contains("_summarySort!=\"kp\" || !ScopedSummaryUnfiltered || _financialRootPassive is not null ||",roots);
+        Assert.Contains("!ReferenceEquals(burst,_scopedCellBurst) || !ReferenceEquals(burst.FinancialRootBasis,basis)",roots);
         Assert.Contains("await previous.Completion",queue);
         Assert.Contains("CrossFinancialRootModeCurrent(burst,cross.Target.Mode)",burst);
         Assert.Contains("FenceFailedCrossFinancialRoot(burst,outcome)",burst);

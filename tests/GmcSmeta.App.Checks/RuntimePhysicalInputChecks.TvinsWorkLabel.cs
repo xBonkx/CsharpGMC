@@ -16,10 +16,11 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// Native Work -> physical label on one row before the first ACK. A5
-// proves the prepared command while a real independent SQL row lock is held;
-// A6 proves both local reservations before opening Work preparation. No fake
-// receipts or new writer. Both wait for native J2 and two own inverse J4.
+// Native physical label -> Work on one row before the first ACK. A7
+// proves the submitted label while a real independent SQL row lock is held;
+// A8 proves both local reservations before the label is submitted. B must
+// bind the real generated catalog from A, never the displayed label. Native
+// J2 and two own inverse J4 remain required.
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TvinsWorkLabelFlag="GMC_INPUT_TVINS_WORK_LABEL";
@@ -36,13 +37,12 @@ internal static partial class RuntimePhysicalInputChecks
         var mode=Env(TvinsWorkLabelFlag);
         var db=mode switch
         {
-            // All A/B through A4/B4 were consumed; never reopen them.
-            "work-first-held"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelA5",
-            "work-first-unprepared"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelA6",
+            // All A/B through A6 were consumed; never reopen them.
+            "label-first-held"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelA7",
+            "label-first-unprepared"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelA8",
             _=>throw new InvalidOperationException("WORK_LABEL exact reviewed mode required.")
         };
-        const bool workFirst=true;
-        bool waitPrepared=mode=="work-first-held";
+        bool waitPrepared=mode=="label-first-held";
         string workField=waitPrepared?"work_cost":"work_sell",labelField=waitPrepared?"name":"unit";
         const long id=WorkLabelRow;
         string phase="manifest";
@@ -247,6 +247,8 @@ internal static partial class RuntimePhysicalInputChecks
             Need(Paint("opening",false,false),"exact opening mounted values");
             var expectedIdentity=stored;var values=new Dictionary<SqlWriteTarget,SqlWriteValue>();
             var operations=new HashSet<Guid>();
+            SqlFinancialGraphCommand.FinancialRootSeries.Reservation? pendingWork=null;
+            SqlWritePreparedCommand? heldLabel=null;
             void NativeImage()
             {
                 var current=Read();
@@ -272,6 +274,21 @@ internal static partial class RuntimePhysicalInputChecks
                 {
                     Need(entry.Command.Adapter is SqlFinancialGraphCommand number&&number.OwnFinancialRootValue(receipt,session)==receipt.Changes[0]&&receipt.GeneratedIdentity is null,
                         "actual typed work scalar missing");
+                    if(forward)
+                    {
+                        var first=History()[0];
+                        Need(pendingWork is not null&&heldLabel is not null&&ReferenceEquals(first.Command,heldLabel)&&
+                            entry.Command.Adapter is SqlFinancialGraphCommand actual&&expectedIdentity.Catalog.Value is long generated&&generated>0&&
+                            !expectedIdentity.Catalog.Equals(stored.Catalog)&&
+                            entry.Command.Intent.Expectations.Any(e=>e.Target==Target("catalog_item_id")&&e.Expected.Equals(expectedIdentity.Catalog))&&
+                            entry.Command.Intent.Expectations.Any(e=>e.Target==Target("name")&&e.Expected.Equals(expectedIdentity.Name))&&
+                            entry.Command.Intent.Expectations.Any(e=>e.Target==Target("unit")&&e.Expected.Equals(expectedIdentity.Unit))&&
+                            pendingWork.Before.Sale.Identity.CatalogId.Equals(stored.Catalog)&&
+                            series!.OwnsBoundPendingLabelWorkDisplay(original!,pendingWork,actual)&&
+                            series.CanSubmitBoundPendingLabelWork(original!,identity,pendingWork,heldLabel,first.Result,entry.Command,session),
+                            "real generated catalog did not bind the exact immutable pending Work projection");
+                        Console.WriteLine($"TVINS_WORK_LABEL_BOUND old_catalog={stored.Catalog.Value} generated_catalog={expectedIdentity.Catalog.Value} actual_scope=True pending_ui_unchanged=True");
+                    }
                 }
                 else
                 {
@@ -280,10 +297,7 @@ internal static partial class RuntimePhysicalInputChecks
                         "actual typed label/absent procurement receipt missing");
                     if(forward)
                     {
-                        var beforeText=workFirst?series!.ConfirmedIdentityAfterNumber(original!,identity,id,
-                            (SqlFinancialGraphCommand)History()[0].Command.Adapter,History()[0].Result.Receipt!,session):null;
-                        Need(!workFirst||beforeText is not null,"work-first exact acknowledged identity");
-                        expectedIdentity=text!.CompanyFinancialRootTextAfter(identity,receipt,session,beforeText)??throw new InvalidOperationException("native generated label proof missing");
+                        expectedIdentity=text!.CompanyFinancialRootTextAfter(identity,receipt,session)??throw new InvalidOperationException("native generated label proof missing");
                     }
                     else expectedIdentity=stored;
                 }
@@ -359,76 +373,91 @@ internal static partial class RuntimePhysicalInputChecks
                     using(var stream=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                     {JsonSerializer.Serialize(stream,new{db,guid,epoch,deployment,document,id,mode,session,StartedUtc=DateTime.UtcNow});stream.Flush(true);}
                     Window.GetWindow(page)?.Activate();
-                    phase="actual first Work gesture";
-                    Need(Edit(work,()=>{}),"first actual Work gesture refused: "+work.Reason);
+                    phase="actual first label gesture";
+                    Need(Edit(label,()=>{}),"first actual label gesture refused: "+label.Reason);
                     var timing=Stopwatch.StartNew();
-                    firstPaint=Paint("first_before_ack",true,false);
+                    firstPaint=Paint("first_before_ack",false,true);
                     var burst=S("_scopedCellBurst");var queue=S("_scopedQueue");
                     Need(burst is not null&&queue is ContractCellSaveQueue {Blocked:false}&&
-                        Member(burst,"FinancialReservations") is List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation> {Count:1}&&
-                        Member(burst,"FinancialTextReservations") is IDictionary {Count:0},"first actual sealed Work reservation missing");
-                    var ticket=((List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>)Member(burst!,"FinancialReservations")!)[0];
+                        Member(burst,"FinancialReservations") is List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation> {Count:0}&&
+                        Member(burst,"FinancialTextReservations") is Dictionary<(long Id,string Field),(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)> {Count:1} labels&&
+                        labels.ContainsKey((id,labelField)),"first actual typed label reservation missing");
+                    heldLabel=((Dictionary<(long Id,string Field),(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)>)Member(burst!,"FinancialTextReservations")!)[(id,labelField)].Command;
                     int AcceptedCount()=>Member(burst!,"Accepted") is IList list?list.Count:-1;
-                    // Work is not just visually pending. Its bound queue slot
-                    // (A5) must be incomplete while this independent SQL lock
-                    // is still held; A6 instead proves it is still UNPREPARED.
-                    bool Prefix(bool requirePrepared,bool labelReserved)
+                    // The label may already have its typed prepared intent
+                    // locally, but A8 proves it has not entered SQL FIFO.
+                    bool Prefix(bool requirePrepared,bool workReserved)
                     {
                         if(Unsafe()||History().Length!=0||History(false).Length!=0||
                             !ReferenceEquals(burst,S("_scopedCellBurst"))||!ReferenceEquals(queue,S("_scopedQueue"))||
                             !ReferenceEquals(tabBasis,Member(burst!,"FinancialRootBasis"))||S("_scopedWritePending") is not true||
                             Member(burst!,"Running") is not true||
                             Member(burst!,"CompanyRows") is not HashSet<long> roots||!roots.SetEquals([id])||
-                            Member(burst!,"FinancialReservations") is not List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation> {Count:1} money||
-                            !ReferenceEquals(money[0],ticket)||!series!.OwnsReservation(original!,ticket,null)||
-                            ticket.Position!=id||ticket.Field!=workField||ticket.Change.Target!=Target(workField)||
-                            !ticket.Change.Expected.Equals(beforeWork)||!ticket.Change.Desired.Equals(workAfter)||
-                            Member(burst!,"FinancialTextReservations") is not Dictionary<(long Id,string Field),(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)> labels||
-                            labels.Count!=(labelReserved?1:0)||Member(burst!,"Accepted") is not IList entries)return false;
-                        if(labelReserved &&
-                            (!labels.TryGetValue((id,labelField),out var reserved)||reserved.Original is not null||
-                             reserved.Command.Adapter is not SqlEstimateIdentityCommand text||
-                             !text.RequiresCompanyAbsentProcurement||!ReferenceEquals(reserved.Command.Intent,text.Intent)||
-                             !text.MatchesCompanyFinancialRootText(identity,id,labelField)||
-                             reserved.Command.Intent.ClientSessionId!=session||
-                             reserved.Command.Intent.Changes is not [var delta]||delta.Target!=Target(labelField)||
-                             !delta.Expected.Equals(labelBefore)||!delta.Desired.Equals(labelAfter)))return false;
-                        if(!requirePrepared)return entries.Count==0&&
-                            Member(burst!,"Pending") is HashSet<(long Id,string Field)> pending&&pending.Contains((id,workField));
+                            Member(burst!,"FinancialTextReservations") is not Dictionary<(long Id,string Field),(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)> textSlots||
+                            textSlots.Count!=1||!textSlots.TryGetValue((id,labelField),out var reserved)||reserved.Original is not null||
+                            !ReferenceEquals(reserved.Command,heldLabel)||reserved.Command.Adapter is not SqlEstimateIdentityCommand text||
+                            !text.RequiresCompanyAbsentProcurement||!ReferenceEquals(reserved.Command.Intent,text.Intent)||
+                            !text.MatchesCompanyFinancialRootText(identity,id,labelField)||reserved.Command.Intent.ClientSessionId!=session||
+                            reserved.Command.Intent.Changes is not [var delta]||delta.Target!=Target(labelField)||
+                            !delta.Expected.Equals(labelBefore)||!delta.Desired.Equals(labelAfter)||
+                            Member(burst!,"FinancialReservations") is not List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation> money||
+                            money.Count!=(workReserved?1:0)||Member(burst!,"Accepted") is not IList entries||
+                            Member(burst!,"Pending") is not HashSet<(long Id,string Field)> pending)return false;
+                        if(workReserved)
+                        {
+                            var projection=money[0];
+                            if(projection.PendingLabel is null||projection.Label is not null||projection.PendingProjection is not null||
+                                projection.Position!=id||projection.Field!=workField||projection.Change.Target!=Target(workField)||
+                                !projection.Change.Expected.Equals(beforeWork)||!projection.Change.Desired.Equals(workAfter)||
+                                !projection.Before.Sale.Identity.CatalogId.Equals(stored.Catalog)||!pending.Contains((id,workField))||
+                                !series!.OwnsPendingLabelWork(original!,identity,projection,heldLabel!,session))return false;
+                            pendingWork=projection;
+                        }
+                        if(!requirePrepared)return entries.Count==0&&pending.Contains((id,labelField));
                         return entries is [var first]&&first is not null&&Member(first,"Command") is SqlWritePreparedCommand command&&
-                            command.Adapter is SqlFinancialGraphCommand number&&series.OwnsCommand(number,original!,id,workField,ticket)&&
-                            Member(first,"Completion") is Task<ContractCellSaveQueue.Receipt> {IsCompleted:false}&&
+                            ReferenceEquals(command,heldLabel)&&Member(first,"Completion") is Task<ContractCellSaveQueue.Receipt> {IsCompleted:false}&&
                             Member(first,"ConfirmedReceipt") is null&&queue is ContractCellSaveQueue {PendingCount:>0,Blocked:false};
                     }
                     if(waitPrepared)
                     {
-                        phase="natural first prepared slot under held SQL";
+                        phase="natural submitted label slot under held SQL";
                         var preparedTimer=Stopwatch.StartNew();
-                        // Program's timed Background pump does not starve
-                        // company kickoff. Do not wait for, or fake, SQL ACK.
                         Program.PumpUntil(()=>Unsafe()||AcceptedCount()==1||preparedTimer.Elapsed>TimeSpan.FromSeconds(5),
-                            "first real Work command prepared while row locked");
+                            "first real label command submitted while row locked");
                         preparedWaitMs=timing.Elapsed.TotalMilliseconds;
                     }
                     else preparedWaitMs=0;
                     bool atOffer=Prefix(waitPrepared,false);
-                    Need(atOffer,"wrong first held/unprepared prefix; no second gesture");
-                    phase="actual pre-ACK label gesture";
-                    secondGesture=Edit(label,()=>{firstToNext=timing.Elapsed.TotalMilliseconds;
+                    // If the first prefix is already wrong, do not make a B
+                    // gesture. Still release the test lock and settle A.
+                    phase="actual pre-ACK Work gesture";
+                    secondGesture=atOffer&&Edit(work,()=>{firstToNext=timing.Elapsed.TotalMilliseconds;
                         preAckAtEditor=Prefix(waitPrepared,false);});
                     pairPaint=secondGesture&&Paint("pair_before_first_ack",true,true);
                     exactHeldPrefix=secondGesture&&atOffer&&preAckAtEditor&&Prefix(waitPrepared,true);
-                    Console.WriteLine($"TVINS_WORK_LABEL_PREACK mode={mode} first_enter_ms={work.EnterMs:F2} first_to_prepared_offer_ms={preparedWaitMs:F2} first_to_next_editor_ms={firstToNext:F2} second_enter_ms={label.EnterMs:F2} first_immediate={firstPaint} pair_immediate={pairPaint} pre_ack_at_editor={preAckAtEditor} held_prefix_exact={exactHeldPrefix} submitted={AcceptedCount()} confirmed={History().Length} second={secondGesture} reason={label.Reason}");
+                    Console.WriteLine($"TVINS_WORK_LABEL_PREACK mode={mode} first_enter_ms={label.EnterMs:F2} first_to_prepared_offer_ms={preparedWaitMs:F2} first_to_next_editor_ms={firstToNext:F2} second_enter_ms={work.EnterMs:F2} first_immediate={firstPaint} pair_immediate={pairPaint} pre_ack_at_editor={preAckAtEditor} held_prefix_exact={exactHeldPrefix} submitted={AcceptedCount()} confirmed={History().Length} second={secondGesture} reason={work.Reason}");
                 }
                 finally{tx.Rollback();} // release only test's exact independent lock
             }
             // Paint or observed timing mismatch must remain RED, but cannot
             // discard an accepted command or prevent safe own Undo.
             phase="authoritative terminal";
-            Need(secondGesture,"second actual editor/commit refused, no replay");
             Wait(Idle,"actual pair settled after independent SQL lock release");
-            Need(History().Length==2&&History(false).Length==0,"exact two own forward receipts");
-            Receipt(History()[0],true,true);Receipt(History()[1],false,true);
+            if(!secondGesture&&History().Length==1&&History(false).Length==0)
+            {
+                // A definite B refusal is RED. If A alone actually committed
+                // and is safe, restore it once through its own genuine Undo.
+                Receipt(History()[0],false,true);NativeImage();
+                Need(!Unsafe()&&page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"own label-only Undo unavailable");
+                CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
+                Wait(()=>Idle()&&History().Length==0&&History(false).Length==1,"own label-only authoritative Undo");
+                Receipt(History(false)[^1],false,false);NativeImage();
+                bool restored=Paint("terminal_refused_undo",false,false);
+                Console.WriteLine($"TVINS_WORK_LABEL_RESULT mode={mode} paired=false own_receipts={operations.Count} own_undo=1 exact_native_restore=true pre_ack_claim=false restored_paint={restored} pass=false");
+                return 1;
+            }
+            Need(secondGesture&&History().Length==2&&History(false).Length==0,"exact two own forward receipts");
+            Receipt(History()[0],false,true);Receipt(History()[1],true,true);
             NativeImage();bool forwardPaint=Paint("terminal_forward",true,true);
             bool undoPaint=true;
             phase="own actual Undo";
@@ -437,8 +466,8 @@ internal static partial class RuntimePhysicalInputChecks
                 Need(!Unsafe()&&page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"own Undo unavailable");
                 CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
                 Wait(()=>Idle()&&History().Length==count&&History(false).Length==2-count,"own authoritative Undo");
-                Receipt(History(false)[^1],count==0,false);
-                NativeImage();undoPaint&=Paint("terminal_undo_"+(2-count),count==1,false);
+                Receipt(History(false)[^1],count==1,false);
+                NativeImage();undoPaint&=Paint("terminal_undo_"+(2-count),false,count==1);
             }
             bool pass=exactHeldPrefix&&firstPaint&&pairPaint&&forwardPaint&&undoPaint&&operations.Count==4;
             Console.WriteLine($"TVINS_WORK_LABEL_RESULT mode={mode} paired=true own_receipts={operations.Count} own_undo=2 exact_native_restore=true first_paint={firstPaint} pair_paint={pairPaint} forward_paint={forwardPaint} undo_paint={undoPaint} pre_ack_claim={exactHeldPrefix} pass={pass}");

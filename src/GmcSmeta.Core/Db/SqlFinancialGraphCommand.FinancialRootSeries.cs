@@ -35,6 +35,10 @@ internal sealed partial class SqlFinancialGraphCommand
         internal sealed record ConfirmedLabel(SqlEstimateIdentityOriginal Source,SqlEstimateIdentityCommand Command,
             SqlWriteReceipt Receipt,SqlEstimateIdentityOriginal.Row Row,SqlFinancialGraphOriginal Original,SqlMaterialMarkupOriginal Operand);
 
+        // This is a local display projection linked to the exact prepared label.
+        // It carries NO generated catalog identity and can never be prepared.
+        internal sealed record PendingLabelWork(SqlEstimateIdentityOriginal Source,SqlWritePreparedCommand First,Guid Session);
+
         internal sealed class Reservation
         {
             private readonly object seal;
@@ -49,12 +53,17 @@ internal sealed partial class SqlFinancialGraphCommand
             internal ConfirmedLabel? Label {get;}
             internal decimal? MarkupPercent {get;}
             internal bool PriceFormulaKey {get;}
+            internal PendingLabelWork? PendingLabel {get;}
+            // The bound native token keeps the immutable UI token separately.
+            // Previous remains the actual numeric chain, not a local label.
+            internal Reservation? PendingProjection {get;}
             internal Reservation(object seal,long position,string field,string input,SqlMaterialMarkupOriginal before,
                 SqlMaterialMarkupOriginal after,SqlWriteChange change,Reservation? previous,ConfirmedLabel? label=null,decimal? markupPercent=null,
-                bool priceFormulaKey=false)
+                bool priceFormulaKey=false,PendingLabelWork? pendingLabel=null,Reservation? pendingProjection=null)
             {
                 this.seal=seal;Position=position;Field=field;Input=input;Before=before;After=after;Change=change;
                 Previous=previous;Label=label;Depth=(previous?.Depth??0)+1;MarkupPercent=markupPercent;PriceFormulaKey=priceFormulaKey;
+                PendingLabel=pendingLabel;PendingProjection=pendingProjection;
             }
             internal bool IssuedBy(object issuer)=>ReferenceEquals(seal,issuer);
         }
@@ -327,7 +336,8 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(session==Guid.Empty || field is not ("name" or "unit") || ticket.Position!=id ||
                 ticket.Field is not ("work_cost" or "work_sell") || ticket.Previous is not null ||
-                ticket.Label is not null || ticket.MarkupPercent.HasValue || ticket.PriceFormulaKey ||
+                ticket.Label is not null || ticket.PendingLabel is not null || ticket.PendingProjection is not null ||
+                ticket.MarkupPercent.HasValue || ticket.PriceFormulaKey ||
                 !OwnsReservation(original,ticket,null) || !MatchesIdentityOriginal(original,source,id,field) ||
                 ticket.Before is not {ProcurementId:null,Fact.Value:null,Quantity:not null,WorkCost:not null,WorkSell:not null} ||
                 !SameFinancialRootOperands(ticket.Before,roots[id].Row) ||
@@ -363,6 +373,109 @@ internal sealed partial class SqlFinancialGraphCommand
             ConfirmedIdentityAfterNumber(original,source,id,number,result.Receipt!,session) is {} detached &&
             detached==source.Rows[id] &&
             SqlEstimateIdentityCommand.SameRootFinancialIdentityScopes(source,first,label,id,field,labelFirst:false);
+
+        // Editor admission compares only the original role/footprint, not a
+        // predicted generated catalog. The catalog is decoded solely from A's
+        // actual own receipt when the existing FIFO prepares B.
+        internal bool CanReservePendingLabelBeforeWork(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            long id,string field,SqlWritePreparedCommand first,Guid session)
+        {
+            if(session==Guid.Empty || field is not ("work_cost" or "work_sell") ||
+                first.Adapter is not SqlEstimateIdentityCommand text || !ReferenceEquals(first.Intent,text.Intent) ||
+                first.Intent.ClientSessionId!=session || first.Intent.ProtocolEpoch!=source.Owner.ProtocolEpoch ||
+                first.FixtureNonce!=source.Nonce || first.Intent.AtomicGroupId is not null ||
+                first.Intent.Changes is not [var delta] || delta.Target.Id!=id || delta.Target.Field is not ("name" or "unit") ||
+                !CanReserve(original,id,field) || !MatchesIdentityOriginal(original,source,id,delta.Target.Field) ||
+                !text.MatchesCompanyFinancialRootText(source,id,delta.Target.Field) || !MatchesIdentityCommandRole(original,id,text) ||
+                roots[id].Row is not {ProcurementId:null,Fact.Value:null,Quantity:not null,WorkCost:not null,WorkSell:not null} row ||
+                !AddressedFinancialRoot.MatchesGraph(original,row))return false;
+            return SqlEstimateIdentityCommand.PendingLabelBeforeWorkScopes(first.DomainScope,
+                new AddressedFinancialRoot(original,row,field).ReservedScope(),source,id,delta.Target.Field);
+        }
+
+        internal bool TryProjectPendingLabelWork(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            long id,string field,string input,SqlWritePreparedCommand first,Guid session,
+            [NotNullWhen(true)] out Reservation? projection)
+        {
+            projection=null;
+            if(!CanReservePendingLabelBeforeWork(original,source,id,field,first,session) ||
+                !TryProject(original,id,field,input,null,out var ticket))return false;
+            projection=new(reservationSeal,id,field,input,ticket.Before,ticket.After,ticket.Change,null,
+                pendingLabel:new(source,first,session));
+            return true;
+        }
+
+        internal bool OwnsPendingLabelWork(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            Reservation projection,SqlWritePreparedCommand first,Guid session) =>
+            projection.PendingLabel is {} pending && ReferenceEquals(pending.Source,source) &&
+            ReferenceEquals(pending.First,first) && pending.Session==session &&
+            projection.Previous is null && projection.Label is null && projection.PendingProjection is null &&
+            !projection.MarkupPercent.HasValue && !projection.PriceFormulaKey && OwnsReservation(original,projection,null) &&
+            CanReservePendingLabelBeforeWork(original,source,projection.Position,projection.Field,first,session) &&
+            SameFinancialRootOperands(projection.Before,roots[projection.Position].Row) &&
+            SameFinancialRootOperands(projection.Before,projection.After with
+                {WorkCost=projection.Before.WorkCost,WorkSell=projection.Before.WorkSell}) &&
+            (projection.Field=="work_cost"?Equals(projection.Before.WorkSell,projection.After.WorkSell):
+                Equals(projection.Before.WorkCost,projection.After.WorkCost)) &&
+            projection.Change.Target==new SqlWriteTarget(SqlWriteEntity.Position,projection.Position,projection.Field) &&
+            projection.Change.Expected.Equals(AddressedFinancialRoot.Operand(projection.Before,projection.Field)) &&
+            projection.Change.Desired.Equals(AddressedFinancialRoot.Operand(projection.After,projection.Field)) &&
+            projection.Change.Desired.Value is double amount && double.IsFinite(amount) &&
+            !projection.Change.Expected.Equals(projection.Change.Desired);
+
+        private bool ExactBoundPendingLabelWork(SqlFinancialGraphOriginal original,Reservation projection,Reservation bound)
+        {
+            if(projection.PendingLabel is not {} pending || bound.Label is not {} label || bound.PendingLabel is not null ||
+                bound.Previous is not null || bound.MarkupPercent.HasValue || bound.PriceFormulaKey ||
+                !ReferenceEquals(label.Source,pending.Source) || !ReferenceEquals(label.Command,pending.First.Adapter) ||
+                label.Receipt.ClientSessionId!=pending.Session || bound.Position!=projection.Position || bound.Field!=projection.Field ||
+                bound.Input!=projection.Input || !bound.Change.Equals(projection.Change) || !OwnsReservation(original,bound,null) ||
+                !OwnsPendingLabelWork(original,pending.Source,projection,pending.First,pending.Session))return false;
+            try
+            {
+                var old=pending.Source.Rows[projection.Position];
+                return SameFinancialRootOperands(RebaseOperandIdentity(projection.Before,old,label.Row),bound.Before) &&
+                    SameFinancialRootOperands(RebaseOperandIdentity(projection.After,old,label.Row),bound.After) &&
+                    ReservationScope(original,projection) is {} priorScope &&
+                    ReservationScope(original,bound) is {} boundScope && priorScope.Requests.SequenceEqual(boundScope.Requests);
+            }
+            catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or InvalidDataException or OverflowException)
+            {return false;}
+        }
+
+        // Bind a NEW immutable native token; the original UI projection and
+        // its draft/preview reference remain alive and unchanged. No synthetic
+        // receipt, display label or guessed catalog enters the native proof.
+        internal bool TryBindPendingLabelWork(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            Reservation projection,SqlWritePreparedCommand first,SqlWriteExecutionResult? result,Guid session,
+            [NotNullWhen(true)] out Reservation? bound)
+        {
+            bound=null;
+            if(!OwnsPendingLabelWork(original,source,projection,first,session) ||
+                !TryProjectAfterConfirmedLabel(original,source,projection.Position,projection.Field,projection.Input,first,result,session,out var real) ||
+                !ExactBoundPendingLabelWork(original,projection,real))return false;
+            bound=new(reservationSeal,real.Position,real.Field,real.Input,real.Before,real.After,real.Change,null,real.Label,
+                pendingProjection:projection);
+            return true;
+        }
+
+        // Display promotion alone needs the exact immutable ancestry from the
+        // native command. Actual FIFO and terminal checks additionally prove
+        // the first command's real result below.
+        internal bool OwnsBoundPendingLabelWorkDisplay(SqlFinancialGraphOriginal original,Reservation projection,SqlFinancialGraphCommand command)=>
+            command.financialRootReservation is {} bound && ReferenceEquals(bound.PendingProjection,projection) &&
+            OwnsCommand(command,original,projection.Position,projection.Field,bound) &&
+            ExactBoundPendingLabelWork(original,projection,bound);
+
+        internal bool CanSubmitBoundPendingLabelWork(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            Reservation projection,SqlWritePreparedCommand first,SqlWriteExecutionResult? result,SqlWritePreparedCommand next,Guid session)=>
+            next.Adapter is SqlFinancialGraphCommand number && ReferenceEquals(number.Intent,next.Intent) &&
+            next.Intent.OperationId!=first.Intent.OperationId && OwnsBoundPendingLabelWorkDisplay(original,projection,number) &&
+            number.financialRootReservation is {} bound && OwnsConfirmedLabel(bound,original,source,first,result,session) &&
+            ReservationScope(original,bound) is {} scope && scope.Requests.SequenceEqual(next.DomainScope.Requests) &&
+            FollowsConfirmedIdentityPrefix(number,source,first,result,session) &&
+            SqlEstimateIdentityCommand.SameRootFinancialIdentityScopes(source,first,next,projection.Position,
+                first.Intent.Changes[0].Target.Field,labelFirst:true);
 
         // The text writer receives only the exact terminal native amount/raw
         // map of the already acknowledged financial command. Other identity
@@ -447,7 +560,8 @@ internal sealed partial class SqlFinancialGraphCommand
             if((rateFormula?input.Length>SqlWriteBinaryCodec.MaxTextLength || field!="work_price" && !materialsPlan && string.IsNullOrWhiteSpace(input):
                     string.IsNullOrWhiteSpace(input) || input.Length>32 ||
                     input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null) ||
-                prior is not null && (!prior.IssuedBy(reservationSeal) || prior.Position!=position ||
+                prior is not null && (!prior.IssuedBy(reservationSeal) || prior.PendingLabel is not null ||
+                    prior.PendingProjection is not null || prior.Position!=position ||
                     prior.Depth>=SqlWriteQueueMode.MaxPendingCommands))return false;
             // Capture/RebaseConfirmedLabel verified the original graph and
             // exact native operand; an issued same-root predecessor can only
@@ -509,7 +623,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal SqlFinancialGraphCommand Prepare(SqlFinancialGraphOriginal original,Reservation reservation,
             Guid operation,Guid session,SqlFinancialGraphCommand? predecessor=null,SqlWriteExecutionResult? confirmation=null)
         {
-            if(session==Guid.Empty || operation==Guid.Empty)throw InvalidRoot();
+            if(session==Guid.Empty || operation==Guid.Empty || reservation.PendingLabel is not null)throw InvalidRoot();
             var latest=ImmutableDictionary<long,Reservation>.Empty;
             var visited=ImmutableHashSet<Guid>.Empty;
             var current=original;
@@ -528,7 +642,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 if(predecessor is not null || label.Receipt.ClientSessionId!=session || label.Receipt.OperationId==operation ||
                     !ReferenceEquals(basis,original) || RebaseConfirmedLabel(original,label.Source,reservation.Position,label.Command,label.Receipt,session) is not {} exact ||
                     !SqlLinkedFinancialGraph.Same(exact.Original.Graph,label.Original.Graph) ||
-                    !SameFinancialRootOperands(exact.Operand,label.Operand))throw InvalidRoot();
+                    !SameFinancialRootOperands(exact.Operand,label.Operand) ||
+                    reservation.PendingProjection is {} projection && !ExactBoundPendingLabelWork(original,projection,reservation))throw InvalidRoot();
                 current=label.Original;
             }
             var position=reservation.Position;var field=reservation.Field;

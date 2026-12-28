@@ -1828,6 +1828,67 @@ public sealed class SqlFinancialRootSeriesTests
             SqlWriteExecutor.Prepare(other.Intent,other),Confirm(other),label,session));
     }
 
+    [Theory]
+    [InlineData("name","work_cost")]
+    [InlineData("unit","work_sell")]
+    public void PendingLabelWorkIsDisplayOnlyUntilTheRealGeneratedCatalogBindsTheNativeCommand(string labelField,string workField)
+    {
+        var (basis,operands)=WorkBasis();var session=Guid.NewGuid();
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,22,null,null,false,V("root"+id),V("m"),V(null),V(8d),V(null),V(null),V(Raw));
+        var source=new SqlEstimateIdentityOriginal(basis.FixtureNonce!,basis.Identity,[Row(3),Row(4),Row(5)]){EstimateCells=true};
+        SqlWritePreparedCommand Label(string value)
+        {
+            var text=SqlEstimateIdentityCommand.CreateFinancialRootText(source,basis,series,3,labelField,value,Guid.NewGuid(),session);
+            return SqlWriteExecutor.Prepare(text.Intent,text);
+        }
+        var first=Label(labelField=="name"?"new pending label":"pc");
+        var text=(SqlEstimateIdentityCommand)first.Adapter;
+        Assert.True(series.CanReservePendingLabelBeforeWork(basis,source,3,workField,first,session));
+        Assert.False(series.CanReservePendingLabelBeforeWork(basis,source,4,workField,first,session));
+        Assert.False(series.CanReservePendingLabelBeforeWork(basis,source,3,"qty",first,session));
+        Assert.False(series.CanReservePendingLabelBeforeWork(basis,source,3,workField,first,Guid.NewGuid()));
+        Assert.True(series.TryProjectPendingLabelWork(basis,source,3,workField,"19",first,session,out var projection));
+        Assert.NotNull(projection.PendingLabel);Assert.Null(projection.Label);
+        Assert.Equal(V(null),projection.Before.Sale.Identity.CatalogId);
+        Assert.True(series.OwnsPendingLabelWork(basis,source,projection,first,session));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,projection,Guid.NewGuid(),session));
+        Assert.False(series.TryProject(basis,3,workField,"20",projection,out _));
+        Assert.False(series.TryProjectPendingLabelWork(basis,source,3,workField,"=1+2",first,session,out _));
+        Assert.False(series.TryBindPendingLabelWork(basis,source,projection,first,null,session,out _));
+        Assert.False(series.TryBindPendingLabelWork(basis,source,projection,first,new(SqlWriteExecutionState.Unconfirmed),session,out _));
+        SqlWriteReceipt LabelReceipt(long afterCatalog,bool withPayload=true)=>
+            new(text.Intent,text.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=withPayload?text.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{3,new(null,afterCatalog)}}):null};
+        var own=LabelReceipt(72);
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,own);
+        Assert.False(series.TryBindPendingLabelWork(basis,source,projection,first,new(SqlWriteExecutionState.ConfirmedApplied,LabelReceipt(72,false)),session,out _));
+        Assert.False(series.TryBindPendingLabelWork(basis,source,projection,first,result,Guid.NewGuid(),out _));
+        var other=Label(labelField=="name"?"other pending label":"unit");
+        Assert.False(series.TryBindPendingLabelWork(basis,source,projection,other,result,session,out _));
+        Assert.True(series.TryBindPendingLabelWork(basis,source,projection,first,result,session,out var bound));
+        Assert.NotSame(projection,bound);Assert.Same(projection,bound.PendingProjection);
+        Assert.Null(bound.PendingLabel);Assert.Same(own,bound.Label!.Receipt);
+        Assert.Equal(V(72L),bound.Before.Sale.Identity.CatalogId);
+        Assert.Equal(V(72L),bound.After.Sale.Identity.CatalogId);
+        Assert.Equal(V(null),projection.Before.Sale.Identity.CatalogId);
+        Assert.Equal(projection.Change,bound.Change);
+        Assert.Equal(projection.Before.Plan.Formulas,bound.Before.Plan.Formulas);
+        var number=series.Prepare(basis,bound,Guid.NewGuid(),session);
+        var prepared=SqlWriteExecutor.Prepare(number.Intent,number);
+        Assert.Contains(number.Intent.Expectations,e=>e.Target==P(3,"catalog_item_id") && e.Expected.Equals(V(72L)));
+        Assert.True(series.OwnsBoundPendingLabelWorkDisplay(basis,projection,number));
+        Assert.False(series.OwnsCommand(number,basis,3,workField,projection));
+        Assert.True(series.CanSubmitBoundPendingLabelWork(basis,source,projection,first,result,prepared,session));
+        Assert.False(series.CanSubmitBoundPendingLabelWork(basis,source,projection,first,null,prepared,session));
+        Assert.False(series.CanSubmitBoundPendingLabelWork(basis,source,projection,other,result,prepared,session));
+        var differentResult=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,LabelReceipt(73));
+        Assert.False(series.CanSubmitBoundPendingLabelWork(basis,source,projection,first,differentResult,prepared,session));
+        Assert.True(series.TryProjectAfterConfirmedLabel(basis,source,3,workField,"19",first,result,session,out var ordinary));
+        var ordinaryNumber=series.Prepare(basis,ordinary,Guid.NewGuid(),session);
+        Assert.False(series.OwnsBoundPendingLabelWorkDisplay(basis,projection,ordinaryNumber));
+    }
+
     [Fact]
     public void CompanyMarkupProjectsBeforeCostAckAndGuardsTheExactCost()
     {

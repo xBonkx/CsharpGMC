@@ -270,6 +270,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable(MaterialsSameThirtyFlag) is {Length:>0})
+            return RunMaterialsSameThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameGroupQtyFlag) is {Length:>0})
             return RunMaterialsSameGroupQty(page,connection,nonce,document);
         var chaos=ReadChaosSeed();

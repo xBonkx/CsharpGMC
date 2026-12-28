@@ -524,6 +524,10 @@ public partial class EstimateView
         // order. Other exact views reuse the ordinary background projection
         // (its filtered totals cannot be substituted for contract amounts).
         if(label)return new(basis,plans,operand,data,native,null);
+        // A pending label lends only a literal native Work rate. Markup has
+        // its own cost-derived semantics and cannot use this local slot.
+        if(column=="markup" && _scopedCellBurst is {} pendingLabel &&
+            PendingSummaryLabelWorkTicket(pendingLabel,basis,id,field) is not null)return null;
         if(groupLane is not null)
         {
             if(!SummaryFinancialRootPaintCurrent(row,null) || FinancialRootOperand(operand,field) is not {} raw)return null;
@@ -656,7 +660,9 @@ public partial class EstimateView
         }
         bool PaintOwner()=>Owns() && (borrowed is null || ReferenceEquals(borrowed,_crossSummaryFinancialFrame) && borrowed.Owner());
         if(!PaintOwner() || ProjectSummaryRootMoney(row,native,data,change,PaintOwner,
-                graph=>writerBasis.FinancialRoots!.OwnsCommand(graph,writerBasis.Original,id,field,reservation),reservation,borrowed,mountedSlot:edit.MountedSlot) is not {} paint)return false;
+                graph=>reservation.PendingLabel is not null ?
+                    writerBasis.FinancialRoots!.OwnsBoundPendingLabelWorkDisplay(writerBasis.Original,reservation,graph) :
+                    writerBasis.FinancialRoots!.OwnsCommand(graph,writerBasis.Original,id,field,reservation),reservation,borrowed,mountedSlot:edit.MountedSlot) is not {} paint)return false;
         var accepted=QueueFinancialRoot(row,id,"summary",field,input,row.Name,basis,PaintOwner,paint.Begin,paint.Prepared,reservation:reservation);
         if(accepted && (borrowed is null || ReferenceEquals(borrowed,_crossSummaryFinancialFrame)))paint.Accepted?.Invoke();
         return accepted;
