@@ -9,12 +9,19 @@ internal static class SqlSchema32BulkResponsibleFixture
 {
     internal const string Flag="GMC_S01_PROCUREMENT_RESPONSIBLE_FIXTURE";
     internal const string InvoiceFlag="GMC_S01_PROCUREMENT_BULK_INVOICE_FIXTURE";
-    internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,bool Invoice);
+    internal const string OrderFlag="GMC_S01_PROCUREMENT_BULK_ORDER_FIXTURE";
+    internal sealed record Seed(int Document,long Object,long[] Positions,long[] Procurements,SqlProcurementField Field);
+    private static string Kind(SqlProcurementField field)=>field switch
+    {
+        SqlProcurementField.Responsible=>"responsible",SqlProcurementField.InvoiceRef=>"invoice",
+        SqlProcurementField.OrderRef=>"order",_=>throw new ArgumentOutOfRangeException(nameof(field))
+    };
     private static void Need(bool condition,string why)
     { if(!condition)throw new InvalidOperationException("RESPONSIBLE FIXTURE: "+why); }
 
-    internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,bool invoice=false)
+    internal static Seed SeedBeforeGuards(SqlConnection conn,SqlTransaction tx,string nonce,SqlProcurementField field=SqlProcurementField.Responsible)
     {
+        var kind=Kind(field);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         using var sql=new SqlCommand("""
             INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
@@ -34,20 +41,24 @@ internal static class SqlSchema32BulkResponsibleFixture
             INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
             VALUES(@system,N'S1 zinc duct',10,20,0,0),(@system,N'S1 zinc pipe',15,30,0,1),
                 (@system,N'S1 retained peer grille',5,40,0,2);
-            INSERT dbo.procurement(position_id,source,stage,responsible,note,order_ref,invoice_ref,replacement)
-              SELECT id,N'buy',N'plan',
+            INSERT dbo.procurement(position_id,source,stage,responsible,note,order_ref,invoice_ref,replacement,paid_date)
+              SELECT id,N'buy',CASE WHEN @order=1 THEN CASE [order] WHEN 1 THEN N'paid' WHEN 2 THEN N'skip' ELSE N'plan' END ELSE N'plan' END,
                 CASE [order] WHEN 0 THEN N' Old A ' WHEN 1 THEN N'Old B' ELSE N'Independent peer' END,
-                N'S1 retained note',N'S1 retained order',
+                N'S1 retained note',
+                CASE WHEN @order=1 THEN CASE [order] WHEN 0 THEN N' Old ORD A ' WHEN 1 THEN N'Old ORD B' ELSE N'Independent peer order' END
+                    ELSE N'S1 retained order' END,
                 CASE WHEN @invoice=1 THEN CASE [order] WHEN 0 THEN N' Old INV A ' WHEN 1 THEN N'Old INV B' ELSE N'Independent peer invoice' END
-                    ELSE N'S1 retained invoice' END,N'S1 retained replacement'
+                    ELSE N'S1 retained invoice' END,N'S1 retained replacement',
+                CASE WHEN @order=1 AND [order]=1 THEN CONVERT(date,'20261224',112) ELSE NULL END
               FROM dbo.positions WHERE system_id=@system;
             IF @@ROWCOUNT<>3 THROW 51007,'Missing exact responsible procurement seeds',1;
             SELECT @doc,@obj,p.id,pr.id FROM dbo.positions p JOIN dbo.procurement pr ON pr.position_id=p.id
              WHERE p.system_id=@system ORDER BY p.[order],p.id;
             """,conn,tx);
-        sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=invoice;
-        sql.Parameters.Add("@object",SqlDbType.NVarChar,255).Value=(invoice?"S1 bulk invoice object ":"S1 bulk responsible object ")+nonce;
-        sql.Parameters.Add("@document",SqlDbType.NVarChar,255).Value=(invoice?"S1 bulk invoice KP ":"S1 bulk responsible KP ")+nonce;
+        sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=field==SqlProcurementField.InvoiceRef;
+        sql.Parameters.Add("@order",SqlDbType.Bit).Value=field==SqlProcurementField.OrderRef;
+        sql.Parameters.Add("@object",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} object "+nonce;
+        sql.Parameters.Add("@document",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} KP "+nonce;
         using var r=sql.ExecuteReader();int document=0;long owner=0;var positions=new List<long>();var procurements=new List<long>();
         while(r.Read())
         {
@@ -58,11 +69,12 @@ internal static class SqlSchema32BulkResponsibleFixture
         }
         Need(document>0&&owner>0&&positions.Count==3&&positions.Distinct().Count()==3&&
             procurements.Distinct().Count()==3&&!r.NextResult(),"exact three seeds required");
-        return new(document,owner,positions.ToArray(),procurements.ToArray(),invoice);
+        return new(document,owner,positions.ToArray(),procurements.ToArray(),field);
     }
 
     internal static string EnableAndVerify(SqlConnection conn,string nonce,Guid epoch,Seed seed)
     {
+        var kind=Kind(seed.Field);
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -82,26 +94,33 @@ internal static class SqlSchema32BulkResponsibleFixture
             sql.Parameters.Add("@epoch",SqlDbType.UniqueIdentifier).Value=epoch;
             sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=seed.Document;
             sql.Parameters.Add("@obj",SqlDbType.BigInt).Value=seed.Object;
-            sql.Parameters.Add("@title",SqlDbType.NVarChar,255).Value=(seed.Invoice?"S1 bulk invoice KP ":"S1 bulk responsible KP ")+nonce;
+            sql.Parameters.Add("@title",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind} KP "+nonce;
             sql.Parameters.Add("@field",SqlDbType.NVarChar,64).Value=SqlProcurementFieldCommand.FixtureKind;
             sql.ExecuteNonQuery();tx.Commit();
         }
         var basis=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(conn.ConnectionString,nonce,seed.Document).GetAwaiter().GetResult();
         Need(basis.ContractId==seed.Document&&basis.WriteScope&&basis.ProjectionAdmitted&&!basis.Cursor.IsPartial&&
             basis.Cursor.ProtocolEpoch==epoch&&basis.ReviewedRows is null&&basis.Snapshot.Rows.Count==3,"exact native writable Buy snapshot");
-        var expected=seed.Invoice?new[]{" Old INV A ","Old INV B","Independent peer invoice"}:
-            new[]{" Old A ","Old B","Independent peer"};
-        var field=seed.Invoice?SqlProcurementField.InvoiceRef:SqlProcurementField.Responsible;
+        var expected=seed.Field switch
+        {
+            SqlProcurementField.InvoiceRef=>new[]{" Old INV A ","Old INV B","Independent peer invoice"},
+            SqlProcurementField.OrderRef=>new[]{" Old ORD A ","Old ORD B","Independent peer order"},
+            _=>new[]{" Old A ","Old B","Independent peer"}
+        };
+        var stages=seed.Field==SqlProcurementField.OrderRef?new[]{"plan","paid","skip"}:new[]{"plan","plan","plan"};
+        var field=seed.Field;
         for(var i=0;i<3;i++)
         {
             var row=basis.Snapshot.Rows.Single(r=>r.PositionId==seed.Positions[i]);
             var original=basis.Originals[(row.PositionId,field)];
             Need(row is { Work:false,ParentPositionId:null,OutOfKp:false }&&row.ProcurementId==seed.Procurements[i]&&
-                (seed.Invoice?row.InvoiceRef:row.Responsible)==expected[i]&&original.ProcurementId==row.ProcurementId&&
+                (field switch {SqlProcurementField.InvoiceRef=>row.InvoiceRef,SqlProcurementField.OrderRef=>row.OrderRef,_=>row.Responsible})==expected[i]&&
+                row.Stage==stages[i]&&(field!=SqlProcurementField.OrderRef||
+                    original.Companion?.MatchesNative(stages[i])==true)&&original.ProcurementId==row.ProcurementId&&
                 original.LegalOwner is {Kind:"kp",Locked:false,BaseContractId:null,AgreementId:null,StageOf:null}&&
                 original.Value.MatchesNative(expected[i]),"exact native responsible original/owner");
         }
-        Console.WriteLine($"{(seed.Invoice?"INVOICE":"RESPONSIBLE")}_FIXTURE doc={seed.Document} object={seed.Object} rows={string.Join(",",seed.Positions)} procurements={string.Join(",",seed.Procurements)} nonce={nonce} epoch={epoch:D} journal=0");
-        return seed.Invoice?"s01_bulk_invoice_fresh_reviewed_native_fixture":"s01_bulk_responsible_fresh_reviewed_native_fixture";
+        Console.WriteLine($"{kind.ToUpperInvariant()}_FIXTURE doc={seed.Document} object={seed.Object} rows={string.Join(",",seed.Positions)} procurements={string.Join(",",seed.Procurements)} nonce={nonce} epoch={epoch:D} journal=0");
+        return $"s01_bulk_{kind}_fresh_reviewed_native_fixture";
     }
 }

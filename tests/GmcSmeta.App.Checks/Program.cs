@@ -34,7 +34,8 @@ internal static class Program
         if (args is ["--s01-owned-ordinary-mixed-burst-check",var ordinaryBurstManifest]) return RuntimePhysicalInputChecks.RunOwnedOrdinaryMixedBurst(ordinaryBurstManifest);
         if (args is ["--company-supplier-menu-check"]) return CompanySupplierMenuChecks.Run();
         if (args is ["--runtime-bulk-responsible-menu-check"]) return RuntimeBulkResponsibleChecks.Run();
-        if (args is ["--runtime-bulk-invoice-menu-check"]) return RuntimeBulkResponsibleChecks.Run(invoice:true);
+        if (args is ["--runtime-bulk-invoice-menu-check"]) return RuntimeBulkResponsibleChecks.Run(SqlProcurementField.InvoiceRef);
+        if (args is ["--runtime-bulk-order-menu-check"]) return RuntimeBulkResponsibleChecks.Run(SqlProcurementField.OrderRef);
         if (args is ["--runtime-independent-material-price-parity-check"]) return RuntimeIndependentMaterialPriceParityChecks.Run();
         if (args is ["--runtime-materials-palette-reuse-check",var paletteReuseManifest]) return RuntimeMaterialsPaletteReuseChecks.Run(paletteReuseManifest);
         if (args is ["--runtime-materials-supplier-absence-json-check",var supplierAbsenceJsonManifest]) return RuntimeMaterialsSupplierAbsenceJsonChecks.Run(supplierAbsenceJsonManifest);

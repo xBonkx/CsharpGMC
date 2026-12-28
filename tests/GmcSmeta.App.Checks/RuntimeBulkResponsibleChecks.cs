@@ -25,23 +25,25 @@ internal static class RuntimeBulkResponsibleChecks
     {Need(b.IsEnabled&&b.IsVisible,"actual button disabled");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));}
     private static long[] Ids(string key)=>Env(key).Split(',').Select(long.Parse).ToArray();
     private sealed record Native(long Journal,long FirstAudit,long SecondAudit,long PeerAudit,string First,string Second,string Peer,
-        string Procurements,string Positions,string Systems,string Document,string Object,string Movements,string Shipments,string Acts);
+        string FirstStage,string SecondStage,string PeerStage,string Procurements,string Positions,string Systems,string Document,string Object,string Movements,string Shipments,string Acts);
 
-    private static Native ReadNative(string cs,string nonce,Guid epoch,Guid database,int document,long owner,long[] positions,long[] procurements,bool invoice)
+    private static Native ReadNative(string cs,string nonce,Guid epoch,Guid database,int document,long owner,long[] positions,long[] procurements,SqlProcurementField field,string kind)
         =>SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
         {
             using var sql=new SqlCommand("""
-                SELECT p.id,pr.id,CASE WHEN @invoice=1 THEN pr.invoice_ref ELSE pr.responsible END FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                SELECT p.id,pr.id,CASE WHEN @order=1 THEN pr.order_ref WHEN @invoice=1 THEN pr.invoice_ref ELSE pr.responsible END,pr.stage FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                     JOIN dbo.procurement pr ON pr.position_id=p.id WHERE sy.contract_id=@doc ORDER BY p.[order],p.id;
                 SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')),rs.database_guid,protocol.epoch,
                     (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),
                     (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p0),
                     (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p1),
                     (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p2),
-                    (SELECT pr.id,pr.position_id,pr.supplier_id,pr.source,pr.stage,pr.order_ref,
+                    (SELECT pr.id,pr.position_id,pr.supplier_id,pr.source,
+                        CASE WHEN @order=1 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.stage END stage,
+                        CASE WHEN @order=1 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.order_ref END order_ref,
                         CASE WHEN @invoice=1 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.invoice_ref END invoice_ref,pr.paid_date,pr.due_date,
                         CONVERT(binary(8),pr.cost_price) AS cost_price,
-                        CASE WHEN @invoice=0 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.responsible END responsible,
+                        CASE WHEN @invoice=0 AND @order=0 AND pr.id IN (@r0,@r1) THEN NULL ELSE pr.responsible END responsible,
                         pr.replacement,pr.direct_to_site,pr.note,pr.buy_name,
                         CASE WHEN pr.id IN (@r0,@r1) THEN NULL ELSE pr.updated_at END updated_at,
                         CASE WHEN pr.id IN (@r0,@r1) THEN NULL ELSE pr.updated_by END updated_by
@@ -67,32 +69,39 @@ internal static class RuntimeBulkResponsibleChecks
                 """,conn,tx);
             sql.Parameters.Add("@doc",SqlDbType.BigInt).Value=document;
             sql.Parameters.Add("@obj",SqlDbType.BigInt).Value=owner;
-            sql.Parameters.Add("@title",SqlDbType.NVarChar,255).Value=(invoice?"S1 bulk invoice KP ":"S1 bulk responsible KP ")+nonce;
-            sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=invoice;
+            sql.Parameters.Add("@title",SqlDbType.NVarChar,255).Value=$"S1 bulk {kind.ToLowerInvariant()} KP "+nonce;
+            sql.Parameters.Add("@invoice",SqlDbType.Bit).Value=field==SqlProcurementField.InvoiceRef;
+            sql.Parameters.Add("@order",SqlDbType.Bit).Value=field==SqlProcurementField.OrderRef;
             for(var i=0;i<3;i++){sql.Parameters.Add("@p"+i,SqlDbType.BigInt).Value=positions[i];
                 sql.Parameters.Add("@r"+i,SqlDbType.BigInt).Value=procurements[i];}
-            using var r=SqlReadCancellation.ExecuteReader(sql,ct);var values=new string[3];
+            using var r=SqlReadCancellation.ExecuteReader(sql,ct);var values=new string[3];var stages=new string[3];
             for(var i=0;i<3;i++)
             {Need(r.Read()&&r.GetInt64(0)==positions[i]&&r.GetInt64(1)==procurements[i],"native row/physical procurement identity changed");
-                values[i]=r.GetString(2);}
+                values[i]=r.GetString(2);stages[i]=r.GetString(3);}
             Need(!r.Read()&&r.NextResult()&&r.Read()&&r.GetInt32(0)==1&&r.GetGuid(1)==database&&r.GetGuid(2)==epoch,
                 "unexpected native GUID/epoch/owner");
             var state=new Native(r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),r.GetInt64(6),values[0],values[1],values[2],
-                r.GetString(7),r.GetString(8),r.GetString(9),r.GetString(10),r.GetString(11),r.GetString(12),r.GetString(13),r.GetString(14));
+                stages[0],stages[1],stages[2],r.GetString(7),r.GetString(8),r.GetString(9),r.GetString(10),r.GetString(11),r.GetString(12),r.GetString(13),r.GetString(14));
             Need(!r.Read()&&!r.NextResult(),"unexpected native shape");return state;
         },default);
 
     private static void VerifyReceipt(string cs,string nonce,Guid session,SqlWritePreparedCommand prepared,
-        SqlWriteExecutionResult result,long[] ids,string[] before,string[] after,SqlProcurementField field)
+        SqlWriteExecutionResult result,long[] ids,string[] before,string[] after,SqlProcurementField field,string[] stagesBefore,string[] stagesAfter)
     {
         var intent=prepared.Intent;var receipt=SqlWriteReceipt.RequireConfirmed(session,intent,result);
         Need(!result.AlreadyRecorded&&prepared.Adapter is SqlProcurementFieldCommand command&&command.Field==field&&
-            intent.AtomicGroupId is not null&&receipt.Changes.Count==2,"one new exact text group receipt required");
+            intent.AtomicGroupId is not null&&receipt.Changes.Count==(field==SqlProcurementField.OrderRef?4:2),"one exact group receipt required");
         for(var i=0;i<2;i++)
         {
             var target=new SqlWriteTarget(SqlWriteEntity.Procurement,ids[i],SqlProcurementFieldPolicy.Column(field));
             var change=receipt.Changes.Single(c=>c.Target==target);
             Need(change.Before.MatchesNative(before[i])&&change.After.MatchesNative(after[i]),"exact individual native receipt values");
+            if(field==SqlProcurementField.OrderRef)
+            {
+                var stage=receipt.Changes.Single(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,ids[i],"stage"));
+                Need(stage.Before.MatchesNative(stagesBefore[i])&&stage.After.MatchesNative(stagesAfter[i]),
+                    "exact order companion stage receipt");
+            }
         }
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var sql=new SqlCommand("SELECT client_session_id,request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@operation;",conn);
@@ -103,7 +112,7 @@ internal static class RuntimeBulkResponsibleChecks
         Need(SqlWriteReceiptCodec.Decode((byte[])r.GetValue(4),intent).Changes.SequenceEqual(receipt.Changes)&&!r.Read(),"durable receipt changed");
     }
 
-    internal static int Run(bool invoice=false)
+    internal static int Run(SqlProcurementField field=SqlProcurementField.Responsible)
     {
         Application? app=null;ProcurementWindow? window=null;
         var profile=EstimateUiSettings.CheckProfileDirectory;
@@ -112,14 +121,20 @@ internal static class RuntimeBulkResponsibleChecks
             Need(Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES","isolated test only");
             var cs=Env("GMC_SMETA_SQL_CONNECTION");var nonce=Env("GMC_S01_TAB_NONCE");
             var epoch=Guid.Parse(Env("GMC_S01_TAB_EPOCH"));var guid=Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"));
-            var kind=invoice?"INVOICE":"RESPONSIBLE";var prefix="GMC_"+kind+"_";
-            var field=invoice?SqlProcurementField.InvoiceRef:SqlProcurementField.Responsible;
-            var caption=invoice?"Номер счёта":"Ответственный";
-            var setTitle=invoice?"Номер счёта для выделенных…":"Ответственный для выделенных…";
-            var clearTitle=invoice?"Очистить номер счёта…":"Снять ответственного…";
-            var clearBody=invoice?"Очистить номер счёта у выбранных 2 позиций? Заполнено: 2.":
+            var kind=field switch
+            {
+                SqlProcurementField.OrderRef=>"ORDER",SqlProcurementField.InvoiceRef=>"INVOICE",
+                SqlProcurementField.Responsible=>"RESPONSIBLE",_=>throw new ArgumentOutOfRangeException(nameof(field))
+            };
+            var order=field==SqlProcurementField.OrderRef;var invoice=field==SqlProcurementField.InvoiceRef;
+            var useContext=order||invoice;var prefix="GMC_"+kind+"_";
+            var caption=order?"Номер заказа":invoice?"Номер счёта":"Ответственный";
+            var setTitle=caption+" для выделенных…";
+            var clearTitle=order?"Очистить номер заказа…":invoice?"Очистить номер счёта…":"Снять ответственного…";
+            var clearBody=order?"Очистить номер заказа у выбранных 2 позиций? Заполнено: 2. Этапы закупок не изменятся.":
+                invoice?"Очистить номер счёта у выбранных 2 позиций? Заполнено: 2.":
                 "Снять ответственного у выбранных 2 позиций? Назначено: 2.";
-            var value=invoice?"S1 assigned invoice":"S1 assigned responsible";
+            var value="S1 assigned "+kind.ToLowerInvariant();
             var document=int.Parse(Env(prefix+"DOCUMENT"));var owner=long.Parse(Env(prefix+"OBJECT"));
             var positions=Ids(prefix+"ROWS");var procurements=Ids(prefix+"PROCUREMENTS");
             Need(document>0&&owner>0&&positions.Length==3&&procurements.Length==3&&positions.Distinct().Count()==3&&
@@ -129,13 +144,15 @@ internal static class RuntimeBulkResponsibleChecks
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,nonce);
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs,nonce,epoch,default).GetAwaiter().GetResult();
             Need(lease.Documents.Any(d=>d.Id==document&&d.ObjectId==owner&&d.Kind=="kp"&&d.CompanyId is null&&
-                d.Name==(invoice?"S1 bulk invoice KP ":"S1 bulk responsible KP ")+nonce&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived&&!d.Locked&&d.BaseContractId is null&&
+                d.Name==$"S1 bulk {kind.ToLowerInvariant()} KP "+nonce&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived&&!d.Locked&&d.BaseContractId is null&&
                 d.LegalIdentity?.AgreementId is null),"exact ordinary owner");
-            Native Read()=>ReadNative(cs,nonce,epoch,guid,document,owner,positions,procurements,invoice);
+            Native Read()=>ReadNative(cs,nonce,epoch,guid,document,owner,positions,procurements,field,kind);
             var initial=Read();
             Need(initial is {Journal:0,FirstAudit:0,SecondAudit:0,PeerAudit:0}&&
-                initial.First==(invoice?" Old INV A ":" Old A ")&&initial.Second==(invoice?"Old INV B":"Old B")&&
-                initial.Peer==(invoice?"Independent peer invoice":"Independent peer"),
+                initial.First==(order?" Old ORD A ":invoice?" Old INV A ":" Old A ")&&
+                initial.Second==(order?"Old ORD B":invoice?"Old INV B":"Old B")&&
+                initial.Peer==(order?"Independent peer order":invoice?"Independent peer invoice":"Independent peer")&&
+                initial.FirstStage=="plan"&&initial.SecondStage==(order?"paid":"plan")&&initial.PeerStage==(order?"skip":"plan"),
                 "fresh unconsumed J0 three exact native text values");
             var marker=Path.GetFullPath(Env(prefix+"ONCE"));
             Need(string.Equals(Path.GetPathRoot(marker),@"D:\",StringComparison.OrdinalIgnoreCase)&&Directory.Exists(Path.GetDirectoryName(marker))&&
@@ -203,6 +220,9 @@ internal static class RuntimeBulkResponsibleChecks
                 ChooseBulk(setTitle,open=>CostTabToolbarChecks.OpenModal<PromptDialog>(open,dialog=>
                 {
                     Need(dialog.Owner==window&&dialog.Title==caption,"exact own prompt");
+                    if(order)Need(CostTabToolbarChecks.Walk<TextBlock>(dialog).Any(t=>
+                        t.Text.Contains("остальные этапы сохранятся.",StringComparison.Ordinal)),
+                        "actual order prompt omitted the existing automatic stage rule");
                     CostTabToolbarChecks.Walk<TextBox>(dialog).Single().Text=input;
                     var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,save?"Сохранить":"Отмена"));
                     Need(!save||!button.IsDefault,"bulk default action must remain disabled");Click(button);
@@ -212,48 +232,53 @@ internal static class RuntimeBulkResponsibleChecks
             {
                 SelectPair();
                 ChooseBulk(clearTitle,open=>RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(window,open,
-                    caption,clearBody,yes?"Да":"Нет",defaultAnswer:"Нет"),invoice);
+                    caption,clearBody,yes?"Да":"Нет",defaultAnswer:"Нет"),useContext);
                 Console.WriteLine($"{kind}_MENU actual_owned_styled_prompt=true clear_confirmation={(yes?"yes":"no")} default_no=true");
             }
-            void Check(string label,int journal,int undo,int redo,bool historyUndo,string[] before,string[] after)
+            void Check(string label,int journal,int undo,int redo,bool historyUndo,string[] before,string[] after,string[] stagesBefore,string[] stagesAfter)
             {
                 Program.PumpUntil(()=>Ready()&&History(true).Count==undo&&History(false).Count==redo&&pane.CanUseOwnHistoryToolbar(historyUndo),
                     label+" exact receipt/readback/history");
                 var step=History(historyUndo)[History(historyUndo).Count-1]!;
                 var prepared=Member<SqlWritePreparedCommand>(step,"Command");var result=Member<SqlWriteExecutionResult>(step,"Result");
-                VerifyReceipt(cs,nonce,session,prepared,result,procurements,before,after,field);
+                VerifyReceipt(cs,nonce,session,prepared,result,procurements,before,after,field,stagesBefore,stagesAfter);
                 Need(operations.Add(prepared.Intent.OperationId),"duplicate operation; do not replay");
                 var actual=Read();
-                Need(actual==(initial with {Journal=journal,FirstAudit=journal,SecondAudit=journal,First=after[0],Second=after[1]}),
+                Need(actual==(initial with {Journal=journal,FirstAudit=journal,SecondAudit=journal,First=after[0],Second=after[1],
+                    FirstStage=stagesAfter[0],SecondStage=stagesAfter[1]}),
                     "native selected/peer or collateral evidence changed: "+label);
-                string Value(long id)=>invoice?Row(id).InvoiceRef:Row(id).Responsible;
-                Need(Value(positions[0])==after[0]&&Value(positions[1])==after[1]&&Value(positions[2])==initial.Peer,
+                string Value(long id)=>order?Row(id).OrderRef:invoice?Row(id).InvoiceRef:Row(id).Responsible;
+                Need(Value(positions[0])==after[0]&&Value(positions[1])==after[1]&&Value(positions[2])==initial.Peer&&
+                    Row(positions[0]).Stage==stagesAfter[0]&&Row(positions[1]).Stage==stagesAfter[1]&&Row(positions[2]).Stage==initial.PeerStage,
                     "actual WPF row values not exact after confirmed readback");
-                Console.WriteLine($"{kind}_MENU action={label} journal={journal} native_exact=true own_receipt=true peer_retained=true");
+                Console.WriteLine($"{kind}_MENU action={label} journal={journal} native_exact=true own_receipt=true peer_retained=true stage={stagesAfter[0]}/{stagesAfter[1]}");
             }
             void HistoryAction(bool undo)=>Choose(more,undo?"Отменить мою правку закупок":"Повторить мою правку закупок");
             string[] old=[initial.First,initial.Second], assigned=[value,value], empty=["",""];
-            if(invoice)
+            string[] oldStage=[initial.FirstStage,initial.SecondStage], assignedStage=order?["ordered","paid"]:oldStage;
+            Native Assigned(int journal)=>initial with {Journal=journal,FirstAudit=journal,SecondAudit=journal,First=value,Second=value,
+                FirstStage=assignedStage[0],SecondStage=assignedStage[1]};
+            if(useContext)
             {
                 Need(GridSelectionScope.SelectRows(grid,new[]{Row(positions[2])}),"actual lone peer selection");
                 Program.PumpUntil(()=>status.IsEnabled,"single selected ordinary row");
                 var lone=CostTabToolbarChecks.OpenMenu(status,()=>Click(status));
                 Need(!lone.Items.OfType<MenuItem>().Any(item=>item.IsEnabled&&
-                    (Equals(item.Header,setTitle)||Equals(item.Header,clearTitle))),"bulk invoice offered for one row");
+                    (Equals(item.Header,setTitle)||Equals(item.Header,clearTitle))),"bulk text action offered for one row");
                 lone.IsOpen=false;Need(Read()==initial,"single-row menu wrote");
-                Console.WriteLine("INVOICE_MENU lone_bulk_refused=true journal=0");
+                Console.WriteLine($"{kind}_MENU lone_bulk_refused=true journal=0");
             }
-            Set("Cancel this draft",false,context:invoice);Need(Read()==initial&&Ready(),"cancelled draft wrote");
+            Set("Cancel this draft",false,context:useContext);Need(Read()==initial&&Ready(),"cancelled draft wrote");
             Set("",true);Need(Read()==initial&&Ready(),"blank set wrote");
-            Set(value,true);Check("set",1,1,0,true,old,assigned);
-            Set(value,true);Need(Read()==(initial with {Journal=1,FirstAudit=1,SecondAudit=1,First=value,Second=value})&&Ready(),"unchanged set wrote");
-            HistoryAction(true);Check("undo-set",2,0,1,false,assigned,old);
-            HistoryAction(false);Check("redo-set",3,1,0,true,old,assigned);
-            Clear(false);Need(Read()==(initial with {Journal=3,FirstAudit=3,SecondAudit=3,First=value,Second=value})&&Ready(),
+            Set(value,true);Check("set",1,1,0,true,old,assigned,oldStage,assignedStage);
+            Set(value,true);Need(Read()==Assigned(1)&&Ready(),"unchanged set wrote");
+            HistoryAction(true);Check("undo-set",2,0,1,false,assigned,old,assignedStage,oldStage);
+            HistoryAction(false);Check("redo-set",3,1,0,true,old,assigned,oldStage,assignedStage);
+            Clear(false);Need(Read()==Assigned(3)&&Ready(),
                 "cancelled clear wrote or changed native evidence");
-            Clear(true);Check("clear",4,2,0,true,assigned,empty);
-            HistoryAction(true);Check("undo-clear",5,1,1,false,empty,assigned);
-            HistoryAction(true);Check("restore",6,0,2,false,assigned,old);
+            Clear(true);Check("clear",4,2,0,true,assigned,empty,assignedStage,assignedStage);
+            HistoryAction(true);Check("undo-clear",5,1,1,false,empty,assigned,assignedStage,assignedStage);
+            HistoryAction(true);Check("restore",6,0,2,false,assigned,old,assignedStage,oldStage);
             Need(operations.Count==6&&!File.Exists(guard.ReportPath),"legacy meta.rev or missing unique operations");
             window.Close();Need(!window.IsVisible,"settled window did not close");
             Console.WriteLine($"{kind}_MENU_RESULT real_mounted_wpf=true actual_set_clear=true cancel_blank_noop=true own_undo_redo=true native_restore=true retained_peer=true journal=0->6 meta_rev=0");
