@@ -193,7 +193,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
                 if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: true, default) ||
                     !SqlEmptyKpCreateCommand.MatchesMembership(basis.Destination, ReadMembership(conn, tx),
                         new(id, nextOrder, companyId)) ||
-                    !payload.AsSpan().SequenceEqual(SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, payload.Length, default)))
+                    !payload.AsSpan().SequenceEqual(SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), payload.Length, default)))
                     throw Changed();
             }
             using (StartupTrace.LiveMeasure("s01_sql_kp_copy_generated_map_after_journal"))

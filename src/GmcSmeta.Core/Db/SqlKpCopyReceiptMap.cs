@@ -199,7 +199,7 @@ internal sealed class SqlKpCopyReceiptMap
         using var cancel = SqlReadCancellation.Register(cmd, token);
         var length = SqlReadCancellation.Scalar(cmd, token);
         if (length is not long bytes || bytes is < FixedBytes or > MaxBytes) throw Invalid();
-        return SqlWriteGeneratedIds.ReadPayload(conn, tx, intent, (int)bytes, token) ?? throw Invalid();
+        return SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), (int)bytes, token) ?? throw Invalid();
     }
 
     private static Guid RequireIdentity(SqlWriteIntent intent, string nonce, out Guid owner)

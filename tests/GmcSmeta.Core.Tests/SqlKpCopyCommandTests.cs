@@ -31,6 +31,34 @@ public sealed class SqlKpCopyCommandTests
     }
 
     [Fact]
+    public void CopyTerminalAndMapReadersRequireTheSameStaticExactGeneratedIdentitySlot()
+    {
+        var source=File.ReadAllText(Path.Combine(CoreSources(),"SqlKpCopyCommand.cs"));
+        var map=File.ReadAllText(Path.Combine(CoreSources(),"SqlKpCopyReceiptMap.cs"));
+        var required="SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), payload.Length, default)";
+        var journal=source.IndexOf("SqlWriteReceiptStore.RecordKpCopy(conn, tx, this, receipt)",StringComparison.Ordinal);
+        var terminal=source.IndexOf(required,StringComparison.Ordinal);
+        var graph=source.IndexOf(".CaptureWithProof(conn,tx,basis.ObjectId,basis.SourceId,id,maps).Encode(Intent, FixtureNonce)",StringComparison.Ordinal);
+        Assert.Contains("!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default)",source);
+        Assert.True(journal>=0&&journal<terminal&&terminal<graph);
+        Assert.Contains("!payload.AsSpan().SequenceEqual("+required+")",source);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(",source);
+        var slot=map.IndexOf("!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token)",StringComparison.Ordinal);
+        var size=map.IndexOf("if (length is not long bytes || bytes is < FixedBytes or > MaxBytes) throw Invalid();",StringComparison.Ordinal);
+        var exact=map.IndexOf("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), (int)bytes, token) ?? throw Invalid()",StringComparison.Ordinal);
+        Assert.True(slot>=0&&slot<size&&size<exact);
+        Assert.Contains("operation_id=@operation AND client_session_id=@session",map[slot..exact]);
+        Assert.Contains("request_hash=@hash AND receipt_version=1 AND outcome=1",map[slot..exact]);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(",map);
+        var sql=SqlWriteGeneratedIds.ReadRequiredPayloadSql;
+        Assert.StartsWith(SqlWriteGeneratedIds.RequireFixtureColumnSql,sql);
+        Assert.Contains("DATALENGTH(generated_identity)=@length",sql);
+        Assert.Contains("operation_id=@op AND client_session_id=@owner",sql);
+        Assert.Contains("request_hash=@fingerprint AND receipt_version=1 AND outcome=1",sql);
+        Assert.DoesNotContain("sp_executesql",sql);
+    }
+
+    [Fact]
     public void TheOptionalKindCannotBeCreatedByTheGenericInstallerAndKeepsExistingManifests()
     {
         Assert.DoesNotContain(SqlKpCopyCommand.FixtureKind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
