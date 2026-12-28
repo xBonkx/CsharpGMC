@@ -151,6 +151,81 @@ public sealed class SummarySameQuantityHistoryTests
         Assert.NotNull(redTab);Assert.Equal(V(9d),redTab.Operands[5].Quantity);
     }
 
+    [Theory]
+    [InlineData("",null)]
+    [InlineData(" { \"src\" : \"legacy\" } ",500d)]
+    public void ConfirmedSameQuantityNativeDecoderKeepsSupplierEvidenceForOppositeOwnHistory(string extra,double? workCost)
+    {
+        var (opening,native)=Opening(retained:true);
+        var cells=opening.Graph.Cells.ToDictionary();
+        cells[P(5,"work_cost")]=V(workCost);cells[P(5,"work_sell")]=V(null);
+        opening=opening with {Graph=new(10,cells)};
+        native=native with {WorkCost=V(workCost),WorkSell=V(null)};
+        var changed=native with {Quantity=V(9d)};
+        var raw=new SqlEstimateIdentityOriginal.Row(5,22,null,null,false,V("valve"),V("m"),V(null),V(8d),V(null),V(extra),V("{}"));
+        SqlEstimateIdentityOriginal Identity(SqlEstimateIdentityOriginal.Row row)=>new(opening.FixtureNonce,opening.Identity,[row]){EstimateCells=true};
+        var original=Identity(raw);var afterForwardIdentity=Identity(raw with {Quantity=V(9d)});
+        var witness=new SqlServerCostSummary.SummarySupplierWitness(505,91,"buy","A",22,19,"valve","m","",null){NativeInvoiceFact=null};
+        var suppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{5,witness}};
+        // The same native Map/Finalize/empty-component route used by the shared
+        // PrepareConfirmedSummaryNativeNumbers ACK. The typed operands are
+        // supplied by the actual command edge, not copied from rounded display.
+        CostSummaryRow Decode(SqlMaterialMarkupOriginal operand)=>SqlServerCostSummary.FinalizeRow(
+            SqlServerCostSummary.MapNativeSummaryPosition(5,22,"valve","m",operand.Quantity!.Value,operand.Sale.Price.Value,
+                operand.Plan.Price.Value,operand.WorkCost!.Value,operand.WorkSell!.Value,operand.Fact.Value,"A","","",true,
+                operand.ProcurementId,true,91L)).CaptureNativeComponents(NativeSummaryComponents.Empty);
+        CostSummaryData Data(CostSummaryRow row)=>new([], [row], [], [], 0m){Origin=new CostSummaryOrigin(10,"fixture","fixture","",true)};
+        bool Complete(CostSummaryRow row,SqlEstimateIdentityOriginal identity)=>SqlSummarySameNumericSelection.CompleteRetainedMembers(
+            identity,Data(row),[5],"valve","m","A",suppliers,sourceOnlyQuantity:extra.Length>0) is [var member]&&ReferenceEquals(row,member);
+        var before=Decode(native);var written=Decode(changed);
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(opening,new Dictionary<long,SqlMaterialMarkupOriginal>{{5,native}})!;
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? ticket;
+        if(extra.Length>0)Assert.True(series.TryProjectSummarySourceQuantity(opening,original,5,"9",before,witness,out ticket));
+        else Assert.True(series.TryProject(opening,5,"qty","9",null,out ticket));
+        var session=Guid.NewGuid();
+        SqlWriteReceipt Receipt(SqlFinancialGraphCommand command)=>new(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand command)=>new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command));
+        var forward=series.Prepare(opening,ticket!,Guid.NewGuid(),session);
+        var inverse=forward.CreateInverse(session,Confirm(forward),Guid.NewGuid());var receipt=Receipt(inverse);
+        var undo=inverse.OwnFinancialSummarySameQuantityHistoryValue(receipt,session);Assert.NotNull(undo);
+        // This was the exact sparse Undo regression: a detached money clone
+        // and ConfirmSaleReadback keep correct amounts and sale native bits,
+        // but the source-specific cost sidecar belongs to a different object.
+        var preview=SqlServerCostSummary.PreparedMoneyRows(Data(written),[5],[new(undo.Target,undo.Before,undo.After)],
+            confirmedReadback:(old,next)=>next.ConfirmSaleReadback(old,written.NativeSaleValues!.Value,before.NativeSaleValues!.Value,
+                confirmedEmptyComponents:true))[5];
+        Assert.Equal(before.Qty,preview.Qty);Assert.Equal(before.MCost,preview.MCost);Assert.Equal(before.MSell,preview.MSell);
+        Assert.Equal(before.WCost,preview.WCost);Assert.Equal(before.WSell,preview.WSell);
+        Assert.Equal(before.NativeSaleValues,preview.NativeSaleValues);Assert.Null(preview.NativeCostValues);
+        Assert.False(witness.MatchesPublishedRow(preview));Assert.False(Complete(preview,original));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(written,preview,SqlPositionFeedFields.Quantity));
+        // Re-decoding strictly proved actual native qty/price/plan/work/fact
+        // retains the actual supplier and all unaddressed bits on the new row.
+        Assert.True(witness.MatchesPublishedRow(written));Assert.True(witness.MatchesPublishedRow(before));
+        Assert.Equal(written.NativeCostValues,before.NativeCostValues);Assert.True(Complete(written,afterForwardIdentity));Assert.True(Complete(before,original));
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(written,before,SqlPositionFeedFields.Quantity));
+        Assert.True(inverse.MatchesSummarySameQuantityHistoryIdentity(receipt,session,afterForwardIdentity,
+            afterForwardIdentity.Rows[5],original.Rows[5]));
+        var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());var redoReceipt=Receipt(redo);
+        var opposite=redo.OwnFinancialSummarySameQuantityHistoryValue(redoReceipt,session);Assert.NotNull(opposite);
+        Assert.Equal(undo.After,opposite.Before);Assert.Equal(undo.Before,opposite.After);
+        Assert.True(redo.MatchesSummarySameQuantityHistoryIdentity(redoReceipt,session,original,original.Rows[5],afterForwardIdentity.Rows[5]));
+        var restored=Decode(changed);
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before,restored,SqlPositionFeedFields.Quantity));
+        Assert.True(witness.MatchesPublishedRow(restored));Assert.True(Complete(restored,afterForwardIdentity));
+        Assert.Equal(written.NativeCostValues,restored.NativeCostValues);
+    }
+
+    [Fact]
+    public void SelectedSameQuantityHistoryUsesActualNativeDecoderNotDetachedMoneyClone()
+    {
+        var source=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
+        Assert.Contains("if(mixed is not null || group is not null || source.SummarySameQuantityHistory)",source);
+        Assert.Contains("PrepareConfirmedSummaryNativeNumbers(baseline,nativeBefore,planOperands,",source);
+        Assert.Contains("!historySupplier.MatchesPublishedRow(nativeBefore![id]) || !historySupplier.MatchesPublishedRow(money[id])",source);
+        Assert.Contains("else money=SqlServerCostSummary.PreparedMoneyRows(old.Data,ids,changes,confirmedReadback:ConfirmSummary);",source);
+    }
+
     [Fact]
     public void FormulaChangingAndVacantHistoryDoNotAcquireSameRetainedQuantityProof()
     {

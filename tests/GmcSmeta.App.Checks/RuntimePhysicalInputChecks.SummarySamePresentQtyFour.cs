@@ -732,6 +732,54 @@ internal static partial class RuntimePhysicalInputChecks
                     witness.MatchesPublishedRow(row)&&witness.ProcurementId==role.Procurement&&witness.SupplierId==role.Supplier&&
                     witness.Source==procurement[role.Id].Source&&witness.SupplierName==procurement[role.Id].Name&&witness.NativeInvoiceFact is null));
         }
+        // P1 native-vs-mounted oracle detail only AFTER that exact operation
+        // settles. A rounded amount match cannot hide a missing native cost or
+        // supplier sidecar. Never loosen MountedSuppliers/ExactFields/ExactMoney.
+        void ReportHistoryMounted(SummaryFourNative native,int left,int journal,bool suppliersExact,bool fieldsExact,bool moneyExact)
+        {
+            var current=S("_costSummaryData") as CostSummaryData;
+            var witnessSet=S("_scopedSummarySuppliers") as IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>;
+            var currentIdentity=S("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal;
+            var currentPlans=S("_scopedSummaryPlans") as IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>;
+            var tabSeries=M(S("_scopedSummaryFinancial"),"FinancialRoots") as SqlFinancialGraphCommand.FinancialRootSeries;
+            var parentSeries=M(S("_scopedEstimateFinancial"),"FinancialRoots") as SqlFinancialGraphCommand.FinancialRootSeries;
+            var tabOriginal=M(S("_scopedSummaryFinancial"),"Original") as SqlFinancialGraphOriginal;
+            var parentOriginal=M(S("_scopedEstimateFinancial"),"Original") as SqlFinancialGraphOriginal;
+            bool ownerExact=currentIdentity?.Owner==opening.Identity;
+            Console.WriteLine($"{tag}_MOUNT_ORACLE J={journal} remaining={left} data={current is not null} supplier_set={witnessSet is not null} identity_owner={ownerExact} suppliers_exact={suppliersExact} fields_exact={fieldsExact} money_exact={moneyExact}");
+            var displayedRows=Rows();
+            foreach(var role in reviewedRoles)
+            {
+                long id=role.Id;var copies=current?.Rows.Where(r=>r.Id==id).Take(2).ToArray()??[];
+                var row=copies.Length==1?copies[0]:null;var costs=row?.NativeCostValues;var sale=row?.NativeSaleValues;
+                var witness=witnessSet?.GetValueOrDefault(id);var nativeRow=currentIdentity?.Rows.GetValueOrDefault(id);
+                bool extraExact=ownerExact&&nativeRow is not null&&nativeRow.Extra.Equals(nativeIdentity.Rows[id].Extra)&&LiteralExtraMatches(role,nativeRow.Extra.Value);
+                bool manualNull=nativeRow is {Manual.Value:null};
+                var step=steps.Single(x=>x.Ids.Contains(id));
+                var mounted=displayedRows.SingleOrDefault(r=>r.MemberIds.SequenceEqual(step.Ids));
+                bool fieldExact=mounted is not null&&native.Graph.Cells[Target(id,step.Field)].Value is double shownValue&&
+                    MatchesText(step.Field,Displayed(mounted,step.Field),shownValue.ToString("R",CultureInfo.InvariantCulture));
+                bool qtyExact=sale is {} sa&&sa.MatchesSaleBefore("qty",native.Graph.Cells[Target(id,"qty")]);
+                bool retailExact=sale is {} sb&&sb.MatchesSaleBefore("price",native.Graph.Cells[Target(id,"price")]);
+                bool planExact=costs is {} cp&&cp.MatchesBefore("purchase_price",native.Graph.Cells[Target(id,"purchase_price")]);
+                bool factExact=costs is {} cf&&cf.MatchesBefore("cost_price",SqlWriteValue.From(null));
+                bool workExact=costs is {} cw&&cw.MatchesBefore("work_cost",native.Graph.Cells[Target(id,"work_cost")])&&
+                    cw.MatchesBefore("work_sell",native.Graph.Cells[Target(id,"work_sell")]);
+                bool procurementExact=row is not null&&row.ProcurementIdentityKnown&&row.NativeProcurementId==role.Procurement;
+                bool supplierKnown=costs is {SupplierKnown:true};bool supplierIdExact=costs is {} cs&&cs.SupplierId==role.Supplier;
+                bool rowFactNull=row is {Fact:false,FactPrice:null};bool componentsExact=row?.NativeComponents is {Complete:true,Count:0};
+                bool witnessMatches=row is not null&&witness?.MatchesPublishedRow(row)==true;
+                bool witnessRefExact=role.Procurement is null?row?.Supplier.Length==0:
+                    witness is not null&&witness.ProcurementId==role.Procurement&&witness.SupplierId==role.Supplier&&
+                    witness.Source==procurement[id].Source&&witness.SupplierName==procurement[id].Name&&witness.NativeInvoiceFact is null;
+                var tabOperand=tabSeries?.Operands.GetValueOrDefault(id);var parentOperand=parentSeries?.Operands.GetValueOrDefault(id);
+                bool rootOperandsExact=tabOperand is not null&&parentOperand is not null&&SqlFinancialGraphCommand.SameFinancialRootOperands(parentOperand,tabOperand);
+                bool planReferenceExact=tabOperand is not null&&ReferenceEquals(currentPlans?.GetValueOrDefault(id),tabOperand);
+                bool tabCan=tabOriginal is not null&&tabSeries?.CanReserve(tabOriginal,id,step.Field)==true;
+                bool parentCan=parentOriginal is not null&&parentSeries?.CanReserve(parentOriginal,id,step.Field)==true;
+                Console.WriteLine($"{tag}_MOUNT_ROLE J={journal} id={id} field={step.Field} row_exact={row is not null} field_exact={fieldExact} native_sale={sale is not null} native_qty={qtyExact} native_retail={retailExact} native_cost={costs is not null} cost_plan={planExact} cost_fact={factExact} cost_work={workExact} components={componentsExact} procurement_exact={procurementExact} supplier_known={supplierKnown} supplier_id_exact={supplierIdExact} fact_null={rowFactNull} witness_required={role.Procurement.HasValue} witness_present={witness is not null} witness_matches={witnessMatches} witness_role_exact={witnessRefExact} identity_row={nativeRow is not null} identity_extra={extraExact} identity_manual_null={manualNull} root_operands={rootOperandsExact} plans_ref={planReferenceExact} tab_can={tabCan} parent_can={parentCan}");
+            }
+        }
         bool allMountedExact=true;
         void Readback(int left,int journal)
         {
@@ -739,7 +787,22 @@ internal static partial class RuntimePhysicalInputChecks
             Need(native.Journal==journal&&native.Digest==initial.Digest&&SqlLinkedFinancialGraph.Same(Expected(left),native.Graph)&&
                 native.ExtraSupplierDigest==initial.ExtraSupplierDigest&&native.Cursor.Version>=lastCommitVersion&&S("_scopedCursor") is SqlWriteFeedCursor shown&&shown.IsSameCompletedCheckpoint(native.Cursor)&&Partition(),
                 "full graph/collateral and completed mounted owner");
-            bool mounted=MountedSuppliers()&&fields&&ExactMoney(left);allMountedExact&=mounted;
+            bool mounted;
+            if(plan.HistoryContour)
+            {
+                bool suppliers=MountedSuppliers(),money=ExactMoney(left);
+                mounted=suppliers&&fields&&money;
+                try { ReportHistoryMounted(native,left,journal,suppliers,fields,money); }
+                catch(Exception ex) when(ex is InvalidOperationException or ArgumentException or KeyNotFoundException or OverflowException)
+                {
+                    // A read-only diagnostic cannot strand a known native
+                    // history prefix. Keep restoring and mark the oracle RED.
+                    Console.WriteLine($"{tag}_MOUNT_ORACLE_DETAIL_UNAVAILABLE J={journal} type={ex.GetType().Name}");
+                    mounted=false;
+                }
+            }
+            else mounted=MountedSuppliers()&&fields&&ExactMoney(left);
+            allMountedExact&=mounted;
             if(!mounted)ExactMoney(left,report:true);
             // Exact known native receipts/full graph allow only our toolbar Undo
             // if display is wrong; final result never passes a mismounted frame.

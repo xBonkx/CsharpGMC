@@ -1045,7 +1045,11 @@ public partial class EstimateView
                 }
                 IReadOnlyDictionary<long,CostSummaryRow> money;
                 CostSummaryData? nativeProjected=null;
-                if(mixed is not null || group is not null)
+                // The selected Same qty inverse has the same complete native
+                // operand packet as the mixed group. The generic money clone
+                // preserves numbers, but would lose its row-owned cost/supplier
+                // evidence and prevent the very next own Redo.
+                if(mixed is not null || group is not null || source.SummarySameQuantityHistory)
                 {
                     if(nativeBefore is null || PrepareConfirmedSummaryNativeNumbers(baseline,nativeBefore,planOperands,
                         actualOperands!,values,labelIds,token,summaryFactSales,companyWork) is not {} actual)return Refused("selected_native_money_rows");
@@ -1120,6 +1124,16 @@ public partial class EstimateView
                     foreach(var (id,operand) in planOperands)
                     {
                         var identity=operand.Plan.Identity;
+                        // The Same history capture proved this exact positive
+                        // supplier publication. Require the authoritative row
+                        // decoder to retain that witness on BOTH actual rows;
+                        // the literal qty changed no procurement/fact fields.
+                        if(source.SummarySameQuantityHistory &&
+                            (operand.ProcurementId is not >0 || operand.Fact.Value is not null ||
+                             old.Suppliers?.TryGetValue(id,out var historySupplier)!=true ||
+                             historySupplier.NativeInvoiceFact is not null ||
+                             !historySupplier.MatchesPublishedRow(nativeBefore![id]) || !historySupplier.MatchesPublishedRow(money[id])))
+                            return Refused("same_qty_supplier_witness");
                         if(old.Suppliers?.TryGetValue(id,out var witness)==true &&
                             ((operand.ProcurementId is null ? !witness.IsProcurementAbsent :
                                 witness.IsProcurementAbsent || witness.ProcurementId!=operand.ProcurementId) ||
