@@ -35,7 +35,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlCarActiveCommand.PersonFixtureKind, false),
         new(SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind,true),
         new(SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind, true),
-        new(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind, true)
+        new(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind, true),
+        new(SqlServerShipments.OwnedShipmentAddRows.FixtureKind,true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -135,6 +136,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     shipmentShape=SqlShipmentDraftRemovalRanges.RequiredAdaptersEnabled(conn,tx) &&
                         SqlShipmentDraftRemovalRanges.ReviewedShape(conn,tx);
                 }
+                if (state == 1 && generated && capability.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind)
+                    shipmentShape=SqlShipmentDraftAdditionRanges.RequiredAdaptersEnabled(conn,tx) &&
+                        SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx);
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
@@ -205,6 +209,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind, "INCOMPATIBLE", "POPULATED_KP_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind && !shipmentShape =>
                 new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_NATIVE_RANGES_NOT_VERIFIED", true),
+            _ when capability.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind && !shipmentShape =>
+                new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_ADDITION_NATIVE_RANGES_NOT_VERIFIED", true),
             _ when capability.Kind == SqlCarActiveCommand.PersonFixtureKind && !personShape =>
                 new(capability.Kind, "INCOMPATIBLE", "PERSON_ACTIVE_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
