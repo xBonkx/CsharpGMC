@@ -55,6 +55,41 @@ public sealed class ScopedTagNoteEditTests
     }
 
     [Fact]
+    public void RedoIsTheInverseOfTheOwnConfirmedUndoAndRejectsChangedTagOrForeignReceipt()
+    {
+        var owner = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 2, 1, 123);
+        var forward = SqlTagUpdateCommand.CreateNote(Guid.NewGuid().ToString("N"), cursor, Original,
+            "edited", Guid.NewGuid(), owner);
+        var next = new SqlWriteFeedCursor(cursor.ProtocolEpoch, 3, 1, 123);
+        var changed = Original with { Note = "edited", Documents = 5 };
+        var undo = forward.CreateNoteInverse(owner, Confirm(forward), new(next, [changed]), Guid.NewGuid());
+        var restored = Original with { Documents = 6 };
+        var later = new SqlWriteFeedCursor(cursor.ProtocolEpoch, 4, 1, 123);
+        var snapshot = new SqlTagUpdateCommand.Snapshot(later, [restored]);
+        var receipt = Confirm(undo);
+        var redo = undo.CreateNoteInverse(owner, receipt, snapshot, Guid.NewGuid());
+        Assert.NotEqual(forward.Intent.OperationId, redo.Intent.OperationId);
+        Assert.NotEqual(undo.Intent.OperationId, redo.Intent.OperationId);
+        Assert.Equal(owner, redo.Intent.ClientSessionId);
+        var field = Assert.Single(redo.Intent.Changes, c => !c.Expected.Equals(c.Desired));
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Tag, Original.Id, "note"), field.Target);
+        Assert.Equal(Original.Note, field.Expected.Value);
+        Assert.Equal("edited", field.Desired.Value);
+        Assert.All(redo.Intent.Changes.Where(c => c.Target.Field != "note"), c => Assert.Equal(c.Expected,c.Desired));
+        Assert.Throws<InvalidOperationException>(() => undo.CreateNoteInverse(Guid.NewGuid(), receipt, snapshot, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => undo.CreateNoteInverse(owner, Confirm(forward), snapshot, Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => undo.CreateNoteInverse(owner, receipt,
+            new(later, [restored with { Note = "other" }]), Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => undo.CreateNoteInverse(owner, receipt,
+            new(later, [restored with { Name = "other" }]), Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => undo.CreateNoteInverse(owner, receipt,
+            new(later, [restored with { Rules = "{}" }]), Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => undo.CreateNoteInverse(owner, receipt,
+            new(later, []), Guid.NewGuid()));
+    }
+
+    [Fact]
     public void WindowAndSharedWriterKeepSignedRulesGuardAndJournaledUndo()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -65,8 +100,12 @@ public sealed class ScopedTagNoteEditTests
         Assert.Contains("_name.Text == old.Name && KeepsVisibleTagRules(old.Rules)", window);
         Assert.Contains("SqlTagUpdateCommand.CreateNote(nonce, basis.Cursor, old, entry.Note", window);
         Assert.Contains("own.Command.CreateNoteInverse(_tagSession, own.Result, basis, Guid.NewGuid())", window);
-        Assert.Contains("SaveScopedTagAsync(command, basis.Cursor, basis, undoNote: true)", window);
-        Assert.Contains("readback.SelectedId is long tagId ? new(pending.Command, result, tagId) : null", window);
+        Assert.Contains("SaveScopedTagAsync(command, basis.Cursor, basis, undoNote: undo)", window);
+        Assert.Contains("ChangeScopedNoteHistoryAsync(undo: false)", window);
+        Assert.Contains("_tagNoteRedo = pending.UndoNote ? own : null;", window);
+        Assert.Contains("_tagNoteUndo = pending.UndoNote ? null : own;", window);
+        Assert.Contains("if (!IsCurrentTagHistory(_tagNoteRedo, scoped)) _tagNoteRedo = null;", window);
+        Assert.Contains("readback.SelectedId is long tagId ? new ConfirmedTagNote(pending.Command, result, tagId) : null", window);
         var shared = Read("GmcSmeta.Core/Db/SqlServerWorkspaceReferenceWrites.cs");
         Assert.Contains("RequireUnchangedSignedTagRules(conn, tx, before, desired);", shared);
         Assert.Contains("if (!ChangesTagRuleSemantics(before.Rules, desired.Rules)) return;", shared);

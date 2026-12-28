@@ -246,9 +246,9 @@ internal static class RuntimeFinalQaTagNoteChecks
 
             var phase=0;TagsWindow? owner=null;
             IReadOnlyList<SqlServerWorkspaceNavigation.TagEntry>? beforeRefresh=null;
-            SqlWriteIntent? forward=null,inverse=null;
+            SqlWriteIntent? forward=null,inverse=null,redoIntent=null,restoreIntent=null;
             Guid session=Guid.Empty;
-            Frame? postForward=null,postUndo=null;
+            Frame? postForward=null,postUndo=null,postRedo=null,postRestore=null;
             using var watchdog=new System.Threading.Timer(_=>
             {
                 Console.Error.WriteLine("FINAL_QA_TAG_NOTE timeout; inspect consumed fixture, never replay");
@@ -273,7 +273,7 @@ internal static class RuntimeFinalQaTagNoteChecks
                         F<object?>(dialog,"_pendingTag") is null&&!F<bool>(dialog,"_dirty"),
                         "actual tag directory does not own clean current rows");
                     var note=F<TextBox>(dialog,"_note");var save=F<Button>(dialog,"_saveButton");
-                    var undo=F<Button>(dialog,"_undoNoteButton");
+                    var undo=F<Button>(dialog,"_undoNoteButton");var redo=F<Button>(dialog,"_redoNoteButton");
                     if(phase==0)
                     {
                         Need(rows.SequenceEqual(baseline.Directory.Rows),"initial modal rows differ");
@@ -290,7 +290,7 @@ internal static class RuntimeFinalQaTagNoteChecks
                     if(phase==2)
                     {
                         Editor(dialog,original,original.Note);
-                        Need(undo.Visibility!=Visibility.Visible&&rows.SequenceEqual(baseline.Directory.Rows),"clean own target state differs");
+                        Need(undo.Visibility!=Visibility.Visible&&redo.Visibility!=Visibility.Visible&&rows.SequenceEqual(baseline.Directory.Rows),"clean own target state differs");
                         Console.WriteLine($"FINAL_QA_TAG_NOTE_TIMING target_selection_ms={watch.Elapsed.TotalMilliseconds:F2}");
                         beforeRefresh=rows;phase=3;watch.Restart();Click(F<Button>(dialog,"_refreshButton"));return;
                     }
@@ -305,7 +305,7 @@ internal static class RuntimeFinalQaTagNoteChecks
                     if(phase==4)
                     {
                         Editor(dialog,original,original.Note);
-                        Need(undo.Visibility!=Visibility.Visible,"clean no-op Save produced own Undo");
+                        Need(undo.Visibility!=Visibility.Visible&&redo.Visibility!=Visibility.Visible,"clean no-op Save produced own history");
                         Console.WriteLine($"FINAL_QA_TAG_NOTE_TIMING clean_noop_settled_ms={watch.Elapsed.TotalMilliseconds:F2}");
                         Preserve(baseline,Native(cs,nonce,basis.Cursor,tagId),baseline.Directory.Rows,0);
                         Console.WriteLine("FINAL_QA_TAG_NOTE_READ_CONTROLS neighbor_selection=true target_selection=true exact_rules=true refresh_preserved_selection=true clean_noop=true journal=0");
@@ -326,7 +326,7 @@ internal static class RuntimeFinalQaTagNoteChecks
                     if(phase==5)
                     {
                         Editor(dialog,original,sentinel);
-                        Need(undo.IsEnabled&&undo.Visibility==Visibility.Visible&&rows.SequenceEqual(changed),
+                        Need(undo.IsEnabled&&undo.Visibility==Visibility.Visible&&redo.Visibility!=Visibility.Visible&&rows.SequenceEqual(changed),
                             "confirmed forward display/own Undo absent");
                         Console.WriteLine($"FINAL_QA_TAG_NOTE_TIMING save_native_readback_ms={watch.Elapsed.TotalMilliseconds:F2}");
                         var own=F<object?>(dialog,"_tagNoteUndo");Need(own is not null,"own forward receipt absent");
@@ -347,18 +347,55 @@ internal static class RuntimeFinalQaTagNoteChecks
                         Console.WriteLine($"FINAL_QA_TAG_NOTE_SUBMITTED phase=undo operation={inverse.OperationId:D}");
                         return;
                     }
+                    void CheckOwnHistory(string field,SqlWriteIntent intent)
+                    {
+                        var own=F<object?>(dialog,field);
+                        Need(own is not null&&ReferenceEquals(P<SqlTagUpdateCommand>(own!,"Command").Intent,intent)&&
+                            P<long>(own!,"TagId")==tagId,"own tag history changed intent");
+                        var ack=SqlWriteReceipt.RequireConfirmed(session,intent,P<SqlWriteExecutionResult>(own!,"Result"));
+                        Need(ReadReceipt(cs,nonce,intent).Changes.SequenceEqual(ack.Changes),"durable own note receipt differs");
+                    }
+                    if(phase==6)
+                    {
+                        Editor(dialog,original,original.Note);
+                        Need(undo.Visibility!=Visibility.Visible&&F<object?>(dialog,"_tagNoteUndo") is null&&
+                            redo.Visibility==Visibility.Visible&&redo.IsEnabled&&rows.SequenceEqual(baseline.Directory.Rows),
+                            "actual own Undo did not restore original tag and expose exact Redo");
+                        Console.WriteLine($"FINAL_QA_TAG_NOTE_TIMING undo_native_readback_ms={watch.Elapsed.TotalMilliseconds:F2}");
+                        postUndo=Native(cs,nonce,basis.Cursor,tagId);
+                        Preserve(baseline,postUndo,baseline.Directory.Rows,2);
+                        CheckOwnHistory("_tagNoteRedo",inverse!);
+                        phase=7;watch.Restart();Click(redo);
+                        var attempt=F<object?>(dialog,"_pendingTag");
+                        Need(attempt is not null,"actual redo pending absent; never replay");
+                        redoIntent=Captured(attempt!,session,epoch,original,original.Note,sentinel,false);
+                        Need(redoIntent.OperationId!=forward!.OperationId&&redoIntent.OperationId!=inverse!.OperationId,"redo reused operation ID");
+                        return;
+                    }
+                    if(phase==7)
+                    {
+                        Editor(dialog,original,sentinel);
+                        Need(undo.Visibility==Visibility.Visible&&undo.IsEnabled&&redo.Visibility!=Visibility.Visible&&
+                            F<object?>(dialog,"_tagNoteRedo") is null&&rows.SequenceEqual(changed),
+                            "actual own Redo did not restore edited note and own Undo");
+                        postRedo=Native(cs,nonce,basis.Cursor,tagId);Preserve(baseline,postRedo,changed,3);
+                        CheckOwnHistory("_tagNoteUndo",redoIntent!);
+                        phase=8;Click(undo);
+                        var attempt=F<object?>(dialog,"_pendingTag");
+                        Need(attempt is not null,"actual final restore pending absent; never replay");
+                        restoreIntent=Captured(attempt!,session,epoch,original,sentinel,original.Note,true);
+                        Need(new[]{forward!.OperationId,inverse!.OperationId,redoIntent!.OperationId,restoreIntent.OperationId}.Distinct().Count()==4,
+                            "final restore reused operation ID");
+                        return;
+                    }
                     Editor(dialog,original,original.Note);
-                    Need(phase==6&&undo.Visibility!=Visibility.Visible&&F<object?>(dialog,"_tagNoteUndo") is null&&
-                        rows.SequenceEqual(baseline.Directory.Rows),"actual own Undo did not restore original tag and clear history");
-                    Console.WriteLine($"FINAL_QA_TAG_NOTE_TIMING undo_native_readback_ms={watch.Elapsed.TotalMilliseconds:F2}");
-                    postUndo=Native(cs,nonce,basis.Cursor,tagId);
-                    Preserve(baseline,postUndo,baseline.Directory.Rows,2);
-                    var inverseReceipt=ReadReceipt(cs,nonce,inverse!);
-                    Need(inverseReceipt.Changes.Count==3&&inverseReceipt.Changes.Count(c=>!c.Before.Equals(c.After))==1&&
-                        inverseReceipt.Changes.Single(c=>c.Target.Field=="note") is { } change&&
-                        change.Before.MatchesNative(sentinel)&&change.After.MatchesNative(original.Note),
-                        "own durable inverse is not exact note restoration");
-                    phase=7;timer.Stop();
+                    Need(phase==8&&undo.Visibility!=Visibility.Visible&&redo.Visibility==Visibility.Visible&&
+                        F<object?>(dialog,"_tagNoteUndo") is null&&rows.SequenceEqual(baseline.Directory.Rows),
+                        "actual final own Undo did not restore original tag");
+                    postRestore=Native(cs,nonce,basis.Cursor,tagId);
+                    Preserve(baseline,postRestore,baseline.Directory.Rows,4);
+                    CheckOwnHistory("_tagNoteRedo",restoreIntent!);
+                    phase=9;timer.Stop();
                     Click(RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(dialog)
                         .Single(b=>Equals(b.Content,"\u0417\u0430\u043a\u0440\u044b\u0442\u044c")));
                 }
@@ -372,12 +409,12 @@ internal static class RuntimeFinalQaTagNoteChecks
             timer.Start();watch.Restart();
             try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,entry));}
             finally{timer.Stop();menu.IsSubmenuOpen=false;}
-            Need(phase==7&&owner is not null&&postForward is not null&&postUndo is not null&&
+            Need(phase==9&&owner is not null&&postForward is not null&&postUndo is not null&&postRedo is not null&&postRestore is not null&&
                 !Application.Current.Windows.OfType<TagsWindow>().Any(w=>w.Owner==shell),"actual tag note audit incomplete");
-            var final=Native(cs,nonce,postUndo!.Directory.Cursor,tagId);
-            Preserve(baseline,final,baseline.Directory.Rows,2);
+            var final=Native(cs,nonce,postRestore!.Directory.Cursor,tagId);
+            Preserve(baseline,final,baseline.Directory.Rows,4);
             Need(!File.Exists(guard.ReportPath),"forbidden global meta.rev access");
-            Console.WriteLine($"FINAL_QA_TAG_NOTE_RESULT actual_menu=true selected_tag={tagId} read_controls=true actual_save=true own_undo=true durable_receipts=2 original_note_restored=true name_rules_key_unchanged=true linked_metadata_unchanged=true journal=0->1->2 clean_close=true redo_not_supported=true no_external_file_open=true meta_rev=0 timing=dispatcher_sample");
+            Console.WriteLine($"FINAL_QA_TAG_NOTE_RESULT actual_menu=true selected_tag={tagId} read_controls=true actual_save=true own_undo=true own_redo=true durable_receipts=4 original_note_restored=true name_rules_key_unchanged=true linked_metadata_unchanged=true journal=0->1->2->3->4 clean_close=true no_external_file_open=true meta_rev=0 timing=dispatcher_sample");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

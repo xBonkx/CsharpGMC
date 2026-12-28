@@ -560,9 +560,9 @@ public sealed class TagsWindow : Window
         SqlWriteExecutionResult? Confirmed = null, bool UndoNote = false);
     private sealed record ConfirmedTagNote(SqlTagUpdateCommand Command, SqlWriteExecutionResult Result, long TagId);
     private PendingTag? _pendingTag;
-    private ConfirmedTagNote? _tagNoteUndo;
+    private ConfirmedTagNote? _tagNoteUndo, _tagNoteRedo;
     private readonly Button _saveButton;
-    private readonly Button _undoNoteButton;
+    private readonly Button _undoNoteButton, _redoNoteButton;
     private readonly Button _refreshButton;
     private readonly Button _newButton;
     private readonly Button _deleteButton;
@@ -622,8 +622,9 @@ public sealed class TagsWindow : Window
         _saveButton = WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync());
         _refreshButton = WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync());
         _undoNoteButton = WorkspaceWindowUi.Button("Отменить правку примечания", async (_, _) => await UndoScopedNoteAsync());
-        _undoNoteButton.Visibility = Visibility.Collapsed;
-        var buttons = WorkspaceWindowUi.Buttons(_saveButton, _undoNoteButton, _refreshButton,
+        _redoNoteButton = WorkspaceWindowUi.Button("Вернуть правку примечания", async (_, _) => await ChangeScopedNoteHistoryAsync(undo: false));
+        _undoNoteButton.Visibility = _redoNoteButton.Visibility = Visibility.Collapsed;
+        var buttons = WorkspaceWindowUi.Buttons(_saveButton, _undoNoteButton, _redoNoteButton, _refreshButton,
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
         buttons.Margin = LayoutSpacing.Get("LayoutDialogFieldTopGap");
         DockPanel.SetDock(buttons, Dock.Bottom); root.Children.Add(buttons);
@@ -755,6 +756,10 @@ public sealed class TagsWindow : Window
                     !scoped.Cursor.IsCompletedContinuationOf(RequireTagReadFloor()))
                     throw new SqlWriteDependencyException("Список тегов устарел. Повторите обновление.");
                 _scopedBasis = scoped;
+                // Refresh retains only an exact own confirmed postimage;
+                // other employees' native name/rules/note cannot be overwritten.
+                if (!IsCurrentTagHistory(_tagNoteUndo, scoped)) _tagNoteUndo = null;
+                if (!IsCurrentTagHistory(_tagNoteRedo, scoped)) _tagNoteRedo = null;
                 PublishTagRows(scoped.Rows, "", selectId);
                 _scopedObservedCursor = scoped.Cursor;
                 return;
@@ -822,7 +827,9 @@ public sealed class TagsWindow : Window
         var editable = !pending && _scopedBasis is not null;
         _saveButton.IsEnabled = editable && TagDraftTextValid();
         _undoNoteButton.Visibility = _tagNoteUndo?.TagId == _editingId ? Visibility.Visible : Visibility.Collapsed;
-        _undoNoteButton.IsEnabled = editable && !_dirty;
+        _redoNoteButton.Visibility = _tagNoteRedo?.TagId == _editingId ? Visibility.Visible : Visibility.Collapsed;
+        _undoNoteButton.IsEnabled = editable && !_dirty && _tagNoteUndo?.TagId == _editingId;
+        _redoNoteButton.IsEnabled = editable && !_dirty && _tagNoteRedo?.TagId == _editingId;
         _newButton.IsEnabled = editable;
         _deleteButton.IsEnabled = editable && _editingId > 0;
         _refreshButton.Content = pending ? "Сверить запись…" : "Обновить";
@@ -931,20 +938,41 @@ public sealed class TagsWindow : Window
         finally { UpdateScopedControls(); }
     }
 
-    private async Task UndoScopedNoteAsync()
+    private async Task UndoScopedNoteAsync() => await ChangeScopedNoteHistoryAsync(undo: true);
+
+    private bool IsCurrentTagHistory(ConfirmedTagNote? own, SqlTagUpdateCommand.Snapshot snapshot)
     {
+        if (own is null || !SqlWriteReceipt.IsConfirmed(_tagSession, own.Command.Intent, own.Result)) return false;
+        var proof = own.Command.AssessReadback(snapshot, own.Result);
+        return proof.Matches && proof.SelectedId == own.TagId;
+    }
+
+    private async Task ChangeScopedNoteHistoryAsync(bool undo)
+    {
+        var own = undo ? _tagNoteUndo : _tagNoteRedo;
         if (_scopedNonce is null || _closed || _dirty || _pendingTag is not null ||
-            _scopedBasis is not { } basis || _tagNoteUndo is not { } own || own.TagId != _editingId) return;
+            _scopedBasis is not { } basis || own is null || own.TagId != _editingId) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
         try
         {
+            // Inverting the latest confirmed inverse is Redo; it has its own
+            // operation/receipt and all the same dependency/owner checks.
             var command = own.Command.CreateNoteInverse(_tagSession, own.Result, basis, Guid.NewGuid());
-            await SaveScopedTagAsync(command, basis.Cursor, basis, undoNote: true);
+            await SaveScopedTagAsync(command, basis.Cursor, basis, undoNote: undo);
         }
         catch (Exception ex)
         {
-            if (!_closed) WorkspaceWindowUi.Error(this, ex, "Отмена правки примечания");
+            if (_pendingTag is null && !_closed)
+            {
+                _scopedBasis = null;
+                _tagNoteUndo = _tagNoteRedo = null;
+                UpdateScopedControls();
+                // Only a read: a stale own history cannot be submitted again.
+                await LoadCoreAsync(own.TagId);
+            }
+            if (!_closed) WorkspaceWindowUi.Error(this, ex,
+                undo ? "Отмена правки примечания" : "Возврат правки примечания");
         }
         finally { UpdateScopedControls(); }
     }
@@ -1061,8 +1089,10 @@ public sealed class TagsWindow : Window
         _scopedBasis = fresh;
         _scopedObservedCursor = fresh.Cursor;
         _pendingTag = null;
-        _tagNoteUndo = pending.Command.IsNoteOnly && !pending.UndoNote && readback.Matches &&
-            readback.SelectedId is long tagId ? new(pending.Command, result, tagId) : null;
+        var own = pending.Command.IsNoteOnly && readback.Matches &&
+            readback.SelectedId is long tagId ? new ConfirmedTagNote(pending.Command, result, tagId) : null;
+        _tagNoteUndo = pending.UndoNote ? null : own;
+        _tagNoteRedo = pending.UndoNote ? own : null;
         UpdateScopedControls();
         if (!readback.Matches)
             MessageBox.Show(this, "Запись тега подтверждена SQL, но текущие данные или история изменились. Показан актуальный список; не повторяйте операцию.",
