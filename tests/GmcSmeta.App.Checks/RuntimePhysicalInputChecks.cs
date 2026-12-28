@@ -270,6 +270,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable(SummaryPriceThirtyFlag) is {Length:>0})
+            return RunSummaryPriceThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameThirtyFlag) is {Length:>0})
             return RunMaterialsSameThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameGroupQtyFlag) is {Length:>0})
@@ -364,6 +366,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunSummarySameSingletonHeldQa(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(TvinsWorkLabelFlag) is {Length:>0})
             return RunTvinsWorkLabel(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(TvinsEstimate30Flag) is not null)
+            return RunTvinsEstimateHeld30(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaTvinsChaosFlag) is {Length:>0})
             return RunFinalQaTvinsChaos(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaReadbackFailureFlag) is {Length:>0})

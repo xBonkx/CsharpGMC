@@ -24,6 +24,9 @@ internal static class RuntimeCompanySummaryGroupWorkRepeatChecks
     internal const string Flag="GMC_INPUT_COMPANY_SUMMARY_GROUP_WORK_REPEAT";
     private const string Manifest="GMC_INPUT_COMPANY_SUMMARY_GROUP_WORK_REPEAT_MANIFEST";
     private const string Database="GmcSmetaPilot_Test_Dot_CompanyWorkRepeat_20261229A";
+    private const string UndoDatabase="GmcSmetaPilot_Test_Dot_CompanyWorkRepeatUndo_20261229A";
+    private const string UndoSparseFlag="GMC_INPUT_COMPANY_SUMMARY_GROUP_WORK_UNDO_SPARSE";
+    private static bool UndoSparseRequested=>Env(UndoSparseFlag)=="1";
     private const int Document=20066,Object=10016,Positions=1248,Systems=90,Roots=431;
     private const long SystemId=32559;
     private static readonly long[] Ids=[57173,57338,57545,57958,57967,58122,58123,81191];
@@ -34,7 +37,7 @@ internal static class RuntimeCompanySummaryGroupWorkRepeatChecks
     private static object? M(object? o,string name)=>o?.GetType().GetField(name,Members)?.GetValue(o)??o?.GetType().GetProperty(name,Members)?.GetValue(o);
     private static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
     private static SqlWriteTarget Target(long id)=>new(SqlWriteEntity.Position,id,"work_sell");
-    private sealed record Pin(Guid Guid,Guid Epoch,string Deployment,string Marker,string TraceDirectory);
+    private sealed record Pin(string Database,Guid Guid,Guid Epoch,string Deployment,string Marker,string TraceDirectory);
     private static Pin Review(string cs,int document)
     {
         var b=new SqlConnectionStringBuilder(cs);
@@ -42,9 +45,10 @@ internal static class RuntimeCompanySummaryGroupWorkRepeatChecks
         var root=manifest.RootElement;string Read(string key)=>root.GetProperty(key).GetString()??"";
         var guid=Guid.Parse(Read("DatabaseGuid"));var epoch=Guid.Parse(Read("Epoch"));var dep=Read("Deployment");
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {Flag,Manifest,"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_SUMMARY_GROUP_SAVE"};
-        Need(RunRequested&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1"&&
-            b.InitialCatalog==Database&&Read("Database")==Database&&Read("DataSource")==b.DataSource&&b.DataSource=="localhost"&&
+            {Flag,Manifest,"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_SUMMARY_GROUP_SAVE",UndoSparseFlag};
+        var expected=UndoSparseRequested?UndoDatabase:Database;
+        Need((UndoSparseRequested || Env(UndoSparseFlag)=="")&&RunRequested&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1"&&
+            b.InitialCatalog==expected&&Read("Database")==expected&&Read("DataSource")==b.DataSource&&b.DataSource=="localhost"&&
             document==Document&&root.GetProperty("Document").GetInt32()==Document&&Env("GMC_COST_DOCUMENT")=="20066"&&
             guid!=Guid.Empty&&epoch!=Guid.Empty&&Guid.TryParseExact(dep,"N",out var deployed)&&deployed!=Guid.Empty&&
             Guid.TryParse(Env("GMC_INPUT_DATABASE_GUID"),out var actualGuid)&&actualGuid==guid&&
@@ -54,13 +58,13 @@ internal static class RuntimeCompanySummaryGroupWorkRepeatChecks
             "explicit fresh company repeat identity and opt-in startup trace required");
         var marker=Path.Combine(Path.GetTempPath(),"GmcSmetaPilot_CompanyWorkRepeat_"+guid.ToString("N")+".consumed");
         Need(!File.Exists(marker),"already consumed, never replay");
-        return new(guid,epoch,dep,marker,Path.GetFullPath(Env("GMC_SMETA_STARTUP_TRACE_DIR")));
+        return new(expected,guid,epoch,dep,marker,Path.GetFullPath(Env("GMC_SMETA_STARTUP_TRACE_DIR")));
     }
 
     private sealed record Native(RuntimeKpPhaseMenuChecks.Native Parent,string Collateral,Dictionary<long,SqlWriteValue> Sell);
     private static Native Read(string cs,string nonce,Pin pin)
     {
-        var parent=RuntimeKpPhaseMenuChecks.ReadStandaloneNative(cs,nonce,Database,pin.Guid,pin.Epoch,
+        var parent=RuntimeKpPhaseMenuChecks.ReadStandaloneNative(cs,nonce,pin.Database,pin.Guid,pin.Epoch,
             document:Document,objectId:Object,positions:Positions,includeNumberAdmission:true);
         Need(parent.IncomingBase==0,"incoming base changed");
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -161,8 +165,11 @@ internal static class RuntimeCompanySummaryGroupWorkRepeatChecks
         var frames=new[]{original,Expected(7m),Expected(9m)};
         CostSummaryData Expected(decimal rate)=>original with {Rows=original.Rows.Select(r=>Ids.Contains(r.Id)?
             r with {UWsell=rate,WSell=Money.Amount(r.Qty,rate,MidpointRounding.ToEven),NowSell=false}:r).ToArray()};
-        int SparseMarkers()=>Directory.Exists(pin.TraceDirectory)?Directory.GetFiles(pin.TraceDirectory,$"startup-{Environment.ProcessId}-*.csv")
-            .SelectMany(File.ReadLines).Count(line=>line.Contains(",summary_scoped_native_system_work_group_sparse,",StringComparison.Ordinal)):0;
+        int MarkerCount(string phase)=>Directory.Exists(pin.TraceDirectory)?Directory.GetFiles(pin.TraceDirectory,$"startup-{Environment.ProcessId}-*.csv")
+            .SelectMany(File.ReadLines).Count(line=>line.Contains(","+phase+",",StringComparison.Ordinal)):0;
+        int SparseMarkers()=>MarkerCount("summary_scoped_native_system_work_group_sparse");
+        int HistoryMarkers()=>MarkerCount("estimate_scoped_summary_group_work_history_sparse_exact");
+        int FullMarkers()=>MarkerCount("p0_native_full_fallback_enter");
         int markerBefore=SparseMarkers();
         bool Frame(int prefix,bool published=false)
         {
@@ -188,7 +195,7 @@ internal static class RuntimeCompanySummaryGroupWorkRepeatChecks
         Need(Frame(0,published:true),"original exact mounted native frame differs");
         using(var marker=new FileStream(pin.Marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
         {
-            JsonSerializer.Serialize(marker,new{Database,pin.Guid,pin.Epoch,pin.Deployment,Document,Session=session,StartedUtc=DateTime.UtcNow});marker.Flush(true);
+            JsonSerializer.Serialize(marker,new{pin.Database,pin.Guid,pin.Epoch,pin.Deployment,Document,Session=session,StartedUtc=DateTime.UtcNow});marker.Flush(true);
         }
         DataGridCell Cell()
         {
@@ -282,17 +289,27 @@ internal static class RuntimeCompanySummaryGroupWorkRepeatChecks
                 image.Sell.Count==expected.Count&&expected.All(x=>image.Sell.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"exact native graph/collateral not restored");
         }
         Receipt(saved[0],0,false);Receipt(saved[1],1,false);Actual(2,2);
-        bool forwardSparse=SparseMarkers()-markerBefore==1;bool visible=Frame(2,published:true);
+        bool forwardSparse=SparseMarkers()-markerBefore==1;bool visible=Frame(2,published:true);bool historySparse=true;
         // Safely restore the actual applied prefix even if sparse publication
         // was missing (do not identify a full fallback as successful).
         for(var i=1;i>=0;i--)
         {
             int prefix=i;var button=(Button)page.FindName("UndoButton");Need(button.IsEnabled,"actual own group undo unavailable");
+            var sparseBefore=SparseMarkers();var historyBefore=HistoryMarkers();var fullBefore=FullMarkers();
+            var undoClock=Stopwatch.StartNew();
             CostTabToolbarChecks.Click(button);Wait("actual group inverse settled",()=>Ready()&&History().Length==prefix&&History(false).Length==2-prefix);
+            var undoMs=undoClock.Elapsed.TotalMilliseconds;
+            var sparseDelta=SparseMarkers()-sparseBefore;
+            var historyDelta=HistoryMarkers()-historyBefore;
+            var fullDelta=FullMarkers()-fullBefore;
+            if(UndoSparseRequested)historySparse&=prefix==1?
+                sparseDelta==1&&historyDelta==1&&fullDelta==0:
+                sparseDelta==0&&historyDelta==0&&fullDelta==1;
             Receipt(History(false)[^1],i,true);Actual(prefix,4-prefix);visible&=Frame(prefix,published:true);
-            Console.WriteLine($"COMPANY_REPEAT_UNDO prefix={prefix} native_exact=true visible={visible}");
+            Console.WriteLine($"COMPANY_REPEAT_UNDO prefix={prefix} native_exact=true visible={visible} elapsed_ms={undoMs:F2} sparse={sparseDelta} history_sparse={historyDelta} full={fullDelta}");
         }
-        Need(forwardSparse&&visible,"native group repeat restored, but sparse publish or mounted amounts not exact");
+        Need(forwardSparse&&visible&&historySparse,"native group repeat restored, but sparse publish/history or mounted amounts not exact");
+        if(UndoSparseRequested)Console.WriteLine("PASS COMPANY_GROUP_WORK_HISTORY 9->7 one selected sparse receipt, 7->NULL one ordinary full fallback, all native J4 restored");
         Console.WriteLine("PASS COMPANY_SUMMARY_GROUP_REPEAT full B1 8 members, company2, own J4, A+B before native ACK, group sparse published=1, native and mounted full graph restored");
         return 0;
     }

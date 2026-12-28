@@ -923,6 +923,15 @@ public sealed class SummarySystemPriceJournalProofTests
             Assert.Null(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups([a,b,zero,clear])); // terminal NULL keeps existing full reader
             Assert.True(a.MatchesCompanySystemWorkSparseReceipt(Confirm(a).Receipt!,session));
             Assert.False(a.MatchesCompanySystemWorkSparseReceipt(Confirm(b).Receipt!,session));
+            // Real own history adapter for returning to the previously
+            // confirmed non-NULL rate. The initial inverse restoring NULL
+            // still uses the established full reader.
+            var inverse=b.CreateInverse(session,Confirm(b),Guid.NewGuid());
+            Assert.True(inverse.MatchesCompanySystemWorkSparseHistoryReceipt(Confirm(inverse).Receipt!,session));
+            Assert.False(inverse.MatchesCompanySystemWorkSparseHistoryReceipt(Confirm(b).Receipt!,session));
+            Assert.False(inverse.MatchesCompanySystemWorkSparseHistoryReceipt(Confirm(inverse).Receipt!,Guid.NewGuid()));
+            var original=a.CreateInverse(session,Confirm(a),Guid.NewGuid());
+            Assert.False(original.MatchesCompanySystemWorkSparseHistoryReceipt(Confirm(original).Receipt!,session));
         }
         else Assert.Null(sparse);
     }

@@ -133,6 +133,8 @@ public partial class EstimateView
             _scopedEstimateIdentity?.Owner!=parent.Original.Identity || _scopedCells is not {} cells ||
             _estimate is not {Locked:false} document || document.MoneyFromStages)return null;
         var writer=own.Command.Adapter;var graph=writer as SqlFinancialGraphCommand;var markup=writer as SqlPurchasePriceKeyCommand;
+        if(markup is {} group && group.MatchesCompanySystemWorkSparseHistoryReceipt(own.Receipt,_scopedSession))
+            return CaptureConfirmedCompanyWorkGroupHistory(parent,floor,own.Command,own.Receipt,group,document,cells);
         bool physical=markup is {IsCompanyPhysicalMarkupSparseReadback:true} && ReferenceEquals(own.Command.Intent,markup.Intent) &&
             markup.MatchesCompanySystemWorkSparseReceipt(own.Receipt,_scopedSession);
         var change=physical && own.Receipt.Changes is [var actual] ? actual :
@@ -169,6 +171,55 @@ public partial class EstimateView
         var read=new CellReadback(document,cells,[(writer,own.Receipt)],FinancialRootOriginal:physical?null:tab.Original,FinancialIdentitySource:identity);
         return summary?CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:work):
             CaptureAddressedMaterialsRead(parent,read,session,Owner);
+    }
+
+    // Real selected group history, not a manufactured burst or a scalar
+    // capability. Capture the ordinary mounted owner and the actual confirmed
+    // inverse receipt, then reuse the existing complete company group native reader.
+    private AddressedCostRead? CaptureConfirmedCompanyWorkGroupHistory(ScopedFinancialBasis parent,SqlWriteFeedCursor floor,
+        SqlWritePreparedCommand prepared,SqlWriteReceipt receipt,SqlPurchasePriceKeyCommand group,EstimateDocument document,ScopedCells cells)
+    {
+        if(!ReferenceEquals(prepared.Adapter,group) || !ReferenceEquals(prepared.Intent,group.Intent) ||
+            !group.MatchesCompanySystemWorkSparseHistoryReceipt(receipt,_scopedSession) ||
+            _scopedConfirmedReadback is not {HistoryOwnerCurrent:true} pending ||
+            !ReferenceEquals(pending.Command,prepared) || !ReferenceEquals(pending.Receipt,receipt) ||
+            _scopedRedo.Count==0 || !ReferenceEquals(_scopedRedo[^1].Command,prepared) ||
+            !ReferenceEquals(_scopedRedo[^1].Result.Receipt,receipt) ||
+            !_saveAwaitingReadback || _scopedWritePending || _serverConflict || _scopedUnresolved is not null || _saveError is not null ||
+            ScopedQueuePending!=0 || ScopedQueueBlocked || _stageReadbackRequired ||
+            _visibleEstimateMode!="summary" || _summaryMode is not ("kp" or "same") || _summarySort!="kp" ||
+            !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent || _scopedEstimateIdentity is not {EstimateCells:true} identity ||
+            !ReferenceEquals(floor,_scopedIdentityCursor) || identity.Owner!=_scopedStructureIdentity ||
+            identity.Owner!=parent.Original.Identity || identity.Owner!=group.IndependentGroupOwner ||
+            identity.Nonce!=_scopedReadNonce || !group.MatchesCompanySystemWorkSparseSelector(identity) ||
+            _scopedSummaryFinancial is not {FinancialRoots:not null} tab ||
+            _scopedSummaryCursor is not {} cursor || !ReferenceEquals(cursor,tab.Cursor) ||
+            !ReferenceEquals(cursor,_summaryFeedBasis) || !cursor.IsSameCompletedCheckpoint(floor) ||
+            _summaryFeedObserved?.IsSameCompletedCheckpoint(floor)!=true || !ReferenceEquals(_scopedSummaryOwner,floor) ||
+            _scopedFeedKinds is not {} kinds || _summaryFeedKinds?.SetEquals(kinds)!=true || !kinds.Contains(group.Kind) ||
+            parent.Original.Identity!=tab.Original.Identity || prepared.FixtureNonce!=parent.Original.FixtureNonce ||
+            prepared.FixtureNonce!=tab.Original.FixtureNonce ||
+            receipt.Changes.Any(d=>!parent.Original.Graph.Cells.TryGetValue(d.Target,out var parentValue) ||
+                !tab.Original.Graph.Cells.TryGetValue(d.Target,out var tabValue) ||
+                !parentValue.Equals(d.Before) || !tabValue.Equals(d.Before)))return null;
+
+        var ids=group.PositionIds.ToArray();
+        var rows=SummaryGrid.Items.OfType<SummaryRow>().Where(row=>
+            SummaryGroupKey(row,_summaryMode) is {} key &&
+            group.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,row.MemberIds,ids,key.Supplier)).Take(2).ToArray();
+        if(rows is not [var selected] || !SummaryRowMounted(selected))return null;
+        var mountedIds=selected.MemberIds.ToArray();
+        var nonce=_scopedReadNonce;var contract=_contractId;var connection=_sqlConnectionString;var session=_scopedSession;
+        bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
+            session==_scopedSession && !_serverConflict && _scopedUnresolved is null && _saveAwaitingReadback &&
+            _scopedConfirmedReadback is {HistoryOwnerCurrent:true} current &&
+            ReferenceEquals(current.Command,prepared) && ReferenceEquals(current.Receipt,receipt) &&
+            _scopedRedo.Count!=0 && ReferenceEquals(_scopedRedo[^1].Command,prepared) &&
+            ReferenceEquals(_scopedRedo[^1].Result.Receipt,receipt) &&
+            selected.MemberIds.AsSpan().SequenceEqual(mountedIds) && SummaryRowMounted(selected);
+        var read=new CellReadback(document,cells,[(group,receipt)],FinancialIdentitySource:identity,SummaryGroupWork:true,
+            GroupSource:new(tab,identity,"summary"));
+        return CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:true,groupOnly:true);
     }
 
     private AddressedCostRead? CaptureAddressedMaterialsRead(ScopedFinancialBasis parent,CellReadback read,

@@ -450,17 +450,21 @@ public partial class EstimateView
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=history.Parent.Cursor.Version &&
                 enabled.SetEquals(history.Kinds) && checkpoint.Window is {} historyPage)
             {
-                if(history.Readback.Writes is [(SqlPurchasePriceKeyCommand {IsCompanyPhysicalMarkupSparseReadback:true},var _)])
+                bool groupHistory=history.Readback is {SummaryGroupWork:true,GroupSource:not null,
+                    Writes:[(SqlPurchasePriceKeyCommand groupHistoryWriter,var groupHistoryReceipt)]} &&
+                    groupHistoryWriter.MatchesCompanySystemWorkSparseHistoryReceipt(groupHistoryReceipt,literalSession) &&
+                    CompanySystemWorkWindow(history.Readback);
+                if(groupHistory || history.Readback.Writes is [(SqlPurchasePriceKeyCommand {IsCompanyPhysicalMarkupSparseReadback:true},var _)])
                 {
                     if(TryReadOwnFinancialMaterialGroups(conn,tx,nonce,_contractId,history.Parent.Cursor,historyPage,cursor,
-                        history.Readback,displayedIdentity,history.Parent,literalSession,ct,standaloneMarkup:history) is {} physical &&
-                        PrepareAddressedCostRead(history,physical.Sparse,enabled,ct,conn:conn,tx:tx,group:physical) is {} physicalCost)
+                        history.Readback,displayedIdentity,history.Parent,literalSession,ct,standaloneMarkup:groupHistory?null:history) is {} selectedWork &&
+                        PrepareAddressedCostRead(history,selectedWork.Sparse,enabled,ct,conn:conn,tx:tx,group:selectedWork) is {} selectedCost)
                     {
-                        financialGroupRead=physical;companySparse=physical.Sparse;document=companySparse.Document;
-                        metadata=companySparse.Metadata;sparseCells=physical.Cells;addressedCost=physicalCost;
-                        StartupTrace.Mark("estimate_scoped_summary_physical_markup_sparse_exact");
+                        financialGroupRead=selectedWork;companySparse=selectedWork.Sparse;document=companySparse.Document;
+                        metadata=companySparse.Metadata;sparseCells=selectedWork.Cells;addressedCost=selectedCost;
+                        StartupTrace.Mark(groupHistory?"estimate_scoped_summary_group_work_history_sparse_exact":"estimate_scoped_summary_physical_markup_sparse_exact");
                     }
-                    else StartupTrace.Mark("estimate_scoped_summary_physical_markup_sparse_refused");
+                    else StartupTrace.Mark(groupHistory?"estimate_scoped_summary_group_work_history_sparse_refused":"estimate_scoped_summary_physical_markup_sparse_refused");
                 }
                 else
                 {
