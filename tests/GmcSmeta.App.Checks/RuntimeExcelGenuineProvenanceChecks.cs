@@ -20,9 +20,13 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     // real workbooks, the actual protected first import, local arithmetic cell
     // input, and the actual repeated comparison with an explicit approval.
     private const string GenuineProvenanceFlag="GMC_INPUT_EXCEL_GENUINE_PROVENANCE_ONLY";
-    private const string GenuineDatabase="GmcSmetaPilot_Test_Dot_ExcelGenuine_20261228H",GenuineDeployment="28811aeb9ab54453b2f547c011683036";
-    private static readonly Guid GenuineGuid=Guid.Parse("9594835f-ab68-4345-a397-0c36cedd6e47"),GenuineEpoch=Guid.Parse("5ea0643d-1456-434e-9cc9-0bb8c1f4e5d9");
-    private const string GenuineDirectory=@"D:\GMC-S01-Dot-Cache-20261226\excel-genuine-db-20261228H",GenuineSection="S01 QA A1983 actual import";
+    private static bool GenuineFamilyRequested=>Environment.GetEnvironmentVariable(GenuineProvenanceFlag)=="2";
+    private static string GenuineDatabase=>GenuineFamilyRequested?"GmcSmetaPilot_Test_Dot_ExcelGenuineFamily_20261228I":"GmcSmetaPilot_Test_Dot_ExcelGenuine_20261228H";
+    private static string GenuineDeployment=>GenuineFamilyRequested?"a25d649225324e94b2a1f53f6f80ec22":"28811aeb9ab54453b2f547c011683036";
+    private static Guid GenuineGuid=>Guid.Parse(GenuineFamilyRequested?"d9da0820-276f-4548-9489-8b79eed11ad3":"9594835f-ab68-4345-a397-0c36cedd6e47");
+    private static Guid GenuineEpoch=>Guid.Parse(GenuineFamilyRequested?"e7eddd35-bc50-42ff-88a1-75bfdbddf20c":"5ea0643d-1456-434e-9cc9-0bb8c1f4e5d9");
+    private static string GenuineDirectory=>GenuineFamilyRequested?@"D:\GMC-S01-Dot-Cache-20261226\excel-genuine-family-db-20261228I":@"D:\GMC-S01-Dot-Cache-20261226\excel-genuine-db-20261228H";
+    private static string GenuineSection=>GenuineFamilyRequested?"S01 QA R45.21 actual family":"S01 QA A1983 actual import";
     private const string InitialPicker="Загрузить строки КП из Excel";
     private sealed record GenuineCatalog(long Id,string Name,string Unit);
     private static int RunGenuineProvenance()
@@ -53,6 +57,8 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             var a=CatalogRow(2,"9242689408BAEF150D9FE81F83B7C39BD54E2A48A1F14D4A3E09A987F667FD3F",UnitHash);
             var b=CatalogRow(4,"4A627C944EAB6AC6150FBED6AF813882D423C9E9B89F70A54AE44FC525917E4C","CD63EE95411DBBEE9AB9C622620FCC09292D0702ADA8C233076322F985C4AE78");
             var add=CatalogRow(1,AppendNameHash,UnitHash);_=ReadMixedCatalog(cs,nonce);
+            var child=GenuineFamilyRequested?CatalogRow(3,"26AFB58E4B647C5DB96CC86A62E4F9F83DCB3A588152412F4EC763C19970C1C5","A03B221C6C6EAE7122CA51695D456D5222E524889136394944B2F9763B483615"):null;
+            int initialCount=GenuineFamilyRequested?3:2;
             var baseline=ReadImage(cs,nonce);
             Need(baseline.Keys.Where(k=>k.Item1=="p").Select(k=>k.Item2).Distinct().Count()==47&&
                 baseline.Keys.Where(k=>k.Item1=="s").Select(k=>k.Item2).Distinct().Count()==20&&
@@ -63,17 +69,34 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 using var book=new XLWorkbook();var sheet=book.AddWorksheet("A1983 actual import");
                 var headers=new[]{"№","Наименование","Ед.","Кол-во","Цена закупки","Сумма закупки","Цена розничная","Всего"};
                 for(int i=0;i<headers.Length;i++)sheet.Cell(1,i+1).Value=headers[i];sheet.Cell(2,2).Value=GenuineSection;
-                void Row(int row,GenuineCatalog item,int qty,int price,int purchase)
+                void Row(int row,GenuineCatalog item,int qty,int price,int purchase,bool directChild=false)
                 {
                     sheet.Cell(row,2).Value=item.Name;sheet.Cell(row,3).Value=item.Unit;sheet.Cell(row,4).Value=qty;
-                    sheet.Cell(row,5).Value=purchase;sheet.Cell(row,6).Value=qty*purchase;sheet.Cell(row,7).Value=price;sheet.Cell(row,8).Value=qty*price;
+                    sheet.Cell(row,5).Value=purchase;sheet.Cell(row,6).Value=qty*purchase;
+                    if(!directChild){sheet.Cell(row,7).Value=price;sheet.Cell(row,8).Value=qty*price;}
                 }
-                Row(3,a,1,1,1);Row(4,b,second?2:1,1,1);if(second)Row(5,add,3,4,2);
-                sheet.Cell(second?6:5,2).Value="Итого";sheet.Cell(second?6:5,8).Value=second?15:2;book.SaveAs(path);
+                if(child is not null)
+                {
+                    Row(3,b,second?2:1,1,1);Row(4,a,1,1,1);Row(5,child,1,0,1,directChild:true);
+                    if(second)Row(6,add,3,0,2,directChild:true);
+                    sheet.Cell(second?7:6,2).Value="Итого";sheet.Cell(second?7:6,8).Value=second?3:2;
+                }
+                else
+                {
+                    Row(3,a,1,1,1);Row(4,b,second?2:1,1,1);if(second)Row(5,add,3,4,2);
+                    sheet.Cell(second?6:5,2).Value="Итого";sheet.Cell(second?6:5,8).Value=second?15:2;
+                }
+                book.SaveAs(path);
                 var(fingerprint,parsed)=ExcelWorkbookReader.ReadWithFingerprint(path,default);var block=parsed.Blocks.Single();var rows=ExcelExistingUpdatePlan.Flatten([block]);
-                Need(block.Ok&&!block.HasUnusableFormulaCache&&rows.Count==(second?3:2)&&rows.All(r=>r.ParentOrdinal is null&&r.SectionPath==GenuineSection)&&
-                    rows[0].SourceRow==3&&rows[0].Name==a.Name&&rows[0].Unit==a.Unit&&rows[0].Quantity==1m&&rows[1].SourceRow==4&&rows[1].Name==b.Name&&rows[1].Unit==b.Unit&&
-                    rows[1].Quantity==(second?2m:1m)&&(!second||rows[2].SourceRow==5&&rows[2].Name==add.Name&&rows[2].Unit==add.Unit&&rows[2].Quantity==3m),"exact genuine parsed workbook differs");
+                Need(block.Ok&&!block.HasUnusableFormulaCache&&rows.Count==initialCount+(second?1:0)&&rows.All(r=>r.SectionPath==GenuineSection),"exact genuine parsed workbook differs");
+                if(child is not null)
+                    Need(rows[0] is {SourceRow:3,ParentOrdinal:null}&&rows[0].Name==b.Name&&rows[0].Unit==b.Unit&&rows[0].Quantity==(second?2m:1m)&&
+                        rows[1] is {SourceRow:4,ParentOrdinal:null,Quantity:1m,Price:1m,PurchasePrice:1m}&&rows[1].Name==a.Name&&rows[1].Unit==a.Unit&&
+                        rows[2] is {SourceRow:5,Quantity:1m,Price:0m,PurchasePrice:1m}&&rows[2].Name==child.Name&&rows[2].Unit==child.Unit&&rows[2].ParentOrdinal==rows[1].Ordinal&&
+                        (!second||rows[3] is {SourceRow:6,Quantity:3m,Price:0m,PurchasePrice:2m}&&rows[3].Name==add.Name&&rows[3].Unit==add.Unit&&rows[3].ParentOrdinal==rows[1].Ordinal),"actual workbook did not produce the exact direct family");
+                else Need(rows.All(r=>r.ParentOrdinal is null)&&rows[0].SourceRow==3&&rows[0].Name==a.Name&&rows[0].Unit==a.Unit&&rows[0].Quantity==1m&&
+                    rows[1].SourceRow==4&&rows[1].Name==b.Name&&rows[1].Unit==b.Unit&&rows[1].Quantity==(second?2m:1m)&&
+                    (!second||rows[2].SourceRow==5&&rows[2].Name==add.Name&&rows[2].Unit==add.Unit&&rows[2].Quantity==3m),"exact genuine parsed ordinary workbook differs");
                 return(path,fingerprint,block);
             }
             var initialFile=Workbook(false);var repeatFile=Workbook(true);Need(initialFile.Fingerprint!=repeatFile.Fingerprint,"repeat workbook must differ");
@@ -141,14 +164,14 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             }
             int firstStage=0;ExcelAppendPreviewDialog? appendPreview=null;SqlExcelAppendCommand.Original? importOriginal=null;
             var firstItem=Menu(t=>t is "Проверить и загрузить строки из Excel…" or "Загрузить строки из файла Excel…");
-            Drive("actual first workbook import",()=>firstItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>firstStage==3&&Idle()&&Shown().PositionsInOrder.Count==49,()=>
+            Drive("actual first workbook import",()=>firstItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>firstStage==3&&Idle()&&Shown().PositionsInOrder.Count==47+initialCount,()=>
             {
                 if(firstStage==0&&ChooseExactFile(InitialPicker,initialFile.Path)){firstStage=1;return;}
                 if(firstStage==1)
                 {
                     appendPreview=Application.Current.Windows.OfType<ExcelAppendPreviewDialog>().SingleOrDefault(w=>w.IsVisible&&w.IsLoaded&&ReferenceEquals(w.Owner,window));if(appendPreview is null)return;
                     importOriginal=Member(page,"_scopedExcelAppendOriginal") as SqlExcelAppendCommand.Original;
-                    var selected=appendPreview.SelectedBlocks;Need(importOriginal is not null&&selected.Count==1&&selected[0].PositionCount==2&&selected[0].Sections.Single().Name==GenuineSection&&JournalCount(cs,nonce)==0,"actual first import preview/owner differs");
+                    var selected=appendPreview.SelectedBlocks;Need(importOriginal is not null&&selected.Count==1&&selected[0].PositionCount==initialCount&&selected[0].Sections.Single().Name==GenuineSection&&JournalCount(cs,nonce)==0,"actual first import preview/owner differs");
                     firstStage=2;appendPreview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Visuals<Button>(appendPreview).Single(x=>Equals(x.Content,"Добавить разделы")))));return;
                 }
                 if(firstStage==2&&appendPreview is not null&&ApproveText(thread,appendPreview,"Подтверждение импорта",text=>text.Contains("Будут добавлены новые разделы и позиции, без замены существующих.",StringComparison.Ordinal))){firstStage=3;}
@@ -161,13 +184,127 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             }
             var imported=ReadImage(cs,nonce);Need(baseline.All(x=>imported.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"initial import changed previously existing native rows");
             var added=imported.Keys.Where(k=>!baseline.ContainsKey(k)).ToArray();var roots=added.Where(k=>k.Item1=="p").Select(k=>k.Item2).Distinct().ToArray();
-            var sections=added.Where(k=>k.Item1=="s").Select(k=>k.Item2).Distinct().ToArray();Need(roots.Length==2&&sections.Length==1&&added.All(k=>k.Item1 is "p" or "s"),"first import exact native additions differ");long system=sections.Single();
-            long Imported(GenuineCatalog item,int sourceRow)
+            var sections=added.Where(k=>k.Item1=="s").Select(k=>k.Item2).Distinct().ToArray();Need(roots.Length==initialCount&&sections.Length==1&&added.All(k=>k.Item1 is "p" or "s"),"first import exact native additions differ");long system=sections.Single();
+            long Imported(GenuineCatalog item,int sourceRow,long? parent=null)
             {
                 var id=roots.Single(id=>imported[("p",id,"name")].MatchesNative(item.Name));object? V(string f)=>imported[("p",id,f)].Value;
                 var raw=(string)V("extra_json")!;var provenance=JsonNode.Parse(raw)!;
-                Need(Convert.ToInt64(V("system_id"))==system&&Convert.ToInt64(V("catalog_item_id"))==item.Id&&Convert.ToInt32(V("source_row"))==sourceRow&&V("parent_id") is null&&
+                Need(Convert.ToInt64(V("system_id"))==system&&Convert.ToInt64(V("catalog_item_id"))==item.Id&&Convert.ToInt32(V("source_row"))==sourceRow&&(parent.HasValue?Convert.ToInt64(V("parent_id"))==parent.Value:V("parent_id") is null)&&
                     ExcelSourceIdentity.Valid(raw)&&ExcelSourceIdentity.FirstName(raw)==item.Name&&provenance["excel_imported_qty"]?.GetValue<string>()=="1"&&Equals(V("qty"),1d),"first actual workbook did not produce native provenance");return id;
+            }
+            if(child is not null)
+            {
+                long familyIndependentId=Imported(b,3),familyParentId=Imported(a,4),familyChildId=Imported(child,5,familyParentId);
+                Need(History("_scopedUndo").Length==0&&Convert.ToInt64(imported[("p",familyParentId,"qa_links")].Value)==1&&
+                    imported[("p",familyChildId,"price")].MatchesNative(0d)&&imported[("p",familyParentId,"price")].MatchesNative(1d),"actual original direct-family topology differs");
+                Console.WriteLine($"EXCEL_GENUINE_FAMILY_FIRST journal=1 section={system} independent={familyIndependentId} parent={familyParentId} child={familyChildId} actual_original_provenance=true");
+                var familyExtra=(string)imported[("p",familyIndependentId,"extra_json")].Value!;var familyNewExtra=ExcelSourceIdentity.Applied(familyExtra,b.Name,2m);
+                int familyStage=0;bool explicitlyReviewed=false;ExcelExistingUpdatePreviewWindow? familyPreview=null;string? familyDescription=null;
+                Window? familyRootDialog=null,familyChildDialog=null;ExcelExistingUpdatePlan.ScopedMappingRow? familyReviewRow=null;ExcelExistingUpdatePlan.ScopedMappingOffer? familyChildOffer=null;
+                SqlServerExcelExistingUpdate.ScopedSpecificationPreview? beforeReview=null;ExcelImportBlock? familyReviewBlock=null;
+                Button ReviewButton(Window dialog,string label)=>Visuals<Button>(dialog).Single(x=>Equals(x.Content,label));
+                string DialogText(Window dialog)=>string.Join("\n",Visuals<TextBlock>(dialog).Select(x=>x.Text));
+                var familyItem=Menu(t=>t=="Сравнить КП со спецификацией Excel…");
+                Drive("actual repeated direct-child family review and independent qty",()=>familyItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>familyStage==9&&Idle()&&History("_scopedUndo").Length==1,()=>
+                {
+                    if(familyStage==0&&Member(page,"_specificationUpdateOpening") is true&&ChooseExactFile(PickerTitle,repeatFile.Path)){familyStage=1;return;}
+                    if(familyStage==1)
+                    {
+                        familyPreview=Application.Current.Windows.OfType<ExcelExistingUpdatePreviewWindow>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,window));if(familyPreview is null)return;
+                        familyStage=2;Click(Field<Button>(familyPreview,"_compare"));return;
+                    }
+                    if(familyStage==2&&familyPreview is not null&&!Field<bool>(familyPreview,"_busy")&&Member(familyPreview,"_scopedResult") is SqlServerExcelExistingUpdate.ScopedSpecificationPreview familyComparison)
+                    {
+                        if(!explicitlyReviewed&&familyComparison.Mapping is { } mapping)
+                        {
+                            Need(familyComparison is {ApplyEvidence:null,NewSection:null}&&mapping.Rows.Count==1&&JournalCount(cs,nonce)==1,"unreviewed genuine family would mutate or has more unresolved rows");
+                            beforeReview=familyComparison;familyReviewRow=mapping.Rows.Single();var actualParent=familyReviewRow.Candidates.Single(c=>c.Id==familyParentId);
+                            familyChildOffer=familyReviewRow.FamilyReviewFor(actualParent.Id);
+                            Need(familyReviewRow.Source is {SourceRow:4}&&actualParent.SystemId==system&&actualParent.OrdinaryFamilyChildCount==1&&familyChildOffer is {AllowsNewChildren:true,Rows.Count:2}&&
+                                familyChildOffer.RequiredNativeChildren!.SequenceEqual(new[]{familyChildId})&&familyChildOffer.Rows[0].Source.SourceRow==5&&familyChildOffer.Rows[1].Source.SourceRow==6&&
+                                familyChildOffer.Rows[0].Candidates.Any(c=>c.Id==familyChildId)&&Member(Field<ComboBox>(familyPreview,"_blocks").SelectedItem,"Block") is ExcelImportBlock,
+                                "actual imported root/child and exact new direct component offer missing; no DML");
+                            familyReviewBlock=(ExcelImportBlock)Member(Field<ComboBox>(familyPreview,"_blocks").SelectedItem,"Block")!;
+                            Field<DataGrid>(familyPreview,"_grid").SelectedItem=familyComparison.Differences.Single(d=>d.Source==familyReviewRow.Source);
+                            Need(Field<Button>(familyPreview,"_resolve").IsEnabled&&!Field<Button>(familyPreview,"_confirm").IsEnabled,"manual review not required before Apply");
+                            familyStage=3;familyPreview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Field<Button>(familyPreview,"_resolve"))));return;
+                        }
+                        var familyPacket=familyComparison.NewSection;Need(familyComparison.Mapping is null&&familyComparison.ApplyEvidence is null&&familyPacket is {SupportsOwnHistory:true,AddsExistingRoot:true,SectionRows:1,ComponentRows:1,ChangedQuantities:1,UnchangedRows:2,NewCatalogNotice:""}&&familyPacket.KeepsReceivingParent(familyParentId),"genuine complete retained-family/qty/new-child packet refused; no DML: "+familyComparison.ApplyUnavailableReason);
+                        var familyRows=familyComparison.Differences.Where(x=>x.Source is not null).OrderBy(x=>x.Source!.SourceRow).ToArray();
+                        Need(familyRows.Length==4&&familyRows[0] is {Kind:ExcelExistingChangeKind.Changed,Source:{SourceRow:3,Quantity:2m}}&&familyRows[0].Existing?.Id==familyIndependentId&&familyPacket.ChangesQuantity(familyRows[0].Source!.Ordinal)&&
+                            familyRows[1].Existing?.Id==familyParentId&&familyRows[1].Source!.SourceRow==4&&familyRows[1].Existing!.Quantity==1m&&familyRows[1].Existing.Price==1m&&
+                            familyRows[2].Existing?.Id==familyChildId&&familyRows[2].Source!.SourceRow==5&&familyRows[2].Existing!.Quantity==1m&&familyRows[2].Existing.ParentId==familyParentId&&
+                            familyRows[3] is {Kind:ExcelExistingChangeKind.Added,Existing:null,Source:{SourceRow:6,Quantity:3m,Price:0m,PurchasePrice:2m,ParentOrdinal:not null}}&&familyRows[3].Source!.Name==add.Name&&
+                            familyRows[3].Source.ParentOrdinal==familyRows[1].Source!.Ordinal&&familyPacket.AddsToExistingSection(GenuineSection)&&
+                            familyPacket.Intent.Changes.Count==3&&familyPacket.Intent.Changes.All(c=>c.Target.Entity!=SqlWriteEntity.Position||c.Target.Id==familyIndependentId)&&
+                            familyPacket.Intent.Changes.Any(c=>c.Target.Id==familyIndependentId&&c.Target.Field=="qty"&&c.Expected.MatchesNative(1d)&&c.Desired.MatchesNative(2d))&&
+                            familyPacket.Intent.Changes.Any(c=>c.Target.Id==familyIndependentId&&c.Target.Field=="extra_json"&&c.Expected.MatchesNative(familyExtra)&&c.Desired.MatchesNative(familyNewExtra))&&
+                            Field<DataGrid>(familyPreview,"_grid").IsReadOnly&&Field<Button>(familyPreview,"_confirm").IsEnabled&&JournalCount(cs,nonce)==1,
+                            "genuine reviewed family native order/retained rows or own exact quantity packet differs");
+                        familyDescription=familyPacket.SectionDescription;familyStage=8;familyPreview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Field<Button>(familyPreview,"_confirm"))));return;
+                    }
+                    if(familyStage==3&&familyPreview is not null)
+                    {
+                        familyRootDialog=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsVisible&&w.IsLoaded&&ReferenceEquals(w.Owner,familyPreview)&&w.Title==RootReviewTitle);if(familyRootDialog is null)return;
+                        var choices=Visuals<ListBox>(familyRootDialog).Single();var accept=ReviewButton(familyRootDialog,"Подтвердить выбор");
+                        Need(choices.SelectedIndex==-1&&!accept.IsEnabled&&DialogText(familyRootDialog).Contains(SqlServerExcelExistingUpdate.ReviewSourceText(familyReviewBlock,familyReviewRow!.Source),StringComparison.Ordinal),"genuine parent choice must not be preselected");
+                        choices.SelectedIndex=choices.Items.Cast<object>().Select((o,i)=>(Row:Member(o,"Row") as ExcelExistingDbRow,Index:i)).Single(c=>c.Row?.Id==familyParentId).Index;
+                        Need(accept.IsEnabled,"genuine parent choice did not enable review");familyStage=4;familyRootDialog.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(accept)));return;
+                    }
+                    if(familyStage==4&&familyRootDialog is not null)
+                    {
+                        familyChildDialog=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsVisible&&w.IsLoaded&&ReferenceEquals(w.Owner,familyRootDialog)&&w.Title==ChildReviewTitle);if(familyChildDialog is null)return;
+                        var selectors=Visuals<ComboBox>(familyChildDialog).ToArray();var accept=ReviewButton(familyChildDialog,"Подтвердить комплектующие");Need(selectors.Length==2&&selectors.All(c=>c.SelectedIndex==-1)&&!accept.IsEnabled,"incomplete direct-family review accepted");
+                        for(int i=0;i<2;i++)
+                        {
+                            Need(DialogText(familyChildDialog).Contains(SqlServerExcelExistingUpdate.ReviewSourceText(familyReviewBlock,familyChildOffer!.Rows[i].Source),StringComparison.Ordinal),"actual exact component source missing");
+                            var options=selectors[i].Items.Cast<object>().Select((o,index)=>(Row:Member(o,"Row") as ExcelExistingDbRow,New:Member(o,"NewChild") is true,Index:index)).ToArray();
+                            selectors[i].SelectedIndex=options.Single(c=>i==0?c.Row?.Id==familyChildId:c.New&&c.Row is null).Index;Need(accept.IsEnabled==(i==1),"review accepted incomplete child choices or refused complete choice");
+                        }
+                        familyStage=5;familyChildDialog.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(accept)));return;
+                    }
+                    if(familyStage==5&&familyRootDialog is not null)
+                    {
+                        var p=familyReviewRow!.Candidates.Single(c=>c.Id==familyParentId);var existingChild=familyChildOffer!.Rows[0].Candidates.Single(c=>c.Id==familyChildId);
+                        if(ApproveText(thread,familyRootDialog,ManualReviewTitle,body=>body.Contains(SqlServerExcelExistingUpdate.ReviewSourceText(familyReviewBlock,familyReviewRow.Source),StringComparison.Ordinal)&&body.Contains(SqlServerExcelExistingUpdate.ReviewNativeText(p),StringComparison.Ordinal)&&
+                            body.Contains(SqlServerExcelExistingUpdate.ReviewSourceText(familyReviewBlock,familyChildOffer.Rows[0].Source)+" → "+SqlServerExcelExistingUpdate.ReviewNativeText(existingChild),StringComparison.Ordinal)&&
+                            body.Contains(SqlServerExcelExistingUpdate.ReviewSourceText(familyReviewBlock,familyChildOffer.Rows[1].Source)+" → добавить новую комплектующую",StringComparison.Ordinal)))familyStage=6;
+                        return;
+                    }
+                    if(familyStage==6&&familyPreview is not null&&familyRootDialog is {IsVisible:false})
+                    {
+                        Need(!ReferenceEquals(Member(familyPreview,"_scopedResult"),beforeReview)&&JournalCount(cs,nonce)==1,"manual genuine review did not return fresh comparison with no DML");explicitlyReviewed=true;familyStage=2;return;
+                    }
+                    if(familyStage==8&&familyPreview is not null&&Approve(thread,familyPreview,familyDescription)){familyStage=9;return;}
+                });
+                long familyGenerated=0,familyAudit=0;string? familyDigest=null,familyGraph=null;
+                void FamilyReceipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int count,bool changed)
+                {
+                    var result=HistoryReceipt(step,count);Need(step.Command.Adapter is SqlExcelAppendCommand {SupportsOwnHistory:true,AddsExistingRoot:true,SectionRows:1,ComponentRows:1,ChangedQuantities:1,UnchangedRows:2} cmd&&cmd.RemovesSection!=changed&&cmd.KeepsReceivingParent(familyParentId)&&result.Receipt!.GeneratedIdentity is not null,"wrong protected family packet direction or generated receipt");
+                    var proof=SqlExcelAppendCommand.UnpackSection(result.Receipt!.GeneratedIdentity!,new SqlWriteGeneratedIds.RequestIdentity(step.Command.Intent),nonce,2,[1],independentOrders:true);
+                    Need(proof.Ids.Length==2&&proof.Ids[0]==system&&!imported.Keys.Any(k=>k.Item1=="p"&&k.Item2==proof.Ids[1]),"new direct child belongs to an old row");long id=proof.Ids[1];
+                    if(changed){Need(id!=familyGenerated,"Redo reused old native child ID");familyGenerated=id;familyGraph=proof.Graph;}else Need(id==familyGenerated&&proof.Graph==familyGraph,"Undo did not reverse exact generated child graph");
+                    if(familyAudit==0){familyAudit=proof.Audit;familyDigest=proof.AuditDigest;}Need(familyAudit==proof.Audit&&familyDigest==proof.AuditDigest,"own imported audit proof changed");
+                    var expected=new Dictionary<(string Table,long Id,string Field),SqlWriteValue>(imported);
+                    if(changed){expected[("p",familyIndependentId,"qty")]=SqlWriteValue.From(2d);expected[("p",familyIndependentId,"extra_json")]=SqlWriteValue.From(familyNewExtra);expected[("p",familyParentId,"qa_links")]=SqlWriteValue.From(2L);}
+                    var actual=ReadImage(cs,nonce);Need(expected.All(x=>actual.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"retained native parent/child, prior provenance or unrelated native field changed");
+                    var unexpected=actual.Keys.Where(k=>!expected.ContainsKey(k)).ToArray();Need(changed?unexpected.Length>0&&unexpected.All(k=>k.Item1=="p"&&k.Item2==id):unexpected.Length==0,"unexpected added or remaining native rows");
+                    if(changed)
+                    {
+                        object? V(string f)=>actual[("p",id,f)].Value;var provenance=JsonNode.Parse((string)V("extra_json")!)!;
+                        Need(Convert.ToInt64(V("system_id"))==system&&Convert.ToInt64(V("parent_id"))==familyParentId&&Convert.ToInt64(V("catalog_item_id"))==add.Id&&Convert.ToInt32(V("source_row"))==6&&Convert.ToInt32(V("order"))==proof.Order&&
+                            Equals(V("name"),add.Name)&&Equals(V("unit"),add.Unit)&&Equals(V("qty"),3d)&&Equals(V("price"),0d)&&Equals(V("purchase_price"),2d)&&
+                            new[]{"qa_proc","qa_links","qa_acts","qa_movements","qa_shipments"}.All(f=>Convert.ToInt64(V(f))==0)&&provenance["excel_source_sha256"]?.GetValue<string>()==repeatFile.Fingerprint&&
+                            ExcelSourceIdentity.FirstName((string)V("extra_json")!)==add.Name&&provenance["excel_imported_qty"]?.GetValue<string>()=="3","new native genuine direct child/provenance differs");
+                    }
+                    Need(Shown().PositionsInOrder.Single(p=>p.Id==familyChildId).ParentPositionId==familyParentId&&Shown().PositionsInOrder.Single(p=>p.Id==familyParentId).Qty==1m&&
+                        Shown().PositionsInOrder.Single(p=>p.Id==familyIndependentId).Qty==(changed?2m:1m)&&Shown().PositionsInOrder.Any(p=>p.Id==id&&p.ParentPositionId==familyParentId)==changed&&ReadMixedCatalog(cs,nonce)==(add.Name,add.Unit),"actual mounted direct family and independent qty differs");
+                    Console.WriteLine($"EXCEL_GENUINE_FAMILY_FRAME journal={count} changed={changed} parent={familyParentId} retained_child={familyChildId} generated_child={id} native_family_exact=true");
+                }
+                FamilyReceipt(History("_scopedUndo").Single(),2,true);
+                Click(Named<Button>(page,"UndoButton"));Program.PumpUntil(()=>Idle()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==1,"own direct family Undo");FamilyReceipt(History("_scopedRedo").Single(),3,false);
+                Click(Named<Button>(page,"RedoButton"));Program.PumpUntil(()=>Idle()&&History("_scopedUndo").Length==1&&History("_scopedRedo").Length==0,"own direct family Redo");FamilyReceipt(History("_scopedUndo").Single(),4,true);
+                Console.WriteLine($"EXCEL_GENUINE_FAMILY_RESULT first_actual_import=true genuine_retained_family=true explicit_manual_mapping={explicitlyReviewed} explicit_packet_confirmation=true mixed_qty_new_direct_child=true own_undo_redo=true journal=4 native_retained_family_unchanged=true");return 0;
             }
             long local=Imported(a,3),independent=Imported(b,4);Need(History("_scopedUndo").Length==0,"ordinary first append unexpectedly owns old history");
             Console.WriteLine($"EXCEL_GENUINE_FIRST_IMPORT journal=1 section={system} local={local} independent={independent} parsed_sha256={initialFile.Fingerprint} actual_native_provenance=true");

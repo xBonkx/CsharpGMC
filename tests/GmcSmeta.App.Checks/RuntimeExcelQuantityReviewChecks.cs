@@ -376,7 +376,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     {
         if(Environment.GetEnvironmentVariable(GenuineProvenanceFlag) is {Length:>0} genuine)
         {
-            Need(genuine=="1"&&mixed&&!family&&!formulaFamily,"genuine provenance selector requires only the actual mixed Excel review mode");
+            Need((genuine is "1" or "2")&&mixed&&!family&&!formulaFamily,"genuine provenance selector requires only the actual mixed Excel review mode");
             return RunGenuineProvenance();
         }
         Application? app=null;MainWindow? window=null;string? path=null;
