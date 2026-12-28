@@ -66,13 +66,13 @@ internal static class RuntimeKpApplicationActualChecks
         var audit=rd.GetInt64(0);var journal=rd.GetInt64(1);var members=rd.GetInt64(2);Need(!rd.Read()&&!rd.NextResult(),"ambiguous native counters");
         return new Native(cursor,native,other.ToArray(),audit,journal,members);
     },CancellationToken.None));
-    private static bool SameValue(object? a,object? b)=>(a,b) switch
+    internal static bool SameValue(object? a,object? b)=>(a,b) switch
     {
         (double x,double y)=>BitConverter.DoubleToInt64Bits(x)==BitConverter.DoubleToInt64Bits(y),
         (float x,float y)=>BitConverter.SingleToInt32Bits(x)==BitConverter.SingleToInt32Bits(y),
         (Array x,Array y)=>StructuralComparisons.StructuralEqualityComparer.Equals(x,y),_=>Equals(a,b)
     };
-    private static bool SameRows(object[][] a,object[][] b)=>a.Length==b.Length&&a.Zip(b).All(pair=>pair.First.Length==pair.Second.Length&&pair.First.Zip(pair.Second).All(fields=>SameValue(fields.First,fields.Second)));
+    internal static bool SameRows(object[][] a,object[][] b)=>a.Length==b.Length&&a.Zip(b).All(pair=>pair.First.Length==pair.Second.Length&&pair.First.Zip(pair.Second).All(fields=>SameValue(fields.First,fields.Second)));
     internal static void Preserve(Native before,Native after,SqlWriteIntent? intent,long memberDelta=1,int sourceId=Source)
     {
         Need(after.Cursor.IsCompletedContinuationOf(before.Cursor)&&after.SourceRow.Count==before.SourceRow.Count&&SameRows(before.OtherRows,after.OtherRows)&&

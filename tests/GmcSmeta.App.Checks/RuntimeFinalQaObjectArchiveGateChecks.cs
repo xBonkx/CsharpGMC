@@ -115,6 +115,8 @@ internal static class RuntimeFinalQaObjectArchiveGateChecks
 
     internal static int Run(string manifestPath)
     {
+        if(Path.GetFullPath(manifestPath)==RuntimeFinalQaWholeObjectArchiveChecks.ManifestPath)
+            return RuntimeFinalQaWholeObjectArchiveChecks.Run(manifestPath);
         if(Path.GetFullPath(manifestPath)==RuntimeFinalQaObjectCreateChecks.ManifestPath)
             return RuntimeFinalQaObjectCreateChecks.Run(manifestPath);
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
