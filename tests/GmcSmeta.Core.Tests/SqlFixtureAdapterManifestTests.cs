@@ -41,7 +41,7 @@ public sealed class SqlFixtureAdapterManifestTests
     public void RuntimeBindsPreviousKeysAndIndependentOptionalArchive()
     {
         using var command = new SqlCommand();
-        var sql = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command);
+        var sql = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command, guidRuntime: false);
         var extension = SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind;
         var prior = SqlWriteProtocolAdmission.Fixture32Kinds.Where(k => k != extension).ToArray();
         Assert.Equal(44, command.Parameters["@manifestKindCount"].Value);
@@ -51,86 +51,96 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("b9a9f12a925b9e6b6aab9aa6627b89e6f3b9efd3d8c6d4734f5442c865889ec8",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(84, command.Parameters.Count); // 44 keys, one count, thirty-nine named extensions.
-        Assert.Equal(SqlOrderIssueCommand.FixtureKind, command.Parameters["@manifestOrderIssueKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestOrderIssueKind)", sql);
-        Assert.Equal(SqlOwnedAgreementSubjectCommand.AddressKind,command.Parameters["@manifestAgreementAddressKind"].Value);
-        Assert.Equal(SqlCatalogRenameCommand.FixtureKind, command.Parameters["@manifestCatalogRenameKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCatalogRenameKind)", sql);
-        Assert.DoesNotContain(SqlCatalogRenameCommand.FixtureKind, prior);
-        Assert.Equal(SqlCatalogUnusedMergeCommand.FixtureKind,command.Parameters["@manifestCatalogMergeKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCatalogMergeKind)",sql);
-        Assert.DoesNotContain(SqlCatalogUnusedMergeCommand.FixtureKind,prior);
-        Assert.Equal(SqlCatalogUnusedMergeCommand.HistoryKind,command.Parameters["@manifestCatalogHistoryMergeKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCatalogHistoryMergeKind)",sql);
-        Assert.DoesNotContain(SqlCatalogUnusedMergeCommand.HistoryKind,prior);
-        Assert.Equal(SqlCatalogLeafMergeCommand.FixtureKind,command.Parameters["@manifestCatalogLeafMergeKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCatalogLeafMergeKind)",sql);
-        Assert.DoesNotContain(SqlCatalogLeafMergeCommand.FixtureKind,prior);
-        Assert.Equal(SqlCatalogDeleteCommand.FixtureKind,command.Parameters["@manifestCatalogDeleteKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCatalogDeleteKind)",sql);
-        Assert.DoesNotContain(SqlCatalogDeleteCommand.FixtureKind,prior);
-        Assert.Equal(SqlCompanyContactCommand.FixtureKind,command.Parameters["@manifestCompanyContactKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCompanyContactKind)",sql);
-        Assert.DoesNotContain(SqlCompanyContactCommand.FixtureKind,prior);
-        Assert.Equal(SqlCompanyCreateCommand.FixtureKind,command.Parameters["@manifestCompanyCreateKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCompanyCreateKind)",sql);
-        Assert.DoesNotContain(SqlCompanyCreateCommand.FixtureKind,prior);
-        Assert.Equal(SqlCompanyDeleteCommand.FixtureKind,command.Parameters["@manifestCompanyDeleteKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCompanyDeleteKind)",sql);
-        Assert.DoesNotContain(SqlCompanyDeleteCommand.FixtureKind,prior);
-        Assert.Equal(SqlCompanyMetadataCommand.FixtureKind,command.Parameters["@manifestCompanyMetadataKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCompanyMetadataKind)",sql);
-        Assert.DoesNotContain(SqlCompanyMetadataCommand.FixtureKind,prior);
-        Assert.Equal("fixture32_ks_customer_signer", command.Parameters["@manifestKsCustomerSignerKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestKsCustomerSignerKind)", sql);
-        Assert.Equal(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind, command.Parameters["@manifestKpApplicationKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestKpApplicationKind)", sql);
-        Assert.DoesNotContain(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind, prior);
-        Assert.Equal(SqlEmptyDopCreateCommand.FixtureKind, command.Parameters["@manifestEmptyDopCreateKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestEmptyDopCreateKind)", sql);
-        Assert.DoesNotContain(SqlEmptyDopCreateCommand.FixtureKind, prior);
-        var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
-        Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
-        Assert.Equal(64, extensionParameter.Size);
-        Assert.Equal(extension, extensionParameter.Value);
+
+        // Explicit oracle for all independently reviewed extensions in the legacy
+        // runtime manifest, including the previous catalog/people/trash families
+        // and the new draft removal. The optional list never changes the 44-key
+        // base or its fingerprint, and an absent optional row is not a failure.
+        (string Parameter,string Kind)[] extensions =
+        [
+            ("@manifestLinkedNoteKind", SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind),
+            ("@manifestContractHeaderKind", SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind),
+            ("@manifestSystemCreateKind", SqlSectionCreateCommand.FixtureKind),
+            ("@manifestMaterialSupplierCreateKind", SqlMaterialSupplierCreateCommand.FixtureKind),
+            ("@manifestExcelCreateKind", SqlExcelCreateCommand.FixtureKind),
+            ("@manifestObjectCreateKind", SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind),
+            ("@manifestKpApplicationKind", SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind),
+            ("@manifestEmptyDopCreateKind", SqlEmptyDopCreateCommand.FixtureKind),
+            ("@manifestEmptyKpCreateKind", SqlEmptyKpCreateCommand.FixtureKind),
+            ("@manifestKpArchiveKind", SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind),
+            ("@manifestLegalCompany", SqlAgreementCompanyCommand.FixtureKind),
+            ("@manifestAgreementAddressKind", SqlOwnedAgreementSubjectCommand.AddressKind),
+            ("@manifestAgreementSubjectKind", SqlOwnedAgreementSubjectCommand.FixtureKind),
+            ("@manifestKsCustomerSignerKind", "fixture32_ks_customer_signer"),
+            ("@manifestObjectArchiveKind", SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind),
+            ("@manifestMaterialUnitKind", SqlMaterialComponentUnitCommand.FixtureKind),
+            ("@manifestCatalogRenameKind", SqlCatalogRenameCommand.FixtureKind),
+            ("@manifestCatalogMergeKind", SqlCatalogUnusedMergeCommand.FixtureKind),
+            ("@manifestCatalogHistoryMergeKind", SqlCatalogUnusedMergeCommand.HistoryKind),
+            ("@manifestCatalogLeafMergeKind", SqlCatalogLeafMergeCommand.FixtureKind),
+            ("@manifestCatalogDeleteKind", SqlCatalogDeleteCommand.FixtureKind),
+            ("@manifestCompanyContactKind", SqlCompanyContactCommand.FixtureKind),
+            ("@manifestCompanyCreateKind", SqlCompanyCreateCommand.FixtureKind),
+            ("@manifestCompanyDeleteKind", SqlCompanyDeleteCommand.FixtureKind),
+            ("@manifestCompanyMetadataKind", SqlCompanyMetadataCommand.FixtureKind),
+            ("@manifestStandardRateTransferKind", SqlServerRateTransfer.OwnedCommand.FixtureKind),
+            ("@manifestKpCopyKind", SqlKpCopyCommand.FixtureKind),
+            ("@manifestSystemCopyKind", SqlSystemCopyCommand.FixtureKind),
+            ("@manifestPositionToSectionKind", SqlPositionToSectionCommand.FixtureKind),
+            ("@manifestAreaBySystemKind", SqlAreaBySystemCommand.FixtureKind),
+            ("@manifestEmptyKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind),
+            ("@manifestPopulatedKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind),
+            ("@manifestProcurementKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind),
+            ("@manifestLegacyAreaKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind),
+            ("@manifestFirstReceiptKind", SqlServerProcurement.OwnedFirstReceipt.FixtureKind),
+            ("@manifestEmptyLegalTransferKind", SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind),
+            ("@manifestEmptyDopTrashKind", SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind),
+            ("@manifestEmptyDopRestoreKind", SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind),
+            ("@manifestShipmentCreateKind", SqlServerShipments.OwnedShipmentCreate.FixtureKind),
+            ("@manifestShipmentDeleteKind", SqlServerShipments.OwnedShipmentDelete.FixtureKind),
+            ("@manifestShipmentHeaderKind", SqlServerShipments.OwnedShipmentHeader.FixtureKind),
+            ("@manifestShipmentRemoveRowsKind", SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind),
+            ("@manifestOrderIssueKind", SqlOrderIssueCommand.FixtureKind)
+        ];
+        Assert.Equal(43, extensions.Length);
+        Assert.Equal(88, command.Parameters.Count); // 44 base keys + one count + 43 named optional extensions.
+        Assert.Equal(43, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
+        var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
+            .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
+        Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
+        var independent = Enumerable.Range(5, 38).Except([15, 36, 37, 41]).ToHashSet();
+        for (var index=0; index<extensions.Length; index++)
+        {
+            var (name,kind)=extensions[index];
+            var parameter=command.Parameters[name];
+            Assert.Equal(kind,parameter.Value);
+            Assert.Equal(System.Data.SqlDbType.NVarChar,parameter.SqlDbType);
+            Assert.Equal(64,parameter.Size);
+            Assert.DoesNotContain(kind,prior);
+            Assert.Contains($"MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH({name}) AND CONVERT(varbinary(128),kind)=" +
+                $"CONVERT(varbinary(128),{name}) THEN 1 ELSE 0 END) AS k{index}",sql);
+            if(independent.Contains(index))
+                Assert.Contains($" + CASE WHEN flags.k{index}=1 THEN 1 ELSE 0 END",sql);
+        }
+
         Assert.StartsWith("(SELECT COUNT(*) FROM sys.columns", sql);
-        Assert.Contains("flags.total=(@manifestKindCount + CASE WHEN flags.k0=1", sql);
         Assert.Contains("SELECT COUNT(*) AS total,MAX(CASE WHEN", sql);
-        Assert.DoesNotContain("EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifest",sql);
-        Assert.Contains("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestLinkedNoteKind)", sql);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestLinkedNoteKind)", sql);
-        Assert.Equal(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind, command.Parameters["@manifestContractHeaderKind"].Value);
-        Assert.Contains("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestContractHeaderKind)", sql);
+        Assert.Contains("flags.total=(@manifestKindCount + CASE WHEN flags.k0=1", sql);
         Assert.Contains("flags.k0=1 THEN CASE WHEN flags.k1=1",sql);
-        Assert.Equal(SqlSectionCreateCommand.FixtureKind, command.Parameters["@manifestSystemCreateKind"].Value);
-        Assert.Contains("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestSystemCreateKind)", sql);
         Assert.Contains("flags.k1=1 THEN CASE WHEN flags.k2=1",sql);
-        Assert.Equal(SqlMaterialSupplierCreateCommand.FixtureKind, command.Parameters["@manifestMaterialSupplierCreateKind"].Value);
-        Assert.Contains("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestMaterialSupplierCreateKind)", sql);
         Assert.Contains("flags.k2=1 THEN CASE WHEN flags.k3=1",sql);
-        Assert.Equal(SqlExcelCreateCommand.FixtureKind, command.Parameters["@manifestExcelCreateKind"].Value);
-        Assert.Contains("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestExcelCreateKind)", sql);
         Assert.Contains("flags.k3=1 THEN CASE WHEN flags.k4=1",sql);
         Assert.Contains("THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN", sql);
-        Assert.Equal(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind, command.Parameters["@manifestKpArchiveKind"].Value);
-        Assert.Contains("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestKpArchiveKind) AND CONVERT(varbinary(128),kind)=" +
-            "CONVERT(varbinary(128),@manifestKpArchiveKind) THEN 1 ELSE 0 END) AS k9",sql);
-        Assert.Contains(" + CASE WHEN flags.k9=1 THEN 1 ELSE 0 END",sql);
-        Assert.Equal(SqlOwnedAgreementSubjectCommand.FixtureKind, command.Parameters["@manifestAgreementSubjectKind"].Value);
-        Assert.Equal(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind, command.Parameters["@manifestObjectArchiveKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectArchiveKind)", sql);
+        Assert.Contains(" + CASE WHEN flags.k2=1 AND flags.k15=1 THEN 1 ELSE 0 END",sql);
+        Assert.Contains(" + CASE WHEN flags.k36=1 AND flags.k37=1 THEN 2 ELSE 0 END",sql);
+        Assert.Contains(" + CASE WHEN flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 1 ELSE 0 END", sql);
+        // Same-count unknown/renamed keys fail: exact base set AND the
+        // aggregate of recognized binary optional flags are required.
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);
-        Assert.Equal(SqlServerShipments.OwnedShipmentCreate.FixtureKind, command.Parameters["@manifestShipmentCreateKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestShipmentCreateKind)", sql);
-        Assert.Equal(SqlServerShipments.OwnedShipmentDelete.FixtureKind, command.Parameters["@manifestShipmentDeleteKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestShipmentDeleteKind)", sql);
-        Assert.Equal(SqlServerShipments.OwnedShipmentHeader.FixtureKind, command.Parameters["@manifestShipmentHeaderKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestShipmentHeaderKind)", sql);
-        Assert.Equal(SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind, command.Parameters["@manifestObjectCreateKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectCreateKind)", sql);
-        Assert.DoesNotContain(SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind, prior);
+        Assert.DoesNotContain("EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifest",sql);
         Assert.DoesNotContain("enabled=0", sql);
+        Assert.DoesNotContain(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
     }
 
     [Fact]
