@@ -654,3 +654,17 @@ Actual live причина подтверждена во всех трёх вк�
 Параллельно для protected ordinary blank Insert одно full membership SELECT убрано: тот же точный ordered native состав/parent/stage/NULL/out_of_kp проверяется в существующем locked placement query до DML. Owner/foreign/header/slot, actual terminal tree, own Undo/Redo/receipt/reload unchanged. Следующий insert full parent ACK ещё открыт.
 
 Проверки конечной интегрированной Core: 286/286 actual focused (240 native label role/receipt/cursor/peer, 46 Summary 10k rows/source values/filter; SQL callbacks synthetic, no DB). 12/12 shared field admission source, App Release 0 ошибок. Code +707/−67, test harness отдельно. Live скорость не заявлена.
+
+
+### 28.12 · Один native ACK для смешанных независимых правок + строка
+
+<a id="mixed-label-number-2812"></a>
+Пользователь подтвердил одинаковый lag name в трёх вкладках. Расширение **только** для отдельной обычной физической name/unit позиции и другой физической qty/price/work/purchase позиции того же exact company owner: одно полное `OwnPage` по исходной очереди, `ExactFinancialRootChain` numeric + existing generated catalog label proof, один terminal graph and raw current native row/role. Не разделять доказательство на ложные подокна. Same-root overlap, unsupported fact/area/linked/peer/recovery remain full.
+
+App один parent projection и один cost mounted projection; `PrepareAddressedCostRead` shared pure/mixed numeric/label DTO, shared exact label sidecars + numeric values, same grouping/filter, `OverlaySummaryMoney` one changed set. Материалы: previously unconditional refusal on absent supplier witness removed only when old/current exact native no-procurement + fact NULL and same owner/identity, никакой новой записи поставщика. Сводная same native selected rows/SMR aggregate, no extra query. Источник суммы/налог/округление прежние.
+
+№01.4.10 Insert (пользователь отметил initial toolbar no-op; исправлено в предыдущем main): первая protected blank row в том же проверенном разделе отображает existing local pending draft только после exact native placement; тяжёлый intent/scope/fingerprint строится на worker, actual FIFO ticket после повторной owner/anchor/cursor/current checks. Negative local ID never native, неподтверждённые/отклонённые unsent draft снимаются, unknown dispatched not replay. Последующие same-section draft используют существующий BlankBurst; полная native terminal/own Undo и следующий SQL после обязательной сверки пока прежние.
+
+13/28 остаются открыты до полного покрытия. Живой журнал после свежей сборки отдельно.
+
+Проверки конечной Core: 6922/6922 фактических адресных checks (6624 mixed native assertions, 240 pure regression, 58 Summary 10k). App Release 0 ошибок; code +461/−174. SQL callbacks synthetic, no work DB; живая скорость отдельно.

@@ -268,7 +268,7 @@ public partial class EstimateView
 
     private sealed record OwnFinancialRootLabelRead(CompanyScalarSparse Sparse,ScopedCells Cells,
         SqlFinancialGraphCommand.FinancialIdentityLabelsRead Native,SqlEstimateIdentityOriginal Source,
-        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands);
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,FinancialRootEffects Effects,IReadOnlySet<long> LabelIds);
 
     private static OwnFinancialRootLabelRead? TryReadOwnFinancialRootLabels(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CellReadback sparse,
@@ -286,11 +286,21 @@ public partial class EstimateView
             sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || first.Identity!=prior.Original.Identity ||
             identity.Owner!=first.Identity || first.FixtureNonce!=nonce || prior.Original.FixtureNonce!=nonce || first.Identity.ContractId!=contract ||
             sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.MoneyFromStages ||
-            sparse.Writes.Any(w=>w.Adapter is not SqlEstimateIdentityCommand || w.Receipt.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}}]))return Refused("owner");
-        var ids=sparse.Writes.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray();
-        if(ids.Distinct().Count()!=ids.Length)return Refused("duplicates");
+            !sparse.Writes.Any(w=>w.Adapter is SqlEstimateIdentityCommand) ||
+            sparse.Writes.Any(w=>w.Adapter switch
+            {
+                SqlEstimateIdentityCommand=>w.Receipt.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}}],
+                SqlFinancialGraphCommand {IsAddressedFinancialRoot:true}=>false,
+                _=>true
+            }))return Refused("owner");
         try
         {
+            var labelWrites=sparse.Writes.Where(w=>w.Adapter is SqlEstimateIdentityCommand).ToArray();
+            var labelIds=labelWrites.Select(w=>w.Receipt.Changes[0].Target.Id).ToHashSet();
+            var numbers=sparse.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
+            var effects=numbers.Length==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(numbers,session,token);
+            if(effects is null||labelIds.Count!=labelWrites.Length||effects.Last.Count!=numbers.Length||labelIds.Overlaps(effects.Last.Keys))return Refused("duplicates");
+            var ids=labelIds.Concat(effects.Last.Keys).ToArray();
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
             var document=sparse.Document;
             if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
@@ -304,28 +314,29 @@ public partial class EstimateView
                 identityReady:(r,s)=>{rows.Add(r.Id,r);sales.Add(r.Id,s);}).GetAwaiter().GetResult();
             if(projected is null || rows.Count!=ids.Length || !EstimateReader.SameFinancialReuseTerms(document,projected))return Refused("sparse_rows");
             bool Work(SqlFinancialGraphCommand.FinancialRootSeries s,long id)=>s.Operands.TryGetValue(id,out var o)&&(o.WorkCost is not null || o.WorkSell is not null);
-            var includeWork=ids.Any(id=>Work(writerRoots,id)||Work(parentRoots,id));
+            var includeWork=effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) || ids.Any(id=>Work(writerRoots,id)||Work(parentRoots,id));
             var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,ids,snapshotRead:true,token:token,includeQuantity:true,
                 includeWork:includeWork,includeWorkPrice:SqlFinancialGraphCommand.FinancialRootHasPositionWorkPrices(prior.Original) ||
                 ids.Any(id=>writerRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null || parentRoots.Operands.GetValueOrDefault(id)?.WorkPrice is not null)).ToDictionary(o=>o.PositionId);
             if(operands.Count!=ids.Length || ids.Any(id=>!operands.TryGetValue(id,out var operand)||!sales.TryGetValue(id,out var sale)||!sale.Equals(operand.Sale.Price)))return Refused("operands");
             if(SqlFinancialGraphCommand.ReadOwnFinancialRootIdentityLabels(conn,tx,first,writerRoots,identity,sparse.Writes,
-                rows,operands,session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots) is not {} native)return Refused("native_proof");
+                rows,operands,session,floor,page,cursor,token,parentOriginal:prior.Original,parentSeries:parentRoots,allowNumbers:numbers.Length!=0) is not {} native)return Refused("native_proof");
             var selected=ids.ToHashSet();
             var displayed=projected.PositionsInOrder.Where(r=>selected.Contains(r.Id)).ToDictionary(r=>(long)r.Id);
             if(displayed.Count!=ids.Length || ids.Any(id=>!displayed.TryGetValue(id,out var r)||r.IsSub||r.OutOfKp||r.IsAreaSummary||
-                r.ParentPositionId is not null||r.SystemId!=rows[id].System||r.Name!=(rows[id].Name.Value as string??"")||r.Unit!=(rows[id].Unit.Value as string??"")))return Refused("display");
-            var cells=ReadOwnLabelParentCells(conn,tx,nonce,contract,cursor,projected,sparse.Cells,identity,native.Identity,selected,token);
+                r.ParentPositionId is not null||r.SystemId!=rows[id].System||!MatchesFinancialRootDisplay(r,rows[id],operands[id]) ||
+                r.PurchasePrice!=(operands[id].Plan.Price.Value is double plan?Money.FromDouble(plan):(decimal?)null)))return Refused("display");
+            var cells=ReadOwnLabelParentCells(conn,tx,nonce,contract,cursor,projected,sparse.Cells,identity,native.Identity,selected,token,effects);
             if(cells is null)return Refused("cell_roles");
             var financial=new ScopedFinancialBasis(cursor,native.ParentOriginal){FinancialRoots=native.ParentRoots};
-            return new(new(projected,metadata,native.Identity,financial,native.Operations),cells,native,identity,operands);
+            return new(new(projected,metadata,native.Identity,financial,native.Operations),cells,native,identity,operands,effects,labelIds);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException){return Refused("exception");}
     }
 
     private static ScopedCells? ReadOwnLabelParentCells(SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor cursor,
         EstimateDocument document,ScopedCells retained,SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal terminal,
-        IReadOnlySet<long> ids,CancellationToken token)
+        IReadOnlySet<long> ids,CancellationToken token,FinancialRootEffects? effects=null)
     {
         if(!retained.Notes.Keys.Any(ids.Contains) && !retained.Numbers.Keys.Any(k=>ids.Contains(k.Id)) && !retained.AdditionalText.Keys.Any(k=>ids.Contains(k.Id)))return retained;
         var notes=ids.Where(retained.Notes.ContainsKey).ToArray();
@@ -336,11 +347,11 @@ public partial class EstimateView
             includeEstimateFields:true,includeCostNote:costNotes.Length!=0,expectedEpoch:cursor.ProtocolEpoch,maxRows:SqlWriteQueueMode.MaxPendingCommands,
             estimateNoteIds:noteIds,estimateColorIds:colors,includeEstimateBasis:document.BasisAllowed,
             materialNoteIds:costNotes.Length==0?null:costNotes,combineEstimateRoots:true);
-        return fresh is null?null:RetainLabelCells(retained,fresh,source,terminal,ids,token);
+        return fresh is null?null:RetainLabelCells(retained,fresh,source,terminal,ids,token,effects);
     }
 
     private static ScopedCells? RetainLabelCells(ScopedCells retained,ScopedCells fresh,SqlEstimateIdentityOriginal source,
-        SqlEstimateIdentityOriginal terminal,IReadOnlySet<long> ids,CancellationToken token)
+        SqlEstimateIdentityOriginal terminal,IReadOnlySet<long> ids,CancellationToken token,FinancialRootEffects? effects=null)
     {
         if(source.Owner!=terminal.Owner || source.Nonce!=terminal.Nonce)return null;
         var notes=new Dictionary<long,SqlNoteWriteBaseline>(retained.Notes);
@@ -355,11 +366,21 @@ public partial class EstimateView
                 after.CatalogId.Equals(row.Catalog) && before.ContractName==after.ContractName && before.SystemName==after.SystemName &&
                 after.OriginalNote.Equals(before.Field=="name"?row.Name:before.Field=="unit"?row.Unit:before.OriginalNote);
         }
+        bool MatchNumber((long Id,string Field) key,SqlScopedNumericCell before,SqlScopedNumericCell after)
+        {
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,key.Id,key.Field);
+            if(effects?.Values.TryGetValue(target,out var delta)==true)
+            {if(!before.Value.Equals(delta.Before)||!after.Value.Equals(delta.After))return false;}
+            else if(!before.Value.Equals(after.Value))return false;
+            if(SqlPositionNumericPolicy.HasFormula(before.Field) && effects?.FormulaMaps.TryGetValue(key.Id,out var map)==true)
+                return before.FormulaEvidence.Equals(SqlFormulaKeyEvidence.Read(map.Before,key.Field)) && after.FormulaEvidence.Equals(SqlFormulaKeyEvidence.Read(map.After,key.Field));
+            return before.FormulaEvidence.Equals(after.FormulaEvidence);
+        }
         foreach(var (id,old) in retained.Notes.Where(p=>ids.Contains(p.Key)))
         {if(!fresh.Notes.TryGetValue(id,out var now)||!Match(old,now,id))return null;notes[id]=now;}
         foreach(var (key,old) in retained.Numbers.Where(p=>ids.Contains(p.Key.Id)))
         {if(!fresh.Numbers.TryGetValue(key,out var now)||old.Field!=now.Field||old.GroupMaterialPriceOnly!=now.GroupMaterialPriceOnly||
-            !old.Value.Equals(now.Value)||!old.FormulaEvidence.Equals(now.FormulaEvidence)||!Match(old.Identity,now.Identity,key.Id))return null;numbers[key]=now;}
+            !MatchNumber(key,old,now)||!Match(old.Identity,now.Identity,key.Id))return null;numbers[key]=now;}
         foreach(var (key,old) in retained.AdditionalText.Where(p=>ids.Contains(p.Key.Id)))
         {if(!fresh.AdditionalText.TryGetValue(key,out var now)||!Match(old,now,key.Id))return null;text[key]=now;}
         return new(notes,numbers,text);
@@ -550,6 +571,17 @@ public partial class EstimateView
         static decimal Amount(SqlWriteValue value)=>value.Value is double amount?Money.FromDouble(amount):0m;
     }
 
+    private static bool MatchesFinancialRootDisplay(EstimateRow row,SqlEstimateIdentityOriginal.Row native,SqlMaterialMarkupOriginal operand)=>
+        operand.Sale.Identity.SystemId==native.System && operand.Sale.Identity.PositionId==native.Id &&
+        operand.Sale.Identity.Name.Equals(native.Name) && operand.Sale.Identity.Unit.Equals(native.Unit) &&
+        operand.Sale.Identity.CatalogId.Equals(native.Catalog) && operand.Sale.Formulas.Equals(native.Formulas) &&
+        operand.Quantity is {} qty && qty.Equals(native.Quantity) && row.Name==(native.Name.Value as string??"") &&
+        row.Unit==(native.Unit.Value as string??"") && row.Formulas==(native.Formulas.Value as string??"") &&
+        row.Qty==(native.Quantity.Value is double quantity?Money.FromDouble(quantity):0m) &&
+        row.Price==(operand.Sale.Price.Value is double sale?Money.FromDouble(sale):0m) &&
+        (operand.WorkPrice is not {} work || row.MatchesNativeNumber("work_price",work) &&
+            row.WorkPrice==(work.Value is double rate?Money.FromDouble(rate):(decimal?)null));
+
     private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryProjectOwnFinancialRootRead(
         SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor floor,SqlWriteFeedCursor cursor,
         CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis prior,
@@ -569,22 +601,9 @@ public partial class EstimateView
 
             // Both native price kinds retain the exact identity, quantities and
             // raw formula map; only a sale price changes client totals.
-            bool MatchesRow(EstimateRow row,SqlEstimateIdentityOriginal.Row native)
-            {
-                if(identity.HasChildren(native.Id) || native.Manual.Value is not null || SqlEstimateIdentityOriginal.Summary(native) ||
-                    !verified.Operands.TryGetValue(native.Id,out var operand) ||
-                    operand.Sale.Identity.SystemId!=native.System || operand.Sale.Identity.PositionId!=native.Id ||
-                    !operand.Sale.Identity.Name.Equals(native.Name) || !operand.Sale.Identity.Unit.Equals(native.Unit) ||
-                    !operand.Sale.Identity.CatalogId.Equals(native.Catalog) || !operand.Sale.Formulas.Equals(native.Formulas) ||
-                    operand.Quantity is not {} nativeQuantity || !nativeQuantity.Equals(native.Quantity) ||
-                    row.Name!=(native.Name.Value as string??"") || row.Unit!=(native.Unit.Value as string??"") ||
-                    row.Formulas!=(native.Formulas.Value as string??"") ||
-                    row.Qty!=(native.Quantity.Value is double quantity?Money.FromDouble(quantity):0m) ||
-                    row.Price!=(operand.Sale.Price.Value is double sale?Money.FromDouble(sale):0m) ||
-                    operand.WorkPrice is {} work && (!row.MatchesNativeNumber("work_price",work) ||
-                        row.WorkPrice!=(work.Value is double rate?Money.FromDouble(rate):(decimal?)null)))return false;
-                return true;
-            }
+            bool MatchesRow(EstimateRow row,SqlEstimateIdentityOriginal.Row native)=>
+                !identity.HasChildren(native.Id)&&native.Manual.Value is null&&!SqlEstimateIdentityOriginal.Summary(native)&&
+                verified.Operands.TryGetValue(native.Id,out var operand)&&MatchesFinancialRootDisplay(row,native,operand);
 
             // Internal cost notes are not EstimateRow.Note. Retain their exact
             // typed postimage separately without touching client totals.

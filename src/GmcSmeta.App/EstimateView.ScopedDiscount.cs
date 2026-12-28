@@ -489,7 +489,8 @@ public partial class EstimateView
                 checkpoint.Window is {} rootPage)
             {
                 if(traceRequiredNative)StartupTrace.Mark("p0_native_root_verify_start");
-                if(rootRead.Writes.Length!=0 && rootRead.Writes.All(w=>w.Adapter is SqlEstimateIdentityCommand))
+                if(rootRead.Writes.Any(w=>w.Adapter is SqlEstimateIdentityCommand) &&
+                    rootRead.Writes.All(w=>w.Adapter is SqlEstimateIdentityCommand or SqlFinancialGraphCommand))
                 {
                     financialLabelRead=TryReadOwnFinancialRootLabels(conn,tx,nonce,_contractId,rootFloor,rootPage,cursor,
                         rootRead,displayedIdentity,rootBasis,literalSession,ct);
@@ -1304,8 +1305,8 @@ public partial class EstimateView
                 if(financialLabelRead is {} exactLabels && ReferenceEquals(companySparse,exactLabels.Sparse) && !checkpoint.HistoryLost &&
                     financialBasis is {} labelTerminal && ReferenceEquals(labelTerminal.Cursor,cursor) &&
                     ReferenceEquals(labelTerminal.Original.Graph,exactLabels.Native.ParentOriginal.Graph) &&
-                    ReferenceEquals(identityCells,exactLabels.Native.Identity) && financialRead.Writes.All(w=>w.Adapter is SqlEstimateIdentityCommand) &&
-                    companyGraphs.Length==0 && exactLabels.Native.Operations.SetEquals(financialRead.Writes.Select(w=>w.Receipt.OperationId)))
+                    ReferenceEquals(identityCells,exactLabels.Native.Identity) && financialRead.Writes.Any(w=>w.Adapter is SqlEstimateIdentityCommand) &&
+                    MatchesFinancialRootTerminalReceipts(financialRead.Writes,companyGraphs) && exactLabels.Native.Operations.SetEquals(financialRead.Writes.Select(w=>w.Receipt.OperationId)))
                 {
                     identityBurstProof=exactLabels.Native.Operations;
                     StartupTrace.Mark("estimate_scoped_financial_root_label_exact");

@@ -7,11 +7,14 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    // The common parent's exact native label/receipt read already owns the
-    // entire unchanged financial graph. Rebuild only this view's immutable
-    // labels/group/search projection; no separate Summary SQL graph or sums.
-    private static AddressedCostReadback? PrepareAddressedSummaryLabelRead(AddressedCostRead source,
-        OwnFinancialRootLabelRead verified,CancellationToken token,SqlConnection conn,SqlTransaction tx)
+    private sealed record SummaryLabelProjection(IReadOnlyDictionary<long,CostSummaryRow> Rows,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? Suppliers);
+
+    // Both pure labels and a disjoint label/numeric FIFO use the same actual
+    // native receipt window and the same selected label projection. Money on
+    // a different root cannot change a label's native preimage.
+    private static SummaryLabelProjection? PrepareConfirmedSummaryLabelRows(AddressedCostRead source,
+        OwnFinancialRootLabelRead verified,CostSummaryData baseline,SqlConnection conn,CancellationToken token)
     {
         if(source.Summary is not {} summary || source.CrossTab ||
             !ReferenceEquals(source.Readback.FinancialRootOriginal,source.Tab.Original) ||
@@ -26,16 +29,13 @@ public partial class EstimateView
             summary.Original.Data.SmrContract!=source.Readback.Document.Totals.Smr ||
             summary.Original.Data.RoundClientRows!=source.Readback.Document.RoundRows ||
             summary.Original.Data.RowRounding!=source.Readback.Document.RowRounding ||
-            source.Readback.Document.Totals!=verified.Sparse.Document.Totals ||
             !EstimateReader.SameFinancialReuseTerms(source.Readback.Document,verified.Sparse.Document))return null;
-        var old=summary.Original;var cursor=verified.Sparse.Financial.Cursor;
-        var ids=verified.Operands.Keys.ToHashSet();
-        var (baseline,cache)=SummaryAckBasis(summary,token);
+        var old=summary.Original;var ids=verified.LabelIds;
+        if(ids.Count==0)return null;
         if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} beforeRows)return null;
         var rows=new Dictionary<long,CostSummaryRow>(ids.Count);
         var suppliers=old.Suppliers is null?null:new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(old.Suppliers);
-        var plans=old.Plans is null?null:new Dictionary<long,SqlMaterialMarkupOriginal>(old.Plans);
-        foreach(var (adapter,receipt) in source.Readback.Writes)
+        foreach(var (adapter,receipt) in source.Readback.Writes.Where(w=>w.Adapter is SqlEstimateIdentityCommand))
         {
             token.ThrowIfCancellationRequested();
             if(adapter is not SqlEstimateIdentityCommand command || receipt.Changes is not [var delta] ||
@@ -63,14 +63,71 @@ public partial class EstimateView
                 suppliers[row.Id]=supplier with {PositionName=(string?)terminal.Name.Value,Unit=(string?)terminal.Unit.Value,
                     CatalogId=(long?)terminal.Catalog.Value};
             }
-            if(plans?.TryGetValue(row.Id,out var plan)==true)
-            {
-                if(!ReferenceEquals(plan,operand))return null;
-                plans[row.Id]=verified.Operands[row.Id];
-            }
         }
         if(!ids.SetEquals(rows.Keys))return null;
-        var projectedData=SqlServerCostSummary.OverlaySummaryMoney(baseline,[rows],summary.Options.MissingMask,out _,token);
+        return new(rows,suppliers);
+    }
+
+    // The mixed terminal packet already read all these native numeric
+    // operands. Reuse the normal SQL-row decoder/finalizer once per changed
+    // root, including SMR planning fields; do not SELECT Summary rows again.
+    // Supplier, components and every unaddressed field retain their exact
+    // mounted witness, as verified by the complete own-only receipt window.
+    private static IReadOnlyDictionary<long,CostSummaryRow>? PrepareConfirmedMixedSummaryNumbers(
+        CostSummaryData data,IReadOnlyDictionary<long,CostSummaryRow> originals,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> prior,OwnFinancialRootLabelRead read,CancellationToken token)
+    {
+        var result=new Dictionary<long,CostSummaryRow>(originals.Count);
+        var values=read.Effects.Values.Values.ToLookup(d=>d.Target.Id);
+        foreach(var (id,old) in originals)
+        {
+            token.ThrowIfCancellationRequested();
+            if(read.LabelIds.Contains(id) || !prior.TryGetValue(id,out var before) ||
+                !read.Operands.TryGetValue(id,out var after) || !values.Contains(id) ||
+                old is not {Work:false,Kids:false,Fact:false,FactPrice:null,ComponentCost:0m,ProcurementIdentityKnown:true,
+                    NativeReadValues:{} sale,NativeCostValues:{SupplierKnown:true} costs,NativeComponents:{Complete:true,Count:0}} ||
+                before is not {Quantity:{} qty,WorkCost:{} workCost,WorkSell:{} workSell} ||
+                after is not {Quantity:{} newQty,WorkCost:{} newCost,WorkSell:{} newSell} ||
+                before.Fact.Value is not null || after.Fact.Value is not null ||
+                old.NativeProcurementId!=before.ProcurementId || before.ProcurementId!=after.ProcurementId ||
+                !sale.MatchesSaleBefore("qty",qty) || !sale.MatchesSaleBefore("price",before.Sale.Price) ||
+                !sale.MatchesSaleDisplay(old.Qty,old.UPrice) || !costs.MatchesBefore("purchase_price",before.Plan.Price) ||
+                !costs.MatchesBefore("work_cost",workCost) || !costs.MatchesBefore("work_sell",workSell) ||
+                !costs.MatchesBefore("cost_price",before.Fact) ||
+                values[id].Any(d=>d.Target.Field is not ("qty" or "price" or "purchase_price" or "work_cost" or "work_sell") ||
+                    !old.MatchesNativeNumber(d.Target.Field,d.Before)))return null;
+            var fields=values[id].Aggregate((SqlPositionFeedFields)0,(mask,d)=>mask | SqlPositionFeedProjection.GroupFor(d.Target.Field));
+            var next=SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(old.Id,old.SystemId,old.Name,old.Unit,
+                newQty.Value,after.Sale.Price.Value,after.Plan.Price.Value,newCost.Value,newSell.Value,after.Fact.Value,
+                old.Supplier,old.CostColor,old.CostNote,true,after.ProcurementId,true,costs.SupplierId),
+                roundClientRows:data.RoundClientRows).CaptureNativeComponents(NativeSummaryComponents.Empty);
+            if(!SqlServerCostSummary.CanPatchPlanningRow(old,next,fields) ||
+                values[id].Any(d=>!next.MatchesNativeNumber(d.Target.Field,d.After)) || !result.TryAdd(id,next))return null;
+        }
+        return result.Count==values.Count?result:null;
+    }
+
+    // The common parent already owns the unchanged financial graph; only
+    // selected immutable labels/supplier witnesses change in this pure FIFO.
+    private static AddressedCostReadback? PrepareAddressedSummaryLabelRead(AddressedCostRead source,
+        OwnFinancialRootLabelRead verified,CancellationToken token,SqlConnection conn,SqlTransaction tx)
+    {
+        if(source.Summary is not {} summary || source.Tab.FinancialRoots is not {} prior ||
+            !verified.LabelIds.SetEquals(verified.Operands.Keys) ||
+            source.Readback.Document.Totals!=verified.Sparse.Document.Totals)return null;
+        var old=summary.Original;var cursor=verified.Sparse.Financial.Cursor;
+        var ids=verified.LabelIds;
+        var (baseline,cache)=SummaryAckBasis(summary,token);
+        if(PrepareConfirmedSummaryLabelRows(source,verified,baseline,conn,token) is not {} labels)return null;
+        var plans=old.Plans is null?null:new Dictionary<long,SqlMaterialMarkupOriginal>(old.Plans);
+        if(plans is not null)
+            foreach(var id in ids)
+                if(plans.TryGetValue(id,out var plan))
+                {
+                    if(!ReferenceEquals(plan,prior.Operands.GetValueOrDefault(id)))return null;
+                    plans[id]=verified.Operands[id];
+                }
+        var projectedData=SqlServerCostSummary.OverlaySummaryMoney(baseline,[labels.Rows],summary.Options.MissingMask,out _,token);
         if(projectedData is null)return null;
 
         // The native label and catalog proof also advances the same typed
@@ -103,7 +160,7 @@ public partial class EstimateView
         var numberedPlan=old.NumberedPlan is {} ownPlan?AdvanceOrdinarySummaryPlanRole(ownPlan,source.Tab,verified.Sparse.Financial):null;
         if(old.NumberedPlan is not null && numberedPlan is null)return null;
         var snapshot=old with {Data=projectedData,Numbers=numbers,Financial=financial,Plans=plans,
-            Suppliers=suppliers,NumberedPlan=numberedPlan};
+            Suppliers=labels.Suppliers,NumberedPlan=numberedPlan};
         // RefreshSummaryIndices and the projection's existing amount-delta
         // cache retain the unaffected groups/financial rows, while a changed
         // label is always considered for grouping, search and sort.

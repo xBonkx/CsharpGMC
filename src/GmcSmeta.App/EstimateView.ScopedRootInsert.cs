@@ -7,6 +7,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? _scopedPositionInsertOriginals;
+    private bool _scopedBlankInsertPreparing;
 
     // Presentation only. A committed insert and its own history do not depend
     // on whether the original selection still wants an automatic name editor.
@@ -143,7 +144,14 @@ public partial class EstimateView
             else SetStatus("Выберите строку того же раздела для следующего добавления.",true);
             return;
         }
+        if (_scopedBlankInsertPreparing)
+        {
+            SetStatus("Первая строка ещё подготавливается. Следующее добавление пока не принято.",true);
+            return;
+        }
         BlankBurst? burst = null;
+        Action<PendingCellOutcome>? settleVisual = null;
+        bool visualSettled = false, handingOff = false, ownPreparation = false;
         // CommitEdit raises edit-ending callbacks and may pump the dispatcher.
         // Capture the actual command target before it can change selection or owner.
         if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
@@ -163,15 +171,24 @@ public partial class EstimateView
         var window = Window.GetWindow(this);
         long? after=row.IsSystem?null:row.Id;
         long? parent=component?source.ParentPositionId??row.Id:null;
-        if(!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
+        _scopedBlankInsertPreparing=ownPreparation=true;
         try
         {
+            if(!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
             bool TargetChanged() => !ReferenceEquals(snapshot,_estimate) || _scopedCursor?.IsCompletedContinuationOf(cursor)!=true ||
                 _scopedReadNonce!=nonce || _scopedSession!=owner || _sqlConnectionString!=cs ||
                 _scopedStructureIdentity!=identity || !ReferenceEquals(originals,_scopedPositionInsertOriginals) ||
-                !ReferenceEquals(EstimateGrid.CurrentItem,row) || !ReferenceEquals(row.Source,source);
+                !ReferenceEquals(row.Source,source);
             if (TargetChanged() || !CanStartScopedPositionInsert(row,component))
                 throw new SqlWriteDependencyException("Выделение или раздел изменились. Обновите смету.");
+            var operation=Guid.NewGuid();
+            // A proved local draft reserves this exact click; the user may
+            // select another anchor in its section for the existing blank burst.
+            // Before the first SQL ticket, the original owner must still exist.
+            bool LocallyReserved() => burst is not null && ReferenceEquals(burst,_blankBurst) &&
+                burst.Entries.Count>0 && burst.Entries[0].Operation==operation &&
+                EstimateGrid.Items.Contains(burst.Entries[0].Draft) && _rows.Contains(row);
+            bool prepainted=false;
             // Submit may run UI callbacks before taking its FIFO ticket. Its own
             // pending write must not trip the initial idle-editor predicate.
             bool RootOwnerBeforeAdmission() => !TargetChanged() && !_detached && IsLoaded && IsVisible && IsEnabled &&
@@ -179,15 +196,15 @@ public partial class EstimateView
                 !snapshot.Locked && !_serverConflict && _publishedEstimateRevision == _serverRevision &&
                 _visibleEstimateMode == "estimate" && !_inlineStagesOn && EstimateWriteStateCurrent() && ScopedOrderViewReady &&
                 !HasActiveEstimateEdit() && !HasNestedCacheActivity && _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true &&
-                EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem, row) && CommandSelectionCurrent([row]);
-            var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent);
-            if (!component) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
+                (prepainted ? LocallyReserved() : EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem, row) &&
+                    ReferenceEquals(EstimateGrid.CurrentItem,row) && CommandSelectionCurrent([row]));
+            int? afterRoot=null;
+            if (!component) CaptureScopedInsertFocus(operation, visit);
             var display = ScopedInsertDisplay(RootOwnerBeforeAdmission, visible =>
             {
                 if (component && _ordinaryComponentsCollapsed ||
                     visible.FirstOrDefault(r => r.IsSystem && r.Source.SystemId == source.SystemId) is not { IsCollapsed: false } section)
                     return null;
-                var afterRoot = checked((int?)(component ? parent : command.RootBeforeInsertion));
                 var index = PendingInsertIndex(visible, source.SystemId, afterRoot);
                 if (index < 0) return null;
                 var draft = BlankInsertDraft(row, section, component, afterRoot);
@@ -203,19 +220,60 @@ public partial class EstimateView
                         _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true &&
                         _estimate?.Locked == false && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
                     burst = _blankBurst = new(row.IsSystem ? null : row.Id,source.SystemId,VisitCurrent) { PaintDocument=snapshot };
-                    burst.Entries.Add(new(command.Intent.OperationId,after,draft));
+                    burst.Entries.Add(new(operation,after,draft));
                 }
                 return (index,draft);
             });
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
+            settleVisual=display.Settle;
+            // Exactly the same native slot rule as the writer. Early rows are
+            // local drafts only (as for scoped clipboard preparation); never
+            // infer a generated ID or put a draft in the SQL edit buffer.
+            if (!component && original.RequiresProtectedIdentity && CanShowPendingInsert &&
+                (row.IsSystem || !row.IsSub && !row.IsAreaSummary && source.ParentPositionId is null))
+            {
+                afterRoot=checked((int?)SqlRootPositionInsertCommand.PreviewBlankRootBefore(original,after));
+                if (row.IsSystem || afterRoot==row.Id)
+                {
+                    display.Begin();
+                    prepainted=LocallyReserved();
+                    if (prepainted) GmcSmeta.Core.StartupTrace.LiveMark("live_ui_estimate_blank_local_draft");
+                    if (burst is not null && !prepainted)
+                        throw new SqlWriteDependencyException("Выбор изменился при подготовке строки.");
+                }
+            }
+            var (command,prepared,confirmedSlot)=await Task.Run(() =>
+            {
+                using var timing=GmcSmeta.Core.StartupTrace.LiveMeasure("live_ui_estimate_blank_prepare");
+                var created=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,operation,owner,after,parent);
+                return (created,SqlWriteExecutor.Prepare(created.Intent,created),
+                    checked((int?)(component?parent:created.RootBeforeInsertion)));
+            });
+            if ((prepainted && afterRoot!=confirmedSlot) || !RootOwnerBeforeAdmission() || !ScopedEstimateReady(snapshot))
+                throw new SqlWriteDependencyException("Строка не отправлена: смета или выделение изменились во время подготовки.");
+            afterRoot=confirmedSlot;
+            handingOff=true;
+            await SubmitScopedEstimateAsync(prepared,
                 component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name,
-                ownerBeforeAdmission: RootOwnerBeforeAdmission, displayAccepted: display.Begin, cellOutcome: display.Settle);
+                ownerBeforeAdmission: RootOwnerBeforeAdmission, displayAccepted: () =>
+                {
+                    _scopedBlankInsertPreparing=ownPreparation=false; // actual FIFO ticket
+                    GmcSmeta.Core.StartupTrace.LiveMark("live_ui_estimate_blank_admitted");
+                    display.Begin();
+                }, cellOutcome: outcome =>
+                {
+                    _scopedBlankInsertPreparing=ownPreparation=false;
+                    display.Settle(outcome);
+                    visualSettled=true;
+                });
             if (burst is not null && burst.Entries.Count > 1)
                 await DrainBlankInsertsAsync(burst,command);
         }
-        catch(Exception ex) { SetStatus(ex.Message,true); }
+        catch(Exception ex) { SetStatus(!handingOff && burst is {Entries.Count:>1}
+            ? $"Не отправлено строк: {burst.Entries.Count}. {ex.Message}" : ex.Message,true); }
         finally
         {
+            if (ownPreparation) _scopedBlankInsertPreparing=false;
+            if (!visualSettled) settleVisual?.Invoke(PendingCellOutcome.Rejected);
             if (burst is not null && ReferenceEquals(burst,_blankBurst))
             {
                 _blankBurst = null;

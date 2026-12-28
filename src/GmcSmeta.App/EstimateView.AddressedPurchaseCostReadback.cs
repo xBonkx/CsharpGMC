@@ -93,9 +93,12 @@ public partial class EstimateView
             !ReferenceEquals(parent.Cursor,floor) || _scopedCellBurst is not {} burst || read.Writes.Length==0)
             return null;
         bool financialPlanSeries=read.FinancialRootOriginal is not null;
-        bool labelOnly=financialPlanSeries && read.FinancialIdentitySource is not null && read.Writes.All(w=>
-            w.Adapter is SqlEstimateIdentityCommand && w.Receipt.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}}]);
-        var cross=financialPlanSeries&&!labelOnly?CaptureConfirmedCrossCostOwner(burst,read,parent,floor):null;
+        static bool Label((ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt) w)=>w.Adapter is SqlEstimateIdentityCommand &&
+            w.Receipt.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}}];
+        bool labelSeries=financialPlanSeries && read.FinancialIdentitySource is not null && read.Writes.Any(Label) &&
+            read.Writes.All(w=>Label(w)||w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true});
+        bool labelOnly=labelSeries && read.Writes.All(Label);
+        var cross=financialPlanSeries&&!labelSeries?CaptureConfirmedCrossCostOwner(burst,read,parent,floor):null;
         bool financialWork=financialPlanSeries && read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand root &&
             root.OwnFinancialRootValue(w.Receipt,_scopedSession) is {Target.Field:"work_cost" or "work_sell"});
         // Internal work rates leave the parent's contractual amounts intact.
@@ -104,7 +107,7 @@ public partial class EstimateView
         if(financialWork && _visibleEstimateMode!="summary")return null;
         if(!CostAddressedPurchaseOwnerCurrent(burst,financialPlanSeries,cross) ||
             (financialPlanSeries ? !ReferenceEquals(read.FinancialRootOriginal,burst.FinancialRootBasis?.Original) ||
-                !labelOnly && read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ?
+                read.Writes.Where(w=>!labelSeries || !Label(w)).Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ?
                     root.OwnFinancialRootValue(w.Receipt,_scopedSession) is not {Target.Field:"purchase_price" or "price" or "qty" or "work_cost" or "work_sell"} :
                     cross is not null || _visibleEstimateMode!="materials" || w.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} ||
                     read.FinancialNoteOriginals?.ContainsKey(w.Receipt.Changes[0].Target.Id)!=true)
@@ -283,7 +286,7 @@ public partial class EstimateView
 
     private static AddressedCostReadback? PrepareAddressedCostRead(AddressedCostRead? captured,
         CompanyScalarSparse verified,IReadOnlySet<string> kinds,CancellationToken token,OwnFinancialRootRead? financialRead=null,
-        SqlConnection? conn=null,SqlTransaction? tx=null)
+        SqlConnection? conn=null,SqlTransaction? tx=null,OwnFinancialRootLabelRead? mixed=null)
     {
         if(captured is not {} source || !source.Kinds.SetEquals(kinds) ||
             verified.IdentityReceipts is not {} operations ||
@@ -308,14 +311,25 @@ public partial class EstimateView
             var financialPlanSeries=source.Readback.FinancialRootOriginal is not null;
             var oldPlans=source.Materials?.Original.Markup?.Originals ?? source.Summary?.Original.Plans;
             var oldSeries=source.Tab.FinancialRoots;
-            if(financialPlanSeries && (oldPlans is null || oldSeries is null || financialRead is null ||
+            var effects=mixed?.Effects??financialRead?.Effects;
+            var actualOperands=mixed?.Operands??financialRead?.Operands;
+            IReadOnlySet<long> labelIds=mixed?.LabelIds??new HashSet<long>();
+            if(mixed is not null && (!financialPlanSeries || financialRead is not null || source.CrossTab ||
+                !ReferenceEquals(mixed.Sparse,verified) || !ReferenceEquals(source.Readback.FinancialIdentitySource,mixed.Source) ||
+                mixed.Native.Original.Identity!=source.Tab.Original.Identity ||
+                !ReferenceEquals(mixed.Native.Original.Graph,after.Graph) || !mixed.Native.Operations.SetEquals(operations) ||
+                labelIds.Count==0 || labelIds.Overlaps(mixed.Effects.Last.Keys) ||
+                !mixed.Operands.Keys.ToHashSet().SetEquals(labelIds.Concat(mixed.Effects.Last.Keys)) ||
+                !labelIds.SetEquals(source.Readback.Writes.Where(w=>w.Adapter is SqlEstimateIdentityCommand).Select(w=>w.Receipt.Changes[0].Target.Id)) ||
+                !mixed.Effects.Operations.SetEquals(source.Readback.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).Select(w=>w.Receipt.OperationId)) ||
+                labelIds.Count+mixed.Effects.Operations.Count!=source.Readback.Writes.Length))return Refused("mixed_receipt_scope");
+            if(financialPlanSeries && (oldPlans is null || oldSeries is null || effects is null || actualOperands is null ||
                 !ReferenceEquals(source.Readback.FinancialRootOriginal,source.CrossTab?source.Parent.Original:source.Tab.Original) ||
-                !ReferenceEquals(financialRead.Financial.Cursor,verified.Financial.Cursor) ||
-                !ReferenceEquals(financialRead.Financial.Original.Graph,after.Graph) ||
-                !financialRead.Operations.SetEquals(operations) ||
-                financialRead.Writes.Length!=source.Readback.Writes.Count(w=>w.Adapter is SqlFinancialGraphCommand) ||
-                financialRead.Writes.Zip(source.Readback.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand)).Any(w=>
-                    !ReferenceEquals(w.First.Command,w.Second.Adapter) || !ReferenceEquals(w.First.Receipt,w.Second.Receipt))))return Refused("receipt_scope");
+                mixed is null && (financialRead is null || !ReferenceEquals(financialRead.Financial.Cursor,verified.Financial.Cursor) ||
+                    !ReferenceEquals(financialRead.Financial.Original.Graph,after.Graph) || !financialRead.Operations.SetEquals(operations) ||
+                    financialRead.Writes.Length!=source.Readback.Writes.Count(w=>w.Adapter is SqlFinancialGraphCommand) ||
+                    financialRead.Writes.Zip(source.Readback.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand)).Any(w=>
+                        !ReferenceEquals(w.First.Command,w.Second.Adapter) || !ReferenceEquals(w.First.Receipt,w.Second.Receipt)))))return Refused("receipt_scope");
             var noteValues=financialRead?.Notes;
             if(noteValues is not null && (source.Materials is null || source.CrossTab || source.Readback.FinancialNoteOriginals is not {} originalNotes ||
                 financialRead?.MixedNotes?.NoteOperands is not {} noteOperands || noteValues.Count!=originalNotes.Count ||
@@ -330,15 +344,15 @@ public partial class EstimateView
             {
                 // All actual receipts were verified by the parent core reader.
                 // Fold only the display fields, not the receipts or cursor.
-                foreach(var (target,delta) in financialRead!.Values)values.Add(target,delta);
+                foreach(var (target,delta) in effects!.Values)values.Add(target,delta);
                 var mappedRoots=values.Keys.Where(t=>!IsFinancialPlanningField(t.Field)).Select(t=>t.Id).ToHashSet();
                 var nonSaleRoots=values.Keys.Where(t=>t.Field!="price").Select(t=>t.Id).ToHashSet();
-                foreach(var id in financialRead.Effects.Last.Keys)
+                foreach(var id in effects!.Last.Keys)
                 {
                     token.ThrowIfCancellationRequested();
                     if(!oldPlans!.TryGetValue(id,out var operand) ||
                         !oldSeries!.Operands.TryGetValue(id,out var priorOperand) || !ReferenceEquals(operand,priorOperand) ||
-                        !financialRead.Operands.TryGetValue(id,out var actual) ||
+                        !actualOperands!.TryGetValue(id,out var actual) ||
                         operand.ProcurementId is <=0 || operand.ProcurementId!=actual.ProcurementId ||
                         operand.ProcurementId is null && (before.IndependentCompanyQuantities?.Contains(id)!=true ||
                             source.Tab.Original.IndependentCompanyQuantities?.Contains(id)!=true ||
@@ -362,7 +376,7 @@ public partial class EstimateView
                         var target=new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas");
                         if(!before.Graph.Cells.TryGetValue(target,out var oldMap) || !after.Graph.Cells.TryGetValue(target,out var nextMap) ||
                             !operand.Plan.Formulas.Equals(oldMap) || !actual.Plan.Formulas.Equals(nextMap))return false;
-                        if(financialRead.FormulaMaps.TryGetValue(id,out var map))
+                        if(effects!.FormulaMaps.TryGetValue(id,out var map))
                             return oldMap.Equals(map.Before) && nextMap.Equals(map.After);
                         return !mappedRoots.Contains(id) && oldMap.Equals(nextMap);
                     }
@@ -393,7 +407,7 @@ public partial class EstimateView
                     !values.TryAdd(change.Target,change))return null;
             }
             var ids=values.Keys.Select(t=>t.Id).ToHashSet();
-            var displayIds=ids.Concat(noteValues?.Keys??Enumerable.Empty<long>()).ToHashSet();
+            var displayIds=ids.Concat(labelIds).Concat(noteValues?.Keys??Enumerable.Empty<long>()).ToHashSet();
             if(financialPlanSeries && !ids.SetEquals(planOperands.Keys))return Refused("root_membership");
             bool clientMoney=values.Keys.Any(t=>t.Field is "qty" or "price");
             bool workMoney=values.Keys.Any(t=>IsFinancialPlanningField(t.Field));
@@ -422,6 +436,7 @@ public partial class EstimateView
                         : !SameGraph(old.Original)))throw new InvalidDataException("Unproved cost graph role");
                 var advanced=old with {Cursor=verified.Financial.Cursor,Original=old.Original with {Graph=after.Graph}};
                 if(!financialPlanSeries)return advanced;
+                if(mixed is not null)return advanced with {Original=mixed.Native.Original,FinancialRoots=mixed.Native.Roots,DerivedMaterialsGraph=null};
                 // The parent core reader proved all actual roots. AdvanceOwn
                 // additionally compares the entire original Tab graph when
                 // the warm target was captured separately, and checks its
@@ -445,7 +460,7 @@ public partial class EstimateView
                 before.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"price"),out var rawSale) && (Amount(rawSale)??0m)==sale;
             bool MatchesRootDisplay(long id,decimal qty,decimal sale,decimal? plan,bool terminal)
             {
-                var operand=terminal?financialRead!.Operands[id]:planOperands[id];
+                var operand=terminal?actualOperands![id]:planOperands[id];
                 var rawQty=operand.Quantity;
                 var qtyTarget=new SqlWriteTarget(SqlWriteEntity.Position,id,"qty");
                 if(rawQty is null && !terminal && !values.ContainsKey(qtyTarget))
@@ -472,7 +487,7 @@ public partial class EstimateView
                 SqlWriteValue? retainedFact=null;
                 if(financialPlanSeries && planOperands.TryGetValue(original.Id,out var prior))
                 {
-                    rootPlans=(prior.Plan.Price,financialRead!.Operands[original.Id].Plan.Price);
+                    rootPlans=(prior.Plan.Price,actualOperands![original.Id].Plan.Price);
                     retainedFact=prior.Fact; // already matched the fresh native operand
                 }
                 else if(financialPlanSeries && noteValues?.ContainsKey(original.Id)==true &&
@@ -511,7 +526,7 @@ public partial class EstimateView
                             throw new InvalidDataException("Unproved root markup witness");
                         // The exact terminal qty/sale/plan/map native operand
                         // was verified and installed in AdvanceOwn. Share it.
-                        (updated??=new(old))[id]=financialRead!.Operands[id];
+                        (updated??=new(old))[id]=actualOperands![id];
                         continue;
                     }
                     var delta=values[new(SqlWriteEntity.Position,id,"purchase_price")];
@@ -530,6 +545,13 @@ public partial class EstimateView
                     }
                     (updated??=new(old))[id]=row with {Sale=sale,Plan=new(plan.Identity,delta.After,plan.Formulas,plan.Field)};
                 }
+                foreach(var id in labelIds)
+                {
+                    if(!old.TryGetValue(id,out var row))continue;
+                    if(!ReferenceEquals(row,oldSeries!.Operands.GetValueOrDefault(id)) || !mixed!.Native.Roots.Operands.TryGetValue(id,out var terminal))
+                        throw new InvalidDataException("Unproved label plan operand");
+                    (updated??=new(old))[id]=terminal;
+                }
                 return updated??old;
             }
             // These cells retain only their own field and formula token.
@@ -546,7 +568,7 @@ public partial class EstimateView
                 if(financialPlanSeries)
                 {
                     var operand=planOperands[id];
-                    var actual=financialRead!.Operands[id];
+                    var actual=actualOperands![id];
                     var expectedIdentity=cell.Identity.NumericOwner is {} numericOwner &&
                         (IsFinancialPlanningField(field) || cell.GroupMaterialPriceOnly) && numericOwner==source.Tab.Original.Identity ? operand.Plan.Identity.WithNumericOwner(numericOwner) : operand.Plan.Identity;
                     if(!SqlPlainPositionRead.SameIdentity(cell.Identity,expectedIdentity))
@@ -577,7 +599,8 @@ public partial class EstimateView
                 if(noteValues is not null)
                     foreach(var (id,note) in noteValues)
                         (notes??=new(old.AdditionalText))[(id,note.Field)]=note;
-                return numbers is null && notes is null?old:old with {Numbers=numbers??old.Numbers,AdditionalText=notes??old.AdditionalText};
+                var advanced=numbers is null && notes is null?old:old with {Numbers=numbers??old.Numbers,AdditionalText=notes??old.AdditionalText};
+                return mixed is null?advanced:AdvanceLabelCells(advanced,mixed,token);
             }
             // Carry only unchanged native sale witnesses. A touched qty or
             // sale cannot inherit the earlier native FLOAT pair.
@@ -601,10 +624,18 @@ public partial class EstimateView
             if(source.Materials is {} material)
             {
                 var old=material.Original;var applied=new HashSet<long>();
+                var labelRows=new Dictionary<long,CostMaterialsPosition>(labelIds.Count);
                 var projected=MaterialsProjection.PreviewRows(old.Data,displayIds,p=>
                 {
                     token.ThrowIfCancellationRequested();
-                    if(!applied.Add(p.Id) || p.ParentId is not null || p.Work || p.IsAreaSummary ||
+                    if(!applied.Add(p.Id))throw new InvalidDataException("Duplicate Materials row");
+                    if(labelIds.Contains(p.Id))
+                    {
+                        labelRows.Add(p.Id,p);
+                        return p.ConfirmLabelReadback(mixed!.Source.Rows[p.Id],mixed.Native.Identity.Rows[p.Id],mixed.Operands[p.Id]) ??
+                            throw new InvalidDataException("Stale Materials label row");
+                    }
+                    if(p.ParentId is not null || p.Work || p.IsAreaSummary ||
                         p.Fact is not null && (!planOperands.TryGetValue(p.Id,out var prior) ||
                             p.NativeCostValues?.MatchesBefore("cost_price",prior.Fact)!=true || p.Fact!=Amount(prior.Fact)))
                         throw new InvalidDataException("Stale Materials row");
@@ -625,7 +656,7 @@ public partial class EstimateView
                             p.NativeProcurementId!=operand.ProcurementId || operand.Plan.Identity.SystemId!=p.SystemId ||
                             (operand.Plan.Identity.Name.Value as string??"")!=p.Name || (operand.Plan.Identity.Unit.Value as string??"")!=p.Unit ||
                             !MatchesRootDisplay(p.Id,p.Qty,p.Price,p.Plan,terminal:false))throw new InvalidDataException("Stale Materials financial root");
-                        var actual=financialRead!.Operands[p.Id];
+                        var actual=actualOperands![p.Id];
                         return ConfirmMaterial(p,p with {Qty=Amount(actual.Quantity!)??0m,Price=Amount(actual.Sale.Price)??0m,Plan=Amount(actual.Plan.Price)});
                     }
                     var delta=values[new(SqlWriteEntity.Position,p.Id,"purchase_price")];
@@ -657,11 +688,14 @@ public partial class EstimateView
                                 witness.PositionId==id && witness.ContractId==before.Identity.ContractId &&
                                 witness.ProtocolEpoch==cursor.ProtocolEpoch && witness.NativeParentId is null &&
                                 !witness.DocumentLocked && SqlPlainPositionRead.SameIdentity(witness.Identity,operand.Plan.Identity);
-                            if(supplier.Absent.ContainsKey(id) || supplier.Originals.TryGetValue(id,out var supplierWitness) &&
-                                (supplierWitness.Field!=SqlProcurementField.Supplier || !SameProcurement(supplierWitness)))return null;
+                            if(supplier.Absent.TryGetValue(id,out var absence) &&
+                                (operand.ProcurementId is not null || operand.Fact.Value is not null || supplier.Originals.ContainsKey(id) ||
+                                    !MatchesMaterialsSupplierAbsence(absence,source.Tab.Original.Identity,operand.Plan.Identity)) ||
+                                supplier.Originals.TryGetValue(id,out var supplierWitness) &&
+                                    (supplierWitness.Field!=SqlProcurementField.Supplier || !SameProcurement(supplierWitness)))return null;
                             if(invoice?.Originals.TryGetValue(id,out var fact)==true &&
                                 (fact.Field!=SqlProcurementField.FactCost || !fact.Value.Equals(operand.Fact) || !SameProcurement(fact)))return null;
-                            var actual=financialRead!.Operands[id];
+                            var actual=actualOperands![id];
                             if(invoice?.MarkupPlans?.TryGetValue(id,out var cell)==true)
                             {
                                 if(!MatchesInvoiceCell(cell,operand.Plan))return null;
@@ -718,6 +752,11 @@ public partial class EstimateView
                     Markup=markup,Palette=old.Palette is {} palette?palette with {Cursor=cursor}:null,
                     OrdinarySales=CarrySales(old.OrdinarySales,old.Data,projected,old.Data.Positions,projected.Positions,p=>p.Id)
                 };
+                if(mixed is not null)
+                {
+                    if(conn is null || tx is null || AdvanceMaterialsLabelSidecars(source,snapshot,mixed,labelRows,token,conn,tx) is not {} combined)return null;
+                    snapshot=combined;
+                }
                 var prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
                 return new(source,verified.Financial,Materials:snapshot,MaterialsProjection:prepared);
             }
@@ -731,12 +770,17 @@ public partial class EstimateView
                 // owns the immutable indexed opening. Reuse it for the first
                 // selected native work ACK; never sum the same rows again.
                 var cache=summary.Cache;
-                var seed=workMoney && cache.Amounts is {} opening && ReferenceEquals(opening.Data,old.Data)
+                var seed=(workMoney || mixed is not null) && cache.Amounts is {} opening && ReferenceEquals(opening.Data,old.Data)
                     ? CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token):null;
                 var baseline=seed?.Data??old.Data;
+                SummaryLabelProjection? labels=null;
+                if(mixed is not null && (conn is null || ids.Overlaps(labelIds) ||
+                    (labels=PrepareConfirmedSummaryLabelRows(source,mixed,baseline,conn,token)) is null))return Refused("label_rows");
+                IReadOnlyDictionary<long,CostSummaryRow>? nativeBefore=null;
                 if(financialPlanSeries)
                 {
                     if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} beforeRows)return Refused("before_row");
+                    nativeBefore=beforeRows;
                     foreach(var id in ids)
                     {
                         token.ThrowIfCancellationRequested();
@@ -749,7 +793,13 @@ public partial class EstimateView
                 }
                 IReadOnlyDictionary<long,CostSummaryRow> money;
                 CostSummaryData? nativeProjected=null;
-                if(workMoney)
+                if(mixed is not null)
+                {
+                    if(nativeBefore is null || PrepareConfirmedMixedSummaryNumbers(baseline,nativeBefore,planOperands,mixed,token) is not {} actual)
+                        return Refused("mixed_money_rows");
+                    money=actual;
+                }
+                else if(workMoney)
                 {
                     // One selected native Summary packet supplies the actual
                     // component, supplier and planning bits, not an optimistic
@@ -781,7 +831,11 @@ public partial class EstimateView
                         !before.AddressedPurchases!.TryGetValue(p.Key,out var proof) ||
                         !proof.MatchesDisplay(before,p.Key,p.Value.SystemId,p.Value.Name,p.Value.Unit) ||
                         !MatchesOperands(p.Key,p.Value.Qty,p.Value.UPrice))))return Refused("money_postimage");
-                var projected=nativeProjected??SqlServerCostSummary.OverlaySummaryMoney(old.Data,[money],summary.Options.MissingMask,out _,token);
+                // Labels and numbers are disjoint native roots of one actual
+                // receipt window: one combined overlay and one amount/index
+                // preparation, with no second Summary SQL projection.
+                var projected=nativeProjected??SqlServerCostSummary.OverlaySummaryMoney(baseline,
+                    labels is null?[money]:[money,labels.Rows],summary.Options.MissingMask,out _,token);
                 if(projected is null)return Refused("overlay");
                 if(financialPlanSeries && clientMoney)
                 {
@@ -839,7 +893,7 @@ public partial class EstimateView
                 var snapshot=old with
                 {
                     Data=projected,Numbers=numbers,Financial=financial,Plans=plans,
-                    NumberedPlan=numberedPlan,OrdinarySales=sales,Transfer=transfer,DeferredTransfer=deferredTransfer,
+                    Suppliers=labels is null?old.Suppliers:labels.Suppliers,NumberedPlan=numberedPlan,OrdinarySales=sales,Transfer=transfer,DeferredTransfer=deferredTransfer,
                     ClientBasis=clientMoney?null:old.ClientBasis
                 };
                 stage="summary_prepare_projection";

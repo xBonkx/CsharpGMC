@@ -167,7 +167,7 @@ public partial class EstimateView
     private void IncludePendingInsert(List<EditableEstimateRow> visible)
     {
         if (!CanShowPendingInsert) return;
-        if (_blankBurst is { Entries.Count: > 1, PaintDocument: { } painted } b &&
+        if (_blankBurst is { PaintDocument: { } painted } b && (b.Entries.Count>1 || _scopedBlankInsertPreparing) &&
             ReferenceEquals(painted,_estimate) && b.Current()) PaintBlankTail(b,b.FirstVisual,visible);
         foreach (var pending in _pendingEstimateInserts)
         {
@@ -278,8 +278,12 @@ public partial class EstimateView
                 ReferenceEquals(originals,_scopedPositionInsertOriginals) && _scopedUndo.Count>0 &&
                 ReferenceEquals(_scopedUndo[^1].Result,confirmed) && _publishedEstimateRevision == _serverRevision;
             if (!Owner()) throw new SqlWriteDependencyException("Следующие строки не отправлены: смета изменилась во время сверки.");
-            var command=await Task.Run(() => SqlRootPositionInsertCommand.CreateOwnedSchema32(previous.FixtureNonce,current,
-                step.Operation,previous.Intent.ClientSessionId,after));
+            var (command,prepared)=await Task.Run(() =>
+            {
+                var created=SqlRootPositionInsertCommand.CreateOwnedSchema32(previous.FixtureNonce,current,
+                    step.Operation,previous.Intent.ClientSessionId,after);
+                return (created,SqlWriteExecutor.Prepare(created.Intent,created));
+            });
             b.Active = b.FirstVisual = i;
             b.PaintDocument = snapshot;
             b.JustRead = null;
@@ -289,7 +293,7 @@ public partial class EstimateView
                 CaptureScopedInsertFocus(command.Intent.OperationId,_scopedEstimateVisit);
             // An acknowledged predecessor supplied every negative local anchor. Do not select
             // another row or publish its native ID to the edit buffer on the strength of the draft.
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),"Добавление позиции",
+            await SubmitScopedEstimateAsync(prepared,"Добавление позиции",
                 "root_position_creation","",ownerBeforeAdmission:Owner,displayAccepted:() =>
                 {
                     if (!Owner() || EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible) return;

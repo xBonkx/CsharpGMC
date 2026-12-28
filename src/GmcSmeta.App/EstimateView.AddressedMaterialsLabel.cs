@@ -22,7 +22,8 @@ public partial class EstimateView
             !verified.Sparse.Financial.Cursor.IsCompletedContinuationOf(source.Parent.Cursor))return null;
         try
         {
-            return source.Materials is not null?PrepareAddressedMaterialsLabelRead(source,verified,token,conn,tx):
+            return source.Materials is not null || verified.Effects.Last.Count!=0?
+                PrepareAddressedCostRead(source,verified.Sparse,kinds,token,conn:conn,tx:tx,mixed:verified):
                 source.Summary is not null?PrepareAddressedSummaryLabelRead(source,verified,token,conn,tx):null;
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or FormatException or ArgumentException or OverflowException)
@@ -35,7 +36,7 @@ public partial class EstimateView
     private static SqlScopedNumericCell? AdvanceLabelNumber(SqlScopedNumericCell old,OwnFinancialRootLabelRead read)
     {
         var id=old.PositionId;
-        if(!read.Source.Rows.TryGetValue(id,out var before) ||
+        if(!read.LabelIds.Contains(id) || !read.Source.Rows.TryGetValue(id,out var before) ||
             !read.Native.Identity.Rows.TryGetValue(id,out var terminal) ||
             !read.Operands.TryGetValue(id,out var operand))return null;
         var identity=operand.Plan.Identity;
@@ -57,39 +58,68 @@ public partial class EstimateView
         return new(identity,old.Field,old.Value,old.FormulaEvidence){GroupMaterialPriceOnly=old.GroupMaterialPriceOnly};
     }
 
-    private static AddressedCostReadback? PrepareAddressedMaterialsLabelRead(AddressedCostRead source,
-        OwnFinancialRootLabelRead verified,CancellationToken token,SqlConnection conn,SqlTransaction tx)
+    private static SqlNoteWriteBaseline AdvanceLabelText(SqlNoteWriteBaseline cell,OwnFinancialRootLabelRead read)=>
+        cell.WithConfirmedRootIdentity(read.Source.Rows[cell.PositionId],read.Native.Identity.Rows[cell.PositionId],
+            companyFinancialRoot:cell.IsIndependentCompanyRootNote||cell.IsIndependentCompanyRootMaterialNote||cell.IsIndependentCompanyRootColor);
+
+    private static IReadOnlyDictionary<TKey,T>? AdvanceLabelMap<TKey,T>(IReadOnlyDictionary<TKey,T>? values,
+        IReadOnlySet<long> ids,Func<TKey,long> id,Func<T,T> rebase,CancellationToken token) where TKey:notnull
     {
-        var material=source.Materials!;
-        var old=material.Original;
-        var cursor=verified.Sparse.Financial.Cursor;
-        var ids=verified.Operands.Keys.ToHashSet();
-        if(old.Markup is not {} markup || source.Tab.FinancialRoots is not {} roots ||
-            ids.Count!=source.Readback.Writes.Length || old.PlanLeaf is {} leaf &&
-                (ids.Contains(leaf.Leaf.Id)||ids.Contains(leaf.Parent.Id)))return null;
-        var applied=new Dictionary<long,CostMaterialsPosition>();
-        var projected=MaterialsProjection.PreviewRows(old.Data,ids,p=>
+        if(values is null)return null;
+        Dictionary<TKey,T>? changed=null;
+        foreach(var pair in values.Where(p=>ids.Contains(id(p.Key))))
         {
             token.ThrowIfCancellationRequested();
-            var next=p.ConfirmLabelReadback(verified.Source.Rows[p.Id],verified.Native.Identity.Rows[p.Id],verified.Operands[p.Id]) ??
-                throw new InvalidDataException("Stale Materials label row");
-            applied.Add(p.Id,p);
-            return next;
-        });
-        if(!ids.SetEquals(applied.Keys))return null;
-        var financial=source.Tab with {Cursor=cursor,Original=verified.Native.Original,FinancialRoots=verified.Native.Roots,DerivedMaterialsGraph=null};
+            (changed??=new(values))[pair.Key]=rebase(pair.Value);
+        }
+        return changed??values;
+    }
+
+    private static ScopedCells AdvanceLabelCells(ScopedCells old,OwnFinancialRootLabelRead read,CancellationToken token)=>
+        old with {Numbers=AdvanceLabelMap(old.Numbers,read.LabelIds,k=>k.Id,
+            x=>AdvanceLabelNumber(x,read)??throw new InvalidDataException("Stale numeric label witness"),token)!,
+            Notes=AdvanceLabelMap(old.Notes,read.LabelIds,k=>k,x=>AdvanceLabelText(x,read),token)!,
+            AdditionalText=AdvanceLabelMap(old.AdditionalText,read.LabelIds,k=>k.Id,x=>AdvanceLabelText(x,read),token)!};
+
+    // Neither a price nor a label receipt creates a procurement row. Keep
+    // an existing exact absence role instead of forcing the entire cost tab
+    // to reload merely because it also supports first supplier assignment.
+    private static bool MatchesMaterialsSupplierAbsence(SqlMaterialSupplierAbsence absence,SqlSectionIdentity owner,
+        SqlNoteWriteBaseline identity)=>absence.PositionId==identity.PositionId && absence.ContractId==owner.ContractId &&
+        absence.ContractId==identity.ContractId && absence.ProtocolEpoch==owner.ProtocolEpoch &&
+        absence.ProtocolEpoch==identity.ProtocolEpoch && absence.SystemId==identity.SystemId &&
+        absence.ObjectId==owner.ObjectId && absence.ObjectId==identity.ObjectId && absence.ParentId is null &&
+        identity.ParentId is null && !absence.Locked && !owner.Locked &&
+        absence.Name==(identity.Name.Value as string??"") && absence.Unit==(identity.Unit.Value as string??"") &&
+        (absence.OrdinaryRootForm is null || absence.OrdinaryRootForm==owner.Form) &&
+        (absence.MaterialCompanyId is null || absence.MaterialCompanyId==owner.CompanyId) &&
+        (absence.CompanyCatalog is null || absence.CompanyCatalog.Equals(identity.CatalogId));
+
+    // Shared pure/mixed Materials publication has already applied all display
+    // deltas in one pass and advanced the actual native graph. Only relabel
+    // the retained sidecars on label roots; numeric roots keep their own ACK.
+    private static ScopedMaterialsSnapshot? AdvanceMaterialsLabelSidecars(AddressedCostRead source,
+        ScopedMaterialsSnapshot snapshot,OwnFinancialRootLabelRead verified,IReadOnlyDictionary<long,CostMaterialsPosition> applied,
+        CancellationToken token,SqlConnection conn,SqlTransaction tx)
+    {
+        var old=source.Materials!.Original;
+        var cursor=snapshot.Cursor;
+        var ids=verified.LabelIds;
+        var projected=snapshot.Data;
+        if(old.Markup is null || snapshot.Markup is not {} markup || source.Tab.FinancialRoots is not {} roots ||
+            snapshot.Financial is not {} financial || !ids.SetEquals(applied.Keys))return null;
         if(source.Tab.DerivedMaterialsGraph is {} derived)
         {
             if(!derived.Matches(source.Parent,source.Parent.Cursor,source.Tab,source.Kinds,source.Kinds))return null;
             financial=financial with {DerivedMaterialsGraph=new(derived.Parent with
             {Original=verified.Sparse.Financial.Original,Cursor=cursor},financial.Original,cursor)};
         }
-        var operands=new Dictionary<long,SqlMaterialMarkupOriginal>(markup.Originals);
         foreach(var id in ids)
         {
-            if(!ReferenceEquals(operands.GetValueOrDefault(id),roots.Operands.GetValueOrDefault(id)) ||
-                !verified.Native.Roots.Operands.TryGetValue(id,out var now))return null;
-            operands[id]=now;
+            if(!old.Markup.Originals.TryGetValue(id,out var prior) ||
+                !ReferenceEquals(prior,roots.Operands.GetValueOrDefault(id)) ||
+                !verified.Native.Roots.Operands.TryGetValue(id,out var now) ||
+                !ReferenceEquals(markup.Originals.GetValueOrDefault(id),now))return null;
         }
         // The markup selection fingerprint includes raw labels. Recompute it
         // from the already advanced immutable graph, never a second SQL scan.
@@ -105,9 +135,6 @@ public partial class EstimateView
         }
         if(!SqlMaterialMarkupOriginal.Membership(coordinates,out var digest).SequenceEqual(markup.FullRootMembership))return null;
 
-        SqlNoteWriteBaseline RebaseText(SqlNoteWriteBaseline x)=>
-            x.WithConfirmedRootIdentity(verified.Source.Rows[x.PositionId],verified.Native.Identity.Rows[x.PositionId],
-                companyFinancialRoot:x.IsIndependentCompanyRootNote||x.IsIndependentCompanyRootMaterialNote||x.IsIndependentCompanyRootColor);
         SqlProcurementFieldOriginal RebaseProcurement(SqlProcurementFieldOriginal x)
         {
             var id=x.PositionId;var operand=verified.Operands[id];var p=applied[id];
@@ -120,30 +147,19 @@ public partial class EstimateView
         }
         SqlScopedNumericCell RebaseNumber(SqlScopedNumericCell x)=>AdvanceLabelNumber(x,verified)??
             throw new InvalidDataException("Stale numeric label witness");
-        IReadOnlyDictionary<TKey,T>? Advance<TKey,T>(IReadOnlyDictionary<TKey,T>? values,Func<TKey,long> id,Func<T,T> rebase) where TKey:notnull
-        {
-            if(values is null)return null;
-            Dictionary<TKey,T>? changed=null;
-            foreach(var pair in values.Where(p=>ids.Contains(id(p.Key))))
-            {
-                token.ThrowIfCancellationRequested();
-                (changed??=new(values))[pair.Key]=rebase(pair.Value);
-            }
-            return changed??values;
-        }
-        var cells=old.Cells is {} c?c with {Numbers=Advance(c.Numbers,k=>k.Id,RebaseNumber)!,
-            Notes=Advance(c.Notes,k=>k,RebaseText)!,AdditionalText=Advance(c.AdditionalText,k=>k.Id,RebaseText)!}:null;
-        var supplier=old.Suppliers;
+        IReadOnlyDictionary<TKey,T>? Advance<TKey,T>(IReadOnlyDictionary<TKey,T>? values,Func<TKey,long> id,Func<T,T> rebase) where TKey:notnull=>
+            AdvanceLabelMap(values,ids,id,rebase,token);
+        var supplier=snapshot.Suppliers;
         if(supplier is not null)
         {
             var invoice=supplier.InvoiceFact;
             SqlMaterialSupplierAbsence RebaseAbsence(SqlMaterialSupplierAbsence x)
             {
-                var before=verified.Source.Rows[x.PositionId];var terminal=verified.Native.Identity.Rows[x.PositionId];
-                if(verified.Operands[x.PositionId].ProcurementId is not null || x.ContractId!=source.Tab.Original.Identity.ContractId ||
-                    x.ProtocolEpoch!=cursor.ProtocolEpoch || x.SystemId!=before.System || x.ObjectId!=source.Tab.Original.Identity.ObjectId ||
-                    x.ParentId is not null || x.Locked || x.Name!=(before.Name.Value as string??"") || x.Unit!=(before.Unit.Value as string??"") ||
-                    x.CompanyCatalog is {} catalog && !catalog.Equals(before.Catalog))throw new InvalidDataException("Stale supplier absence label witness");
+                var terminal=verified.Native.Identity.Rows[x.PositionId];
+                if(verified.Operands[x.PositionId].ProcurementId is not null ||
+                    !roots.Operands.TryGetValue(x.PositionId,out var prior) || prior.ProcurementId is not null ||
+                    !MatchesMaterialsSupplierAbsence(x,source.Tab.Original.Identity,prior.Plan.Identity))
+                    throw new InvalidDataException("Stale supplier absence label witness");
                 return x with {Name=terminal.Name.Value as string??"",Unit=terminal.Unit.Value as string??"",
                     CompanyCatalog=x.CompanyCatalog is null?null:terminal.Catalog};
             }
@@ -164,15 +180,7 @@ public partial class EstimateView
         AppendGroupMaterialPrices(conn,tx,verified.Source.Nonce,grouped.Select(p=>new GroupPriceSource(p.Id,p.SystemId,p.Name,p.Unit,
             p.Fact.HasValue,true,p.NativeProcurementId,p.NativeSaleValues,p.NativeCostValues)),financial,groupNumbers,false,token);
         financial=financial with {GroupPrices=groupNumbers};
-        OrdinarySalePublication<CostMaterialsPosition>? sales=null;
-        if(old.OrdinarySales is {} previous)
-            sales=new(projected,cursor,old.Data.Positions.Select((p,i)=>(p,i)).Where(x=>previous.For(old.Data,old.Cursor,x.p) is not null)
-                .Select(x=>(projected.Positions[x.i],previous.For(old.Data,old.Cursor,x.p)!)));
-        var snapshot=old with {Cursor=cursor,Data=projected,Cells=cells,Suppliers=supplier,Financial=financial,
-            Markup=markup with {Cursor=cursor,Originals=operands,SelectionDigest=digest},
-            Palette=old.Palette is {} palette?palette with {Cursor=cursor,Originals=Advance(palette.Originals,k=>k,RebaseText)!}:null,
-            OrdinarySales=sales};
-        var prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
-        return new(source,verified.Sparse.Financial,Materials:snapshot,MaterialsProjection:prepared);
+        return snapshot with {Suppliers=supplier,Financial=financial,Markup=markup with {SelectionDigest=digest},
+            Palette=snapshot.Palette is {} palette?palette with {Originals=Advance(palette.Originals,k=>k,x=>AdvanceLabelText(x,verified))!}:null};
     }
 }

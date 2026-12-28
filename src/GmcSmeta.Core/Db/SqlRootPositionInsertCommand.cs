@@ -76,11 +76,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             return;
         }
         var members=Members(original);
-        SqlSectionOrderOriginal.RequireTree(members,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
-        var plan=SqlServerDatabase.PlanAddPosition(members.OrderBy(e=>e.Order).ThenBy(e=>e.Id)
-            .Select(e=>(e.Id,e.ParentId,e.Order,e.Outside==true)).ToList(),afterId,parentPositionId);
-        if(plan.Error is not null) throw new SqlWriteDependencyException(plan.Error);
-        insertionOrder=plan.Order;
+        insertionOrder=PlanPlacement(members,afterId,parentPositionId);
         var target=new SqlWriteTarget(SqlWriteEntity.System,original.SystemId,"root_position_creation");
         var change=reverse is { Delete:true }
             ? new SqlWriteChange(target,SqlWriteValue.From(reverse.ConfirmedOperation.ToString("N")),SqlWriteValue.From(null))

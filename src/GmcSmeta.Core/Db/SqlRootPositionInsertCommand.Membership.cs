@@ -13,6 +13,20 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static long? RootBeforeOrder(Original section,int insertionOrder) => Members(section).Where(e => e.ParentId is null && e.Order < insertionOrder)
         .MaxBy(e => (e.Order, e.Id))?.Id;
 
+    private static int PlanPlacement(IReadOnlyList<SqlSectionOrderOriginal.Entry> members,long? after,long? parent)
+    {
+        SqlSectionOrderOriginal.RequireTree(members,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
+        var plan=SqlServerDatabase.PlanAddPosition(members.OrderBy(e=>e.Order).ThenBy(e=>e.Id)
+            .Select(e=>(e.Id,e.ParentId,e.Order,e.Outside==true)).ToList(),after,parent);
+        if(plan.Error is not null) throw new SqlWriteDependencyException(plan.Error);
+        return plan.Order;
+    }
+
+    // Display-only placement before preparing the protected intent on a
+    // worker. The actual command and the SQL writer still prove the same slot.
+    internal static long? PreviewBlankRootBefore(Original section,long? after) =>
+        RootBeforeOrder(section,PlanPlacement(Members(section),after,null));
+
     private static bool SameOwner(Original current,Original expected) =>
         (current with { Members=null })==(expected with { Members=null });
 

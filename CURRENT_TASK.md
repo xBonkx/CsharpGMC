@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 28.12 · [Общий ACK наименований КП/Материалов/Сводной](docs/S1_INPUT_BURST.md#native-label-series-2812): native exact own-only distinct physical name/unit и generated catalog proof, общий field-specific следующий editor, точечная publisher каждого вида. Supplier present без fact; mixed/linked/area/fact/peer/unknown full fallback. Protected ordinary Insert убрал дублирующий membership SELECT, terminal/Undo прежние. 13/28 остаются открыты; live журнал после обновления отдельно.
+- 28.12 · [Общий ACK смешанного ввода и мгновенный локальный Insert](docs/S1_INPUT_BURST.md#mixed-label-number-2812): один exact native own-window для disjoint company name/unit + qty/price/SMR, один parent/cost projection КП/Материалов/Сводной. Native supplier absence не блокирует корректную price. Protected blank provisional row before worker preparation, actual FIFO/receipt/Undo still protected. 13/28 открыты, live speed отдельно.
 
 - 28.12 · [Ввод при сверке соседнего столбца](docs/DEVELOPMENT_PATTERNS.md#waiting-input-2812). Изолированная проверка трёх таблиц прошла. Прежние сбои Enter и двух проверок исходников см. CHANGELOG.
 - 28.12 · КП. [Устойчивые итоги и цвет кнопок при вводе](docs/DEVELOPMENT_PATTERNS.md#kp-input-2812). Проверено на изолированном WPF, без выпуска.
