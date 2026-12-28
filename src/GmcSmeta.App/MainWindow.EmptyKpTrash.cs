@@ -179,7 +179,7 @@ public partial class MainWindow
     }
 
     private bool EmptyKpTrashAffects(int documentId) => _emptyKpTrashPending is { } pending &&
-        pending.Command.Id == documentId && pending.Nonce == ScopedShellNonce &&
+        pending.Command.Adapter is not SqlServerWorkspace.SqlEmptyObjectTrashCommand && pending.Command.Id == documentId && pending.Nonce == ScopedShellNonce &&
         pending.Connection == _sqlConnectionString;
 
     internal Task RunOwnedEmptyDopTrashAsync(DocRow doc, MenuItem? item = null) => RunReviewedEmptyTrashAsync(doc, dop: true, item);
@@ -297,45 +297,8 @@ public partial class MainWindow
             if (!ReviewCurrent())
                 throw new SqlWriteDependencyException("Контекст документа изменился перед записью.");
 
-            var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_emptyKpTrashSession,
-                command.Cursor.ProtocolEpoch, input => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, input))));
-            var pending = new PendingEmptyKpTrash(connection, nonce, server, command,
-                _estimateOpenGeneration, _navigationDataGeneration, PageHost.Content, CurrentMode);
-            OrderedWriteGate.Ticket? ticket = null;
-            ContractCellSaveQueue.Receipt ack;
-            try
-            {
-                if (!ReviewCurrent()) throw new SqlWriteDependencyException("Документ больше не относится к открытому объекту.");
-                _emptyKpTrashPending = pending;
-                ticket = _shellTrashOrder.Reserve();
-                var completion = queue.EnqueueScoped(prepared, ticket);
-                if (ticket.HasQueueAdmission && _openDocumentId == doc.Id) ShowEmptyPage();
-                if (ticket.HasQueueAdmission)
-                    pending = _emptyKpTrashPending = pending with
-                    {
-                        Visit = _estimateOpenGeneration,
-                        Generation = _navigationDataGeneration,
-                        Page = PageHost.Content,
-                        Mode = CurrentMode
-                    };
-                ack = await completion;
-            }
-            catch
-            {
-                ticket?.DiscardIfUnused();
-                if (ticket is null || !ticket.HasQueueAdmission) _emptyKpTrashPending = null;
-                throw;
-            }
-            finally { await queue.SealScopedAndDrainAsync(); }
-
-            if (!ack.RequiresScopedReconciliation(_emptyKpTrashSession, command.Intent) && !ack.Saved)
-            {
-                _emptyKpTrashPending = null;
-                throw new SqlWriteDependencyException(ack.Error ?? "Перенос в корзину отклонён.");
-            }
-            if (SqlWriteReceipt.IsConfirmed(_emptyKpTrashSession, command.Intent, ack.ScopedResult))
-                _emptyKpTrashPending = pending with { Confirmed = ack.ScopedResult };
-            await FinishEmptyKpTrashAsync();
+            await SubmitForwardTrashAsync(connection,nonce,server,command,prepared,ReviewCurrent,
+                () => { if (_openDocumentId==doc.Id) ShowEmptyPage(); });
         }
         catch (Exception ex)
         {
@@ -347,6 +310,50 @@ public partial class MainWindow
             if (disabled && !_startupClosed) RootLayout.IsEnabled = true;
             _emptyKpTrashBusy = false;
         }
+    }
+
+    private async Task SubmitForwardTrashAsync(string connection,string nonce,object server,ForwardTrash command,
+        SqlWritePreparedCommand prepared,Func<bool> ReviewCurrent,Action? onAdmission=null)
+    {
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_emptyKpTrashSession,
+            command.Cursor.ProtocolEpoch, input => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, input))));
+        var pending = new PendingEmptyKpTrash(connection, nonce, server, command,
+            _estimateOpenGeneration, _navigationDataGeneration, PageHost.Content, CurrentMode);
+        OrderedWriteGate.Ticket? ticket = null;
+        ContractCellSaveQueue.Receipt ack;
+        try
+        {
+            if (!ReviewCurrent()) throw new SqlWriteDependencyException("Документ больше не относится к открытому объекту.");
+            _emptyKpTrashPending = pending;
+            ticket = _shellTrashOrder.Reserve();
+            var completion = queue.EnqueueScoped(prepared, ticket);
+            if (ticket.HasQueueAdmission) onAdmission?.Invoke();
+            if (ticket.HasQueueAdmission)
+                pending = _emptyKpTrashPending = pending with
+                {
+                    Visit = _estimateOpenGeneration,
+                    Generation = _navigationDataGeneration,
+                    Page = PageHost.Content,
+                    Mode = CurrentMode
+                };
+            ack = await completion;
+        }
+        catch
+        {
+            ticket?.DiscardIfUnused();
+            if (ticket is null || !ticket.HasQueueAdmission) _emptyKpTrashPending = null;
+            throw;
+        }
+        finally { await queue.SealScopedAndDrainAsync(); }
+
+        if (!ack.RequiresScopedReconciliation(_emptyKpTrashSession, command.Intent) && !ack.Saved)
+        {
+            _emptyKpTrashPending = null;
+            throw new SqlWriteDependencyException(ack.Error ?? "Перенос в корзину отклонён.");
+        }
+        if (SqlWriteReceipt.IsConfirmed(_emptyKpTrashSession, command.Intent, ack.ScopedResult))
+            _emptyKpTrashPending = pending with { Confirmed = ack.ScopedResult };
+        await FinishEmptyKpTrashAsync();
     }
 
     private void InstallEmptyKpTrashCloseGuard()
@@ -405,17 +412,19 @@ public partial class MainWindow
         var mode = pending.Mode;
         var shown = RequireScopedShellCursor();
         var basis = command;
-        (long Entry, Workspace.ScopedObjectNavigation Navigation) loaded;
+        bool folder=command.Adapter is SqlServerWorkspace.SqlEmptyObjectTrashCommand;
+        (long Entry, SqlWriteFeedCursor Cursor, Workspace.ScopedObjectNavigation? Navigation) loaded;
         try
         {
             loaded = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, ct) =>
             {
                 var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown);
                 var entry = command.ReadConfirmedEntry(conn, tx, _emptyKpTrashSession, result, cursor, ct);
+                if(folder) return (entry,cursor,(Workspace.ScopedObjectNavigation?)null);
                 var navigation = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)basis.ObjectId), null, cursor, ct, mode);
                 if (navigation.Documents.Any(d => d.Id == basis.Id))
                     throw new SqlWriteDependencyException("Исходный документ всё ещё в навигации.");
-                return (entry, navigation);
+                return (entry,cursor,navigation);
             }, default);
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
@@ -424,23 +433,36 @@ public partial class MainWindow
             _emptyKpTrashPending = null; // own commit proven; the live projection is not ours to overwrite
             if (SameShell())
             {
-                InvalidateDeletedDocuments([basis.Id]);
+                if(!folder) InvalidateDeletedDocuments([basis.Id]);
                 StatusText.Text = "Перенос подтверждён журналом, но состояние изменилось. Нажмите F5; не повторяйте запись.";
             }
             return;
         }
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после чтения результата.");
         _emptyKpTrashPending = null;
-        InvalidateDeletedDocuments([basis.Id]);
+        if(!folder) InvalidateDeletedDocuments([basis.Id]);
         if (visit != _estimateOpenGeneration || generation != _navigationDataGeneration || mode != CurrentMode ||
-            !ReferenceEquals(page, PageHost.Content) || !loaded.Navigation.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+            !ReferenceEquals(page, PageHost.Content) || !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
         {
             StatusText.Text = $"{command.Caption} перенесено в корзину. Обновите список через F5.";
             return;
         }
-        PublishScopedObjectRows(loaded.Navigation);
-        if (ReferenceEquals(page, ObjectPage) && _selectedObject?.Id == basis.ObjectId)
-            ShowObject(loaded.Navigation.Object, loaded.Navigation);
+        if (folder)
+        {
+            // Confirmed through the original receipt and native absence, not
+            // by deleting a same-numbered document or clearing unrelated rows.
+            RetainScopedNavigationCursor(loaded.Cursor);
+            ++_navigationDataGeneration;
+            CancelNavigationRefresh();
+            _objects.RemoveAll(o=>o.Id==basis.ObjectId);
+            if(ReferenceEquals(page,ObjectPage) && _selectedObject?.Id==basis.ObjectId) ShowEmptyPage();
+        }
+        else if(loaded.Navigation is { } navigation)
+        {
+            PublishScopedObjectRows(navigation);
+            if (ReferenceEquals(page, ObjectPage) && _selectedObject?.Id == basis.ObjectId)
+                ShowObject(navigation.Object,navigation);
+        }
         RefreshNavigation();
         StatusText.Text = $"{command.Caption} перенесено в корзину и сверено с SQL Server.";
         MessageBox.Show(this,

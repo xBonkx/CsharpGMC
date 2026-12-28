@@ -51,10 +51,11 @@ internal static partial class RuntimePhysicalInputChecks
         public static SummaryFourQuad operator -(SummaryFourQuad a,SummaryFourQuad b)=>new(a.MC-b.MC,a.MS-b.MS,a.WC-b.WC,a.WS-b.WS);
     }
     // Both campaigns share the runner, but never a fixture/selector/marker.
-    private sealed record SummarySamePresentPlan(string Tag,SummaryFourRole[] Roles,long[] Group,long[] Singletons,int[] TopIndices,int[] GroupIndices,long[] ExtraSuppliers,int MaxHoldInputMs,long[]? NativeTopOrder=null,long[][]? NativePartition=null)
+    private sealed record SummarySamePresentPlan(string Tag,SummaryFourRole[] Roles,long[] Group,long[] Singletons,int[] TopIndices,int[] GroupIndices,long[] ExtraSuppliers,int MaxHoldInputMs,long[]? NativeTopOrder=null,long[][]? NativePartition=null,bool HistoryContour=false)
     {
         internal int Count=>Singletons.Length+1;
         internal bool Long=>Count!=SummaryFourCount;
+        internal bool Extended=>Long||HistoryContour;
     }
     private static SummarySamePresentPlan SummaryFourPlan()=>new("SUMMARY_SAME_PRESENT_FOUR",SummaryFourReviewed,SummaryFourA,SummaryFourSingletonOrder,
         [7,17,185,135,430],[7,97,59,168],[9],0);
@@ -108,8 +109,12 @@ internal static partial class RuntimePhysicalInputChecks
         Need(groupIds.SequenceEqual(SummaryFourA)&&campaignCount is 4 or 30&&reviewedRoles.Select(r=>r.Id).SequenceEqual(groupIds.Concat(singletons))&&
             reviewedRoles.Length==campaignCount+1&&reviewedRoles.Select(r=>r.Id).Distinct().Count()==reviewedRoles.Length&&
             plan.TopIndices.Length==reviewedRoles.Length&&plan.GroupIndices.Length==campaignCount&&plan.ExtraSuppliers.SequenceEqual(plan.ExtraSuppliers.Distinct().Order())&&
-            reviewedRoles.Take(2).All(r=>r.Procurement is >0&&r.Supplier==30)&&(!plan.Long||plan.MaxHoldInputMs is >0 and <=12000),
+            reviewedRoles.Take(2).All(r=>r.Procurement is >0&&r.Supplier==30)&&(!plan.Extended||plan.MaxHoldInputMs is >0 and <=12000),
             "exact immutable reviewed complete group and singleton plan");
+        if(plan.HistoryContour)
+            Need(campaignCount==4&&singletons.SequenceEqual(SummarySameQtyHistoryIds)&&tag=="SUMMARY_SAME_PRESENT_HISTORY"&&
+                StartupTrace.Enabled&&Path.IsPathFullyQualified(Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")??""),
+                "separate exact retained Same qty history diagnostic plan and startup trace required");
         Need(SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&SqlRuntimeAdmission.Active&&StartupTrace.LiveInputEnabled,
             "official exact startup lease and actual async-phase trace");
         object? M(object? o,string n)=>o is null?null:Member(o,n);
@@ -144,7 +149,7 @@ internal static partial class RuntimePhysicalInputChecks
         var roleIndex=reviewedRoles.ToDictionary(role=>role.Id);
         bool LiteralExtraMatches(SummaryFourRole role,object? raw)
         {
-            if(!plan.Long)return Area.EmptyExtra(raw as string);
+            if(!plan.Extended)return Area.EmptyExtra(raw as string);
             // Independent fixture assertion, not a bypass of the real product
             // CompleteRetained/VacantMembers guard. Never log src contents.
             if(role.ExtraNull)return raw is null&&role.ExtraBytes is null&&role.ExtraSha is null;
@@ -200,7 +205,7 @@ internal static partial class RuntimePhysicalInputChecks
                     while(reader.Read())
                     {
                         counts[table]++;w.Write(true);
-                        if(plan.Long&&table==2&&roleIndex.TryGetValue(Convert.ToInt64(reader["id"]),out var role))
+                        if(plan.Extended&&table==2&&roleIndex.TryGetValue(Convert.ToInt64(reader["id"]),out var role))
                         {
                             object? extra=reader["extra_json"];if(extra is DBNull)extra=null;
                             Need(LiteralExtraMatches(role,extra),"exact original raw extra bytes preserved at "+role.Id);
@@ -216,11 +221,11 @@ internal static partial class RuntimePhysicalInputChecks
             reader.Close();Need(counts.SequenceEqual([1,90,1248,430,2]),"exact native full owner/raw position/procurement/selected supplier counts");
             // Match the existing allRaw digest over the 12/30 packet exactly;
             // independently preserve every supplier-9 native field too.
-            string supplierIds=plan.Long?string.Join(",",plan.ExtraSuppliers.Select((_,i)=>"@supplier"+i)):"9";
-            using var supplier=new SqlCommand(plan.Long?"SELECT * FROM dbo.suppliers WHERE id IN ("+supplierIds+") ORDER BY id":"SELECT * FROM dbo.suppliers WHERE id=9",c,tx);
-            if(plan.Long)for(int i=0;i<plan.ExtraSuppliers.Length;i++)supplier.Parameters.Add("@supplier"+i,SqlDbType.BigInt).Value=plan.ExtraSuppliers[i];
+            string supplierIds=plan.Extended?string.Join(",",plan.ExtraSuppliers.Select((_,i)=>"@supplier"+i)):"9";
+            using var supplier=new SqlCommand(plan.Extended?"SELECT * FROM dbo.suppliers WHERE id IN ("+supplierIds+") ORDER BY id":"SELECT * FROM dbo.suppliers WHERE id=9",c,tx);
+            if(plan.Extended)for(int i=0;i<plan.ExtraSuppliers.Length;i++)supplier.Parameters.Add("@supplier"+i,SqlDbType.BigInt).Value=plan.ExtraSuppliers[i];
             using var extraReader=supplier.ExecuteReader();string extraDigest;
-            if(!plan.Long)
+            if(!plan.Extended)
             {
                 Need(extraReader.Read()&&Convert.ToInt64(extraReader["id"])==9,"exact additional retained supplier");
                 extraDigest=SqlWriteFingerprint.ComputeEvidence(w=>
@@ -280,7 +285,7 @@ internal static partial class RuntimePhysicalInputChecks
         Need(Sha(Ids(topOrder))=="BA15EB682E60F05A977D89D2AC84D51D9231334B08B171878E41FD9663A2ACAF"&&
             Sha(string.Join(";",partition.Select(Ids)))=="EB7A4367653C4AE97769ED118F4251A03DEF943D972C7E77438E0BB64CB94530",
             "exact reviewed native top/group order digests");
-        if(plan.Long)Need(plan.NativeTopOrder is {} reviewedTop&&plan.NativePartition is {} reviewedPartition&&
+        if(plan.Extended)Need(plan.NativeTopOrder is {} reviewedTop&&plan.NativePartition is {} reviewedPartition&&
             reviewedTop.SequenceEqual(topOrder)&&reviewedPartition.Length==partition.Length&&
             reviewedPartition.Select((ids,i)=>ids.SequenceEqual(partition[i])).All(ok=>ok),"exact reviewed complete top/group arrays");
         bool Partition()=>Rows().Length==partition.Length&&Rows().Select((r,i)=>r.MemberIds.SequenceEqual(partition[i])&&
@@ -342,7 +347,7 @@ internal static partial class RuntimePhysicalInputChecks
         using(var tx=c.BeginTransaction(IsolationLevel.Snapshot))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(c,tx,nonce);
-            string roleParams=plan.Long?string.Join(",",reviewedRoles.Select((_,i)=>"@role"+i)):"81191,81192,71171,81227,68663";
+            string roleParams=plan.Extended?string.Join(",",reviewedRoles.Select((_,i)=>"@role"+i)):"81191,81192,71171,81227,68663";
             using var q=new SqlCommand($"""
                 SELECT p.id,pr.id,pr.supplier_id,pr.source,sup.name,pr.cost_price,pr.stage
                 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
@@ -351,7 +356,7 @@ internal static partial class RuntimePhysicalInputChecks
                 WHERE sy.contract_id=@doc AND p.id IN ({roleParams}) ORDER BY p.id;
                 """,c,tx);
             q.Parameters.Add("@doc",SqlDbType.BigInt).Value=document;
-            if(plan.Long)for(int i=0;i<reviewedRoles.Length;i++)q.Parameters.Add("@role"+i,SqlDbType.BigInt).Value=reviewedRoles[i].Id;
+            if(plan.Extended)for(int i=0;i<reviewedRoles.Length;i++)q.Parameters.Add("@role"+i,SqlDbType.BigInt).Value=reviewedRoles[i].Id;
             using var rr=q.ExecuteReader();var ids=new HashSet<long>();int vacant=0;
             while(rr.Read())
             {
@@ -381,7 +386,7 @@ internal static partial class RuntimePhysicalInputChecks
                 r.NativeProcurementId==record.Procurement&&r.NativeCostValues is {SupplierKnown:true} costs&&costs.SupplierId==record.Supplier&&
                 r.SystemId==raw.System&&raw.Name.MatchesNative(r.Name)&&raw.Unit.MatchesNative(r.Unit)&&KeySha(r.Name,r.Unit)==record.KeySha&&
                 (record.NameHex is null||Hex(raw.Name.Value)==record.NameHex)&&(record.UnitHex is null||Hex(raw.Unit.Value)==record.UnitHex)&&
-                (!plan.Long||NativeStringSha(raw.Name.Value)==record.NameSha&&NativeStringSha(raw.Unit.Value)==record.UnitSha)&&
+                (!plan.Extended||NativeStringSha(raw.Name.Value)==record.NameSha&&NativeStringSha(raw.Unit.Value)==record.UnitSha)&&
                 double.IsFinite(record.Qty)&&record.Qty>=0d&&r.Qty==Money.FromDouble(record.Qty)&&
                 Raw(id,"price").MatchesNative(record.Sale)&&Raw(id,"purchase_price").MatchesNative(record.Plan)&&
                 Raw(id,"work_cost").MatchesNative(record.WorkCost)&&Raw(id,"work_sell").MatchesNative(record.WorkSell)&&Raw(id,"work_price").MatchesNative(record.WorkPrice)&&
@@ -400,7 +405,7 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 Need(procurement.TryGetValue(id,out var pr)&&pr.Id==record.Procurement&&pr.Supplier==record.Supplier&&
                     pr.Source=="buy"&&pr.Name.Length>0&&(record.SupplierHex is null||Hex(pr.Name)==record.SupplierHex)&&
-                    (!plan.Long||NativeStringSha(pr.Name)==record.SupplierSha)&&suppliers!.TryGetValue(id,out var witness)&&
+                    (!plan.Extended||NativeStringSha(pr.Name)==record.SupplierSha)&&suppliers!.TryGetValue(id,out var witness)&&
                     witness is {IsProcurementAbsent:false,NativeInvoiceFact:null}&&witness.ProcurementId==record.Procurement&&witness.SupplierId==record.Supplier&&
                     witness.Source==pr.Source&&witness.SupplierName==pr.Name&&witness.ObjectId==opening.Identity.ObjectId&&
                     witness.SystemId==record.System&&witness.CatalogId==record.Catalog&&witness.Form==opening.Identity.Form&&
@@ -414,32 +419,32 @@ internal static partial class RuntimePhysicalInputChecks
             var expected=row.MemberIds.Order().ToArray();
             var complete=reviewed[row.MemberIds[0]].Procurement is null?SqlSummarySameNumericSelection.CompleteVacantMembers(identity!,owned,row.MemberIds,row.Name,row.Unit):
                 SqlSummarySameNumericSelection.CompleteRetainedMembers(identity!,owned,row.MemberIds,row.Name,row.Unit,row.SupplierRaw,suppliers!,
-                    sourceOnlyQuantity:plan.Long&&!row.IsMerged&&reviewed[row.MemberIds[0]].ExtraBytes>0);
+                    sourceOnlyQuantity:plan.Extended&&!row.IsMerged&&reviewed[row.MemberIds[0]].ExtraBytes>0);
             Need(complete is not null&&complete.Select(x=>x.Id).SequenceEqual(expected),"actual separate complete retained/vacant selection proof "+row.MemberIds[0]);
         }
         bool SourceMetadataMatches(SqlFinancialGraphCommand.FinancialRootSeries.Reservation token,long id)
         {
             var role=reviewed[id];var source=token.SameSourceQuantity;
-            if(!plan.Long||!(role.ExtraBytes>0))return source is null;
+            if(!plan.Extended||!(role.ExtraBytes>0))return source is null;
             return source is not null&&source.Owner==opening.Identity&&source.Nonce==nonce&&
                 source.IsFrom(identity!)&&ReferenceEquals(source.Row,identity!.Rows[id])&&source.Row.Extra.Equals(nativeIdentity.Rows[id].Extra)&&
                 source.Row.Manual.Value is null&&LiteralExtraMatches(role,source.Row.Extra.Value);
         }
         var colPrice=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&c.SortMemberPath=="m_uprice");
         var colQty=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&c.SortMemberPath=="qty");
-        Need(!plan.Long||reviewedRoles.Take(2).All(role=>role.Target==18191d),"exact reviewed A literal target");
+        Need(!plan.Extended||reviewedRoles.Take(2).All(role=>role.Target==18191d),"exact reviewed A literal target");
         var steps=new List<SummaryFourStep>{new(true,groupIds,"price","18191",18191d,groupRow,colPrice,
             groupIds.Select(id=>new SqlWriteChange(Target(id,"price"),Raw(id,"price"),SqlWriteValue.From(18191d))).ToArray())};
         var scopes=new List<SqlWriteScopePlan>();
         foreach(var row in qtyRows)
         {
-            long id=row.PositionId;decimal next=plan.Long?Money.FromDouble(reviewed[id].Target!.Value):Money.FromDouble(reviewed[id].Qty)+1m;var input=next.ToString("0.############################",CultureInfo.InvariantCulture);double nativeNext=(double)next;
-            Need(!plan.Long||nativeNext==reviewed[id].Target&&next==Money.FromDouble(reviewed[id].Qty)+1m,"exact reviewed literal target "+id);
+            long id=row.PositionId;decimal next=plan.Extended?Money.FromDouble(reviewed[id].Target!.Value):Money.FromDouble(reviewed[id].Qty)+1m;var input=next.ToString("0.############################",CultureInfo.InvariantCulture);double nativeNext=(double)next;
+            Need(!plan.Extended||nativeNext==reviewed[id].Target&&next==Money.FromDouble(reviewed[id].Qty)+1m,"exact reviewed literal target "+id);
             var change=new SqlWriteChange(Target(id,"qty"),Raw(id,"qty"),SqlWriteValue.From(nativeNext));
             // Pure issuing-series eligibility only, no WPF admission bypass or
             // pre-prepared native writer. Actual clicks/Enter own the real tickets.
             SqlFinancialGraphCommand.FinancialRootSeries.Reservation? ticket=null;
-            bool projected=next>0m&&next<=NumberText.MaxNumber&&(plan.Long&&reviewed[id].ExtraBytes>0
+            bool projected=next>0m&&next<=NumberText.MaxNumber&&(plan.Extended&&reviewed[id].ExtraBytes>0
                 ? suppliers!.TryGetValue(id,out var witness)&&roots!.TryProjectSummarySourceQuantity(tab!,identity!,id,input,physical[id],witness,out ticket)
                 : roots!.TryProject(tab!,id,"qty",input,null,out ticket));
             if(!projected||ticket is null||ticket.Previous is not null||!SourceMetadataMatches(ticket,id)||
@@ -471,7 +476,7 @@ internal static partial class RuntimePhysicalInputChecks
             foreach(var id in step.Ids)
             {
                 var before=physical[id];var next=projected[id];var q=step.Group?before.Qty:Money.FromDouble(step.Next);var sale=step.Group?Money.FromDouble(step.Next):before.UPrice;
-                if(plan.Long)
+                if(plan.Extended)
                 {
                     var role=reviewed[id];decimal? D(double? value)=>value is double n?Money.FromDouble(n):null;
                     var originalQty=Money.FromDouble(role.Qty);var originalSale=D(role.Sale)??0m;var unitCost=D(role.Plan);
@@ -514,7 +519,7 @@ internal static partial class RuntimePhysicalInputChecks
             if(report)Console.WriteLine($"{tag}_PAINT footer=True exact={footer} expected_mc_ms_wc_ws={Quartet(expectedFooter)} actual_mc_ms_wc_ws={Quartet(shownFooter)}");
             return ok&&footer;
         }
-        if(!plan.Long)
+        if(!plan.Extended)
         {
         var oldA=groupIds.Select(id=>Canonical(physical[id])).Aggregate((a,b)=>a+b);
         var newA=groupIds.Select(id=>Canonical(post[id])).Aggregate((a,b)=>a+b);
@@ -626,7 +631,7 @@ internal static partial class RuntimePhysicalInputChecks
                 for(int i=0;i<steps.Count;i++)
                 {
                     if(Failed())break;
-                    if(plan.Long&&Stopwatch.GetElapsedTime(holdStarted).TotalMilliseconds>=plan.MaxHoldInputMs){dwellLimit=true;break;}
+                    if(plan.Extended&&Stopwatch.GetElapsedTime(holdStarted).TotalMilliseconds>=plan.MaxHoldInputMs){dwellLimit=true;break;}
                     starts[i]=Stopwatch.GetTimestamp();if(!Locate(i)){locatorFailed=i+1;break;}
                     int k=i;attempted++;
                     bool ok=Gesture(grid,steps[k].Row,steps[k].Column,samples[k],()=>readyAt[k]=Stopwatch.GetTimestamp(),requireVisible:true,enterStarting:()=>enters[k]=Stopwatch.GetTimestamp());
@@ -655,7 +660,7 @@ internal static partial class RuntimePhysicalInputChecks
                 Need(blocked&&!Failed()&&ExactPrefix(accepted)&&TypedPrefix(accepted)&&History().Length==0,"known complete entered prefix while held");
                 // Post-input money verification is measured separately, never
                 // a wait inserted between consecutive user inputs.
-                var paint=Stopwatch.StartNew();Program.PumpUntil(()=>Failed()||(preAckMoney=ExactMoney(accepted)&&ExactFields(accepted))||paint.ElapsedMilliseconds>3000||plan.Long&&Stopwatch.GetElapsedTime(holdStarted).TotalMilliseconds>=plan.MaxHoldInputMs+3000,"actual held entered group and all singleton money");
+                var paint=Stopwatch.StartNew();Program.PumpUntil(()=>Failed()||(preAckMoney=ExactMoney(accepted)&&ExactFields(accepted))||paint.ElapsedMilliseconds>3000||plan.Extended&&Stopwatch.GetElapsedTime(holdStarted).TotalMilliseconds>=plan.MaxHoldInputMs+3000,"actual held entered group and all singleton money");
                 // Numeric evidence only AFTER all timed user gestures. Recheck
                 // actual merged/footer and any mismatching singleton while J0.
                 preAckMoney&=ExactMoney(accepted,report:true)&&ExactFields(accepted);
@@ -672,7 +677,7 @@ internal static partial class RuntimePhysicalInputChecks
         {
             var sample=samples[i];Console.WriteLine($"{tag}_INPUT index={i+1} field={sample.Slot.Field} ready={sample.Ready} committed={sample.Committed} reason={sample.Reason} initial_visible={navInitiallyVisible[i]} viewport_ready={readyViewport[i]} requests={requests[i]} scroll_ms={navScroll[i]:F2} layout_ms={navLayout[i]:F2} dispatcher_ms={navDispatch[i]:F2} nav_total_ms={navTotal[i]:F2} v_before={vBefore[i]:F2} v_after={vAfter[i]:F2} h_before={hBefore[i]:F2} h_after={hAfter[i]:F2} click_ms={sample.ClickMs:F2} first_symbol_ms={sample.FirstSymbolMs:F2} enter_ms={sample.EnterMs:F2} previous_enter_to_editor_ms={(i>0?Ms(enters[i-1],readyAt[i]):double.NaN):F2} previous_return_to_editor_ms={(i>0?Ms(returned[i-1],readyAt[i]):double.NaN):F2}");
         }
-        if(plan.Long)Console.WriteLine($"{tag}_HELD_DURATION total_ms={Ms(holdStarted,release):F2} dwell_limit={dwellLimit}");
+        if(plan.Extended)Console.WriteLine($"{tag}_HELD_DURATION total_ms={Ms(holdStarted,release):F2} dwell_limit={dwellLimit}");
         Console.WriteLine($"{tag}_PREACK actual_sql_wait={blocked} attempted={attempted} accepted={accepted} locator_failed={locatorFailed} J=0 explicit_fence_ms={Ms(fenceStarted,fenceEnded):F2}");
         Wait(()=>TerminalReady(accepted,0),"exact admitted forward prefix");long settled=Stopwatch.GetTimestamp();Console.WriteLine(tag+"_TERMINAL "+ReadyBits());
         SqlLinkedFinancialGraph.Snapshot Expected(int count)
@@ -694,7 +699,7 @@ internal static partial class RuntimePhysicalInputChecks
             // existing writer lock, in both forward and inverse. It never writes
             // extra_json or area_manual, and the raw owner packet below verifies
             // unchanged bytes for every reviewed role after each inverse.
-            if(plan.Long&&!step.Group&&reviewed[step.Ids[0]].ExtraBytes>0)
+            if(plan.Extended&&!step.Group&&reviewed[step.Ids[0]].ExtraBytes>0)
             {
                 var id=step.Ids[0];var raw=nativeIdentity.Rows[id];
                 Need(intent.Expectations.Any(x=>x.Target==Target(id,"extra_json")&&x.Expected.Equals(raw.Extra))&&
@@ -717,7 +722,7 @@ internal static partial class RuntimePhysicalInputChecks
         bool MountedSuppliers()
         {
             if(S("_costSummaryData") is not CostSummaryData current||S("_scopedSummarySuppliers") is not IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> now)return false;
-            if(plan.Long&&(S("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal currentIdentity||
+            if(plan.Extended&&(S("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal currentIdentity||
                 currentIdentity.Owner!=opening.Identity||reviewedRoles.Any(role=>!currentIdentity.Rows.TryGetValue(role.Id,out var row)||
                     row.Manual.Value is not null||!row.Extra.Equals(nativeIdentity.Rows[role.Id].Extra)||!LiteralExtraMatches(role,row.Extra.Value))))return false;
             var byId=current.Rows.ToDictionary(r=>r.Id);
@@ -727,6 +732,54 @@ internal static partial class RuntimePhysicalInputChecks
                     witness.MatchesPublishedRow(row)&&witness.ProcurementId==role.Procurement&&witness.SupplierId==role.Supplier&&
                     witness.Source==procurement[role.Id].Source&&witness.SupplierName==procurement[role.Id].Name&&witness.NativeInvoiceFact is null));
         }
+        // P1 native-vs-mounted oracle detail only AFTER that exact operation
+        // settles. A rounded amount match cannot hide a missing native cost or
+        // supplier sidecar. Never loosen MountedSuppliers/ExactFields/ExactMoney.
+        void ReportHistoryMounted(SummaryFourNative native,int left,int journal,bool suppliersExact,bool fieldsExact,bool moneyExact)
+        {
+            var current=S("_costSummaryData") as CostSummaryData;
+            var witnessSet=S("_scopedSummarySuppliers") as IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>;
+            var currentIdentity=S("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal;
+            var currentPlans=S("_scopedSummaryPlans") as IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>;
+            var tabSeries=M(S("_scopedSummaryFinancial"),"FinancialRoots") as SqlFinancialGraphCommand.FinancialRootSeries;
+            var parentSeries=M(S("_scopedEstimateFinancial"),"FinancialRoots") as SqlFinancialGraphCommand.FinancialRootSeries;
+            var tabOriginal=M(S("_scopedSummaryFinancial"),"Original") as SqlFinancialGraphOriginal;
+            var parentOriginal=M(S("_scopedEstimateFinancial"),"Original") as SqlFinancialGraphOriginal;
+            bool ownerExact=currentIdentity?.Owner==opening.Identity;
+            Console.WriteLine($"{tag}_MOUNT_ORACLE J={journal} remaining={left} data={current is not null} supplier_set={witnessSet is not null} identity_owner={ownerExact} suppliers_exact={suppliersExact} fields_exact={fieldsExact} money_exact={moneyExact}");
+            var displayedRows=Rows();
+            foreach(var role in reviewedRoles)
+            {
+                long id=role.Id;var copies=current?.Rows.Where(r=>r.Id==id).Take(2).ToArray()??[];
+                var row=copies.Length==1?copies[0]:null;var costs=row?.NativeCostValues;var sale=row?.NativeSaleValues;
+                var witness=witnessSet?.GetValueOrDefault(id);var nativeRow=currentIdentity?.Rows.GetValueOrDefault(id);
+                bool extraExact=ownerExact&&nativeRow is not null&&nativeRow.Extra.Equals(nativeIdentity.Rows[id].Extra)&&LiteralExtraMatches(role,nativeRow.Extra.Value);
+                bool manualNull=nativeRow is {Manual.Value:null};
+                var step=steps.Single(x=>x.Ids.Contains(id));
+                var mounted=displayedRows.SingleOrDefault(r=>r.MemberIds.SequenceEqual(step.Ids));
+                bool fieldExact=mounted is not null&&native.Graph.Cells[Target(id,step.Field)].Value is double shownValue&&
+                    MatchesText(step.Field,Displayed(mounted,step.Field),shownValue.ToString("R",CultureInfo.InvariantCulture));
+                bool qtyExact=sale is {} sa&&sa.MatchesSaleBefore("qty",native.Graph.Cells[Target(id,"qty")]);
+                bool retailExact=sale is {} sb&&sb.MatchesSaleBefore("price",native.Graph.Cells[Target(id,"price")]);
+                bool planExact=costs is {} cp&&cp.MatchesBefore("purchase_price",native.Graph.Cells[Target(id,"purchase_price")]);
+                bool factExact=costs is {} cf&&cf.MatchesBefore("cost_price",SqlWriteValue.From(null));
+                bool workExact=costs is {} cw&&cw.MatchesBefore("work_cost",native.Graph.Cells[Target(id,"work_cost")])&&
+                    cw.MatchesBefore("work_sell",native.Graph.Cells[Target(id,"work_sell")]);
+                bool procurementExact=row is not null&&row.ProcurementIdentityKnown&&row.NativeProcurementId==role.Procurement;
+                bool supplierKnown=costs is {SupplierKnown:true};bool supplierIdExact=costs is {} cs&&cs.SupplierId==role.Supplier;
+                bool rowFactNull=row is {Fact:false,FactPrice:null};bool componentsExact=row?.NativeComponents is {Complete:true,Count:0};
+                bool witnessMatches=row is not null&&witness?.MatchesPublishedRow(row)==true;
+                bool witnessRefExact=role.Procurement is null?row?.Supplier.Length==0:
+                    witness is not null&&witness.ProcurementId==role.Procurement&&witness.SupplierId==role.Supplier&&
+                    witness.Source==procurement[id].Source&&witness.SupplierName==procurement[id].Name&&witness.NativeInvoiceFact is null;
+                var tabOperand=tabSeries?.Operands.GetValueOrDefault(id);var parentOperand=parentSeries?.Operands.GetValueOrDefault(id);
+                bool rootOperandsExact=tabOperand is not null&&parentOperand is not null&&SqlFinancialGraphCommand.SameFinancialRootOperands(parentOperand,tabOperand);
+                bool planReferenceExact=tabOperand is not null&&ReferenceEquals(currentPlans?.GetValueOrDefault(id),tabOperand);
+                bool tabCan=tabOriginal is not null&&tabSeries?.CanReserve(tabOriginal,id,step.Field)==true;
+                bool parentCan=parentOriginal is not null&&parentSeries?.CanReserve(parentOriginal,id,step.Field)==true;
+                Console.WriteLine($"{tag}_MOUNT_ROLE J={journal} id={id} field={step.Field} row_exact={row is not null} field_exact={fieldExact} native_sale={sale is not null} native_qty={qtyExact} native_retail={retailExact} native_cost={costs is not null} cost_plan={planExact} cost_fact={factExact} cost_work={workExact} components={componentsExact} procurement_exact={procurementExact} supplier_known={supplierKnown} supplier_id_exact={supplierIdExact} fact_null={rowFactNull} witness_required={role.Procurement.HasValue} witness_present={witness is not null} witness_matches={witnessMatches} witness_role_exact={witnessRefExact} identity_row={nativeRow is not null} identity_extra={extraExact} identity_manual_null={manualNull} root_operands={rootOperandsExact} plans_ref={planReferenceExact} tab_can={tabCan} parent_can={parentCan}");
+            }
+        }
         bool allMountedExact=true;
         void Readback(int left,int journal)
         {
@@ -734,28 +787,96 @@ internal static partial class RuntimePhysicalInputChecks
             Need(native.Journal==journal&&native.Digest==initial.Digest&&SqlLinkedFinancialGraph.Same(Expected(left),native.Graph)&&
                 native.ExtraSupplierDigest==initial.ExtraSupplierDigest&&native.Cursor.Version>=lastCommitVersion&&S("_scopedCursor") is SqlWriteFeedCursor shown&&shown.IsSameCompletedCheckpoint(native.Cursor)&&Partition(),
                 "full graph/collateral and completed mounted owner");
-            bool mounted=MountedSuppliers()&&fields&&ExactMoney(left);allMountedExact&=mounted;
+            bool mounted;
+            if(plan.HistoryContour)
+            {
+                bool suppliers=MountedSuppliers(),money=ExactMoney(left);
+                mounted=suppliers&&fields&&money;
+                try { ReportHistoryMounted(native,left,journal,suppliers,fields,money); }
+                catch(Exception ex) when(ex is InvalidOperationException or ArgumentException or KeyNotFoundException or OverflowException)
+                {
+                    // A read-only diagnostic cannot strand a known native
+                    // history prefix. Keep restoring and mark the oracle RED.
+                    Console.WriteLine($"{tag}_MOUNT_ORACLE_DETAIL_UNAVAILABLE J={journal} type={ex.GetType().Name}");
+                    mounted=false;
+                }
+            }
+            else mounted=MountedSuppliers()&&fields&&ExactMoney(left);
+            allMountedExact&=mounted;
             if(!mounted)ExactMoney(left,report:true);
             // Exact known native receipts/full graph allow only our toolbar Undo
             // if display is wrong; final result never passes a mismounted frame.
             Console.WriteLine($"{tag}_NATIVE remaining={left} J={journal} cells={native.Graph.Cells.Count} collateral=True mounted_exact={mounted} retained_proc={procurement.Count} vacant={reviewedRoles.Count(r=>r.Procurement is null)}");
         }
         var forward=History();for(int i=0;i<accepted;i++)VerifyReceipt(forward[i],i,false);Readback(accepted,accepted);
-        for(int i=accepted-1;i>=0;i--)
+        int expectedJournal=2*accepted,ownUndo=accepted,ownRedo=0;
+        bool fullHistoryContour=plan.HistoryContour&&accepted==campaignCount&&attempted==campaignCount&&!dwellLimit&&
+            locatorFailed==0&&preAckMoney&&allMountedExact;
+        var historyWindows=new List<SummarySameQtyHistoryWindow>();
+        if(fullHistoryContour)
         {
-            Need(!Failed()&&GridEditInteraction.EditingCellContent(grid) is null&&page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"actual own undo available");
-            ((Button)page.FindName("UndoButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            int left=i;Wait(()=>TerminalReady(left,accepted-left),"exact own toolbar Undo "+(accepted-left));
-            VerifyReceipt(History("_scopedRedo")[^1],i,true);Readback(i,2*accepted-i);
+            int journal=accepted,left=accepted;
+            ownUndo=0;
+            void HistoryStep(int stepIndex,bool inverse,bool expectSparse)
+            {
+                var step=steps[stepIndex];var buttonName=inverse?"UndoButton":"RedoButton";int after=inverse?left-1:left+1;
+                Need(TerminalReady(left,accepted-left)&&after>=0&&after<=accepted&&
+                    stepIndex==(inverse?left-1:left)&&page.FindName(buttonName) is Button {IsEnabled:true,IsVisible:true}&&
+                    GridEditInteraction.EditingCellContent(grid) is null,"actual own settled matching toolbar history action");
+                var source=History(inverse?"_scopedUndo":"_scopedRedo");
+                Need(source.Length>0,"own real history source");
+                var previous=source[^1];var confirmed=SqlWriteReceipt.RequireConfirmed(session,previous.Command.Intent,previous.Result);
+                var nonFormula=confirmed.Changes.Where(c=>c.Target.Field==step.Field).OrderBy(c=>c.Target.Id).ToArray();
+                var expected=step.Changes.OrderBy(c=>c.Target.Id).Select(change=>
+                    new SqlWriteAppliedChange(change.Target,inverse?change.Expected:change.Desired,inverse?change.Desired:change.Expected)).ToArray();
+                Need(nonFormula.SequenceEqual(expected),"actual current top history receipt owns exactly this direction and selector");
+                long started=Stopwatch.GetTimestamp();
+                ((Button)page.FindName(buttonName)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Wait(()=>TerminalReady(after,accepted-after),"exact own toolbar "+(inverse?"Undo":"Redo")+" "+(journal+1));
+                long settledHistory=Stopwatch.GetTimestamp();
+                var destination=History(inverse?"_scopedRedo":"_scopedUndo");
+                Need(destination.Length>0,"actual own receipt destination");
+                VerifyReceipt(destination[^1],stepIndex,inverse);
+                journal++;left=after;if(inverse)ownUndo++;else ownRedo++;
+                Readback(left,journal);long oracleEnd=Stopwatch.GetTimestamp();
+                historyWindows.Add(new(journal,step.Ids[0],inverse,expectSparse,started,settledHistory,oracleEnd));
+                Console.WriteLine($"{tag}_HISTORY J={journal} field={step.Field} target={step.Ids[0]} undo={inverse} expect_sparse={expectSparse} start_qpc={started} terminal_qpc={settledHistory} oracle_end_qpc={oracleEnd} frequency={Stopwatch.Frequency} terminal_ms={Ms(started,settledHistory):F2} independent_oracle_ms={Ms(settledHistory,oracleEnd):F2}");
+            }
+            // Only own legal stack actions. All active state remains a prefix,
+            // so the exact existing native graph oracle also covers Redo.
+            HistoryStep(3,true,false);  // V vacant: existing full history fallback
+            HistoryStep(2,true,true);HistoryStep(2,false,true);HistoryStep(2,true,true); // E retained, no src
+            HistoryStep(1,true,true);HistoryStep(1,false,true);HistoryStep(1,true,true); // S retained source metadata
+            HistoryStep(0,true,false); // A actual complete group: existing full fallback
+            Need(left==0&&journal==12&&ownUndo==6&&ownRedo==2,"exact complete own history action contour");
+            expectedJournal=journal;
         }
-        var restored=Native(allRaw:true);Need(restored.Journal==2*accepted&&restored.Cursor.Version>=lastCommitVersion&&seen.Count==2*accepted&&restored.Digest==initialAll.Digest&&restored.ExtraSupplierDigest==initialAll.ExtraSupplierDigest&&SqlLinkedFinancialGraph.Same(restored.Graph,initial.Graph),"full exact raw and financial restoration");
+        else
+        {
+            // A failed/partial forward contour NEVER executes another input or
+            // a speculative redo. Restore only the known exact admitted prefix.
+            for(int i=accepted-1;i>=0;i--)
+            {
+                Need(!Failed()&&GridEditInteraction.EditingCellContent(grid) is null&&page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"actual own undo available");
+                ((Button)page.FindName("UndoButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                int left=i;Wait(()=>TerminalReady(left,accepted-left),"exact own toolbar Undo "+(accepted-left));
+                VerifyReceipt(History("_scopedRedo")[^1],i,true);Readback(i,2*accepted-i);
+            }
+        }
+        var restored=Native(allRaw:true);Need(restored.Journal==expectedJournal&&restored.Cursor.Version>=lastCommitVersion&&seen.Count==expectedJournal&&restored.Digest==initialAll.Digest&&restored.ExtraSupplierDigest==initialAll.ExtraSupplierDigest&&SqlLinkedFinancialGraph.Same(restored.Graph,initial.Graph),"full exact raw and financial restoration");
+        // Marker checking cannot prevent the known native restoration above.
+        // No positive result based solely on a successful amount roundtrip.
+        bool historyTraceExact=!plan.HistoryContour||fullHistoryContour&&VerifySummarySameQtyHistoryTrace(historyWindows);
+        if(plan.HistoryContour)Console.WriteLine($"{tag}_TRACE_VERDICT exact={historyTraceExact} history_windows={historyWindows.Count} native_exact_restoration=True");
         string Stat(IEnumerable<double> numbers){var v=numbers.Where(double.IsFinite).Order().ToArray();return v.Length==0?"n=0":$"n={v.Length} p50={v[(int)Math.Ceiling(v.Length*.50)-1]:F2} p95={v[(int)Math.Ceiling(v.Length*.95)-1]:F2} max={v[^1]:F2}";}
         var indices=Enumerable.Range(0,accepted).ToArray();var warm=indices.Skip(2).ToArray(); // first->second deliberate fence excluded
         Console.WriteLine(tag+"_TIMING warm_enter "+Stat(indices.Skip(1).Select(i=>samples[i].EnterMs))+" next_enter_to_editor "+Stat(warm.Select(i=>Ms(enters[i-1],readyAt[i])))+
             " next_return_to_editor "+Stat(warm.Select(i=>Ms(returned[i-1],readyAt[i])))+" visible_next "+Stat(warm.Where(i=>navInitiallyVisible[i]).Select(i=>Ms(enters[i-1],readyAt[i])))+
             " offscreen_next "+Stat(warm.Where(i=>!navInitiallyVisible[i]).Select(i=>Ms(enters[i-1],readyAt[i])))+" vertical_changed="+indices.Count(i=>vAfter[i]!=vBefore[i])+" horizontal_changed="+indices.Count(i=>hAfter[i]!=hBefore[i]));
-        string result=accepted==campaignCount&&attempted==campaignCount&&locatorFailed==0&&!dwellLimit&&preAckMoney&&allMountedExact?"PASS":accepted<campaignCount&&attempted>accepted&&samples[attempted-1].Reason=="native_begin_canceled"?"RED_NATIVE_ADMISSION":"RED_OR_NOT_EXERCISED";
-        Console.WriteLine($"{result} {tag} attempted={attempted} accepted={accepted} total={campaignCount} J={restored.Journal} own_undo={accepted} full_raw_restored=True all_mounted_exact={allMountedExact} preack_money={preAckMoney} settle_after_release_ms={Ms(release,settled):F2}");
+        string result=accepted==campaignCount&&attempted==campaignCount&&locatorFailed==0&&!dwellLimit&&preAckMoney&&allMountedExact&&historyTraceExact?"PASS":
+            plan.HistoryContour&&fullHistoryContour&&!historyTraceExact?"RED_HISTORY_TRACE":accepted<campaignCount&&attempted>accepted&&samples[attempted-1].Reason=="native_begin_canceled"?"RED_NATIVE_ADMISSION":"RED_OR_NOT_EXERCISED";
+        if(plan.HistoryContour)Console.WriteLine($"{result} {tag} attempted={attempted} accepted={accepted} total={campaignCount} J={restored.Journal} own_undo={ownUndo} own_redo={ownRedo} history_trace={historyTraceExact} full_raw_restored=True all_mounted_exact={allMountedExact} preack_money={preAckMoney} settle_after_release_ms={Ms(release,settled):F2}");
+        else Console.WriteLine($"{result} {tag} attempted={attempted} accepted={accepted} total={campaignCount} J={restored.Journal} own_undo={accepted} full_raw_restored=True all_mounted_exact={allMountedExact} preack_money={preAckMoney} settle_after_release_ms={Ms(release,settled):F2}");
         return result=="PASS"?0:1;
     }
 }

@@ -135,6 +135,8 @@ internal static class SqlWorkspaceStartupAdmission
             var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);
             try
             {
+                if (SqlRuntimeAdmission.Active)
+                    SqlRuntimeClientAccess.Ensure(conn, nonce, expectedEpoch, SqlRuntimeAdmission.ContractVersion, token);
                 List<ObjectRow> objects;
                 List<DocRow> documents;
                 SqlWriteFeedCursor cursor;

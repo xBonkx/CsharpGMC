@@ -10,11 +10,15 @@ public static partial class SqlServerWorkspace
     internal static string EmptyObjectModeKey(long objectId) =>
         "gmc_empty_object_mode:" + objectId.ToString(CultureInfo.InvariantCulture);
 
-    private static void ClearEmptyObjectMode(SqlConnection conn, SqlTransaction tx, long objectId)
+    private static void ClearEmptyObjectMode(SqlConnection conn, SqlTransaction tx, long objectId, bool requireExisting=false)
     {
         using var cmd = new SqlCommand("DELETE dbo.meta WHERE [key]=@key", conn, tx);
         cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = EmptyObjectModeKey(objectId);
-        cmd.ExecuteNonQuery();
+        if (requireExisting)
+        {
+            if(SqlDmlCount.Execute(cmd)!=1) throw new DBConcurrencyException("Не подтверждено удаление собственного ключа режима папки.");
+        }
+        else cmd.ExecuteNonQuery();
     }
 
     private static void RequireEmptyObjectModeCleared(SqlConnection conn,SqlTransaction tx,long objectId)

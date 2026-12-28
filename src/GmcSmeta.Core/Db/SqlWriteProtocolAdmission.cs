@@ -250,6 +250,7 @@ internal static class SqlWriteProtocolAdmission
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind or
             SqlServerProcurement.OwnedFirstReceipt.FixtureKind or
+            SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind;
 
@@ -372,6 +373,7 @@ internal static class SqlWriteProtocolAdmission
             var shipmentRemoveRows = BindExtension("@manifestShipmentRemoveRowsKind", SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind);
             var orderIssue = BindExtension("@manifestOrderIssueKind", SqlOrderIssueCommand.FixtureKind);
             var personActive = BindExtension("@manifestPersonActiveKind", SqlCarActiveCommand.PersonFixtureKind);
+            var emptyObjectTrash = BindExtension("@manifestEmptyObjectTrashKind",SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind);
             var letterDraft=allowLetterDraft?BindExtension("@manifestLetterDraftKind",SqlServerLetters.DraftCommand.FixtureKind):null;
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
@@ -398,6 +400,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + firstReceipt + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + ksCustomerSigner + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + emptyLegalTransfer + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + emptyObjectTrash + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + emptyDopTrash + " AND " + emptyDopRestore + " THEN 2 ELSE 0 END" +
                 " + CASE WHEN " + shipmentCreate + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + shipmentDelete + " THEN 1 ELSE 0 END" +
@@ -452,6 +455,7 @@ internal static class SqlWriteProtocolAdmission
                     (adapter as SqlServerProcurement.OwnedFirstReceipt)?.FixtureNonce,
                 SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind =>
                     (adapter as SqlServerWorkspace.SqlOwnedLegalTransfer)?.FixtureNonce,
+                SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind => (adapter as SqlServerWorkspace.SqlEmptyObjectTrashCommand)?.FixtureNonce,
                 SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind =>
                     (adapter as SqlServerTrash.SqlEmptyDopTrashCommand)?.FixtureNonce,
                 SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind =>
