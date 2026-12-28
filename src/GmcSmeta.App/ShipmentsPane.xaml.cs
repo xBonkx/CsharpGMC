@@ -346,7 +346,9 @@ public partial class ShipmentsPane : UserControl
         if (!CurrentBind()) return;
         UpdateShipmentSteps(current, scopedBindCurrent);
         if (!CurrentBind()) return;
-        FooterText.Text = _scopedNonce is not null ? "S-01: доступны создание, удаление и изменение реквизитов ведомости." :
+        FooterText.Text = _scopedNonce is not null ? (ScopedCanRemoveDraftRows(current, snapshot.Object)
+            ? "S-01: из черновика можно убирать выбранные строки."
+            : "S-01: доступны создание, удаление и изменение реквизитов ведомости.") :
             !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
             ? "Изменяете выданную ведомость — правки сразу проводятся в закупках."
             : current.Fixed
@@ -779,6 +781,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void RemoveRows_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedNonce is not null) { await RemoveScopedDraftRowsAsync(); return; }
         if (!CanStartWrite || !IsEditable || !RequireSavedHeader() || Current is not { } current) return;
         var selected = GridSelectionScope.Rows(LinesGrid).OfType<ShipmentPreviewRow>().ToArray();
         if (!CurrentShipmentSelection(selected) ||

@@ -375,18 +375,20 @@ public static partial class SqlServerShipments
     private const string RemovalMismatch = "Ведомость или её движения изменились при удалении. Операция отменена.";
 
     private static ShipmentRemovalWitness ReadShipmentRemovalWitness(SqlConnection conn, SqlTransaction tx,
-        long shipmentId, long objectId, bool fixedList, IReadOnlySet<long>? removedPositions)
+        long shipmentId, long objectId, bool fixedList, IReadOnlySet<long>? removedPositions,
+        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null, string? scopedSql = null)
     {
-        using var cmd = new SqlCommand(ShipmentRemovalSql, conn, tx);
+        using var cmd = new SqlCommand(scopedSql ?? ShipmentRemovalSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         using var reader = cmd.ExecuteReader();
-        return CaptureShipmentRemovalWitness(reader, objectId, fixedList, removedPositions);
+        return CaptureShipmentRemovalWitness(reader, objectId, fixedList, removedPositions, displayedLines);
     }
 
     // Null means Unfix: keep all lines, remove every movement and clear the
     // three fixation fields. A non-null set means remove precisely those rows.
     internal static ShipmentRemovalWitness CaptureShipmentRemovalWitness(DbDataReader reader,
-        long objectId, bool fixedList, IReadOnlySet<long>? removedPositions)
+        long objectId, bool fixedList, IReadOnlySet<long>? removedPositions,
+        IReadOnlyList<ShipmentLineSnapshot>? displayedLines = null)
     {
         if (removedPositions is null && !fixedList || removedPositions is { Count: 0 } ||
             reader.FieldCount != ShipmentHeaderCount || !reader.Read() ||
@@ -401,6 +403,7 @@ public static partial class SqlServerShipments
         var removedMoves = new HashSet<long>();
         var removedLineIds = new List<long>();
         var removedMovementIds = new List<long>();
+        var compared = 0;
         List<SqlWriteValue[]> ReadSurvivors(bool movements)
         {
             if (reader.FieldCount != (movements ? 9 : 8))
@@ -414,6 +417,18 @@ public static partial class SqlServerShipments
                 if (positionId <= 0 || rowId <= previousId)
                     throw new DBConcurrencyException(RemovalMismatch);
                 previousId = rowId;
+                if (!movements && displayedLines is not null)
+                {
+                    if (compared >= displayedLines.Count || reader.IsDBNull(2) || reader.IsDBNull(4) ||
+                        reader.IsDBNull(5) || reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != objectId)
+                        throw new DBConcurrencyException(RemovalMismatch);
+                    var native = new ShipmentLineSnapshot(rowId, positionId, BitConverter.DoubleToInt64Bits(reader.GetDouble(2)),
+                        reader.IsDBNull(3) ? null : reader.GetString(3), SqlInteger.ReadInt64(reader, 5),
+                        SqlInteger.ReadInt64(reader, 4), reader.IsDBNull(7) ? null : reader.GetString(7));
+                    if (native != displayedLines[compared++] ||
+                        (removedPositions?.Contains(positionId) == true && native.Kind is not ("main" or "dop")))
+                        throw new DBConcurrencyException(RemovalMismatch);
+                }
                 var removing = removedPositions is null ? movements : removedPositions.Contains(positionId);
                 if (!removing)
                 {
@@ -438,7 +453,8 @@ public static partial class SqlServerShipments
         }
 
         var lines = ReadSurvivors(movements: false);
-        if (!reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+        if ((displayedLines is not null && compared != displayedLines.Count) || !reader.NextResult())
+            throw new DBConcurrencyException(RemovalMismatch);
         var moves = ReadSurvivors(movements: true);
         if (reader.NextResult() || !fixedList && moves.Count != 0)
             throw new DBConcurrencyException(RemovalMismatch);
@@ -460,9 +476,9 @@ public static partial class SqlServerShipments
     }
 
     private static void RequireShipmentRemovalTerminal(SqlConnection conn, SqlTransaction tx,
-        long shipmentId, ShipmentRemovalWitness expected)
+        long shipmentId, ShipmentRemovalWitness expected, string? scopedSql = null)
     {
-        using var cmd = new SqlCommand(ShipmentRemovalSql + "\n" + ShipmentRemovalAbsenceSql, conn, tx);
+        using var cmd = new SqlCommand((scopedSql ?? ShipmentRemovalSql) + "\n" + ShipmentRemovalAbsenceSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@removed", SqlDbType.Xml).Value = ShipmentRemovalIdsXml(expected);
         using var reader = cmd.ExecuteReader(CommandBehavior.SequentialAccess);

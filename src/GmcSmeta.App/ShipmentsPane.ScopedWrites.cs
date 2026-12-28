@@ -32,6 +32,12 @@ public partial class ShipmentsPane
         ScopedKindEnabled(SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
         Current is { } current && (!current.Fixed || IsEditingFixed);
 
+    private static bool ScopedCanRemoveDraftRows(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj) =>
+        !current.Fixed && current.Lines is > 0 and <= SqlServerShipments.MaxOwnedDraftRemovalLines &&
+        ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind) &&
+        ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
+        ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind);
+
     private void ApplyScopedShipmentPermissions(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj)
     {
         if (_scopedNonce is null) return;
@@ -44,8 +50,9 @@ public partial class ShipmentsPane
         FinishFixedButton.Visibility = IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
         DeleteShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind) &&
             !current.Fixed;
-        // S-01 №20 covers only create/delete/header. Rows, quantities and fixation stay legacy-only.
-        AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = false;
+        // Explicit native draft removal opt-in; add/stock/quantity and fixation are still unavailable.
+        AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;
+        RemoveRowsButton.IsEnabled = ScopedCanRemoveDraftRows(current, obj);
         QtyColumn.IsReadOnly = true;
         FixedCheck.IsEnabled = false;
     }
@@ -73,7 +80,7 @@ public partial class ShipmentsPane
         selectionGeneration == _shipmentSelectionGeneration && ReferenceEquals(_objectSnapshot?.Cursor, basis);
 
     private async Task RunScopedShipmentPrepareAsync(Func<Task<SqlWritePreparedCommand>> prepare,
-        long targetShipmentId, string successMessage)
+        long targetShipmentId, string successMessage, Func<bool>? targetCurrent = null)
     {
         if (!CanStartScopedWrite || _scopedNonce is not { } nonce ||
             _objectSnapshot is not { Cursor: { IsPartial: false } cursor } basis ||
@@ -90,7 +97,8 @@ public partial class ShipmentsPane
         try
         {
             var prepared = await prepare();
-            if (!ScopedVisitCurrent(attachment, load, cursor, selection) || _pendingScopedShipment is not null) return;
+            if (!ScopedVisitCurrent(attachment, load, cursor, selection) || _pendingScopedShipment is not null ||
+                targetCurrent?.Invoke() == false) return;
             var pending = new ScopedShipmentPending(prepared, cursor, targetShipmentId, successMessage);
             _pendingScopedShipment = pending;
             _needsReloadAfterAttach = true;
@@ -100,8 +108,10 @@ public partial class ShipmentsPane
         {
             if (_pendingScopedShipment is null)
             {
-                _needsReloadAfterAttach = false;
+                _needsReloadAfterAttach = targetCurrent is not null;
                 SetStatus(ex.Message);
+                if (_needsReloadAfterAttach && IsLoaded && IsVisible)
+                    await ReloadAsync(preserveStatus: true);
             }
         }
         finally
@@ -158,6 +168,36 @@ public partial class ShipmentsPane
                 _objectId, cursor, current, visibleLines, operation, _scopedShipmentSession);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }, current.Id, "Ведомость удалена.");
+    }
+
+    private async Task RemoveScopedDraftRowsAsync()
+    {
+        if (!CanStartScopedWrite || !RequireSavedHeader() || Current is not { Fixed: false } current ||
+            _scopedNonce is not { } nonce || _objectSnapshot is not { Cursor: { IsPartial: false } cursor } basis ||
+            !ScopedCanRemoveDraftRows(current, basis) || _scopedPublishedPrintLines is not { } visibleLines ||
+            visibleLines.Count != current.Lines) return;
+        var selected = GridSelectionScope.Rows(LinesGrid).OfType<ShipmentPreviewRow>().ToArray();
+        if (!CurrentShipmentSelection(selected) || selected.Length > SqlServerShipments.MaxOwnedDraftRemovalSelection ||
+            selected.Any(row => !row.InShipment || row.WriteEvidence?.Line is null))
+        {
+            SetStatus("Выделите от 1 до 64 доступных строк текущего черновика.");
+            return;
+        }
+        var ids = selected.Select(row => row.PositionId).ToArray();
+        bool CurrentTarget() => Equals(Current, current) &&
+            ReferenceEquals(visibleLines, _scopedPublishedPrintLines) && ReferenceEquals(cursor, _objectSnapshot?.Cursor) &&
+            CurrentShipmentSelection(selected);
+        if (!Ask("Удаление строк",
+            $"Убрать {ids.Length} поз. из ведомости {SqlServerShipments.TitleOf(current.Number)}?\n" +
+            "Смета и складские движения не изменятся.")) return;
+        if (!CanStartScopedWrite || !CurrentTarget() || !RequireSavedHeader()) return;
+        var operation = Guid.NewGuid();
+        await RunScopedShipmentPrepareAsync(async () =>
+        {
+            var command = await SqlServerShipments.PrepareOwnedShipmentRemoveRowsAsync(_connectionString, nonce,
+                _objectId, cursor, current, visibleLines, ids, operation, _scopedShipmentSession);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }, current.Id, $"Убрано {ids.Length} строк одной транзакцией.", CurrentTarget);
     }
 
     private async Task SaveScopedHeaderAsync()
@@ -301,6 +341,9 @@ public partial class ShipmentsPane
             return delete.MatchesReadback(snapshot.Object.Shipments, _scopedShipmentSession, result);
         if (adapter is SqlServerShipments.OwnedShipmentHeader header)
             return header.MatchesReadback(snapshot.Object.Shipments, _scopedShipmentSession, result);
+        if (adapter is SqlServerShipments.OwnedShipmentRemoveRows removed)
+            return snapshot.ShipmentId == pending.TargetShipmentId &&
+                removed.MatchesReadback(snapshot.Object.Shipments, snapshot.PrintLines, _scopedShipmentSession, result);
         return false;
     }
 }

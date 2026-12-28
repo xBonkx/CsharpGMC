@@ -732,14 +732,7 @@ public static partial class SqlServerShipments
             using var batch = new SqlBatch(conn, tx);
             foreach (var positionId in chunk)
             {
-                var delete = ShipmentTargetCommand(
-                    "DELETE sl FROM dbo.shipment_lines sl " +
-                    "JOIN dbo.positions p ON p.id=sl.position_id " +
-                    "JOIN dbo.systems s ON s.id=p.system_id " +
-                    "JOIN dbo.contracts c ON c.id=s.contract_id " +
-                    "WHERE sl.shipment_id=@sid AND sl.position_id=@pid AND c.object_id=@obj " +
-                    "AND c.kind IN (N'main',N'dop')", shipmentId, positionId);
-                delete.Parameters.Add(new SqlParameter("@obj", SqlDbType.BigInt) { Value = objectId });
+                var delete = ShipmentRemoveLineCommand(shipmentId, positionId, objectId);
                 batch.BatchCommands.Add(delete);
                 if (fixedList)
                     batch.BatchCommands.Add(ShipmentTargetCommand(
@@ -765,6 +758,23 @@ public static partial class SqlServerShipments
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
+    }
+
+    private static SqlBatchCommand ShipmentRemoveLineCommand(long shipmentId, long positionId, long objectId,
+        long? expectedLineId = null)
+    {
+        var delete = ShipmentTargetCommand(
+            "DELETE sl FROM dbo.shipment_lines sl " + (expectedLineId.HasValue ? "WITH (ROWLOCK) " : "") +
+            "JOIN dbo.positions p ON p.id=sl.position_id " +
+            "JOIN dbo.systems s ON s.id=p.system_id " +
+            "JOIN dbo.contracts c ON c.id=s.contract_id " +
+            "WHERE sl.shipment_id=@sid AND sl.position_id=@pid AND c.object_id=@obj " +
+            "AND c.kind IN (N'main',N'dop')" + (expectedLineId.HasValue ? " AND sl.id=@line OPTION(FORCE ORDER,LOOP JOIN)" : ""),
+            shipmentId, positionId);
+        delete.Parameters.Add(new SqlParameter("@obj", SqlDbType.BigInt) { Value = objectId });
+        if (expectedLineId.HasValue)
+            delete.Parameters.Add(new SqlParameter("@line", SqlDbType.BigInt) { Value = expectedLineId.Value });
+        return delete;
     }
 
     /// <summary>Провести ведомость (shipments.fix): каждая строка становится «выдано на объект».</summary>

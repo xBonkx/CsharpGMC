@@ -255,7 +255,7 @@ public sealed class ShipmentOwnedCommandTests
     }
 
     [Fact]
-    public void ScopedPaneRoutesOnlySixHeaderOperationsAndKeepsRowsLegacyOnly()
+    public void ScopedPaneRoutesOnlyReviewedHeaderAndExplicitDraftRemoval()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ShipmentsPane.ScopedWrites.cs")))
@@ -275,7 +275,12 @@ public sealed class ShipmentOwnedCommandTests
         Assert.Contains("ExecutePrepared(_connectionString, pending.Command)", scoped);
         Assert.Contains("ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent)", scoped);
         Assert.Contains("VerifyScopedShipmentReadback(scopedPending, snapshot)", loading);
-        Assert.Contains("AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = false;", scoped);
+        Assert.Contains("AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;", scoped);
+        Assert.Contains("RemoveRowsButton.IsEnabled = ScopedCanRemoveDraftRows(current, obj);", scoped);
+        Assert.Contains("if (_scopedNonce is not null) { await RemoveScopedDraftRowsAsync(); return; }", pane);
+        Assert.Contains("PrepareOwnedShipmentRemoveRowsAsync", scoped);
+        Assert.Contains("targetCurrent?.Invoke() == false", scoped);
+        Assert.Contains("removed.MatchesReadback(snapshot.Object.Shipments, snapshot.PrintLines", scoped);
         Assert.Contains("QtyColumn.IsReadOnly = true;", scoped);
         Assert.Contains("FixedCheck.IsEnabled = false;", scoped);
         Assert.Contains("if (_scopedNonce is not null) { await CreateScopedShipmentAsync(); return; }", pane);

@@ -51,6 +51,13 @@ internal static class SqlCatalogPurchaseIndexes
         return CreateRangeSql(table,key);
     }
 
+    internal static string CreateShipmentDraftRemovalRangeSql(int slot)
+    {
+        if(slot<1 || slot>SqlShipmentDraftRemovalRanges.Ranges.Count)throw new ArgumentOutOfRangeException(nameof(slot));
+        var (table,key)=SqlShipmentDraftRemovalRanges.Ranges[slot-1];
+        return CreateRangeSql(table,key);
+    }
+
     private static string CreateRangeSql(string table,string key)
     {
         var name = $"IX_gmc_catalog_{table}_{key}";
