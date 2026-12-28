@@ -131,6 +131,7 @@ public static partial class SqlServerWorkspace
                         "Перенос КП с закупками в корзину не включён в этой установке S-01." : populated ?
                         "Перенос заполненного КП в корзину не включён в этой установке S-01." : NotRegistered);
                 }
+                using var ordinaryDetails=StartupTrace.TraceOrdinaryKpTrashDetails(populated && !procurement && !legacyArea,forWrite:false);
                 return Capture(conn,tx,checkpoint.Cursor,document,owner,forWrite:false,ct,populated,procurement,legacyArea).Original;
             },token);
 
@@ -468,8 +469,11 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Не подтверждён журнал ID корзины.");
             RequireRestoreAdapter(conn, tx);
 
+            bool ordinaryDetail=original.IsPopulated && !original.HasProcurement && !original.HasLegacyArea;
+            using var beforeDetails=StartupTrace.TraceOrdinaryKpTrashDetails(ordinaryDetail,forWrite:true);
             var before = Capture(conn, tx, original.Cursor, original.Id, original.ObjectId, forWrite: true, default,
                 original.IsPopulated, original.HasProcurement, original.HasLegacyArea);
+            beforeDetails?.Dispose();
             RequireUnchanged(before.Original);
             var payload = original.HasProcurement || original.HasLegacyArea ?
                 SqlServerTrash.MarkReviewedKpPayload(before.Dump,this,original.HasLegacyArea) : before.Dump;
@@ -478,8 +482,10 @@ public static partial class SqlServerWorkspace
                 original.Title, original.ObjectName, before.Dump);
             // The trash insert's triggers must not change the root or introduce
             // data that this deliberately no-cascade command cannot restore.
+            using var recaptureDetails=StartupTrace.TraceOrdinaryKpTrashDetails(ordinaryDetail,forWrite:true);
             RequireUnchanged(Capture(conn, tx, original.Cursor, original.Id, original.ObjectId,
                 forWrite: true, default, original.IsPopulated, original.HasProcurement,original.HasLegacyArea).Original);
+            recaptureDetails?.Dispose();
             if (original.IsPopulated)
             {
                 long[] Ids(string table) => ((List<Dictionary<string,object?>>)before.Dump[table]!).Select(row =>

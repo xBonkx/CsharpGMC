@@ -218,19 +218,30 @@ public static partial class SqlServerTrash
         bool allowStageAgreement = false, string? emptyRestSource = null, bool populatedCapture = false,
         bool procurementCapture = false, bool legacyAreaCapture = false)
     {
-        if (!allowStage) SqlServerWorkspace.RequireDeletionScope(conn, tx, contractId, wholeObject: false,
-            expectedObjectId: expectedObjectId, typedDependency: populatedCapture);
+        if (!allowStage)
+            using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_deletion_scope"))
+                SqlServerWorkspace.RequireDeletionScope(conn, tx, contractId, wholeObject: false,
+                    expectedObjectId: expectedObjectId, typedDependency: populatedCapture);
+        using var dumpTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_dump_tables");
         var dump = DumpContracts(conn, tx, new List<long> { contractId });
+        dumpTiming?.Dispose();
         if (emptyRestSource is not null) dump.Add(TrashRestoreSafety.EmptyRestMarker, emptyRestSource);
         // Do not allow irreversible loss that the current restore cannot recover.
+        using var validationTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_validate_snapshot");
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         if (emptyRestSource is not null) TrashRestoreSafety.ValidateEmptyRestSnapshot(snapshot, emptyRestSource);
         else if (populatedCapture) TrashRestoreSafety.ValidatePopulatedKpCapture(snapshot, procurementCapture,
             legacyArea:legacyAreaCapture);
         else TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage, allowStageAgreement);
-        if (!allowStage) RequireRestorableKpPositionMetadata(snapshot);
-        ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
-        if (checkExternal) RequireNoExternalDependencies(conn, tx, snapshot);
+        validationTiming?.Dispose();
+        if (!allowStage)
+            using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_remap_metadata"))
+                RequireRestorableKpPositionMetadata(snapshot);
+        using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_source_links"))
+            ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
+        if (checkExternal)
+            using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_external_dependencies"))
+                RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;
     }
 
@@ -244,6 +255,7 @@ public static partial class SqlServerTrash
         IReadOnlyList<long> contractIds)
     {
         var dump = new Dictionary<string, object?>();
+        using var treeTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_dump_tree");
         dump["contracts"] = DumpRows(conn, tx, "contracts", contractIds, "id");
         var systems = DumpRows(conn, tx, "systems", contractIds, "contract_id");
         dump["systems"] = systems;
@@ -251,6 +263,8 @@ public static partial class SqlServerTrash
         var positions = DumpRows(conn, tx, "positions", systemIds, "system_id");
         dump["positions"] = positions;
         var positionIds = positions.Select(row => RequiredId(row, "id")).ToArray();
+        treeTiming?.Dispose();
+        using var dependentTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_dump_dependents");
         dump["procurement"] = DumpRows(conn, tx, "procurement", positionIds, "position_id");
         dump["movements"] = DumpRows(conn, tx, "movements", positionIds, "position_id");
         var acts = DumpRows(conn, tx, "acts", contractIds, "contract_id");

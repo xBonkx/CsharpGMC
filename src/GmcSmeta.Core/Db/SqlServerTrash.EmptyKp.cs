@@ -57,9 +57,12 @@ public static partial class SqlServerTrash
     {
         var dump = BuildContractDump(conn, tx, document, allowStage: false, expectedObjectId: owner,
             populatedCapture: true, procurementCapture: withProcurement, legacyAreaCapture:legacyArea);
+        using var shapeTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_retired_shape");
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         rows = RequirePopulatedKpPayload(snapshot, document, owner, withProcurement,legacyArea:legacyArea);
-        RequireOrdinaryForgetColumns(conn, tx, snapshot, withProcurement);
+        shapeTiming?.Dispose();
+        using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_schema_columns"))
+            RequireOrdinaryForgetColumns(conn, tx, snapshot, withProcurement);
         return dump;
     }
 

@@ -341,11 +341,14 @@ internal static partial class SqlKpCopyUndoSql
         cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(document);
         if (procurement is not null) BindProcurement(cmd, procurement);
         using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var physicalTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("tree_physical_edges");
         try { cmd.ExecuteNonQuery(); }
         catch (SqlException ex) when (procurement is not null && ex.Number==51007)
         { throw new SqlWriteDependencyException("Не подтверждены точные закупки и входящие связи удаляемого КП."); }
-        RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,
-            requireSchema:false,token:token,snapshotPreview:preview);
+        physicalTiming?.Dispose();
+        using (StartupTrace.MeasureOrdinaryKpTrashDetail("tree_semantic_edges"))
+            RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,
+                requireSchema:false,token:token,snapshotPreview:preview);
     }
 
     // One NO ACTION delete per table, with explicit mapped rows only. A
