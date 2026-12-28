@@ -22,6 +22,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
 {
     private const string NewSectionFlag="GMC_INPUT_EXCEL_NEW_SECTION_MANIFEST";
     private sealed record NewSectionCatalog(long Count,string RetainedHash,long? Id,string? Raw,long[] Collateral);
+    private sealed record NewSectionRow(long? KnownCatalog,string Name,string Unit,int SourceRow,decimal Qty,decimal Sale,decimal Purchase,string Note,int ParentOrdinal=0);
     private static int RunGenuineNewSection(string manifestPath)
     {
         Application? app=null;MainWindow? window=null;string phase="preflight";string? marker=null;
@@ -50,16 +51,38 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             string retainedName=Text(b,"RetainedName"),retainedUnit=Text(b,"RetainedUnit"),newName=Text(b,"NewName"),newUnit=Text(b,"NewUnit"),retainedSection=Text(b,"RetainedSection"),newSection=Text(b,"NewSection");
             Need(newName=="S01 QA A1017 new key "+db[^12..]&&newUnit=="шт"&&retainedSection=="S01 QA A1017 retained"&&newSection=="S01 QA A1017 new"&&Text(b,"Sheet")=="R45-A1017"&&
                 b.GetProperty("Document").GetInt32()==Document&&b.GetProperty("Owner").GetInt32()==Owner&&Hash(retainedName)=="9242689408BAEF150D9FE81F83B7C39BD54E2A48A1F14D4A3E09A987F667FD3F"&&Hash(retainedUnit)==UnitHash,"wrong exact workbook/native names");
+            bool families=b.TryGetProperty("FamilyScenario",out var shape)&&shape.GetBoolean();
+            // Same actual dialog/owner/history route; the family variant uses two
+            // independently known root keys and one absent shared component key.
+            string rootName1=families?Text(b,"FirstRootName"):"",rootUnit1=families?Text(b,"FirstRootUnit"):"";
+            string rootName2=families?Text(b,"SecondRootName"):"",rootUnit2=families?Text(b,"SecondRootUnit"):"";
+            if(families)Need(Hash(rootName1)==AppendNameHash&&Hash(rootName2)=="4A627C944EAB6AC6150FBED6AF813882D423C9E9B89F70A54AE44FC525917E4C"&&
+                new[]{Catalog.Key(rootName1,rootUnit1),Catalog.Key(rootName2,rootUnit2),Catalog.Key(newName,newUnit)}.Distinct().Count()==3,"exact distinct catalog family keys differ");
+            NewSectionRow[] newRows=families?
+                [new(1,rootName1,rootUnit1,5,3m,12m,5m,"qa-a1017-root-a"),new(null,newName,newUnit,6,2m,0m,7m,"qa-a1017-child-a",1),
+                 new(4,rootName2,rootUnit2,7,4m,17m,6m,"qa-a1017-root-b"),new(null,newName,newUnit,8,1m,0m,8m,"qa-a1017-child-b",3)] :
+                [new(null,newName,newUnit,5,3m,12m,5m,"qa-a1017-new")];
+            int appendedCount=newRows.Length;int[]? parents=families?[0,1,0,3]:null;
+            decimal materialsDelta=newRows.Sum(r=>r.Qty*r.Sale);
             (string Path,string Fingerprint,ExcelImportBlock Block) Workbook(bool repeat)
             {
                 var f=b.GetProperty(repeat?"Repeat":"Initial");string path=Text(f,"Path"),sha=Text(f,"Sha256");
                 Need(path==Path.Combine(folder,repeat?"repeat-new-section.xlsx":"initial-retained.xlsx")&&Regex.IsMatch(sha,@"\A[0-9A-F]{64}\z")&&f.GetProperty("Length").GetInt64()==new FileInfo(path).Length,"wrong workbook identity");
                 var (fingerprint,parsed)=ExcelWorkbookReader.ReadWithFingerprint(path,default);var block=parsed.Blocks.Single();
                 Need(fingerprint.Equals(sha,StringComparison.OrdinalIgnoreCase)&&block is {Sheet:"R45-A1017",Ok:true,HasUnusableFormulaCache:false,HasWork:false}&&block.Warnings.Count==0&&
-                    block.PositionCount==(repeat?2:1)&&block.Sections.Count==(repeat?2:1)&&block.MaterialSum==(repeat?52m:16m)&&block.Sections[0].Name==retainedSection&&(!repeat||block.Sections[1].Name==newSection),"wrong exact parsed workbook blocks");
-                var rows=ExcelExistingUpdatePlan.Flatten([block]);Need(rows.Count==(repeat?2:1)&&rows[0] is {SourceRow:3,ParentOrdinal:null,Quantity:2m,Price:8m,PurchasePrice:3m,Note:"qa-a1017-original"}&&rows[0].Name==retainedName&&rows[0].Unit==retainedUnit&&rows[0].SectionPath==retainedSection&&
-                    (!repeat||rows[1] is {SourceRow:5,ParentOrdinal:null,Quantity:3m,Price:12m,PurchasePrice:5m,Note:"qa-a1017-new"}&&rows[1].Name==newName&&rows[1].Unit==newUnit&&rows[1].SectionPath==newSection)&&
-                    block.Sections.SelectMany(s=>s.Positions).All(p=>p.Children.Count==0&&p.Extra.Count==0),"exact ordinary repeated source row differs");
+                    block.PositionCount==(repeat?1+appendedCount:1)&&block.Sections.Count==(repeat?2:1)&&block.MaterialSum==(repeat?16m+materialsDelta:16m)&&block.Sections[0].Name==retainedSection&&(!repeat||block.Sections[1].Name==newSection),"wrong exact parsed workbook blocks");
+                var rows=ExcelExistingUpdatePlan.Flatten([block]);Need(rows.Count==(repeat?1+appendedCount:1)&&rows[0] is {SourceRow:3,ParentOrdinal:null,Quantity:2m,Price:8m,PurchasePrice:3m,Note:"qa-a1017-original"}&&rows[0].Name==retainedName&&rows[0].Unit==retainedUnit&&rows[0].SectionPath==retainedSection,"exact retained source row differs");
+                if(repeat)
+                {
+                    var layout=SqlExcelAppendCommand.DescribeFamilies(new ExcelImportBlock{Sections={block.Sections[1]}});
+                    Need(layout.Rows==appendedCount&&layout.Components==(families?2:0)&&(parents is null?layout.ParentOrdinals is null:layout.ParentOrdinals!.SequenceEqual(parents)),"exact new physical family parent map differs");
+                    for(int i=0;i<newRows.Length;i++)
+                    {
+                        var e=newRows[i];var r=rows[i+1];var parent=e.ParentOrdinal==0?null:rows[e.ParentOrdinal];
+                        Need(r.SourceRow==e.SourceRow&&r.ParentOrdinal==parent?.Ordinal&&r.ParentName==(parent?.Name??"")&&r.Name==e.Name&&r.Unit==e.Unit&&r.SectionPath==newSection&&r.Quantity==e.Qty&&r.Price==e.Sale&&r.PurchasePrice==e.Purchase&&r.Note==e.Note,"exact parsed new row differs: "+e.SourceRow);
+                    }
+                }
+                Need(block.Sections.SelectMany(s=>s.Positions).All(p=>p.Extra.Count==0&&p.Children.All(c=>c.Children.Count==0&&c.Extra.Count==0)),"unexpected source metadata/deep family");
                 return(path,fingerprint,block);
             }
             var initialFile=Workbook(false);var repeatFile=Workbook(true);Need(initialFile.Fingerprint!=repeatFile.Fingerprint,"repeat workbook must differ");
@@ -69,6 +92,12 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 doc.ObjectId==Owner&&doc.LegalIdentity?.AgreementId is null&&lease.Cursor.ProtocolEpoch==epoch&&JournalCount(cs,nonce)==0,"pristine exact native owner required");
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var cmd=new SqlCommand("SELECT name,unit,[key] FROM dbo.catalog_items WHERE id=2",conn))using(var r=cmd.ExecuteReader())
                 Need(r.Read()&&r.GetString(0)==retainedName&&r.GetString(1)==retainedUnit&&r.GetString(2)==Catalog.Key(retainedName,retainedUnit)&&!r.Read(),"exact existing catalog witness differs");
+            if(families)
+            {
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var cmd=new SqlCommand("SELECT id,name,unit,[key] FROM dbo.catalog_items WHERE id IN (1,4) ORDER BY id",conn);using var r=cmd.ExecuteReader();
+                Need(r.Read()&&SqlInteger.ReadInt64(r,0)==1&&r.GetString(1)==rootName1&&r.GetString(2)==rootUnit1&&r.GetString(3)==Catalog.Key(rootName1,rootUnit1)&&
+                    r.Read()&&SqlInteger.ReadInt64(r,0)==4&&r.GetString(1)==rootName2&&r.GetString(2)==rootUnit2&&r.GetString(3)==Catalog.Key(rootName2,rootUnit2)&&!r.Read(),"exact two existing root catalog witnesses differ");
+            }
             _=ReadMixedCatalog(cs,nonce);string newKey=Catalog.Key(newName,newUnit);
             NewSectionCatalog CatalogFrame()
             {
@@ -148,8 +177,8 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 if(stage==1){preview=Application.Current.Windows.OfType<ExcelExistingUpdatePreviewWindow>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,window));if(preview is null)return;stage=2;Click(Field<Button>(preview,"_compare"));return;}
                 if(stage==2&&preview is not null&&!Field<bool>(preview,"_busy")&&Member(preview,"_scopedResult") is SqlServerExcelExistingUpdate.ScopedSpecificationPreview comparison)
                 {
-                    var packet=comparison.NewSection;Need(comparison.Mapping is null&&comparison.ApplyEvidence is null&&packet is {SupportsOwnHistory:true,AddsExistingRoot:false,SectionRows:1,ChangedQuantities:0,UnchangedRows:1}&&packet.SpecFileHash==repeatFile.Fingerprint&&packet.NewCatalogNotice.Trim()=="Новых наименований в общем справочнике: 1. После отмены импорта они останутся в справочнике.","actual retained/new key packet refused: "+comparison.ApplyUnavailableReason);
-                    var diffs=comparison.Differences.Where(x=>x.Source is not null).ToArray();Need(diffs.Length==2,"actual comparison did not publish exactly two Excel rows");
+                    var packet=comparison.NewSection;Need(comparison.Mapping is null&&comparison.ApplyEvidence is null&&packet is {SupportsOwnHistory:true,AddsExistingRoot:false,ChangedQuantities:0,UnchangedRows:1}&&packet.SectionRows==appendedCount&&packet.ComponentRows==(families?2:0)&&packet.SpecFileHash==repeatFile.Fingerprint&&packet.NewCatalogNotice.Trim()=="Новых наименований в общем справочнике: 1. После отмены импорта они останутся в справочнике.","actual retained/new key packet refused: "+comparison.ApplyUnavailableReason);
+                    var diffs=comparison.Differences.Where(x=>x.Source is not null).ToArray();Need(diffs.Length==1+appendedCount,"actual comparison did not publish every Excel row");
                     var rows=ExcelExistingUpdatePlan.Flatten([repeatFile.Block]);var retained=diffs.Single(x=>x.Existing?.Id==retainedId);var old=retained.Existing!;var incoming=retained.Source!;
                     // IsExactOrdinaryPreservedSource is the different/manual-value retention predicate,
                     // not the unchanged literal-row proof. An identical ordinary row must instead
@@ -158,7 +187,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                         old is {ParentId:null,ParentName:"",HasChildren:false,AreaMember:false,HasDependencies:false,HasSignedAct:false,IsImported:true,SourceRow:3}&&old.SystemId==retainedSystem&&old.SectionPath==retainedSection&&old.ExtraJson==retainedExtra&&
                         old.Name==retainedName&&old.Unit==retainedUnit&&old.Number==incoming.Number&&old.Quantity==2m&&old.Price==8m&&old.PurchasePrice==3m&&old.WorkPrice==incoming.WorkPrice&&old.Note=="qa-a1017-original"&&old.Formulas is "" or "{}",
                         "actual unchanged literal row/native provenance differs: kind="+retained.Kind+" action="+retained.Action);
-                    var added=diffs.Single(x=>x.Existing is null);Need(added is {Kind:ExcelExistingChangeKind.Added,Action:ExcelExistingAction.Skip,SafeToApply:false,ScopedApplyAllowed:false}&&added.Source==rows[1],"actual independently new section row differs");
+                    var added=diffs.Where(x=>x.Existing is null).OrderBy(x=>x.Source!.Ordinal).ToArray();Need(added.Length==appendedCount&&added.All(x=>x is {Kind:ExcelExistingChangeKind.Added,Action:ExcelExistingAction.Skip,SafeToApply:false,ScopedApplyAllowed:false})&&added.Select(x=>x.Source!).SequenceEqual(rows.Skip(1)),"actual independently new section physical rows/parents differ");
                     Need(packet!.Intent.Changes.Count==1&&packet.Intent.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.Contract,Document,"excel_append_operation"),"unexpected typed operation: not one owner append intent");
                     Need(Field<DataGrid>(preview,"_grid").IsReadOnly&&Field<Button>(preview,"_confirm").IsEnabled,"actual read-only typed append confirmation unavailable");
                     Need(JournalCount(cs,nonce)==1&&CatalogFrame() is {Count:5079,Id:null,RetainedHash:CatalogHash},"catalog absence/initial journal changed before confirmation");
@@ -169,9 +198,9 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             SqlExcelAppendCommand.SectionProof? previous=null;long? catalogId=null;string? catalogRaw=null;long audit=0;string? auditDigest=null;var allSections=new HashSet<long>();var allPositions=new HashSet<long>();
             void CheckHistory((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int j,bool inserted)
             {
-                var durable=NextJournal(j);var result=Decode(step.Command.Intent,durable);Need(step.Command.Adapter is SqlExcelAppendCommand {SupportsOwnHistory:true,AddsExistingRoot:false,SectionRows:1,ChangedQuantities:0,UnchangedRows:1} cmd&&cmd.RemovesSection!=inserted&&cmd.SpecFileHash==repeatFile.Fingerprint&&SqlWriteReceipt.IsConfirmed(session,step.Command.Intent,step.Result)&&step.Result.Receipt!.GeneratedIdentity!.SequenceEqual(durable.Generated),"actual own repeated packet/durable receipt differs");
-                var proof=SqlExcelAppendCommand.UnpackSection(durable.Generated,new SqlWriteGeneratedIds.RequestIdentity(step.Command.Intent),nonce,2,[1]);long sy=proof.Ids[0],pid=proof.Ids[1];
-                if(inserted){Need(allSections.Add(sy)&&allPositions.Add(pid)&&sy!=retainedSystem&&pid!=retainedId,"Redo reused generated row IDs");previous=proof;}
+                var durable=NextJournal(j);var result=Decode(step.Command.Intent,durable);Need(step.Command.Adapter is SqlExcelAppendCommand {SupportsOwnHistory:true,AddsExistingRoot:false,ChangedQuantities:0,UnchangedRows:1} cmd&&cmd.SectionRows==appendedCount&&cmd.ComponentRows==(families?2:0)&&cmd.RemovesSection!=inserted&&cmd.SpecFileHash==repeatFile.Fingerprint&&SqlWriteReceipt.IsConfirmed(session,step.Command.Intent,step.Result)&&step.Result.Receipt!.GeneratedIdentity!.SequenceEqual(durable.Generated),"actual own repeated packet/durable receipt differs");
+                var proof=SqlExcelAppendCommand.UnpackSection(durable.Generated,new SqlWriteGeneratedIds.RequestIdentity(step.Command.Intent),nonce,1+appendedCount,[appendedCount],parents);long sy=proof.Ids[0];long[] pids=proof.Ids[1..];
+                if(inserted){Need(allSections.Add(sy)&&sy!=retainedSystem&&pids.All(pid=>pid!=retainedId&&allPositions.Add(pid)),"Redo reused generated row IDs");previous=proof;}
                 else Need(previous is not null&&previous.Ids.SequenceEqual(proof.Ids)&&previous.Graph==proof.Graph,"Undo did not reverse exact own generated graph");
                 if(audit==0){audit=proof.Audit;auditDigest=proof.AuditDigest;}Need(audit==proof.Audit&&auditDigest==proof.AuditDigest,"own imported audit/created catalog proof changed");
                 var currentCatalog=CatalogFrame();Need(currentCatalog is {Count:5080,RetainedHash:CatalogHash,Id:>0,Raw:not null}&&currentCatalog.Collateral.SequenceEqual(originalCatalog.Collateral),"catalog not exactly one new key or stock/legal collateral changed");
@@ -179,18 +208,23 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 var actual=ReadImage(cs,nonce);Need(imported.All(x=>actual.TryGetValue(x.Key,out var v)&&v.Equals(x.Value)),"retained original row/metadata/owner changed");var extra=actual.Keys.Where(k=>!imported.ContainsKey(k)).ToArray();
                 if(inserted)
                 {
-                    Need(extra.Any(k=>k.Table=="s")&&extra.Any(k=>k.Table=="p")&&extra.All(k=>(k.Table=="s"&&k.Id==sy)||(k.Table=="p"&&k.Id==pid)),"wrong native new-section identities");
-                    SqlWriteValue V(string f)=>actual[("p",pid,f)];string raw=(string)V("extra_json").Value!;var json=JsonNode.Parse(raw)!;
-                    Need(actual[("s",sy,"name")].MatchesNative(newSection)&&actual[("s",sy,"order")].MatchesNative(proof.Order)&&V("system_id").MatchesNative(sy)&&V("parent_id").Value is null&&V("catalog_item_id").MatchesNative(catalogId)&&V("source_row").MatchesNative(5L)&&
-                        V("name").MatchesNative(newName)&&V("unit").MatchesNative(newUnit)&&V("qty").MatchesNative(3d)&&V("price").MatchesNative(12d)&&V("purchase_price").MatchesNative(5d)&&V("note").MatchesNative("qa-a1017-new")&&ExcelSourceIdentity.Valid(raw)&&ExcelSourceIdentity.FirstName(raw)==newName&&json["excel_imported_qty"]?.GetValue<string>()=="3"&&
-                        new[]{"qa_proc","qa_links","qa_acts","qa_movements","qa_shipments"}.All(f=>V(f).MatchesNative(0L)),"native generated key/row/provenance/relationship differs");
+                    Need(extra.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().SequenceEqual([sy])&&extra.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Order().SequenceEqual(pids.Order())&&extra.All(k=>k.Table is "s" or "p"),"wrong native new-section identities");
+                    Need(actual[("s",sy,"name")].MatchesNative(newSection)&&actual[("s",sy,"order")].MatchesNative(proof.Order),"wrong native new section/order");
+                    for(int i=0;i<newRows.Length;i++)
+                    {
+                        var e=newRows[i];long pid=pids[i];SqlWriteValue V(string f)=>actual[("p",pid,f)];string raw=(string)V("extra_json").Value!;var json=JsonNode.Parse(raw)!;
+                        long? parent=e.ParentOrdinal==0?null:pids[e.ParentOrdinal-1];
+                        Need(V("system_id").MatchesNative(sy)&&V("parent_id").MatchesNative(parent)&&V("catalog_item_id").MatchesNative(e.KnownCatalog??catalogId)&&V("source_row").MatchesNative((long)e.SourceRow)&&
+                            V("name").MatchesNative(e.Name)&&V("unit").MatchesNative(e.Unit)&&V("qty").MatchesNative((double)e.Qty)&&V("price").MatchesNative((double)e.Sale)&&V("purchase_price").MatchesNative((double)e.Purchase)&&V("note").MatchesNative(e.Note)&&ExcelSourceIdentity.Valid(raw)&&ExcelSourceIdentity.FirstName(raw)==e.Name&&json["excel_imported_qty"]?.GetValue<string>()==e.Qty.ToString(System.Globalization.CultureInfo.InvariantCulture)&&
+                            new[]{"qa_proc","qa_links","qa_acts","qa_movements","qa_shipments"}.All(f=>V(f).MatchesNative(0L)),"native generated key/row/provenance/relationship differs: "+e.SourceRow);
+                    }
                 }
                 else Need(extra.Length==0,"own Undo left generated section or row");
-                Need(Shown().Systems==(inserted?22:21)&&Shown().Positions==(inserted?49:48)&&Shown().Totals.Materials==importedTotals.Materials+(inserted?36m:0m)&&Shown().PositionsInOrder.Any(p=>p.Id==pid)==inserted,"visible exact new-section/Undo projection differs");
+                Need(Shown().Systems==(inserted?22:21)&&Shown().Positions==(inserted?48+appendedCount:48)&&Shown().Totals.Materials==importedTotals.Materials+(inserted?materialsDelta:0m)&&pids.All(pid=>Shown().PositionsInOrder.Any(p=>p.Id==pid)==inserted),"visible exact new-section/Undo projection differs");
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
                 {SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);var native=EstimateReader.LoadSqlAsync(conn,Document,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();Need(native.Totals==Shown().Totals&&native.Systems==Shown().Systems&&native.Positions==Shown().Positions,"canonical native/visible sums or structure differ");tx.Commit();}
                 var labels=EstimateView.FormatEstimateMoneyLabels(Shown(),provisional:false);Need(Named<TextBlock>(page,"MaterialsText").Text==labels.Materials&&Named<TextBlock>(page,"TotalText").Text==labels.Total,"visible canonical sums differ");
-                Console.WriteLine($"A1017_FRAME journal={j} inserted={inserted} section={sy} position={pid} retained_catalog={catalogId} old_source_exact=true audit={audit}");
+                Console.WriteLine($"A1017_FRAME journal={j} inserted={inserted} section={sy} positions={string.Join(",",pids)} retained_catalog={catalogId} old_source_exact=true audit={audit}");
             }
             CheckHistory(History("_scopedUndo").Single(),2,true);
             void Inverse(bool undo,int j)
@@ -198,8 +232,8 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 Click(Named<Button>(page,undo?"UndoButton":"RedoButton"));Program.PumpUntil(()=>Idle()&&History(undo?"_scopedUndo":"_scopedRedo").Length==0&&History(undo?"_scopedRedo":"_scopedUndo").Length==1,"actual own repeated new-section inverse");
                 CheckHistory(History(undo?"_scopedRedo":"_scopedUndo").Single(),j,!undo);
             }
-            Inverse(true,3);Inverse(false,4);Inverse(true,5);Need(allSections.Count==2&&allPositions.Count==2&&seen.Count==5&&CatalogFrame().Id==catalogId&&JournalCount(cs,nonce)==5,"final exact own history differs");
-            Console.WriteLine($"A1017 PASS journal=5 initial={retainedId} retained_catalog={catalogId} new_sections={string.Join(",",allSections)} new_positions={string.Join(",",allPositions)} exact_unchanged_source=true exact_new_key_retained=true own_undo_redo_undo=true");return 0;
+            Inverse(true,3);Inverse(false,4);Inverse(true,5);Need(allSections.Count==2&&allPositions.Count==2*appendedCount&&seen.Count==5&&CatalogFrame().Id==catalogId&&JournalCount(cs,nonce)==5,"final exact own history differs");
+            Console.WriteLine($"A1017 PASS journal=5 families={families} physical_rows={appendedCount} initial={retainedId} retained_catalog={catalogId} new_sections={string.Join(",",allSections)} new_positions={string.Join(",",allPositions)} exact_unchanged_source=true exact_new_key_retained=true own_undo_redo_undo=true");return 0;
         }
         catch(Exception ex){Console.Error.WriteLine($"A1017 RED phase={phase}; no replay: "+ex);if(marker is not null&&File.Exists(marker))Environment.Exit(1);return 1;}
         finally{window?.Close();app?.Shutdown();}
