@@ -188,7 +188,11 @@ public partial class EstimateView
     // material-only cell). Every selector still owns its full members.
     private bool SummaryGroupLaneScalarSource(SummaryRow row,string field,ScopedCells numbers,ScopedCells kp,CostSummaryData data)
     {
-        if(_doc.CompanyId is not null || _summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
+        if(_doc.CompanyId is not null)
+            return _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered &&
+                ReferenceEquals(data,_costSummaryData) && ReferenceEquals(numbers,_scopedSummaryNumbers) &&
+                ReferenceEquals(kp,_scopedCells) && CurrentCompanyWorkRoot(row,field) is not null;
+        if(_summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
             _summaryMode=="sup" && (field is not ("price" or "purchase_price") ||
                 SummarySupplierScalarLeaf(row,field=="price"?"m_uprice":"m_ucost") is not {IsProcurementAbsent:true}) ||
             row is not {Kind:"pos",IsTransport:false,HasKids:false,IsFact:false,SupplierGroupKey:null,MemberIds:[var id]} ||
@@ -214,7 +218,8 @@ public partial class EstimateView
     // input, preview, recovery token and (if settled) own receipt.
     private CostGroupReservation[]? SummaryGroupScalarPrefix(ScopedCellBurst burst,bool confirmed=false)
     {
-        if(_doc.CompanyId is not null || _summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
+        if(_summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
+            _doc.CompanyId is not null && (_summaryMode!="kp" || _summarySort!="kp") ||
             burst is not {GroupLane:null,CostTabOwner:not null,Arrival:null,CompanyRows:null,StageSnapshot:null,
                 PurchasePair:null,FinancialRootBasis:null,LinkedPriceSeries:null,AddressedPurchaseLane:false,CrossNotesJoined:false} ||
             burst.Accepted.Count is <1 or >=SqlWriteQueueMode.MaxPendingCommands || !burst.Preparation.IsCompletedSuccessfully ||
@@ -248,6 +253,10 @@ public partial class EstimateView
         lease.Count==burst.Accepted.Count && InputVisitCurrent(lease) &&
         CanContinueInputReadback(lease.Request,lease.Read,burst) && ExactSummaryGroupPromotionPrefix(burst);
 
+    private bool CompanySummarySystemGroup(CostGroupKey key,string field,bool markup) =>
+        !markup && key.Mode==SqlCostGroupMode.System && field is ("work_cost" or "work_sell") &&
+        _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered;
+
     private bool SummaryGroupWorkAvailable(SummaryRow row,string column,bool readingOwn=false)
     {
         var key=SummaryGroupKey(row,_summaryMode);var markup=column=="markup";
@@ -278,7 +287,8 @@ public partial class EstimateView
             {
                 // No mutation or new queue on BeginningEdit; only an exact
                 // disjoint selector can consume a positive old reader.
-                if(key is not {Mode:SqlCostGroupMode.System or SqlCostGroupMode.Supplier} || SummaryGroupScalarPrefix(burst,confirmed:readingOwn || !burst.Running) is not {} prior ||
+                if(key is not {Mode:SqlCostGroupMode.System or SqlCostGroupMode.Supplier} ||
+                    _doc.CompanyId is not null && !CompanySummarySystemGroup(key,field,markup) || SummaryGroupScalarPrefix(burst,confirmed:readingOwn || !burst.Running) is not {} prior ||
                     prior.Length>=SqlWriteQueueMode.MaxPendingCommands || row.MemberIds.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-prior.Length ||
                     prior.Any(r=>r.Row is not SummaryRow scalar || !SummaryGroupExcludesPhysical(key,scalar) || row.MemberIds.Contains(r.MemberIds[0])) ||
                     !(readingOwn?CanContinueSummaryGroupPromotion(burst):ScopedCellBurstCurrent(burst,"summary") &&
@@ -287,6 +297,10 @@ public partial class EstimateView
             else
             {
             if(!CostGroupLaneAvailable(burst,"summary",readingOwn) || lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
+            if(_doc.CompanyId is not null && (key is null || lane.Reservations.Any(r=>r.Key is null)) &&
+                (!ScopedSummaryUnfiltered || _summaryMode!="kp" || _summarySort!="kp" ||
+                 key is not null && !CompanySummarySystemGroup(key,field,markup) ||
+                 lane.Reservations.Any(r=>r.Key is not null && !CompanySummarySystemGroup(r.Key,r.Field,r.SummaryMarkup))))return false;
             // Disjoint means full physical selector membership, including an
             // unshown member, not only the selected/visible IDs of the header.
             if(key is null && (!lane.Reservations.All(r=>r.Key is null || SummaryGroupExcludesPhysical(r.Key,row)) ||
@@ -441,7 +455,8 @@ public partial class EstimateView
         burst.Accepted.Count>0 && burst.Next==burst.Accepted.Count && burst.Pending.Count==0 &&
         burst.Preparation.IsCompletedSuccessfully && lane.Reservations.Count>burst.Accepted.Count &&
         lane.Reservations.Skip(burst.Accepted.Count).All(r=>r.RefusedBeforeTicket) &&
-        lane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is not null) &&
+        (lane.Reservations.Take(burst.Accepted.Count).Any(r=>r.Key is not null) ||
+            lane.Mode=="summary" && burst.Accepted.All(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand {IsIndependentCompanySummaryWorkScalar:true})) &&
         ExactGroupWorkReceiptPrefix(burst,burst.Accepted.Count);
 
     // Historical accepted operations retain their actual positive receipts.
@@ -851,6 +866,8 @@ public partial class EstimateView
         if(_scopedCellBurst?.SummaryGroupLane is {} active && key is not null && CostGroupMaterialField(field) &&
             active.Reservations.Any(r=>r.Key==key && (CostGroupMaterialField(r.Field) || r.SummaryMarkup)) &&
             !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input))return false;
+        var companyWorkBefore=_doc.CompanyId is not null && key is null ? CurrentCompanyWorkRoot(edit.Row,field):null;
+        if(_doc.CompanyId is not null && key is null && companyWorkBefore is null)return false;
         var plan=SummaryRatePlan(edit);var session=_scopedSession;var source=SummaryGrid.ItemsSource;
         var filter=_summaryTransportFilterVersion;var baseline=_summaryAggregateBaseline;
         var options=CaptureSummaryProjectionOptions();
@@ -961,7 +978,11 @@ public partial class EstimateView
                 if(shown is null || rows.Count!=edit.MemberIds.Length || rows.Values.Any(r=>r is not
                     {Id:>0,Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} ||
                     field=="purchase_price" && (r.Fact || r.FactPrice is not null) ||
-                    (key is null?r.Id!=edit.Selector.PositionId || r.SystemId!=edit.Selector.SystemId || r.NativeProcurementId is not null:
+                    (key is null?r.Id!=edit.Selector.PositionId || r.SystemId!=edit.Selector.SystemId ||
+                        (number.IsIndependentCompanySummaryWorkScalar ?
+                            companyWorkBefore is null || r.NativeProcurementId!=companyWorkBefore.NativeProcurementId ||
+                            r.Supplier!=companyWorkBefore.Supplier || r.Fact!=companyWorkBefore.Fact || r.FactPrice!=companyWorkBefore.FactPrice :
+                            r.NativeProcurementId is not null):
                         !key.Matches(r.SystemId,r.Name,r.Unit,r.Supplier))))
                     throw new SqlWriteDependencyException("Exact ordinary group money scope changed.");
                 money=money with {GroupLabel=shown};
@@ -1055,6 +1076,12 @@ public partial class EstimateView
                         SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(priorWriters.Append(next),includeOrderedMaterialPrices:true) is not [_] ||
                         dependencies.Any(p=>!next.FollowsOwnedSummaryGroup((SqlPurchasePriceKeyCommand)p.Command.Adapter))))
                         throw new SqlWriteDependencyException("Exact serial group predecessor changed.");
+                    if(lane.Mode=="summary" && result.Command.Adapter is SqlPurchasePriceKeyCommand nextSummary &&
+                        (nextSummary.IsIndependentCompanySummaryWorkScalar ||
+                            prefix.Any(p=>p.Adapter is SqlPurchasePriceKeyCommand {IsIndependentCompanySummaryWorkScalar:true})) &&
+                        SqlPurchasePriceKeyCommand.IndependentSummaryGroupCohorts(prefix.Select(p=>(SqlPurchasePriceKeyCommand)p.Adapter)
+                            .Append(nextSummary),includeOrdinaryScalar:true,includeOrderedMaterialPrices:true) is null)
+                        throw new SqlWriteDependencyException("Exact company Summary scalar/system selection differs.");
                     if(prefix.Any(p=>p.DomainScope.ConflictsWith(result.Command.DomainScope) &&
                         !(serial && materialCohort.Any(r=>ReferenceEquals(r.Prepared,p)))))
                         throw new SqlWriteDependencyException("Exact cost group command conflicts with the accepted FIFO.");

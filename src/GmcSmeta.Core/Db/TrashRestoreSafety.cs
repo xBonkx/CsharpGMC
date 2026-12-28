@@ -39,16 +39,22 @@ public static class TrashRestoreSafety
     internal static void ValidateEmptyRestSnapshot(JsonElement root, string source) =>
         ValidateSnapshotCore(root, "contract", allowStage: true, allowStageAgreement: true, emptyRestSource: source);
 
+    internal static void ValidatePopulatedKpCapture(JsonElement root) =>
+        ValidateSnapshotCore(root, "contract", allowStage: false, allowStageAgreement: false,
+            emptyRestSource: null, typedDependency: true);
+
     private static void ValidateSnapshotCore(JsonElement root, string kind, bool allowStage, bool allowStageAgreement,
-        string? emptyRestSource)
+        string? emptyRestSource, bool typedDependency = false)
     {
+        InvalidOperationException Dependency(string message) => typedDependency ?
+            new SqlWriteDependencyException(message) : new InvalidOperationException(message);
         if (root.ValueKind != JsonValueKind.Object || kind is not ("object" or "contract"))
             throw new InvalidDataException("Недопустимый снимок корзины.");
 
         var protectedRows = ProtectedSections.Select(section => (Section: section, Count: Rows(root, section).Count))
             .Where(item => item.Count > 0).ToArray();
         if (protectedRows.Length > 0)
-            throw new InvalidOperationException("Нельзя восстановить связанные данные: " +
+            throw Dependency("Нельзя восстановить связанные данные: " +
                 string.Join("; ", protectedRows.Select(item => $"{ProtectedSectionLabel(item.Section)} — {item.Count}")) +
                 ". Требуется отдельная процедура удаления.");
 
@@ -123,7 +129,7 @@ public static class TrashRestoreSafety
             if ((emptyRestSource is null && !IsFalse(contract, "locked")) ||
                 !TryText(contract, "kind", out var type) || type != "kp" ||
                 (!linkedStage && HasReference(contract, "stage_of")) || (emptyRestSource is null && !IsFalseOrMissing(contract, "stage_rest")))
-                throw new InvalidOperationException("Только незакрытые КП допускаются к восстановлению.");
+                throw Dependency("Только незакрытые КП допускаются к восстановлению.");
             if (kind == "object")
             {
                 MustReference(contract, "object_id", objectIds);
@@ -137,13 +143,13 @@ public static class TrashRestoreSafety
             // stage lifecycle may retain an external agreement ID, with its
             // exact live parent/card checked by the SQL transaction.
             if (HasAnnexNumber(contract) || HasReference(contract, "agreement_id") && !(linkedStage && allowStageAgreement))
-                throw new InvalidOperationException("КП содержит юридическую связь приложения. Требуется отдельная проверка.");
+                throw Dependency("КП содержит юридическую связь приложения. Требуется отдельная проверка.");
             if (HasReference(contract, "agreement_id")) RequirePositiveReference(contract, "agreement_id");
             // Directory records remain in place; SQL validates their existence
             // both before deletion and before restoration, without clearing IDs.
             if (HasReference(contract, "company_id")) RequirePositiveReference(contract, "company_id");
             if (HasReference(contract, "base_contract_id"))
-                throw new InvalidOperationException("Внешние ссылки КП требуют отдельной проверки.");
+                throw Dependency("Внешние ссылки КП требуют отдельной проверки.");
         }
 
         var sourceLinks = Rows(root, "kp_source_links");
@@ -157,7 +163,7 @@ public static class TrashRestoreSafety
             MustReference(link, "base_contract_id", contractIds);
             RequirePositiveReference(link, "object_id");
             if (link.GetProperty("object_id").GetInt64() != contracts[0].GetProperty("object_id").GetInt64())
-                throw new InvalidOperationException("Производный документ принадлежит другому объекту.");
+                throw Dependency("Производный документ принадлежит другому объекту.");
         }
 
         foreach (var system in systems)
@@ -165,7 +171,7 @@ public static class TrashRestoreSafety
             MustReference(system, "contract_id", contractIds);
             OptionalReference(system, "parent_id", systemIds);
             if (!linkedStage && HasReference(system, "stage_sys_src"))
-                throw new InvalidOperationException("Ссылки этапов не проверены.");
+                throw Dependency("Ссылки этапов не проверены.");
         }
 
         foreach (var position in positions)
@@ -175,7 +181,7 @@ public static class TrashRestoreSafety
             foreach (var field in new[] { "catalog_item_id", "supplier_id" })
                 if (HasReference(position, field)) RequirePositiveReference(position, field);
             if (!linkedStage && HasReference(position, "stage_src"))
-                throw new InvalidOperationException("Внешние ссылки позиции требуют проверки.");
+                throw Dependency("Внешние ссылки позиции требуют проверки.");
         }
         // A parent inside the dump is not necessarily owned by the same
         // estimate. Cross-document hierarchy must never be recreated.

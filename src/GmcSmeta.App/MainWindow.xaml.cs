@@ -995,6 +995,12 @@ public partial class MainWindow : Window
             BindOwnedEmptyDopTrash(menu, delete, target, () => Current() && DocumentFileRouteCurrent(dopRoute));
             menu.Items.Add(delete);
         }
+        else if (CanOfferOwnedEmptyKpTrash(target) && _sqlConnectionString is { } kpConnection &&
+            CaptureDocumentFileRoute(kpConnection) is { Nonce: not null } kpRoute)
+        {
+            menu.Items.Add(new Separator());
+            AddKpTrashToMenu(menu, target, target.Positions > 0, () => Current() && DocumentFileRouteCurrent(kpRoute));
+        }
         ContextMenuTarget.OpenRowMenu(button, e, menu);
     }
 
@@ -1747,19 +1753,10 @@ public partial class MainWindow : Window
                 };
                 menu.Items.Add(props);
             }
-            if (menuNonce is not null && SqlRuntimeAdmission.Active && IsEmptyKpTrashCandidate(doc))
+            if (menuNonce is not null && SqlRuntimeAdmission.Active && IsKpTrashCandidate(doc))
             {
                 menu.Items.Add(new Separator());
-                var transfer = ContextMenuIcons.Create("Перенести пустое КП в корзину…", "Trash", false, danger: true);
-                transfer.ToolTip = EmptyKpTrashUnavailable;
-                ToolTipService.SetShowOnDisabled(transfer, true);
-                menu.Items.Add(transfer);
-                menu.Opened += async (_, _) => await EnableProbedEmptyKpTrashAsync(transfer, doc,
-                    () => menu.IsOpen && ValidDocumentTarget());
-                transfer.Click += (_, _) =>
-                {
-                    if (transfer.IsEnabled) RunDocumentCommand(() => _ = RunOwnedEmptyKpTrashAsync(doc, transfer));
-                };
+                AddKpTrashToMenu(menu, doc, doc.Positions > 0, ValidDocumentTarget);
             }
             else if (!doc.IsKpArchived)
             {

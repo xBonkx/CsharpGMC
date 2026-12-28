@@ -71,10 +71,11 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 return true;
             });
 
-    internal static bool EnableEmptyKpTrash(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
-        string deployment, Guid epoch) =>
-        EnableKind(conn, tx, target, deployment, epoch, SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind,
-            (c, t) =>
+    internal static bool EnableKpTrash(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch, bool populated) =>
+        EnableKind(conn, tx, target, deployment, epoch, populated
+            ? SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind
+            : SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind, (c, t) =>
             {
                 // Never activate a move to trash without its typed and already
                 // enabled inverse. The same protected receipt slot is required
@@ -86,7 +87,9 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 if (!SqlWriteProtocolAdmission.IsFixture32Kind(SqlStandaloneTrashRestoreCommand.FixtureKind) ||
                     !Equals(restore.ExecuteScalar(),1))
                     throw new InvalidOperationException("Нет точного допуска восстановления из корзины; манифест не изменён.");
-                SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireActivationPrerequisites(c,t);
+                if (populated)
+                    SqlServerWorkspace.SqlEmptyKpTrashCommand.RequirePopulatedActivationPrerequisites(c,t);
+                else SqlServerWorkspace.SqlEmptyKpTrashCommand.RequireActivationPrerequisites(c,t);
                 return true;
             });
 

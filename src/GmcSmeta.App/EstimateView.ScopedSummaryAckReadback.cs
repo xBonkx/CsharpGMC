@@ -30,7 +30,8 @@ public partial class EstimateView
         Guid epoch,Guid session,CancellationToken token,out HashSet<long> ids,out bool independentlyVerified)
     {
         independentlyVerified=false;
-        if(HasPlainSummaryWorkParents(basis.Cells,basis.Writes) &&
+        if(!basis.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IndependentGroupOwner:not null}) &&
+            HasPlainSummaryWorkParents(basis.Cells,basis.Writes) &&
             ReadCellOriginals(conn,tx,nonce,basis,epoch,token,out ids,out _) is {} plain)return plain;
         ids=[];
         var updates=new Dictionary<(long,string),SqlScopedNumericCell>();
@@ -86,7 +87,9 @@ public partial class EstimateView
         if(mixedMaterials && (oldOwner.CompanyId is not null ||
             !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentMaterialsLaneScalar:true}) ||
             !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryMaterialPriceGroup:true})))return null;
-        if(mixedSummary && (oldOwner.CompanyId is not null || !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true})))return null;
+        if(mixedSummary && (oldOwner.CompanyId is null
+            ? !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true})
+            : !writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsIndependentCompanySummaryWorkScalar:true})))return null;
         if(estimateGroups && (oldOwner.CompanyId is not null || currentIdentity is not {} nativeIdentity ||
             nativeIdentity.Owner!=currentOwner || nativeIdentity.Nonce!=nonce))return null;
         var ids=new HashSet<long>();var allTargets=new Dictionary<SqlWriteTarget,(SqlPurchasePriceKeyCommand Command,SqlWriteAppliedChange Change)>();

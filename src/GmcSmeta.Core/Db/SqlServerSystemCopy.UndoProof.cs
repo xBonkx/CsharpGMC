@@ -70,10 +70,11 @@ internal static partial class SqlKpCopyUndoSql
     // never from a UI/read-only snapshot or once per selected row.
     internal static void RequireSemanticDeletionEdges(SqlConnection conn,SqlTransaction tx,long contract,
         IReadOnlyCollection<long> positions,IReadOnlyCollection<long> systems,bool allowOwnedAreaOrigins,
-        bool requireSchema,CancellationToken token,bool verifyRetiredPositions=false)
+        bool requireSchema,CancellationToken token,bool verifyRetiredPositions=false,bool snapshotPreview=false)
     {
         if(contract<=0 || !ReferenceEquals(tx.Connection,conn) ||
-            tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Serializable) ||
+            (tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Serializable) &&
+                !(snapshotPreview && tx.IsolationLevel==IsolationLevel.Snapshot)) ||
             positions.Count+(long)systems.Count>SqlWriteGeneratedIds.MaxCount ||
             positions.Any(id=>id<=0) || systems.Any(id=>id<=0) ||
             positions.Distinct().Count()!=positions.Count || systems.Distinct().Count()!=systems.Count)

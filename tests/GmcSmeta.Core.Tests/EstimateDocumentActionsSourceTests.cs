@@ -156,13 +156,18 @@ public sealed class EstimateDocumentActionsSourceTests
     public void ScopedEmptyKpTrashChecksStoredCapabilityAndNeverReplaysAnUncertainWrite()
     {
         var menu = Source("EstimateView.DocumentActions.cs");
-        Assert.Contains("EnableProbedEmptyKpTrashAsync(transfer, document", menu);
-        Assert.Contains("RunOwnedEmptyKpTrashAsync(document, transfer)", menu);
+        Assert.Contains("AddKpTrashToMenu(menu, document", menu);
+        Assert.Contains("() => Current() && CanTransferDocument, () => ReferenceEquals(_documentActionsMenu, menu)", menu);
         var tree = Source("MainWindow.xaml.cs");
-        Assert.Contains("EnableProbedEmptyKpTrashAsync(transfer, doc", tree);
-        Assert.Contains("RunOwnedEmptyKpTrashAsync(doc, transfer)", tree);
+        Assert.Contains("AddKpTrashToMenu(menu, doc, doc.Positions > 0, ValidDocumentTarget)", tree);
+        Assert.Contains("AddKpTrashToMenu(menu, target, target.Positions > 0, () => Current() && DocumentFileRouteCurrent(kpRoute))", tree);
         Assert.Contains("RecoverEmptyKpTrashAsync()", Source("MainWindow.Navigation.cs"));
         var flow = Source("MainWindow.EmptyKpTrash.cs");
+        Assert.Contains("await EnableProbedEmptyTrashAsync(item, doc, dop: false,", flow);
+        Assert.Contains("if (!item.IsEnabled || !current()) return;", flow);
+        Assert.Contains("RunReviewedEmptyTrashAsync(doc, dop: false, item)", flow);
+        Assert.Contains("await TrashCommand.CaptureOfferedAsync(", flow);
+        Assert.Contains("Command.Intent.Kind == (Command.Sections > 0 ? TrashCommand.PopulatedFixtureKind : TrashCommand.FixtureKind)", flow);
         var probe = flow.IndexOf("var command = await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop, token: probe.Token)", StringComparison.Ordinal);
         var review = flow.IndexOf("var review = new EmptyTrashMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command, dop)", StringComparison.Ordinal);
         var enabled = flow.IndexOf("item.IsEnabled = true", StringComparison.Ordinal);

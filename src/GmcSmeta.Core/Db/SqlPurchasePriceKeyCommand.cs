@@ -1738,8 +1738,22 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Actual physical Summary leaf, not a one-member synthetic selector. Only
     // the ordinary literal writer can share a system group's disjoint lane.
     internal bool IsIndependentSummaryLaneScalar => IsOrdinaryInputLiteral &&
-        originals[0].Identity.NumericOwner is null && Changes(0).Price.Desired.Value is double &&
-        (IsDirectMaterialsSalePrice || IsDirectMaterialsPurchasePrice || RequiresOwnedSummaryWorkJournalProof);
+        Changes(0).Price.Desired.Value is double &&
+        (originals[0].Identity.NumericOwner is null &&
+            (IsDirectMaterialsSalePrice || IsDirectMaterialsPurchasePrice || RequiresOwnedSummaryWorkJournalProof) ||
+            IsIndependentCompanySummaryWorkScalar);
+
+    // Reuse only the existing owner-bound physical WorkCost/Sell writer;
+    // a company material-price, supplier selector or markup is not a scalar.
+    internal bool IsIndependentCompanySummaryWorkScalar => OrdinaryRootNumber && RequiresOwnedSummaryWorkJournalProof &&
+        IndependentGroupOwner is {} owner && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) &&
+        Changes(0).Price is {Desired.Value:double next} price && double.IsFinite(next) && NativePlanOperand(price.Expected) &&
+        Intent.Changes.Count==1;
+
+    private bool IsIndependentCompanySummarySystemWork => OwnedSummarySystemWorkId is not null &&
+        IsIndependentSummaryWorkGroup && IndependentGroupOwner is {} owner && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) &&
+        displayGroup is {IsCompleteOwnedSummarySystem:true} &&
+        originals.Select((_,i)=>Changes(i).Price).All(c=>c.Desired.Value is double next && double.IsFinite(next) && NativePlanOperand(c.Expected));
     // A real unassigned physical material leaf can accompany a complete
     // named supplier work selector. Both commands keep their actual native
     // owner, disjoint operands and physical scopes. No synthetic group ID.
@@ -1923,12 +1937,23 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         bool includeOrderedMaterialPrices=false,bool includeMaterialsScalar=false)
     {
         if(includeOrdinaryScalar && includeMaterialsScalar)return null;
+        // A mixed company lane is deliberately narrower than a general cost
+        // group lane. The actual scalar and every complete Work system use
+        // one native owner; their scope check is independent of supplier.
+        var frozen=writers.ToArray();
+        var companyScalar=frozen.FirstOrDefault(w=>w.IsIndependentCompanySummaryWorkScalar);
+        if(companyScalar is not null && (!includeOrdinaryScalar || frozen.Any(w=>
+            w.IndependentGroupOwner!=companyScalar.IndependentGroupOwner ||
+            !(w.IsIndependentCompanySummaryWorkScalar || w.IsIndependentCompanySummarySystemWork) ||
+            w.FixtureNonce!=companyScalar.FixtureNonce || w.Intent.ProtocolEpoch!=companyScalar.Intent.ProtocolEpoch ||
+            w.Intent.ClientSessionId!=companyScalar.Intent.ClientSessionId) ||
+            frozen.Where((w,i)=>frozen.Take(i).Any(prior=>prior.scope.ConflictsWith(w.scope))).Any()))return null;
         var cohorts=new Dictionary<SqlWriteExpectation,List<SqlPurchasePriceKeyCommand>>();
         var ids=new HashSet<long>();
         var scalars=new List<SqlPurchasePriceKeyCommand[]>();
         var scalarSystems=new HashSet<long>();var groupSystems=new HashSet<long>();
         var orderedOperations=includeOrderedMaterialPrices?new HashSet<Guid>():null;
-        foreach(var writer in writers)
+        foreach(var writer in frozen)
         {
             if(orderedOperations is not null && (!orderedOperations.Add(writer.Intent.OperationId) ||
                 orderedOperations.Count>SqlWriteQueueMode.MaxPendingCommands))return null;
@@ -1979,9 +2004,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 cohorts.Values.Any(g=>g.Any(w=>!w.IsIndependentSummaryMaterialPriceGroup ||
                     w.displayGroup is not {IsCompleteOwnedMaterialsSelector:true} || w.IndependentGroupOwner is not null)))return null;
         }
-        else if(scalars.Count!=0 && cohorts.Values.Any(g=>g[0].IndependentGroupOwner is not null ||
-            !(g[0].displayGroup is {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} ||
-                g.All(w=>scalars.All(s=>w.CanShareOwnedSummarySupplierScalar(s[0]))))))return null;
+        else if(scalars.Count!=0 && (companyScalar is not null
+            ? scalars.Any(s=>!s[0].IsIndependentCompanySummaryWorkScalar) ||
+                cohorts.Values.Any(g=>g.Any(w=>!w.IsIndependentCompanySummarySystemWork))
+            : cohorts.Values.Any(g=>g[0].IndependentGroupOwner is not null ||
+                !(g[0].displayGroup is {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} ||
+                    g.All(w=>scalars.All(s=>w.CanShareOwnedSummarySupplierScalar(s[0])))))))return null;
         return cohorts.Values.Select(g=>g.ToArray()).Concat(scalars).ToArray();
     }
 

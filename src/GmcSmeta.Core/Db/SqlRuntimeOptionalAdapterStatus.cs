@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Metadata-only inspection of four proposed, independent capability extensions.</summary>
+/// <summary>Metadata-only inspection of independent, optional capability extensions.</summary>
 internal static class SqlRuntimeOptionalAdapterStatus
 {
     internal sealed record Capability(string Kind, bool RequiresGeneratedIdentity);
@@ -27,7 +27,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new("fixture32_kp_copy", true),
         new("fixture32_kp_rate_transfer", false),
         new("fixture32_area_by_system", true),
-        new("fixture32_empty_kp_to_trash", true)
+        new("fixture32_empty_kp_to_trash", true),
+        new(SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind, true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -78,6 +79,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             var capability = Kinds[index];
             var registered = SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind);
             int state = -1, restore = -1;
+            var populatedShape = false;
             if (installation)
             {
                 using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
@@ -85,14 +87,23 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 state = cmd.ExecuteScalar() is int exact ? exact : -1;
                 // The live empty-KP move requires the independently enabled
                 // inverse, not just its own row and the generated-ID slot.
-                if (state == 1 && generated && capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind)
+                if (state == 1 && generated && IsKpTrash(capability.Kind))
                 {
                     cmd.Parameters.Clear();
                     BindTrashRestoreProbe(cmd);
                     restore = cmd.ExecuteScalar() is int inverse ? inverse : -1;
+                    if (restore == 1 && capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind)
+                    {
+                        try
+                        {
+                            SqlServerWorkspace.SqlEmptyKpTrashCommand.RequirePopulatedActivationPrerequisites(conn, tx);
+                            populatedShape = true;
+                        }
+                        catch (SqlWriteDependencyException) { /* Known incompatible metadata, never activate here. */ }
+                    }
                 }
             }
-            entries[index] = Classify(capability, installation, state, registered, generated, restore);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape);
         }
         tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
         return entries;
@@ -122,8 +133,11 @@ internal static class SqlRuntimeOptionalAdapterStatus
         command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = kind;
     }
 
+    private static bool IsKpTrash(string kind) => kind is SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind
+        or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind;
+
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
-        int trashRestore = -1)
+        int trashRestore = -1, bool populatedShape = false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         return state switch
@@ -134,13 +148,15 @@ internal static class SqlRuntimeOptionalAdapterStatus
             _ when !registered => new(capability.Kind, "INCOMPATIBLE", "TYPED_ADAPTER_NOT_REGISTERED", false),
             _ when capability.RequiresGeneratedIdentity && !generated =>
                 new(capability.Kind, "INCOMPATIBLE", "GENERATED_ID_SLOT_NOT_VERIFIED", true),
-            _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind && trashRestore != 1 =>
+            _ when IsKpTrash(capability.Kind) && trashRestore != 1 =>
                 new(capability.Kind, "INCOMPATIBLE", trashRestore switch
                 {
                     0 => "TRASH_RESTORE_MISSING",
                     2 => "TRASH_RESTORE_DISABLED",
                     _ => "TRASH_RESTORE_METADATA_INVALID"
                 }, true),
+            _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind && !populatedShape =>
+                new(capability.Kind, "INCOMPATIBLE", "POPULATED_KP_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
         };
     }

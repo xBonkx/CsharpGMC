@@ -283,7 +283,7 @@ internal static class RuntimeFinalQaEmptyTrashChecks
         Need(created>0&&!publication.Superseded&&publication.Navigation?.RestoredDocumentId==created&&Settled(created),
             "actual new document is not the native generated identity");
         var createdRow=Documents().Single(d=>d.Id==created);
-        Need(MainWindow.IsEmptyKpTrashCandidate(createdRow)&&createdRow.ObjectId==ObjectId&&createdRow.CompanyId==Company&&
+        Need(MainWindow.IsKpTrashCandidate(createdRow)&&createdRow.Positions==0&&createdRow.ObjectId==ObjectId&&createdRow.CompanyId==Company&&
             createdRow.Number==Number&&createdRow.Date==Date&&createdRow.Name==Name&&createdRow.Total==0,"actual new empty navigation differs");
         string digest;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))

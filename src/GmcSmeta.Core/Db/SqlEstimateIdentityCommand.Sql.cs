@@ -330,7 +330,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var verified = new HashSet<Guid>();
         if (writes.Length is 0 or > SqlWriteQueueMode.MaxPendingCommands ||
-            writes.Any(w => !w.Command.IsIndependentRootText) ||
+            writes.Any(w => !w.Command.IsIndependentRootText && !w.Command.IsOrdinaryManualArea) ||
             writes.Select(w => w.Command.selected[0]).Distinct().Count() != writes.Length) return verified;
         var proofs=ReadSingleRowProofBatch(conn,tx,writes,writes.Any(w=>w.Command.IsCostTabRootText),token);
         if(proofs is null) return verified;
@@ -359,7 +359,9 @@ internal sealed partial class SqlEstimateIdentityCommand
             {
                 if(!ReferenceEquals(pair.TextReceipt,receipt) || (ownMap=pair.TerminalMap(observed)) is null)continue;
             }
-            if(proofs[i] is { } proof && command.MatchesRootTextReceiptCore(receipt,observed,proof.Payload,proof.HasReferences,currentCompany,standaloneProof,ownMap))
+            if(proofs[i] is { } proof && (command.IsOrdinaryManualArea
+                ? command.MatchesOrdinaryManualAreaReadback(receipt,observed,proof.Payload)
+                : command.MatchesRootTextReceiptCore(receipt,observed,proof.Payload,proof.HasReferences,currentCompany,standaloneProof,ownMap)))
                 verified.Add(command.Intent.OperationId);
         }
         // Normally the authoritative graph in this same Snapshot already
@@ -444,6 +446,48 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         token.ThrowIfCancellationRequested();
         return reader.NextResult() ? null : verified;
+    }
+
+    internal bool IsOrdinaryManualArea => this.field=="area_manual" && previous is null &&
+        groupKey is null && summaryGroupKey is null && Intent.AtomicGroupId is null && selected is [var id] &&
+        before.Count==1 && after.Count==1 && PlainTextNumberOwner(original) &&
+        original.Rows.TryGetValue(id,out var row) && row is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
+        !original.HasChildren(id) && !SqlEstimateIdentityOriginal.Summary(row) && before[id]==row &&
+        Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"area_manual"} target} delta] &&
+        target.Id==id && delta.Expected.Value is (null or double) && delta.Desired.Value is (null or double) &&
+        delta.Expected.Equals(row.Manual) && delta.Desired.Equals(after[id].Manual) &&
+        !delta.Expected.Equals(delta.Desired) && after[id]==(row with {Manual=delta.Desired});
+
+    internal bool MatchesOrdinaryManualAreaSource(SqlEstimateIdentityOriginal source,long id) =>
+        IsOrdinaryManualArea && ReferenceEquals(original,source) && selected[0]==id;
+
+    // Area is not identity text. Its existing mandatory catalog artifact
+    // must contain the same native catalog before and after the operation.
+    internal bool ConfirmsOrdinaryManualArea(SqlWriteReceipt receipt)
+    {
+        if(!IsOrdinaryManualArea || receipt.OperationId!=Intent.OperationId ||
+            receipt.ClientSessionId!=Intent.ClientSessionId || receipt.RequestFingerprint!=Intent.RequestFingerprint ||
+            receipt.Changes is not [var delta] || delta.Target!=Intent.Changes[0].Target ||
+            !delta.Before.Equals(Intent.Changes[0].Expected) || !delta.After.Equals(Intent.Changes[0].Desired) ||
+            receipt.GeneratedIdentity is not {} payload)return false;
+        try
+        {
+            var id=selected[0];var proof=DecodeProof(payload,new(Intent));
+            return proof.Count==1 && proof.TryGetValue(id,out var catalog) &&
+                catalog.Before==catalog.After && before[id].Catalog.MatchesNative(catalog.Before);
+        }
+        catch(InvalidDataException){return false;}
+    }
+
+    private bool MatchesOrdinaryManualAreaReadback(SqlWriteReceipt receipt,SqlEstimateIdentityOriginal observed,byte[] payload)
+    {
+        if(!ConfirmsOrdinaryManualArea(receipt) || !payload.AsSpan().SequenceEqual(receipt.GeneratedIdentity) ||
+            observed.Owner!=original.Owner || observed.Nonce!=original.Nonce || !observed.EstimateCells ||
+            observed.HasChildren(selected[0]) || !observed.Rows.TryGetValue(selected[0],out var row))return false;
+        // The authoritative snapshot includes the untouched catalog even
+        // though it is not itself changed or locked by the area writer.
+        return row.Catalog.Equals(before[row.Id].Catalog) &&
+            EvidenceFields(row.Id).All(f=>Value(row,f).Equals(Value(after[row.Id],f)));
     }
 
     private bool IsIndependentRootText => !IsCostTabFamilyText && previous is null && groupKey is null && selected.Length == 1 && Intent.Changes.Count == 1 &&

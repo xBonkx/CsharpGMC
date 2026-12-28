@@ -1663,6 +1663,7 @@ public partial class EstimateView
             groupWork && (!GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery) ||
                 burst.SupersededOwnRead is {} groupRead && !ExactGroupWorkReceiptPrefix(burst,groupRead.Count))) return false;
         if (HasDirectColorPrefix(burst) && !CanAppendAfterDirectColor(burst,prepared,field))return false;
+        if (HasManualAreaPrefix(burst) && !CanAppendAfterManualArea(burst,prepared,field))return false;
         var crossNoteNative=noteHandoff is null?null:CanAppendCrossTabNote(noteHandoff,burst,prepared);
         if (noteHandoff is not null && (crossNoteNative is null ||
             (_visibleEstimateMode!="estimate")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
@@ -1881,7 +1882,8 @@ public partial class EstimateView
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
             if (!groupWork && burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true && burst.LinkedQuantities is null &&
-                (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
+                (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field) &&
+                prepared.Adapter is not SqlEstimateIdentityCommand {IsOrdinaryManualArea:true})
             {
                 burst.CanProjectEstimateMoney &= (ScopedCellBurstCurrent(burst) || afterMaterialPurchase) && OrdinaryEstimateMoneyOwner &&
                     (groupPrice && pair!.Projection is not null || estimateRow is
@@ -2924,6 +2926,8 @@ public partial class EstimateView
         if(row.IsGroup && EstimateGroupFifoEditorReady(row,field))return true;
         if (_scopedCellBurst is {CrossNotesJoined:true} joined && CrossTabNoteEditor(joined,row,row.Id,field,"estimate") is null) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
+        if (_scopedCellBurst is {} areaPrefix && HasManualAreaPrefix(areaPrefix) &&
+            !CanEditAfterManualArea(areaPrefix,row,field))return false;
         if (_scopedCellBurst is {} colorPrefix &&
             (HasDirectColorPrefix(colorPrefix) && !CanEditAfterDirectColor(colorPrefix,row,field) ||
              HasCompanyColorReservation(colorPrefix) && !CanEditAfterCompanyColor(colorPrefix,row,field))) return false;
@@ -3200,6 +3204,7 @@ public partial class EstimateView
                         if (field == "unit" && row.Unit == input) row.Unit = expected;
                     });
                 }
+                if(field=="area_manual" && TryQueueOrdinaryManualArea(row,input,ownerBeforeAdmission) is bool areaQueued)return areaQueued;
                 _ = SubmitIdentityInputAsync(row, field, input, ownerBeforeAdmission);
                 return true;
             }

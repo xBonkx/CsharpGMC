@@ -47,6 +47,44 @@ public sealed class EmptyKpTrashCandidateTests
         Assert.ThrowsAny<InvalidOperationException>(() => SqlServerTrash.RequireEmptyKpPayload(snapshot.RootElement, 12, 84));
     }
 
+    private const string Filled = """
+        {"contracts":[{"id":12,"object_id":84,"kind":"kp","locked":false,"company_id":27,"m2_mode":""}],
+         "systems":[{"id":3,"contract_id":12}],"positions":[{"id":3,"system_id":3,"price":999.125}],
+         "acts":[],"act_lines":[],"procurement":[],"movements":[],"shipment_lines":[],"smr_costs":[],
+         "attachments":[],"spec_revisions":[],"contract_links":[],"price_links":[]}
+        """;
+
+    [Fact]
+    public void FilledKpPreservesTypedKeysAndRequiresItsOwnCapabilityAndReceipt()
+    {
+        using var snapshot=JsonDocument.Parse(Filled);
+        var rows=SqlServerTrash.RequirePopulatedKpPayload(snapshot.RootElement,12,84);
+        Assert.Equal(new long[]{3},rows.Systems);
+        Assert.Equal(new long[]{3},rows.Positions); // ids in separate physical tables can coincide
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireEmptyKpPayload(snapshot.RootElement,12,84));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequirePopulatedKpPayload(snapshot.RootElement,12,8));
+        var empty=Create();
+        var populated=new Command(Nonce,empty.Basis with {Sections=1,Positions=1},
+            empty.Intent.OperationId,empty.Intent.ClientSessionId);
+        Assert.Equal(Command.PopulatedFixtureKind,populated.Intent.Kind);
+        Assert.DoesNotContain(Command.PopulatedFixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.NotEqual(empty.Intent.RequestFingerprint,populated.Intent.RequestFingerprint);
+        var id=SqlWriteGeneratedIds.Encode(empty.Intent,Nonce,[38]);
+        Assert.Throws<InvalidDataException>(()=>populated.DecodeTrashId(id,null));
+    }
+
+    [Theory]
+    [InlineData("\"locked\":false","\"locked\":true")]
+    [InlineData("\"m2_mode\":\"\"","\"m2_mode\":\"sys\"")]
+    [InlineData("\"company_id\":27","\"agreement_id\":7")]
+    [InlineData("\"acts\":[]","\"acts\":[{\"id\":4,\"contract_id\":12}]")]
+    [InlineData("\"procurement\":[]","\"procurement\":[{\"id\":4,\"position_id\":3}]")]
+    public void PopulatedMoveNeverConvertsProtectedDataIntoDiscard(string before,string after)
+    {
+        using var snapshot=JsonDocument.Parse(Filled.Replace(before,after,StringComparison.Ordinal));
+        Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequirePopulatedKpPayload(snapshot.RootElement,12,84));
+    }
+
     [Fact]
     public void OnlyOwnJournalArtifactCanIdentifyTheExactTrashEntry()
     {

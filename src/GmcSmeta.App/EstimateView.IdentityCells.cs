@@ -38,6 +38,61 @@ public partial class EstimateView
             (!row.IsGroup || field is ("name" or "unit") && original.Group(row.GroupKey).SequenceEqual(ids.Order()));
     }
 
+    private static bool HasManualAreaPrefix(ScopedCellBurst burst) =>
+        burst.Accepted.FirstOrDefault()?.Command.Adapter is SqlEstimateIdentityCommand {IsOrdinaryManualArea:true};
+
+    private bool CanEditAfterManualArea(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
+        field=="price" && burst.Accepted.Count==1 && _visibleEstimateMode=="estimate" &&
+        PhysicalRootMoneyView && row is {IsVirtual:false,IsSystem:false,IsGroup:false,IsSub:false,IsAreaSummary:false,
+            OutOfKp:false,Source.ParentPositionId:null} &&
+        ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) &&
+        IndependentRootCandidate(burst,row.Id,field,"estimate");
+
+    private bool CanAppendAfterManualArea(ScopedCellBurst burst,SqlWritePreparedCommand prepared,string field) =>
+        field=="price" && burst.Accepted.Count==1 && _visibleEstimateMode=="estimate" &&
+        prepared.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} &&
+        CanAppendIndependentRootInput(burst,prepared,"estimate");
+
+    // Same exact native writer as the general area route, but only one
+    // ordinary physical leaf. Neither the owning row nor its catalog is
+    // inferred from a painted grid or the user's rounded editor text.
+    private bool? TryQueueOrdinaryManualArea(EditableEstimateRow row,string input,Func<bool>? editorCurrent)
+    {
+        if(_estimate is not {} document || _scopedCursor is not {IsPartial:false} cursor ||
+            _scopedReadNonce is not {} nonce || _scopedEstimateIdentity is not {} original ||
+            !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || !PhysicalRootMoneyView ||
+            !ReferenceEquals(cursor,_scopedIdentityCursor) || _scopedCellBurst is not null ||
+            row is not {IsVirtual:false,IsSystem:false,IsGroup:false,IsSub:false,IsAreaSummary:false,
+                OutOfKp:false,Source.ParentPositionId:null} ||
+            !ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) ||
+            !original.EstimateCells || original.Owner.Kind!="kp" || original.Owner.CompanyId is not null ||
+            original.Owner.AgreementId is not null || original.Owner.BaseContractId is not null ||
+            original.Owner.StageOf is not null || original.Owner.AnnexNumber!="" ||
+            original.HasChildren(row.Id) || !original.Rows.TryGetValue(row.Id,out var prior) ||
+            prior is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} ||
+            !prior.Manual.MatchesNative(row.Source.AreaManual))return null;
+        var source=row.Source;var visit=_scopedEstimateVisit;var metadata=_doc;var session=_scopedSession;
+        bool Current()=>editorCurrent?.Invoke()!=false && visit==_scopedEstimateVisit &&
+            ReferenceEquals(metadata,_doc) && ReferenceEquals(document,_estimate) &&
+            ReferenceEquals(source,row.Source) && ReferenceEquals(original,_scopedEstimateIdentity) &&
+            ReferenceEquals(cursor,_scopedCursor) && session==_scopedSession &&
+            _scopedAreaEdit?.Visit==visit && CanEditIdentityCell(row,"area_manual");
+        if(!Current())return false;
+        var command=SqlEstimateIdentityCommand.Create(original,"area_manual",[row.Id],input,Guid.NewGuid(),session,null);
+        if(command.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)))
+        {
+            row.FillArea();
+            return true;
+        }
+        if(!command.IsOrdinaryManualArea)return null;
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        if(!Current() || !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch) ||
+            IndependentRootInput(original,"estimate",prepared,row.Id,"area_manual") is null)return false;
+        var burst=new ScopedCellBurst(document,cursor,nonce,_sqlConnectionString,null);
+        return EnqueueScopedBurstInput(burst,row.Id,"area_manual",input,row.Source.Name,prepared,
+            ()=>row.BeginManualAreaPreview(command.Intent.Changes[0].Desired.Value as double?));
+    }
+
     // The shared handoff already counted this one write. Requiring an idle
     // editor here would reject every edit, including on an unchanged page.
     private bool ScopedIdentityHandoffReady() =>

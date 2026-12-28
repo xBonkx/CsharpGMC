@@ -34,6 +34,31 @@ public sealed class SqlFinancialArticleSnapshot
         ReferenceEquals(Original,original) && ReferenceEquals(Cursor,floor) && ReferenceEquals(Totals,totals) &&
         ReferenceEquals(clientBasis.Document,document) && ReferenceEquals(Summary.DocumentTotals,document);
 
+    // Loan the exact raw client calculator of this completed company opening.
+    // The indexed amount snapshot is the prepared sibling of the native DTO,
+    // never an equivalent-looking set of rows or a header from another visit.
+    internal DomainTotals.ClientBasis? BorrowCompanyOpeningClient(SqlServerCostTotals.OwnedTotals read,
+        SqlServerCostTotals.SummaryOpening opening,string nonce,(long ObjectId,long CompanyId) owner)
+    {
+        if (!ReferenceEquals(read.HeaderBasis,this) || !read.HasOwnHeaderBasis(nonce) ||
+            !SqlTotalsArticleCommand.CompanyClientReadback(Original) ||
+            Original.LegalOwner is not {} legal || legal.ObjectId!=owner.ObjectId || legal.CompanyId!=owner.CompanyId ||
+            read.Opening is not {} native || !ReferenceEquals(native.Data,opening.Data) ||
+            !ReferenceEquals(native.SameOpeningAmounts,opening.SameOpeningAmounts) ||
+            native.Nonce!=nonce || opening.Nonce!=nonce ||
+            opening.SameOpeningAmounts is not {Exact:true} fold ||
+            !ReferenceEquals(CostSummaryAmounts.PreparedIndex(fold),Amounts)) return null;
+        return clientBasis;
+    }
+
+    // Readback only: a fresh article original can consume the retained client
+    // calculator only for the identical native company header. No writer loan.
+    internal bool MatchesCompanyOpeningArticles(SqlTotalsArticleOriginal? fresh) =>
+        fresh is not null && SqlTotalsArticleCommand.CompanyClientReadback(fresh) &&
+        Original.SameIdentity(fresh) && Original.SmrMode.Equals(fresh.SmrMode) &&
+        Original.Locked.Equals(fresh.Locked) && Original.SameStageEditability(fresh) &&
+        SqlTotalsArticlePolicy.Articles.All(a=>Original.Value(a).Equals(fresh.Value(a)));
+
     // Caller has verified the complete own-only header window and all native
     // before/after article values. Reprice the same immutable root contributions.
     internal DomainTotals.ClientBasis? ProjectOwnHeader(SqlTotalsArticleOriginal fresh) =>

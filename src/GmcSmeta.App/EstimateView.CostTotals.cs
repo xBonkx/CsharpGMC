@@ -197,14 +197,32 @@ public partial class EstimateView
             ? TotalsFifoReadback(burst) : null;
 
     private sealed record CostOpeningPrewarm(EstimateDocument Document,DocRow Metadata,SqlWriteFeedCursor Cursor,string Connection,string Nonce,
-        Guid Session,string Revision,IReadOnlySet<string> Kinds,CancellationTokenSource Cancellation,Task<SqlServerCostTotals.OwnedTotals> Read);
+        Guid Session,string Revision,IReadOnlySet<string> Kinds,CancellationTokenSource Cancellation,Task<SqlServerCostTotals.OwnedTotals> Read,
+        SqlSectionIdentity? CompanyOwner);
     private CostOpeningPrewarm? _costOpeningPrewarm;
     private Guid? _costOpeningPrewarmEpoch;
     private bool _costOpeningPrewarmScheduled;
 
+    private SqlSectionIdentity? CostOpeningCompanyOwner(EstimateDocument document,SqlWriteFeedCursor floor)
+    {
+        if(SummaryCompanyMetadataHint(_doc,_contractId,document.MoneyFromStages) is not {} company ||
+            _scopedEstimateFinancial is not {} parent || !FinancialBasisCurrent(parent,floor) ||
+            parent.Original.Identity is not {} identity || !SqlNoteWriteBaseline.IsIndependentNumericOwner(identity) ||
+            identity.ContractId!=_contractId || identity.ProtocolEpoch!=floor.ProtocolEpoch ||
+            identity.ObjectId!=company.ObjectId || identity.CompanyId!=company.CompanyId || identity.Form!=document.Form ||
+            parent.Original.FixtureNonce!=_scopedReadNonce ||
+            parent.Original.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false,HasOtherContract:false} graph ||
+            graph.OwnerId!=identity.ContractId ||
+            !graph.Cells.TryGetValue(new(SqlWriteEntity.Object,identity.ObjectId,"archived"),out var archived) ||
+            !archived.MatchesNative(false)) return null;
+        return identity;
+    }
+
     private bool CostOpeningPrewarmCurrent(CostOpeningPrewarm held) =>
         ReferenceEquals(held,_costOpeningPrewarm) && !_detached && IsLoaded && IsVisible && IsEnabled &&
-        OrdinaryEstimateMoneyOwner && SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,held.Document.MoneyFromStages) &&
+        OrdinaryEstimateMoneyOwner &&
+        (held.CompanyOwner is {} company ? company==CostOpeningCompanyOwner(held.Document,held.Cursor) :
+            SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,held.Document.MoneyFromStages)) &&
         ReferenceEquals(held.Metadata,_doc) && ReferenceEquals(held.Document,_estimate) && ReferenceEquals(held.Cursor,_scopedCursor) &&
         (_scopedFeedCursor??held.Cursor).IsSameCompletedCheckpoint(held.Cursor) && held.Document.ContractId==_contractId &&
         held.Connection==_sqlConnectionString && held.Nonce==_scopedReadNonce && held.Session==_scopedSession &&
@@ -223,7 +241,10 @@ public partial class EstimateView
             opening.Data.Origin?.ContractId==doc.ContractId && opening.Data.SmrContract==doc.Totals.Smr &&
             doc.RoundRows is bool roundRows && opening.Data.RoundClientRows==roundRows && opening.Data.RowRounding==doc.RowRounding &&
             opening.Data.Rows is SqlServerCostSummary.OpeningRows rows && rows.IsOwner(opening.Data) &&
-            opening.Rules.Has(doc.Form,"vat_top")==doc.VatTop && packet.Totals.VatTop==doc.VatTop && !packet.Totals.Locked
+            opening.Rules.Has(doc.Form,"vat_top")==doc.VatTop && packet.Totals.VatTop==doc.VatTop && !packet.Totals.Locked &&
+            (held.CompanyOwner is not {} company ||
+                packet.Original?.LegalOwner==company &&
+                packet.HeaderBasis?.BorrowCompanyOpeningClient(packet,opening,held.Nonce,(company.ObjectId,company.CompanyId!.Value)) is not null)
             ? packet:null;
     }
 
@@ -267,7 +288,6 @@ public partial class EstimateView
             _costOpeningPrewarmScheduled=false;
             if(_costOpeningPrewarm is not null || _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible ||
                 !OrdinaryEstimateMoneyOwner || _estimate is not {} document || document.Form is not ("" or "kp") ||
-                !SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,document.MoneyFromStages) ||
                 _scopedCursor is not {IsPartial:false} owner || _costOpeningPrewarmEpoch==owner.ProtocolEpoch || _scopedReadNonce is not {} nonce ||
                 _scopedFeedKinds is not {} enabled || !enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) ||
                 _materialsPrewarmScheduled || _materialsLoading || _summaryLoading || _totalsLoading ||
@@ -275,13 +295,17 @@ public partial class EstimateView
                 !ScopedEstimateReady(document) || !CanReadSettledEstimate || _reloadTimer.IsEnabled || _reloadAfterAttach ||
                 HasCellRecovery || HasActiveCostGridEdit() || !(_scopedFeedCursor??owner).IsSameCompletedCheckpoint(owner) ||
                 Window.GetWindow(this) is not MainWindow shell || !shell.IsCurrentEstimatePage(_contractId,_objectId,this))return;
+            var ordinary=SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,document.MoneyFromStages);
+            var company=ordinary?null:CostOpeningCompanyOwner(document,owner);
+            if(!ordinary && (company is null || !enabled.Contains(SqlTotalsArticleCommand.FixtureKind) ||
+                !enabled.Contains(SqlProcurementFieldCommand.FixtureKind)))return;
             _costOpeningPrewarmEpoch=owner.ProtocolEpoch; // one passive attempt per document/epoch, not per edit
             var cancellation=new CancellationTokenSource();var kinds=enabled.ToHashSet();
             try
             {
                 var read=SqlServerCostTotals.CaptureOwnedTotalsAsync(_sqlConnectionString,nonce,_contractId,owner,cancellation.Token,
-                    ordinaryHint:true,ordinaryOpeningSource:CaptureWarmSummarySource(document,owner));
-                var held=new CostOpeningPrewarm(document,_doc,owner,_sqlConnectionString,nonce,_scopedSession,_serverRevision,kinds,cancellation,read);
+                    ordinaryHint:ordinary,ordinaryOpeningSource:ordinary?CaptureWarmSummarySource(document,owner):null);
+                var held=new CostOpeningPrewarm(document,_doc,owner,_sqlConnectionString,nonce,_scopedSession,_serverRevision,kinds,cancellation,read,company);
                 _costOpeningPrewarm=held;
                 StartupTrace.Mark("cost_opening_prewarm_started");
                 _=ObserveCostOpeningPrewarmAsync(held);
@@ -402,10 +426,18 @@ public partial class EstimateView
                     else
                     {
                         financial=null;
-                        var prewarm=expense is null && firstSummary is null && observedHistory is null && published is null
+                        var prewarm=expense is null && observedHistory is null && published is null &&
+                            (firstSummary is null || _costOpeningPrewarm?.CompanyOwner is not null &&
+                                firstSummary.Published.IsSameCompletedCheckpoint(displayed))
                             ? await AwaitCostOpeningPrewarmAsync(document,displayed,token):null;
                         if(!ScopedContextCurrent())return;
-                        if(prewarm is {} held && held.Current())
+                        if(prewarm is {} held && held.Current() && (firstSummary is null ||
+                            held.Packet.Opening is {} loanOpening && loanOpening.SameOpeningAmounts is {} fold &&
+                            ReferenceEquals(firstSummary.Summary,fold) &&
+                            firstSummary.HeaderClient is {} loanClient && loanClient.Nonce==nonce &&
+                            held.Packet.Original?.LegalOwner is {CompanyId:long company} legal &&
+                            ReferenceEquals(loanClient.Basis,held.Packet.HeaderBasis?.BorrowCompanyOpeningClient(
+                                held.Packet,loanOpening,nonce,(legal.ObjectId,company)))))
                         {
                             var checkedOpening=await SqlServerCostTotals.PollOwnedTotalsAsync(connection,nonce,contract,displayed,
                                 held.Packet.Cursor,held.Packet.EnabledKinds,token,held.Packet.Cursor,ordinaryHint:ordinaryHint);

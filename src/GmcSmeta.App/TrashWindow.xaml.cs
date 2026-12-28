@@ -68,7 +68,7 @@ public partial class TrashWindow : Window
         InitializeComponent();
         if (scopedNonce is not null)
         {
-            EmptyDocumentEntryNumberColumn.Visibility = Visibility.Visible;
+            DocumentEntryNumberColumn.Visibility = Visibility.Visible;
             if(fullId==0)
             {
                 TrashGrid.SelectionMode=System.Windows.Controls.DataGridSelectionMode.Extended;
@@ -330,8 +330,8 @@ public partial class TrashWindow : Window
                         : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
             if(!forget && paired?.Family.RetainedActs?.SelectedContribution is { } contribution)
                 details+=$" Сумма ДС {GmcSmeta.Core.Money.Format(contribution.Totals.Total)} ₽ вернётся в договор. Итоги остальных документов не изменятся.";
-            var entryLabel = !forget && (standalone is not null || paired is not null) && row.EmptyDocumentEntryNumber.Length > 0
-                ? $"Запись №{row.EmptyDocumentEntryNumber}. " : "";
+            var entryLabel = !forget && (standalone is not null || paired is not null) && row.DocumentEntryNumber.Length > 0
+                ? $"Запись №{row.DocumentEntryNumber}. " : "";
             if (MessageBox.Show(this,
                 $"{(forget ? "Удалить навсегда" : "Восстановить")} «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
                 entryLabel + details + " При изменении исходных данных операция будет отклонена.",
@@ -492,7 +492,7 @@ public partial class TrashWindow : Window
     private sealed record Row(SqlServerTrash.TrashEntry Entry)
     {
         public long Id => Entry.Id;
-        public string EmptyDocumentEntryNumber => Entry is { Kind: "contract", StageOf: null, Rows: 0 }
+        public string DocumentEntryNumber => Entry is { Kind: "contract", StageOf: null }
             ? Entry.Id.ToString(CultureInfo.InvariantCulture) : "";
         public string KindText => Entry.IsPairedEmptyDop ? "Допсоглашение" : Entry.Kind == "object" ? "Карточка" : "Документ";
         public string Title => Entry.Title;

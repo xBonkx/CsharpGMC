@@ -276,6 +276,32 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         }
     }
 
+    private PendingCellDisplay? _manualAreaPreview;
+    private double? _manualAreaPreviewValue;
+    internal Action<PendingCellOutcome> BeginManualAreaPreview(double? value)
+    {
+        var slot=_manualAreaPreview??=new();
+        var token=slot.Begin("");
+        _manualAreaPreviewValue=value;
+        _areaInputsDirty=true;
+        FillArea();
+        return outcome=>
+        {
+            if(slot.Complete(token,outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome))
+            {
+                _areaInputsDirty=true;
+                FillArea();
+            }
+        };
+    }
+
+    private void ClearManualAreaPreview()
+    {
+        if(_manualAreaPreview?.Clear()!=true)return;
+        _areaInputsDirty=true;
+        FillArea();
+    }
+
     public void FillArea()
     {
         // Quantity, manual area and summary flag are immutable Source fields.
@@ -289,7 +315,8 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
         var cell = IsSystem || IsVirtual
             ? new AreaCellPresentation.Cell("", "", "", "", "", false, false)
-            : AreaCellPresentation.For(Name, Unit, Source.Qty, Source.AreaManual, Source.IsAreaSummary);
+            : AreaCellPresentation.For(Name, Unit, Source.Qty,
+                _manualAreaPreview?.Current is not null ? _manualAreaPreviewValue : Source.AreaManual, Source.IsAreaSummary);
         // As before, publish all fields before raising any binding notification.
         var editChanged = _areaUnitEdit != cell.UnitEditor;
         var unitChanged = _areaUnitDisplay != cell.Unit;
@@ -495,6 +522,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     {
         if (_sharedPrice is {} previous) { _sharedPrice = null; NotifySharedPrice(previous); }
         if ((retainedPrice is null||!OwnsPendingPriceEdit(retainedPrice))&&_pricePreview?.Clear() == true) NotifyPricePreview();
+        ClearManualAreaPreview();
         if (_numericPreviews is null) return;
         var cleared = false;
         foreach (var slot in _numericPreviews.Values) cleared |= slot.Clear();

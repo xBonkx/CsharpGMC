@@ -7,11 +7,11 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlRuntimeOptionalAdapterStatusTests
 {
     [Fact]
-    public void PreflightReportsFourKindsWithoutChangingDefaultInstallOrFixtureManifest()
+    public void PreflightReportsOptionalKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true, true },
+        Assert.Equal(new[] { true, false, true, true, true },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
@@ -38,6 +38,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_area_by_system", "@manifestAreaBySystemKind")]
     [InlineData("fixture32_position_to_section", "@manifestPositionToSectionKind")]
     [InlineData("fixture32_empty_kp_to_trash", "@manifestEmptyKpTrashKind")]
+    [InlineData("fixture32_populated_kp_to_trash", "@manifestPopulatedKpTrashKind")]
     public void StandardRuntimeManifestAcceptsOnlyExactProtectedExtensions(string kind, string parameter)
     {
         using var runtime = new SqlCommand();
@@ -63,6 +64,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_company_create")]
     [InlineData("fixture32_area_by_system")]
     [InlineData("fixture32_empty_kp_to_trash")]
+    [InlineData("fixture32_populated_kp_to_trash")]
     public void GeneratedIdCommandsRejectGenericAdaptersAndUseExactEnabledKind(string kind)
     {
         Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(kind, new GenericAdapter(kind)));
@@ -226,6 +228,21 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
             SqlRuntimeOptionalAdapterStatus.Classify(capability, true, 0, true, true, restore).DeploymentEvidence);
         Assert.Equal("NOT_ASSESSED",
             SqlRuntimeOptionalAdapterStatus.Classify(capability, false, 1, true, true, restore).DeploymentEvidence);
+    }
+
+    [Theory]
+    [InlineData(0, true, true, "TRASH_RESTORE_MISSING")]
+    [InlineData(2, true, true, "TRASH_RESTORE_DISABLED")]
+    [InlineData(1, false, true, "GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(1, true, false, "POPULATED_KP_NATIVE_SHAPE_NOT_VERIFIED")]
+    [InlineData(1, true, true, "METADATA_ONLY")]
+    public void PopulatedMoveNeedsItsOwnCapabilityAndRecoveryProof(int restore, bool slot, bool shape, string reason)
+    {
+        var capability = SqlRuntimeOptionalAdapterStatus.Kinds.Single(x => x.Kind == "fixture32_populated_kp_to_trash");
+        var result = SqlRuntimeOptionalAdapterStatus.Classify(capability, true, 1, true, slot, restore, shape);
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(reason == "METADATA_ONLY" ? "READY" : "INCOMPATIBLE", result.Status);
+        Assert.Equal("MISSING", SqlRuntimeOptionalAdapterStatus.Classify(capability, true, 0, true, slot, restore, shape).Status);
     }
 
     [Fact]

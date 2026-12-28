@@ -259,23 +259,10 @@ public partial class EstimateView
                 () => Current() && main.CanOfferOwnedEstimateKpArchive(document, this, archiveNonce),
                 disabledReason: () => "Для архива нужно самостоятельное неподписанное КП без связанных этапов и завершённое сохранение.");
         menu.Items.Add(new Separator());
-        if (_scopedReadNonce is not null && SqlRuntimeAdmission.Active && MainWindow.IsEmptyKpTrashCandidate(document))
+        if (_scopedReadNonce is not null && SqlRuntimeAdmission.Active && MainWindow.IsKpTrashCandidate(document))
         {
-            var transfer = ContextMenuIcons.Create("Перенести пустое КП в корзину…", "Trash", false, danger: true);
-            var hasContents = snapshot.Positions != 0 || snapshot.Systems != 0;
-            transfer.ToolTip = hasContents ? "В этом КП есть позиции или разделы. В корзину можно перенести только пустое КП." :
-                MainWindow.EmptyKpTrashUnavailable;
-            ToolTipService.SetShowOnDisabled(transfer, true);
-            menu.Items.Add(transfer);
-            if (!hasContents)
-                menu.Opened += async (_, _) => await main.EnableProbedEmptyKpTrashAsync(transfer, document,
-                    () => menu.IsOpen && ReferenceEquals(_documentActionsMenu, menu) && Current());
-            transfer.Click += (_, _) =>
-            {
-                if (!transfer.IsEnabled || !Current() || !CanTransferDocument) return;
-                menu.IsOpen = false;
-                _ = main.RunOwnedEmptyKpTrashAsync(document, transfer);
-            };
+            main.AddKpTrashToMenu(menu, document, snapshot.Positions != 0 || snapshot.Systems != 0,
+                () => Current() && CanTransferDocument, () => ReferenceEquals(_documentActionsMenu, menu));
         }
         else if (_scopedReadNonce is not null && document.Kind == "dop")
         {

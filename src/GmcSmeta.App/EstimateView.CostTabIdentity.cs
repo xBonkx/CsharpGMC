@@ -383,7 +383,7 @@ public partial class EstimateView
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_prefix");
         if(_scopedEstimateIdentity is not {} source || !OrdinaryMixedRootLane(burst,source,mode) ||
-            mode!="estimate" && HasDirectColorPrefix(burst) ||
+            mode!="estimate" && (HasDirectColorPrefix(burst) || HasManualAreaPrefix(burst)) ||
             burst.SupersededOwnRead is {} lease && (!InputVisitCurrent(lease) || lease.Count<1 || lease.Count>burst.Accepted.Count))return null;
         if(AcceptedRootProofOwner(burst,source) is not null)
             return CurrentAcceptedRootProof(burst,source,confirmed);

@@ -82,6 +82,46 @@ public partial class EstimateView
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var source = retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint);
+        SqlSystemSmrTransferOriginal? transfer=null;
+        SqlTotalsArticleOriginal? articles=null;
+        var headersRead=false;
+        void ReadHeaders(string kind)
+        {
+            headersRead=true;
+            var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
+            if (!locked && enabledKinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
+                try { transfer = SqlSystemSmrTransferOriginal.Read(conn, tx, contract, token,
+                    schema32Fixture: true, includeTransportNote: articlesAdmitted); }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
+                { /* unsafe transfer remains unavailable */ }
+            // Both adapters use the same exact contract identity row. Reuse the
+            // transfer capture when possible, rather than reading that row twice.
+            articles = articlesAdmitted ? transfer?.Identity : null;
+            if (articlesAdmitted && articles is null)
+                try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
+                    includeTransportNote: true); }
+                catch (SqlWriteDependencyException) { /* unsupported document remains read-only */ }
+            if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
+                transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
+        }
+        GmcSmeta.Core.Domain.Totals.ClientBasis? borrowedClient=null;
+        if(source is not null && (companyMetadataOwner is not null || retained?.Original?.LegalOwner?.CompanyId is >0))
+        {
+            // A company display loan without its exact native client basis
+            // would require a second fold or a client-less early paint. Fall
+            // back to the existing full read before publishing anything.
+            if(companyMetadataOwner is {} loanCompany && retained?.HeaderBasis is {} header &&
+                header.BorrowCompanyOpeningClient(retained,source,nonce,loanCompany) is {} client &&
+                source.Data.DocumentTotals is {Kind:"kp"})
+            {
+                // Capture the same articles/transfer as the regular Summary
+                // opening, once, before the optional display is offered.
+                ReadHeaders("kp");
+                if(header.MatchesCompanyOpeningArticles(articles))borrowedClient=client;
+            }
+            if(borrowedClient is null)source=null;
+        }
         if(source is not null)StartupTrace.Mark("summary_native_opening_borrowed");
         // Negative-only: this verified publication can rule out a plain root, but it
         // never lends raw values, a writer original or a transaction-bound proof.
@@ -148,23 +188,7 @@ public partial class EstimateView
         }
         ScopedCells? numbers = stagedNumbers is null ? null : new(new Dictionary<long, SqlNoteWriteBaseline>(),
             stagedNumbers, new Dictionary<(long, string), SqlNoteWriteBaseline>());
-        var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
-        SqlSystemSmrTransferOriginal? transfer = null;
-        if (!locked && enabledKinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
-            try { transfer = SqlSystemSmrTransferOriginal.Read(conn, tx, contract, token,
-                schema32Fixture: true, includeTransportNote: articlesAdmitted); }
-            catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
-            { /* unsafe transfer remains unavailable */ }
-        // Both adapters use the same exact contract identity row. Reuse the
-        // transfer capture when possible, rather than reading that row twice.
-        SqlTotalsArticleOriginal? articles = articlesAdmitted ? transfer?.Identity : null;
-        if (articlesAdmitted && articles is null)
-            try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, document.Kind, token,
-                includeTransportNote: true); }
-            catch (SqlWriteDependencyException) { /* unsupported document remains read-only */ }
-        if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
-            transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
-            throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
+        if(!headersRead)ReadHeaders(document.Kind);
         var planCandidates=SummaryPlanCandidates(summary,numbers,locked,document.Kind,cursor,enabledKinds);
         var sharedPlans = !checkpoint.HistoryLost && planCandidates.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null or > 0) &&
@@ -279,7 +303,7 @@ public partial class EstimateView
         {
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             BorrowedAmounts = borrowedAmounts,
-            ClientBasis=clientCapture?.Basis,
+            ClientBasis=clientCapture?.Basis ?? borrowedClient,
             TotalsMetadata=displayMetadata,
             Financial = financial,
             // Same native first-frame proof, not another late graph pair

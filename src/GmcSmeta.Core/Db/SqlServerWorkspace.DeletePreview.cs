@@ -170,8 +170,10 @@ public static partial class SqlServerWorkspace
     }
 
     internal static void RequireDeletionScope(SqlConnection conn, SqlTransaction tx, long id,
-        bool wholeObject, long? expectedObjectId = null)
+        bool wholeObject, long? expectedObjectId = null, bool typedDependency = false)
     {
+        InvalidOperationException Dependency(string message) => typedDependency ?
+            new SqlWriteDependencyException(message) : new InvalidOperationException(message);
         var root = wholeObject
             ? "SELECT COUNT_BIG(*) FROM dbo.objects WHERE id=@id AND archived=0"
             : "SELECT COUNT_BIG(*) FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
@@ -182,7 +184,7 @@ public static partial class SqlServerWorkspace
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             if (!wholeObject) cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = (object?)expectedObjectId ?? DBNull.Value;
             if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
-                throw new InvalidOperationException("Карточка архивная, документ заблокирован, является этапом или не принадлежит выбранной карточке.");
+                throw Dependency("Карточка архивная, документ заблокирован, является этапом или не принадлежит выбранной карточке.");
         }
 
         // These inbound references are not part of a standalone trash snapshot.
@@ -204,7 +206,7 @@ public static partial class SqlServerWorkspace
             using var cmd = new SqlCommand("SELECT CASE WHEN EXISTS(" + check + ") THEN 1 ELSE 0 END", conn, tx);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             if (checked((int)SqlInteger.RequireInt64(cmd.ExecuteScalar())) != 0)
-                throw new InvalidOperationException("Есть ссылки из других документов. Удаление без потери связей невозможно.");
+                throw Dependency("Есть ссылки из других документов. Удаление без потери связей невозможно.");
         }
     }
 

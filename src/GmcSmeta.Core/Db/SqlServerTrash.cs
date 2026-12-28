@@ -211,15 +211,16 @@ public static partial class SqlServerTrash
 
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
         long contractId, bool allowStage, long? expectedObjectId, bool checkExternal = true,
-        bool allowStageAgreement = false, string? emptyRestSource = null)
+        bool allowStageAgreement = false, string? emptyRestSource = null, bool populatedCapture = false)
     {
         if (!allowStage) SqlServerWorkspace.RequireDeletionScope(conn, tx, contractId, wholeObject: false,
-            expectedObjectId: expectedObjectId);
+            expectedObjectId: expectedObjectId, typedDependency: populatedCapture);
         var dump = DumpContracts(conn, tx, new List<long> { contractId });
         if (emptyRestSource is not null) dump.Add(TrashRestoreSafety.EmptyRestMarker, emptyRestSource);
         // Do not allow irreversible loss that the current restore cannot recover.
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         if (emptyRestSource is not null) TrashRestoreSafety.ValidateEmptyRestSnapshot(snapshot, emptyRestSource);
+        else if (populatedCapture) TrashRestoreSafety.ValidatePopulatedKpCapture(snapshot);
         else TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage, allowStageAgreement);
         if (!allowStage) RequireRestorableKpPositionMetadata(snapshot);
         ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);

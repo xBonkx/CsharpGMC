@@ -22,7 +22,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         private readonly ImmutableArray<long> palettePositions;
         internal SqlWritePreparedCommand Command {get;}
         internal long Position {get;}
-        internal bool IsIdentity=>Command.Adapter is SqlEstimateIdentityCommand;
+        internal bool IsIdentity=>Command.Adapter is SqlEstimateIdentityCommand {IsOrdinaryManualArea:false};
+        internal bool IsArea=>Command.Adapter is SqlEstimateIdentityCommand {IsOrdinaryManualArea:true};
         internal bool IsPalette=>!palettePositions.IsDefaultOrEmpty;
         internal bool OwnsPosition(long id)=>IsPalette?palettePositions.BinarySearch(id)>=0:Position==id;
         private IndependentRootInput(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand command,long id,
@@ -36,7 +37,9 @@ internal sealed partial class SqlEstimateIdentityCommand
                 command.Intent.AtomicGroupId is not null || !source.Rows.TryGetValue(id,out var row) || source.HasChildren(id))return null;
             if(command.Adapter is SqlEstimateIdentityCommand text)
             {
-                if(!ReferenceEquals(command.Intent,text.Intent) || !text.IsPlainMixedText(source) || text.selected[0]!=id || text.before[id]!=row)return null;
+                if(!ReferenceEquals(command.Intent,text.Intent) ||
+                    (!text.IsPlainMixedText(source) && !text.MatchesOrdinaryManualAreaSource(source,id)) ||
+                    text.selected[0]!=id || text.before[id]!=row)return null;
             }
             else if(command.Adapter is SqlPurchasePriceKeyCommand)
             {
@@ -66,6 +69,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} => IsPalette &&
                 SqlWriteReceipt.IsConfirmed(session,Command.Intent,result) && result.Receipt!.GeneratedIdentity is null,
+            SqlEstimateIdentityCommand {IsOrdinaryManualArea:true} area => IsArea &&
+                SqlWriteReceipt.IsConfirmed(session,Command.Intent,result) && area.ConfirmsOrdinaryManualArea(result.Receipt!),
             SqlEstimateIdentityCommand => IsConfirmedPlainRootText(source,Command,result,session),
             SqlPurchasePriceKeyCommand => number is not null && IsConfirmedPlainRootNumber(source,Command,result,number,session,true),
             SqlSchema32NoteCommand => note is not null && IsConfirmedPlainRootNote(source,Command,result,note,session),
@@ -149,7 +154,10 @@ internal sealed partial class SqlEstimateIdentityCommand
                 // Only an opening palette is admitted; every following
                 // slot is the existing physical singleton, disjoint from ALL
                 // selected palette members (even unchanged color witnesses).
-                if(input.IsPalette || !ReferenceEquals(first.source,input.source) || first.Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId ||
+                if(input.IsPalette || input.IsArea || first.IsArea &&
+                    (Inputs.Count!=1 || input.Command.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} ||
+                    input.Command.Intent.Changes.LastOrDefault()?.Target.Field!="price") ||
+                    !ReferenceEquals(first.source,input.source) || first.Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId ||
                     ContainsPosition(input.Position) || first.Command.Intent.OperationId==input.Command.Intent.OperationId ||
                     operations?.Contains(input.Command.Intent.OperationId)==true)return null;
                 var next=footprint;

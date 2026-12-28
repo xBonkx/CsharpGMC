@@ -290,9 +290,9 @@ internal static partial class SqlKpCopyUndoSql
         return !letters || SqlLetterOwnerRanges.ReadStatus(conn,tx,token).Ready;
     }
 
-    internal static string DependencySql(bool removed)
+    internal static string DependencySql(bool removed,bool snapshotPreview=false)
     {
-        const string hint=" WITH (HOLDLOCK,FORCESEEK)";
+        var hint=snapshotPreview?" WITH (FORCESEEK)":" WITH (HOLDLOCK,FORCESEEK)";
         var probes=Incoming.Select(edge=>
         {
             var table="dbo."+edge.Table+" d"+hint;
@@ -321,33 +321,71 @@ internal static partial class SqlKpCopyUndoSql
 
     internal static void RequireNoIncoming(SqlConnection conn,SqlTransaction tx,SqlKpCopyReceiptMap map,bool removed,bool letters)
     {
-        using var cmd=Bind(conn,tx,map,DependencySql(removed));
-        cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(map.TargetId);
-        cmd.ExecuteNonQuery();
-        RequireSemanticDeletionEdges(conn,tx,map.TargetId,map.Positions.Select(p=>p.Target).ToArray(),
-            map.Sections.Select(s=>s.Target).ToArray(),allowOwnedAreaOrigins:!removed,requireSchema:false,default);
+        RequireTreeEdges(conn,tx,map.TargetId,map.Sections.Select(s=>s.Target).ToArray(),
+            map.Positions.Select(p=>p.Target).ToArray(),removed,default);
         if(letters) SqlServerTrash.RequireNoIncomingCopyLetterOwners(conn,tx,map.TargetId);
+    }
+
+    internal static void RequireTreeEdges(SqlConnection conn,SqlTransaction tx,long document,long[] systems,
+        long[] positions,bool removed,CancellationToken token)
+    {
+        var preview=tx.IsolationLevel==IsolationLevel.Snapshot;
+        using var cmd=BindTargets(conn,tx,document,systems,positions,DependencySql(removed,preview));
+        cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(document);
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        cmd.ExecuteNonQuery();
+        RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,
+            requireSchema:false,token:token,snapshotPreview:preview);
     }
 
     // One NO ACTION delete per table, with explicit mapped rows only. A
     // same-table parent FK checks at statement end; systems before contract.
-    internal const string RemovalSql=MapsSql+"""
+    private const string DeleteMappedPositions="""
         DELETE p FROM @positions m JOIN dbo.positions p ON p.id=m.id
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@target
             JOIN @systems s ON s.id=sy.id OPTION (FORCE ORDER, LOOP JOIN);
         IF @@ROWCOUNT<>@positionCount THROW 51007,'Own KP position deletion mismatch',1;
+        """;
+    private const string DeleteMappedSystems="""
         DELETE sy FROM @systems m JOIN dbo.systems sy ON sy.id=m.id WHERE sy.contract_id=@target OPTION (FORCE ORDER, LOOP JOIN);
         IF @@ROWCOUNT<>@systemCount THROW 51007,'Own KP section deletion mismatch',1;
+        """;
+    private const string DeleteMappedHeader="""
         DELETE FROM dbo.contracts WHERE id=@target AND object_id=@owner;
         IF @@ROWCOUNT<>1 THROW 51007,'Own KP deletion mismatch',1;
         """;
+    internal const string RemovalSql=MapsSql+DeleteMappedPositions+"\n"+DeleteMappedSystems+"\n"+DeleteMappedHeader;
+
+    // Unlike the copy-only inverse, the normal native installation can
+    // have reviewed cascades. Pin membership before the first DELETE and
+    // verify the owner ranges are empty immediately before deleting parents.
+    private static readonly string ReviewedTreeRemovalSql=MapsSql+"""
+        IF EXISTS(SELECT 1 FROM dbo.systems s WITH(HOLDLOCK,FORCESEEK) WHERE s.contract_id=@target
+            AND NOT EXISTS(SELECT 1 FROM @systems own WHERE own.id=s.id))
+            OR EXISTS(SELECT 1 FROM @systems s JOIN dbo.positions p WITH(HOLDLOCK,FORCESEEK) ON p.system_id=s.id
+            WHERE NOT EXISTS(SELECT 1 FROM @positions own WHERE own.id=p.id))
+            THROW 51007,'KP tree membership changed',1;
+        """+DeleteMappedPositions+"""
+        IF EXISTS(SELECT 1 FROM @systems s JOIN dbo.positions p WITH(HOLDLOCK,FORCESEEK) ON p.system_id=s.id)
+            THROW 51007,'KP section is not empty',1;
+        """+DeleteMappedSystems+"""
+        IF EXISTS(SELECT 1 FROM dbo.systems WITH(HOLDLOCK,FORCESEEK) WHERE contract_id=@target)
+            THROW 51007,'KP document is not empty',1;
+        """+DeleteMappedHeader;
 
     internal static void RemoveOnlyMappedRows(SqlConnection conn,SqlTransaction tx,long owner,SqlKpCopyReceiptMap map)
     {
-        using var cmd=Bind(conn,tx,map,RemovalSql);
+        RemoveOwnedTree(conn,tx,owner,map.TargetId,map.Sections.Select(s=>s.Target).ToArray(),
+            map.Positions.Select(p=>p.Target).ToArray());
+    }
+
+    internal static void RemoveOwnedTree(SqlConnection conn,SqlTransaction tx,long owner,long document,
+        long[] systems,long[] positions,bool checkedCascade=false)
+    {
+        using var cmd=BindTargets(conn,tx,document,systems,positions,checkedCascade ? ReviewedTreeRemovalSql : RemovalSql);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner;
-        cmd.Parameters.Add("@positionCount",SqlDbType.Int).Value=map.Positions.Count;
-        cmd.Parameters.Add("@systemCount",SqlDbType.Int).Value=map.Sections.Count;
+        cmd.Parameters.Add("@positionCount",SqlDbType.Int).Value=positions.Length;
+        cmd.Parameters.Add("@systemCount",SqlDbType.Int).Value=systems.Length;
         cmd.ExecuteNonQuery();
     }
 
