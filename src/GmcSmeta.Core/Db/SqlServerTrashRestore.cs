@@ -26,6 +26,8 @@ public static partial class SqlServerTrash
         internal bool StageForgetCandidate { get; init; }
         internal bool IsEmptyRestSnapshot { get; init; }
         internal bool IsPairedEmptyDop { get; init; }
+        internal bool IsProtectedEmptyFolder { get; init; }
+        internal bool EmptyFolderRestoreAvailable { get; init; }
         internal bool PairedEmptyDopRestoreAvailable { get; init; }
         internal bool IsProcurementKpSnapshot { get; init; }
         internal bool ProcurementSnapshotRestoreAvailable { get; init; }
@@ -176,7 +178,9 @@ public static partial class SqlServerTrash
                 "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.ProcurementKpMarker+"')) THEN 1 ELSE 0 END)" +
                 ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
                 "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.LegacyAreaKpMarker+"' " +
-                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.LegacyAreaKpMarker+"')) THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
+                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.LegacyAreaKpMarker+"')) THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'object' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
+                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+EmptyObjectMarker+"') THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
@@ -202,8 +206,23 @@ public static partial class SqlServerTrash
                 StageForgetCandidate = scoped && SqlFlag.Read(r, 9),
                 IsEmptyRestSnapshot = scoped && SqlFlag.Read(r, 10),
                 IsProcurementKpSnapshot = scoped && SqlFlag.Read(r, 11),
-                IsLegacyAreaKpSnapshot = scoped && SqlFlag.Read(r, 12)
+                IsLegacyAreaKpSnapshot = scoped && SqlFlag.Read(r, 12),
+                IsProtectedEmptyFolder = scoped && SqlFlag.Read(r, 13)
             });
+        }
+        if (tx is not null && entries.Any(entry => entry.IsProtectedEmptyFolder))
+        {
+            r.Close();
+            try
+            {
+                RequireLifecyclePair(conn,tx,false,SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind,
+                    SqlStandaloneTrashRestoreCommand.FixtureKind,token);
+                for (var i=0;i<entries.Count;i++)
+                    if (entries[i].IsProtectedEmptyFolder)
+                        entries[i]=entries[i] with { EmptyFolderRestoreAvailable=true };
+            }
+            catch(Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
+            { /* Unavailable marked rows cannot block ordinary entries. */ }
         }
         if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))
         {
@@ -354,6 +373,11 @@ public static partial class SqlServerTrash
                 (document, digest) = ReadStagePayload(stream, token);
             if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначная запись корзины.");
             token.ThrowIfCancellationRequested();
+            if(entry.Kind=="object" && !document.RootElement.TryGetProperty(EmptyObjectMarker,out _))
+            {
+                reader.Close();
+                RequireNoStrippedEmptyObjectMarker(conn,tx,trashId,token);
+            }
             // DaysLeft is a UI clock projection, not persisted evidence.
             return new(entry, document, SqlActSignatureCommand.Digest(new
             {

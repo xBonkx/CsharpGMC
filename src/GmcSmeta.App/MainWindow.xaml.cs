@@ -762,10 +762,16 @@ public partial class MainWindow : Window
             menu.Items.Add(year);
         }
         menu.Items.Add(new Separator());
-        var delete = ContextMenuIcons.Create("Удалить папку со всеми документами…", "Trash",
-            SqlWritesEnabled && !obj.Archived && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
-        delete.Click += (_, _) => Run(DeleteSqlServerObjectFlow);
-        menu.Items.Add(delete);
+        if (nonce is not null) AddEmptyObjectTrashMenu(menu,obj,()=>
+            mode==CurrentMode && connection==_sqlConnectionString && visit==_estimateOpenGeneration &&
+            ReferenceEquals(PageHost.Content,ObjectPage) && _selectedObject?.Id==obj.Id);
+        else
+        {
+            var delete = ContextMenuIcons.Create("Удалить папку со всеми документами…", "Trash",
+                SqlWritesEnabled && !obj.Archived && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
+            delete.Click += (_, _) => Run(DeleteSqlServerObjectFlow);
+            menu.Items.Add(delete);
+        }
         menu.PlacementTarget = anchor;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
@@ -1527,7 +1533,10 @@ public partial class MainWindow : Window
             if (selected.Archived)
                 AddObjectCommand("Изменить год в архиве…", ChangeSqlServerObjectArchiveYear, "History", ownedArchive: true);
             menu.Items.Add(new Separator());
-            AddObjectCommand("Удалить папку со всеми документами…", DeleteSqlServerObjectFlow, "Trash",
+            if(menuNonce is not null) AddEmptyObjectTrashMenu(menu,selected,()=>MenuCurrent() &&
+                _objectNodes.TryGetValue(selected.Id,out var node) && ReferenceEquals(node,target));
+            else
+                AddObjectCommand("Удалить папку со всеми документами…", DeleteSqlServerObjectFlow, "Trash",
                 !selected.Archived && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
         }
         else if (target is { Tag: DocRow doc })

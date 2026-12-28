@@ -76,6 +76,15 @@ internal static class SqlRuntimeObjectCreateUpgrade
         or SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind
         or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind;
 
+    internal static bool UsesStandaloneTrashInverse(string kind)=>IsReviewedKpTrashKind(kind) ||
+        kind==SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind;
+
+    internal static void RequireStandaloneMovePrerequisites(SqlConnection conn,SqlTransaction tx,string kind)
+    {
+        if(kind==SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind) SqlEmptyFolderTrashRanges.Require(conn,tx,default);
+        else RequireKpTrashNativePrerequisites(conn,tx,kind);
+    }
+
     // Activation and metadata-only status use the same reviewed native shape.
     internal static void RequireKpTrashNativePrerequisites(SqlConnection conn, SqlTransaction tx, string kind)
     {
@@ -100,7 +109,7 @@ internal static class SqlRuntimeObjectCreateUpgrade
     internal static bool EnableKpTrash(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch, string kind)
     {
-        if (!IsReviewedKpTrashKind(kind))
+        if (!UsesStandaloneTrashInverse(kind))
             throw new ArgumentException("Expected a reviewed KP trash kind.", nameof(kind));
         return EnableKind(conn, tx, target, deployment, epoch, kind, (c, t) =>
             {
@@ -114,7 +123,7 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 if (!SqlWriteProtocolAdmission.IsFixture32Kind(SqlStandaloneTrashRestoreCommand.FixtureKind) ||
                     !Equals(restore.ExecuteScalar(),1))
                     throw new InvalidOperationException("Нет точного допуска восстановления из корзины; манифест не изменён.");
-                RequireKpTrashNativePrerequisites(c, t, kind);
+                RequireStandaloneMovePrerequisites(c,t,kind);
                 return true;
             });
     }
@@ -343,6 +352,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
     internal static bool PrepareSystemUndoRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch,Action readOriginalValues)=>
         PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlGeneratedSystemRanges.Ensure);
+
+    internal static bool PrepareEmptyObjectTrashRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,Action readOriginalValues)=>
+        PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlEmptyFolderTrashRanges.Ensure);
 
     internal static bool PrepareDocumentLifecycleRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch,Action readOriginalValues)=>

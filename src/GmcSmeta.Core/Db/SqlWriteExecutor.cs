@@ -236,6 +236,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(objectArchive.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlKpArchiveCommand kpArchive)
                 return (SqlWriteJournalResult.Recorded(kpArchive.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlEmptyObjectTrashCommand emptyObjectTrash)
+                return (SqlWriteJournalResult.Recorded(emptyObjectTrash.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlServerWorkspace.SqlEmptyKpTrashCommand emptyKpTrash)
                 return (SqlWriteJournalResult.Recorded(emptyKpTrash.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlKsSitePartCommand part)

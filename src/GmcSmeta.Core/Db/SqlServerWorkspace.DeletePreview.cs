@@ -323,7 +323,7 @@ public static partial class SqlServerWorkspace
             throw new DBConcurrencyException("Удаление документа или его запись в корзине не подтверждены.");
     }
 
-    private static void RequireSingleDeletion(SqlConnection conn, SqlTransaction tx, string table, long id)
+    private static void RequireSingleDeletion(SqlConnection conn, SqlTransaction tx, string table, long id, bool requireNativeCount=false)
     {
         var sql = table switch
         {
@@ -338,7 +338,7 @@ public static partial class SqlServerWorkspace
         };
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        if ((table == "contracts" ? SqlDmlCount.Execute(cmd) : cmd.ExecuteNonQuery()) != 1)
+        if ((requireNativeCount || table == "contracts" ? SqlDmlCount.Execute(cmd) : cmd.ExecuteNonQuery()) != 1)
             throw new DBConcurrencyException("Удаляемая запись изменилась.");
     }
 
