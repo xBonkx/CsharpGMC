@@ -26,6 +26,8 @@ internal static class CompanySupplierMenuChecks
         long? ParentId,long? SystemId,long? RowOrder);
     internal static int Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_RETIRED_COMPANY_TOTALS_CHECK")=="1")
+            return RuntimeRetiredCompanyTotalsChecks.Run();
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         Application? app=null;MainWindow? window=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
