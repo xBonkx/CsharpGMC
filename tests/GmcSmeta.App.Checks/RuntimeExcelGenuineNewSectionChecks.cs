@@ -1,0 +1,197 @@
+using System.Data;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// A1017/R45: genuine initial workbook import, then a second actual specification
+// whose unchanged row proves the original native owner and whose new section has
+// precisely one absent catalog key. The real inverse retains that common key.
+internal static partial class RuntimeExcelQuantityReviewChecks
+{
+    private const string NewSectionFlag="GMC_INPUT_EXCEL_NEW_SECTION_MANIFEST";
+    private sealed record NewSectionCatalog(long Count,string RetainedHash,long? Id,string? Raw,long[] Collateral);
+    private static int RunGenuineNewSection(string manifestPath)
+    {
+        Application? app=null;MainWindow? window=null;string phase="preflight";string? marker=null;
+        Console.OutputEncoding=System.Text.Encoding.UTF8;
+        try
+        {
+            var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY",NewSectionFlag};
+            Need(Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Path.IsPathFullyQualified(manifestPath)&&
+                !manifestPath.StartsWith("\\\\",StringComparison.Ordinal)&&!Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>
+                    k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!selectors.Contains(k)&&!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k))),"exact isolated new-section manifest/selectors required");
+            string Text(JsonElement r,string name)=>r.GetProperty(name).GetString()??"";
+            using var approval=JsonDocument.Parse(File.ReadAllText(manifestPath));var a=approval.RootElement;
+            string db=Text(a,"Database"),server=Text(a,"Server"),folder=Text(a,"EvidenceDirectory"),cs=Text(a,"ConnectionString");
+            Guid guid=Guid.Parse(Text(a,"DatabaseGuid"));Need(server==Environment.MachineName&&guid!=Guid.Empty&&Regex.IsMatch(db,@"\AGmcSmetaPilot_Test_Dot_ExcelNewSection_[0-9a-f]{12}\z"),"wrong exact new-section copy");
+            string expected=Path.Combine(@"D:\GMC-S01-Dot-Cache-20261226","excel-new-section-"+db[^12..]);
+            Need(folder==expected&&Path.GetFullPath(manifestPath)==Path.Combine(expected,"approved-target.json"),"wrong fixture location");
+            marker=Path.Combine(folder,"excel-new-section-attempt.json");Need(!File.Exists(marker),"consumed new-section fixture; never replay");
+            using var installed=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,"installation-status.json")));var status=installed.RootElement;
+            string nonce=Text(status,"Deployment");Guid epoch=Guid.Parse(Text(status,"Epoch"));
+            Need(Text(status,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(status,"Server")==server&&Text(status,"Database")==db&&
+                Guid.Parse(Text(status,"DatabaseGuid"))==guid&&Guid.TryParseExact(nonce,"N",out var id)&&id!=Guid.Empty&&id.ToString("N")==nonce&&epoch!=Guid.Empty&&
+                status.GetProperty("ContractVersion").GetInt32()==1&&status.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong official test installation");
+            var builder=new SqlConnectionStringBuilder(cs);Need(builder.InitialCatalog==db&&builder.IntegratedSecurity&&!builder.TrustServerCertificate&&
+                builder.DataSource is "localhost" or "tcp:localhost,1433","wrong protected local new-section connection");
+            using var books=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,"workbooks-manifest.json")));var b=books.RootElement;
+            string retainedName=Text(b,"RetainedName"),retainedUnit=Text(b,"RetainedUnit"),newName=Text(b,"NewName"),newUnit=Text(b,"NewUnit"),retainedSection=Text(b,"RetainedSection"),newSection=Text(b,"NewSection");
+            Need(newName=="S01 QA A1017 new key "+db[^12..]&&newUnit=="шт"&&retainedSection=="S01 QA A1017 retained"&&newSection=="S01 QA A1017 new"&&Text(b,"Sheet")=="R45-A1017"&&
+                b.GetProperty("Document").GetInt32()==Document&&b.GetProperty("Owner").GetInt32()==Owner&&Hash(retainedName)=="9242689408BAEF150D9FE81F83B7C39BD54E2A48A1F14D4A3E09A987F667FD3F"&&Hash(retainedUnit)==UnitHash,"wrong exact workbook/native names");
+            (string Path,string Fingerprint,ExcelImportBlock Block) Workbook(bool repeat)
+            {
+                var f=b.GetProperty(repeat?"Repeat":"Initial");string path=Text(f,"Path"),sha=Text(f,"Sha256");
+                Need(path==Path.Combine(folder,repeat?"repeat-new-section.xlsx":"initial-retained.xlsx")&&Regex.IsMatch(sha,@"\A[0-9A-F]{64}\z")&&f.GetProperty("Length").GetInt64()==new FileInfo(path).Length,"wrong workbook identity");
+                var (fingerprint,parsed)=ExcelWorkbookReader.ReadWithFingerprint(path,default);var block=parsed.Blocks.Single();
+                Need(fingerprint.Equals(sha,StringComparison.OrdinalIgnoreCase)&&block is {Sheet:"R45-A1017",Ok:true,HasUnusableFormulaCache:false,HasWork:false}&&block.Warnings.Count==0&&
+                    block.PositionCount==(repeat?2:1)&&block.Sections.Count==(repeat?2:1)&&block.MaterialSum==(repeat?52m:16m)&&block.Sections[0].Name==retainedSection&&(!repeat||block.Sections[1].Name==newSection),"wrong exact parsed workbook blocks");
+                var rows=ExcelExistingUpdatePlan.Flatten([block]);Need(rows.Count==(repeat?2:1)&&rows[0] is {SourceRow:3,ParentOrdinal:null,Quantity:2m,Price:8m,PurchasePrice:3m,Note:"qa-a1017-original"}&&rows[0].Name==retainedName&&rows[0].Unit==retainedUnit&&rows[0].SectionPath==retainedSection&&
+                    (!repeat||rows[1] is {SourceRow:5,ParentOrdinal:null,Quantity:3m,Price:12m,PurchasePrice:5m,Note:"qa-a1017-new"}&&rows[1].Name==newName&&rows[1].Unit==newUnit&&rows[1].SectionPath==newSection)&&
+                    block.Sections.SelectMany(s=>s.Positions).All(p=>p.Children.Count==0&&p.Extra.Count==0),"exact ordinary repeated source row differs");
+                return(path,fingerprint,block);
+            }
+            var initialFile=Workbook(false);var repeatFile=Workbook(true);Need(initialFile.Fingerprint!=repeatFile.Fingerprint,"repeat workbook must differ");
+            var target=new SqlRuntimeInstallTarget(cs,server,db,guid);using(var conn=new SqlConnection(cs)){conn.Open();target.RequireIdentity(conn);}
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,nonce,epoch,default).GetAwaiter().GetResult();
+            var doc=lease.Documents.Single(d=>d.Id==Document);Need(doc is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null}&&
+                doc.ObjectId==Owner&&doc.LegalIdentity?.AgreementId is null&&lease.Cursor.ProtocolEpoch==epoch&&JournalCount(cs,nonce)==0,"pristine exact native owner required");
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var cmd=new SqlCommand("SELECT name,unit,[key] FROM dbo.catalog_items WHERE id=2",conn))using(var r=cmd.ExecuteReader())
+                Need(r.Read()&&r.GetString(0)==retainedName&&r.GetString(1)==retainedUnit&&r.GetString(2)==Catalog.Key(retainedName,retainedUnit)&&!r.Read(),"exact existing catalog witness differs");
+            _=ReadMixedCatalog(cs,nonce);string newKey=Catalog.Key(newName,newUnit);
+            NewSectionCatalog CatalogFrame()
+            {
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);using var cmd=new SqlCommand("""
+                    SELECT COUNT_BIG(*),CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.catalog_items WHERE [key]<>@key ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2) FROM dbo.catalog_items;
+                    SELECT id,name,unit,[key],(SELECT * FROM dbo.catalog_items item WHERE item.id=c.id FOR JSON PATH,INCLUDE_NULL_VALUES) FROM dbo.catalog_items c WHERE [key]=@key;
+                    SELECT (SELECT COUNT_BIG(*) FROM dbo.procurement),(SELECT COUNT_BIG(*) FROM dbo.movements),(SELECT COUNT_BIG(*) FROM dbo.shipment_lines),(SELECT COUNT_BIG(*) FROM dbo.acts),(SELECT COUNT_BIG(*) FROM dbo.act_lines);
+                    """,conn,tx);cmd.Parameters.AddWithValue("@key",newKey);using var r=cmd.ExecuteReader();Need(r.Read(),"catalog native counts absent");long count=r.GetInt64(0);string hash=r.GetString(1);Need(!r.Read()&&r.NextResult(),"catalog native frame absent");long? found=null;string? raw=null;
+                if(r.Read()){found=SqlInteger.ReadInt64(r,0);Need(found>0&&r.GetString(1)==newName&&r.GetString(2)==newUnit&&r.GetString(3)==newKey,"new exact native key/name/unit differs");raw=r.GetString(4);Need(!r.Read(),"duplicate new catalog key");}
+                Need(r.NextResult()&&r.Read(),"native stock/legal collateral absent");var collateral=Enumerable.Range(0,r.FieldCount).Select(r.GetInt64).ToArray();Need(!r.Read()&&!r.NextResult(),"ambiguous native collateral");r.Close();tx.Commit();return new(count,hash,found,raw,collateral);
+            }
+            var originalCatalog=CatalogFrame();Need(originalCatalog is {Count:5079,Id:null,Raw:null,RetainedHash:CatalogHash},"new test key already exists or old catalog differs");
+            var baseline=ReadImage(cs,nonce);Need(baseline.Keys.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Count()==47&&baseline.Keys.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().Count()==20&&
+                !baseline.Any(x=>x.Key.Table=="s"&&x.Key.Field=="name"&&(x.Value.MatchesNative(retainedSection)||x.Value.MatchesNative(newSection))),"wrong original owner graph");
+            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,newKey,Document,Owner,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
+            string profile=Path.Combine(folder,"wpf-private-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;TableColumnMenu.TestProfileDirectory=profile;
+            app=Program.CreateApplication();GridEditInteraction.Install();window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
+            window.InitializeWorkspaceNavigation();window.Show();Need(Wait(window.InitializeWorkspaceAsync(offerRetry:false),"new-section runtime workspace"),"workspace startup failed");
+            window.RetentionOpen(Document);var host=Named<ContentControl>(window,"PageHost");Program.PumpUntil(()=>host.Content is EstimateView p&&p.IsLoaded&&p.CanTransferDocument&&Member(p,"_estimate") is EstimateDocument d&&d.ContractId==Document,"actual ordinary KP ready");
+            var page=(EstimateView)host.Content;var session=Field<Guid>(page,"_scopedSession");uint thread=GetCurrentThreadId();
+            bool Idle()=>page.CanTransferDocument&&!page.HasUnsettledCacheWrites&&!page.HasCellRecovery&&Member(page,"_serverConflict") is false&&window.IsCurrentEstimatePage(Document,Owner,page);
+            EstimateDocument Shown()=>(EstimateDocument)Member(page,"_estimate")!;
+            (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string name)=>((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)Member(page,name)!).ToArray();
+            Need(Idle()&&Shown().Positions==47&&Shown().Systems==20&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&Member(page,"_scopedFeedKinds") is IReadOnlySet<string> kinds&&kinds.Contains(SqlExcelAppendCommand.FixtureKind),"exact protected ordinary import owner unavailable");
+            MenuItem Menu(Func<string,bool> matches){Click(Named<Button>(page,"MoreActionsButton"));var menu=Field<ContextMenu>(page,"_documentActionsMenu");var item=menu.Items.OfType<MenuItem>().Single(i=>i.Header is string title&&matches(title));Need(menu.IsOpen&&item.IsEnabled,"actual standard menu unavailable");return item;}
+            bool ChooseExactFile(string title,string path)
+            {
+                var hwnd=new WindowInteropHelper(window).Handle;var candidates=NativeWindows(thread,hwnd).Where(h=>WindowIdentity(h)==("#32770",title)&&(Owned(h,hwnd)||GetWindowThreadProcessId(h,out _)==thread)).ToArray();
+                Need(candidates.Length<=1,"ambiguous exact application picker");if(candidates.Length==0)return false;var dialog=candidates[0];var input=FileNameInput(dialog,Owned(dialog,hwnd)&&GetWindowThreadProcessId(dialog,out _)==thread,out _);
+                if(input==0)return false;Need(SetWindowText(input,path)&&PostMessage(dialog,0x111,1,0),"identified actual own file picker but failed exact file submit");return true;
+            }
+            void Drive(string label,Action open,Func<bool> done,Action poll)
+            {
+                phase=label;Console.WriteLine("A1017_PHASE "+label);Console.Out.Flush();using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("A1017 watchdog; no replay "+label);Environment.Exit(1);},null,TimeSpan.FromSeconds(110),Timeout.InfiniteTimeSpan);
+                var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};timer.Tick+=(_,_)=>{try{poll();}catch(Exception ex){timer.Stop();Console.Error.WriteLine(ex);Environment.Exit(1);}};
+                timer.Start();try{open();Program.PumpUntil(done,label);}finally{timer.Stop();}
+            }
+            var seen=new HashSet<Guid>();
+            (Guid Op,Guid Owner,byte[] Hash,byte[] Receipt,byte[] Generated) NextJournal(int count)
+            {
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var cmd=new SqlCommand("SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations",conn);using var r=cmd.ExecuteReader();
+                var rows=new List<(Guid Op,Guid Owner,byte[] Hash,byte[] Receipt,byte[] Generated)>();while(r.Read()){Need(r.GetInt32(3)==1&&r.GetByte(4)==1&&!r.IsDBNull(6),"native receipt is not exact applied graph");rows.Add((r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),(byte[])r.GetValue(6)));}
+                Need(rows.Count==count&&rows.Count(x=>!seen.Contains(x.Op))==1,"exact one new journal receipt required");var found=rows.Single(x=>!seen.Contains(x.Op));Need(found.Owner==session&&seen.Add(found.Op),"foreign or repeated receipt");return found;
+            }
+            SqlWriteExecutionResult Decode(SqlWriteIntent intent,(Guid Op,Guid Owner,byte[] Hash,byte[] Receipt,byte[] Generated) durable)
+            {
+                Need(intent.OperationId==durable.Op&&intent.ClientSessionId==session&&intent.ProtocolEpoch==epoch&&durable.Hash.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)),"durable exact typed request hash differs");
+                var decoded=SqlWriteReceiptCodec.Decode(durable.Receipt,intent);var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,decoded.Changes){GeneratedIdentity=durable.Generated});Need(SqlWriteReceipt.IsConfirmed(session,intent,result),"actual native intent receipt not confirmed");return result;
+            }
+            int firstStage=0;ExcelAppendPreviewDialog? appendPreview=null;SqlExcelAppendCommand.Original? importOriginal=null;var firstItem=Menu(t=>t is "Проверить и загрузить строки из Excel…" or "Загрузить строки из файла Excel…");
+            Drive("initial genuine row import",()=>firstItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>firstStage==3&&Idle()&&Shown().Positions==48,()=>
+            {
+                if(firstStage==0&&ChooseExactFile(InitialPicker,initialFile.Path)){firstStage=1;return;}
+                if(firstStage==1)
+                {
+                    appendPreview=Application.Current.Windows.OfType<ExcelAppendPreviewDialog>().SingleOrDefault(w=>w.IsVisible&&w.IsLoaded&&ReferenceEquals(w.Owner,window));if(appendPreview is null)return;
+                    importOriginal=Member(page,"_scopedExcelAppendOriginal") as SqlExcelAppendCommand.Original;var selected=appendPreview.SelectedBlocks;
+                    Need(importOriginal is {RequiresProtectedGraph:true}&&selected.Count==1&&selected[0].PositionCount==1&&selected[0].Sections.Single().Name==retainedSection&&JournalCount(cs,nonce)==0,"initial actual preview/native owner differs");
+                    firstStage=2;appendPreview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Visuals<Button>(appendPreview).Single(x=>Equals(x.Content,"Добавить разделы")))));return;
+                }
+                if(firstStage==2&&appendPreview is not null&&ApproveText(thread,appendPreview,"Подтверждение импорта",text=>text.Contains("Будут добавлены новые разделы и позиции, без замены существующих.",StringComparison.Ordinal)&&JournalCount(cs,nonce)==0))firstStage=3;
+            });
+            var first=NextJournal(1);var import=SqlExcelAppendCommand.CreateOwnedSchema32(nonce,importOriginal!,initialFile.Path,[initialFile.Block],first.Op,session);var importResult=Decode(import.Intent,first);
+            Need(!import.SupportsOwnHistory&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&first.Generated.Length==SqlWriteGeneratedIds.PayloadBytes(1)+32,"initial actual protected append history differs");
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+            {var actual=import.ReadReceiptValues(conn,tx,default);Need(import.Intent.Changes.All(c=>actual.TryGetValue(c.Target,out var value)&&value.Equals(c.Desired)),"initial actual receipt graph differs");tx.Commit();}
+            var imported=ReadImage(cs,nonce);Need(baseline.All(x=>imported.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"initial import changed original native rows");
+            var firstAdded=imported.Keys.Where(k=>!baseline.ContainsKey(k)).ToArray();long retainedId=firstAdded.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Single();long retainedSystem=firstAdded.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().Single();
+            Need(firstAdded.All(k=>k.Table is "p" or "s")&&SqlWriteGeneratedIds.Decode(first.Generated[..^32],import.Intent,nonce,1).Single()==retainedSystem&&CatalogFrame() is {Count:5079,Id:null,RetainedHash:CatalogHash},"initial native generated graph/catalog differs");
+            SqlWriteValue R(string f)=>imported[("p",retainedId,f)];string retainedExtra=(string)R("extra_json").Value!;var retainedJson=JsonNode.Parse(retainedExtra)!;
+            Need(R("system_id").MatchesNative(retainedSystem)&&R("catalog_item_id").MatchesNative(2L)&&R("source_row").MatchesNative(3L)&&R("qty").MatchesNative(2d)&&R("price").MatchesNative(8d)&&R("purchase_price").MatchesNative(3d)&&R("note").MatchesNative("qa-a1017-original")&&ExcelSourceIdentity.Valid(retainedExtra)&&ExcelSourceIdentity.FirstName(retainedExtra)==retainedName&&retainedJson["excel_imported_qty"]?.GetValue<string>()=="2","initial genuine source provenance differs");
+            var importedTotals=Shown().Totals;Console.WriteLine($"A1017_INITIAL journal=1 section={retainedSystem} original={retainedId} amount=16");
+            int stage=0;ExcelExistingUpdatePreviewWindow? preview=null;string? description=null,notice=null;var compareItem=Menu(t=>t=="Сравнить КП со спецификацией Excel…");
+            Drive("actual repeated new-section review",()=>compareItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>stage==4&&Idle()&&History("_scopedUndo").Length==1,()=>
+            {
+                if(stage==0&&Member(page,"_specificationUpdateOpening") is true&&ChooseExactFile(PickerTitle,repeatFile.Path)){stage=1;return;}
+                if(stage==1){preview=Application.Current.Windows.OfType<ExcelExistingUpdatePreviewWindow>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,window));if(preview is null)return;stage=2;Click(Field<Button>(preview,"_compare"));return;}
+                if(stage==2&&preview is not null&&!Field<bool>(preview,"_busy")&&Member(preview,"_scopedResult") is SqlServerExcelExistingUpdate.ScopedSpecificationPreview comparison)
+                {
+                    var packet=comparison.NewSection;Need(comparison.Mapping is null&&comparison.ApplyEvidence is null&&packet is {SupportsOwnHistory:true,AddsExistingRoot:false,SectionRows:1,ChangedQuantities:0,UnchangedRows:1}&&packet.SpecFileHash==repeatFile.Fingerprint&&packet.NewCatalogNotice.Trim()=="Новых наименований в общем справочнике: 1. После отмены импорта они останутся в справочнике.","actual retained/new key packet refused: "+comparison.ApplyUnavailableReason);
+                    var diffs=comparison.Differences.Where(x=>x.Source is not null).ToArray();Need(diffs.Length==2&&diffs.Single(x=>x.Existing?.Id==retainedId) is {Action:ExcelExistingAction.Skip} retained&&ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(retained)&&
+                        diffs.Single(x=>x.Existing is null).Source is {SourceRow:5,ParentOrdinal:null,Quantity:3m,Price:12m,PurchasePrice:5m} added&&added.Name==newName&&added.SectionPath==newSection&&packet!.Intent.Changes.Count==1&&packet.Intent.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.Contract,Document,"excel_append_operation")&&
+                        Field<DataGrid>(preview,"_grid").IsReadOnly&&Field<Button>(preview,"_confirm").IsEnabled&&JournalCount(cs,nonce)==1&&CatalogFrame() is {Count:5079,Id:null},"actual retained unchanged source/new section/catalog absence not proved");
+                    description=packet.SectionDescription;notice=packet.NewCatalogNotice;Console.WriteLine("A1017_REVIEW retained_exact=true new_key_absent=true notice="+notice);stage=3;preview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Field<Button>(preview,"_confirm"))));return;
+                }
+                if(stage==3&&preview is not null&&ApproveText(thread,preview,ConfirmTitle,text=>text.Contains("Добавить "+description,StringComparison.Ordinal)&&text.Contains("Существующие строки и цены не изменятся.",StringComparison.Ordinal)&&text.Contains(notice!.Trim(),StringComparison.Ordinal)&&JournalCount(cs,nonce)==1))stage=4;
+            });
+            SqlExcelAppendCommand.SectionProof? previous=null;long? catalogId=null;string? catalogRaw=null;long audit=0;string? auditDigest=null;var allSections=new HashSet<long>();var allPositions=new HashSet<long>();
+            void CheckHistory((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int j,bool inserted)
+            {
+                var durable=NextJournal(j);var result=Decode(step.Command.Intent,durable);Need(step.Command.Adapter is SqlExcelAppendCommand {SupportsOwnHistory:true,AddsExistingRoot:false,SectionRows:1,ChangedQuantities:0,UnchangedRows:1} cmd&&cmd.RemovesSection!=inserted&&cmd.SpecFileHash==repeatFile.Fingerprint&&SqlWriteReceipt.IsConfirmed(session,step.Command.Intent,step.Result)&&step.Result.Receipt!.GeneratedIdentity!.SequenceEqual(durable.Generated),"actual own repeated packet/durable receipt differs");
+                var proof=SqlExcelAppendCommand.UnpackSection(durable.Generated,new SqlWriteGeneratedIds.RequestIdentity(step.Command.Intent),nonce,2,[1]);long sy=proof.Ids[0],pid=proof.Ids[1];
+                if(inserted){Need(allSections.Add(sy)&&allPositions.Add(pid)&&sy!=retainedSystem&&pid!=retainedId,"Redo reused generated row IDs");previous=proof;}
+                else Need(previous is not null&&previous.Ids.SequenceEqual(proof.Ids)&&previous.Graph==proof.Graph,"Undo did not reverse exact own generated graph");
+                if(audit==0){audit=proof.Audit;auditDigest=proof.AuditDigest;}Need(audit==proof.Audit&&auditDigest==proof.AuditDigest,"own imported audit/created catalog proof changed");
+                var currentCatalog=CatalogFrame();Need(currentCatalog is {Count:5080,RetainedHash:CatalogHash,Id:>0,Raw:not null}&&currentCatalog.Collateral.SequenceEqual(originalCatalog.Collateral),"catalog not exactly one new key or stock/legal collateral changed");
+                if(catalogId is null){catalogId=currentCatalog.Id;catalogRaw=currentCatalog.Raw;}Need(currentCatalog.Id==catalogId&&currentCatalog.Raw==catalogRaw,"Undo/Redo changed or deleted shared new catalog key");
+                var actual=ReadImage(cs,nonce);Need(imported.All(x=>actual.TryGetValue(x.Key,out var v)&&v.Equals(x.Value)),"retained original row/metadata/owner changed");var extra=actual.Keys.Where(k=>!imported.ContainsKey(k)).ToArray();
+                if(inserted)
+                {
+                    Need(extra.Any(k=>k.Table=="s")&&extra.Any(k=>k.Table=="p")&&extra.All(k=>(k.Table=="s"&&k.Id==sy)||(k.Table=="p"&&k.Id==pid)),"wrong native new-section identities");
+                    SqlWriteValue V(string f)=>actual[("p",pid,f)];string raw=(string)V("extra_json").Value!;var json=JsonNode.Parse(raw)!;
+                    Need(actual[("s",sy,"name")].MatchesNative(newSection)&&actual[("s",sy,"order")].MatchesNative(proof.Order)&&V("system_id").MatchesNative(sy)&&V("parent_id").Value is null&&V("catalog_item_id").MatchesNative(catalogId)&&V("source_row").MatchesNative(5L)&&
+                        V("name").MatchesNative(newName)&&V("unit").MatchesNative(newUnit)&&V("qty").MatchesNative(3d)&&V("price").MatchesNative(12d)&&V("purchase_price").MatchesNative(5d)&&V("note").MatchesNative("qa-a1017-new")&&ExcelSourceIdentity.Valid(raw)&&ExcelSourceIdentity.FirstName(raw)==newName&&json["excel_imported_qty"]?.GetValue<string>()=="3"&&
+                        new[]{"qa_proc","qa_links","qa_acts","qa_movements","qa_shipments"}.All(f=>V(f).MatchesNative(0L)),"native generated key/row/provenance/relationship differs");
+                }
+                else Need(extra.Length==0,"own Undo left generated section or row");
+                Need(Shown().Systems==(inserted?22:21)&&Shown().Positions==(inserted?49:48)&&Shown().Totals.Materials==importedTotals.Materials+(inserted?36m:0m)&&Shown().PositionsInOrder.Any(p=>p.Id==pid)==inserted,"visible exact new-section/Undo projection differs");
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+                {SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);var native=EstimateReader.LoadSqlAsync(conn,Document,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();Need(native.Totals==Shown().Totals&&native.Systems==Shown().Systems&&native.Positions==Shown().Positions,"canonical native/visible sums or structure differ");tx.Commit();}
+                var labels=EstimateView.FormatEstimateMoneyLabels(Shown(),provisional:false);Need(Named<TextBlock>(page,"MaterialsText").Text==labels.Materials&&Named<TextBlock>(page,"TotalText").Text==labels.Total,"visible canonical sums differ");
+                Console.WriteLine($"A1017_FRAME journal={j} inserted={inserted} section={sy} position={pid} retained_catalog={catalogId} old_source_exact=true audit={audit}");
+            }
+            CheckHistory(History("_scopedUndo").Single(),2,true);
+            void Inverse(bool undo,int j)
+            {
+                Click(Named<Button>(page,undo?"UndoButton":"RedoButton"));Program.PumpUntil(()=>Idle()&&History(undo?"_scopedUndo":"_scopedRedo").Length==0&&History(undo?"_scopedRedo":"_scopedUndo").Length==1,"actual own repeated new-section inverse");
+                CheckHistory(History(undo?"_scopedRedo":"_scopedUndo").Single(),j,!undo);
+            }
+            Inverse(true,3);Inverse(false,4);Inverse(true,5);Need(allSections.Count==2&&allPositions.Count==2&&seen.Count==5&&CatalogFrame().Id==catalogId&&JournalCount(cs,nonce)==5,"final exact own history differs");
+            Console.WriteLine($"A1017 PASS journal=5 initial={retainedId} retained_catalog={catalogId} new_sections={string.Join(",",allSections)} new_positions={string.Join(",",allPositions)} exact_unchanged_source=true exact_new_key_retained=true own_undo_redo_undo=true");return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine($"A1017 RED phase={phase}; no replay: "+ex);if(marker is not null&&File.Exists(marker))Environment.Exit(1);return 1;}
+        finally{window?.Close();app?.Shutdown();}
+    }
+}

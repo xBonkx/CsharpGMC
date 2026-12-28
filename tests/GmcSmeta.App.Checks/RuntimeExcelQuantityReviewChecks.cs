@@ -374,6 +374,11 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     }
     internal static int Run(bool mixed=false,bool family=false,bool formulaFamily=false)
     {
+        if(Environment.GetEnvironmentVariable(NewSectionFlag) is {Length:>0} newSection)
+        {
+            Need(mixed&&!family&&!formulaFamily,"new-section selector requires only the actual mixed Excel review host");
+            return RunGenuineNewSection(newSection);
+        }
         if(Environment.GetEnvironmentVariable(Biff8AppendFlag) is {Length:>0} biff8)
         {
             Need(mixed&&!family&&!formulaFamily,"BIFF8 append selector requires only the actual mixed Excel review host");
