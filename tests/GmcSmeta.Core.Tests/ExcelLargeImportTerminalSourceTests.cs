@@ -90,7 +90,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Equal(3,scope.Split("ImportedDigest(",StringSplitOptions.None).Length);
         var executor=Source("SqlWriteExecutor.cs");
         var dispatch=executor.IndexOf("append.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
-        Assert.True(dispatch>=0 && dispatch<executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent)",StringComparison.Ordinal));
+        Assert.True(dispatch>=0 && dispatch<executor.IndexOf("receipt = adapter.Apply(conn, tx, intent)",StringComparison.Ordinal));
         Assert.True(executor.IndexOf("tx.Commit()",StringComparison.Ordinal)>dispatch);
         Assert.Equal(2,scope.Split("SqlServerExcelPositionBatch.Verify(",StringSplitOptions.None).Length);
     }
