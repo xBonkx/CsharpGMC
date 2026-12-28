@@ -104,6 +104,9 @@ public sealed class SqlCompanyMetadataCommandTests
         Assert.Contains("NativeContacts: { Form: not null }",ui);
         Assert.Contains("metadata.Desired.OwnerDigest==metadataBasis.Item.OwnerDigest",ui);
         Assert.Contains("metadata.Matches(new(owned.Nonce,fresh.Cursor,row))",ui);
-        Assert.Contains("matches&&!pending.Undo&&pending.Command is not null",ui);
+        Assert.Contains("Command=>Adapter as SqlCompanyContactCommand;",ui);
+        Assert.Contains("var own=matches&&pending.Command is not null?pending:null;",ui);
+        Assert.Contains("_contactUndo=pending.Undo?null:own;",ui);
+        Assert.Contains("_contactRedo=pending.Undo?own:null;",ui);
     }
 }

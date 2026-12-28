@@ -90,7 +90,10 @@ public sealed class SqlCompanyCreateCommandTests
         Assert.Contains("SqlWriteExecutor.Prepare(attempt.Intent,attempt.Adapter)",window);
         Assert.Contains("ReconcileOwnedSchema32(_connectionString,owned.Nonce,pending.Intent)",window);
         Assert.Contains("fresh.CreatedId",window);
-        Assert.Contains("matches&&!pending.Undo&&pending.Command is not null",window);
+        Assert.Contains("Command=>Adapter as SqlCompanyContactCommand;",window);
+        Assert.Contains("var own=matches&&pending.Command is not null?pending:null;",window);
+        Assert.Contains("_contactUndo=pending.Undo?null:own;",window);
+        Assert.Contains("_contactRedo=pending.Undo?own:null;",window);
         var read=File.ReadAllText(Path.Combine(db,"SqlServerWorkspaceNavigation.cs"));
         Assert.Contains("creation.ReadConfirmedId(conn,tx,creationReceipt,ct)",read);
         Assert.Contains("createReady,deleteReady,metadataReady,created",read);
