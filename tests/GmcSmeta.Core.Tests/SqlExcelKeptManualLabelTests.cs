@@ -72,4 +72,58 @@ public sealed class SqlExcelKeptManualLabelTests
             Assert.Null(Compare(b,Old,other).Selection);
         }
     }
+
+    [Fact]
+    public void ReimportWithExactLocalFormulasRetainsOriginalAndAppendsOnlyIndependentNewRows()
+    {
+        var b=Workbook();
+        foreach(var retained in new[]{Old with {Formulas="""{"qty":"=2-1"}"""},
+            Old with {Quantity=3,Formulas="""{"qty":"=1+2"}"""},
+            Old with {Price=42,Note="manual note",Formulas="""{"price":"=6*7"}"""},
+            Old with {PurchasePrice=7.25m,Formulas="""{"purchase_price":"=29/4"}"""}})
+        {
+            var (plan,selection)=Compare(b,retained);
+            var reviewed=Assert.Single(plan.Differences,d=>d.Existing?.Id==retained.Id);
+            Assert.False(reviewed.SafeToApply);
+            Assert.False(reviewed.SafeForBulk);
+            Assert.True(ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(reviewed));
+            var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(selection);
+            var kept=Assert.Single(selected.Kept);
+            Assert.True(kept.RetainsOrdinaryValues);
+            Assert.Equal(retained,kept.Existing);
+            Assert.Equal(retained.Formulas,kept.Existing.Formulas);
+            Assert.Null(selected.ChangedOrdinals); // no quantity, formula or commercial DML on the original
+            Assert.Single(selected.Appended!);
+            Assert.Single(selected.Added.Sections);
+            var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+            var inverse=SqlKpCopyUndoSql.AppendedShape([71,121],6,layout.RowsPerSection,layout.ParentOrdinals);
+            Assert.Equal(121L,Assert.Single(inverse.Rows).Id);
+            Assert.DoesNotContain(inverse.Rows,row=>row.Id==retained.Id);
+        }
+        // Attestation uses the existing native packet, but also compares the
+        // actual unmodified formula text; the receipt's whole old graph digest
+        // protects it before write, after journal and during own inverse.
+        var writer=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlExcelAppendCommand.Specification.cs");
+        Assert.Contains("p.work_price,p.basis,p.formulas",writer);
+        Assert.Contains("!string.Equals(Value(7) as string,old.Formulas,StringComparison.Ordinal)",writer);
+        Assert.Contains("ExistingDigest(conn,tx,doc,false,ct,absent ? null",writer);
+    }
+
+    [Fact]
+    public void UnprovedFormulaOrActualWorkbookChangeCannotMasqueradeAsRetainedOriginal()
+    {
+        var b=Workbook();
+        var valid=Old with {Quantity=3,Formulas="""{"qty":"=1+2"}"""};
+        foreach(var blocked in new[]{valid with {Formulas="""{"qty":"=1+1"}"""},
+            valid with {Formulas="""{"qty":"=[7]+1"}"""},
+            valid with {Formulas="""{"qty":"=1+2","qty":"=1+2"}"""},
+            valid with {Formulas="""{"other":"=1+2"}"""},
+            valid with {HasSignedAct=true},valid with {HasDependencies=true},valid with {AreaMember=true},
+            valid with {SourceRow=8},valid with {IsImported=false},
+            valid with {ExtraJson=ExcelSourceIdentity.Initial("{}",ExcelSourceIdentity.FirstName(Old.ExtraJson)!,2)}})
+            Assert.Null(Compare(b,blocked).Selection);
+        b.Sections[0].Positions[0].Quantity=2m;
+        Assert.Null(Compare(b,valid).Selection); // workbook no longer has the exact previously imported quantity
+    }
+
 }

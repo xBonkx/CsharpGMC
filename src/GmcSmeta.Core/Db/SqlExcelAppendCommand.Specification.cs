@@ -501,7 +501,7 @@ internal sealed partial class SqlExcelAppendCommand
             .OrderBy(row=>row.Existing.Id).ToArray();
         if(sorted.Select(row=>row.Existing.Id).Distinct().Count()!=sorted.Length)throw Stale();
         using var cmd=new SqlCommand("""
-            SELECT p.id,p.system_id,p.qty,p.price,p.purchase_price,p.work_price,p.basis
+            SELECT p.id,p.system_id,p.qty,p.price,p.purchase_price,p.work_price,p.basis,p.formulas
             FROM OPENJSON(@ids) WITH(id bigint '$.id', parent bigint '$.parent') wanted JOIN dbo.positions p ON p.id=wanted.id
               AND (p.parent_id=wanted.parent OR p.parent_id IS NULL AND wanted.parent IS NULL)
             JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND s.parent_id IS NULL
@@ -522,6 +522,8 @@ internal sealed partial class SqlExcelAppendCommand
                     !ExactSpecNumber(Value(2),match.PreserveParentQuantity || match.RetainsOrdinaryValues ? old.Quantity : match.Source.Quantity)) ||
                 !ExactSpecNumber(Value(3),old.Price) ||
                 !ExactSpecNumber(Value(4),old.PurchasePrice) || !ExactSpecNumber(Value(5),old.WorkPrice) ||
+                // The native map is not reconstructed from evaluated amounts.
+                old.Formulas is not ("" or "{}") && !string.Equals(Value(7) as string,old.Formulas,StringComparison.Ordinal) ||
                 // Exact retained ordinary source/mapping keeps native basis too. Original.Digest binds
                 // its exact original value instead of comparing it with the workbook's basis.
                 match is not null && !match.RetainsOrdinaryValues && !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();

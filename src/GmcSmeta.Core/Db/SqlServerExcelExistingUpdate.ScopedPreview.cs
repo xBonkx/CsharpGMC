@@ -203,7 +203,7 @@ public static partial class SqlServerExcelExistingUpdate
             var published = plan.Differences.Select(row => row.ExplicitlySkipped || row.ReviewedRetained ? row :
                 row.Source is {} preserved && retainedOrdinals?.Contains(preserved.Ordinal)==true ?
                 new ExcelExistingDifference{Kind=ExcelExistingChangeKind.Conflict,Source=preserved,Existing=row.Existing,
-                    Explanation="Исходная строка Excel совпала. Текущий объём, маркировка, цены, примечание и другие поля КП сохранены без записи."} :
+                    Explanation="Исходная строка Excel совпала. Текущий объём, маркировка, цены, формулы, примечание и другие поля КП сохранены без записи."} :
                 section is not null && row is { Source:not null, Existing:null } ?
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
                     Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :

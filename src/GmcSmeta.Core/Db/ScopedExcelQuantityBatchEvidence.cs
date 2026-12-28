@@ -158,12 +158,14 @@ internal sealed class ScopedExcelQuantityBatchEvidence
             {
                 // These exact rows belong to the immutable kept graph, NEVER
                 // the qty writer, even when the legacy matcher offers a change.
+                bool exactOrdinary=kept.RetainsOrdinaryValues && !difference.ReviewedRetained &&
+                    ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(difference);
                 bool proved=kept.RetainsOrdinaryValues ?
                     (difference.ReviewedRetained ?
-                        reviewProof is not null && plan.IsReviewedMapping(expectedOwner,difference) && SupportsDifference(difference) :
-                        ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(difference)) &&
+                        reviewProof is not null && plan.IsReviewedMapping(expectedOwner,difference) && SupportsDifference(difference) : exactOrdinary) &&
                     native.Rows.TryGetValue(kept.Existing.Id,out var keptNative) && NativeMatches(keptNative,kept.Existing,
-                        retainedFamilyFormula:difference.ReviewedRetained && (kept.Existing.ParentId is not null || kept.Existing.HasChildren ||
+                        retainedFamilyFormula:exactOrdinary && kept.Existing.Formulas is not ("" or "{}") ||
+                            difference.ReviewedRetained && (kept.Existing.ParentId is not null || kept.Existing.HasChildren ||
                             appendSelection?.ParentTargets.Any(parent=>parent.Id==kept.Existing.Id)==true)) :
                     kept.PreserveParentQuantity && kept.Existing.Quantity!=retained.Quantity &&
                     appendSelection?.ParentTargets.Any(parent=>parent.Id==kept.Existing.Id)==true;

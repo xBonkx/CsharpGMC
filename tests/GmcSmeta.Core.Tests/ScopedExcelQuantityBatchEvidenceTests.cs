@@ -1543,10 +1543,13 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
     }
 
-    [Fact]
-    public void OriginalImportedManualValuesRemainNativeWhileOtherActualQuantityAndKnownCatalogAppendAreOnePacket()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OriginalImportedManualValuesRemainNativeWhileOtherActualQuantityAndKnownCatalogAppendAreOnePacket(bool localFormula)
     {
         var manual=Existing(45) with {Quantity=7m,Price=775m,PurchasePrice=null,Note="Не заменять"};
+        if(localFormula)manual=manual with {Formulas="""{"qty":"=3+4"}"""};
         var other=Existing(91,"Хомут") with {Name="Хомут",Number="2"};
         var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=1,LastRow=8};
         var section=new ExcelImportSection{Name="Раздел"};block.Sections.Add(section);
@@ -1566,12 +1569,18 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Equal(sources[0],kept.Source);
         Assert.Equal(Catalog.Key("Шина X","м"),Assert.Single(SqlExcelAppendCommand.SpecificationCatalogKeys(selection.Added)));
         Assert.Null(SqlExcelAppendCommand.PlanCatalogCreations(selection.Added,[]));
-        var native=new SqlEstimateIdentityOriginal(Nonce,Owner,rows.Select(Raw).ToArray());
+        var rawManual=localFormula?Raw(manual) with {Formulas=SqlWriteValue.From(manual.Formulas)}:Raw(manual);
+        var native=new SqlEstimateIdentityOriginal(Nonce,Owner,[rawManual,Raw(other)]);
         var evidence=ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,native,[2],appendSelection:selection);
         Assert.Equal(other.Id,Assert.Single(evidence.Edits).Existing.Id);
         Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,native,
             [2],appendSelection:selection with {Kept=[]}));
-        var stale=new SqlEstimateIdentityOriginal(Nonce,Owner,[Raw(manual) with {Quantity=SqlWriteValue.From(8d)},Raw(other)]);
+        var stale=new SqlEstimateIdentityOriginal(Nonce,Owner,[rawManual with {Quantity=SqlWriteValue.From(8d)},Raw(other)]);
+        if(localFormula)
+        {
+            var drift=new SqlEstimateIdentityOriginal(Nonce,Owner,[rawManual with {Formulas=SqlWriteValue.From("""{"qty":"=6+1"}""")},Raw(other)]);
+            Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,drift,[2],appendSelection:selection));
+        }
         Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,stale,[2],appendSelection:selection));
         var session=Guid.NewGuid();
         var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),session);

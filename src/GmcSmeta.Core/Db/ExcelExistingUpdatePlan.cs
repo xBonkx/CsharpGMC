@@ -200,20 +200,24 @@ public sealed class ExcelExistingUpdatePlan
         !IsReviewedRename(source,row) && (row.Quantity==source.Quantity || !HasUnchangedImportQuantity(row));
 
     // Re-import of the same original ordinary row may keep operator-entered
-    // values while independently new rows are added. This is not a quantity
-    // update: the workbook still has the exact previous imported quantity.
+    // values (including proved local arithmetic) while independently new
+    // rows are added. This is not a quantity update: the workbook still has
+    // the exact previous imported quantity.
     internal static bool IsExactOrdinaryPreservedSource(ExcelExistingDifference difference) =>
-        difference is {Kind:ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Conflict,
+        difference is {Kind:ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Unchanged,
             Action:ExcelExistingAction.Skip,SafeForBulk:false,CanConfirmLegacySource:false,
             Source:{StableId:null,ParentOrdinal:null,ParentName:"",SourceRow:>0} source,
             Existing:{IsImported:true,SourceRow:>0,ParentId:null,ParentName:"",HasChildren:false,
-                HasDependencies:false,HasSignedAct:false,AreaMember:false,Formulas:"" or "{}"} old} &&
+                HasDependencies:false,HasSignedAct:false,AreaMember:false} old} &&
         old.SourceRow==source.SourceRow && old.SectionPath==source.SectionPath && old.Number==source.Number && old.Unit==source.Unit &&
         ExcelSourceIdentity.FirstName(old.ExtraJson)==source.Name && ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name)==source.Name &&
         ReadImportedQuantity(old.ExtraJson,exactKeys:true)==source.Quantity &&
         old.Quantity is >=0 and <=NumberText.MaxNumber && source.Quantity is >=0 and <=NumberText.MaxNumber &&
-        (old.Quantity!=source.Quantity || old.Name!=source.Name &&
-            (old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice || old.WorkPrice!=source.WorkPrice || old.Note!=source.Note));
+        (old.Formulas is "" or "{}" ?
+            difference.Kind is (ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Conflict) &&
+            (old.Quantity!=source.Quantity || old.Name!=source.Name &&
+                (old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice || old.WorkPrice!=source.WorkPrice || old.Note!=source.Note)) :
+            !difference.SafeToApply && ExcelSourceIdentity.Valid(old.ExtraJson) && RetainedFamilyFormula(old));
 
     // null is an explicit new child in an expanded family, never a fake SQL
     // ID. Ordinary whole-row/family exclusion still uses the separate 0 choice.
@@ -640,7 +644,7 @@ public sealed class ExcelExistingUpdatePlan
         ReadImportedQuantity(row.ExtraJson,exactKeys:true) is not null &&
         row.Quantity is >=0 and <=NumberText.MaxNumber;
 
-    // A reviewed family member is NEVER a quantity writer. Retain the
+    // A retained row is NEVER a quantity writer. Retain the
     // exact local arithmetic map with its existing value, using the same
     // formula policy as a native copy. A component only owns qty/purchase;
     // unsupported references, corrupt maps or mismatched values stay blocked.
