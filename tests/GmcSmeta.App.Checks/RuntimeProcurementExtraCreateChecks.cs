@@ -93,17 +93,19 @@ internal static class RuntimeProcurementExtraCreateChecks
         var journal=new List<Journal>();while(r.Read()){Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&r.IsDBNull(6)==FixtureForRun.Stale,"exact confirmed receipt kind required");journal.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),r.IsDBNull(6)?Array.Empty<byte>():(byte[])r.GetValue(6)));}
         Need(!r.NextResult(),"unexpected result");r.Close();tx.Commit();return new(original,systemNames,createdSystems,created,purchases,audit,journal.ToArray());
     }
-    static void Fill(Window owner,Action activate,Action? beforeSave=null)
+    static void Fill(Window owner,Action activate,Action? beforeSave=null)=>WithExtraModal(owner,activate,"Добавить докупленное (вне КП)",dialog=>{
+        Field<TextBox>(dialog,"_name").Text=Name;Field<TextBox>(dialog,"_unit").Text=Unit;Field<TextBox>(dialog,"_quantity").Text="2,5";Field<TextBox>(dialog,"_cost").Text="17,25";
+    },beforeSave:beforeSave);
+    internal static void WithExtraModal(Window owner,Action activate,string title,Action<ProcurementExtraDialog> prepare,bool deferred=false,Action? beforeSave=null)
     {
         bool accepted=false;Exception? failure=null;var before=Application.Current.Windows.Cast<Window>().ToHashSet();
         using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("exact extra modal timeout; never retry");Environment.Exit(3);},null,TimeSpan.FromSeconds(35),Timeout.InfiniteTimeSpan);
         var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
         timer.Tick+=(_,_)=>{var fresh=Application.Current.Windows.Cast<Window>().Where(w=>!before.Contains(w)&&w.IsLoaded&&w.IsVisible).ToArray();if(fresh.Length==0)return;
-            try{Need(fresh.Length==1&&fresh[0] is ProcurementExtraDialog&&ReferenceEquals(fresh[0].Owner,owner)&&fresh[0].Title=="Добавить докупленное (вне КП)","unexpected modal, no answer");
-                var dialog=(ProcurementExtraDialog)fresh[0];Field<TextBox>(dialog,"_name").Text=Name;Field<TextBox>(dialog,"_unit").Text=Unit;Field<TextBox>(dialog,"_quantity").Text="2,5";Field<TextBox>(dialog,"_cost").Text="17,25";
-                timer.Stop();beforeSave?.Invoke();Need(dialog.IsVisible&&ReferenceEquals(dialog.Owner,owner),"same own modal must still be held");accepted=true;Click(CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Сохранить")));}
+            try{Need(fresh.Length==1&&fresh[0] is ProcurementExtraDialog&&ReferenceEquals(fresh[0].Owner,owner)&&fresh[0].Title==title,"unexpected modal, no answer");
+                var dialog=(ProcurementExtraDialog)fresh[0];timer.Stop();prepare(dialog);beforeSave?.Invoke();Need(dialog.IsVisible&&ReferenceEquals(dialog.Owner,owner),"same own modal must still be held");accepted=true;Click(CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Сохранить")));}
             catch(Exception ex){failure=ex;timer.Stop();if(fresh.Length==1&&fresh[0] is ProcurementExtraDialog w&&ReferenceEquals(w.Owner,owner))w.DialogResult=false;else Environment.Exit(3);}};
-        timer.Start();try{activate();}finally{timer.Stop();}if(failure is not null)throw new InvalidOperationException("actual extra dialog failed",failure);Need(accepted,"actual save not clicked");
+        timer.Start();try{activate();if(deferred)Program.PumpUntil(()=>accepted||failure is not null,"actual deferred extra modal");}finally{timer.Stop();}if(failure is not null)throw new InvalidOperationException("actual extra dialog failed",failure);Need(accepted,"actual save not clicked");
     }
     internal static int Run(string manifest)
     {

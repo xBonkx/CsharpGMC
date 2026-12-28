@@ -296,6 +296,7 @@ internal static class Program
         if (args is ["--runtime-procurement-first-receipt-check",var firstReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.Run(firstReceiptManifest);
         if (args is ["--runtime-procurement-extra-create-check",var extraCreateManifest]) return RuntimeProcurementExtraCreateChecks.Run(extraCreateManifest);
         if (args is ["--runtime-procurement-extra-delete-check",var extraDeleteManifest]) return RuntimeProcurementExtraDeleteChecks.Run(extraDeleteManifest);
+        if (args is ["--runtime-procurement-extra-edit-check",var extraEditManifest]) return RuntimeProcurementExtraEditChecks.Run(extraEditManifest);
         if (args is ["--runtime-input-burst-check"]) return RuntimeInputBurstChecks.Run();
         if (args is ["--runtime-cost-cells"]) return RuntimeCostCellChecks.Run();
         if (args is ["--s01-order-issue-document-check"]) return S01OrderIssueDocumentChecks.Run();
