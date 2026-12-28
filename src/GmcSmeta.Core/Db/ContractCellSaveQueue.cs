@@ -124,10 +124,6 @@ public sealed class ContractCellSaveQueue
 
     // Unlike ordinary independent edits, this displayed successor must stop even on
     // an isolated predecessor rollback. Check the original ticket, not a later journal result.
-    internal Task<Receipt> EnqueueMaterialNoteAfterSupplier(SqlWritePreparedCommand note, OrderedWriteGate.Ticket reservation,
-        SqlWritePreparedCommand prior, Task<Receipt> predecessor) =>
-        EnqueueMaterialInputAfterSupplier(note,reservation,prior,predecessor,null);
-
     internal Task<Receipt> EnqueueMaterialInputAfterSupplier(SqlWritePreparedCommand next, OrderedWriteGate.Ticket reservation,
         SqlWritePreparedCommand prior, Task<Receipt> predecessor, SqlEstimateIdentityOriginal? identityOrigin)
     {
