@@ -531,7 +531,7 @@ internal sealed partial class SqlFinancialGraphCommand
             return field!="work_price" && first.Adapter is SqlEstimateIdentityCommand text && SqlWriteReceipt.IsConfirmed(session,first.Intent,result) &&
                 ReferenceEquals(text.Intent,first.Intent) &&
                 RebaseConfirmedLabel(original,source,position,text,result.Receipt!,session) is {} label &&
-                TryProjectCore(original,position,field,input,null,label,out reservation) && !reservation.PriceFormulaKey;
+                TryProjectCore(original,position,field,input,null,label,out reservation,out _) && !reservation.PriceFormulaKey;
         }
 
         internal bool OwnsConfirmedLabel(Reservation reservation,SqlFinancialGraphOriginal original,
@@ -555,7 +555,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
         internal bool TryProject(SqlFinancialGraphOriginal original,long position,string field,string input,Reservation? prior,
             [NotNullWhen(true)] out Reservation? reservation)
-        =>TryProjectCore(original,position,field,input,prior,null,out reservation);
+        =>TryProjectCore(original,position,field,input,prior,null,out reservation,out _);
 
         // The Summary editor proves a complete physical singleton. Keep
         // formulas out of borrowed, repeated and generic literal reservations.
@@ -564,7 +564,7 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             reservation=null;
             return !original.EstimateCells && TryProjectCore(original,position,"qty",input,null,null,
-                out reservation,summaryQuantity:true);
+                out reservation,out _,summaryQuantity:true);
         }
 
         // A newly permitted nonempty src-only Summary quantity must issue
@@ -601,12 +601,17 @@ internal sealed partial class SqlFinancialGraphCommand
 
         internal bool TryProjectMarkup(SqlFinancialGraphOriginal original,long position,decimal percent,Reservation? prior,
             [NotNullWhen(true)] out Reservation? reservation) =>
+            TryProjectMarkup(original,position,percent,prior,out reservation,out _);
+
+        internal bool TryProjectMarkup(SqlFinancialGraphOriginal original,long position,decimal percent,Reservation? prior,
+            [NotNullWhen(true)] out Reservation? reservation,out bool unchanged) =>
             TryProjectCore(original,position,"work_sell",percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                prior,null,out reservation,percent);
+                prior,null,out reservation,out unchanged,percent);
 
         private bool TryProjectCore(SqlFinancialGraphOriginal original,long position,string field,string input,Reservation? prior,
-            ConfirmedLabel? label,[NotNullWhen(true)] out Reservation? reservation,decimal? markupPercent=null,bool summaryQuantity=false)
+            ConfirmedLabel? label,[NotNullWhen(true)] out Reservation? reservation,out bool unchanged,decimal? markupPercent=null,bool summaryQuantity=false)
         {
+            unchanged=false;
             reservation=null;
             if(!CanReserve(original,position,field))return false;
             var root=roots[position];
@@ -635,7 +640,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 {
                     if(row.WorkCost is null)return false;
                     var sell=SqlPositionNumericPolicy.PrepareMarkup(old,row.WorkCost,percent);
-                    if(sell.Equals(old))return false;
+                    if(sell.Equals(old)){unchanged=true;return false;}
                     input=Convert.ToDecimal(sell.Value).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 }
                 // A plain literal with no stored formula keeps the established

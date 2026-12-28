@@ -1,3 +1,7 @@
+## 29.12.2026 · Повтор наценки на Сводной · v1.35.31 · без выпуска
+
+На 93f0dc4 ввод 123 вместо 123,00 блокировал следующие строки. SqlFinancialGraphCommand.FinancialRootSeries.TryProjectCore сообщает точное совпадение, EstimateView.CostSummary.FinancialRoot.TryQueueSummaryFinancialRoot завершает повтор без записи после проверки владельца. Адресный CompanyMarkupProjectsBeforeCostAckAndGuardsTheExactCost в SqlFinancialRootSeriesTests пройден. Проверка повторного ввода через ярлык в работе, полный прогон отложен.
+
 ## 29.12.2026 · №01.4 #11 · Наценка СМР на Сводной · v1.35.31 без изменения, не опубликовано
 
 В src/GmcSmeta.App/EstimateView.WaitingText.cs для столбца наценки добавлено ожидание редактора при предыдущей записи. Раньше это поле пропускалось. Теперь ввод процента сохраняется до освобождения редактора. Если состав группы или исходные суммы изменились при сверке, текст остаётся для восстановления. Расчёт и запись не менялись. См. CURRENT_TASK.md, docs/S1_INPUT_BURST.md и docs/DEVELOPMENT_PATTERNS.md.

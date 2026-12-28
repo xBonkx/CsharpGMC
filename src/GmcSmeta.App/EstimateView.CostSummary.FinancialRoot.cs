@@ -903,9 +903,13 @@ public partial class EstimateView
         // Preserve the established idle-only formula/graph fallback.
         else if(edit.Field=="markup")
         {
-            if(SummaryMarkupInput.Parse(input) is not {} percent ||
-                !writerBasis.FinancialRoots!.TryProjectMarkup(writerBasis.Original,id,percent,offer.Previous,out reservation))
+            if(SummaryMarkupInput.Parse(input) is not {} percent)return _scopedCellBurst is null?null:false;
+            if(!writerBasis.FinancialRoots!.TryProjectMarkup(writerBasis.Original,id,percent,offer.Previous,out reservation,out var unchanged))
+            {
+                // A repeated percentage needs neither a graph write nor a readback.
+                if(unchanged)return Owns();
                 return _scopedCellBurst is null?null:false;
+            }
             input=reservation.Input;
         }
         else if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out reservation) || reservation is null)

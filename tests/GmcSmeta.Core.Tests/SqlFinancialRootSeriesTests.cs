@@ -2025,6 +2025,11 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.True(series.TryProjectMarkup(basis,3,123m,cost,out var markup));
         Assert.Equal(V(274.29d),markup.After.WorkSell);
         Assert.Equal(V(123d),markup.After.WorkCost);
+        Assert.False(series.TryProjectMarkup(basis,3,123m,markup,out var duplicateMarkup,out var unchanged));
+        Assert.True(unchanged);
+        Assert.Null(duplicateMarkup);
+        Assert.False(series.TryProjectMarkup(basis,4,123m,markup,out _,out var wrongOwner));
+        Assert.False(wrongOwner);
         Assert.True(series.TryProjectMarkup(basis,3,-100m,markup,out var free));
         Assert.Equal(V(0d),free.After.WorkSell);
         Assert.False(series.TryProjectMarkup(basis,3,10001m,cost,out _));

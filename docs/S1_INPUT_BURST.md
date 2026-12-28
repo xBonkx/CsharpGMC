@@ -4,6 +4,8 @@
 
 ### 29.12 · №01.4 · #11 · Наценка СМР в Сводной
 
+Обкатка ТВИНС, 40075. В работе. На 93f0dc4 при наборе 123 поверх 123,00 TryQueueSummaryFinancialRoot (EstimateView.CostSummary.FinancialRoot.cs) отправлял повтор в полную запись. TryProjectCore в SqlFinancialGraphCommand.FinancialRootSeries.cs уже сверяет результат PrepareMarkup с точной предыдущей суммой, но возвращает одинаковый отказ при совпадении и при невозможности расчёта. Передать признак совпадения вызывающему коду аналогично раннему завершению неизменённого количества.
+
 В исходниках. EstimateView.WaitingText.cs исключал markup из WaitingCell. Теперь используются BeginWaitingText, Freeze, ForwardFollowing и PreserveComplexCostDraft, SummaryGroupKey из EstimateView.CostSummary.GroupWorkQueue.cs и SummaryInlineText из EstimateView.CostSummary.cs. Для процента добавлена сверка исходных work_cost и work_sell по каждому ID. Разбор SummaryMarkupInput.Parse и запись остаются в штатном редакторе.
 
 ### 29.12 · №01.4.02 · Быстрый ввод наименования при группировке
