@@ -354,7 +354,7 @@ public static partial class SqlServerProcurement
         }
         private Proof ReadProtected(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct)
         {
-            var data=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,ProofBytes,ct)
+            var data=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,source,ProofBytes,ct)
                 ?? throw new SqlWriteDependencyException("Не найден защищённый ID прихода.");
             return DecodeProof(data,source,FixtureNonce);
         }

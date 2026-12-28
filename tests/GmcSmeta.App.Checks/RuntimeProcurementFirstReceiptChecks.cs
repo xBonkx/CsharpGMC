@@ -17,14 +17,14 @@ namespace GmcSmeta.App.Checks;
 // cancellation. Exact installed test copy, no retry after the attempt marker.
 internal static class RuntimeProcurementFirstReceiptChecks
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812p";
-    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228P";
-    private const string Deployment="86a33e7b032542ff8c37c5f3068cf8ea";
-    private static readonly Guid DatabaseId=Guid.Parse("e27c9eed-f3ed-4ae6-a55a-9cfc46c8bf0c");
-    private static readonly Guid Epoch=Guid.Parse("5de19886-d42d-42fb-97dc-c13b7f3eaaed");
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q";
+    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q";
+    private const string Deployment="2359e7b407d544e3b281d1bc13f54307";
+    private static readonly Guid DatabaseId=Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353");
+    private static readonly Guid Epoch=Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57");
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
     private const long Position=81362,Peer=81363,Procurement=4661,PeerProcurement=4662;
-    private const string Document="из цеха QA 703P",Note="QA first receipt note";
+    private const string Document="из цеха QA 703Q",Note="QA first receipt note";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string message)
     {if(!condition)throw new InvalidOperationException("OWNED_PROCUREMENT_FIRST_RECEIPT "+message);}
