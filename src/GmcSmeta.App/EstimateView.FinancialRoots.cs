@@ -913,6 +913,68 @@ public partial class EstimateView
         return finish;
     }
 
+    // An observed return before a sibling ever owned a paint or a writer
+    // returns the original parent, not a borrowed cross-tab suffix. Do not
+    // leave the inactive passive lease denying the ordinary parent FIFO.
+    private PassiveFinancialRoot? UnpaintedReturnedFinancialRoot()
+    {
+        if(_financialRootPassive is not {Active:false,Sealed:false,PaintAttempted:false,Paint:null,Prefix:null,
+            TargetWriterOwner:null,ColorNavigation:null,ReturningParent:null,ReturnedParent:null,ReturnedWriterParent:null,
+            Loading:false,TerminalCost:null} cross || cross.ReturnedRows.Count!=0 ||
+            cross.Session!=_scopedSession || !cross.Current || _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible ||
+            cross.Target.Mode is not ("materials" or "summary") || cross.Target.Basis is null || cross.Target.Panel.IsVisible ||
+            _financialRootPassiveCover is null || !ReferenceEquals(_financialRootPassiveCoveredPanel,cross.Target.Panel))return null;
+        var burst=cross.Burst;
+        // The visibility observers increment source off and on exactly once.
+        // AcceptedCostVisits.Current above must also have observed and finished
+        // both real visits. Never adopt another source grid or arbitrary visit.
+        if(!PassiveFinancialWriterCurrent(burst) || !ScopedCellBurstCurrent(burst) || burst.SupersededOwnRead is not null ||
+            !ReferenceEquals(burst.FinancialRootOriginRows,EstimateGrid.ItemsSource) ||
+            burst.FinancialRootOriginVisit is not long origin || unchecked(origin+2)!=_scopedEstimateVisit ||
+            !PhysicalRootMoneyView || !RootSaleOwner(burst.Document) ||
+            burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
+            !ReferenceEquals(basis,_scopedEstimateFinancial) || burst.FinancialAcceptedParent is not null ||
+            burst.FinancialReservations is not [var ticket] || ticket.Field is not ("qty" or "price") ||
+            ticket.Previous is not null || ticket.PendingLabel is not null || ticket.Label is not null || ticket.PriceFormulaKey ||
+            !ticket.Before.Sale.Formulas.Equals(ticket.After.Sale.Formulas) ||
+            burst.CompanyRows is not {Count:1} owners || !owners.Contains(ticket.Position) ||
+            burst.FinancialTextReservations is not {Count:0} || burst.LastFinancialReservation is not {Count:1} latest ||
+            !ReferenceEquals(latest.GetValueOrDefault(ticket.Position),ticket) ||
+            !series.OwnsReservation(basis.Original,ticket,null) || _cellMoneyEdits is not [{FinancialReservation:{} initial}] ||
+            !ReferenceEquals(initial,ticket) || ticket.Position is <=0 or >int.MaxValue ||
+            CurrentMoneyRowIndex?.MountedPosition((int)ticket.Position) is not {} row ||
+            ticket.Change.Desired.Value is not double desired || !row.OwnsRootNumberPreview(ticket.Field,Money.FromDouble(desired)) ||
+            TryFinancialRootParentProjection(burst,ticket) is not {} projection ||
+            projection.IsCompleted && (!projection.IsCompletedSuccessfully || projection.Result is null))return null;
+        // A reserved source with no SQL ticket yet, or its sole exactly owned
+        // pending/confirmed command, is all this early handback may carry.
+        if(burst.Accepted.Count==0)
+        {
+            if(!burst.Running || burst.Preparation.IsCompleted || !burst.Pending.Contains((ticket.Position,ticket.Field)))return null;
+        }
+        else if(burst.Accepted is not [var first] || first.Id!=ticket.Position || first.Field!=ticket.Field ||
+            first.Command.Adapter is not SqlFinancialGraphCommand command ||
+            !series.OwnsCommand(command,basis.Original,ticket.Position,ticket.Field,ticket) || !PendingOrConfirmedPrice(first))return null;
+        return cross;
+    }
+
+    private bool TryRetireUnpaintedFinancialRootReturn()
+    {
+        if(UnpaintedReturnedFinancialRoot() is not {} cross)return false;
+        var burst=cross.Burst;
+        if(burst.FinancialParentDeferred)
+        {
+            // Resume the same parent proof while the passive lease still points
+            // to it. A reentrant change must not let us clear another owner.
+            ResumeHiddenFinancialRootProjection();
+            if(!ReferenceEquals(UnpaintedReturnedFinancialRoot(),cross))return false;
+        }
+        burst.FinancialRootOriginVisit=_scopedEstimateVisit;
+        ClearFinancialRootPassive();
+        FinancialCrossEdgeMark(burst.FinancialCrossEdgeSequence,"live_ui_cross_edge_unpainted_return_retired");
+        return true;
+    }
+
     // The original KP remains the writer basis (including history/readback).
     // Only the mounted sibling's independently verified raw native row may
     // borrow it, and only after the combined canonical money paint is ready.

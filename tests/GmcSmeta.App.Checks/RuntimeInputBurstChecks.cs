@@ -26,6 +26,7 @@ internal static class RuntimeInputBurstChecks
         try
         {
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
+            RuntimePaletteWorktablePlanChecks.ValidateSelector();
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsQuickReturnFlag) is not null)
                 RuntimePhysicalInputChecks.ValidateTvinsQuickReturnSelector(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",
                     int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
@@ -574,6 +575,7 @@ internal static class RuntimeInputBurstChecks
             if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.StageRest &&
                 (childStageRename?d.Id==40&&d.StageOf==13&&!d.Locked:leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
             if(RuntimePaletteOwnerTailDifferentialChecks.RunRequested)return RuntimePaletteOwnerTailDifferentialChecks.Run(cs,lease.Nonce,document);
+            if(RuntimePaletteWorktablePlanChecks.RunRequested)return RuntimePaletteWorktablePlanChecks.Run(cs,lease.Nonce,document);
             if(financialActDifferential)return RuntimeFinancialGraphActMembershipChecks.Run(cs,lease.Nonce,document);
             if(paletteDifferential)return RuntimeEstimatePaletteProjectionChecks.Run(cs,lease.Nonce,document);
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);

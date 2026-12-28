@@ -22,13 +22,13 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TvinsQuickReturnFlag="GMC_INPUT_TVINS_QUICK_RETURN";
     internal const string TvinsQuickReturnManifest="GMC_TVINS_QUICK_RETURN_MANIFEST";
-    private const string QuickReturnDb="GmcSmetaPilot_Test_Dot_TvinsQuickReturn_20261229A";
-    private const string QuickReturnEvidenceStem="tvins-quick-return-A-20261229";
+    private const string QuickReturnDb="GmcSmetaPilot_Test_Dot_TvinsQuickReturn_20261229B";
+    private const string QuickReturnEvidenceStem="tvins-quick-return-B-20261229";
     // Independently reviewed fresh restore; a manifest is not permission to
     // choose arbitrary SQL or replay a spent copy.
-    private static readonly Guid QuickReturnGuid=new("f47bd7a7-906b-451f-9bd7-d4bf4315193c");
-    private static readonly Guid QuickReturnEpoch=new("9e1a3431-1466-4b83-9386-313602abde63");
-    private const string QuickReturnDeployment="3b5f287b7df14afcba120ea5fcbf331a";
+    private static readonly Guid QuickReturnGuid=new("7e8434a7-c403-4c2f-9402-32a6bf28f53a");
+    private static readonly Guid QuickReturnEpoch=new("74924cc2-b720-49b2-898a-9c5ab13031ed");
+    private const string QuickReturnDeployment="6cabda3522664b02b0c41b69f674cb59";
     private static string QuickReturnEvidenceDirectory(string kind)=>Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225",QuickReturnEvidenceStem+kind);
 
@@ -152,7 +152,8 @@ internal static partial class RuntimePhysicalInputChecks
         long correlation=0,selectStart=0,selectReturn=0,returnStart=0,returnReturn=0,kickoffStarted=0,kickoffCompleted=0,
             inputPost=0,inputDispatch=0,inputReady=0,inputDone=0;
         bool selected=false,covered=false,returned=false,pendingAtReturn=false,typed=false,safePrefix=false,exactHeld=false,
-            waitingSeen=false,waitingCanceled=false;
+            waitingSeen=false,waitingCanceled=false,passiveRetired=false,sourceOwnerRetained=false;
+        long? originBefore=null,originAfter=null,observedVisit=null;
         string outcome="not_exercised";
         Exception? inputFailure=null;
         string PassiveState()=>state("_financialRootPassive") is {} p?
@@ -210,6 +211,9 @@ internal static partial class RuntimePhysicalInputChecks
                     Member(burst!,"Accepted") is System.Collections.ICollection {Count:0})
                 {
                     kickoff=op;priorityBefore=op.Priority;
+                    var originalTail=Member(pin,"Tail");var originalProof=Member(burst!,"FinancialParentProof");
+                    var originRows=Member(burst!,"FinancialRootOriginRows");
+                    originBefore=Member(burst!,"FinancialRootOriginVisit") is long originalVisit?originalVisit:null;
                     hooks.OperationStarted+=ObserveStart;hooks.OperationCompleted+=ObserveComplete;observing=true;
                     selectStart=Stopwatch.GetTimestamp();selected=Request(matRadio,"materials");selectReturn=Stopwatch.GetTimestamp();
                     priorityAfterSelect=op.Priority;lease=state("_financialRootPassive");
@@ -224,6 +228,13 @@ internal static partial class RuntimePhysicalInputChecks
                         priorityAfterReturn=op.Priority;
                         pendingAtReturn=op.Status==DispatcherOperationStatus.Pending&&kickoffStarted==0&&PendingPrefix(1);
                         afterReturnState=PassiveState();
+                        passiveRetired=state("_financialRootPassive") is null&&state("_financialRootPassiveCover") is null;
+                        originAfter=Member(burst!,"FinancialRootOriginVisit") is long reboundVisit?reboundVisit:null;
+                        observedVisit=state("_scopedEstimateVisit") is long actualVisit?actualVisit:null;
+                        sourceOwnerRetained=ParentCurrent()&&originalTail is not null&&ReferenceEquals(Member(burst!,"Preparation"),originalTail)&&
+                            originalProof is not null&&ReferenceEquals(Member(burst!,"FinancialParentProof"),originalProof)&&
+                            ReferenceEquals(Member(burst!,"FinancialRootOriginRows"),originRows)&&ReferenceEquals(originRows,items)&&
+                            originBefore is long previous&&originAfter==unchecked(previous+2)&&originAfter==observedVisit;
                         if(returned&&pendingAtReturn&&ParentCurrent())
                         {
                             var frame=new DispatcherFrame();DispatcherOperation? nextInput=null;
@@ -297,6 +308,7 @@ internal static partial class RuntimePhysicalInputChecks
         }
         Console.WriteLine($"QUICK_RETURN_QPC sequence={correlation} frequency={Stopwatch.Frequency} select_start={selectStart} select_return={selectReturn} return_start={returnStart} return_return={returnReturn} kickoff_started={kickoffStarted} kickoff_completed={kickoffCompleted} input_post={inputPost} input_dispatch={inputDispatch} input_ready={inputReady} input_done={inputDone}"+
             $" kickoff_before={priorityBefore?.ToString()??"none"} after_select={priorityAfterSelect?.ToString()??"none"} after_return={priorityAfterReturn?.ToString()??"none"} actual_started_priority={actualPriority?.ToString()??"none"}");
+        Console.WriteLine($"QUICK_RETURN_HANDBACK passive_retired={passiveRetired} exact_source_owner_tail_proof={sourceOwnerRetained} origin_before={originBefore} origin_after={originAfter} observed_visit={observedVisit}");
         Console.WriteLine($"QUICK_RETURN_ATTEMPT outcome={outcome} selected={selected} covered={covered} returned={returned} pending_at_return={pendingAtReturn} typed={typed} second_ready={second.Ready} second_committed={second.Committed} second_commit_events={second.CommitEvents} reason={second.Reason} waiting_seen={waitingSeen} waiting_canceled={waitingCanceled} native_flags_at_attempt={nativeFlagsAtAttempt:X4} exact_known_prefix={safePrefix} actual_held={exactHeld} before_return=[{beforeReturnState}] after_return=[{afterReturnState}] at_input=[{inputState}]");
         if(!safePrefix||inputFailure is not null||unsafeState())
         {
@@ -315,7 +327,7 @@ internal static partial class RuntimePhysicalInputChecks
             (Guid)(state("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
         bool both=acceptance.FinishPair("Materials",samples);
         bool restored=acceptance.LastRestoredForward==samples.Count;
-        bool pass=selected&&covered&&returned&&pendingAtReturn&&typed&&exactHeld&&both&&restored&&first.FinancialMoney&&second.FinancialMoney&&
+        bool pass=selected&&covered&&returned&&pendingAtReturn&&passiveRetired&&sourceOwnerRetained&&typed&&exactHeld&&both&&restored&&first.FinancialMoney&&second.FinancialMoney&&
             first.FinancialReceipt&&second.FinancialReceipt&&correlation>0&&kickoffStarted>returnReturn&&kickoffCompleted>=kickoffStarted;
         Console.WriteLine($"QUICK_RETURN_TERMINAL outcome={outcome} pass={pass} exact_held={exactHeld} own_forward={acceptance.LastRestoredForward} own_undo={acceptance.LastRestoredForward} graph_restored={restored} journal={(restored?acceptance.LastRestoredForward*2:-1)} no_replay=true");
         return pass?0:1; // Known refused prefix restored is RED, not a hidden pass.
