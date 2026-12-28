@@ -115,6 +115,13 @@ public sealed class ScopedAccessListIssueTests
             var plan = SqlAccessListIssueCommand.Prepare(Basis(Cursor()), [3], [6], 21, "", Guid.NewGuid());
             var fileProof = PublishFixture(path, plan);
             using var command = SqlAccessListIssueCommand.OpenPublished(Nonce, plan, fileProof, Guid.NewGuid());
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            Assert.Equal(Nonce, prepared.FixtureNonce);
+            var equivalent = new SqlWriteIntent(command.Intent.OperationId, command.Intent.ClientSessionId, command.Kind,
+                command.Intent.Changes, command.Intent.Expectations.Where(e => e.Target != command.Intent.Changes[0].Target),
+                protocolEpoch: command.Intent.ProtocolEpoch);
+            Assert.Equal(command.Intent.RequestFingerprint, equivalent.RequestFingerprint);
+            Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.Prepare(equivalent, command));
             var scope = command.PrepareScope(command.Intent);
             bool Conflicts(SqlWriteEntity entity, long id, SqlWriteScopeRole role, string? field = null) =>
                 scope.ConflictsWith(new SqlWriteScopePlan([new(new(entity, id, role, field), SqlWriteLockMode.Exclusive)]));
@@ -129,6 +136,20 @@ public sealed class ScopedAccessListIssueTests
             Assert.False(Conflicts(SqlWriteEntity.Object, 8, SqlWriteScopeRole.State));
         }
         finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void ListPreparationReusesOnlyTheExistingFolderAccessListOwnerRange()
+    {
+        Assert.Equal(1, SqlEmptyFolderTrashRanges.AccessListOwnerSlot);
+        Assert.Equal(("access_lists", "object_id"), SqlEmptyFolderTrashRanges.Preparable[0]);
+        Assert.Equal(SqlCatalogPurchaseIndexes.CreateEmptyFolderReferenceRangeSql(1), SqlEmptyFolderTrashRanges.CreateAccessListOwnerRangeSql(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlEmptyFolderTrashRanges.CreateAccessListOwnerRangeSql(2));
+        var proof = SqlEmptyFolderTrashRanges.AccessListOwnerRangeProofSql;
+        Assert.Contains("dbo.access_lists", proof);
+        Assert.Contains("object_id", proof);
+        Assert.DoesNotContain("dbo.shipments", proof);
+        Assert.DoesNotContain("dbo.metal_entries", proof);
     }
 
     [Fact]

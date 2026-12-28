@@ -15,7 +15,7 @@ internal static class AccessListHistoryPreview
             var availablePeople = people.ToHashSet(); var availableCars = cars.ToHashSet();
             return new(People.Where(id => !availablePeople.Contains(id)).ToArray(),
                 Cars.Where(id => !availableCars.Contains(id)).ToArray(),
-                HasCompany && CompanyId is long id && !companies.Contains(id) ? id : null);
+                HasCompany && CompanyId is long companyId && !companies.Contains(companyId) ? companyId : null);
         }
     }
     internal sealed record MissingSelection(IReadOnlyList<long> People, IReadOnlyList<long> Cars, long? Company)

@@ -253,7 +253,7 @@ internal static class SqlWriteProtocolAdmission
             SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or
-            SqlServerShipments.OwnedShipmentAddRows.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind;
+            SqlServerShipments.OwnedShipmentAddRows.FixtureKind or SqlAccessListIssueCommand.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind;
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
@@ -376,6 +376,7 @@ internal static class SqlWriteProtocolAdmission
             var personActive = BindExtension("@manifestPersonActiveKind", SqlCarActiveCommand.PersonFixtureKind);
             var emptyObjectTrash = BindExtension("@manifestEmptyObjectTrashKind",SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind);
             var shipmentAddRows = BindExtension("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind);
+            var listIssue = BindExtension("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind);
             var letterDraft=allowLetterDraft?BindExtension("@manifestLetterDraftKind",SqlServerLetters.DraftCommand.FixtureKind):null;
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
@@ -411,6 +412,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + shipmentAddRows + " AND " + shipmentRemoveRows + " AND " + shipmentHeader + " AND " + shipmentDelete + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + orderIssue + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + personActive + " THEN 1 ELSE 0 END"+
+                " + CASE WHEN " + listIssue + " THEN 1 ELSE 0 END"+
                 (letterDraft is null?"":" + CASE WHEN "+letterDraft+" THEN 1 ELSE 0 END")+")";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
                 " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
@@ -467,6 +469,7 @@ internal static class SqlWriteProtocolAdmission
                     (adapter as SqlServerShipments.OwnedShipmentCreate)?.FixtureNonce,
                 SqlServerShipments.OwnedShipmentAddRows.FixtureKind =>
                     (adapter as SqlServerShipments.OwnedShipmentAddRows)?.FixtureNonce,
+                SqlAccessListIssueCommand.FixtureKind => (adapter as SqlAccessListIssueCommand)?.FixtureNonce,
                 _ => null
             };
         else

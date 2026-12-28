@@ -36,7 +36,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind,true),
         new(SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind, true),
         new(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind, true),
-        new(SqlServerShipments.OwnedShipmentAddRows.FixtureKind,true)
+        new(SqlServerShipments.OwnedShipmentAddRows.FixtureKind,true),
+        new(SqlAccessListIssueCommand.FixtureKind,true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -90,6 +91,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             var populatedShape = false;
             var shipmentShape = false;
             var personShape = false;
+            var listIssueShape = false;
             int dopPair = -1;
             bool dopShape = false;
             if (installation)
@@ -139,10 +141,12 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 if (state == 1 && generated && capability.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind)
                     shipmentShape=SqlShipmentDraftAdditionRanges.RequiredAdaptersEnabled(conn,tx) &&
                         SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx);
+                if (state == 1 && generated && capability.Kind == SqlAccessListIssueCommand.FixtureKind)
+                    listIssueShape = SqlServerPeopleAccess.ReviewedAccessListIssueReadyShape(conn,tx);
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape);
         }
         tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
         return entries;
@@ -174,7 +178,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
         int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false,
-        int dopPair = -1, bool dopShape = false)
+        int dopPair = -1, bool dopShape = false, bool listIssueShape = false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         bool dop = SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind);
@@ -213,6 +217,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_ADDITION_NATIVE_RANGES_NOT_VERIFIED", true),
             _ when capability.Kind == SqlCarActiveCommand.PersonFixtureKind && !personShape =>
                 new(capability.Kind, "INCOMPATIBLE", "PERSON_ACTIVE_NATIVE_SHAPE_NOT_VERIFIED", true),
+            _ when capability.Kind == SqlAccessListIssueCommand.FixtureKind && !listIssueShape =>
+                new(capability.Kind, "INCOMPATIBLE", "LIST_ISSUE_NATIVE_RANGE_NOT_VERIFIED", true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
         };
     }
