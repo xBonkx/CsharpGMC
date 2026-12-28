@@ -22,7 +22,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// The two actual copies are consumed exactly once, never against a normal
+// The reviewed actual copies are consumed exactly once, never against a normal
 // profile/server. No employee, vehicle, native payload or source path appears
 // in logs, not even when an assertion fails.
 internal static class RuntimeFinalQaAccessListIssueChecks
@@ -41,6 +41,8 @@ internal static class RuntimeFinalQaAccessListIssueChecks
         "GmcSmetaPilot_Test_Dot_AccessListIssue_20261229A",Guid.Parse("6D111557-AB1E-4B57-B8DB-66E107A5A963"),false);
     private static readonly Pin B=new(Path.Combine(Root,"access-list-issue-fixture-2912b"),
         "GmcSmetaPilot_Test_Dot_AccessListIssue_20261229B",Guid.Parse("BC433A83-5388-44ED-922C-5C00974152A0"),true);
+    private static readonly Pin C=new(Path.Combine(Root,"access-list-issue-fixture-2912c"),
+        "GmcSmetaPilot_Test_Dot_AccessListIssue_20261229C",Guid.Parse("6BF15440-D4AC-4106-AF33-105A4F0EC387"),false);
     private static void Need(bool condition,string why)
     {
         if(!condition)throw new InvalidOperationException("FINAL_QA_LIST_ISSUE: "+why);
@@ -198,9 +200,20 @@ internal static class RuntimeFinalQaAccessListIssueChecks
         company.SelectedItem=company.Items.OfType<AccessCompany>().Single(x=>x.Id==CompanyId);
         Named<TextBox>(view,"IntroBox").Text=Intro;
         var button=Named<Button>(view,"ExportButton");
-        Program.PumpUntil(()=>button.IsEnabled&&SelectedPeople(view).Order().SequenceEqual(PeopleIds)&&SelectedCars(view).SequenceEqual(CarIds),
-            "actual 2 employees / 1 vehicle issue enabled");
-        Need(Convert.ToString(button.Content,CultureInfo.InvariantCulture)!.Contains("2 чел., 1 авто",StringComparison.Ordinal),"wrong live selection count");
+        // The real CellEditEnding publishes checkmarks immediately; the
+        // existing coalesced visual counter follows at DispatcherPriority.Background.
+        // Wait for that observable UI state, without calling UpdateCounts or
+        // changing the data model/enablement from the test.
+        bool CaptionReady()=>button.IsEnabled&&SelectedPeople(view).Order().SequenceEqual(PeopleIds)&&SelectedCars(view).SequenceEqual(CarIds)&&
+            !F<bool>(view,"_checkUpdateQueued")&&
+            Convert.ToString(button.Content,CultureInfo.InvariantCulture)!.Contains("2 чел., 1 авто",StringComparison.Ordinal);
+        var countClock=Stopwatch.StartNew();
+        Program.PumpUntil(()=>CaptionReady()||countClock.Elapsed>=TimeSpan.FromSeconds(5),
+            "actual 2 employees / 1 vehicle coalesced live count and issue enabled");
+        if(!CaptionReady())
+            Console.WriteLine($"FINAL_QA_LIST_COUNT_DIAGNOSTIC selected_people={SelectedPeople(view).Length} cars={SelectedCars(view).Length} enabled={button.IsEnabled} queued={F<bool>(view,"_checkUpdateQueued")} actual_caption={Convert.ToString(button.Content,CultureInfo.InvariantCulture)}");
+        Need(CaptionReady(),"wrong live selection count after 5s coalesced dispatcher threshold");
+        Console.WriteLine($"FINAL_QA_LIST_SELECTION actual_checkboxes=true selected_people=2 vehicles=1 live_caption=true caption_ms={countClock.Elapsed.TotalMilliseconds:F2}");
         Need(p.Columns.Where(x=>x is not DataGridCheckBoxColumn).All(x=>x.IsReadOnly)&&
             c.Columns.Where(x=>x is not DataGridCheckBoxColumn).All(x=>x.IsReadOnly),"directory mutations enabled in composer");
     }
@@ -377,7 +390,8 @@ internal static class RuntimeFinalQaAccessListIssueChecks
         {
             var full=Path.GetFullPath(manifestPath);
             var pin=full==Path.Combine(A.Folder,"approved-target.json")?A:
-                full==Path.Combine(B.Folder,"approved-target.json")?B:throw new InvalidOperationException("FINAL_QA_LIST_ISSUE: not an exact reviewed copy");
+                full==Path.Combine(B.Folder,"approved-target.json")?B:
+                full==Path.Combine(C.Folder,"approved-target.json")?C:throw new InvalidOperationException("FINAL_QA_LIST_ISSUE: not an exact reviewed copy");
             Need(Environment.MachineName==Server&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
                 Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
                 Environment.GetEnvironmentVariable(Flag)==(pin.Stale?"2":"1"),"exact isolated fixture invocation required");
