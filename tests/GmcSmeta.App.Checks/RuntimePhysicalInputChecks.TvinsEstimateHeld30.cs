@@ -210,8 +210,11 @@ internal static partial class RuntimePhysicalInputChecks
         bool exactKickoffPinned=false;
         DispatcherPriority? kickoffPriorityBefore=null;
         DispatcherOperationStatus? kickoffStatusBefore=null;
-        double previousEnter=double.NaN;var enterTimes=new List<double>();var nextTimes=new List<double>();
+        double previousEnter=double.NaN;long previousEnterStart=0,previousEnterReturn=0;
+        var enterTimes=new List<double>();var nextTimes=new List<double>();var returnTimes=new List<double>();
         var firstTimes=new List<double>();var scrollTimes=new List<double>();
+        var buffered=new List<(int Index,long Id,bool Committed,bool Paint,bool PreAck,bool Auto,double Scroll,double Click,double First,double Enter,double Next,HeldThirtyPhases Timing)>(Held30Count);
+        string? refusalObservation=null;
         var owner=grid.ItemsSource;var span=Stopwatch.StartNew();
         using(var holdConnection=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var holdTransaction=holdConnection.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -224,26 +227,26 @@ internal static partial class RuntimePhysicalInputChecks
                     hold.Parameters.Add("@system",SqlDbType.BigInt).Value=rows[0].Source.SystemId;
                     Need(Convert.ToInt64(hold.ExecuteScalar())==ids[0],"actual read-only first root lock");
                 }
+                try
+                {
                 for(int i=0;i<Held30Count;i++)
                 {
                     attempts++;
                     var row=rows[i];var target=changes[i].Target;var text=literals[i];
                     Need(!Unsafe()&&History().Length==0&&ReferenceEquals(owner,grid.ItemsSource)&&
                         ReferenceEquals(grid.Items[chosen[i]],row),"WPF owner drift before "+i);
-                    var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
-                    double scroll=0;bool scrolled=cell is null;
-                    if(scrolled)
-                    {
-                        var timer=Stopwatch.StartNew();grid.ScrollIntoView(row,col);grid.UpdateLayout();
-                        scroll=timer.Elapsed.TotalMilliseconds;cell=ScopedEnterHarness.VisibleCell(grid,row,col);
-                        manualScroll++;
-                    }
+                    var (cell,nav)=ObserveHeldThirtyViewport(grid,row,col);
+                    var timing=new HeldThirtyPhases(nav);
+                    // Preserve the original native+explicit-layout scroll
+                    // phase, with the extra locator and observer reported apart.
+                    double scroll=nav.NativeScrollMs+nav.ExplicitLayoutMs;
+                    if(!nav.InitiallyVisible)manualScroll++;
                     scrollTimes.Add(scroll);
                     Need(cell is not null,"actual cell realization failed "+i);
                     bool automatic=i>0&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col)&&cell!.IsKeyboardFocusWithin;
                     var click=Stopwatch.StartNew();
                     if(!automatic)GridEditingChecks.Click(cell!,1);else auto++;
-                    var clickMs=click.Elapsed.TotalMilliseconds;
+                    var clickMs=click.Elapsed.TotalMilliseconds;timing.ClickMs=clickMs;
                     bool Current()=>ReferenceEquals(owner,grid.ItemsSource)&&ReferenceEquals(grid.CurrentCell.Item,row)&&
                         ReferenceEquals(grid.CurrentCell.Column,col)&&ReferenceEquals(cell!.DataContext,row);
                     Need(Current()&&cell!.IsKeyboardFocusWithin&&!cell.IsEditing&&GridEditInteraction.EditingCellContent(grid) is null,
@@ -252,18 +255,23 @@ internal static partial class RuntimePhysicalInputChecks
                     void NativeBegin(object? _,DataGridBeginningEditEventArgs e)
                     {if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col))begun=e;}
                     grid.BeginningEdit+=NativeBegin;
-                    var first=Stopwatch.StartNew();TextCompositionEventArgs typed;
+                    var keyAt=Stopwatch.GetTimestamp();var first=Stopwatch.StartNew();TextCompositionEventArgs typed;
                     try{typed=GridEditingChecks.TypeAtCell(cell,text[..1]);}
                     finally{grid.BeginningEdit-=NativeBegin;}
                     double firstMs=first.Elapsed.TotalMilliseconds;firstTimes.Add(firstMs);
                     var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
                     bool ready=typed.Handled&&begun is {Cancel:false}&&editor is {IsReadOnly:false,IsKeyboardFocusWithin:true}&&
                         editor.Text==text[..1]&&Current()&&History().Length==0;
+                    var readyAt=Stopwatch.GetTimestamp();timing.FirstSymbolMs=HeldThirtyElapsed(keyAt,readyAt);
+                    timing.FromEnterStartMs=HeldThirtyElapsed(previousEnterStart,readyAt);
+                    timing.FromEnterReturnMs=HeldThirtyElapsed(previousEnterReturn,readyAt);
+                    // The original strict metric remains start-of-Enter to
+                    // next editor. The return axis is additional evidence.
                     double nextMs=i==0?double.NaN:span.Elapsed.TotalMilliseconds-previousEnter;
-                    if(i>0)nextTimes.Add(nextMs);
+                    if(i>0){nextTimes.Add(nextMs);returnTimes.Add(timing.FromEnterReturnMs);}
                     if(!ready)
                     {
-                        Console.WriteLine($"HELD30_REFUSAL index={i+1} ready=false native_begin={begun is not null} canceled={begun?.Cancel} first_ms={firstMs:F2} native_flags={GridEditInteraction.NativeReadbackEditorFlags(grid,GridEditInteraction.EditingCellContent(grid)):X4}");
+                        refusalObservation=$"HELD30_REFUSAL index={i+1} ready=false native_begin={begun is not null} canceled={begun?.Cancel} first_ms={firstMs:F2} native_flags={GridEditInteraction.NativeReadbackEditorFlags(grid,GridEditInteraction.EditingCellContent(grid)):X4} "+timing.Evidence;
                         break; // no retry of refused/uncertain raw input
                     }
                     if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,text[1..]));
@@ -273,9 +281,9 @@ internal static partial class RuntimePhysicalInputChecks
                     void End(object? _,DataGridCellEditEndingEventArgs e)
                     {if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col)&&e.EditAction==DataGridEditAction.Commit){commitEvents++;canceled|=e.Cancel;}}
                     grid.CellEditEnding+=End;
-                    previousEnter=span.Elapsed.TotalMilliseconds;var enter=Stopwatch.StartNew();
+                    previousEnter=span.Elapsed.TotalMilliseconds;var enter=Stopwatch.StartNew();previousEnterStart=Stopwatch.GetTimestamp();
                     try{ScopedEnterHarness.Enter(grid);}
-                    finally{grid.CellEditEnding-=End;}
+                    finally{previousEnterReturn=Stopwatch.GetTimestamp();grid.CellEditEnding-=End;}
                     double enterMs=enter.Elapsed.TotalMilliseconds;enterTimes.Add(enterMs);
                     bool committed=commitEvents==1&&!canceled&&!cell.IsEditing&&GridEditInteraction.EditingCellContent(grid) is null;
                     bool immediate=MatchesText("price",Displayed(row,"price"),text);
@@ -290,9 +298,18 @@ internal static partial class RuntimePhysicalInputChecks
                         kickoffPriorityBefore=operation.Priority;
                         kickoffStatusBefore=operation.Status;
                     }
-                    Console.WriteLine($"HELD30_INPUT index={i+1} id={target.Id} admitted={committed} paint={immediate} pre_ack={History().Length==0} auto={automatic} scroll_ms={scroll:F2} click_ms={clickMs:F2} first_ms={firstMs:F2} enter_ms={enterMs:F2} next_ms={nextMs:F2}");
+                    buffered.Add((i+1,target.Id,committed,immediate,History().Length==0,automatic,scroll,clickMs,firstMs,enterMs,nextMs,timing));
                     if(!committed||Unsafe())break;
                     accepted++;if(immediate)painted++;
+                }
+                }
+                finally
+                {
+                    // Preserve each observation even on a fail-closed exit,
+                    // but do not place console I/O between real routed gestures.
+                    foreach(var x in buffered)
+                        Console.WriteLine($"HELD30_INPUT index={x.Index} id={x.Id} admitted={x.Committed} paint={x.Paint} pre_ack={x.PreAck} auto={x.Auto} scroll_ms={x.Scroll:F2} click_ms={x.Click:F2} first_ms={x.First:F2} enter_ms={x.Enter:F2} next_ms={x.Next:F2} "+x.Timing.Evidence);
+                    if(refusalObservation is not null)Console.WriteLine(refusalObservation);
                 }
                 Need(attempts==Held30Count&&accepted==Held30Count&&History().Length==0&&!Unsafe(),"30 real routed admissions while first SQL held");
                 // Prove actual SQL's lock wait AND exact local reservations;
@@ -360,6 +377,8 @@ internal static partial class RuntimePhysicalInputChecks
         double P95(IEnumerable<double> values)
         {var a=values.Order().ToArray();return a[(int)Math.Ceiling(a.Length*.95)-1];}
         Console.WriteLine($"HELD30_TERMINAL attempts={attempts} admitted={accepted} painted={painted} own_forward={forward.Length} own_undo={reversed.Length} durable={terminal.ReceiptsExact} graph_restored=true journal={terminal.Journal} enter_p95_ms={P95(enterTimes):F2} enter_max_ms={enterTimes.Max():F2} next_editor_p95_ms={P95(nextTimes):F2} next_editor_max_ms={nextTimes.Max():F2} first_warm_p95_ms={P95(firstTimes.Skip(1)):F2} scroll_p95_ms={P95(scrollTimes):F2} all_pre_ack=true no_replay=true");
+        var exactStartTimes=buffered.Select(x=>x.Timing.FromEnterStartMs).Where(double.IsFinite).ToArray();
+        Console.WriteLine(FormattableString.Invariant($"HELD30_NEXT_AXES count={exactStartTimes.Length} start_p95_ms={P95(exactStartTimes):F2} start_max_ms={exactStartTimes.Max():F2} return_p95_ms={P95(returnTimes):F2} return_max_ms={returnTimes.Max():F2} strict_start_50ms={exactStartTimes.Length==Held30Count-1&&exactStartTimes.All(ms=>ms<=50d)}"));
         bool examined=exactKickoffPinned && kickoffPriorityBefore==DispatcherPriority.Background && kickoffStatusBefore==DispatcherOperationStatus.Pending;
         bool unexpected=examined && originalKickoff!.Priority!=DispatcherPriority.Background;
         Console.WriteLine($"HELD30_ADAPTIVE_KICKOFF exact_pin={exactKickoffPinned} before={kickoffPriorityBefore?.ToString()??"none"}/{kickoffStatusBefore?.ToString()??"none"} terminal_priority={originalKickoff?.Priority.ToString()??"none"} terminal_status={originalKickoff?.Status.ToString()??"none"} outcome={(!examined?"not_exercised":unexpected?"unexpected_priority_change":"same_tab_not_promoted")}");

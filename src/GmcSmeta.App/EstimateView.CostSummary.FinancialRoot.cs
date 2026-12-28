@@ -377,7 +377,7 @@ public partial class EstimateView
     private sealed record SummaryFinancialRootOffer(ScopedFinancialBasis Basis,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
         CostSummaryData Data,CostSummaryRow Native,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous,
-        CostGroupLane? GroupLane=null,string? GroupLiteral=null);
+        CostGroupLane? GroupLane=null,string? GroupLiteral=null,SummaryGroupNativeSource? SameQuantitySource=null);
 
     private sealed record CostCurrentSummaryQuantityRole(ScopedFinancialBasis Financial,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
@@ -426,18 +426,60 @@ public partial class EstimateView
         return new(cost,plans,operand,data,native);
     }
 
-    // A real physical B may follow an exact complete material System A in
-    // the same published company Summary. Different system selectors and
-    // distinct physical IDs only, including unprepared reservations.
-    private CostGroupLane? SummaryCompanyMaterialGroupRoot(SummaryRow row,string? field,bool readingOwn)
+    // Same quantity remains a physical native row, never a one-member group
+    // writer. The two already published native roles and complete normalized
+    // selector independently prove that this owner is vacant and unrelated.
+    private SummaryGroupNativeSource? SummarySameVacantNumericSource(SummaryRow row,bool singleton,string field)
     {
+        if(_summarySort!="kp" || _financialRootPassive is not null || row.SupplierMixed || row.SupplierRaw.Length!=0 ||
+            (singleton?field!="qty":!CostGroupMaterialField(field)) ||
+            _scopedEstimateIdentity is not {} identity || _costSummaryData is not {} data ||
+            CaptureSummaryGroupNativeSource(identity,row,data,singleton) is not {} source ||
+            source.Parent.Original.Graph.HasOtherContract || source.Writer.Original.Graph.HasOtherContract ||
+            SqlSummarySameNumericSelection.CompleteVacantMembers(identity,data,row.MemberIds,row.Name,row.Unit) is not {} members)return null;
+        foreach(var native in members)
+        {
+            var id=native.Id;var raw=identity.Rows[id];
+            if(!source.Writer.FinancialRoots!.CanReserve(source.Writer.Original,id,field) ||
+                !source.Parent.FinancialRoots!.CanReserve(source.Parent.Original,id,field) ||
+                !source.Writer.FinancialRoots.Operands.TryGetValue(id,out var operand) ||
+                !source.Parent.FinancialRoots.Operands.TryGetValue(id,out var parent) ||
+                !SqlFinancialGraphCommand.SameFinancialRootOperands(parent,operand,requireWorkPrice:false) ||
+                !SameFinancialRootNativeParent(source.Writer,id,exactAbsentProcurement:true) ||
+                operand.ProcurementId is not null || operand.Fact.Value is not null ||
+                operand.Plan.Identity.SystemId!=raw.System || !operand.Plan.Identity.Name.Equals(raw.Name) ||
+                !operand.Plan.Identity.Unit.Equals(raw.Unit) || !operand.Plan.Identity.CatalogId.Equals(raw.Catalog) ||
+                !operand.Plan.Formulas.Equals(raw.Formulas) || operand.Quantity?.Equals(raw.Quantity)!=true ||
+                native.NativeSaleValues is not {} sale || !sale.MatchesSaleBefore("qty",raw.Quantity) ||
+                !sale.MatchesSaleBefore("price",operand.Sale.Price) || native.NativeCostValues is not {SupplierKnown:true,SupplierId:null} costs ||
+                !costs.MatchesBefore("purchase_price",operand.Plan.Price) || !costs.MatchesBefore("cost_price",operand.Fact))return null;
+        }
+        return source;
+    }
+
+    private bool SummarySameQuantityPrefix(long id)
+    {
+        if(_scopedCellBurst is not {} burst)return !_scopedWritePending && _scopedConfirmedReadback is null;
+        // Independent same-mode quantities use the existing typed scalar FIFO.
+        // No labels, same-root repeat, cross-tab or group-to-scalar fallback.
+        return burst is {FinancialRootBasis:not null,GroupLane:null,Arrival:null,FinancialTextReservations:{Count:0},
+                FinancialReservations:{Count:>0} slots,CompanyRows:{} touched} && !touched.Contains(id) &&
+            touched.SetEquals(slots.Select(s=>s.Position)) && slots.All(s=>s.Field=="qty" && s.Previous is null);
+    }
+
+    // Existing material System A -> independent physical B, or a complete
+    // ordinary company Same material selector -> a truly vacant singleton qty.
+    private CostGroupLane? SummaryCompanyMaterialGroupRoot(SummaryRow row,string? field,bool readingOwn,SummaryGroupNativeSource? sameQuantity)
+    {
+        bool same=sameQuantity is not null && field=="qty" && _summaryMode=="same";
         if(field is null || _doc.CompanyId is not >0 || !OrdinaryEstimateMoneyOwner || _financialRootPassive is not null ||
-            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            (!same && _summaryMode!="kp") || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
             row is not {Kind:"pos",IsTransport:false,HasKids:false,MemberIds:[var id]} || id!=row.PositionId ||
             _scopedCellBurst is not {SummaryGroupLane:{CompanyBasis:{} basis} lane} burst ||
-            !ReferenceEquals(basis,_scopedSummaryFinancial) || !lane.Owner() ||
+            !ReferenceEquals(basis,_scopedSummaryFinancial) || same && !ReferenceEquals(sameQuantity!.Writer,basis) || !lane.Owner() ||
             lane.Reservations.Any(r=>r.Key is {} key &&
-                (key.Mode!=SqlCostGroupMode.System || key.System==row.SystemId || r.SummaryMissingMayChange)) ||
+                ((same ? key.Mode!=SqlCostGroupMode.Same || key.Matches(row.SystemId,row.Name,row.Unit) :
+                    key.Mode!=SqlCostGroupMode.System || key.System==row.SystemId) || r.SummaryMissingMayChange)) ||
             !CompanyCostGroupScalarLaneAvailable(burst,"summary",basis,id,field,readingOwn))return null;
         return FinancialRootScalarNativeReady(id,basis,field)?lane:null;
     }
@@ -466,10 +508,13 @@ public partial class EstimateView
         var documentOrder=_summarySort=="kp" && ScopedSummaryUnfiltered;
         var sameLabel=label && _summaryMode=="same" && documentOrder && SameCostSingletonLabelPrefix(row.PositionId);
         var field=label?column:ScopedSummaryNumericField(column);
-        var groupLane=!label && column!="markup"?SummaryCompanyMaterialGroupRoot(row,field,readingOwnGroup):null;
+        var sameQuantitySource=column=="qty" && _summaryMode=="same" && documentOrder
+            ? SummarySameVacantNumericSource(row,singleton:true,"qty"):null;
+        var groupLane=!label && column!="markup"?SummaryCompanyMaterialGroupRoot(row,field,readingOwnGroup,sameQuantitySource):null;
+        var sameQuantity=sameQuantitySource is not null && (groupLane is not null || SummarySameQuantityPrefix(row.PositionId));
         if(!workRate && !label && column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
-            (!sameLabel && !StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn)) || label && !documentOrder ||
+            (!sameLabel && !sameQuantity && !StableSummaryNumberView(_summaryMode,_summarySort,_summaryMissingOn)) || label && !documentOrder ||
             _summaryReadOnlyShape || !SummaryDisplayOwnerCurrent || _summarySupplierDialogOpen ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             row is not {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,
@@ -534,7 +579,7 @@ public partial class EstimateView
             try
             {
                 var literal=SqlScopedNumericCell.DisplayEvidence(raw,SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,field));
-                return new(basis,plans,operand,data,native,null,groupLane,literal);
+                return new(basis,plans,operand,data,native,null,groupLane,literal,SameQuantitySource:sameQuantity?sameQuantitySource:null);
             }
             catch(System.IO.InvalidDataException){return null;}
         }
@@ -544,7 +589,7 @@ public partial class EstimateView
         if(!TryFinancialRootProjection(basis,id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
             !SummaryFinancialRootPaintCurrent(row,latest))return null;
-        return new(basis,plans,operand,data,native,latest);
+        return new(basis,plans,operand,data,native,latest,SameQuantitySource:sameQuantity?sameQuantitySource:null);
     }
 
     private bool SummaryFinancialRootPaintCurrent(SummaryRow row,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
@@ -566,6 +611,10 @@ public partial class EstimateView
             !ReferenceEquals(offer.Operand,current.Operand) || !ReferenceEquals(offer.Data,current.Data) ||
             !ReferenceEquals(offer.Native,current.Native) || !ReferenceEquals(offer.Previous,current.Previous) ||
             !ReferenceEquals(offer.GroupLane,current.GroupLane) ||
+            (offer.SameQuantitySource is {} heldQuantity ? current.SameQuantitySource is not {} liveQuantity ||
+                heldQuantity.Generation!=liveQuantity.Generation || !ReferenceEquals(heldQuantity.Parent,liveQuantity.Parent) ||
+                !ReferenceEquals(heldQuantity.Writer,liveQuantity.Writer) || !ReferenceEquals(heldQuantity.Display,liveQuantity.Display) :
+                current.SameQuantitySource is not null) ||
             field is null || !ScopedSummaryInlineAdmissionCurrent(edit))return false;
 
         var basis=offer.Basis;var native=offer.Native;var data=offer.Data;var grid=SummaryGrid;
@@ -577,7 +626,7 @@ public partial class EstimateView
         // its own physical ID is reserved. The raw group and display sources
         // never change until authoritative readback retires this FIFO.
         var same=label && edit.Mode=="same" && edit.CostTabIdentity is {} source
-            ? SummarySingletonSource(source,row,field):null;
+            ? SummarySingletonSource(source,row,field):offer.SameQuantitySource;
         if(edit.Mode=="same" && same is null)return false;
         var qtyRaw=row.QtyRaw;var saleRaw=row.PriceUnitRaw;var costRaw=row.CostUnitRaw;
         var workCostRaw=row.WorkCostRaw;var workSellRaw=row.WorkSellRaw;

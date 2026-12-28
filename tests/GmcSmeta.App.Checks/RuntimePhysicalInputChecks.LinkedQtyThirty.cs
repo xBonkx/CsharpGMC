@@ -33,6 +33,60 @@ internal static partial class RuntimePhysicalInputChecks
         SqlWriteFeedCursor Cursor,EstimateDocument Parent,EstimateDocument Rest,long Journal,long Applied,int Unique,int Clients,
         CopyWitness[]? Copies);
 
+    // Observes the same existing real viewport route. One ScrollIntoView and
+    // the same explicit UpdateLayout on a miss, never a new realization,
+    // retry, dispatcher pump, focus change or conditional layout candidate.
+    private readonly record struct HeldThirtyRowGeometry(bool Exact,bool Visible,bool Intersects,bool Template,bool Measure,bool Arrange)
+    {
+        internal string Text=>$"{Exact}/{Visible}/{Intersects}/{Template}/{Measure}/{Arrange}";
+    }
+    private sealed record HeldThirtyViewport(bool InitiallyVisible,bool TargetHit,double LocateBeforeMs,double NativeScrollMs,
+        double ExplicitLayoutMs,double LocateAfterMs,double ObserverMs,double TotalMs,HeldThirtyRowGeometry BeforeLayout,HeldThirtyRowGeometry AfterLayout)
+    {
+        internal double LocatorMs=>LocateBeforeMs+LocateAfterMs;
+        internal double ResidualMs=>TotalMs-LocatorMs-NativeScrollMs-ExplicitLayoutMs-ObserverMs;
+        internal string Evidence=>FormattableString.Invariant(
+            $"locate_before_ms={LocateBeforeMs:F2} native_scroll_ms={NativeScrollMs:F2} explicit_layout_ms={ExplicitLayoutMs:F2} locate_after_ms={LocateAfterMs:F2} viewport_observer_ms={ObserverMs:F2} nav_total_ms={TotalMs:F2} nav_residual_ms={ResidualMs:F2} target_hit={TargetHit} row_after_scroll={BeforeLayout.Text} row_after_layout={AfterLayout.Text}");
+    }
+    private static double HeldThirtyElapsed(long start,long end)=>start>0&&end>=start?Stopwatch.GetElapsedTime(start,end).TotalMilliseconds:double.NaN;
+    private static (DataGridCell? Cell,HeldThirtyViewport Observation) ObserveHeldThirtyViewport(DataGrid grid,object item,DataGridColumn column)
+    {
+        var started=Stopwatch.GetTimestamp();
+        var cell=ScopedEnterHarness.VisibleCell(grid,item,column);
+        var located=Stopwatch.GetTimestamp();bool visible=cell is not null;
+        HeldThirtyRowGeometry Inspect()
+        {
+            if(grid.ItemContainerGenerator.ContainerFromItem(item) is not DataGridRow row || !ReferenceEquals(row.Item,item))return default;
+            var viewport=GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid));
+            return new(true,row.IsVisible,viewport is not null&&GridViewportOffsets.RowY(row,viewport,requireIntersection:true) is not null,
+                row.Template is not null,row.IsMeasureValid,row.IsArrangeValid);
+        }
+        double native=0,layout=0,afterLocate=0,observe;
+        HeldThirtyRowGeometry before,after;
+        if(!visible)
+        {
+            var a=Stopwatch.GetTimestamp();grid.ScrollIntoView(item,column);var b=Stopwatch.GetTimestamp();
+            native=HeldThirtyElapsed(a,b);before=Inspect();var c=Stopwatch.GetTimestamp();
+            grid.UpdateLayout();var d=Stopwatch.GetTimestamp();layout=HeldThirtyElapsed(c,d);
+            after=Inspect();var e=Stopwatch.GetTimestamp();
+            cell=ScopedEnterHarness.VisibleCell(grid,item,column);var f=Stopwatch.GetTimestamp();
+            afterLocate=HeldThirtyElapsed(e,f);observe=HeldThirtyElapsed(b,c)+HeldThirtyElapsed(d,e);
+        }
+        else
+        {
+            var a=Stopwatch.GetTimestamp();before=after=Inspect();observe=HeldThirtyElapsed(a,Stopwatch.GetTimestamp());
+        }
+        return (cell,new(visible,cell is not null,HeldThirtyElapsed(started,located),native,layout,afterLocate,observe,
+            HeldThirtyElapsed(started,Stopwatch.GetTimestamp()),before,after));
+    }
+    private sealed class HeldThirtyPhases(HeldThirtyViewport viewport)
+    {
+        internal HeldThirtyViewport Viewport{get;}=viewport;
+        internal double ClickMs=double.NaN,FirstSymbolMs=double.NaN,FromEnterStartMs=double.NaN,FromEnterReturnMs=double.NaN;
+        internal double TransitionResidualMs=>FromEnterReturnMs-Viewport.TotalMs-ClickMs-FirstSymbolMs;
+        internal string Evidence=>FormattableString.Invariant($"next_from_enter_start_ms={FromEnterStartMs:F2} next_from_enter_return_ms={FromEnterReturnMs:F2} transition_residual_ms={TransitionResidualMs:F2} detail_click_ms={ClickMs:F2} detail_first_symbol_ms={FirstSymbolMs:F2} ")+Viewport.Evidence;
+    }
+
     private sealed record LinkedQtyThirtyFixture(string Mode,Guid Guid,Guid Epoch,string Deployment,string Marker);
     private static readonly Guid LinkedQtyThirtyGuid=new("716e0606-0bd5-4e77-be84-1bc10392533d");
     private static readonly Guid LinkedQtyThirtyEpoch=new("bd85cd03-780b-4627-89b5-6f39e73d26df");
@@ -203,13 +257,14 @@ internal static partial class RuntimePhysicalInputChecks
                 " copies="+string.Join(",",candidates.Select(c=>$"{c.Row.Id}:{c.Copy}"))+" J0=true");
 
             var samples=new List<(Sample Sample,bool BeforeAck,bool Immediate)>();
+            var measured=new Dictionary<int,HeldThirtyPhases>();
             var accepted=new List<int>();var usedIds=new HashSet<long>();object? burst=null;
             bool held=false,nativeKeyWait=false,nativePageWait=false,submittedIncomplete=false,grantedExactKey=false,grantedExactPage=false,
                 aggregateBeforeAck=false,heldPaintExact=false;
             double aggregateAfterLastMs=double.NaN,firstBlockedAfterLastMs=double.NaN,firstSubmittedAfterLastMs=double.NaN;
             string holderLocks="<not_observed>",blockedLocks="<not_observed>",pollError="";
             EstimateDocument? heldProjection=null;
-            var timer=Stopwatch.StartNew();double previousEnter=0;
+            var timer=Stopwatch.StartNew();double previousEnter=0;long previousEnterStart=0,previousEnterReturn=0;
             var affected=new HashSet<int>();
             string? refusal=null;
             phase="held real native lock and physical gestures";
@@ -233,18 +288,22 @@ internal static partial class RuntimePhysicalInputChecks
                         var c=candidates[i];var r=c.Row;
                         var sample=new Sample(new Slot(i+1,"qty",r.Id,true)){Input=c.Input,NativeBefore=c.Change.Expected.Value};
                         bool beforeAck=History().Length==0&&History(false).Length==0&&!Unsafe();
-                        var watch=Stopwatch.StartNew();
-                        var cell=ScopedEnterHarness.VisibleCell(grid,r,column);sample.InitiallyVisible=cell is not null;
-                        if(cell is null){grid.ScrollIntoView(r,column);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,r,column);}
-                        sample.ScrollMs=watch.Elapsed.TotalMilliseconds;
+                        var watch=Stopwatch.StartNew();var (cell,nav)=ObserveHeldThirtyViewport(grid,r,column);
+                        var timing=new HeldThirtyPhases(nav);measured.Add(i+1,timing);
+                        sample.InitiallyVisible=nav.InitiallyVisible;sample.ScrollMs=watch.Elapsed.TotalMilliseconds;
                         if(cell is null){sample.Reason="not_visible";samples.Add((sample,false,false));refusal=sample.Reason;break;}
                         bool Current()=>ReferenceEquals(grid.CurrentCell.Item,r)&&ReferenceEquals(grid.CurrentCell.Column,column)&&ReferenceEquals(cell.DataContext,r);
-                        GridEditingChecks.Click(cell,1);
+                        var clickAt=Stopwatch.GetTimestamp();GridEditingChecks.Click(cell,1);
+                        timing.ClickMs=HeldThirtyElapsed(clickAt,Stopwatch.GetTimestamp());
                         if(!Current()||!cell.IsKeyboardFocusWithin||cell.IsEditing||GridEditInteraction.EditingCellContent(grid) is not null)
                         {sample.Reason="single_click_selection_or_focus";samples.Add((sample,false,false));refusal=sample.Reason;break;}
-                        var symbol=GridEditingChecks.TypeAtCell(cell,c.Input[..1]);
+                        var keyAt=Stopwatch.GetTimestamp();var symbol=GridEditingChecks.TypeAtCell(cell,c.Input[..1]);
                         var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
                         sample.Ready=symbol.Handled&&Current()&&editor is {IsReadOnly:false,IsKeyboardFocusWithin:true}&&editor.Text==c.Input[..1];
+                        var readyAt=Stopwatch.GetTimestamp();timing.FirstSymbolMs=HeldThirtyElapsed(keyAt,readyAt);
+                        timing.FromEnterStartMs=HeldThirtyElapsed(previousEnterStart,readyAt);
+                        timing.FromEnterReturnMs=HeldThirtyElapsed(previousEnterReturn,readyAt);
+                        // Preserve the original return-anchor report as well.
                         sample.NextMs=i==0?double.NaN:timer.Elapsed.TotalMilliseconds-previousEnter;
                         beforeAck&=History().Length==0;
                         if(!sample.Ready){sample.Reason="first_symbol_not_ready";samples.Add((sample,beforeAck,false));refusal=sample.Reason;break;}
@@ -253,9 +312,9 @@ internal static partial class RuntimePhysicalInputChecks
                         bool canceled=false;
                         void Observe(object? _,DataGridCellEditEndingEventArgs e)
                         {if(ReferenceEquals(e.Row.Item,r)&&ReferenceEquals(e.Column,column)&&e.EditAction==DataGridEditAction.Commit){sample.CommitEvents++;canceled|=e.Cancel;}}
-                        grid.CellEditEnding+=Observe;watch.Restart();
+                        grid.CellEditEnding+=Observe;watch.Restart();previousEnterStart=Stopwatch.GetTimestamp();
                         try{ScopedEnterHarness.Enter(grid);}
-                        finally{grid.CellEditEnding-=Observe;sample.EnterMs=watch.Elapsed.TotalMilliseconds;previousEnter=timer.Elapsed.TotalMilliseconds;}
+                        finally{previousEnterReturn=Stopwatch.GetTimestamp();grid.CellEditEnding-=Observe;sample.EnterMs=watch.Elapsed.TotalMilliseconds;previousEnter=timer.Elapsed.TotalMilliseconds;}
                         sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&GridEditInteraction.EditingCellContent(grid) is null;
                         var qty=Money.FromDouble((double)c.Change.Desired.Value!);
                         bool immediate=r.PreviewQtyText==EstimateVisualPolicy.Quantity(qty)&&r.DisplayAmount==Money.Amount(qty,r.Source.Price);
@@ -418,7 +477,12 @@ internal static partial class RuntimePhysicalInputChecks
                 finally{hold.Rollback();}
             }
             foreach(var (sample,beforeAck,immediate) in samples)
-                Console.WriteLine(FormattableString.Invariant($"LINKED_QTY30_GESTURE index={sample.Slot.Index} root={sample.Slot.Id} ready={sample.Ready} committed={sample.Committed} immediate={immediate} before_ack={beforeAck} initially_visible={sample.InitiallyVisible} scroll_ms={sample.ScrollMs:F2} next_editor_ms={sample.NextMs:F2} enter_ms={sample.EnterMs:F2} reason={sample.Reason}"));
+                Console.WriteLine(FormattableString.Invariant($"LINKED_QTY30_GESTURE index={sample.Slot.Index} root={sample.Slot.Id} ready={sample.Ready} committed={sample.Committed} immediate={immediate} before_ack={beforeAck} initially_visible={sample.InitiallyVisible} scroll_ms={sample.ScrollMs:F2} next_editor_ms={sample.NextMs:F2} enter_ms={sample.EnterMs:F2} reason={sample.Reason} ")+
+                    measured[sample.Slot.Index].Evidence);
+            var startNext=measured.Values.Select(p=>p.FromEnterStartMs).Where(double.IsFinite).Order().ToArray();
+            var returnNext=measured.Values.Select(p=>p.FromEnterReturnMs).Where(double.IsFinite).Order().ToArray();
+            static double Percentile(double[] values)=>values.Length==0?double.NaN:values[(int)Math.Ceiling(values.Length*.95)-1];
+            Console.WriteLine(FormattableString.Invariant($"LINKED_QTY30_NEXT_AXES count={startNext.Length} start_p95_ms={Percentile(startNext):F2} start_max_ms={(startNext.LastOrDefault(double.NaN)):F2} return_p95_ms={Percentile(returnNext):F2} return_max_ms={(returnNext.LastOrDefault(double.NaN)):F2} strict_start_50ms={startNext.Length==LinkedQtyThirtyCount-1&&startNext.All(ms=>ms<=50d)}"));
             Console.WriteLine($"LINKED_QTY30_LOCK_DIAGNOSTIC granted_exact_key={grantedExactKey} granted_exact_same_hobt_page={grantedExactPage} holder=[{holderLocks}] blocked_requests=[{blockedLocks}] diagnostic_error=[{pollError}]");
             Console.WriteLine(FormattableString.Invariant($"LINKED_QTY30_HELD attempted={samples.Count} admitted={accepted.Count} first_submitted_incomplete={submittedIncomplete} submitted_after_last_ms={firstSubmittedAfterLastMs:F2} exact_native_key_wait={nativeKeyWait} exact_native_page_wait={nativePageWait} first_native_blocked={held} aggregate_before_ack={aggregateBeforeAck} aggregate_paint={heldPaintExact} aggregate_after_last_ms={aggregateAfterLastMs:F2} blocked_after_last_ms={firstBlockedAfterLastMs:F2} no_intergesture_wait=True refusal={refusal}"));
 

@@ -21,7 +21,7 @@ internal static partial class RuntimePhysicalInputChecks
 {
     internal const string SummarySameGroupQtyFlag="GMC_INPUT_SUMMARY_SAME_GROUP_QTY";
     internal const string SummarySameGroupQtyManifest="GMC_INPUT_SUMMARY_SAME_GROUP_QTY_MANIFEST";
-    private const string SummarySameGroupQtyDb="GmcSmetaPilot_Test_Dot_SummarySameGroupQty_20261229A";
+    private const string SummarySameGroupQtyDb="GmcSmetaPilot_Test_Dot_SummarySameGroupQty_20261229B";
     private const int SummarySameGroupQtyDoc=20070;
     private static readonly long[] SummarySameQtyTopOrder=[58651,68652,68651,58655,58652,58653,58656,71183,58658,58657,71184,58659,68661];
     private static readonly long[][] SummarySameQtyPartition=[[58651],[68652],[68651],[58655],[58652],[58653],[58656],[71183],[58658,58659],[58657],[71184],[68661]];
@@ -39,7 +39,7 @@ internal static partial class RuntimePhysicalInputChecks
     {
         string E(string name)=>Environment.GetEnvironmentVariable(name)??"";
         var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225");
-        var path=Path.Combine(root,"summarySameGroupQty20261229A-reviewed-manifest.json");
+        var path=Path.Combine(root,"summarySameGroupQty20261229B-reviewed-manifest.json");
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){SummarySameGroupQtyFlag,SummarySameGroupQtyManifest,
             "GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_PHYSICAL_MIXED","GMC_INPUT_PHYSICAL_NATIVE_PHASES"};
         SummarySameQtyNeed(E(SummarySameGroupQtyFlag)=="1"&&E("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&E("GMC_INPUT_PHYSICAL_MIXED")=="1"&&
@@ -51,8 +51,8 @@ internal static partial class RuntimePhysicalInputChecks
         var f=new SummarySameQtyFixture(Pin("Database"),Pin("DataSource"),Guid.Parse(Pin("DatabaseGuid")),Pin("Deployment"),Guid.Parse(Pin("Epoch")));
         var cs=new SqlConnectionStringBuilder(connection);
         SummarySameQtyNeed(f.Database==SummarySameGroupQtyDb&&f.Database==cs.InitialCatalog&&f.DataSource=="localhost"&&f.DataSource==cs.DataSource&&
-            f.DatabaseGuid==Guid.Parse("ccc729d4-4dc3-4f3a-aa2d-cfa015234119")&&f.DatabaseGuid==Guid.Parse(E("GMC_INPUT_DATABASE_GUID"))&&f.Epoch==Guid.Parse("7b8ca380-68c4-4633-abb6-097e950e326d")&&f.Epoch==Guid.Parse(E("GMC_COST_EPOCH"))&&
-            f.Deployment=="7e34c7d114f94b4587341a1d5d4c2816"&&f.Deployment==E("GMC_COST_DEPLOYMENT")&&!File.Exists(f.Marker),"exact unused dedicated manifest");
+            f.DatabaseGuid==Guid.Parse("93d00880-6920-4d39-abbc-6689c46b521c")&&f.DatabaseGuid==Guid.Parse(E("GMC_INPUT_DATABASE_GUID"))&&f.Epoch==Guid.Parse("1fd14eff-8226-49eb-99ef-24887c630de4")&&f.Epoch==Guid.Parse(E("GMC_COST_EPOCH"))&&
+            f.Deployment=="088fa340a5d54a2ba317a506ee982afc"&&f.Deployment==E("GMC_COST_DEPLOYMENT")&&!File.Exists(f.Marker),"exact unused dedicated manifest");
         return f;
     }
     // The dispatcher requires this before opening a native connection or mounting a page.
@@ -74,9 +74,20 @@ internal static partial class RuntimePhysicalInputChecks
             ReferenceEquals(published.AmountSnapshot.Data,data)&&ReferenceEquals(published.AmountSnapshot,S("_summaryPublishedAmounts"));
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string stack="_scopedUndo")=>
             S(stack) is IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)> h?h.ToArray():[];
+        string ReadyBits()
+        {
+            var data=S("_costSummaryData") as CostSummaryData;var publication=S("_summaryAggregateBaseline") as EstimateView.SummaryProjection;
+            return $"idle={Idle()} old_ready={Ready()} failed={Failed()} readwrite={page.CacheReadOrWriteInProgress} unsettled={page.HasUnsettledCacheWrites} nested={page.NestedCacheAsyncInProgress} "+
+                $"visible={S("_visibleEstimateMode")} mode={S("_summaryMode")} sort={S("_summarySort")} snapshot={S("SummarySnapshotReady")} "+
+                $"projection={M(S("_summaryProjection"),"IsPending")} search_projection={M(S("_summarySearchProjection"),"IsPending")} deferred={S("_summaryDeferredRows") is not null} pending_view={S("_summaryPendingView") is not null} "+
+                $"data_rows={data?.Rows.Count} shown={publication?.Shown} filtered={publication?.Filtered} baseline_data_ref={ReferenceEquals(publication?.AmountSnapshot.Data,data)} published_ref={ReferenceEquals(publication?.AmountSnapshot,S("_summaryPublishedAmounts"))} "+
+                $"undo={History().Length} redo={History("_scopedRedo").Length} undo_enabled={(page.FindName("UndoButton") is Button {IsEnabled:true})} conflict={S("_serverConflict")} "+
+                $"read_error={S("_saveError") is not null} unresolved={S("_scopedUnresolved") is not null} recovery={page.HasCellRecovery} blocked={M(S("_scopedQueue"),"Blocked")}";
+        }
         void Wait(Func<bool> done,string operation)
         {
             var timer=Stopwatch.StartNew();Program.PumpUntil(()=>Failed()||done()||timer.ElapsedMilliseconds>25000,operation);
+            if(Failed()||!done())Console.WriteLine("SUMMARY_SAME_GROUP_QTY_WAIT_FAILURE "+operation.Replace(' ','_')+" "+ReadyBits());
             SummarySameQtyNeed(!Failed()&&done(),operation+" settled owner is not proved");
         }
         SqlWriteTarget Target(long id,string field)=>new(SqlWriteEntity.Position,id,field);
@@ -161,7 +172,37 @@ internal static partial class RuntimePhysicalInputChecks
         SummarySameQtyNeed(owned.Rows.Select(r=>r.Id).SequenceEqual(SummarySameQtyTopOrder)&&keys.Count==12&&nativeKeys.Count==12&&Partition()&&
             keys.All(g=>nativeKeys[g.Key].Select(r=>r.Id).Order().SequenceEqual(g.Select(r=>r.Id).Order()))&&
             Rows().All(r=>keys[MaterialsMerge.IdentityKey(r.Name,r.Unit)].Select(p=>p.Id).SequenceEqual(r.MemberIds)),"exact mounted full 13 tops/12 Same keys/one merged selector");
+        // Terminal sparse publication need not retain the opening view/amount
+        // reference, but it MUST retain the actual complete view, native owner,
+        // checkpoint and history. No pending editor/read, no fake undo.
+        bool TerminalReady(int left,int redo)=>Idle()&&!Failed()&&S("SummarySnapshotReady") is true&&Equals(S("_visibleEstimateMode"),"summary")&&
+            Equals(S("_summaryMode"),"same")&&Equals(S("_summarySort"),"kp")&&S("ScopedSummaryUnfiltered") is true&&
+            M(S("_summaryProjection"),"IsPending") is false&&M(S("_summarySearchProjection"),"IsPending") is false&&S("_summaryDeferredRows") is null&&
+            GridEditInteraction.EditingCellContent(grid) is null&&!GridEditInteraction.HasPendingEdit(grid)&&
+            S("_costSummaryData") is CostSummaryData current&&current.Rows.Select(r=>r.Id).SequenceEqual(SummarySameQtyTopOrder)&&Partition()&&
+            S("_scopedCursor") is SqlWriteFeedCursor terminalFloor&&S("_scopedSummaryCursor") is SqlWriteFeedCursor terminalSummary&&
+            terminalFloor.IsSameCompletedCheckpoint(terminalSummary)&&ReferenceEquals(terminalFloor,S("_scopedSummaryOwner"))&&ReferenceEquals(terminalFloor,S("_scopedIdentityCursor"))&&
+            History().Length==left&&History("_scopedRedo").Length==redo;
         var a=Rows()[8];var b=Rows()[9];
+        decimal? Amount(string text)=>decimal.TryParse(text.Replace(" ","").Replace("\u00a0","").Replace("\u202f","").Replace(',','.'),
+            NumberStyles.AllowDecimalPoint|NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out var amount)?amount:null;
+        (decimal? MC,decimal? MS,decimal? WC,decimal? WS) MoneyQuad(EstimateView.SummaryRow row)
+        {
+            var shown=row.ShownMoney.Value;return (Amount(shown.MCostText),Amount(shown.MSellText),Amount(shown.WCostText),Amount(shown.WSellText));
+        }
+        EstimateView.SummaryRow Footer()=>grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow);
+        var initialFooter=MoneyQuad(Footer());
+        SummarySameQtyNeed(initialFooter.MC.HasValue&&initialFooter.MS.HasValue&&initialFooter.WC.HasValue&&initialFooter.WS.HasValue,"exact original mounted footer amounts");
+        bool ExactMoney(int accepted)
+        {
+            var rows=Rows();if(!Partition())return false;
+            var wantedA=(15960m,accepted>0?26484m:26440m,5200m,6760m);
+            var wantedB=accepted>1?(16050m,26643m,7800m,10140m):(10700m,17762m,5200m,6760m);
+            return MoneyQuad(rows[8])==wantedA&&MoneyQuad(rows[9])==wantedB&&MoneyQuad(Footer())==
+                (initialFooter.MC+(accepted>1?5350m:0m),initialFooter.MS+(accepted>0?44m:0m)+(accepted>1?8881m:0m),
+                    initialFooter.WC+(accepted>1?2600m:0m),initialFooter.WS+(accepted>1?3380m:0m));
+        }
+        SummarySameQtyNeed(ExactMoney(0),"reviewed original group/singleton/footer rendering");
         SummarySameQtyNeed(a.MemberIds.SequenceEqual(SummarySameQtyA)&&b.MemberIds.SequenceEqual([SummarySameQtyB])&&b.PositionId==SummarySameQtyB&&
             MaterialsMerge.IdentityKey(a.Name,a.Unit)!=MaterialsMerge.IdentityKey(b.Name,b.Unit),"reviewed adjacent independent A+B");
         var parent=M(S("_scopedEstimateFinancial"),"Original") as SqlFinancialGraphOriginal;
@@ -199,6 +240,7 @@ internal static partial class RuntimePhysicalInputChecks
                 "reviewed native numeric role "+id);
         }
         var pre=Native();SummarySameQtyNeed(pre.Journal==0&&SqlLinkedFinancialGraph.Same(pre.Graph,initial.Graph)&&pre.Digest==initial.Digest,"grouping J0 unchanged");
+        Console.WriteLine($"SUMMARY_SAME_GROUP_QTY_OPENING J=0 cells={initial.Graph.Cells.Count} raw_all_sha={initialAll.Digest} collateral_sha={initial.Digest} "+ReadyBits());
         var colA=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&c.SortMemberPath=="m_uprice");
         var colB=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&c.SortMemberPath=="qty");
         var sa=new Sample(new Slot(1,"price",SummarySameQtyA[0],true)){Input="6621"};
@@ -213,7 +255,7 @@ internal static partial class RuntimePhysicalInputChecks
         {var r=Reservations();return r.Length==count&&(count==0||r[0].Field=="price"&&r[0].Ids.SequenceEqual(SummarySameQtyA))&&
             (count<2||r[1].Field=="qty"&&r[1].Ids.SequenceEqual([SummarySameQtyB]));}
         var seen=new HashSet<Guid>();
-        bool idleAdmitted=false,idleDenied=false,firstCommitted=false,secondCommitted=false,blocked=false;
+        bool idleAdmitted=false,idleDenied=false,firstCommitted=false,secondCommitted=false,blocked=false,preAckMoney=false;
         int accepted=0;long firstReturned=0,secondStarted=0,firstEnter=0,secondReady=0,release=0;
         using(var c=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=c.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -268,7 +310,14 @@ internal static partial class RuntimePhysicalInputChecks
                 SummarySameQtyNeed(blocked&&!Failed()&&ExactPrefix(1)&&History().Length==0,"real A SQL wait before B");
                 secondStarted=Stopwatch.GetTimestamp();
                 secondCommitted=Gesture(grid,b,colB,sb,editorReady:()=>secondReady=Stopwatch.GetTimestamp(),enterStarting:()=>{});
-                accepted=Reservations().Length;var preAck=Native();
+                accepted=Reservations().Length;
+                // Only AFTER both real input attempts, allow the existing
+                // background aggregate publisher to paint while SQL is still held.
+                // No extra wait before B, no ACK, no synthetic paint.
+                var paint=Stopwatch.StartNew();
+                Program.PumpUntil(()=>Failed()||(preAckMoney=ExactMoney(accepted))||paint.ElapsedMilliseconds>2500,"actual held entered group and singleton money");
+                Console.WriteLine($"SUMMARY_SAME_GROUP_QTY_HELD_MONEY exact={preAckMoney} elapsed_ms={paint.Elapsed.TotalMilliseconds:F2}");
+                var preAck=Native();
                 SummarySameQtyNeed(accepted is 1 or 2&&ExactPrefix(accepted)&&History().Length==0&&Convert.ToInt32(inspect.ExecuteScalar())>0&&
                     preAck.Journal==0&&SqlLinkedFinancialGraph.Same(preAck.Graph,initial.Graph)&&preAck.Digest==initial.Digest&&!Failed(),"exact held native J0 and known reservation prefix");
             }
@@ -277,7 +326,7 @@ internal static partial class RuntimePhysicalInputChecks
         double Ms(long a0,long a1)=>a0>0&&a1>=a0?Stopwatch.GetElapsedTime(a0,a1).TotalMilliseconds:double.NaN;
         foreach(var sample in new[]{sa,sb})Console.WriteLine($"SUMMARY_SAME_GROUP_QTY_PHASE index={sample.Slot.Index} field={sample.Slot.Field} reason={sample.Reason} ready={sample.Ready} committed={sample.Committed} initial_visible={sample.InitiallyVisible} native_scroll_ms={sample.ScrollPhase?.NativeMs??0:F2} layout_ms={sample.ScrollPhase?.LayoutMs??0:F2} click_ms={sample.ClickMs:F2} first_symbol_ms={sample.FirstSymbolMs:F2} enter_ms={sample.EnterMs:F2}");
         Console.WriteLine($"SUMMARY_SAME_GROUP_QTY_PREACK actual_sql_wait={blocked} accepted={accepted} J=0 fence_wait_ms={Ms(firstReturned,secondStarted):F2} B_editor_gesture_ms={Ms(secondStarted,secondReady):F2} A_Enter_to_B_with_fence_ms={Ms(firstEnter,secondReady):F2}");
-        Wait(()=>Ready()&&History().Length==accepted,"exact admitted forward prefix");long settled=Stopwatch.GetTimestamp();
+        Wait(()=>TerminalReady(accepted,0),"exact admitted forward prefix");long settled=Stopwatch.GetTimestamp();Console.WriteLine("SUMMARY_SAME_GROUP_QTY_TERMINAL "+ReadyBits());
         SqlLinkedFinancialGraph.Snapshot Expected(int count)
         {
             var graph=initial.Graph;
@@ -307,7 +356,7 @@ internal static partial class RuntimePhysicalInputChecks
             var native=Native();var ui=Rows();
             SummarySameQtyNeed(native.Journal==journal&&native.Digest==initial.Digest&&SqlLinkedFinancialGraph.Same(Expected(left),native.Graph)&&
                 S("_scopedCursor") is SqlWriteFeedCursor shown&&shown.IsSameCompletedCheckpoint(native.Cursor)&&Partition()&&
-                MatchesText("price",Displayed(ui[8],"price"),left>0?"6621":"6610")&&MatchesText("qty",Displayed(ui[9],"qty"),left>1?"3":"2"),
+                MatchesText("price",Displayed(ui[8],"price"),left>0?"6621":"6610")&&MatchesText("qty",Displayed(ui[9],"qty"),left>1?"3":"2")&&ExactMoney(left),
                 "full expected native graph/raw collateral/mounted Same amounts");
             Console.WriteLine($"SUMMARY_SAME_GROUP_QTY_NATIVE remaining={left} J={journal} cells={native.Graph.Cells.Count} collateral=True");
         }
@@ -316,12 +365,12 @@ internal static partial class RuntimePhysicalInputChecks
         {
             SummarySameQtyNeed(!Failed()&&GridEditInteraction.EditingCellContent(grid) is null&&page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"actual own undo available");
             ((Button)page.FindName("UndoButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            int left=i;Wait(()=>Ready()&&History().Length==left&&History("_scopedRedo").Length==accepted-left,"own toolbar Undo");
+            int left=i;Wait(()=>TerminalReady(left,accepted-left),"own toolbar Undo");Console.WriteLine("SUMMARY_SAME_GROUP_QTY_INVERSE_TERMINAL "+ReadyBits());
             VerifyReceipt(History("_scopedRedo")[^1],i,true);Readback(i,2*accepted-i);
         }
         var restored=Native(allRaw:true);SummarySameQtyNeed(restored.Journal==2*accepted&&restored.Digest==initialAll.Digest&&SqlLinkedFinancialGraph.Same(restored.Graph,initial.Graph),"full exact raw and financial restoration");
-        string result=idleAdmitted&&firstCommitted&&secondCommitted&&accepted==2?"PASS":accepted==1&&sb.Reason=="native_begin_canceled"?"RED_NATIVE_ADMISSION":"RED_OR_NOT_EXERCISED";
-        Console.WriteLine($"{result} SUMMARY_SAME_GROUP_QTY idle_B_admitted={idleAdmitted} idle_B_denied={idleDenied} A={firstCommitted} B={secondCommitted} accepted={accepted} J={restored.Journal} own_undo={accepted} full_raw_restored=True settle_after_release_ms={Ms(release,settled):F2} B_reason={sb.Reason}");
+        string result=idleAdmitted&&firstCommitted&&secondCommitted&&accepted==2&&preAckMoney?"PASS":accepted==1&&sb.Reason=="native_begin_canceled"?"RED_NATIVE_ADMISSION":"RED_OR_NOT_EXERCISED";
+        Console.WriteLine($"{result} SUMMARY_SAME_GROUP_QTY idle_B_admitted={idleAdmitted} idle_B_denied={idleDenied} A={firstCommitted} B={secondCommitted} accepted={accepted} J={restored.Journal} own_undo={accepted} full_raw_restored=True preack_money={preAckMoney} settle_after_release_ms={Ms(release,settled):F2} B_reason={sb.Reason}");
         return result=="PASS"?0:1;
     }
 }

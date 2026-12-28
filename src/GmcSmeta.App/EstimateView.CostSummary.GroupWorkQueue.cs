@@ -409,9 +409,17 @@ public partial class EstimateView
         _doc.CompanyId is >0 && !markup && key is {Mode:SqlCostGroupMode.System} && CostGroupMaterialField(field) &&
         _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered;
 
+    // Do not widen a System or supplier selector. Only this complete Same
+    // material-price group owns vacant independent native roots.
+    private bool CompanySummarySameMaterialGroup(CostGroupKey? key,SummaryRow row,string field,bool markup) =>
+        !markup && key is {Mode:SqlCostGroupMode.Same} && _summaryMode=="same" && CostGroupMaterialField(field) &&
+        row is {IsMerged:true,PositionId:0,MemberIds.Length:>=2 and <=CompanyEstimateGroupLimit} &&
+        SummarySameVacantNumericSource(row,singleton:false,field) is not null;
+
     private CostGroupReservation[]? CompanySummaryScalarPrefix(ScopedCellBurst burst,ScopedFinancialBasis financial,bool confirmed)
     {
-        if(_summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent ||
+        bool same=_summaryMode=="same";
+        if((_summaryMode!="kp" && !same) || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent ||
             !ReferenceEquals(financial,_scopedSummaryFinancial) || _scopedSummaryNumbers is not {} cells ||
             _costSummaryData is not {} data || _summaryAggregateBaseline is not {} baseline ||
             !ReferenceEquals(data,baseline.AmountSnapshot.Data) || _summaryMoneyDrafts.Count!=burst.Accepted.Count)return null;
@@ -425,7 +433,9 @@ public partial class EstimateView
                 !ReferenceEquals(own.RootReservation,ticket) || !ReferenceEquals(own.Rows,own.RootCombined) ||
                 own.Rows.Count!=1 || !own.Rows.ContainsKey(ticket.Position) ||
                 row is not {Kind:"pos",IsTransport:false,HasKids:false,MemberIds:[var id]} || id!=ticket.Position ||
-                row.PositionId!=id || !SummaryMountedAt(row,own.MountedSlot) || !SummaryFinancialRootPaintCurrent(row,ticket))return null;
+                row.PositionId!=id || !SummaryMountedAt(row,own.MountedSlot) || !SummaryFinancialRootPaintCurrent(row,ticket) ||
+                same && (ticket.Field!="qty" || SummarySameVacantNumericSource(row,singleton:true,"qty") is not {} vacancy ||
+                    !ReferenceEquals(vacancy.Writer,financial)))return null;
             return row;
         });
         return retained?.Select(r=>r with {SummarySlot=_summaryMoneyDrafts[r.Prepared!.Intent.OperationId].MountedSlot}).ToArray();
@@ -435,13 +445,15 @@ public partial class EstimateView
         SummaryRow group,string field,bool readingOwn=false,bool checkedLease=false)
     {
         var key=SummaryGroupKey(group,_summaryMode);
-        if(!CompanySummaryMaterialSystemGroup(key,field,markup:false) || group is not {IsSystemHeader:true,IsTransport:false,HasKids:false} ||
+        bool same=CompanySummarySameMaterialGroup(key,group,field,markup:false);
+        if(!same && (!CompanySummaryMaterialSystemGroup(key,field,markup:false) || group is not {IsSystemHeader:true,IsTransport:false,HasKids:false}) ||
             !SummaryRowMounted(group) || group.MemberIds.Length<2 ||
             CompanySummaryScalarPrefix(burst,financial,confirmed:readingOwn || !burst.Running) is not {} prior ||
             group.MemberIds.Length>CompanyEstimateGroupLimit-prior.Length || prior.Length>=SqlWriteQueueMode.MaxPendingCommands)return null;
         var members=group.MemberIds.ToHashSet();
         if(members.Count!=group.MemberIds.Length || prior.Any(r=>r.Row is not SummaryRow physical ||
-            !SummaryGroupExcludesPhysical(key!,physical) || members.Contains(r.MemberIds[0])))return null;
+            (same?key!.Matches(physical.SystemId,physical.Name,physical.Unit):!SummaryGroupExcludesPhysical(key!,physical)) ||
+            members.Contains(r.MemberIds[0])))return null;
         // BeginningEdit already proved the exact native group before asking to
         // retire its old scalar read. Confirm that same cached proof, not a
         // different selector, when the shared read lease repeats the check.
@@ -1705,7 +1717,8 @@ public partial class EstimateView
                 // An idle complete unfiltered company material system may
                 // start this same mixed native lane. The old Work/filtered
                 // and ordinary scalar promotions retain their existing roles.
-                var companyBasis=promoted is null && CompanySummaryMaterialSystemGroup(key,field,edit.Field=="markup") &&
+                var companyBasis=promoted is null && (CompanySummaryMaterialSystemGroup(key,field,edit.Field=="markup") ||
+                    CompanySummarySameMaterialGroup(key,edit.Row,field,edit.Field=="markup") && SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input)) &&
                     edit.MemberIds.Length is >=2 and <=CompanyEstimateGroupLimit && _scopedSummaryFinancial is {} financial &&
                     FinancialRootBasisCurrent(financial,"summary") ? financial:null;
                 var newLane=new CostGroupLane("summary",Owner){CompanyBasis=companyBasis};
