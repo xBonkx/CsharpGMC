@@ -1,6 +1,7 @@
 using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 using Shipment=GmcSmeta.Core.Db.SqlServerShipments;
 
 namespace GmcSmeta.Core.Tests;
@@ -174,6 +175,30 @@ public sealed class ShipmentOwnedAdditionTests
         using var after=new DataTableReader(GraphTables(true,mutation));
         if(accepted)Shipment.RequireDraftAdditionTerminal(after,expected);
         else Assert.Throws<DBConcurrencyException>(()=>Shipment.RequireDraftAdditionTerminal(after,expected));
+    }
+
+    [Fact]
+    public void AdditionOptInRequiresBothOrdinaryDraftRightsAndNativeGeneratedProof()
+    {
+        const string kind=Shipment.OwnedShipmentAddRows.FixtureKind;
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));
+        Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        var adapter=Command(Guid.NewGuid(),Guid.NewGuid());
+        Assert.Equal(Nonce,SqlWriteExecutor.Prepare(adapter.Intent,adapter).FixtureNonce);
+        using var bind=new SqlCommand();
+        var manifest=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(bind,guidRuntime:false);
+        Assert.Equal(kind,bind.Parameters["@manifestShipmentAddRowsKind"].Value);
+        Assert.Contains(" + CASE WHEN flags.k45=1 AND flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 1 ELSE 0 END",manifest);
+        using var fence=new SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(fence,kind);
+        Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate,fence.CommandText);
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(row=>row.Kind==kind);
+        Assert.Equal("MISSING",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,0,true,true).Status);
+        Assert.Equal("GENERATED_ID_SLOT_NOT_VERIFIED",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false,shipmentShape:true).Reason);
+        Assert.Equal("SHIPMENT_DRAFT_ADDITION_NATIVE_RANGES_NOT_VERIFIED",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,true).Reason);
+        Assert.Equal("READY",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,true,shipmentShape:true).Status);
     }
 
     [Fact]
