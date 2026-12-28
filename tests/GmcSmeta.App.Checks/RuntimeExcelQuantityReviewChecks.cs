@@ -58,7 +58,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
         if(root is T match)yield return match;
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)foreach(var child in Visuals<T>(VisualTreeHelper.GetChild(root,i)))yield return child;
     }
-    private static Dictionary<(string Table,long Id,string Field),SqlWriteValue> ReadImage(string cs,string nonce)
+    private static Dictionary<(string Table,long Id,string Field),SqlWriteValue> ReadImage(string cs,string nonce,int document=Document,int owner=Owner)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         using var cmd=new SqlCommand("""
@@ -73,7 +73,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 (SELECT COUNT_BIG(*) FROM dbo.acts a WHERE a.contract_id=c.id) AS qa_acts FROM dbo.contracts c WHERE c.id=@doc;
             SELECT * FROM dbo.objects WHERE id=@owner;
             """,conn,tx);
-        cmd.Parameters.AddWithValue("@doc",Document);cmd.Parameters.AddWithValue("@owner",Owner);
+        cmd.Parameters.AddWithValue("@doc",document);cmd.Parameters.AddWithValue("@owner",owner);
         var result=new Dictionary<(string,long,string),SqlWriteValue>();using(var r=cmd.ExecuteReader())
         {
             foreach(var table in new[]{"p","s","c","o"})
@@ -335,7 +335,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     private static bool Approve(uint thread,Window owner,string? mixedDescription)=>ApproveText(thread,owner,ConfirmTitle,text=>mixedDescription is null?
         text.Contains("Записать новые объёмы для 1 строк",StringComparison.Ordinal):
         text.Contains("Добавить "+mixedDescription,StringComparison.Ordinal)&&text.Contains("Одновременно записать новые объёмы для 1 проверенных строк",StringComparison.Ordinal));
-    private static bool ApproveText(uint thread,Window owner,string title,Func<string,bool> expected)
+    private static bool ApproveText(uint thread,Window owner,string title,Func<string,bool> expected,Action? beforeYes=null)
     {
         var themed=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,owner)&&w.Title==title);
         if(themed is not null)
@@ -343,12 +343,14 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             string text=string.Join("\n",Visuals<TextBlock>(themed).Select(t=>t.Text));var buttons=Visuals<Button>(themed).ToArray();
             bool safe=expected(text)&&buttons.SingleOrDefault(b=>b.IsDefault)?.Content?.ToString()=="Нет";
             if(!safe){Click(buttons.Single(b=>Equals(b.Content,"Нет")));throw new InvalidOperationException("Exact single-row warning must default No");}
+            beforeYes?.Invoke();
             Click(buttons.Single(b=>Equals(b.Content,"Да")));return true;
         }
         return NativeDialog(thread,owner,title,window=>
         {
             var content=new StringBuilder();EnumChildWindows(window,(control,_)=>{var t=new StringBuilder(8192);GetWindowText(control,t,t.Capacity);content.AppendLine(t.ToString());return true;},0);
             Need(expected(content.ToString())&&(SendMessage(window,0x400,0,0).ToInt64()&0xffff)==7,"exact single-row warning must default No");
+            beforeYes?.Invoke();
             return EndDialog(window,6);
         });
     }

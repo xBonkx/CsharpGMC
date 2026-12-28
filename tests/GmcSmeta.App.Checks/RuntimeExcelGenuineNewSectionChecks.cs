@@ -53,6 +53,10 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 b.GetProperty("Document").GetInt32()==Document&&b.GetProperty("Owner").GetInt32()==Owner&&Hash(retainedName)=="9242689408BAEF150D9FE81F83B7C39BD54E2A48A1F14D4A3E09A987F667FD3F"&&Hash(retainedUnit)==UnitHash,"wrong exact workbook/native names");
             bool families=b.TryGetProperty("FamilyScenario",out var shape)&&shape.GetBoolean();
             bool foreignConflict=b.TryGetProperty("ForeignConflict",out var conflictMode)&&conflictMode.GetBoolean();
+            bool foreignCreation=b.TryGetProperty("ForeignCreation",out var creationMode)&&creationMode.GetBoolean();
+            const int peerDocument=30073,peerOwner=10020,peerCompany=2;
+            const string peerSection="S01 QA A1017 peer create";
+            Need(!foreignCreation||families&&!foreignConflict&&b.GetProperty("PeerDocument").GetInt32()==peerDocument&&b.GetProperty("PeerOwner").GetInt32()==peerOwner&&b.GetProperty("PeerCompany").GetInt32()==peerCompany&&Text(b,"PeerSection")==peerSection,"exact independent peer fixture required");
             if(foreignConflict)
             {
                 Need(families,"a fresh independent family fixture is required for catalog conflict");
@@ -94,6 +98,15 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 return(path,fingerprint,block);
             }
             var initialFile=Workbook(false);var repeatFile=Workbook(true);Need(initialFile.Fingerprint!=repeatFile.Fingerprint,"repeat workbook must differ");
+            (string Path,string Fingerprint,ExcelImportBlock Block)? peerFile=null;
+            if(foreignCreation)
+            {
+                var f=b.GetProperty("Peer");string path=Text(f,"Path"),sha=Text(f,"Sha256");Need(path==Path.Combine(folder,"peer-create.xlsx")&&Regex.IsMatch(sha,@"\A[0-9A-F]{64}\z")&&f.GetProperty("Length").GetInt64()==new FileInfo(path).Length,"wrong peer workbook identity");
+                var (fingerprint,parsed)=ExcelWorkbookReader.ReadWithFingerprint(path,default);var block=parsed.Blocks.Single();var row=ExcelExistingUpdatePlan.Flatten([block]).Single();
+                Need(fingerprint.Equals(sha,StringComparison.OrdinalIgnoreCase)&&block is {Sheet:"R45-A1017-PEER",Ok:true,HasUnusableFormulaCache:false,HasWork:false,PositionCount:1,MaterialSum:19m}&&block.Warnings.Count==0&&block.Sections.Single().Name==peerSection&&block.Sections.Single().Positions.Single().Extra.Count==0&&
+                    row is {SourceRow:3,ParentOrdinal:null,Quantity:1m,Price:19m,PurchasePrice:4m,Note:"qa-a1017-peer-created"}&&row.Name==newName&&row.Unit==newUnit&&row.SectionPath==peerSection,"exact peer creating the same missing key differs");
+                peerFile=(path,fingerprint,block);
+            }
             var target=new SqlRuntimeInstallTarget(cs,server,db,guid);using(var conn=new SqlConnection(cs)){conn.Open();target.RequireIdentity(conn);}
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,nonce,epoch,default).GetAwaiter().GetResult();
             if(foreignConflict)
@@ -103,6 +116,15 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             }
             var doc=lease.Documents.Single(d=>d.Id==Document);Need(doc is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null}&&
                 doc.ObjectId==Owner&&doc.LegalIdentity?.AgreementId is null&&lease.Cursor.ProtocolEpoch==epoch&&JournalCount(cs,nonce)==0,"pristine exact native owner required");
+            SqlExcelAppendCommand.Original? peerOriginal=null;Dictionary<(string Table,long Id,string Field),SqlWriteValue>? peerBefore=null;
+            if(foreignCreation)
+            {
+                var peerDoc=lease.Documents.Single(d=>d.Id==peerDocument);Need(peerDoc is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:peerCompany}&&peerDoc.ObjectId==peerOwner&&peerDoc.LegalIdentity?.AgreementId is null,"peer document not independent ordinary exact legal owner");
+                peerOriginal=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>SqlExcelAppendCommand.ReadOriginal(conn,tx,peerDocument,ct),default).GetAwaiter().GetResult();
+                Need(peerOriginal is {RequiresProtectedGraph:true,Identity:{ContractId:peerDocument,ObjectId:peerOwner,CompanyId:peerCompany,AgreementId:null,StageOf:null,BaseContractId:null,Kind:"kp",Locked:false,Schema32Fixture:true}}&&peerOriginal.Identity.ProtocolEpoch==epoch,"peer original lacks protected independent graph");
+                peerBefore=ReadImage(cs,nonce,peerDocument,peerOwner);Need(peerBefore.Keys.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().Count()==1&&peerBefore.Keys.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Count()==12&&
+                    !peerBefore.Any(x=>x.Key.Table=="s"&&x.Key.Field=="name"&&x.Value.MatchesNative(peerSection)),"exact peer original graph differs");
+            }
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var cmd=new SqlCommand("SELECT name,unit,[key] FROM dbo.catalog_items WHERE id=2",conn))using(var r=cmd.ExecuteReader())
                 Need(r.Read()&&r.GetString(0)==retainedName&&r.GetString(1)==retainedUnit&&r.GetString(2)==Catalog.Key(retainedName,retainedUnit)&&!r.Read(),"exact existing catalog witness differs");
             if(families)
@@ -125,7 +147,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             var originalCatalog=CatalogFrame();Need(originalCatalog is {Count:5079,Id:null,Raw:null,RetainedHash:CatalogHash},"new test key already exists or old catalog differs");
             var baseline=ReadImage(cs,nonce);Need(baseline.Keys.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Count()==47&&baseline.Keys.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().Count()==20&&
                 !baseline.Any(x=>x.Key.Table=="s"&&x.Key.Field=="name"&&(x.Value.MatchesNative(retainedSection)||x.Value.MatchesNative(newSection))),"wrong original owner graph");
-            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,newKey,Document,Owner,foreignConflict,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
+            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,Peer=peerFile?.Fingerprint,newKey,Document,Owner,foreignConflict,foreignCreation,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
             string profile=Path.Combine(folder,"wpf-private-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;TableColumnMenu.TestProfileDirectory=profile;
             app=Program.CreateApplication();GridEditInteraction.Install();window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
             window.InitializeWorkspaceNavigation();window.Show();Need(Wait(window.InitializeWorkspaceAsync(offerRetry:false),"new-section runtime workspace"),"workspace startup failed");
@@ -183,8 +205,62 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             SqlWriteValue R(string f)=>imported[("p",retainedId,f)];string retainedExtra=(string)R("extra_json").Value!;var retainedJson=JsonNode.Parse(retainedExtra)!;
             Need(R("system_id").MatchesNative(retainedSystem)&&R("catalog_item_id").MatchesNative(2L)&&R("source_row").MatchesNative(3L)&&R("qty").MatchesNative(2d)&&R("price").MatchesNative(8d)&&R("purchase_price").MatchesNative(3d)&&R("note").MatchesNative("qa-a1017-original")&&ExcelSourceIdentity.Valid(retainedExtra)&&ExcelSourceIdentity.FirstName(retainedExtra)==retainedName&&retainedJson["excel_imported_qty"]?.GetValue<string>()=="2","initial genuine source provenance differs");
             var importedTotals=Shown().Totals;Console.WriteLine($"A1017_INITIAL journal=1 section={retainedSystem} original={retainedId} amount=16");
+            Guid peerSession=Guid.Empty,peerOperation=Guid.Empty;long peerSystem=0,peerPosition=0;
+            Dictionary<(string Table,long Id,string Field),SqlWriteValue>? peerAfter=null;NewSectionCatalog? peerCatalogAfter=null;
+            SqlExcelAppendCommand? peerCommand=null;SqlWriteExecutionResult? peerResult=null;
+            void CreatePeerKeyBeforeYes()
+            {
+                // Called only inside the actual owner confirmation, after the test has
+                // proved the exact text and default No. The independent client applies
+                // its genuine reviewed workbook through the standard protected writer.
+                Need(foreignCreation&&peerFile.HasValue&&peerOriginal is not null&&peerBefore is not null&&peerCommand is null&&JournalCount(cs,nonce)==1&&CatalogFrame() is {Count:5079,Id:null,RetainedHash:CatalogHash},"peer creation already attempted or shared key is not absent");
+                var file=peerFile!.Value;peerSession=Guid.NewGuid();peerOperation=Guid.NewGuid();Need(peerSession!=session&&peerSession!=Guid.Empty,"distinct real peer author required");
+                using var hold=File.Open(file.Path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                Need(SqlServerExcelExistingUpdate.FileFingerprint(hold,default)==file.Fingerprint,"peer workbook changed before submission");
+                var current=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>SqlExcelAppendCommand.ReadOriginal(conn,tx,peerDocument,ct),default).GetAwaiter().GetResult();
+                Need(current==peerOriginal,"peer original graph changed before reviewed append");
+                peerCommand=SqlExcelAppendCommand.CreateOwnedSchema32(nonce,current,file.Path,[file.Block],peerOperation,peerSession);
+                var prepared=SqlWriteExecutor.Prepare(peerCommand.Intent,peerCommand);peerResult=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,prepared)).GetAwaiter().GetResult();
+                Need(!peerCommand.SupportsOwnHistory&&SqlWriteReceipt.IsConfirmed(peerSession,peerCommand.Intent,peerResult)&&!peerResult.AlreadyRecorded&&JournalCount(cs,nonce)==2,"peer typed append not confirmed exactly once");
+                var generated=peerResult.Receipt!.GeneratedIdentity!;Need(generated.Length==SqlWriteGeneratedIds.PayloadBytes(1)+32,"peer exact generated section proof absent");
+                peerSystem=SqlWriteGeneratedIds.Decode(generated[..^32],peerCommand.Intent,nonce,1).Single();
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+                {
+                    var values=peerCommand.ReadReceiptValues(conn,tx,default);Need(peerCommand.Intent.Changes.All(c=>values.TryGetValue(c.Target,out var value)&&value.Equals(c.Desired)),"peer durable native append graph not confirmed");tx.Commit();
+                }
+                peerCatalogAfter=CatalogFrame();Need(peerCatalogAfter is {Count:5080,RetainedHash:CatalogHash,Id:>0,Raw:not null}&&peerCatalogAfter.Collateral.SequenceEqual(originalCatalog.Collateral),"peer did not create exactly one otherwise unchanged shared catalog key");
+                peerAfter=ReadImage(cs,nonce,peerDocument,peerOwner);Need(peerBefore!.All(x=>peerAfter.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"peer changed unrelated original graph");
+                var keys=peerAfter.Keys.Where(k=>!peerBefore.ContainsKey(k)).ToArray();peerPosition=keys.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Single();
+                Need(keys.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().SequenceEqual([peerSystem])&&keys.All(k=>k.Table is "s" or "p")&&peerAfter[("s",peerSystem,"name")].MatchesNative(peerSection),"peer produced unexpected physical graph");
+                SqlWriteValue V(string f)=>peerAfter[("p",peerPosition,f)];string raw=(string)V("extra_json").Value!;var extra=JsonNode.Parse(raw)!;
+                Need(V("system_id").MatchesNative(peerSystem)&&V("parent_id").Value is null&&V("stage_src").Value is null&&V("catalog_item_id").MatchesNative(peerCatalogAfter.Id)&&V("source_row").MatchesNative(3L)&&V("name").MatchesNative(newName)&&V("unit").MatchesNative(newUnit)&&
+                    V("qty").MatchesNative(1d)&&V("price").MatchesNative(19d)&&V("purchase_price").MatchesNative(4d)&&V("note").MatchesNative("qa-a1017-peer-created")&&ExcelSourceIdentity.Valid(raw)&&ExcelSourceIdentity.FirstName(raw)==newName&&extra["excel_imported_qty"]?.GetValue<string>()=="1"&&
+                    new[]{"qa_proc","qa_links","qa_acts","qa_movements","qa_shipments"}.All(f=>V(f).MatchesNative(0L)),"peer new row/provenance/dependencies differ");
+                Console.WriteLine($"A1017_PEER_CREATED journal=2 peer={peerSession} operation={peerOperation} document={peerDocument} section={peerSystem} position={peerPosition} catalog={peerCatalogAfter.Id} original_confirmation_still_open=true");
+            }
+            void VerifyForeignCreationRefusal(string reason)
+            {
+                phase="actual owner stale-approval refusal";Need(peerCommand is not null&&peerResult is not null&&peerAfter is not null&&peerCatalogAfter is not null&&JournalCount(cs,nonce)==2&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0,"unexpected own partial receipt or missing foreign receipt");
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var cmd=new SqlCommand("SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations",conn))using(var r=cmd.ExecuteReader())
+                {
+                    int ownCount=0,peerCount=0;
+                    while(r.Read())
+                    {
+                        Guid op=r.GetGuid(0),author=r.GetGuid(1);Need(r.GetInt32(3)==1&&r.GetByte(4)==1&&!r.IsDBNull(6),"unexpected stale or unproved journal outcome");
+                        if(author==session){Need(op==first.Op&&++ownCount==1&&((byte[])r.GetValue(2)).SequenceEqual(first.Hash)&&((byte[])r.GetValue(5)).SequenceEqual(first.Receipt)&&((byte[])r.GetValue(6)).SequenceEqual(first.Generated),"original owner journal changed after stale approval");continue;}
+                        Need(author==peerSession&&op==peerOperation&&++peerCount==1&&((byte[])r.GetValue(2)).SequenceEqual(Convert.FromHexString(peerCommand!.Intent.RequestFingerprint))&&((byte[])r.GetValue(6)).SequenceEqual(peerResult!.Receipt!.GeneratedIdentity!),"foreign durable receipt/author changed");
+                        var native=SqlWriteReceiptCodec.Decode((byte[])r.GetValue(5),peerCommand.Intent);Need(SqlWriteReceipt.IsConfirmed(peerSession,peerCommand.Intent,new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(peerCommand.Intent,native.Changes){GeneratedIdentity=(byte[])r.GetValue(6)})),"foreign exact native receipt differs");
+                    }
+                    Need(ownCount==1&&peerCount==1,"exact one original and one foreign receipt only");
+                }
+                var now=ReadImage(cs,nonce);var nowPeer=ReadImage(cs,nonce,peerDocument,peerOwner);var catalog=CatalogFrame();
+                Need(now.Count==imported.Count&&imported.All(x=>now.TryGetValue(x.Key,out var value)&&value.Equals(x.Value))&&nowPeer.Count==peerAfter!.Count&&peerAfter.All(x=>nowPeer.TryGetValue(x.Key,out var value)&&value.Equals(x.Value))&&
+                    catalog.Id==peerCatalogAfter!.Id&&catalog.Raw==peerCatalogAfter.Raw&&catalog.Count==5080&&catalog.RetainedHash==CatalogHash&&catalog.Collateral.SequenceEqual(originalCatalog.Collateral),"stale owner approval changed either graph/collateral or foreign key");
+                Need(Shown().Systems==21&&Shown().Positions==48&&Shown().Totals==importedTotals,"stale owner approval published an unconfirmed graph");
+                Console.WriteLine($"A1017_PEER_CREATE PASS journal=2 own={session} peer={peerSession} peer_op={peerOperation} shared_catalog={catalog.Id} original_yes_submitted=true refusal=<{reason}> owner_no_partial=true peer_exact=true");Console.Out.Flush();Environment.Exit(0);
+            }
             int stage=0;ExcelExistingUpdatePreviewWindow? preview=null;string? description=null,notice=null;var compareItem=Menu(t=>t=="Сравнить КП со спецификацией Excel…");
-            Drive("actual repeated new-section review",()=>compareItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>stage==4&&Idle()&&History("_scopedUndo").Length==1,()=>
+            Drive("actual repeated new-section review",()=>compareItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>!foreignCreation&&stage==4&&Idle()&&History("_scopedUndo").Length==1,()=>
             {
                 if(stage==0&&Member(page,"_specificationUpdateOpening") is true&&ChooseExactFile(PickerTitle,repeatFile.Path)){stage=1;return;}
                 if(stage==1){preview=Application.Current.Windows.OfType<ExcelExistingUpdatePreviewWindow>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,window));if(preview is null)return;stage=2;Click(Field<Button>(preview,"_compare"));return;}
@@ -206,7 +282,20 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                     Need(JournalCount(cs,nonce)==1&&CatalogFrame() is {Count:5079,Id:null,RetainedHash:CatalogHash},"catalog absence/initial journal changed before confirmation");
                     description=packet.SectionDescription;notice=packet.NewCatalogNotice;Console.WriteLine("A1017_REVIEW retained_exact=true new_key_absent=true notice="+notice);stage=3;preview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Field<Button>(preview,"_confirm"))));return;
                 }
-                if(stage==3&&preview is not null&&ApproveText(thread,preview,ConfirmTitle,text=>text.Contains("Добавить "+description,StringComparison.Ordinal)&&text.Contains("Существующие строки и цены не изменятся.",StringComparison.Ordinal)&&text.Contains(notice!.Trim(),StringComparison.Ordinal)&&JournalCount(cs,nonce)==1))stage=4;
+                if(stage==3&&preview is not null&&ApproveText(thread,preview,ConfirmTitle,text=>text.Contains("Добавить "+description,StringComparison.Ordinal)&&text.Contains("Существующие строки и цены не изменятся.",StringComparison.Ordinal)&&text.Contains(notice!.Trim(),StringComparison.Ordinal)&&JournalCount(cs,nonce)==1,foreignCreation?CreatePeerKeyBeforeYes:null))stage=4;
+                if(stage==4&&foreignCreation)
+                {
+                    string? warning=ActualPostApprovalWarning(thread,window);bool opening=Member(page,"_specificationUpdateOpening") is true;
+                    bool settled=Member(page,"_scopedWritePending") is false&&Field<int>(page,"_pendingWrites")==0&&Member(page,"_scopedUnresolved") is null&&!page.HasCellRecovery&&!page.HasUnsettledCacheWrites;
+                    if(warning is not null)
+                    {
+                        Need(warning.Contains("Изменились состав КП или допуск S-01.",StringComparison.Ordinal),"unexpected actual stale-approval warning: "+warning);
+                        if(settled)VerifyForeignCreationRefusal(warning);
+                    }
+                    else if(settled&&!opening)VerifyForeignCreationRefusal("actual preview closed without admission after peer commit");
+                    else if(settled&&preview is {IsVisible:true}&&Member(preview,"_scopedResult") is SqlServerExcelExistingUpdate.ScopedSpecificationPreview stale&&
+                        Member(preview,"_scopedComparison") is ExcelExistingUpdatePreviewWindow.ScopedComparison gate&&!gate.Current(stale.Cursor))VerifyForeignCreationRefusal("actual preview owner/checkpoint became stale before submission");
+                }
             });
             SqlExcelAppendCommand.SectionProof? previous=null;long? catalogId=null;string? catalogRaw=null;long audit=0;string? auditDigest=null;var allSections=new HashSet<long>();var allPositions=new HashSet<long>();
             void CheckHistory((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int j,bool inserted)
