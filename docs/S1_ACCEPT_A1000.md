@@ -3530,17 +3530,14 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] **A1969 · 27.12 · Вариант КП: explicit Pilot opt-in, все четыре optional activation paths prepared.** `--enable-kp-copy <approved target json> <deployment> <epoch>` uses existing local admin backup, exact GUID/epoch/manifest/idle/exclusive protocol barrier and existing generated receipt slot; one missing adapter row only, no DDL/repair/default registry. Shared typed leading-range probe covers only 12 actual forward physical keys (contracts.id/object_id/base_contract_id/stage_of; objects.id; companies.id; systems.id/contract_id; positions.id/system_id; agreement_migration_links.document_id; meta.key native text). Reuse full existing own-Undo schema eligibility as separate admin output `UndoSchemaVerifiedBeforeCommit` (forward metadata can be admitted if destructive schema cannot be proven; existing UI shows no Undo explicitly and actual inverse rechecks native receipt map/digest/dependencies). Unknown COMMIT prints backup and inspect; no blind retry; metadata not startup/actual transfer. All four prior optional operations now have explicit Pilot path: rate, area, empty standalone KP trash and copy. On approved isolated copy only: fresh app+setup SHA, inspect exact target, status, run only actual reviewed opt-in commands, explicit missing-index refusal (existing reviewed range preparation separately), verify current installed runtime startup, real positive+negative operations and own Undo/restore with SQL receipts and two clients; no default/office enable or release until live proof. Product/admin +62/−4, `git diff --check` and 4/4 source checks of CLI parse/dispatch/output wiring pass; App Release 0 errors/174 warnings; RuntimeSetup Release 0 errors/1 warning. No existing tests/DB/PC, version or release. No whole S-01 closure; user Codex independently investigates input and timing.
 
-<a id="s01-accept-a1970"></a>
-- [ ] **A1970 · R36 · м².** Свёртка/разворот с независимой точной формулой количества/закупа без ссылок; сохранены raw, native и V2. Core PASS. Живой collapse→reopen→expand→own Undo на новой копии, отказ при изменённой формуле.
-<a id="s01-accept-a1971"></a>
-- [ ] **A1971 · R38 · Перенос расценок.** Заполнить пустую закупочную цену, оставить другого существующего поставщика после явного подтверждения обоих. Core и controlled WPF PASS; свежий native Save/Undo/Redo и конфликт отдельно.
 <a id="s01-accept-a1972"></a>
 - [ ] **A1972 · 06.1 · Корзина.** Старые sys/sys_rect м², одна семья на систему, точный raw/ID/order через прежний restore (также all_rect). Core PASS; native WPF корзина→восстановление отдельно.
-<a id="s01-accept-a1973"></a>
-- [ ] **A1973 · P1/R43 · Справочник.** Повторить переименование после своей подтверждённой отмены через existing inverse, без изменений удаления/слияния. Core PASS; WPF+SQL четыре квитанции на свежей fixture отдельно.
-<a id="s01-accept-a1974"></a>
-- [ ] **A1974 · P2/07.3 · Письма.** Сохранение нескольких полей/«Из организации» не обрывает собственную историю; bounded exact payload delta. Core и controlled WPF PASS; native company picker → save → Undo/Redo (8 квитанций) отдельно; прежний стенд отсутствует.
 <a id="s01-accept-a1975"></a>
-- [ ] **A1975 · 04.1.1 · Материалы.** ПКМ через декоративную шапку для точных уже закупаемых комплектующих, 2–141 independent rows, без частичного применения. Core PASS; native WPF/SQL с Save/Undo/Redo и проверкой состава отдельно.
+- [ ] **A1975 · 04.1.1 · Материалы.** ПКМ через декоративную шапку для точных уже закупаемых комплектующих, 2–141 independent rows, без частичного применения. Core PASS; fresh native fixture J0 target, WPF exit1 до жеста: обычная сборка не является изолированной owned S-01 installation. Нужен её штатный запуск; неизвестную запись не повторять.
 
-Общая сборка f5107f5fb: 0 ошибок/614 предупреждений; адресно 321 PASS, 6 FAIL (те же шесть текстовых asserts на неизменённых исходниках 1f8e2c0a5, доказано повтором), 0 SKIP; два controlled WPF checks PASS. Живые SQL/производительность не заявлены; родительские вопросы открыты.
+<a id="s01-accept-a1976"></a>
+- [ ] **A1976 · P2/R46.02 · Excel закупок.** Заполнить пустые статус заявки/заказа/оплаты и номер счёта в одной операции; обе величины в подтверждении, existing paired writer/receipt/Undo, ручные и складские поля защищены. Core и controlled WPF PASS; живой native Save/Undo/Redo на fresh fixture отдельно.
+<a id="s01-accept-a1977"></a>
+- [ ] **A1977 · P2/R34 · Ведомость.** Удаление подтверждённого черновика сверяет exact состав/qty/note/owner до и в DELETE OUTPUT, неизвестную запись не повторяет; известный отказ снимает ожидание. Core PASS; native WPF/SQL с конкурирующим изменением и отказом отдельно.
+
+Общая сборка 2c1f738dd: 0 ошибок/614 предупреждений; 559 PASS, 2 исходных FAIL (оба текстовых asserts воспроизведены на прежнем main; исходники relevant unchanged), 0 SKIP; прежние 6 FAIL устранены, controlled WPF закупок PASS.
