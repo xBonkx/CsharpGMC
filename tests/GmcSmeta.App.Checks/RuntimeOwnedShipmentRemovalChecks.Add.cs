@@ -14,9 +14,9 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
 {
     // One restored, GUID-pinned preinstall copy. Installation generates the nonce
     // and epoch; read its status, then verify both against the actual native lease.
-    private const string AddRoot=@"D:\GMC-S01-Dot-Cache-20261226\shipment-draft-add-fixture-2912a";
-    private const string AddDatabase="GmcSmetaPilot_Test_Dot_ShipmentDraftAdd_20261229A";
-    private static readonly Guid AddDatabaseId=Guid.Parse("a2be3971-cef8-4200-a693-1955fdfd4f93");
+    private const string AddRoot=@"D:\GMC-S01-Dot-Cache-20261226\shipment-draft-add-fixture-2912b";
+    private const string AddDatabase="GmcSmetaPilot_Test_Dot_ShipmentDraftAdd_20261229B";
+    private static readonly Guid AddDatabaseId=Guid.Parse("b4098a5b-dccb-4d75-b4f6-59ecb8e1d456");
     private static Fixture AddFixtureFromEvidence(string manifest)
     {
         Need(Path.GetFullPath(manifest)==Path.Combine(AddRoot,"approved-target.json"),"unknown Add manifest");
@@ -162,10 +162,38 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             Need(originalLines.SequenceEqual(before.Lines[Positive]),"positive draft native evidence mismatch");
             var session=Field<Guid>(pane,"_scopedShipmentSession");
             var selected=AbsentEvidence(SelectAddRows(pane,PositionA,PositionD));
+            void SelectedAddReady(string phase)
+            {
+                var button=Named<Button>(pane,"AddRowsButton");
+                var projection=Field<object>(pane,"_objectSnapshot");
+                var selectedRows=GridSelectionScope.Rows(Named<DataGrid>(pane,"LinesGrid")).OfType<ShipmentPreviewRow>().ToArray();
+                var ready=projection.GetType().GetProperty("DraftAdditionRangesReady",Members)?.GetValue(projection);
+                var canStart=pane.GetType().GetProperty("CanStartScopedWrite",Members)?.GetValue(pane);
+                var headerDirty=pane.GetType().GetMethod("HasHeaderDraft",Members)?.Invoke(pane,null);
+                Console.WriteLine($"DRAFT_ADD {phase}: add_visible={button.IsVisible} add_enabled={button.IsEnabled}"+
+                    $" remove_enabled={Named<Button>(pane,"RemoveRowsButton").IsEnabled} ranges={ready} can_start={canStart} header_dirty={headerDirty}"+
+                    $" building={Field<bool>(pane,"_building")} busy={Field<bool>(pane,"_quantityBusy")}"+
+                    $" pending={Field<object?>(pane,"_pendingScopedShipment") is not null} selected={string.Join(",",selectedRows.Select(r=>r.PositionId))}");
+                Need(button.IsVisible&&button.IsEnabled&&selectedRows.Length==2&&
+                    selectedRows.All(r=>!r.InShipment&&r.WriteEvidence?.Line is null)&&
+                    selectedRows.Select(r=>r.PositionId).Order().SequenceEqual(new[]{PositionA,PositionD}),
+                    "actual selected-only Add not enabled for exact two absent positions");
+            }
+            SelectedAddReady("before independent prepare");
+            // Removal was already admitted by draft capability independent of
+            // selection. Its actual handler (not its button state) guards
+            // absent A/D. This is not permission to remove anything.
+            var oldRemove=Named<Button>(pane,"RemoveRowsButton");
+            Need(oldRemove.IsVisible&&oldRemove.IsEnabled,"existing removal capability missing");
+            oldRemove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,oldRemove));
+            var invalidRemove=Read(cs,Deployment,before.Cursor);
+            Need(Ready(pane,1)&&SameJournal(before,invalidRemove)&&Digest(before)==Digest(invalidRemove),
+                "invalid selected removal mutated native rows");
+
             var proof=Wait(SqlServerShipments.PrepareOwnedShipmentAddRowsAsync(cs,Deployment,ObjectId,before.Cursor,
                 original,originalLines,selected,Guid.NewGuid(),session),"snapshot-only expected native Add intent").Intent;
             add=Named<Button>(pane,"AddRowsButton");
-            Need(add.IsVisible&&add.IsEnabled&&!Named<Button>(pane,"RemoveRowsButton").IsEnabled,"actual selected-only Add not enabled");
+            SelectedAddReady("after independent prepare");
             add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,add));
             AwaitConfirmedReadback(pane,3,Positive,"Добавлено 2 строк, количества сохранены.");
             var after=Read(cs,Deployment,before.Cursor);var j2=NewJournal(before,after,session);
