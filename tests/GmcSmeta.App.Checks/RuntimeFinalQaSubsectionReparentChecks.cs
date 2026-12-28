@@ -4,6 +4,8 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -16,9 +18,12 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
 {
     // Real cross-parent placement of a naturally occurring subsection, without
     // rewriting any position's own system or replacing the receipt-backed route.
-    private const string ReparentDatabase="GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228Q",ReparentDeployment="9d3178e6880048d2a719f61ed8d05968";
-    private static readonly Guid ReparentGuid=Guid.Parse("41258aa9-405a-4634-a9a3-336d3a2da64a"),ReparentEpoch=Guid.Parse("9bdf94ab-7557-4876-9bdd-f21bd5e7b3be");
-    private const string ReparentAttempt=@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228Q\subsection-reparent-attempt.json";
+    private static bool ReparentFreshR=>Environment.GetEnvironmentVariable(Flag)=="9";
+    private static string ReparentDatabase=>ReparentFreshR?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228R":"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228Q";
+    private static string ReparentDeployment=>ReparentFreshR?"52699c9b0de240f482c97d349de368e3":"9d3178e6880048d2a719f61ed8d05968";
+    private static Guid ReparentGuid=>Guid.Parse(ReparentFreshR?"170fe216-8230-4b40-b0e0-2723a012721e":"41258aa9-405a-4634-a9a3-336d3a2da64a");
+    private static Guid ReparentEpoch=>Guid.Parse(ReparentFreshR?"0d34aa1b-3b1c-44d5-937f-2e6d38c328a6":"9bdf94ab-7557-4876-9bdd-f21bd5e7b3be");
+    private static string ReparentAttempt=>ReparentFreshR?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228R\subsection-reparent-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228Q\subsection-reparent-attempt.json";
     private const int ReparentDocument=30072,ReparentOwner=1,ReparentPositions=47,ReparentSystems=20;
     private const long ReparentSource=42949,ReparentOldParent=42948,ReparentNewParent=42952;
     private static readonly long[] ReparentMembers=[71124,71125,71126,71127];
@@ -120,14 +125,25 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
         }
         void Choose(bool accept)
         {
-            var menu=MoveMenu();bool asked=false;CostTabToolbarChecks.OpenModal<SectionPickerDialog>(()=>menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,menu)),dialog=>
+            var menu=MoveMenu();SectionPickerDialog? observed=null;Exception? error=null;
+            CostTabToolbarChecks.OpenModal<SectionPickerDialog>(()=>menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,menu)),dialog=>
             {
-                Need(!asked&&ReferenceEquals(dialog.Owner,main)&&dialog.Title=="Переместить раздел…","wrong actual subsection picker");var box=CostTabToolbarChecks.Walk<ComboBox>(dialog).Single(b=>b.IsVisible);
-                var choices=box.Items.Cast<object>().Select(o=>(long)F(o,"Id")!).ToArray();var buttons=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible).ToArray();var cancel=buttons.Single(b=>b.IsCancel);var go=buttons.Single(b=>!b.IsCancel);
-                long[] wanted=[42950,42951,..original.Skip(4)];Need(choices.SequenceEqual(wanted)&&dialog.SelectedSectionId is null&&!go.IsEnabled&&cancel.IsEnabled,"wrong actual native cross-parent picker exact choices/default");
-                if(accept){box.SelectedItem=box.Items.Cast<object>().Single(o=>(long)F(o,"Id")! == ReparentNewParent);Need(dialog.SelectedSectionId==ReparentNewParent&&go.IsEnabled,"wrong exact chosen new parent");}
-                asked=true;ClickActual(accept?go:cancel);
-            });Need(asked,"actual subsection picker not displayed");
+                try
+                {
+                    Need(observed is null&&ReferenceEquals(dialog.Owner,main)&&dialog.Title=="Переместить раздел…","wrong actual subsection picker");observed=dialog;
+                    var box=CostTabToolbarChecks.Walk<ComboBox>(dialog).Single(b=>b.IsVisible);var choices=box.Items.Cast<object>().Select(o=>(long)F(o,"Id")!).ToArray();
+                    var buttons=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible).ToArray();var cancel=buttons.Single(b=>b.IsCancel);var go=buttons.Single(b=>!b.IsCancel);
+                    long[] wanted=[42950,42951,..original.Skip(4)];Need(choices.SequenceEqual(wanted)&&dialog.SelectedSectionId is null&&!go.IsEnabled&&cancel.IsEnabled,"wrong actual native cross-parent picker exact choices/default");
+                    if(accept){box.SelectedItem=box.Items.Cast<object>().Single(o=>(long)F(o,"Id")! == ReparentNewParent);Need(dialog.SelectedSectionId==ReparentNewParent&&go.IsEnabled,"wrong exact chosen new parent");}
+                    Console.WriteLine($"SUBSECTION_REPARENT_PICKER accept={accept} exact_choices={choices.Length} selected={dialog.SelectedSectionId}");
+                    // The picker Cancel has IsCancel, not a Click handler. Reuse
+                    // the real automation-peer invocation from position transfer.
+                    ((IInvokeProvider)new ButtonAutomationPeer(accept?go:cancel).GetPattern(PatternInterface.Invoke)!).Invoke();
+                }
+                catch(Exception ex){error=ex;if(ReferenceEquals(dialog.Owner,main)&&dialog.IsVisible)dialog.Close();}
+            });
+            if(error is not null)throw error;
+            Need(observed is not null&&!observed.IsVisible,"actual subsection picker did not close");
         }
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) Settle(bool atUndo)
         {
