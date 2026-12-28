@@ -17,14 +17,14 @@ namespace GmcSmeta.App.Checks;
 // cancellation. Exact installed test copy, no retry after the attempt marker.
 internal static class RuntimeProcurementFirstReceiptChecks
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812o";
-    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228O";
-    private const string Deployment="ee30eec924aa4b29a89f94ce3a4ed833";
-    private static readonly Guid DatabaseId=Guid.Parse("2b1a4537-44fc-4dcc-9aa8-9ae5619080aa");
-    private static readonly Guid Epoch=Guid.Parse("49d2ef0f-7b23-431b-99e8-400f576a4b22");
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812p";
+    private const string Database="GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228P";
+    private const string Deployment="86a33e7b032542ff8c37c5f3068cf8ea";
+    private static readonly Guid DatabaseId=Guid.Parse("e27c9eed-f3ed-4ae6-a55a-9cfc46c8bf0c");
+    private static readonly Guid Epoch=Guid.Parse("5de19886-d42d-42fb-97dc-c13b7f3eaaed");
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
     private const long Position=81362,Peer=81363,Procurement=4661,PeerProcurement=4662;
-    private const string Document="из цеха QA 703O",Note="QA first receipt note";
+    private const string Document="из цеха QA 703P",Note="QA first receipt note";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string message)
     {if(!condition)throw new InvalidOperationException("OWNED_PROCUREMENT_FIRST_RECEIPT "+message);}
@@ -175,8 +175,41 @@ internal static class RuntimeProcurementFirstReceiptChecks
         Need(confirmed,"actual first arrival form not confirmed");
     }
 
+    // Diagnostic for a verified private fixture only; the business executor
+    // returns a safe refusal without exposing exception details to the user.
+    // Observe the specific terminal path without altering its SQL or retrying.
+    private sealed class FirstReceiptDiagnostic : IDisposable
+    {
+        private int emitted,reporting;
+        internal FirstReceiptDiagnostic()=>AppDomain.CurrentDomain.FirstChanceException+=OnException;
+        private void OnException(object? sender,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
+        {
+            if(args.Exception is not (SqlException or DBConcurrencyException or SqlWriteDependencyException or
+                InvalidDataException or InvalidOperationException or ArgumentException or InvalidCastException or IndexOutOfRangeException)||
+                Volatile.Read(ref emitted)>=12||Interlocked.Exchange(ref reporting,1)!=0)return;
+            try
+            {
+                var methods=new System.Diagnostics.StackTrace(false).GetFrames().Select(f=>f.GetMethod()).
+                    Where(m=>m is not null).Select(m=>m!.DeclaringType?.FullName+"."+m.Name).ToArray();
+                if(!methods.Any(m=>m.Contains("SqlServerProcurement+OwnedFirstReceipt",StringComparison.Ordinal)||
+                    m.Contains("SqlServerProcurement.ApplyIndependentMovementBatch",StringComparison.Ordinal)||
+                    m.Contains("SqlServerProcurement.VerifyIndependentMovementBatch",StringComparison.Ordinal)))return;
+                var terminal=methods.Where(m=>m.Contains("GmcSmeta.Core.Db.",StringComparison.Ordinal)).Take(12);
+                Interlocked.Increment(ref emitted);
+                Console.Error.WriteLine($"OWNED_FIRST_RECEIPT_DIAGNOSTIC type={args.Exception.GetType().Name}"+
+                    $" sql={(args.Exception is SqlException sql?(int?)sql.Number:null)} detail={args.Exception.Message}"+
+                    $" path={string.Join(" > ",terminal)}");
+                Console.Error.Flush();
+            }
+            catch(Exception){ /* Diagnostic must not alter the terminal exception. */ }
+            finally{Volatile.Write(ref reporting,0);}
+        }
+        public void Dispose()=>AppDomain.CurrentDomain.FirstChanceException-=OnException;
+    }
+
     internal static int Run(string manifest)
     {
+        Console.OutputEncoding=System.Text.Encoding.UTF8;
         Application? app=null;ProcurementWindow? window=null;var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
@@ -189,6 +222,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
             var baseline=Read(cs,Deployment);Need(baseline.Movements.Length==0&&baseline.Audit.Length==0&&baseline.Journal.Length==0,"fresh native J0/no movements required");
             using(var marker=new FileStream(Path.Combine(Root,"wpf-attempt.json"),FileMode.CreateNew,FileAccess.Write))
                 JsonSerializer.Serialize(marker,new{Database,DatabaseId,Deployment,Epoch,Position,StartedUtc=DateTime.UtcNow});
+            using var diagnostic=new FirstReceiptDiagnostic();
             var profile=Path.Combine(Root,"isolated-wpf-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             app=Program.CreateApplication();GridEditInteraction.Install();
@@ -244,6 +278,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
             var day=DateTime.Today;
             try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),day);}
             finally{opened!.IsOpen=false;}
+            Console.WriteLine("OWNED_FIRST_RECEIPT actual shop dialog confirmed; preparing/awaiting one protected write");
             try{Program.PumpUntil(()=>Ready()&&History(true).Count==1&&Row(Position).Received==15m,"actual first arrival confirmed readback/history");}
             catch(TimeoutException)
             {
