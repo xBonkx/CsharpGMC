@@ -37,21 +37,25 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private static readonly Guid ThreeDatabaseId=Guid.Parse("4b87a973-6bf6-4316-85ec-ee548ffe8392");
     private const string HeaderFieldsDatabase="GmcSmetaPilot_Test_Dot_LetterGuidScanHistory_20261228";
     private static readonly Guid HeaderFieldsDatabaseId=Guid.Parse("9b81c8df-26dc-4df0-ba38-1242af39ed76");
+    private const string PreviewDatabase="GmcSmetaPilot_Test_Dot_LetterGuidTextPreview_20261228";
+    private static readonly Guid PreviewDatabaseId=Guid.Parse("8538784f-a509-4db1-8dfc-362228850b9a");
+    internal static bool PreviewHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_TEXT_PREVIEW")=="1";
     internal static bool HeaderFieldsHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HEADER_FIELDS_HISTORY")=="1";
     internal static bool ThreeHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_THREE_HISTORY")=="1";
     internal static bool BodyHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_BODY_HISTORY")=="1";
     internal static bool MixedNumbering=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_MIXED_NUMBERING")=="1";
     internal static bool HistoryChain=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_CHAIN")=="1";
     internal static bool CompanyPicker=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_COMPANY_PICKER")=="1";
-    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker,MixedNumbering,BodyHistory,ThreeHistory,HeaderFieldsHistory) switch
+    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker,MixedNumbering,BodyHistory,ThreeHistory,HeaderFieldsHistory,PreviewHistory) switch
     {
-        (true,false,false,false,false,false)=>(HistoryDatabase,HistoryDatabaseId),
-        (false,true,false,false,false,false)=>(CompanyDatabase,CompanyDatabaseId),
-        (false,false,true,false,false,false)=>(MixedDatabase,MixedDatabaseId),
-        (false,false,false,true,false,false)=>(BodyDatabase,BodyDatabaseId),
-        (false,false,false,false,true,false)=>(ThreeDatabase,ThreeDatabaseId),
-        (false,false,false,false,false,true)=>(HeaderFieldsDatabase,HeaderFieldsDatabaseId),
-        (false,false,false,false,false,false)=>(Database,DatabaseId),
+        (true,false,false,false,false,false,false)=>(HistoryDatabase,HistoryDatabaseId),
+        (false,true,false,false,false,false,false)=>(CompanyDatabase,CompanyDatabaseId),
+        (false,false,true,false,false,false,false)=>(MixedDatabase,MixedDatabaseId),
+        (false,false,false,true,false,false,false)=>(BodyDatabase,BodyDatabaseId),
+        (false,false,false,false,true,false,false)=>(ThreeDatabase,ThreeDatabaseId),
+        (false,false,false,false,false,true,false)=>(HeaderFieldsDatabase,HeaderFieldsDatabaseId),
+        (false,false,false,false,false,false,true)=>(PreviewDatabase,PreviewDatabaseId),
+        (false,false,false,false,false,false,false)=>(Database,DatabaseId),
         _=>throw new InvalidOperationException("Select precisely one exact GUID letter fixture.")
     };
     internal static string SelectedDatabase=>SelectedFixture.Name;
@@ -63,6 +67,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private const string BodyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidBody-noarchive";
     private const string ThreeAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidThree-noarchive";
     private const string HeaderFieldsAbsentArchive=@"D:\GMC-S01-Dot-Cache-20261226\letter-scan-history-fixture-2812e\archive-not-created";
+    private const string PreviewFixtureRoot=@"D:\GMC-S01-Dot-Cache-20261226\letter-text-preview-fixture-2812m";
+    private const string PreviewAbsentArchive=PreviewFixtureRoot+@"\archive-not-created";
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -225,8 +231,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
         var originalRoot=Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
         try
         {
-            bool chainMode=HistoryChain,companyMode=CompanyPicker,mixedMode=MixedNumbering,bodyMode=BodyHistory,threeMode=ThreeHistory,headerFieldsMode=HeaderFieldsHistory;
-            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:mixedMode?MixedAbsentArchive:bodyMode?BodyAbsentArchive:threeMode?ThreeAbsentArchive:headerFieldsMode?HeaderFieldsAbsentArchive:AbsentArchive;
+            bool chainMode=HistoryChain,companyMode=CompanyPicker,mixedMode=MixedNumbering,bodyMode=BodyHistory,threeMode=ThreeHistory,headerFieldsMode=HeaderFieldsHistory,previewMode=PreviewHistory;
+            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:mixedMode?MixedAbsentArchive:bodyMode?BodyAbsentArchive:threeMode?ThreeAbsentArchive:headerFieldsMode?HeaderFieldsAbsentArchive:previewMode?PreviewAbsentArchive:AbsentArchive;
             Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedDatabaseId&&
                 !Directory.Exists(absentArchive),"only the exact empty synthetic header fixture and absent private archive");
             Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",absentArchive);
@@ -320,11 +326,11 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 windows.Remove(editor);
                 Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor)),"normal unchanged close wrote a draft at "+label);
             }
-            void ActionCheck(LetterEditorWindow editor,string label,Button action,string expectedRaw,bool isUndo,bool allocation,bool undoEnabled,bool redoEnabled)
+            void ActionCheck(LetterEditorWindow editor,string label,Button action,string expectedRaw,bool isUndo,bool allocation,bool undoEnabled,bool redoEnabled,Action? prepareWithoutViewer=null)
             {
                 var prior=basis;var expected=FromRaw(expectedRaw);expected.Revision=prior.Key.Revision;
                 Need(!Busy(editor)&&Member(Member(editor,"_scopedDraft"),"Pending") is null,"previous action incomplete at "+label);
-                InvokeAndWait(()=>Click(action),()=>!Busy(editor),label+" editor ACK");
+                InvokeAndWait(prepareWithoutViewer??(()=>Click(action)),()=>!Busy(editor),label+" editor ACK");
                 var ids=JournalIds(cs,lease.Nonce);var added=ids.Except(known).ToArray();
                 Need(known.IsSubsetOf(ids)&&added.Length==1,label+" did not generate precisely one new journal operation; no replay");
                 var row=ReadJournal(cs,lease.Nonce,added[0]);
@@ -372,6 +378,59 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 Need(basis.Raw==original,label+" did not restore exact raw bytes");
             }
 
+            if(previewMode)
+            {
+                var company=ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false);
+                var temp=Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+                Need(temp==Path.Combine(PreviewFixtureRoot,"temp")&&Directory.Exists(temp)&&
+                    !Directory.EnumerateDirectories(temp,"gmc-letter-preview-*").Any(),"exact private preview temp root required");
+                var editor=OpenEditor(basis);var preview=Named<Button>(editor,"PreviewButton");
+                Need(preview.IsVisible&&preview.IsEnabled&&!seed.UseScan,"real text preview control not available");
+                var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string PrepareWithoutViewer()
+                {
+                    Need(preview.IsEnabled&&preview.IsVisible,"actual preview button not admitted");
+                    string? path=null;
+                    // The actual Preview_Click uses this very preparation followed
+                    // by ordinary shell OpenPath. Use the same RunAsync admission;
+                    // do not launch the user's normal PDF/browser viewer in QA.
+                    var run=typeof(LetterEditorWindow).GetMethod("RunAsync",Members)!;
+                    var task=(Task)run.Invoke(editor,[ (Func<Task>)(async()=>{path=await editor.PrepareScopedTextPreviewAsync();}),false,false ])!;
+                    Program.PumpUntil(()=>task.IsCompleted,"shared actual preview Save/render");task.GetAwaiter().GetResult();
+                    return path??throw new InvalidOperationException("Actual preview did not publish its local PDF");
+                }
+                void CheckPdf(string path,string raw)
+                {
+                    Need(paths.Add(path)&&File.Exists(path)&&
+                        Path.GetFileName(path)=="preview.pdf"&&Path.GetDirectoryName(Path.GetDirectoryName(path))==temp&&
+                        GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(temp,path),"preview did not use a distinct exact private local file");
+                    using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(path,PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+                    Need(pdf.PageCount>0&&pdf.Info.Title==FromRaw(raw).Subject,"real preview PDF lost exact native subject/pages");
+                    Need(!Directory.Exists(absentArchive)&&ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company,"preview touched archive or foreign owner");
+                }
+                var scan=Named<CheckBox>(editor,"ScanMode");var toggle=(IToggleProvider)new CheckBoxAutomationPeer(scan).GetPattern(PatternInterface.Toggle)!;
+                toggle.Toggle();Program.PumpUntil(()=>scan.IsChecked==true&&!preview.IsEnabled,"actual scan refusal");
+                InvokeAndWait(()=>preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)),()=>!Busy(editor),"actual disabled Preview handler refusal");
+                toggle.Toggle();Program.PumpUntil(()=>scan.IsChecked==false&&preview.IsEnabled,"actual text preview restored");
+                NoWrite(editor,"scan refused");Need(!Directory.EnumerateDirectories(temp,"gmc-letter-preview-*").Any(),"scan handler made an output");
+                string first="";InvokeAndWait(()=>first=PrepareWithoutViewer(),()=>!Busy(editor),"actual no-op preview");
+                NoWrite(editor,"unchanged preview");CheckPdf(first,initialRaw);
+                var next=FromRaw(initialRaw);next.Subject="S01 preview saved subject";string edited=Json(next);
+                TextInput(Named<TextBox>(editor,"SubjectBox"),next.Subject);
+                string dirty="";ActionCheck(editor,"dirty_preview",preview,edited,false,false,true,false,()=>dirty=PrepareWithoutViewer());CheckPdf(dirty,edited);
+                string noOp="";InvokeAndWait(()=>noOp=PrepareWithoutViewer(),()=>!Busy(editor),"actual saved no-op preview");
+                NoWrite(editor,"saved no-op preview");CheckPdf(noOp,edited);Need(Undo(editor).IsEnabled&&!Redo(editor).IsEnabled,"no-op preview discarded own Undo");
+                ActionCheck(editor,"preview_undo",Undo(editor),initialRaw,true,false,false,true);
+                string restored="";InvokeAndWait(()=>restored=PrepareWithoutViewer(),()=>!Busy(editor),"actual restored no-op preview");
+                NoWrite(editor,"restored preview");CheckPdf(restored,initialRaw);Need(!Undo(editor).IsEnabled&&Redo(editor).IsEnabled,"no-op preview discarded own Redo");
+                ActionCheck(editor,"preview_redo",Redo(editor),edited,false,false,true,false);
+                ActionCheck(editor,"preview_restore",Undo(editor),initialRaw,true,false,false,true);
+                CloseEditor(editor,"exact preview history restore");
+                Need(operations==4&&known.Count==4&&basis.Key.Revision==5&&basis.History.Count==5&&basis.Raw==initialRaw&&sessions.Count==1&&paths.Count==4&&
+                    known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&!Directory.Exists(absentArchive),"exact preview journal/history restore required");
+                Console.WriteLine("GUID_LETTER_TEXT_PREVIEW_RESULT real_button_admission=true actual_scan_handler_refused=true shared_prepare_render=true actual_pdfs=4 no_op_zero_writes=true dirty_typed_save=true native_operations=4 history=5 own_sessions=1 exact_restore=true archive_absent=true viewer_shell_not_executed=true external_send=false");
+                return 0;
+            }
             if(headerFieldsMode)
             {
                 var company=ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false);

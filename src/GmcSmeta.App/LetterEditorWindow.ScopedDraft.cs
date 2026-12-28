@@ -87,14 +87,14 @@ public partial class LetterEditorWindow
     private bool ScopedTextPreviewCurrent=>CanEditDraftBody && ScanMode.IsChecked!=true &&
         _scopedDraft is {Pending:null} && !_revisionConflict && EditorWriteAdmissionCurrent;
 
-    private async Task PreviewScopedDraftAsync()
+    internal async Task<string?> PrepareScopedTextPreviewAsync()
     {
-        if(!ScopedTextPreviewCurrent || _scopedDraft is not {} draft)return;
+        if(!ScopedTextPreviewCurrent || _scopedDraft is not {} draft)return null;
         var before=draft.Basis;
-        if(!await TrySaveScopedDraftAsync())return;
+        if(!await TrySaveScopedDraftAsync())return null;
         var basis=draft.Basis;
         bool Current()=>ScopedTextPreviewCurrent && ReferenceEquals(draft.Basis,basis);
-        if(!Current())return;
+        if(!Current())return null;
         // A confirmed Save already carries the authoritative native card.
         // An unchanged Save had no SQL, so check only the current letter once.
         if(ReferenceEquals(before,basis))
@@ -103,7 +103,7 @@ public partial class LetterEditorWindow
             {
                 var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis.Nonce,basis.Cursor,
                     basis.Header with {Key=basis.Key},default);
-                if(!Current())return;
+                if(!Current())return null;
                 if(card.Draft is not {} current || !basis.SameImage(current))
                     throw new SqlWriteDependencyException("Версия письма изменилась. Откройте актуальный черновик.");
             }
@@ -116,9 +116,9 @@ public partial class LetterEditorWindow
         // Rendering works on the exact confirmed detached draft, not live
         // WPF controls. No archive constructor, legacy Save or file resolver.
         string path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(basis.Document()));
-        if(!Current()){LettersPdf.DiscardScopedTextPreview(path);return;}
-        // Same ordinary local viewer as before; optional shell I/O stays off UI.
-        await Task.Run(()=>OpenPath(path));
+        if(!Current()){LettersPdf.DiscardScopedTextPreview(path);return null;}
+        // Return only the owned local preview. The actual button opens it.
+        return path;
     }
     private FlowDocument ScopedDraftBody(string? plain)
     {
