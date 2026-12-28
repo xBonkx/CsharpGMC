@@ -2,7 +2,7 @@
 
 - 29.12 - [P1 Материалы Same: literal sale history без полных снимков](docs/S1_INPUT_WAVE_20261229.md#p1-materials-same--точечная-сверка-undoredo-literal-цены): actual 3/3 sparse, full3→0, J4 exact; другие Undo/формулы/qty остаются открыты.
 
-- 29.12 - [Быстрый возврат на КП: реальный RED](docs/S1_INPUT_WAVE_20261229.md#p0-реальная-ложная-блокировка-после-быстрого-возврата-на-кп) при неактивном passive loan, J2 exact restore. P0 исправить точный owner handback; диагностика SQL owner-tail −5–6% чтений без warm gain, guard не снимали.
+- 29.12 - Cross-tab latency remains P0: QuickReturn B actual next editor 112.287ms from return; exact false-block regression CLOSED (J4). Historical long lock is separate. SQL owner-tail reads -5..6% but no stable warm gain: keep guard. Group identity: no two disjoint complete all-absent merged groups in the native archive; investigate real mixed cohort/singleton.
 
 - 29.12 - [СМР без ожидания подготовки первой SQL-команды](docs/S1_INPUT_WAVE_20261229.md#p0-смр--три-реальных-ввода-до-подготовки-первой-команды): обычная и ТВИНС полная System группа, 3/3 без pump (Accepted0/Prepared0 до третьего), J6 exact. Остальные selectors/сложные поля/межвкладочная задержка открыты.
 

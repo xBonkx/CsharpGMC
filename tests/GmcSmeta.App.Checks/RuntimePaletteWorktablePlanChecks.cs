@@ -390,7 +390,7 @@ internal static class RuntimePaletteWorktablePlanChecks
             }
             finally
             {
-                // Both options are per-connection only. No raw plan or 
+                // Both options are per-connection only. No raw plan or
                 // parameter values are saved; neither SQL query is rewritten.
                 using var disable=new SqlCommand("SET STATISTICS XML OFF; SET STATISTICS IO OFF; SET STATISTICS TIME OFF;",conn,tx);
                 disable.ExecuteNonQuery();
