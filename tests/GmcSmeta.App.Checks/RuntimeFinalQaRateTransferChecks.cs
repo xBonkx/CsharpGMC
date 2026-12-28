@@ -33,7 +33,8 @@ internal static partial class RuntimeFinalQaRateTransferChecks
     private static int SourcePositions=>_retained?.SourcePositions??30;
     private static int TargetPositions=>_retained?.TargetPositions??18;
     private static bool Retained=>_retained is not null;
-    private static double? Before=>Retained?null:4500d;
+    private static bool ExplicitRetained=>_retained?.PreserveSuppliers==true;
+    private static double? Before=>Retained?_retained!.TargetPrice:4500d;
     private static double After=>_retained?.SourcePrice??19950d;
     private static int RateField=>Retained?RateFields.PurchasePrice:RateFields.Price;
     private static string PriceField=>Retained?"purchase_price":"price";
@@ -102,7 +103,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
         if(Retained)Directory.CreateDirectory(Path.GetDirectoryName(AttemptPath)!);
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
         {
-            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,Target,Donor,Recipient,Retained,StartedUtc=DateTime.UtcNow});
+            JsonSerializer.Serialize(marker,new{Database,DatabaseGuid,Deployment,Epoch,Source,Target,Donor,Recipient,Retained,ExplicitRetained,Before,StartedUtc=DateTime.UtcNow});
             marker.Flush(true); // Once consumed, failures/unknown commits are never replayed.
         }
 
@@ -179,7 +180,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                 }
                 dialog.SourceCombo.SelectedItem=dialog.SourceCombo.Items.Cast<object>().Single(o=>F(o,"Id") is int id&&id==Source);
                 Need(F(dialog.SourceCombo.SelectedItem,"Id") is int sourceId&&sourceId==Source,"actual source choice differs");
-                dialog.OverwriteCheck.IsChecked=!Retained;
+                dialog.OverwriteCheck.IsChecked=!Retained||ExplicitRetained;
                 Need(F(dialog,"_fields") is int[] fields&&fields.SequenceEqual([RateField])&&dialog.SmrCheck.IsChecked!=true,
                     "exact price-only mode required");
                 Click(dialog.CheckButton);
@@ -190,7 +191,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                     original.SourceObject==SourceObject&&original.TargetObject==ObjectId&&original.SourceCompany==2&&original.TargetCompany==2&&
                     original.HasOwnedOrdinaryRatePair(Donor,Recipient)&&
                     !original.Data.ProtectedPrices.Contains(Recipient)&&original.Data.Source.Vat==original.Data.Target.Vat&&
-                    (Retained?original.HasOwnedPurchaseRatePair(Donor,Recipient)&&original.Rows[Donor].PurchasePrice==After&&original.Rows[Recipient].PurchasePrice is null&&
+                    (Retained?original.HasOwnedPurchaseRatePair(Donor,Recipient)&&original.Rows[Donor].PurchasePrice==After&&original.Rows[Recipient].PurchasePrice==Before&&
                         original.Rows[Donor].RetainedPlan?.SupplierName==_retained!.SourceSupplierName&&original.Rows[Recipient].RetainedPlan?.SupplierName==_retained!.TargetSupplierName&&
                         original.Rows[Donor].Supplier==_retained!.SourceSupplier&&original.Rows[Recipient].Supplier==_retained!.TargetSupplier&&
                         original.Rows[Donor].ProcurementId==_retained!.SourceProcurement&&original.Rows[Recipient].ProcurementId==_retained!.TargetProcurement&&
@@ -228,8 +229,22 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                     Need(error is null,"manual picker refused: "+error?.Message);
                     row=Row();
                 }
+                if(ExplicitRetained)
+                {
+                    Need(dialog.KeepSuppliersCheck.IsVisible&&dialog.KeepSuppliersCheck.IsChecked!=true&&dialog.OverwriteCheck.IsChecked==true&&
+                        row.Row.Target?.Id==Recipient&&row.Row.SupplierChange==_retained!.SourceSupplierName&&
+                        row.Row.Changes.SequenceEqual([(RateField,Display(After)!.Value)]),"default combined preview must offer both the selected price and supplier");
+                    int generation=(int)F(dialog,"_previewGeneration")!;
+                    dialog.KeepSuppliersCheck.IsChecked=true;
+                    Need(ReferenceEquals(F(dialog,"_ownedOriginal"),original)&&F(dialog,"_previewGeneration") is int current&&current>generation&&
+                        dialog.PreviewGrid.SelectedItems.Count==0&&!dialog.ApplyButton.IsEnabled&&!dialog.WriteAttempted,
+                        "price-only switch must reuse the prepared native snapshot and invalidate selection without a write");
+                    row=Row();
+                    Frame(Before,0);
+                    Console.WriteLine("FINAL_QA_RATE_EXPLICIT_MODE combined_supplier_offer=true retained_supplier=true same_capture=true selection_invalidated=true journal=0");
+                }
                 Need(row.Row.Target?.Id==Recipient&&row.Row.Changes.SequenceEqual([(RateField,Display(After)!.Value)])&&
-                    row.Row.SupplierChange is null&&!row.Row.ZeroReview&&(!Retained||original.KeepsReviewedSupplier(row.Row,false))&&
+                    row.Row.SupplierChange is null&&!row.Row.ZeroReview&&(!Retained||original.KeepsReviewedSupplier(row.Row,ExplicitRetained,ExplicitRetained))&&
                     (row.Row.Exact||F(dialog,"_manual") is Dictionary<int,int> manual&&manual.Count==1&&manual.GetValueOrDefault(Donor)==Recipient),
                     "actual reviewed preview not exact single physical recipient and price");
                 dialog.PreviewGrid.SelectedItem=row;
@@ -251,7 +266,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                             var controls=CostTabToolbarChecks.Walk<Button>(w).ToArray();
                             Need(text.Contains($"Из: {row.Row.Source.SystemLabel} · {row.Row.Source.Name}",StringComparison.Ordinal)&&
                                 text.Contains($"В: {recipient.SystemLabel} · {recipient.Name}",StringComparison.Ordinal)&&
-                                (Retained?text.Contains($"{RateFields.Short[RateField]}: пусто → {Display(After)!.Value.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))}",StringComparison.Ordinal)&&
+                                (Retained?text.Contains($"{RateFields.Short[RateField]}: {Display(Before)?.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))??"пусто"} → {Display(After)!.Value.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))}",StringComparison.Ordinal)&&
                                     text.Contains($"Цена от {_retained!.SourceSupplierName} (№{_retained.SourceSupplier})",StringComparison.Ordinal)&&
                                     text.Contains($"Поставщик останется: {_retained!.TargetSupplierName} (№{_retained.TargetSupplier})",StringComparison.Ordinal):
                                     text.Contains($"{RateFields.Short[RateFields.Price]}: 4500 → 19950",StringComparison.Ordinal))&&
@@ -309,7 +324,8 @@ internal static partial class RuntimeFinalQaRateTransferChecks
         Inverse(false,3,Before,After);
         Inverse(true,4,After,Before);
         Need(operations.Count==4,"wrong history operation count");
-        Console.WriteLine(Retained?"FINAL_QA_RATE_RETAINED PASS: actual cross-object blank purchase price, distinct verified suppliers retained, native fact/movement/full collateral unchanged; No journal0, Yes + own Undo/Redo/Undo four exact receipts and target NULL restored.":
+        Console.WriteLine(ExplicitRetained?"FINAL_QA_RATE_RETAINED_FILLED PASS: actual cross-object filled purchase price-only replacement, explicit option keeps both distinct suppliers, fact/movement/full collateral unchanged; No journal0, Yes + own Undo/Redo/Undo four exact receipts and original filled price restored.":
+            Retained?"FINAL_QA_RATE_RETAINED PASS: actual cross-object blank purchase price, distinct verified suppliers retained, native fact/movement/full collateral unchanged; No journal0, Yes + own Undo/Redo/Undo four exact receipts and target NULL restored.":
             "FINAL_QA_RATE PASS: actual admitted toolbar/menu, same-object customer price preview and selected physical row, confirmation No journal0, Yes + own Undo/Redo/Undo exact four native receipts and complete donor/recipient raw graph restored.");
         return 0;
     }

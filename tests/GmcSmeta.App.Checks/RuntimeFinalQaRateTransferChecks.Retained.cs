@@ -18,7 +18,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
         int Donor,int Recipient,long SourceSystem,long TargetSystem,double SourceQuantity,double TargetQuantity,
         double SourcePrice,string Name,string Unit,long SourceProcurement,long TargetProcurement,
         long SourceSupplier,long TargetSupplier,string SourceSupplierName,string TargetSupplierName,
-        double TargetFact,long TargetMovements);
+        double TargetFact,long TargetMovements,double? TargetPrice=null,bool PreserveSuppliers=false);
     private static RetainedFixture? _retained;
 
     private static void RequireRetainedTarget(string path,string catalog,Guid guid,string deployment,Guid epoch,int document)
@@ -36,7 +36,9 @@ internal static partial class RuntimeFinalQaRateTransferChecks
             new long[]{f.Source,f.Target,f.SourceObject,f.TargetObject,f.Donor,f.Recipient,f.SourceSystem,f.TargetSystem,
                 f.SourceProcurement,f.TargetProcurement,f.SourceSupplier,f.TargetSupplier,f.SourcePositions,f.TargetPositions,f.TargetMovements}.Min()>0&&
             (long)f.SourcePositions+f.TargetPositions<=5000&&double.IsFinite(f.SourcePrice)&&f.SourcePrice>0&&
-            (double)Money.FromDouble(f.SourcePrice)==f.SourcePrice&&double.IsFinite(f.TargetFact)&&f.TargetFact>=0&&
+            (double)Money.FromDouble(f.SourcePrice)==f.SourcePrice&&
+            (f.PreserveSuppliers?f.TargetPrice is double old&&double.IsFinite(old)&&old>=0&&old!=f.SourcePrice&&
+                (double)Money.FromDouble(old)==old:f.TargetPrice is null)&&double.IsFinite(f.TargetFact)&&f.TargetFact>=0&&
             double.IsFinite(f.SourceQuantity)&&double.IsFinite(f.TargetQuantity)&&f.SourceQuantity>0&&f.TargetQuantity>0&&
             !string.IsNullOrWhiteSpace(f.Name)&&!string.IsNullOrWhiteSpace(f.Unit)&&
             !string.IsNullOrWhiteSpace(f.SourceSupplierName)&&!string.IsNullOrWhiteSpace(f.TargetSupplierName)&&
@@ -55,7 +57,7 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                 Cell("formulas").Value is (null or "")&&Cell("parent_id").MatchesNative(null)&&Cell("stage_src").MatchesNative(null)&&
                 Cell("out_of_kp").MatchesNative(false),"manifest physical row or original native price differs");
         }
-        Row(source,f.Donor,f.SourceSystem,f.SourceQuantity,f.SourcePrice);Row(target,f.Recipient,f.TargetSystem,f.TargetQuantity,null);
+        Row(source,f.Donor,f.SourceSystem,f.SourceQuantity,f.SourcePrice);Row(target,f.Recipient,f.TargetSystem,f.TargetQuantity,f.TargetPrice);
     }
 
     // All raw values outside the single price cell must survive, including
