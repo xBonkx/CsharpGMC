@@ -299,14 +299,20 @@ public sealed class ContractCopyGraphSourceTests
 
         var batch = code.Split("private static void InsertBatch(")[1];
         Assert.Contains("const string extraColumns =", batch);
+        Assert.Contains("WHILE @i<@count", batch);
+        Assert.Contains("FROM @plan WHERE seq=@i", batch);
+        Assert.Contains("SET @i+=1", batch);
+        Assert.True(batch.IndexOf("WHILE @i<@count", StringComparison.Ordinal) <
+            batch.IndexOf("INSERT dbo.positions", StringComparison.Ordinal));
+        Assert.Contains("IF @@ROWCOUNT<>1 THROW 51007,'Source position changed during copy'", batch);
         Assert.Contains("dst_extra_remapped,dst_extra,src_extra", batch);
         Assert.Contains("var remapped = remapExtra(originalExtra)", batch);
         Assert.Contains("!string.Equals(originalExtra, remapped, StringComparison.Ordinal)", batch);
-        Assert.Contains("var extra = \"p.extra_json\"", batch);
-        Assert.Contains(",0,CONVERT(varbinary(max),inserted.extra_json),NULL", batch);
-        Assert.Contains(",1,CONVERT(varbinary(max),inserted.extra_json),CONVERT(varbinary(max),{sourceExtra})", batch);
+        Assert.Contains("CASE WHEN @changed=1 THEN @newExtra ELSE p.extra_json END", batch);
+        Assert.Contains("var extra = \"0,NULL,NULL\"", batch);
+        Assert.Contains(",@changed,CONVERT(varbinary(max),inserted.extra_json)", batch);
         Assert.Contains(".Value = remapped;", batch);
-        Assert.Contains("inserted.formulas){extraOutput},inserted.catalog_item_id", batch);
+        Assert.Contains("CONVERT(varbinary(max),@oldExtra),inserted.catalog_item_id", batch);
         Assert.Contains("[order]{extraColumns},formula,catalog_item_id,source_row{nativeColumns} FROM @made;", batch);
         Assert.Contains("IF @@ROWCOUNT<>1 THROW", batch);
     }

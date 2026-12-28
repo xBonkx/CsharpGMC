@@ -83,7 +83,7 @@ public sealed class SqlServerWorkspaceTests
         Assert.Contains("SqlPositionCopy.CopyContract(conn, tx, sourceId, made", code);
         Assert.DoesNotContain("insert.ExecuteScalar()", code);
         var physical = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlPositionCopy.cs"));
-        Assert.Contains("OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order]", physical);
+        Assert.Contains("OUTPUT @src,inserted.id,@sy,inserted.system_id,@oldParent,inserted.parent_id,inserted.[order]", physical);
         Assert.Contains("inserted.catalog_item_id,inserted.source_row{nativeOutput} INTO @made", physical);
         Assert.Contains("!made.TryAdd(source, target)", physical);
         Assert.DoesNotContain("SCOPE_IDENTITY()", code);

@@ -295,17 +295,22 @@ internal static class SqlPositionCopy
               "CONVERT(varbinary(max),inserted.cost_note),CONVERT(varbinary(max),inserted.cost_color)";
         sql.Append($",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL{extraDeclaration},catalog_item_id bigint NULL,source_row bigint NULL{nativeDeclaration}");
         sql.Append(");");
+        // Compile one physical INSERT per batch. Keep single-row trigger semantics,
+        // exact source order and the physical OUTPUT that links each child.
+        sql.Append("""
+            DECLARE @plan TABLE(seq int PRIMARY KEY,src bigint NOT NULL,src_system bigint NOT NULL,
+                dst_system bigint NOT NULL,src_parent bigint NULL,prior_parent bigint NULL,
+                remapped bit NOT NULL,new_extra nvarchar(max) NULL,old_extra nvarchar(max) NULL);
+            INSERT @plan VALUES
+            """);
         var expected = new HashSet<long>();
-        var earlier = new HashSet<long>();
         var systemParameters = new Dictionary<long, (string Source, string Target)>();
         for (var index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
-            if (!expected.Add(row.Id) || made.ContainsKey(row.Id)) throw new DBConcurrencyException("Повтор исходной позиции при копировании.");
+            if (expected.Contains(row.Id) || made.ContainsKey(row.Id)) throw new DBConcurrencyException("Повтор исходной позиции при копировании.");
             var suffix = index.ToString(CultureInfo.InvariantCulture);
             var source = "@id" + suffix;
-            // A pair is immutable within this batch and may be reused by all
-            // rows of that source system. Cross-system batches still bind exact IDs.
             if (!systemParameters.TryGetValue(row.System, out var bound))
             {
                 bound = ("@sourceSystem" + suffix, "@targetSystem" + suffix);
@@ -317,60 +322,63 @@ internal static class SqlPositionCopy
             command.Parameters.Add(source, SqlDbType.BigInt).Value = row.Id;
             var parent = "NULL";
             var originalParent = "NULL";
-            var parentPredicate = "p.parent_id IS NULL";
             if (row.Parent is long parentId)
             {
-                var oldParent = "@oldParent" + suffix;
-                command.Parameters.Add(oldParent, SqlDbType.BigInt).Value = parentId;
-                parentPredicate = "p.parent_id=" + oldParent;
-                originalParent = oldParent;
+                originalParent = "@oldParent" + suffix;
+                command.Parameters.Add(originalParent, SqlDbType.BigInt).Value = parentId;
                 if (made.TryGetValue(parentId, out var mapped))
                 {
                     parent = "@parent" + suffix;
                     command.Parameters.Add(parent, SqlDbType.BigInt).Value = mapped;
                 }
-                else if (earlier.Contains(parentId))
-                {
-                    sql.Append("IF NOT EXISTS(SELECT 1 FROM @made WHERE src=").Append(oldParent)
-                        .Append(") THROW 51007,'Missing exact copied parent',1;");
-                    parent = "(SELECT dst FROM @made WHERE src=" + oldParent + ")";
-                }
-                else throw new DBConcurrencyException("Родитель не скопирован перед комплектующим.");
+                else if (!expected.Contains(parentId))
+                    throw new DBConcurrencyException("Родитель не скопирован перед комплектующим.");
             }
-            var extra = "p.extra_json";
-            var extraOutput = ",0,CONVERT(varbinary(max),inserted.extra_json),NULL";
+            var extra = "0,NULL,NULL";
             if (remapExtra is not null)
             {
                 var originalExtra = row.Extra ?? "";
                 var remapped = remapExtra(originalExtra);
-                // Keep an untouched value in native SQL, including NULL, rather
-                // than writing the empty string used as the remapper's input.
                 if (!string.Equals(originalExtra, remapped, StringComparison.Ordinal))
                 {
-                    extra = "@extra" + suffix;
-                    var sourceExtra = "@extraBefore" + suffix;
-                    command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapped;
-                    command.Parameters.Add(sourceExtra, SqlDbType.NVarChar, -1).Value = (object?)row.Extra ?? DBNull.Value;
-                    extraOutput = $",1,CONVERT(varbinary(max),inserted.extra_json),CONVERT(varbinary(max),{sourceExtra})";
+                    command.Parameters.Add("@extra" + suffix, SqlDbType.NVarChar, -1).Value = remapped;
+                    command.Parameters.Add("@extraBefore" + suffix, SqlDbType.NVarChar, -1).Value = (object?)row.Extra ?? DBNull.Value;
+                    extra = $"1,@extra{suffix},@extraBefore{suffix}";
                 }
             }
-            // The keyed physical OUTPUT is the same map used to link children.
-            // Capture native bytes in the same SQL batch for either copy; no extra per-row reads.
-            var output = $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas){extraOutput},inserted.catalog_item_id,inserted.source_row{nativeOutput} INTO @made";
-            sql.Append($"""
+            if (index != 0) sql.Append(',');
+            sql.Append($"({suffix},{source},{sourceSystem},{targetSystem},{originalParent},{parent},{extra})");
+            expected.Add(row.Id);
+        }
+        sql.Append($"""
+            ;
+            DECLARE @i int=0,@count int={rows.Count},@src bigint,@sy bigint,@dstSy bigint,@oldParent bigint,
+                @parent bigint,@changed bit,@newExtra nvarchar(max),@oldExtra nvarchar(max);
+            WHILE @i<@count
+            BEGIN
+                SELECT @src=src,@sy=src_system,@dstSy=dst_system,@oldParent=src_parent,@parent=prior_parent,
+                    @changed=remapped,@newExtra=new_extra,@oldExtra=old_extra FROM @plan WHERE seq=@i;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing copy plan row',1;
+                IF @oldParent IS NOT NULL AND @parent IS NULL
+                BEGIN
+                    SET @parent=(SELECT dst FROM @made WHERE src=@oldParent);
+                    IF @parent IS NULL THROW 51007,'Missing exact copied parent',1;
+                END;
                 INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
                   purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,area_manual,
                   work_price,cost_note,cost_color,work_sell,work_cost)
-                {output}
-                SELECT {targetSystem},{parent},p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
-                  p.purchase_price,p.note,{extra},p.source_row,p.[order],0,p.formulas,p.area_manual,
+                OUTPUT @src,inserted.id,@sy,inserted.system_id,@oldParent,inserted.parent_id,inserted.[order],
+                  CONVERT(varbinary(max),inserted.formulas),@changed,CONVERT(varbinary(max),inserted.extra_json),
+                  CONVERT(varbinary(max),@oldExtra),inserted.catalog_item_id,inserted.source_row{nativeOutput} INTO @made
+                SELECT @dstSy,@parent,p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
+                  p.purchase_price,p.note,CASE WHEN @changed=1 THEN @newExtra ELSE p.extra_json END,p.source_row,p.[order],0,p.formulas,p.area_manual,
                   p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
-                FROM dbo.positions p WHERE p.id={source} AND p.system_id={sourceSystem} AND ISNULL(p.out_of_kp,0)=0
-                  AND {parentPredicate};
+                FROM dbo.positions p WHERE p.id=@src AND p.system_id=@sy AND ISNULL(p.out_of_kp,0)=0
+                  AND (p.parent_id=@oldParent OR (p.parent_id IS NULL AND @oldParent IS NULL));
                 IF @@ROWCOUNT<>1 THROW 51007,'Source position changed during copy',1;
-                """);
-            earlier.Add(row.Id);
-        }
+                SET @i+=1;
+            END;
+            """);
         sql.Append($"INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row{nativeColumns}) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row{nativeColumns} FROM @made;");
         sql.Append("SELECT src,dst FROM @made;");
         command.CommandText = sql.ToString();

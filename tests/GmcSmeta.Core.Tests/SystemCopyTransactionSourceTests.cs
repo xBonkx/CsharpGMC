@@ -53,7 +53,7 @@ public sealed class SystemCopyTransactionSourceTests
     {
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
         Assert.Contains("VerifySectionMap(", physical);
-        Assert.Contains("inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id", physical);
+        Assert.Contains("inserted.id,@sy,inserted.system_id,@oldParent,inserted.parent_id", physical);
         Assert.Contains("SELECT src,dst FROM @made;", physical);
         Assert.Contains("JOIN #new_section_order expected ON expected.id=k.dst", physical);
         Assert.Contains("LEFT JOIN dbo.positions d ON d.id=k.dst", physical);
@@ -207,14 +207,14 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId,", code);
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
         Assert.Contains("!roots[parent].Outside", physical);
-        Assert.Contains("OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id", physical);
-        Assert.Contains("p.id={source} AND p.system_id={sourceSystem}", physical);
+        Assert.Contains("OUTPUT @src,inserted.id,@sy,inserted.system_id", physical);
+        Assert.Contains("p.id=@src AND p.system_id=@sy", physical);
         Assert.Contains("expected.Remove(source)", physical);
         Assert.Contains("!made.TryAdd(source, target)", physical);
         Assert.Contains("ordered.Chunk(BatchSize)", physical);
         Assert.Contains("internal const int BatchSize = 128", physical);
-        Assert.Contains("earlier.Contains(parentId)", physical);
-        Assert.Contains("IF NOT EXISTS(SELECT 1 FROM @made WHERE src=", physical);
+        Assert.Contains("!expected.Contains(parentId)", physical);
+        Assert.Contains("SET @parent=(SELECT dst FROM @made WHERE src=@oldParent)", physical);
         Assert.Contains("SqlServerDatabase.WriteContractSectionOrder", code);
         Assert.Contains("SystemCopySource.InsertCopyOrder", code);
         Assert.Contains("sourceBaseline is null && targetBaseline is null", code);
@@ -237,11 +237,11 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("Value = row.System", physical);
         Assert.Contains("Value = systems[row.System]", physical);
         Assert.Contains("var (sourceSystem, targetSystem) = bound", physical);
-        Assert.Contains("p.id={source} AND p.system_id={sourceSystem}", physical);
+        Assert.Contains("p.id=@src AND p.system_id=@sy", physical);
         Assert.Contains("foreach (var child in children[root.Id]) yield return child", physical);
-        Assert.Contains("var parentPredicate = \"p.parent_id IS NULL\"", physical);
-        Assert.Contains("parentPredicate = \"p.parent_id=\" + oldParent", physical);
-        Assert.Contains("AND {parentPredicate}", physical);
+        Assert.Contains("p.parent_id IS NULL AND @oldParent IS NULL", physical);
+        Assert.Contains("IF @parent IS NULL THROW", physical);
+        Assert.Contains("AND (p.parent_id=@oldParent OR", physical);
         Assert.DoesNotContain("row.Parent is long original ? original : DBNull.Value", physical);
         Assert.DoesNotContain("!roots[parent].Outside).ToArray()", physical);
     }

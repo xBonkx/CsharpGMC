@@ -796,6 +796,13 @@ Hotfix35 App Release: 191 warnings, 0 errors. 25 +31 source-linked cold/warm cro
 
 App Release 191 warnings, 0 errors. Fresh Core f15be03d…: 2912 retained retry + 44 actual identity + 27 injected read fault + 18 Summary editor +207 Totals = 3208/3208; static 19+19 separately. Product code +151/−64. 13/28 remains; code/live prior/user release readiness separate. No working DB access.
 
+<a id="kp-copy-position-plan-2812"></a>
+### 28.12 · Pass37 · Копия КП и раздела · CODE READY
+
+Общий SqlPositionCopy передаёт до 128 строк в упорядоченном плане и выполняет один текст INSERT в цикле SQL. Для каждой позиции сохранены отдельное срабатывание триггера, проверка источника и родителя, OUTPUT и итоговая сверка. Порядок комплекта и перенос extra_json проверены на временных таблицах SQL Server с откатом. Для 2698 позиций (1611 дочерних, 157 разделов) замер выборки и вставок до правки 13639/567/578 мс, после 1129/516/519 мс. Дополнительно NULL и изменённый extra_json, проверка карты и родителей прошли. Это отдельный прогон CopyCore на временной таблице без боевых триггеров, журнала и полного подтверждения, кэш сервера не очищался. 148/148 адресных тестов. Остался замер через приложение с двумя клиентами и проверкой Undo.
+
+№06.1 · Только чтение. Внутренний Capture для КП с 16 позициями и 16 закупками занял 1355/260 мс, получение контрольной точки отдельно 210/14 мс. Перенос и восстановление не выполнялись. Корзина не изменена.
+
 ### 28.12 · Pass37 · hotpath editor no-op + actual copy/trash evidence
 
 - **Живой d27e699 Материалы 16:07–16:08:** accepted13→46→56, actual receipt terminal map6→13→16, pending0, flags02001401 repeated timer_editor, even 9 seconds idle. After no-op/closure at16:08:05 exact native group+financial receipt verification ~45ms, whole worker176ms, settled 194ms incl publication. Blue visual frames are native editing chrome, not proof of missing SQL. All 56 actual writes confirmed/settled. Fixed common confirmed prefix admission for actual accepted current no-op native descriptor (previous code only idle native row), same exact raw/owner/visit/selection, genuine fresh/dirty editor protected. 794/794 source-linked actual typed receipt + WPF model incl 56→16. Additional test-only fixed native/current editor/origin/focus/unchanged/field diagnostic on timer_editor, no values/IDs/names; 15 static. Do not mask actual readback or auto-cancel raw user input; new fresh editor evidence needed on next repro.
