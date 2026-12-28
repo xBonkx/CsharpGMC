@@ -270,6 +270,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable(LinkedQtyThirtyFlag) is not null)
+            return RunLinkedQtyThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(SummaryPriceThirtyFlag) is {Length:>0})
             return RunSummaryPriceThirty(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(MaterialsSameThirtyFlag) is {Length:>0})
@@ -1321,6 +1323,10 @@ internal static partial class RuntimePhysicalInputChecks
             return result;
         }
         long SystemId(object row)=>row switch{EstimateView.MaterialsRow m=>m.SystemId,EstimateView.SummaryRow s=>s.SystemId,_=>0};
+        CrossHeldAcceptance? crossHeld=Environment.GetEnvironmentVariable(TvinsCrossHeldFlag) is not null?
+            new(page,connection,nonce,document,state,idle,unsafeState):null;
+        if(crossHeld is not null && (absent||onlyTarget is not null||sourceField!="price"))
+            throw new InvalidOperationException("TVINS held cross exact two warm literal-price branches only.");
         bool failed=false;
         foreach(string target in onlyTarget is not null?new[]{onlyTarget}:new[]{"Materials","Summary"})
         {
@@ -1421,6 +1427,7 @@ internal static partial class RuntimePhysicalInputChecks
             var parent=state("_estimate") as EstimateDocument??throw new InvalidOperationException("Missing warm authoritative parent");
             var expectedGroups=ExpectedAggregate(target,warmMaterials,warmSummary,parent,first,second,groups);
             if(expectedGroups.Count!=groups.Count*(absent&&target=="Summary"?2:1)+(target=="Materials"?3:7))throw new InvalidOperationException("Missing full canonical group/tile oracle");
+            crossHeld?.BeginPair(target,first,second);
             // Do not silently substitute a small group for the reported large-system failure.
             long[]? originalHeaderMembers=null;
             if(absent&&target=="Summary")
@@ -1438,6 +1445,7 @@ internal static partial class RuntimePhysicalInputChecks
             double selectMs=double.NaN,activationMs=double.NaN,nextEditorMs=double.NaN;
             Dictionary<string,string> precommitGroups=new();
             string? heldGeometry=null;
+            bool exactHeldNative=crossHeld is null;
             // The held native read is exact and read-only; the test copy identity
             // was already pinned by RuntimeInputBurstChecks, before any mutation.
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
@@ -1547,6 +1555,8 @@ internal static partial class RuntimePhysicalInputChecks
                         activationMs=clock.Elapsed.TotalMilliseconds;
                         AttemptTarget();
                     }
+                    if(crossHeld is not null)
+                        exactHeldNative=crossHeld.ObservePreAck(conn,tx,target,burst,second.Committed);
                     if(heldGeometry is not null)Console.WriteLine($"PHYSICAL_CROSS_GEOMETRY phase=held target={target} {heldGeometry}");
                     Console.WriteLine($"PHYSICAL_CROSS_ACTIVE target={target} source={a} target_row={b} held_native={held} source_pending={sourcePending} selected={selected} active={active} source_joint={jointA} target_committed={second.Committed} target_joint={jointB} joint_aggregate_count={precommitGroups.Count} large_header_members={originalHeaderMembers?.Length} header_current={HeaderCurrent()} target_reason={second.Reason} retained_fifo={retained} select_ms={selectMs:F1} activation_ms={activationMs:F1} next_editor_ms={nextEditorMs:F1} next_initially_visible={second.InitiallyVisible} next_scroll_ms={second.ScrollMs:F1}");
                 }
@@ -1568,14 +1578,16 @@ internal static partial class RuntimePhysicalInputChecks
             var samples=second.Committed?new List<Sample>{first,second}:new List<Sample>{first};
             if(burst is not null)VerifyFinancialReceipts("Cross"+target,samples,new HashSet<object>(ReferenceEqualityComparer.Instance){burst},1,connection,nonce,prior,final,
                 (Guid)(state("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
-            bool history=second.Committed&&samples.All(s=>s.FinancialReceipt) && (absent?
+            bool history=crossHeld is not null?crossHeld.FinishPair(target,samples):
+                second.Committed&&samples.All(s=>s.FinancialReceipt) && (absent?
                 VerifyCrossBothOwnHistory(page,connection,nonce,document,samples,prior,final,state,idle,unsafeState,procurementBefore!):
                 VerifyHistory("Cross"+target,page,connection,nonce,document,samples,prior,final,state,idle,unsafeState,expectedCount:2));
-            bool procurementExact=!absent || SameClickProcurement(procurementBefore!,ClickCommitProcurement(connection,nonce,document,[a,b]));
-            bool pass=held&&selected&&active&&sourcePending&&jointA&&jointB&&retained&&first.FinancialMoney&&first.Verified&&second.Verified&&
+            bool procurementExact=crossHeld is not null?history:!absent || SameClickProcurement(procurementBefore!,ClickCommitProcurement(connection,nonce,document,[a,b]));
+            bool pass=exactHeldNative&&held&&selected&&active&&sourcePending&&jointA&&jointB&&retained&&first.FinancialMoney&&first.Verified&&second.Verified&&
                 first.FinancialReceipt&&second.FinancialReceipt&&exactTarget&&aggregateExact&&history&&procurementExact;
             bool budget=double.IsFinite(nextEditorMs)&&nextEditorMs<=Budget;
             Console.WriteLine($"PHYSICAL_CROSS_ACTIVE_RESULT target={target} pass={pass} source_native={first.Verified} second_native={second.Verified} exact_receipts={first.FinancialReceipt&&second.FinancialReceipt} target_money_exact={exactTarget} pre_sql_visible_groups_tiles_exact={aggregateExact} own_history={history} procurement_exact={procurementExact} strict_next_budget={budget} next_editor_ms={nextEditorMs:F1}");
+            if(crossHeld is not null&&!pass)return 1; // no second branch after an actual refusal
             failed|=!pass||absent&&!budget;
         }
         return failed?1:0;

@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 - [Связанное КП13 30/30 до реального SQL wait, два перехода вкладок](docs/S1_INPUT_WAVE_20261229.md#p0-два-перехода-во-время-sql-записи). Quantity Rest17 strict PASS/J60; переходы до ACK работают, но 165–232 мс; остальные linked/mixed/группы и естественная блокировка остаются P0.
+
 - 29.12 — [КП/Сводная 30/30 и точечный Undo СМР](docs/S1_INPUT_WAVE_20261229.md#3030-live-кп-и-сводная--p1-точечный-групповой-undo). Три вкладки ТВИНС 30/30 distinct проверены; сложные linked/cross-tab/повторы остаются P0. Групповой Undo nonNULL точечный, Materials sale history RED остаётся P1.
 
 - 29.12 — [Материалы 30/30 live и обратный быстрый ввод](docs/S1_INPUT_WAVE_20261229.md#3030-live-материалы-same-и-обратный-same-root-ввод). 60 exact receipts, 30 own Undo; name/unit↔literal Work preACK оба направления на независимом root. КП/Сводная 30/30 и offscreen/cold остаются P0.
