@@ -19,17 +19,23 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimeFinalQaEmptyTrashChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_EMPTY_TRASH_ONLY";
-    private static bool LegacyAreaRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
+    private static bool MixedAreaRequested=>Environment.GetEnvironmentVariable(Flag)=="3";
+    private static bool LegacyAreaRequested=>Environment.GetEnvironmentVariable(Flag)=="2"||MixedAreaRequested;
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||LegacyAreaRequested;
-    private static string Database=>LegacyAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaTrash_20261228C":"GmcSmetaPilot_Test_Dot_FinalQA_EmptyTrash_20261227B";
-    private static string Deployment=>LegacyAreaRequested?"92927b88b6a048c0aae7c131c335dfaa":"37f13da9880f4055971070796c0c9cf0";
-    private static Guid DatabaseGuid=>Guid.Parse(LegacyAreaRequested?"62f332bb-30c6-46b3-85a6-448a1d235e4a":"cd39f9f5-b505-4a05-bd70-ba8925703116");
-    private static Guid Epoch=>Guid.Parse(LegacyAreaRequested?"600cf486-481b-407a-a2f8-2c53d86f02d4":"b8e57c52-74cb-4f96-bdc3-8e275fbb6e4b");
+    private static string Database=>MixedAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaMixed_20261228D":
+        LegacyAreaRequested?"GmcSmetaPilot_Test_Dot_LegacyAreaTrash_20261228C":"GmcSmetaPilot_Test_Dot_FinalQA_EmptyTrash_20261227B";
+    private static string Deployment=>MixedAreaRequested?"f06b2f96fb4d45f887288d40ee770ae3":
+        LegacyAreaRequested?"92927b88b6a048c0aae7c131c335dfaa":"37f13da9880f4055971070796c0c9cf0";
+    private static Guid DatabaseGuid=>Guid.Parse(MixedAreaRequested?"7d3ea273-7dcb-459a-9bef-73c6affe2b67":
+        LegacyAreaRequested?"62f332bb-30c6-46b3-85a6-448a1d235e4a":"cd39f9f5-b505-4a05-bd70-ba8925703116");
+    private static Guid Epoch=>Guid.Parse(MixedAreaRequested?"636c6523-7926-4c7a-b0bd-f34823ad4946":
+        LegacyAreaRequested?"600cf486-481b-407a-a2f8-2c53d86f02d4":"b8e57c52-74cb-4f96-bdc3-8e275fbb6e4b");
     private static int Source=>LegacyAreaRequested?30072:39;
     private static int ObjectId=>LegacyAreaRequested?1:13;
     private const long Company=2;
     private const string Number="QA-EMPTY-TRASH-27B",Date="27.12.2026",Name="Final QA empty KP trash B";
-    private static string AttemptPath=>LegacyAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-trash-db-20261228C\legacy-area-trash-attempt.json":
+    private static string AttemptPath=>MixedAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-mixed-db-20261228D\legacy-area-mixed-attempt.json":
+        LegacyAreaRequested?@"D:\GMC-S01-Dot-Cache-20261226\legacy-area-trash-db-20261228C\legacy-area-trash-attempt.json":
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "GMC_S01_Dot_20261225","finalQAEmptyTrashB-attempt.json");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;

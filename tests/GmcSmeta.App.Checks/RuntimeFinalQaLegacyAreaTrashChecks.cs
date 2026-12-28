@@ -17,7 +17,9 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
 {
     // The genuine ordinary KP in the reviewed backup was collapsed by the
     // existing pre-runtime CollapseAreaInTransaction, with its normal guards.
-    // Six actual sections, six actual legacy groups, no S-01 area locator.
+    // Six actual legacy groups, no S-01 area locator. The distinct second
+    // selector arranges one genuine row (71154) alongside 71150 BEFORE
+    // collapsing; no numeric values, names or formula inputs are fabricated.
     private static int RunLegacyArea(EstimateView page,string cs,string nonce)
     {
         var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("actual main missing");
@@ -76,8 +78,19 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         var groups=positions.Where(r=>Area.IsSummary(Extra(r))).ToArray();
         var children=positions.Where(r=>AreaCollapsePlan.OriginalLocation(Extra(r)) is not null).ToArray();
         Need(contract.GetProperty("m2_mode").GetString()=="sys"&&groups.Length==6&&children.Length==6&&
-            groups.Select(r=>Link(r,"system_id")).Distinct().Count()==6&&systems.Select(Order).Distinct().Count()==20&&
+            groups.Select(r=>Link(r,"system_id")).Distinct().Count()==(MixedAreaRequested?5:6)&&systems.Select(Order).Distinct().Count()==20&&
             positions.Select(r=>(Link(r,"system_id"),Order(r))).Distinct().Count()==53,"exact independent legacy groups/order witness differs");
+        if(MixedAreaRequested)
+        {
+            var mixed=groups.Where(r=>Link(r,"system_id")==42959).ToArray();
+            Need(mixed.Length==2&&mixed.Select(r=>AreaCollapsePlan.ExistingKey(Extra(r))).Distinct().Count()==2&&
+                children.Where(r=>Link(r,"system_id")==42959).Select(Id).Order().SequenceEqual(new long[]{71150,71154})&&
+                children.Single(r=>Id(r)==71150).GetProperty("qty").GetDouble()==10&&
+                children.Single(r=>Id(r)==71154).GetProperty("qty").GetDouble()==1&&
+                AreaCollapsePlan.OriginalLocation(Extra(children.Single(r=>Id(r)==71150)))==(42959L,4)&&
+                AreaCollapsePlan.OriginalLocation(Extra(children.Single(r=>Id(r)==71154)))==(42959L,5),
+                "exact two distinct genuine groups/source orders absent");
+        }
         var basis=Wait(TrashCommand.CaptureOfferedAsync(cs,nonce,Floor(),Source,ObjectId),"exact legacy trash original");
         Need(basis is {HasLegacyArea:true,Sections:20,Positions:53}&&Documents().Single(d=>d.Id==Source).Positions>0,"legacy native trash original missing");
         using(var marker=new FileStream(AttemptPath,FileMode.CreateNew,FileAccess.Write))
@@ -168,7 +181,35 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             Need(SameExcept(old,now,"id","system_id","parent_id","extra_json")&&Link(now,"parent_id")== (parent.HasValue?posMap[parent.Value]:(long?)null)&&
                 Extra(now)==(raw is null?null:AreaCollapsePlan.RemapOriginalLocation(raw,systemMap)),"restored legacy raw origin/parent/native values differ");
         }
-        Console.WriteLine($"FINAL_QA_LEGACY_AREA_TRASH_RESULT source={Source} restored={restored} trash={trashId} groups=6 children=6 sections=20 positions=53 cancel_noop=true confirmed_move_restore=true raw_m2_sys_only=true journal=2");
+        if(MixedAreaRequested)
+        {
+            // Independently compare both legacy partial rank sequences on the
+            // actual before and remapped after IDs, without executing an old
+            // write on the protected runtime or replaying a receipt.
+            var nativeGroups=groups.Where(r=>Link(r,"system_id")==42959).Select(Id).ToArray();
+            var nativeRows=positions.Where(r=>Link(r,"system_id")==42959).ToArray();
+            long[][] Unfold(long first,long second,Func<long,long> physicalId)
+            {
+                var order=nativeRows.ToDictionary(Id,r=>checked((int)Order(r)));
+                var sequence=new List<long[]>();
+                foreach(var group in new[]{first,second})
+                {
+                    order.Remove(group);
+                    foreach(var child in nativeRows.Where(r=>Link(r,"parent_id")==group))
+                        order[Id(child)]=AreaCollapsePlan.OriginalLocation(Extra(child))!.Value.Order;
+                    var ranks=order.OrderBy(r=>r.Value).ThenBy(r=>physicalId(r.Key)).Select(r=>r.Key).ToArray();
+                    sequence.Add(ranks);order=ranks.Select((id,i)=>(id,i)).ToDictionary(x=>x.id,x=>x.i);
+                }
+                return sequence.ToArray();
+            }
+            foreach(var (first,second) in new[]{(nativeGroups[0],nativeGroups[1]),(nativeGroups[1],nativeGroups[0])})
+            {
+                var expected=Unfold(first,second,id=>id);var remapped=Unfold(first,second,id=>posMap[id]);
+                Need(expected[0].SequenceEqual(remapped[0])&&expected[1].SequenceEqual(remapped[1]),"actual two-family partial rank proof differs");
+            }
+            Console.WriteLine($"FINAL_QA_LEGACY_AREA_MIXED_PARTIAL old_section=42959 new_section={systemMap[42959]} old_groups={string.Join(",",nativeGroups)} both_permutations=true");
+        }
+        Console.WriteLine($"FINAL_QA_LEGACY_AREA_TRASH_RESULT source={Source} restored={restored} trash={trashId} groups=6 children=6 sections=20 positions=53 mixed={MixedAreaRequested} cancel_noop=true confirmed_move_restore=true raw_m2_sys_only=true journal=2");
         return 0;
     }
 }
