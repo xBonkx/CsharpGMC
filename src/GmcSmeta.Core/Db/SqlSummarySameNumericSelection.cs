@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
@@ -39,13 +40,31 @@ internal static class SqlSummarySameNumericSelection
         return rows;
     }
 
+    // Exact legacy Excel source provenance observed in the ordinary
+    // retained singleton role. This is not a generic non-area JSON rule:
+    // keep the original string, never parse/serialize it for a quantity edit.
+    internal static bool SourceOnlyQuantityExtra(SqlWriteValue extra)
+    {
+        if(extra.Value is not string {Length:>0 and <=4096} raw)return false;
+        try
+        {
+            using var json=JsonDocument.Parse(raw);
+            if(json.RootElement.ValueKind!=JsonValueKind.Object)return false;
+            var properties=json.RootElement.EnumerateObject();
+            return properties.MoveNext() && properties.Current.NameEquals("src") &&
+                properties.Current.Value.ValueKind==JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(properties.Current.Value.GetString()) && !properties.MoveNext();
+        }
+        catch(Exception ex) when(ex is JsonException or ArgumentException or InvalidOperationException){return false;}
+    }
+
     // Positive retained procurement is a DIFFERENT proved role, not the
     // absence witness with its predicate relaxed to "no fact". All members
     // must share the exact positive supplier ID/name, keep distinct retained
     // procurement rows, and own the real raw SQL NULL invoice witness.
     internal static CostSummaryRow[]? CompleteRetainedMembers(SqlEstimateIdentityOriginal original,CostSummaryData data,
         IReadOnlyList<long> members,string name,string unit,string supplier,
-        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> witnesses)
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> witnesses,bool sourceOnlyQuantity=false)
     {
         if(!original.EstimateCells || !SqlNoteWriteBaseline.IsIndependentNumericOwner(original.Owner) ||
             data.Origin?.ContractId!=original.Owner.ContractId || members.Count is <1 or >SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
@@ -67,9 +86,11 @@ internal static class SqlSummarySameNumericSelection
         foreach(var row in rows)
         {
             if(!original.Rows.TryGetValue(row.Id,out var raw) || raw is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false,Manual.Value:null} ||
-                original.HasChildren(row.Id) || SqlEstimateIdentityOriginal.Summary(raw) || raw.System!=row.SystemId ||
+                original.HasChildren(row.Id) || raw.System!=row.SystemId ||
                 !raw.Name.MatchesNative(row.Name) || !raw.Unit.MatchesNative(row.Unit) ||
-                raw.Extra.Value is not (null or string) || !Area.EmptyExtra(raw.Extra.Value as string) ||
+                raw.Extra.Value is not (null or string) || !Area.EmptyExtra(raw.Extra.Value as string) &&
+                    !(sourceOnlyQuantity && ids.Length==1 && SourceOnlyQuantityExtra(raw.Extra)) ||
+                SqlEstimateIdentityOriginal.Summary(raw) ||
                 EstimateStatistics.IsWorkName(row.Name) || Area.AutoArea(row.Name,row.Unit).Value is not null ||
                 row is not {Work:false,Kids:false,ComponentCost:0m,Fact:false,FactPrice:null,ProcurementIdentityKnown:true,
                     NativeComponents:{Complete:true,Count:0},NativeProcurementId:>0,NativeCostValues:{SupplierKnown:true,SupplierId:>0} cost} ||

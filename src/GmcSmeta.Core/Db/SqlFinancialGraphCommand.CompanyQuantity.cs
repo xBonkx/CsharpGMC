@@ -21,8 +21,14 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
         int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0, int lockedPositionsCount = 0, bool standaloneWorkbook = false,
         bool workbookPlanFacts = false, bool companyFamilyWorkbook = false,bool summaryQuantity=false,bool summaryWork=false,
-        bool confirmedSupplierRoots=false,bool positionWorkPrice=false)
+        bool confirmedSupplierRoots=false,bool positionWorkPrice=false,bool sameSourceOnlyExtra=false)
     {
+        // Only this one addressed retained quantity's locked point guard
+        // may pin the known original legacy Excel provenance.
+        if(sameSourceOnlyExtra && (!lockAbsence || !exactPosition || !retainedRootPlan || summaryOperands ||
+            knownChildrenCount!=0 || companyFreeFamily || rootIdentity || snapshotPositionsCount!=0 || lockedPositionsCount!=0 ||
+            standaloneWorkbook || workbookPlanFacts || companyFamilyWorkbook || confirmedSupplierRoots || positionWorkPrice))
+            throw new ArgumentException("Source metadata requires one exact locked retained quantity.");
         if(positionWorkPrice && (!lockAbsence || !exactPosition || summaryOperands || knownChildrenCount!=0))
             throw new ArgumentException("Contractual work rate requires one locked position.");
         if(confirmedSupplierRoots && (snapshotPositionsCount==0 || lockAbsence || knownChildrenCount!=0 ||
@@ -90,7 +96,8 @@ internal sealed partial class SqlFinancialGraphCommand
               AND c.stage_of IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL
               AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
               AND sy.stage_sys_src IS NULL AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
-              {(companyFamilyWorkbook ? "AND p.area_manual IS NULL" : "")}
+              {(companyFamilyWorkbook ? "AND p.area_manual IS NULL" : "")}{(sameSourceOnlyExtra?
+                "AND p.area_manual IS NULL AND DATALENGTH(p.extra_json)=DATALENGTH(@sameQtyExtra) AND CONVERT(varbinary(max),p.extra_json)=CONVERT(varbinary(max),@sameQtyExtra)":"")}
               AND NOT EXISTS(SELECT 1 FROM dbo.meta km{hold} WHERE km.[key]=
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml{hold} WHERE ml.document_id=c.id)
@@ -108,8 +115,11 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null,IReadOnlyList<long>? snapshotPositions=null,
         IReadOnlyList<long>? lockedPositions=null,bool standaloneWorkbook=false,bool workbookPlanFacts=false,
         bool companyFamilyWorkbook=false,bool summaryQuantity=false,bool summaryWork=false,
-        bool confirmedSupplierRoots=false,bool positionWorkPrice=false)
+        bool confirmedSupplierRoots=false,bool positionWorkPrice=false,string? sameSourceOnlyExtra=null)
     {
+        if(sameSourceOnlyExtra is not null && (tx.IsolationLevel!=IsolationLevel.ReadCommitted ||
+            position is not >0 || !SqlSummarySameNumericSelection.SourceOnlyQuantityExtra(SqlWriteValue.From(sameSourceOnlyExtra))))
+            throw InvalidRoot();
         if(retainedRootPlan is <=0 || knownChildren is not null && (knownChildren.Count>SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Count==0 && retainedRootPlan is null || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
             throw new SqlWriteDependencyException("Не подтверждены ID комплектующих КП.");
@@ -132,13 +142,15 @@ internal sealed partial class SqlFinancialGraphCommand
             companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue,snapshotPositionsCount:snapshotPositions?.Count??0,
             lockedPositionsCount:lockedPositions?.Count??0,standaloneWorkbook:standaloneWorkbook,workbookPlanFacts:workbookPlanFacts,
             companyFamilyWorkbook:companyFamilyWorkbook,summaryQuantity:summaryQuantity,summaryWork:summaryWork,
-            confirmedSupplierRoots:confirmedSupplierRoots,positionWorkPrice:positionWorkPrice),conn,tx);
+            confirmedSupplierRoots:confirmedSupplierRoots,positionWorkPrice:positionWorkPrice,
+            sameSourceOnlyExtra:sameSourceOnlyExtra is not null),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         if(!companyFreeFamily && !standaloneWorkbook) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
         if (summaryOperands) cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = identity.ProtocolEpoch;
         if(position is long id) cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
         if(retainedRootPlan is long plan) cmd.Parameters.Add("@retainedRootPlan",SqlDbType.BigInt).Value=plan;
+        if(sameSourceOnlyExtra is not null)cmd.Parameters.Add("@sameQtyExtra",SqlDbType.NVarChar,-1).Value=sameSourceOnlyExtra;
         if(knownChildren is not null)
             for(var i=0;i<knownChildren.Count;i++) cmd.Parameters.Add("@child"+i,SqlDbType.BigInt).Value=knownChildren[i];
         if ((snapshotPositions ?? lockedPositions) is { } selected)
@@ -540,13 +552,16 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static SqlMaterialMarkupOriginal RequireAddressedFinancialRootCurrent(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal basis,long position,long? procurement,bool includeQuantity,bool includeWork=false,bool includeWorkPrice=false,
-        bool retailPrice=false)
+        bool retailPrice=false,string? sameSourceOnlyExtra=null)
     {
         var owner=basis.Identity;
         if(!IsIndependentCompanyQuantityOwner(owner) || basis.SummaryLink is not null || position<=0 || procurement is <=0 ||
             !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw InvalidRoot();
-        using var cmd=CompanyQuantityCommand(conn,tx,owner,position,retainedRootPlan:procurement,positionWorkPrice:includeWorkPrice);
+        if(sameSourceOnlyExtra is not null && (basis.EstimateCells || !includeQuantity || includeWork || includeWorkPrice || retailPrice ||
+            procurement is not >0))throw InvalidRoot();
+        using var cmd=CompanyQuantityCommand(conn,tx,owner,position,retainedRootPlan:procurement,positionWorkPrice:includeWorkPrice,
+            sameSourceOnlyExtra:sameSourceOnlyExtra);
         // The addressed retail writer already pins this exact ordinary root's
         // membership and every incoming range. Use the same native owner
         // projection as Materials, not the КП-wide structural graph scans.
@@ -555,7 +570,7 @@ internal sealed partial class SqlFinancialGraphCommand
         using var reader=cmd.ExecuteReader();
         if(SqlSectionIdentity.ReadOwned(reader,owner.ContractId,default)!=owner || !reader.NextResult())
             throw InvalidRoot();
-        RequireIndependentCompanyRow(reader,position);
+        RequireIndependentCompanyRow(reader,position,sameSourceOnlyExtra:sameSourceOnlyExtra);
         if(!reader.NextResult())throw InvalidRoot();
         var actual=SqlMaterialMarkupOriginal.DecodePointOperand(reader,owner.ContractId,position,includeQuantity,includeWork,includeWorkPrice);
         if(reader.NextResult())throw InvalidRoot();
@@ -581,10 +596,18 @@ internal sealed partial class SqlFinancialGraphCommand
         RequireIndependentCompanyRow(reader,position,terminal:true);
     }
 
-    private static void RequireIndependentCompanyRow(DbDataReader reader,long position,bool terminal=false)
+    // The SQL predicate provides byte/length CAS; the very same locked
+    // result also independently compares the provider's raw string.
+    internal static bool SameSourceQuantityRawEquals(string expected,string? actual)=>
+        string.Equals(expected,actual,StringComparison.Ordinal);
+
+    private static void RequireIndependentCompanyRow(DbDataReader reader,long position,bool terminal=false,string? sameSourceOnlyExtra=null)
     {
         if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=position ||
-            !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget()) || reader.Read() || terminal && reader.NextResult())
+            !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget()) ||
+            sameSourceOnlyExtra is not null && (reader.FieldCount!=2 || reader.IsDBNull(1) ||
+                !SameSourceQuantityRawEquals(sameSourceOnlyExtra,reader.GetString(1))) ||
+            reader.Read() || terminal && reader.NextResult())
             throw new SqlWriteDependencyException("Строка КП изменилась или получила зависимость.");
     }
 }

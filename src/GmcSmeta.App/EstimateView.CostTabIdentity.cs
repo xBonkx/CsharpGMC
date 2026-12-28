@@ -140,6 +140,9 @@ public partial class EstimateView
         // Actual independently proved vacant native rows, never inferred
         // from the positive supplier publication or a missing witness key.
         internal CostSummaryRow[]? VacantMembers {get;init;}
+        // Nonempty legacy provenance is admitted only by the separately
+        // sealed forward retained qty route, using this exact identity.
+        internal SqlEstimateIdentityOriginal? SourceOnlyQuantityIdentity {get;init;}
     }
 
     private SummaryGroupNativeSource? CaptureSummaryGroupNativeSource(SqlEstimateIdentityOriginal original,

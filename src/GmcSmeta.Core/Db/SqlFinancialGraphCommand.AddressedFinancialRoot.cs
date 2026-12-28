@@ -16,7 +16,8 @@ internal sealed partial class SqlFinancialGraphCommand
     // or one existing unpriced procurement row. The same canonical material/sale DML and full raw map receipt are
     // reused; only the irrelevant graph-wide dependencies are removed.
     private sealed class AddressedFinancialRoot(SqlFinancialGraphOriginal basis,SqlMaterialMarkupOriginal row,string rootField,
-        decimal? markupPercent=null,bool priceFormulaKey=false,bool materialsRateFormula=false)
+        decimal? markupPercent=null,bool priceFormulaKey=false,bool materialsRateFormula=false,
+        FinancialRootSeries.SummarySourceQuantityMetadata? sameSourceQuantity=null)
     {
         internal decimal? MarkupPercent=>markupPercent;
         internal long Position=>row.PositionId;
@@ -27,6 +28,7 @@ internal sealed partial class SqlFinancialGraphCommand
         private bool WorkPrice=>rootField=="work_price";
         internal bool ExactRateKey=>WorkPrice || priceFormulaKey;
         internal bool MaterialsRateFormula=>materialsRateFormula;
+        internal FinancialRootSeries.SummarySourceQuantityMetadata? SameSourceQuantity=>sameSourceQuantity;
         internal static SqlWriteValue? Operand(SqlMaterialMarkupOriginal operand,string field)=>field switch
         {
             "qty"=>operand.Quantity,"price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,
@@ -133,7 +135,15 @@ internal sealed partial class SqlFinancialGraphCommand
                 WorkPrice && !SupportsWorkPrice(original,row) ||
                 materialsRateFormula && (original.EstimateCells || rootField is not ("price" or "purchase_price") || !priceFormulaKey) ||
                 priceFormulaKey && (rootField is not ("price" or "purchase_price") ||
-                    !original.EstimateCells && !materialsRateFormula))return false;
+                    !original.EstimateCells && !materialsRateFormula) ||
+                sameSourceQuantity is {} metadata &&
+                    (rootField!="qty" || original.EstimateCells || metadata.Owner!=original.Identity ||
+                     metadata.Nonce!=original.FixtureNonce || metadata.Row.Id!=Position ||
+                     metadata.Row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false,Manual.Value:null} ||
+                     metadata.Row.System!=row.Plan.Identity.SystemId || !metadata.Row.Name.Equals(row.Plan.Identity.Name) ||
+                     !metadata.Row.Unit.Equals(row.Plan.Identity.Unit) || !metadata.Row.Catalog.Equals(row.Plan.Identity.CatalogId) ||
+                     row.ProcurementId is not >0 || row.Fact.Value is not null ||
+                     !SqlSummarySameNumericSelection.SourceOnlyQuantityExtra(metadata.Row.Extra)))return false;
             var amount=changes.SingleOrDefault(c=>c.Target==ValueTarget);
             if(Work)
                 return row.ProcurementId is null && SupportsSummaryWork(original,Position,rootField) &&
@@ -142,7 +152,9 @@ internal sealed partial class SqlFinancialGraphCommand
                     !amount.Expected.Equals(amount.Desired) && SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,amount);
             var formula=changes.SingleOrDefault(c=>c.Target==FormulaTarget);
             if(amount is null || formula is null || Amount is not { } native || !amount.Expected.Equals(native) ||
-                !formula.Expected.Equals(row.Plan.Formulas))return false;
+                !formula.Expected.Equals(row.Plan.Formulas) ||
+                sameSourceQuantity is {} sourceMap &&
+                    (!formula.Expected.Equals(sourceMap.Row.Formulas) || !formula.Desired.Equals(sourceMap.Row.Formulas)))return false;
             if(ExactRateKey)
                 return SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,changes) &&
                     (inverse || (amount.Desired.Value is double || materialsRateFormula && rootField=="purchase_price" &&
@@ -177,6 +189,11 @@ internal sealed partial class SqlFinancialGraphCommand
             // Only a real retained row contributes an entity/fact dependency.
             if(row.ProcurementId is long plan)
                 native=native.Append(new(new(SqlWriteEntity.Procurement,plan,"cost_price"),row.Fact));
+            // Shared exact metadata dependencies, never write fields or
+            // an extra fake receipt. The existing locked native guard
+            // compares UTF-16 bytes and verifies manual-area absence.
+            if(sameSourceQuantity is {} metadata)
+                native=native.Append(P("extra_json",metadata.Row.Extra.Value)).Append(P("area_manual",null));
             if(Work)native=native.Append(P("formulas",row.Plan.Formulas.Value));
             if(WorkPrice)native=native.Append(new(new(SqlWriteEntity.Contract,id.ContractId,"smr_mode"),SqlWriteValue.From("pos")));
             // Only a calculated sale consumes the opposite work field.
@@ -213,7 +230,8 @@ internal sealed partial class SqlFinancialGraphCommand
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
         {
             var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId,includeQuantity:row.Quantity is not null,
-                includeWork:Work,includeWorkPrice:WorkPrice,retailPrice:rootField=="price");
+                includeWork:Work,includeWorkPrice:WorkPrice,retailPrice:rootField=="price",
+                sameSourceOnlyExtra:sameSourceQuantity is null?null:(string)sameSourceQuantity.Row.Extra.Value!);
             if(!MatchesNative(actual))throw InvalidRoot();
         }
 
@@ -260,7 +278,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 row.WorkCost is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_cost")],
                 row.WorkSell is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_sell")],
                 row.WorkPrice is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"work_price")]),rootField,markupPercent,
-                priceFormulaKey,materialsRateFormula);
+                priceFormulaKey,materialsRateFormula,sameSourceQuantity);
         }
     }
 }

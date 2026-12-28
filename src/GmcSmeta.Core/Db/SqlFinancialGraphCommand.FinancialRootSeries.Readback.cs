@@ -156,6 +156,7 @@ internal sealed partial class SqlFinancialGraphCommand
             command.financialRootPrevious!=previous || proof.Position!=reservation.Position || proof.Field!=reservation.Field ||
             !series.OwnsToken(reservation,latest.GetValueOrDefault(proof.Position)) ||
             !SameFinancialRootOperands(proof.Row,reservation.Before) ||
+            !ReferenceEquals(proof.SameSourceQuantity,reservation.SameSourceQuantity) ||
             operations.Contains(command.Intent.OperationId) || command.Intent.ClientSessionId!=session ||
             command.original.Identity!=displayed.Identity || command.FixtureNonce!=displayed.FixtureNonce ||
             command.Intent.ProtocolEpoch!=displayed.Identity.ProtocolEpoch || !ReferenceEquals(command.original.Graph,graph) ||

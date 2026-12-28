@@ -39,6 +39,17 @@ internal sealed partial class SqlFinancialGraphCommand
         // It carries NO generated catalog identity and can never be prepared.
         internal sealed record PendingLabelWork(SqlEstimateIdentityOriginal Source,SqlWritePreparedCommand First,Guid Session);
 
+        // One exact, already decoded legacy source-provenance row. The seal
+        // does not retain the entire identity dictionary in command history.
+        internal sealed class SummarySourceQuantityMetadata(SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal.Row row)
+        {
+            private readonly WeakReference<SqlEstimateIdentityOriginal> identity=new(source);
+            internal SqlSectionIdentity Owner {get;}=source.Owner;
+            internal string Nonce {get;}=source.Nonce;
+            internal SqlEstimateIdentityOriginal.Row Row {get;}=row;
+            internal bool IsFrom(SqlEstimateIdentityOriginal actual)=>identity.TryGetTarget(out var issued) && ReferenceEquals(issued,actual);
+        }
+
         internal sealed class Reservation
         {
             private readonly object seal;
@@ -57,13 +68,15 @@ internal sealed partial class SqlFinancialGraphCommand
             // The bound native token keeps the immutable UI token separately.
             // Previous remains the actual numeric chain, not a local label.
             internal Reservation? PendingProjection {get;}
+            internal SummarySourceQuantityMetadata? SameSourceQuantity {get;}
             internal Reservation(object seal,long position,string field,string input,SqlMaterialMarkupOriginal before,
                 SqlMaterialMarkupOriginal after,SqlWriteChange change,Reservation? previous,ConfirmedLabel? label=null,decimal? markupPercent=null,
-                bool priceFormulaKey=false,PendingLabelWork? pendingLabel=null,Reservation? pendingProjection=null)
+                bool priceFormulaKey=false,PendingLabelWork? pendingLabel=null,Reservation? pendingProjection=null,
+                SummarySourceQuantityMetadata? sameSourceQuantity=null)
             {
                 this.seal=seal;Position=position;Field=field;Input=input;Before=before;After=after;Change=change;
                 Previous=previous;Label=label;Depth=(previous?.Depth??0)+1;MarkupPercent=markupPercent;PriceFormulaKey=priceFormulaKey;
-                PendingLabel=pendingLabel;PendingProjection=pendingProjection;
+                PendingLabel=pendingLabel;PendingProjection=pendingProjection;SameSourceQuantity=sameSourceQuantity;
             }
             internal bool IssuedBy(object issuer)=>ReferenceEquals(seal,issuer);
         }
@@ -268,7 +281,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
         private SqlWriteScopePlan CreateReservationScope(Reservation reservation)=>
             new AddressedFinancialRoot(basis,reservation.Before,reservation.Field,reservation.MarkupPercent,
-                reservation.PriceFormulaKey,OwnsMaterialsRateFormula(reservation)).ReservedScope();
+                reservation.PriceFormulaKey,OwnsMaterialsRateFormula(reservation),reservation.SameSourceQuantity).ReservedScope();
 
         internal bool CanReserveIndependentNote(SqlFinancialGraphOriginal original,SqlNoteWriteBaseline note,
             IReadOnlyList<Reservation> reservations,SqlWriteScopePlan? preparedNoteScope=null)
@@ -543,6 +556,38 @@ internal sealed partial class SqlFinancialGraphCommand
             [NotNullWhen(true)] out Reservation? reservation)
         =>TryProjectCore(original,position,field,input,prior,null,out reservation);
 
+        // A newly permitted nonempty src-only Summary quantity must issue
+        // its own sealed metadata witness. Never lend the weaker generic
+        // quantity token to this role or rebase a source name from display.
+        internal bool TryProjectSummarySourceQuantity(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            long position,string input,CostSummaryRow native,SqlServerCostSummary.SummarySupplierWitness witness,
+            [NotNullWhen(true)] out Reservation? reservation)
+        {
+            reservation=null;
+            if(original.EstimateCells || !ReferenceEquals(basis,original) || !source.EstimateCells ||
+                source.Owner!=original.Identity || source.Nonce!=original.FixtureNonce ||
+                !source.Rows.TryGetValue(position,out var raw) || source.HasChildren(position) ||
+                raw is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false,Manual.Value:null} ||
+                !SqlSummarySameNumericSelection.SourceOnlyQuantityExtra(raw.Extra) ||
+                raw.Name.Value is not string name || raw.Unit.Value is not string unit ||
+                EstimateStatistics.IsWorkName(name) || Area.AutoArea(name,unit).Value is not null ||
+                !source.SummaryGroup(MaterialsMerge.IdentityKey(name,unit)).SequenceEqual([position]) ||
+                !TryProject(original,position,"qty",input,null,out var ticket) ||
+                raw.System!=ticket.Before.Plan.Identity.SystemId || !raw.Name.Equals(ticket.Before.Plan.Identity.Name) ||
+                !raw.Unit.Equals(ticket.Before.Plan.Identity.Unit) || !raw.Catalog.Equals(ticket.Before.Plan.Identity.CatalogId) ||
+                !raw.Quantity.Equals(ticket.Before.Quantity) || !raw.Formulas.Equals(ticket.Before.Plan.Formulas) ||
+                SqlSummarySamePendingMoney.RetainedQuantityLiteral(original,this,ticket,native,witness) is null)return false;
+            reservation=new(reservationSeal,position,"qty",input,ticket.Before,ticket.After,ticket.Change,null,
+                sameSourceQuantity:new(source,raw));
+            return true;
+        }
+
+        internal bool OwnsSummarySourceQuantityMetadata(SqlFinancialGraphOriginal original,Reservation ticket,SqlEstimateIdentityOriginal source)=>
+            OwnsReservation(original,ticket,null) && ticket.SameSourceQuantity is {} metadata &&
+            source.EstimateCells && source.Owner==metadata.Owner && source.Nonce==metadata.Nonce &&
+            metadata.IsFrom(source) &&
+            source.Rows.TryGetValue(ticket.Position,out var raw) && ReferenceEquals(raw,metadata.Row);
+
         internal bool TryProjectMarkup(SqlFinancialGraphOriginal original,long position,decimal percent,Reservation? prior,
             [NotNullWhen(true)] out Reservation? reservation) =>
             TryProjectCore(original,position,"work_sell",percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -561,7 +606,7 @@ internal sealed partial class SqlFinancialGraphCommand
                     string.IsNullOrWhiteSpace(input) || input.Length>32 ||
                     input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null) ||
                 prior is not null && (!prior.IssuedBy(reservationSeal) || prior.PendingLabel is not null ||
-                    prior.PendingProjection is not null || prior.Position!=position ||
+                    prior.PendingProjection is not null || prior.SameSourceQuantity is not null || prior.Position!=position ||
                     prior.Depth>=SqlWriteQueueMode.MaxPendingCommands))return false;
             // Capture/RebaseConfirmedLabel verified the original graph and
             // exact native operand; an issued same-root predecessor can only
@@ -608,7 +653,16 @@ internal sealed partial class SqlFinancialGraphCommand
         internal bool OwnsToken(Reservation reservation,Reservation? prior)=>
             reservation.IssuedBy(reservationSeal) && ReferenceEquals(reservation.Previous,prior) &&
             (prior is null || prior.IssuedBy(reservationSeal) && prior.Position==reservation.Position) &&
-            CanReserve(basis,reservation.Position,reservation.Field);
+            CanReserve(basis,reservation.Position,reservation.Field) &&
+            (reservation.SameSourceQuantity is not {} metadata ||
+                !basis.EstimateCells && reservation is {Field:"qty",Previous:null,Label:null,PendingLabel:null,PendingProjection:null,
+                    MarkupPercent:null,PriceFormulaKey:false} && metadata.Owner==basis.Identity && metadata.Nonce==basis.FixtureNonce &&
+                metadata.Row.Id==reservation.Position && reservation.Before.ProcurementId is >0 &&
+                reservation.After.ProcurementId==reservation.Before.ProcurementId &&
+                reservation.Before.Fact.Value is null && reservation.After.Fact.Value is null &&
+                metadata.Row.Quantity.Equals(reservation.Before.Quantity) &&
+                metadata.Row.Formulas.Equals(reservation.Before.Plan.Formulas) &&
+                metadata.Row.Formulas.Equals(reservation.After.Plan.Formulas));
 
         // Historical callers still use the same path; actual confirmed
         // predecessor supplies the exact current reservation for that row.
@@ -656,7 +710,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 !SameFinancialRootOperands(row,reservation.Before,requireWorkPrice:field=="work_price") ||
                 !current.Graph.Cells[reservation.Change.Target].Equals(reservation.Change.Expected))throw InvalidRoot();
             var proof=new AddressedFinancialRoot(current,row,field,reservation.MarkupPercent,reservation.PriceFormulaKey,
-                OwnsMaterialsRateFormula(reservation));
+                OwnsMaterialsRateFormula(reservation),reservation.SameSourceQuantity);
             var command=field=="qty"?CreateGraphRootQuantity(current,position,reservation.Input,operation,session,addressedFinancialRoot:proof):
                 AddressedFinancialRoot.IsWorkField(field)?CreateSummaryWorkCore(current,position,field,reservation.Input,operation,session,proof):
                 CreateCellsCore(current,field,new Dictionary<long,string>{{position,reservation.Input}},operation,session,
@@ -676,6 +730,7 @@ internal sealed partial class SqlFinancialGraphCommand
             command.financialRootReservation is { } actual && OwnsToken(actual,actual.Previous) &&
             proof.ExactRateKey==(actual.PriceFormulaKey || field=="work_price") &&
             proof.MaterialsRateFormula==OwnsMaterialsRateFormula(actual) &&
+            ReferenceEquals(proof.SameSourceQuantity,actual.SameSourceQuantity) &&
             (reservation is null || ReferenceEquals(actual,reservation)) &&
             ReferenceEquals(command.financialRootLatest?.GetValueOrDefault(position),actual);
 

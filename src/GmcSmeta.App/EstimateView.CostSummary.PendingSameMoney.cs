@@ -81,6 +81,7 @@ public partial class EstimateView
                 var live=held.RetainedSuppliers is null?SummarySameVacantNumericSource(row,singleton:i!=0,slot.Field):
                     SummarySameRetainedNumericSource(row,singleton:i!=0,slot.Field);
                 if(live is null || !ReferenceEquals(live.RetainedSuppliers,held.RetainedSuppliers) ||
+                    !ReferenceEquals(live.SourceOnlyQuantityIdentity,held.SourceOnlyQuantityIdentity) ||
                     ForwardSameMoneyRows(live,basis,slot.MemberIds) is not {} liveMembers ||
                     !heldMembers.SequenceEqual(liveMembers,ReferenceEqualityComparer.Instance))return null;
                 forwardRoles[i]=held;forwardRows![i]=heldMembers;

@@ -34,6 +34,15 @@ public sealed class SummarySameRetainedNumericSelectionTests
             new(){{17,wa},{18,second},{19,wc}};
         Assert.Same(sa,Select(original,data,[17,18])![0]);Assert.Same(sb,Select(original,data,[17,18])![1]);
         Assert.Same(sc,Assert.Single(Select(original,data,[19],name:"Valve",supplier:"B")!));
+        var legacy=Original(a,b,c with {Extra=V("{\"src\":\"source\"}")});
+        Assert.Null(Select(legacy,data,[19],name:"Valve",supplier:"B"));
+        Assert.Same(sc,Assert.Single(SqlSummarySameNumericSelection.CompleteRetainedMembers(
+            legacy,data,[19],"Valve","pcs","B",map,sourceOnlyQuantity:true)!));
+        var mergedLegacy=Original(a with {Extra=V("{\"src\":\"source\"}")},b,c);
+        Assert.Null(SqlSummarySameNumericSelection.CompleteRetainedMembers(
+            mergedLegacy,data,[17,18],"Panel","pcs","A",map,sourceOnlyQuantity:true));
+        Assert.Null(SqlSummarySameNumericSelection.CompleteRetainedMembers(
+            Original(a,b,c with {Extra=V("{\"src\":\"source\",\"m2\":null}")}),data,[19],"Valve","pcs","B",map,sourceOnlyQuantity:true));
         Assert.True(SqlSummarySameNumericSelection.DisjointRetainedProcurements(map,[17,18],19,73));
         Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(map,[17,19],19,73));
         Assert.False(SqlSummarySameNumericSelection.DisjointRetainedProcurements(map,[17,17],19,73));
