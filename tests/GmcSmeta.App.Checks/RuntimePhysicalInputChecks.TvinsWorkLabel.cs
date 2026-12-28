@@ -16,8 +16,10 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// Native work + physical label on one row. The second slot intentionally
-// requires real ACK (not the whole readback). Separate consumed fixtures.
+// Native Work -> physical label on one row before the first ACK. A5
+// proves the prepared command while a real independent SQL row lock is held;
+// A6 proves both local reservations before opening Work preparation. No fake
+// receipts or new writer. Both wait for native J2 and two own inverse J4.
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TvinsWorkLabelFlag="GMC_INPUT_TVINS_WORK_LABEL";
@@ -34,14 +36,14 @@ internal static partial class RuntimePhysicalInputChecks
         var mode=Env(TvinsWorkLabelFlag);
         var db=mode switch
         {
-            // A/B, A2/B2 and A3/B3 were consumed. Never reopen those
-            // databases, even if a marker was removed. A4/B4 are fresh.
-            "work-first"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelA4",
-            "label-first"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelB4",
+            // All A/B through A4/B4 were consumed; never reopen them.
+            "work-first-held"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelA5",
+            "work-first-unprepared"=>"GmcSmetaPilot_TxMeasure_20261228WorkLabelA6",
             _=>throw new InvalidOperationException("WORK_LABEL exact reviewed mode required.")
         };
-        bool workFirst=mode=="work-first";
-        string workField=workFirst?"work_cost":"work_sell",labelField=workFirst?"name":"unit";
+        const bool workFirst=true;
+        bool waitPrepared=mode=="work-first-held";
+        string workField=waitPrepared?"work_cost":"work_sell",labelField=waitPrepared?"name":"unit";
         const long id=WorkLabelRow;
         string phase="manifest";
         void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("TVINS_WORK_LABEL "+why);}
@@ -186,8 +188,8 @@ internal static partial class RuntimePhysicalInputChecks
                 expectedRow.WCost==byReceipt.WCost&&expectedRow.WSell==byReceipt.WSell&&
                 expectedRow.UWcost==byReceipt.UWcost&&expectedRow.UWsell==byReceipt.UWsell&&
                 expectedRow.MCost==originalRow.MCost&&expectedRow.MSell==originalRow.MSell&&
-                expectedRow.WCost==(workFirst?Money.Amount(originalRow.Qty,desiredRate,MidpointRounding.ToEven):originalRow.WCost)&&
-                expectedRow.WSell==(workFirst?originalRow.WSell:Money.Amount(originalRow.Qty,desiredRate,MidpointRounding.ToEven)),
+                expectedRow.WCost==(workField=="work_cost"?Money.Amount(originalRow.Qty,desiredRate,MidpointRounding.ToEven):originalRow.WCost)&&
+                expectedRow.WSell==(workField=="work_sell"?Money.Amount(originalRow.Qty,desiredRate,MidpointRounding.ToEven):originalRow.WSell),
                 "independent row arithmetic/display oracle mismatch before gesture");
             var beforeAmounts=CostSummaryAmounts.Calculate(data);var afterAmounts=CostSummaryAmounts.Calculate(preview);
             string[] MoneyTexts(decimal mc,decimal ms,decimal wc,decimal ws,decimal otherCost=0m,decimal otherSell=0m)=>
@@ -332,114 +334,115 @@ internal static partial class RuntimePhysicalInputChecks
                 return sample.Committed;
             }
 
-            phase="consume on first real gesture";
-            using(var stream=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {JsonSerializer.Serialize(stream,new{db,guid,epoch,deployment,document,id,mode,session,StartedUtc=DateTime.UtcNow});stream.Flush(true);}
-            Window.GetWindow(page)?.Activate();
-            Sample first=workFirst?work:label,second=workFirst?label:work;
-            phase="actual first gesture";
-            Need(Edit(first,()=>{}),"first actual gesture refused: "+first.Reason);
-            var timing=Stopwatch.StartNew();
-            bool firstPaint=Paint("first_before_ack",workFirst,!workFirst);
-            Console.WriteLine($"TVINS_WORK_LABEL_FIRST mode={mode} first_enter_ms={first.EnterMs:F2} first_immediate={firstPaint} pending={S("_scopedWritePending")} confirmed={History().Length}");
-            phase="natural company ACK fence";
-            // Current company preparation AND receipt collection are posted at
-            // Background. An endlessly reposted Input poll starves them (A/B
-            // consumed J0). Observe operation completion instead, with only
-            // one timeout tick. The natural collector queues its own Background
-            // refresh; exit this frame immediately BEFORE that next operation.
-            bool Fence()
+            bool firstPaint=false,pairPaint=false,secondGesture=false,preAckAtEditor=false,exactHeldPrefix=false;
+            double firstToNext=double.NaN,preparedWaitMs=double.NaN;
+            phase="actual independent SQL row lock";
+            using(var lockConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
+            using(var tx=lockConn.BeginTransaction(IsolationLevel.Serializable))
             {
-                if(Unsafe()||S("_scopedWritePending") is not false||S("_saveAwaitingReadback") is not true||
-                    S("_refreshing") is not false||S("_reloadCancellation") is not null||
-                    S("_scopedCellBurst") is not {} owner||Member(owner,"Running") is not false||
-                    Member(owner,"Accepted") is not IList {Count:1} accepted||accepted[0] is not {} item||
-                    Member(item,"Completion") is not Task<ContractCellSaveQueue.Receipt> {IsCompletedSuccessfully:true} completion||
-                    Member(item,"ConfirmedReceipt") is not SqlWriteReceipt confirmed||
-                    Member(item,"Command") is not SqlWritePreparedCommand command||
-                    S("_scopedQueue") is not ContractCellSaveQueue {PendingCount:0,Blocked:false}||
-                    !ReferenceEquals(completion.Result.ScopedResult?.Receipt,confirmed))return false;
-                var history=History();
-                return history.Length==1&&History(false).Length==0&&ReferenceEquals(history[0].Command,command)&&
-                    ReferenceEquals(history[0].Result.Receipt,confirmed)&&!history[0].Result.AlreadyRecorded&&
-                    SqlWriteReceipt.IsConfirmed(session,command.Intent,history[0].Result)&&
-                    confirmed.Changes is [var actual]&&actual.Target==Target(first.Slot.Field)&&
-                    actual.Before.Equals(workFirst?beforeWork:labelBefore)&&actual.After.Equals(workFirst?workAfter:labelAfter)&&
-                    (workFirst?command.Adapter is SqlFinancialGraphCommand number&&number.OwnFinancialRootValue(confirmed,session)==actual:
-                        command.Adapter is SqlEstimateIdentityCommand {RequiresCompanyAbsentProcurement:true}&&confirmed.GeneratedIdentity is not null);
-            }
-            var dispatcher=page.Dispatcher;
-            var frame=new DispatcherFrame();
-            bool found=Fence(),timedOut=false;
-            var timeout=new DispatcherTimer(DispatcherPriority.Input,dispatcher){Interval=TimeSpan.FromSeconds(15)};
-            void AfterOperation(object? sender,DispatcherHookEventArgs args)
-            {
-                // All evidence belongs to the actual owning Dispatcher.
-                if(!dispatcher.CheckAccess())return;
-                if((found=Fence())||Unsafe())frame.Continue=false;
-            }
-            void OnTimeout(object? sender,EventArgs args)
-            {
-                timeout.Stop();timedOut=true;frame.Continue=false;
-            }
-            if(!found)
-            {
-                dispatcher.Hooks.OperationCompleted+=AfterOperation;timeout.Tick+=OnTimeout;
-                try{timeout.Start();Dispatcher.PushFrame(frame);}
-                finally{timeout.Stop();timeout.Tick-=OnTimeout;dispatcher.Hooks.OperationCompleted-=AfterOperation;}
-            }
-            Need(found&&!timedOut&&Fence(),$"native company ACK fence not reached: confirmed={History().Length},pending={S("_scopedWritePending")},await_read={S("_saveAwaitingReadback")},refresh={S("_refreshing")},reader={S("_reloadCancellation") is not null}; no replay");
-            double ackMs=timing.Elapsed.TotalMilliseconds;
-            phase="actual acknowledged readback fence";
-            var (read,reload)=ScopedEnterHarness.HoldConfirmedReadback(page);
-            try
-            {
-                var heldBoundaryMs=timing.Elapsed.TotalMilliseconds;
-                var burst=S("_scopedCellBurst");var queue=S("_scopedQueue");
-                Need(!Unsafe()&&History().Length==1&&burst is not null&&queue is ContractCellSaveQueue {Blocked:false}&&S("_inputReadback") is not null&&!read.IsCancellationRequested,
-                    "real first ACK/readback pending");
-                // BeginningEdit legitimately retires this reader before
-                // editorReady. Prove it live at the offer, then canceled at
-                // actual editor, not falsely require it to survive BeginEdit.
-                bool heldAtOffer=!read.IsCancellationRequested&&ReferenceEquals(S("_reloadCancellation"),read)&&S("_inputReadback") is not null;
-                Need(heldAtOffer,"exact first own read active before second gesture");
-                double nextMs=double.NaN;bool ackAtEditor=false,canceledAtEditor=false;
-                phase="actual second gesture";
-                bool secondGesture=Edit(second,()=>{nextMs=timing.Elapsed.TotalMilliseconds;ackAtEditor=History().Length==1;
-                    canceledAtEditor=read.IsCancellationRequested&&!ReferenceEquals(S("_reloadCancellation"),read);});
-                bool pairPaint=secondGesture&&Paint("pair_before_second_ack",true,true);
-                Console.WriteLine($"TVINS_WORK_LABEL_GESTURES mode={mode} first_enter_ms={first.EnterMs:F2} first_to_ack_fence_ms={ackMs:F2} ack_to_read_boundary_ms={heldBoundaryMs-ackMs:F2} first_to_next_editor_ms={nextMs:F2} second_enter_ms={second.EnterMs:F2} first_immediate={firstPaint} pair_immediate={pairPaint} second={secondGesture} reason={second.Reason} ack_at_editor={ackAtEditor} held_at_offer={heldAtOffer} canceled_at_editor={canceledAtEditor} pre_ack_claim=False");
-                Need(secondGesture&&ackAtEditor&&heldAtOffer&&canceledAtEditor&&read.IsCancellationRequested&&
-                    ReferenceEquals(burst,S("_scopedCellBurst"))&&ReferenceEquals(queue,S("_scopedQueue"))&&
-                    Member(burst!,"FinancialReservations") is IList {Count:1}&&Member(burst!,"FinancialTextReservations") is IDictionary {Count:1},
-                    "second actual editor / exact same FIFO / cancellation missing; no replay");
-                phase="authoritative terminal";
-                Program.PumpUntil(()=>reload.IsCompleted,"obsolete held work-label reader");reload.GetAwaiter().GetResult();
-                Wait(Idle,"actual pair settled");
-                Need(History().Length==2&&History(false).Length==0,"exact two own forward receipts");
-                Receipt(History()[0],workFirst,true);Receipt(History()[1],!workFirst,true);
-                NativeImage();bool forwardPaint=Paint("terminal_forward",true,true);
-                bool undoPaint=true;
-                phase="own actual Undo";
-                for(int count=1;count>=0;count--)
+                try
                 {
-                    Need(!Unsafe()&&page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"own Undo unavailable");
-                    CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
-                    Wait(()=>Idle()&&History().Length==count&&History(false).Length==2-count,"own authoritative Undo");
-                    Receipt(History(false)[^1],count==1?!workFirst:workFirst,false);
-                    NativeImage();undoPaint&=Paint("terminal_undo_"+(2-count),count==1&&workFirst,count==1&&!workFirst);
+                    using(var lockRow=new SqlCommand("""
+                        SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK,ROWLOCK)
+                        JOIN dbo.systems sy ON sy.id=p.system_id
+                        WHERE p.id=@id AND sy.contract_id=@doc AND p.system_id=@sys
+                        AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.work_cost IS NULL AND p.work_sell IS NULL
+                        AND NOT EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id=@id);
+                        """,lockConn,tx){CommandTimeout=5})
+                    {
+                        lockRow.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+                        lockRow.Parameters.Add("@doc",SqlDbType.Int).Value=document;
+                        lockRow.Parameters.Add("@sys",SqlDbType.BigInt).Value=stored.System;
+                        Need(Convert.ToInt64(lockRow.ExecuteScalar(),CultureInfo.InvariantCulture)==id,"reviewed root lock absent");
+                    }
+                    phase="consume on first real gesture";
+                    using(var stream=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    {JsonSerializer.Serialize(stream,new{db,guid,epoch,deployment,document,id,mode,session,StartedUtc=DateTime.UtcNow});stream.Flush(true);}
+                    Window.GetWindow(page)?.Activate();
+                    phase="actual first Work gesture";
+                    Need(Edit(work,()=>{}),"first actual Work gesture refused: "+work.Reason);
+                    var timing=Stopwatch.StartNew();
+                    firstPaint=Paint("first_before_ack",true,false);
+                    var burst=S("_scopedCellBurst");var queue=S("_scopedQueue");
+                    Need(burst is not null&&queue is ContractCellSaveQueue {Blocked:false}&&
+                        Member(burst,"FinancialReservations") is List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation> {Count:1}&&
+                        Member(burst,"FinancialTextReservations") is IDictionary {Count:0},"first actual sealed Work reservation missing");
+                    var ticket=((List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>)Member(burst!,"FinancialReservations")!)[0];
+                    int AcceptedCount()=>Member(burst!,"Accepted") is IList list?list.Count:-1;
+                    // Work is not just visually pending. Its bound queue slot
+                    // (A5) must be incomplete while this independent SQL lock
+                    // is still held; A6 instead proves it is still UNPREPARED.
+                    bool Prefix(bool requirePrepared,bool labelReserved)
+                    {
+                        if(Unsafe()||History().Length!=0||History(false).Length!=0||
+                            !ReferenceEquals(burst,S("_scopedCellBurst"))||!ReferenceEquals(queue,S("_scopedQueue"))||
+                            !ReferenceEquals(tabBasis,Member(burst!,"FinancialRootBasis"))||S("_scopedWritePending") is not true||
+                            Member(burst!,"Running") is not true||
+                            Member(burst!,"CompanyRows") is not HashSet<long> roots||!roots.SetEquals([id])||
+                            Member(burst!,"FinancialReservations") is not List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation> {Count:1} money||
+                            !ReferenceEquals(money[0],ticket)||!series!.OwnsReservation(original!,ticket,null)||
+                            ticket.Position!=id||ticket.Field!=workField||ticket.Change.Target!=Target(workField)||
+                            !ticket.Change.Expected.Equals(beforeWork)||!ticket.Change.Desired.Equals(workAfter)||
+                            Member(burst!,"FinancialTextReservations") is not Dictionary<(long Id,string Field),(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)> labels||
+                            labels.Count!=(labelReserved?1:0)||Member(burst!,"Accepted") is not IList entries)return false;
+                        if(labelReserved &&
+                            (!labels.TryGetValue((id,labelField),out var reserved)||reserved.Original is not null||
+                             reserved.Command.Adapter is not SqlEstimateIdentityCommand text||
+                             !text.RequiresCompanyAbsentProcurement||!ReferenceEquals(reserved.Command.Intent,text.Intent)||
+                             !text.MatchesCompanyFinancialRootText(identity,id,labelField)||
+                             reserved.Command.Intent.ClientSessionId!=session||
+                             reserved.Command.Intent.Changes is not [var delta]||delta.Target!=Target(labelField)||
+                             !delta.Expected.Equals(labelBefore)||!delta.Desired.Equals(labelAfter)))return false;
+                        if(!requirePrepared)return entries.Count==0&&
+                            Member(burst!,"Pending") is HashSet<(long Id,string Field)> pending&&pending.Contains((id,workField));
+                        return entries is [var first]&&first is not null&&Member(first,"Command") is SqlWritePreparedCommand command&&
+                            command.Adapter is SqlFinancialGraphCommand number&&series.OwnsCommand(number,original!,id,workField,ticket)&&
+                            Member(first,"Completion") is Task<ContractCellSaveQueue.Receipt> {IsCompleted:false}&&
+                            Member(first,"ConfirmedReceipt") is null&&queue is ContractCellSaveQueue {PendingCount:>0,Blocked:false};
+                    }
+                    if(waitPrepared)
+                    {
+                        phase="natural first prepared slot under held SQL";
+                        var preparedTimer=Stopwatch.StartNew();
+                        // Program's timed Background pump does not starve
+                        // company kickoff. Do not wait for, or fake, SQL ACK.
+                        Program.PumpUntil(()=>Unsafe()||AcceptedCount()==1||preparedTimer.Elapsed>TimeSpan.FromSeconds(5),
+                            "first real Work command prepared while row locked");
+                        preparedWaitMs=timing.Elapsed.TotalMilliseconds;
+                    }
+                    else preparedWaitMs=0;
+                    bool atOffer=Prefix(waitPrepared,false);
+                    Need(atOffer,"wrong first held/unprepared prefix; no second gesture");
+                    phase="actual pre-ACK label gesture";
+                    secondGesture=Edit(label,()=>{firstToNext=timing.Elapsed.TotalMilliseconds;
+                        preAckAtEditor=Prefix(waitPrepared,false);});
+                    pairPaint=secondGesture&&Paint("pair_before_first_ack",true,true);
+                    exactHeldPrefix=secondGesture&&atOffer&&preAckAtEditor&&Prefix(waitPrepared,true);
+                    Console.WriteLine($"TVINS_WORK_LABEL_PREACK mode={mode} first_enter_ms={work.EnterMs:F2} first_to_prepared_offer_ms={preparedWaitMs:F2} first_to_next_editor_ms={firstToNext:F2} second_enter_ms={label.EnterMs:F2} first_immediate={firstPaint} pair_immediate={pairPaint} pre_ack_at_editor={preAckAtEditor} held_prefix_exact={exactHeldPrefix} submitted={AcceptedCount()} confirmed={History().Length} second={secondGesture} reason={label.Reason}");
                 }
-                bool pass=firstPaint&&pairPaint&&forwardPaint&&undoPaint&&operations.Count==4;
-                Console.WriteLine($"TVINS_WORK_LABEL_RESULT mode={mode} paired=true own_receipts={operations.Count} own_undo=2 exact_native_restore=true first_paint={firstPaint} pair_paint={pairPaint} forward_paint={forwardPaint} undo_paint={undoPaint} pre_ack_claim=False pass={pass}");
-                return pass?0:1;
+                finally{tx.Rollback();} // release only test's exact independent lock
             }
-            finally
+            // Paint or observed timing mismatch must remain RED, but cannot
+            // discard an accepted command or prevent safe own Undo.
+            phase="authoritative terminal";
+            Need(secondGesture,"second actual editor/commit refused, no replay");
+            Wait(Idle,"actual pair settled after independent SQL lock release");
+            Need(History().Length==2&&History(false).Length==0,"exact two own forward receipts");
+            Receipt(History()[0],true,true);Receipt(History()[1],false,true);
+            NativeImage();bool forwardPaint=Paint("terminal_forward",true,true);
+            bool undoPaint=true;
+            phase="own actual Undo";
+            for(int count=1;count>=0;count--)
             {
-                // Refusal must not leave the test-only paused reader alive.
-                // Abandon only this pause; never replay a cell edit.
-                if(!reload.IsCompleted&&!read.IsCancellationRequested)read.Cancel();
-                Program.PumpUntil(()=>reload.IsCompleted,"release test-only reader pause");
+                Need(!Unsafe()&&page.FindName("UndoButton") is Button {IsEnabled:true,IsVisible:true},"own Undo unavailable");
+                CostTabToolbarChecks.Click((Button)page.FindName("UndoButton"));
+                Wait(()=>Idle()&&History().Length==count&&History(false).Length==2-count,"own authoritative Undo");
+                Receipt(History(false)[^1],count==0,false);
+                NativeImage();undoPaint&=Paint("terminal_undo_"+(2-count),count==1,false);
             }
+            bool pass=exactHeldPrefix&&firstPaint&&pairPaint&&forwardPaint&&undoPaint&&operations.Count==4;
+            Console.WriteLine($"TVINS_WORK_LABEL_RESULT mode={mode} paired=true own_receipts={operations.Count} own_undo=2 exact_native_restore=true first_paint={firstPaint} pair_paint={pairPaint} forward_paint={forwardPaint} undo_paint={undoPaint} pre_ack_claim={exactHeldPrefix} pass={pass}");
+            return pass?0:1;
         }
         catch(Exception ex)
         {

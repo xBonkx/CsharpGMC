@@ -318,6 +318,52 @@ internal sealed partial class SqlFinancialGraphCommand
             catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or OverflowException){return false;}
         }
 
+        // A single literal Work reservation changes neither native identity,
+        // quantity nor map. Its original label intent can be reserved before
+        // ACK, but may enter the native FIFO only through the confirmed check
+        // below. No provisional catalog ID or numeric receipt is synthesized.
+        internal bool CanReservePendingWorkBeforeLabel(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            long id,string field,Reservation ticket,Guid session,SqlWritePreparedCommand? label=null)
+        {
+            if(session==Guid.Empty || field is not ("name" or "unit") || ticket.Position!=id ||
+                ticket.Field is not ("work_cost" or "work_sell") || ticket.Previous is not null ||
+                ticket.Label is not null || ticket.MarkupPercent.HasValue || ticket.PriceFormulaKey ||
+                !OwnsReservation(original,ticket,null) || !MatchesIdentityOriginal(original,source,id,field) ||
+                ticket.Before is not {ProcurementId:null,Fact.Value:null,Quantity:not null,WorkCost:not null,WorkSell:not null} ||
+                !SameFinancialRootOperands(ticket.Before,roots[id].Row) ||
+                !SameFinancialRootOperands(ticket.Before,ticket.After with {WorkCost=ticket.Before.WorkCost,WorkSell=ticket.Before.WorkSell}) ||
+                (ticket.Field=="work_cost" ? !Equals(ticket.Before.WorkSell,ticket.After.WorkSell) :
+                    !Equals(ticket.Before.WorkCost,ticket.After.WorkCost)) ||
+                !ticket.Change.Expected.Equals(AddressedFinancialRoot.Operand(ticket.Before,ticket.Field)) ||
+                !ticket.Change.Desired.Equals(AddressedFinancialRoot.Operand(ticket.After,ticket.Field)) ||
+                ticket.Change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,id,ticket.Field) ||
+                ticket.Change.Desired.Value is not double amount || !double.IsFinite(amount) ||
+                ticket.Change.Expected.Equals(ticket.Change.Desired))return false;
+            if(label is null)return true;
+            return label.Adapter is SqlEstimateIdentityCommand text && ReferenceEquals(label.Intent,text.Intent) &&
+                label.Intent.ClientSessionId==session && label.Intent.ProtocolEpoch==source.Owner.ProtocolEpoch &&
+                label.FixtureNonce==source.Nonce && label.Intent.AtomicGroupId is null &&
+                text.MatchesCompanyFinancialRootText(source,id,field) && MatchesIdentityCommandRole(original,id,text) &&
+                ReservationScope(original,ticket) is {} scope &&
+                SqlEstimateIdentityCommand.PendingWorkBeforeTextScopes(scope,label.DomainScope,source,id,field);
+        }
+
+        // Even when the label was accepted before Work was prepared, its
+        // actual SQL ticket must wait for the real positive predecessor.
+        // Confirm that the complete detached identity is EXACTLY the native
+        // before-image used to prepare the label; no stale map/catalog rebase.
+        internal bool CanSubmitPendingWorkBeforeLabel(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            long id,string field,Reservation ticket,SqlWritePreparedCommand first,SqlWriteExecutionResult? result,
+            SqlWritePreparedCommand label,Guid session) =>
+            CanReservePendingWorkBeforeLabel(original,source,id,field,ticket,session,label) &&
+            first.Adapter is SqlFinancialGraphCommand number && ReferenceEquals(first.Intent,number.Intent) &&
+            first.Intent.OperationId!=label.Intent.OperationId && OwnsCommand(number,original,id,ticket.Field,ticket) &&
+            SqlWriteReceipt.IsConfirmed(session,first.Intent,result) && OwnsReceipt(number,result!.Receipt!,session) &&
+            ReservationScope(original,ticket) is {} scope && scope.Requests.SequenceEqual(first.DomainScope.Requests) &&
+            ConfirmedIdentityAfterNumber(original,source,id,number,result.Receipt!,session) is {} detached &&
+            detached==source.Rows[id] &&
+            SqlEstimateIdentityCommand.SameRootFinancialIdentityScopes(source,first,label,id,field,labelFirst:false);
+
         // The text writer receives only the exact terminal native amount/raw
         // map of the already acknowledged financial command. Other identity
         // values, owner and catalog remain the original physical witness.

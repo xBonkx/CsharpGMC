@@ -575,7 +575,8 @@ public partial class EstimateView
                 adopted.Accepted.All(a=>!a.Completion.IsCompleted && a.ConfirmedReceipt is null)))) return null;
         var groupLane = _scopedCellBurst?.GroupLane;
         var inlineGroupPrice=(inline || probeReadback && !row.IsGroup && _scopedCellBurst?.FinancialRootBasis is not null && _materialsMode=="same") &&
-            (row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not null || groupLane?.Mode=="materials") && field is ("price" or "purchase_price");
+            (row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not null || groupLane?.Mode=="materials") && field is ("price" or "purchase_price") ||
+            (inline || probeReadback) && CompanyMaterialsGroupQuantityCandidate(row,field);
         if(inlineGroupPrice)groupPrice??=new();
         var typedGroup=inlineGroupPrice && MaterialsGroupPriceAvailable(row,field,groupPrice,readingOwn:probeReadback && _inputReadback is not null);
         if(groupLane is not null && !typedGroup || row.IsGroup && inlineGroupPrice && (_doc.CompanyId is >0 || _materialsMode=="sup_same") && !typedGroup)return null;
@@ -1274,7 +1275,8 @@ public partial class EstimateView
             }
             return true;
         }
-        var groupPrice=(row.IsGroup || editor.GroupPriceHandoff) && editor.Field is ("price" or "purchase_price") ? new MaterialsGroupPriceProbe() : null;
+        var groupPrice=(row.IsGroup || editor.GroupPriceHandoff) &&
+            (editor.Field is ("price" or "purchase_price") || editor.Field=="qty" && editor.GroupPriceHandoff) ? new MaterialsGroupPriceProbe() : null;
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
             // A reused row, cursor or native basis cannot confer ownership of a different visit or snapshot.
@@ -3127,7 +3129,9 @@ public partial class EstimateView
             // group availability check in ScopedMaterialsTargets. The first
             // ordinary group must prove the same typed route explicitly.
             var groupHandoff=field is ("price" or "purchase_price") &&
-                (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field));
+                (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field)) ||
+                field=="qty" && groupPrice is {Available:true,CompanyPhysicalCell:not null,StandaloneCompanyPhysical:false} &&
+                CompanyMaterialsGroupQuantityCandidate(scopedRow,field);
             var priorGroup=groupHandoff && groupPrice?.Key is {} groupKey && _scopedCellBurst?.GroupLane is {Mode:"materials"} groupLane
                 ? groupLane.Reservations.LastOrDefault(r=>r.Key==groupKey && ReferenceEquals(r.Row,scopedRow) &&
                     r.Field==field && r.MemberIds.SequenceEqual(ids) && r.OrderedMaterialRate) : null;

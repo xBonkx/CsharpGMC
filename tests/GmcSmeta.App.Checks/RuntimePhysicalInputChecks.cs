@@ -270,6 +270,8 @@ internal static partial class RuntimePhysicalInputChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable(MaterialsSameGroupQtyFlag) is {Length:>0})
+            return RunMaterialsSameGroupQty(page,connection,nonce,document);
         var chaos=ReadChaosSeed();
         var rowPrices=ReadPriceSeriesFixture(connection,nonce,document);
         bool verifiedCampaign=chaos.HasValue||rowPrices is not null;
@@ -356,6 +358,8 @@ internal static partial class RuntimePhysicalInputChecks
             return RunFinalQaMaterialsViewDeferred(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(SummarySameSingletonQaFlag) is {Length:>0})
             return RunSummarySameSingletonQa(page,connection,nonce,document);
+        if(Environment.GetEnvironmentVariable(SummarySameSingletonHeldQaFlag) is {Length:>0})
+            return RunSummarySameSingletonHeldQa(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(TvinsWorkLabelFlag) is {Length:>0})
             return RunTvinsWorkLabel(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable(FinalQaTvinsChaosFlag) is {Length:>0})
