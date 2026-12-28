@@ -5,6 +5,8 @@ using System.Text.Json;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using GmcSmeta.Core.Db;
 using GmcSmeta.App;
 using GmcSmeta.Core.Domain;
@@ -160,13 +162,14 @@ internal static class S01OrderIssueDocumentChecks
         }
     }
 
-    // Materialize the real OrdersWindow and its template binding without
-    // showing the window or opening SQL. The same binding and callbacks are
+    // Materialize the real OrdersWindow and mount its controls without
+    // showing the OrdersWindow or opening SQL. The same binding and callbacks are
     // used after real snapshot/readback; native writing has separate checks.
     private static void CheckScopedOrderControls()
     {
         var app = Program.CreateApplication();
         OrdersWindow? window = null;
+        Window? host = null;
         try
         {
             window = new OrdersWindow("", 7, 11);
@@ -178,6 +181,9 @@ internal static class S01OrderIssueDocumentChecks
             var make = (Button)target.FindName("MakeButton");
             var templates = (ItemsControl)target.FindName("TemplateList");
             var preview = (TextBlock)target.FindName("InflectionPreview");
+            var contractBox = (TextBox)target.FindName("ContractBox");
+            var siteBox = (TextBox)target.FindName("SiteBox");
+            var content = (UIElement)target.FindName("OrderContent");
             var nonce = Guid.NewGuid().ToString("N");
             var epoch = Guid.NewGuid();
             var site = Site();
@@ -202,32 +208,50 @@ internal static class S01OrderIssueDocumentChecks
             Call("UpdateScopedControls");
             Check(!make.IsEnabled && ReferenceEquals(personBox.SelectedItem, person), "all_saved_templates_off_disables_make");
 
-            var check = (CheckBox)templates.ItemTemplate.LoadContent();
-            check.DataContext = first;
-            var binding = check.GetBindingExpression(CheckBox.IsCheckedProperty)!;
-            binding.UpdateTarget();
-            Check(check.IsChecked == false, "actual_template_binding_reads_disabled_preference");
-            void SelectTemplate(bool selected)
+            // First distinguish actual model notification from binding behavior.
+            first.Checked = true;
+            Check(make.IsEnabled, "template_model_change_enables_issue");
+            first.Checked = false;
+            Check(!make.IsEnabled, "last_template_model_change_disables_issue");
+
+            // Mount the original WPF content (including its original ItemsControl,
+            // CheckBox DataTemplate and Make button) in a harmless test window.
+            // The OrdersWindow itself never loads, so its SQL startup and file
+            // publication handlers are not called. Exercise the real Toggle peer,
+            // not a detached control's programmatic dependency-property update.
+            var layout = target.Content;
+            target.Content = null;
+            content.IsEnabled = true;
+            host = new Window { Content = layout, ShowInTaskbar = false, ShowActivated = false,
+                Width = 820, Height = 790 };
+            host.Show();
+            CheckBox? check = null;
+            Program.PumpUntil(() => (check = RuntimeArchivedAttachmentMenuChecks.Descendants<CheckBox>(templates)
+                .SingleOrDefault(box => ReferenceEquals(box.DataContext, first))) is { IsLoaded: true, IsEnabled: true, IsVisible: true },
+                "real order checkbox template mounted");
+            Check(check!.GetBindingExpression(CheckBox.IsCheckedProperty) is not null && check.IsChecked == false,
+                "actual_template_binding_reads_disabled_preference");
+            var toggle = (IToggleProvider)new CheckBoxAutomationPeer(check).GetPattern(PatternInterface.Toggle)!;
+            void SelectTemplate(bool selected, bool issueEnabled)
             {
-                check.SetCurrentValue(CheckBox.IsCheckedProperty, selected);
-                binding.UpdateSource();
-                Check(first.Checked == selected && make.IsEnabled == selected, "template_selection_immediately_controls_issue_" + selected);
+                toggle.Toggle();
+                Program.PumpUntil(() => first.Checked == selected && check.IsChecked == selected,
+                    "actual order template source changes to " + selected);
+                Check(make.IsEnabled == issueEnabled, "template_selection_immediately_controls_issue_" + selected + "_" + issueEnabled);
             }
-            SelectTemplate(true);
-            SelectTemplate(false);
-            SelectTemplate(true);
+            SelectTemplate(true, true);
+            SelectTemplate(false, false);
+            SelectTemplate(true, true);
             using (var historyRead = new CancellationTokenSource())
             {
                 Set("_historyOpenCancellation", historyRead);
-                check.SetCurrentValue(CheckBox.IsCheckedProperty, false); binding.UpdateSource();
-                check.SetCurrentValue(CheckBox.IsCheckedProperty, true); binding.UpdateSource();
+                SelectTemplate(false, false);
+                SelectTemplate(true, false);
                 Check(!make.IsEnabled, "template_change_cannot_enable_during_history_probe");
                 Set("_historyOpenCancellation", null);
                 Call("UpdateScopedControls");
             }
 
-            var contractBox = (TextBox)target.FindName("ContractBox");
-            var siteBox = (TextBox)target.FindName("SiteBox");
             contractBox.Text = "Мой текст договора";
             siteBox.Text = "Мой текст объекта";
             Call("BindScopedSite", site, false);
@@ -252,6 +276,7 @@ internal static class S01OrderIssueDocumentChecks
         }
         finally
         {
+            host?.Close();
             window?.Close();
             app.Shutdown();
         }
