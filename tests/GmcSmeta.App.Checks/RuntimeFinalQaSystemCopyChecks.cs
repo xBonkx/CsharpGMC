@@ -210,8 +210,16 @@ internal static class RuntimeFinalQaSystemCopyChecks
                 cell.RaiseEvent(args);Need(args.Handled,"actual keyboard context route not handled");
                 Wait(()=>openedMenu is not null,"actual copy system menu");
                 Need(openedCount==1&&openedMenu is {IsOpen:true}&&ReferenceEquals(openedMenu.PlacementTarget,grid),"wrong actual context popup");
-                var copy=openedMenu!.Items.OfType<MenuItem>().Single(i=>i.Header is string s&&s.StartsWith("Копию системы",StringComparison.Ordinal));
-                Need(copy.IsEnabled,"actual copy system menu disabled");return copy;
+                var items=openedMenu!.Items.OfType<MenuItem>().ToArray();
+                // The row context menu and toolbar Add-options menu deliberately
+                // have different captions for the same existing safe command.
+                var copies=items.Where(i=>Equals(i.Header,"Копировать систему…")).ToArray();
+                Need(copies.Length==1,"exact context copy command missing; actual captions="+string.Join(" | ",items.Select(i=>i.Header)));
+                var copy=copies.Single();
+                Need(copy.IsEnabled,"actual context system copy disabled: "+copy.ToolTip);
+                Need(typeof(EstimateView).GetMethod("CanStartScopedSystemCopy",Members)!.Invoke(page,[row]) is true,
+                    "actual selected source no longer passes existing copy admission");
+                return copy;
             }
             finally{if(openedMenu is not null)openedMenu.IsOpen=false;watchGrid=null;cell.Focus();}
         }
