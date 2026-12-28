@@ -251,16 +251,7 @@ public partial class ShipmentsPane
         }
         if (SqlWriteReceipt.IsConfirmed(session, intent, result))
         {
-            var confirmed = pending with { Result = result };
-            _pendingScopedShipment = confirmed;
-            long? createdId = confirmed.Command.Adapter is SqlServerShipments.OwnedShipmentCreate create
-                ? create.ConfirmedId(session, result) : null;
-            var target = createdId ?? confirmed.TargetShipmentId;
-            if (target <= 0) target = _shipmentId;
-            _shipmentReadback = new ShipmentReadback(target, confirmed.SuccessMessage,
-                Committed: true, MustMatchTarget: createdId.HasValue);
-            SetStatus("SQL-запись подтверждена. Сверка ведомости…");
-            if (IsLoaded) await ReloadAsync(preserveStatus: true);
+            await ReadbackConfirmedScopedShipmentAsync(pending, result);
             return;
         }
         if (SqlWriteReceipt.IsConfirmedNonApplication(session, intent, result, journalOnly: pending.JournalRecovery))
@@ -272,6 +263,39 @@ public partial class ShipmentsPane
         }
         _pendingScopedShipment = pending with { JournalRecovery = true };
         SetStatus("Исход записи неизвестен. Не повторяйте запись; нажмите «Обновить» для сверки.");
+    }
+
+    private async Task ReadbackConfirmedScopedShipmentAsync(ScopedShipmentPending pending, SqlWriteExecutionResult result)
+    {
+        var confirmed = pending with { Result = result };
+        _pendingScopedShipment = confirmed;
+        long? createdId = null;
+        if (confirmed.Command.Adapter is SqlServerShipments.OwnedShipmentCreate create)
+        {
+            try
+            {
+                var hydrated = await create.HydrateConfirmedAsync(_connectionString, _scopedShipmentSession, result);
+                if (!ReferenceEquals(_pendingScopedShipment, confirmed)) return;
+                confirmed = confirmed with { Result = hydrated };
+                _pendingScopedShipment = confirmed;
+                createdId = create.ConfirmedId(_scopedShipmentSession, hydrated);
+            }
+            catch (Exception ex)
+            {
+                // Commit is known. Keep its exact receipt and only retry the
+                // artifact read on Refresh; do not dispatch the prepared write.
+                if (ReferenceEquals(_pendingScopedShipment, confirmed))
+                    SetStatus("SQL-запись подтверждена, но идентификатор не прочитан: " + ex.Message +
+                        ". Нажмите «Обновить». Не повторяйте запись.");
+                return;
+            }
+        }
+        var target = createdId ?? confirmed.TargetShipmentId;
+        if (target <= 0) target = _shipmentId;
+        _shipmentReadback = new ShipmentReadback(target, confirmed.SuccessMessage,
+            Committed: true, MustMatchTarget: createdId.HasValue);
+        SetStatus("SQL-запись подтверждена. Сверка ведомости…");
+        if (IsLoaded) await ReloadAsync(preserveStatus: true);
     }
 
     private async Task RecoverScopedShipmentPendingAsync(ScopedShipmentPending pending)
@@ -291,14 +315,7 @@ public partial class ShipmentsPane
             var updated = pending with { Result = result, JournalRecovery = true };
             if (SqlWriteReceipt.IsConfirmed(_scopedShipmentSession, pending.Command.Intent, result))
             {
-                _pendingScopedShipment = updated;
-                long? createdId = pending.Command.Adapter is SqlServerShipments.OwnedShipmentCreate create
-                    ? create.ConfirmedId(_scopedShipmentSession, result) : null;
-                var target = createdId ?? updated.TargetShipmentId;
-                if (target <= 0) target = _shipmentId;
-                _shipmentReadback = new ShipmentReadback(target, pending.SuccessMessage,
-                    Committed: true, MustMatchTarget: createdId.HasValue);
-                await ReloadAsync(preserveStatus: true);
+                await ReadbackConfirmedScopedShipmentAsync(updated, result);
             }
             else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedShipmentSession, pending.Command.Intent, result,
                 journalOnly: true))

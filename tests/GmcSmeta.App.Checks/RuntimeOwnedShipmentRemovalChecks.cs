@@ -36,9 +36,9 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         "GmcSmetaPilot_Test_Dot_ShipmentHeader_20261228J","3b1e705e4d544ee9b4a006e4d6c482d8",
         Guid.Parse("e3ed246e-a3d1-4231-a5d8-e9bec7cec6cb"),Guid.Parse("3836504a-af5a-432a-ae85-b7a9a73785c1"),false,true);
     private static readonly Fixture CreateFixture=new(
-        @"D:\GMC-S01-Dot-Cache-20261226\shipment-create-fixture-2812l",
-        "GmcSmetaPilot_Test_Dot_ShipmentCreate_20261228L","3522d218229542cb91df962300ee2368",
-        Guid.Parse("622ff583-9cd1-4781-b017-15850628c50a"),Guid.Parse("f518c33c-857c-4f2a-bb88-070523e2c6fd"),false,false,true);
+        @"D:\GMC-S01-Dot-Cache-20261226\shipment-create-fixture-2812m",
+        "GmcSmetaPilot_Test_Dot_ShipmentCreate_20261228M","0b601bd348574e1396b94fe094195999",
+        Guid.Parse("c89c93c6-9bf6-44c0-9464-01e8ac291283"),Guid.Parse("7322976f-2a2b-40f9-91f2-f1d40234bf17"),false,false,true);
     private static Fixture fixture=RemovalFixture;
     private static string Root=>fixture.Root;
     private static string Database=>fixture.Database;
@@ -277,7 +277,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     }
     private static ShipmentsWindow Open(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,SqlWriteFeedCursor cursor)
     {
-        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,CreateDraft?"DOT QA Shipment 778 L":HeaderEdit?"DOT QA Shipment 778 J":FullDelete?"DOT QA Shipment 1977 I":"DOT QA Shipment 1981 H",()=>false,lease.Nonce,
+        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,CreateDraft?"DOT QA Shipment 778 M":HeaderEdit?"DOT QA Shipment 778 J":FullDelete?"DOT QA Shipment 1977 I":"DOT QA Shipment 1981 H",()=>false,lease.Nonce,
             ()=>SqlRuntimeAdmission.Active&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsKpArchived),
             cursor,()=>lease.Cursor)
@@ -432,7 +432,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             Need(before.Shipments.Single(s=>s.Id==Peer).Number=="7"&&
                 before.Shipments.Single(s=>s.Id==Positive) is {Number:"QA-POSITIVE",Recipient:"receiver",IssuedBy:"QA"},
                 "exact native predecessor number and last header required");
-            var state=new SqlServerShipments.CreateState("DOT QA Shipment 778 L",8,"receiver","QA");
+            var state=new SqlServerShipments.CreateState("DOT QA Shipment 778 M",8,"receiver","QA");
             Button CreateButton(ShipmentsPane view)
             {
                 var button=Named<Button>(view,"NewShipmentButton");
@@ -477,9 +477,13 @@ internal static class RuntimeOwnedShipmentRemovalChecks
                 // or infer the generated identity from the highest table ID.
                 var result=Wait(Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(cs,Deployment,command.Intent)),
                     "read own durable generated identity");
-                var receipt=SqlWriteReceipt.RequireConfirmed(session,command.Intent,result);
-                Need(receipt.Changes.Count==1&&receipt.GeneratedIdentity is not null&&
-                    command.ConfirmedId(session,result)==created&&command.MatchesReadback(after.Shipments,session,result),
+                Need(result.AlreadyRecorded&&SqlWriteReceipt.RequireConfirmed(session,command.Intent,result).GeneratedIdentity is null,
+                    "exact journal-only result was not exercised");
+                var hydrated=Wait(command.HydrateConfirmedAsync(cs,session,result),
+                    "actual read-only owned generated artifact hydration");
+                var receipt=SqlWriteReceipt.RequireConfirmed(session,command.Intent,hydrated);
+                Need(receipt.Changes.Count==1&&hydrated.AlreadyRecorded&&receipt.GeneratedIdentity is not null&&
+                    command.ConfirmedId(session,hydrated)==created&&command.MatchesReadback(after.Shipments,session,hydrated),
                     "generated receipt does not prove this exact draft selection");
                 return receipt;
             }

@@ -527,12 +527,47 @@ public static partial class SqlServerShipments
             return receipt;
         }
 
+        // Ordinary journal reconciliation intentionally reads only the common
+        // receipt. Creation also needs its separate durable, owner-bound ID.
+        // Never recover it from the latest row or repeat a confirmed INSERT.
+        internal Task<SqlWriteExecutionResult> HydrateConfirmedAsync(string connection, Guid ownerSession,
+            SqlWriteExecutionResult result, CancellationToken token = default)
+        {
+            var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result);
+            if (receipt.GeneratedIdentity is not null)
+            {
+                _ = ConfirmedId(ownerSession, result);
+                return Task.FromResult(result);
+            }
+            return SqlFeedSnapshot.RunOwnedSchema32Async(connection, FixtureNonce, (conn, tx, ct) =>
+            {
+                var payload = SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent),
+                    SqlWriteGeneratedIds.PayloadBytes(1), ct) ??
+                    throw new InvalidDataException("Нет подтверждённого идентификатора созданной ведомости.");
+                return BindConfirmedGeneratedIdentity(ownerSession, result, payload);
+            }, token);
+        }
+
+        internal SqlWriteExecutionResult BindConfirmedGeneratedIdentity(Guid ownerSession, SqlWriteExecutionResult result,
+            byte[] payload)
+        {
+            var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result);
+            if (receipt.GeneratedIdentity is { } existing && !existing.AsSpan().SequenceEqual(payload))
+                throw new InvalidDataException("Подтверждённый идентификатор ведомости изменился.");
+            var hydrated = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+                new SqlWriteReceipt(Intent, receipt.Changes) { GeneratedIdentity = payload.ToArray() }, result.AlreadyRecorded);
+            _ = ConfirmedId(ownerSession, hydrated);
+            return hydrated;
+        }
+
         internal long ConfirmedId(Guid ownerSession, SqlWriteExecutionResult result)
         {
             var receipt = SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result);
             var payload = receipt.GeneratedIdentity ??
                 throw new InvalidDataException("Нет подтверждённого идентификатора созданной ведомости.");
             var ids = SqlWriteGeneratedIds.Decode(payload, Intent, FixtureNonce, 1);
+            if (originalShipments.Any(shipment => shipment.Id == ids[0]))
+                throw new InvalidDataException("Идентификатор созданной ведомости уже присутствовал в исходном списке.");
             return ids[0];
         }
 

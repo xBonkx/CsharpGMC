@@ -103,6 +103,50 @@ public sealed class ShipmentOwnedCommandTests
     }
 
     [Fact]
+    public async Task JournalOnlyCreationHydratesOnlyItsConfirmedOwnGeneratedIdentity()
+    {
+        var state = new SqlServerShipments.CreateState("Объект", 4, "Прораб", "Кладовщик");
+        var before = Shipment();
+        var session = Guid.NewGuid();
+        var command = new SqlServerShipments.OwnedShipmentCreate(Nonce, Cursor, 7, [before], state,
+            Guid.NewGuid(), session);
+        var delta = Assert.Single(command.Intent.Changes);
+        var plain = new SqlWriteReceipt(command.Intent, [new(delta.Target, delta.Expected, delta.Desired)]);
+        var recorded = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, plain, alreadyRecorded: true);
+        Assert.Null(plain.GeneratedIdentity);
+        var payload = SqlWriteGeneratedIds.Encode(command.Intent, Nonce, [9]);
+        var recovered = command.BindConfirmedGeneratedIdentity(session, recorded, payload);
+        Assert.True(recovered.AlreadyRecorded);
+        Assert.NotNull(recovered.Receipt!.GeneratedIdentity);
+        Assert.Equal(9L, command.ConfirmedId(session, recovered));
+        Assert.Equal(plain.Changes, recovered.Receipt.Changes);
+        Assert.True(command.MatchesReadback(
+            [before, before with { Id = 9, Number = "4" }], session, recovered));
+        Assert.False(command.MatchesReadback(
+            [before, before with { Id = 10, Number = "4" }], session, recovered));
+        Assert.False(command.MatchesReadback(
+            [before, before with { Id = 9, Number = "5" }], session, recovered));
+
+        // A live ACK with an already proven artifact does not read SQL again.
+        Assert.Same(recovered, await command.HydrateConfirmedAsync("not a connection", session, recovered));
+        Assert.Null(recorded.Receipt.GeneratedIdentity);
+        Assert.Throws<InvalidOperationException>(() => command.BindConfirmedGeneratedIdentity(Guid.NewGuid(), recorded, payload));
+        var unknown = new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed);
+        Assert.Throws<InvalidOperationException>(() => command.BindConfirmedGeneratedIdentity(session, unknown, payload));
+        Assert.Throws<InvalidOperationException>(() => { _ = command.HydrateConfirmedAsync("not a connection", session, unknown); });
+        Assert.Throws<InvalidDataException>(() => command.BindConfirmedGeneratedIdentity(session, recorded, payload[..^1]));
+        Assert.Throws<InvalidDataException>(() => command.BindConfirmedGeneratedIdentity(session, recorded,
+            SqlWriteGeneratedIds.Encode(command.Intent, "0123456789abcdef0123456789abcdef", [9])));
+        Assert.Throws<InvalidDataException>(() => command.BindConfirmedGeneratedIdentity(session, recorded,
+            SqlWriteGeneratedIds.Encode(command.Intent, Nonce, [before.Id])));
+        Assert.Throws<InvalidDataException>(() => command.BindConfirmedGeneratedIdentity(session, recovered,
+            SqlWriteGeneratedIds.Encode(command.Intent, Nonce, [10])));
+        var foreign = new SqlServerShipments.OwnedShipmentCreate(Nonce, Cursor, 7, [before], state, Guid.NewGuid(), session);
+        Assert.Throws<InvalidDataException>(() => command.BindConfirmedGeneratedIdentity(session, recorded,
+            SqlWriteGeneratedIds.Encode(foreign.Intent, Nonce, [9])));
+    }
+
+    [Fact]
     public void NativeCreateUsesOneTimestampAndExactTriggerCompatibleTerminal()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
