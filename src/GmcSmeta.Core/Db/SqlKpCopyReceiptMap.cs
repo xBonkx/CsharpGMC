@@ -68,15 +68,26 @@ internal sealed class SqlKpCopyReceiptMap
 
     internal static SqlKpCopyReceiptMap Capture(SqlConnection conn, SqlTransaction tx, long source, long target)
     {
-        using var command = new SqlCommand("""
-            SELECT src,dst FROM #cross_copy_sections ORDER BY src;
-            SELECT src,dst FROM #cross_copy_positions ORDER BY src;
-            """, conn, tx);
+        using var command = new SqlCommand(CaptureSql, conn, tx);
         using var reader = command.ExecuteReader();
+        var map = ReadCapture(reader, source, target);
+        if (reader.NextResult()) throw Invalid();
+        return map;
+    }
+
+    internal const string CaptureSql = """
+        SELECT src,dst FROM #cross_copy_sections ORDER BY src;
+        SELECT src,dst FROM #cross_copy_positions ORDER BY src;
+        """;
+
+    // Leave the reader on the exhausted position-map result. Both the shared
+    // section-copy route and the KP's following native destination proof consume
+    // exactly the same two independent physical OUTPUT maps.
+    internal static SqlKpCopyReceiptMap ReadCapture(DbDataReader reader, long source, long target)
+    {
         var sections = ReadEdges(reader, SqlKpCopySourceSnapshot.MaxSystems);
         if (!reader.NextResult()) throw Invalid();
         var positions = ReadEdges(reader, SqlKpCopySourceSnapshot.MaxPositions);
-        if (reader.NextResult()) throw Invalid();
         return new(source, target, sections, positions);
 
         static List<Edge> ReadEdges(DbDataReader reader, int limit)

@@ -209,6 +209,7 @@ internal static class SqlPositionCopy
             systems.Values.Distinct().Count() != systems.Count)
             throw new InvalidOperationException("Distinct source/target systems in the caller's active transaction required.");
         if (systems.Count == 0) return;
+        using var readTiming=StartupTrace.LiveMeasure("s01_sql_position_copy_source_selection");
         var rows = new List<Source>();
         using (var read = new SqlCommand("SELECT p.id,p.parent_id,ISNULL(p.out_of_kp,0),p.system_id" +
             (remapExtra is null ? "" : ",p.extra_json") + " FROM dbo.positions p WITH (HOLDLOCK) " +
@@ -257,8 +258,10 @@ internal static class SqlPositionCopy
         }
         var ordered = Ordered();
         var made = crossMap ?? new Dictionary<long, long>();
-        foreach (var chunk in ordered.Chunk(BatchSize))
-            InsertBatch(connection, transaction, systems, chunk, made, remapExtra);
+        readTiming?.Dispose();
+        using (StartupTrace.LiveMeasure("s01_sql_position_copy_insert_batches"))
+            foreach (var chunk in ordered.Chunk(BatchSize))
+                InsertBatch(connection, transaction, systems, chunk, made, remapExtra);
     }
 
     private static IEnumerable<Source> Interleave(IEnumerable<Source> roots, ILookup<long, Source> children)

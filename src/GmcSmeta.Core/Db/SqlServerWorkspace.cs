@@ -398,6 +398,7 @@ public static partial class SqlServerWorkspace
         // read-committed callers cannot use this core without reviewed fences.
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Serializable)
             throw new InvalidOperationException("Копирование требует активной Serializable-транзакции вызывающего кода.");
+        using var headerTiming = StartupTrace.LiveMeasure("s01_sql_kp_copy_header");
         RequireKpActive(conn, tx, sourceId);
 
         var src = ReadSourceContract(conn, tx, sourceId, SqlSchemaCompatibility.HasPreviewColumns(conn));
@@ -483,13 +484,17 @@ public static partial class SqlServerWorkspace
                 if(discount.ExecuteNonQuery()!=1)
                     throw new DBConcurrencyException("Не удалось скопировать итоговую скидку договора.");
             }
+            headerTiming?.Dispose();
             beforeStructure?.Invoke();
-            SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
+            using (StartupTrace.LiveMeasure("s01_sql_kp_copy_create_output_maps"))
+                SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
             if (withPositions)
                 CopyStructure(conn, tx, sourceId, id);
             afterCopy(id);
-            VerifyCopiedTarget(createdEvidence, agreementId);
-            SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);
+            using (StartupTrace.LiveMeasure("s01_sql_kp_copy_terminal_header"))
+                VerifyCopiedTarget(createdEvidence, agreementId);
+            using (StartupTrace.LiveMeasure("s01_sql_kp_copy_terminal_output_compare"))
+                SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);
             return id;
         }
 
@@ -691,6 +696,7 @@ public static partial class SqlServerWorkspace
 
     private static void CopyStructure(SqlConnection conn, SqlTransaction tx, long sourceId, long targetId)
     {
+        using var sectionsTiming=StartupTrace.LiveMeasure("s01_sql_kp_copy_sections");
         var made = new Dictionary<long, long>();
         var systems = LoadSystemCopies(conn, tx, sourceId);
         // Keep legacy source order and parent resolution (only earlier sections can
@@ -771,6 +777,7 @@ public static partial class SqlServerWorkspace
             if (result.NextResult() || expected.Count != 0)
                 throw new DBConcurrencyException("Не все исходные разделы скопированы.");
         }
+        sectionsTiming?.Dispose();
         // Every source system is mapped before one contract-wide position projection.
         // Bounded inserts may span systems while m² metadata sees the complete map.
         SqlPositionCopy.CopyContract(conn, tx, sourceId, made,

@@ -2284,7 +2284,10 @@ public partial class EstimateView
         var row=items.IsEditingItem?items.CurrentEditItem:editor is not null?cell.Item:null;
         if(items.IsEditingItem && row is null || row is not null && !GridSelectionScope.IsCurrentRow(grid,row) ||
             editor is not null && (!ReferenceEquals(cell.Item,row) || !GridEditInteraction.HasAcceptedCurrentCellEdit(grid)))return false;
-        var idleNativeRow=editor is null && items.IsEditingItem && row is not null;
+        // The current editor can already be resolved without issuing SQL (an
+        // exact accepted no-op). Its own native descriptor, not a synthetic
+        // receipt for that cell, authorizes closing the presentation only.
+        var resolvedNativeFrame=editor is not null || items.IsEditingItem && row is not null;
         var totalsGrid = ReferenceEquals(grid, TotalsGrid);
         string? field=editor is not null && cell.Column is {} column ? ReferenceEquals(grid,SummaryGrid)
             ? ScopedSummaryNumericField(SummaryColumnKey(column))??ScopedSummaryIdentityTextField(SummaryColumnKey(column))
@@ -2323,11 +2326,13 @@ public partial class EstimateView
             !original.CanUseStageMoneyArticle(kind) && !original.CanUseParentMoneyArticle(kind) &&
             (!matchRow || row is null || row is TotalsRow totalRow && (field is not null ? target.Field == field :
                 target.Field == TotalsField(totalRow.Key, "cost") || target.Field == TotalsField(totalRow.Key, "sell")));
-        // A different no-op/cancelled cell can leave WPF's row transaction open.
-        // Closing only that idle row is bookkeeping, never another accepted write.
+        // A different accepted no-op/cancelled cell can retain its editor or
+        // row transaction. The complete real FIFO may settle that native frame
+        // even when the current no-op itself has no SQL receipt. A new raw
+        // editor was excluded above; SameEditor rechecks its exact generation.
         bool CompleteIdlePrefix(ScopedCellBurst held)
         {
-            if(!idleNativeRow || _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 ||
+            if(!resolvedNativeFrame || _scopedConfirmedReadback is not null || _scopedStageReadbacks.Count!=0 ||
                 _scopedCellReadbackEpoch!=cursor.ProtocolEpoch || held.Accepted.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
                 (held.GroupLane is not null ? !CompleteGroupWorkReceipts(held) :
                     held.FinancialRootBasis is not null && !ExactFinancialRootPrefix(held)) ||
@@ -2360,7 +2365,7 @@ public partial class EstimateView
             _saveAwaitingReadback && !_scopedWritePending && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
             Volatile.Read(ref _pendingWrites)==0 && ScopedQueuePending==0 && ReferenceEquals(source,grid.ItemsSource) &&
             ReferenceEquals(items,grid.Items) && !items.IsAddingNew && (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem,row)) &&
-            (!idleNativeRow || ReferenceEquals(grid.CurrentCell.Item,cell.Item) && ReferenceEquals(grid.CurrentCell.Column,cell.Column)) &&
+            (!resolvedNativeFrame || ReferenceEquals(grid.CurrentCell.Item,cell.Item) && ReferenceEquals(grid.CurrentCell.Column,cell.Column)) &&
             SameEditor() &&
             !new[]{MaterialsGrid,SummaryGrid,TotalsGrid}.Any(g=>!ReferenceEquals(g,grid) && HasGridEdit(g)) && ConfirmedOwner();
         try { return Current() && GridEditInteraction.FinishIdleRowEdit(grid,Current) && !HasActiveCostGridEdit(); }

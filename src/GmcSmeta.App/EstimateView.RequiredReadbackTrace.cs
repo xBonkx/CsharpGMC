@@ -33,6 +33,7 @@ public partial class EstimateView
             B(26,DeferredFinancialPending); B(27,_reloadAfterAttach);
             var mode=_visibleEstimateMode is "estimate" or "materials" or "summary" or "totals"?_visibleEstimateMode:"other";
             var diagnostic=$"p0_readback_{phase}_{mode}_flags{flags:X8}_accepted{_scopedCellBurst?.Accepted.Count??0}_receipts{_scopedCellReadbacks.Count}_next{_scopedCellBurst?.Next??0}_pending{_scopedCellBurst?.Pending.Count??0}";
+            if(phase=="timer_editor" && mode=="materials")diagnostic+=MaterialsReadbackEditorDiagnostic();
             if(coalesce && _lastRequiredReadbackBlock==diagnostic)return;
             _lastRequiredReadbackBlock=coalesce?diagnostic:null;
             StartupTrace.Mark(diagnostic);

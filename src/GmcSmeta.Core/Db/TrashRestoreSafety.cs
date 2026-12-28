@@ -236,31 +236,40 @@ public static class TrashRestoreSafety
     // Topological order, independent of ID assignment; fail closed on missing
     // parents or cycles. Iterative traversal avoids recursion on deep trees.
     public static IReadOnlyList<T> ParentFirst<T>(IReadOnlyList<T> rows,
-        Func<T, long> id, Func<T, long?> parent)
+        Func<T, long> id, Func<T, long?> parent) => ParentFirst(rows,id,parent,precedence:null);
+
+    // Optional precedence preserves equal native order/ID ties without
+    // relaxing parent foreign-key dependencies. With no extra edges the
+    // same root/child and ID priority preserves the existing insert order.
+    internal static IReadOnlyList<T> ParentFirst<T>(IReadOnlyList<T> rows,
+        Func<T, long> id, Func<T, long?> parent,IEnumerable<(long Before,long After)>? precedence)
     {
         var byId = rows.ToDictionary(id);
-        var children = new Dictionary<long, List<T>>();
+        var parents = rows.ToDictionary(id,parent);
+        var remaining = rows.ToDictionary(id,_=>0);
+        var successors = new Dictionary<long,HashSet<long>>();
         var ready = new PriorityQueue<T, (int Child, long Id)>();
-        foreach (var row in rows)
+        void RequireBefore(long first,long next)
         {
-            if (parent(row) is not long p)
-                ready.Enqueue(row, (0, id(row)));
-            else
-            {
-                if (!byId.ContainsKey(p))
-                    throw new InvalidOperationException("Отсутствует родительская строка корзины.");
-                if (!children.TryGetValue(p, out var list))
-                    children[p] = list = new List<T>();
-                list.Add(row);
-            }
+            if (!byId.ContainsKey(first) || !byId.ContainsKey(next))
+                throw new InvalidOperationException("Отсутствует родительская строка корзины.");
+            if (!successors.TryGetValue(first,out var list)) successors[first]=list=new();
+            if (list.Add(next)) remaining[next]++;
         }
+        foreach (var (child,p) in parents)
+            if (p is long parentId) RequireBefore(parentId,child);
+        if (precedence is not null)
+            foreach (var (first,next) in precedence) RequireBefore(first,next);
+        void Enqueue(long key) => ready.Enqueue(byId[key],(parents[key] is null?0:1,key));
+        foreach (var (key,count) in remaining)
+            if (count==0) Enqueue(key);
         var result = new List<T>(rows.Count);
         while (ready.TryDequeue(out var row, out _))
         {
             result.Add(row);
-            if (children.TryGetValue(id(row), out var list))
-                foreach (var child in list)
-                    ready.Enqueue(child, (1, id(child)));
+            if (successors.TryGetValue(id(row),out var list))
+                foreach (var next in list)
+                    if (--remaining[next]==0) Enqueue(next);
         }
         if (result.Count != rows.Count)
             throw new InvalidOperationException("Циклическая связь родительских строк корзины.");

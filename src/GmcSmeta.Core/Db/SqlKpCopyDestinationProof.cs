@@ -9,11 +9,7 @@ namespace GmcSmeta.Core.Db;
 // commit. No business or history JSON is kept in the journal: typed IDs and a digest.
 internal static class SqlKpCopyDestinationProof
 {
-    internal static string Read(SqlConnection conn, SqlTransaction tx, long owner, SqlKpCopyReceiptMap map)
-    {
-        if (!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Serializable)
-            throw Changed();
-        using var cmd=new SqlCommand("""
+    private const string GraphSql = """
             SELECT c.id AS witness_id,c.* FROM dbo.contracts c WITH (FORCESEEK) WHERE c.id=@target AND c.object_id=@owner;
             SELECT bounded.* FROM (
               SELECT TOP(@systems) s.id AS witness_id,s.* FROM dbo.systems s WITH (FORCESEEK) WHERE s.contract_id=@target
@@ -23,13 +19,43 @@ internal static class SqlKpCopyDestinationProof
                   SELECT TOP(@systems) id FROM dbo.systems WITH (FORCESEEK) WHERE contract_id=@target
               ) sy JOIN dbo.positions p WITH (FORCESEEK) ON p.system_id=sy.id
             ) bounded ORDER BY bounded.witness_id OPTION (FORCE ORDER, LOOP JOIN);
-            """,conn,tx) { CommandTimeout=30 };
+            """;
+
+    internal static string Read(SqlConnection conn, SqlTransaction tx, long owner, SqlKpCopyReceiptMap map) =>
+        ReadGraph(conn,tx,owner,map.TargetId,GraphSql,reader=>ReadDigest(reader,map,default));
+
+    // The map and complete destination witness are two independent results in
+    // one serializable command. After the journal, read the actual map again,
+    // but certify the very same original destination IDs as before the journal.
+    internal static SqlKpCopyReceiptMap CaptureWithProof(SqlConnection conn,SqlTransaction tx,long owner,
+        long source,long target,SqlKpCopyReceiptMap? beforeJournal=null)
+    {
+        if(beforeJournal is not null && (beforeJournal.SourceId!=source || beforeJournal.TargetId!=target))
+            throw Changed();
+        return ReadGraph(conn,tx,owner,target,SqlKpCopyReceiptMap.CaptureSql+"\n"+GraphSql,
+            reader=>ReadCaptureWithProof(reader,source,target,beforeJournal));
+    }
+
+    internal static SqlKpCopyReceiptMap ReadCaptureWithProof(DbDataReader reader,long source,long target,
+        SqlKpCopyReceiptMap? beforeJournal=null)
+    {
+        var actual=SqlKpCopyReceiptMap.ReadCapture(reader,source,target);
+        if(!reader.NextResult()) throw Changed();
+        return actual.WithDestinationProof(ReadDigest(reader,beforeJournal??actual,default));
+    }
+
+    private static T ReadGraph<T>(SqlConnection conn,SqlTransaction tx,long owner,long target,string sql,
+        Func<DbDataReader,T> read)
+    {
+        if (!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Serializable)
+            throw Changed();
+        using var cmd=new SqlCommand(sql,conn,tx) { CommandTimeout=30 };
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner;
-        cmd.Parameters.Add("@target",SqlDbType.BigInt).Value=map.TargetId;
+        cmd.Parameters.Add("@target",SqlDbType.BigInt).Value=target;
         cmd.Parameters.Add("@systems",SqlDbType.Int).Value=SqlKpCopySourceSnapshot.MaxSystems+1;
         cmd.Parameters.Add("@positions",SqlDbType.Int).Value=SqlKpCopySourceSnapshot.MaxPositions+1;
         using var reader=cmd.ExecuteReader(CommandBehavior.SequentialAccess);
-        try { return ReadDigest(reader,map,default); }
+        try { return read(reader); }
         catch
         {
             // Reject oversized or incompatible evidence without draining the LOB.

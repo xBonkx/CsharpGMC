@@ -668,10 +668,18 @@ internal static class GridEditInteraction
                 _origins.Add(editor,new(context,row,column,e.EditingElement));
         }
 
-        internal T? Original(DataGridCellEditEndingEventArgs e, TextBox? editor) =>
-            editor is not null && _origins.TryGetValue(editor,out var origin) && ReferenceEquals(origin.Element,e.EditingElement) &&
-            ReferenceEquals(origin.Row,e.Row.Item) && ReferenceEquals(origin.Row,editor.DataContext) &&
-            ReferenceEquals(origin.Column,e.Column) ? origin.Context : null;
+        private T? Original(object row,DataGridColumn column,FrameworkElement element,TextBox? editor) =>
+            editor is not null && _origins.TryGetValue(editor,out var origin) && ReferenceEquals(origin.Element,element) &&
+            ReferenceEquals(origin.Row,row) && ReferenceEquals(origin.Row,editor.DataContext) &&
+            ReferenceEquals(origin.Column,column) ? origin.Context : null;
+
+        internal T? Original(DataGridCellEditEndingEventArgs e, TextBox? editor) => Original(e.Row.Item,e.Column,e.EditingElement,editor);
+
+        // Diagnostic inspection of the exact current editor, without a new edit event.
+        internal T? Current(DataGrid grid,FrameworkElement element,TextBox? editor) =>
+            grid.CurrentCell is {IsValid:true,Column:{ } column} cell &&
+            ReferenceEquals(EditingCellContent(grid),element) && ReferenceEquals(FindTextEditor(element),editor)
+                ? Original(cell.Item,column,element,editor) : null;
 
         // A mismatched recycled origin cannot become a legacy edit merely
         // because it lost the exact row/column pin.
@@ -763,6 +771,41 @@ internal static class GridEditInteraction
     }
 
     internal static bool HasAcceptedCurrentCellEdit(DataGrid grid)=>AcceptedCurrentEditor(grid) is not null;
+
+    // Opt-in readback diagnostics only; never retire a tracked editor here.
+    // Bits: current content, current tracked, accepted, prior mark, other
+    // accepted/unaccepted, grid/editor focus, row editing/adding/current,
+    // current validation error, retirable binding.
+    internal static uint NativeReadbackEditorFlags(DataGrid grid,FrameworkElement? content)
+    {
+        uint flags=0;
+        void B(int bit,bool value){if(value)flags|=1u<<bit;}
+        NativeEditor? current=null;
+        B(0,content is not null);
+        if(NativeEditors.TryGetValue(grid,out var editors))
+        {
+            if(content is not null && Ancestor<DataGridCell>(content) is {} cell &&
+                editors.GetValueOrDefault(cell) is {} candidate && ReferenceEquals(candidate.Element,content) && candidate.Mounted(grid))
+                current=candidate;
+            B(1,current is not null);B(2,current?.Accepted==true);B(3,current?.AcceptedBox is not null);
+            B(4,editors.Values.Any(e=>!ReferenceEquals(e,current) && e.Mounted(grid) && e.Accepted));
+            B(5,editors.Values.Any(e=>!ReferenceEquals(e,current) && e.Mounted(grid) && !e.Accepted));
+        }
+        B(6,grid.IsKeyboardFocusWithin);B(7,content?.IsKeyboardFocusWithin==true);
+        if(grid.Items is System.ComponentModel.IEditableCollectionView items)
+        {
+            B(8,items.IsEditingItem);B(9,items.IsAddingNew);
+            B(10,items.IsEditingItem && ReferenceEquals(items.CurrentEditItem,grid.CurrentCell.Item));
+        }
+        if(content is not null)
+        {
+            var box=FindTextEditor(content);var cell=Ancestor<DataGridCell>(content);
+            B(11,Validation.GetHasError(content) || box is not null && Validation.GetHasError(box) ||
+                cell is not null && Validation.GetHasError(cell));
+            B(12,box is not null && grid.CurrentCell.Column is {} column && RetirableAcceptedBinding(grid,column,box));
+        }
+        return flags;
+    }
 
     private static bool FinishAcceptedCurrentEditor(DataGrid grid,Func<bool>? ownerCurrent)
     {

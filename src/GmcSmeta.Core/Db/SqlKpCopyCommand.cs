@@ -173,8 +173,9 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
         SqlWriteReceipt? receipt = null;
         SqlServerWorkspace.CopyContractInTransaction(conn, tx, basis.SourceId, desired, withPositions: true, id =>
         {
-            var ids = SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id);
-            var maps = ids.WithDestinationProof(SqlKpCopyDestinationProof.Read(conn,tx,basis.ObjectId,ids));
+            SqlKpCopyReceiptMap maps;
+            using (StartupTrace.LiveMeasure("s01_sql_kp_copy_generated_map_before_journal"))
+                maps = SqlKpCopyDestinationProof.CaptureWithProof(conn,tx,basis.ObjectId,basis.SourceId,id);
             var payload = maps.Encode(Intent, FixtureNonce);
             var target = Intent.Changes.Single();
             receipt = new SqlWriteReceipt(Intent, [new(target.Target, target.Expected, target.Desired)])
@@ -183,18 +184,27 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
 
             // Source may be changed by this transaction's own triggers, before
             // the graph INSERT or after the journal. Both phases must agree.
-            SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source);
-            SqlEmptyKpCreateCommand.RequireSelectedCompany(conn, tx, selectedCompany);
-            var companyId = desired.CompanyId ?? basis.SourceCompanyId;
-            if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: true, default) ||
-                !SqlEmptyKpCreateCommand.MatchesMembership(basis.Destination, ReadMembership(conn, tx),
-                    new(id, nextOrder, companyId)) ||
-                !payload.AsSpan().SequenceEqual(SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, payload.Length, default)) ||
-                !payload.AsSpan().SequenceEqual(SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id)
-                    .WithDestinationProof(SqlKpCopyDestinationProof.Read(conn,tx,basis.ObjectId,maps)).Encode(Intent, FixtureNonce)))
-                throw Changed();
+            using (StartupTrace.LiveMeasure("s01_sql_kp_copy_source_after_journal"))
+                SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source);
+            using (StartupTrace.LiveMeasure("s01_sql_kp_copy_owner_receipt_after_journal"))
+            {
+                SqlEmptyKpCreateCommand.RequireSelectedCompany(conn, tx, selectedCompany);
+                var companyId = desired.CompanyId ?? basis.SourceCompanyId;
+                if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: true, default) ||
+                    !SqlEmptyKpCreateCommand.MatchesMembership(basis.Destination, ReadMembership(conn, tx),
+                        new(id, nextOrder, companyId)) ||
+                    !payload.AsSpan().SequenceEqual(SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, payload.Length, default)))
+                    throw Changed();
+            }
+            using (StartupTrace.LiveMeasure("s01_sql_kp_copy_generated_map_after_journal"))
+                if (!payload.AsSpan().SequenceEqual(SqlKpCopyDestinationProof
+                    .CaptureWithProof(conn,tx,basis.ObjectId,basis.SourceId,id,maps).Encode(Intent, FixtureNonce)))
+                    throw Changed();
         }, verifiedOrder: nextOrder, beforeStructure: () =>
-            SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source));
+        {
+            using var timing=StartupTrace.LiveMeasure("s01_sql_kp_copy_source_before_structure");
+            SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source);
+        });
         // Existing header, graph and amount postimages run after the callback.
         return receipt ?? throw Changed();
     }

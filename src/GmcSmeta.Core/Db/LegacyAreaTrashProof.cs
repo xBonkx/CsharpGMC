@@ -12,9 +12,10 @@ internal sealed class LegacyAreaTrashProof
     private readonly Position[] positions;
     private readonly HashSet<long> systems;
     private readonly long[][] tiedOrders;
+    private readonly long[] insertionOrder;
 
-    private LegacyAreaTrashProof(Position[] positions,HashSet<long> systems,long[][] tiedOrders) =>
-        (this.positions,this.systems,this.tiedOrders)=(positions,systems,tiedOrders);
+    private LegacyAreaTrashProof(Position[] positions,HashSet<long> systems,long[][] tiedOrders,long[] insertionOrder) =>
+        (this.positions,this.systems,this.tiedOrders,this.insertionOrder)=(positions,systems,tiedOrders,insertionOrder);
 
     private static SqlWriteDependencyException Refused(string reason) =>
         new("Не подтверждён целый состав свёртки м²: "+reason+". Операция отменена.");
@@ -134,10 +135,9 @@ internal sealed class LegacyAreaTrashProof
         if(seenGroups.Count!=summaries.Count)throw Refused("пустая сводная строка");
 
         // The native legacy unfolding renumbers all rows in the touched
-        // home systems by (order,id). The restore inserts parents first.
-        // Preserve the actual order of ties, not just their order values;
-        // refuse before deletion only if the existing insert order would
-        // reverse a current sibling tie or an eventual native home tie.
+        // home systems by (order,id). A newer untouched home row can tie an
+        // older collapsed child. Insert both in their original tie order,
+        // while still inserting each actual parent before its children.
         var touched=origins.Values.Select(o=>o.Home).Append(target).ToHashSet();
         var currentTies=positions.GroupBy(p=>(p.System,p.Parent,p.Order))
             .Where(g=>g.Count()>1).Select(g=>g.Select(p=>p.Id).Order().ToArray());
@@ -147,13 +147,30 @@ internal sealed class LegacyAreaTrashProof
             .Where(p=>touched.Contains(p.System)).GroupBy(p=>(p.System,p.Order))
             .Where(g=>g.Count()>1).Select(g=>g.Select(p=>p.Id).Order().ToArray());
         var ties=currentTies.Concat(homeTies).ToArray();
-        if(ties.Length!=0)
+        long[] restoreIds;
+        try
         {
-            var rank=TrashRestoreSafety.ParentFirst(positions,p=>p.Id,p=>p.Parent)
-                .Select((p,i)=>(p.Id,Rank:(long)i)).ToDictionary(p=>p.Id,p=>p.Rank);
-            if(!PreservesTies(ties,rank))throw Refused("порядок равных позиций изменился бы при восстановлении");
+            restoreIds=TrashRestoreSafety.ParentFirst(positions,p=>p.Id,p=>p.Parent,
+                ties.SelectMany(ids=>ids.Zip(ids.Skip(1),(first,next)=>(Before:first,After:next))))
+                .Select(p=>p.Id).ToArray();
         }
-        return new(positions.ToArray(),systems.Keys.ToHashSet(),ties);
+        catch(InvalidOperationException)
+        {
+            throw Refused("порядок равных позиций конфликтует с родительскими связями");
+        }
+        var rank=restoreIds.Select((id,i)=>(id,Rank:(long)i)).ToDictionary(p=>p.id,p=>p.Rank);
+        if(!PreservesTies(ties,rank))throw Refused("порядок равных позиций изменился бы при восстановлении");
+        return new(positions.ToArray(),systems.Keys.ToHashSet(),ties,restoreIds);
+    }
+
+    // Capture and restoration use the same frozen order of original IDs;
+    // the ordinary SQL insert/remap still owns every native value and FK.
+    internal List<T> OrderForRestore<T>(IReadOnlyList<T> rows,Func<T,long> id)
+    {
+        var byId=rows.ToDictionary(id);
+        if(byId.Count!=insertionOrder.Length||!insertionOrder.All(byId.ContainsKey))
+            throw Refused("неполный состав строк для восстановления");
+        return insertionOrder.Select(key=>byId[key]).ToList();
     }
 
     // The existing restore implementation has already inserted the exact

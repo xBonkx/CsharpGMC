@@ -223,6 +223,40 @@ public partial class EstimateView
         editor.NativeRetailOriginal is {} sale ? editor.PreserveUntouchedRetail && NativeSaleEditorUnchanged(sale,input) :
             CostEditorUnchanged(editor.NativeLiteral,editor.Input,input);
 
+    // Fixed, privacy-safe evidence for a blocked readback watchdog. Distinguish
+    // a genuine new draft from the old already handed-off editor generation.
+    private string MaterialsReadbackEditorDiagnostic()
+    {
+        if(MaterialsGrid is not {} grid)return "_materials_editor_unmounted";
+        var content=GridEditInteraction.EditingCellContent(grid);
+        var box=GridEditInteraction.FindTextEditor(content);
+        var origin=content is null?null:_materialsEditorOrigins.Current(grid,content,box);
+        var active=_scopedMaterialsEditor;
+        var native=GridEditInteraction.NativeReadbackEditorFlags(grid,content);
+        uint flags=0;
+        void B(int bit,bool value){if(value)flags|=1u<<bit;}
+        B(0,origin is not null);B(1,active is not null);B(2,origin is not null && ReferenceEquals(origin,active));
+        B(3,origin is not null && MaterialsEditorRecoveryOwner(origin));
+        B(4,origin is not null && origin.Visit==_materialsFeedVisit && ReferenceEquals(origin.Cursor,_scopedMaterialsCursor) &&
+            ReferenceEquals(origin.ParentCursor,_scopedCursor) && ReferenceEquals(origin.Snapshot,_materialsData) &&
+            ReferenceEquals(origin.Originals,_scopedMaterialsCells));
+        if(origin is not null && box is not null)
+        {
+            var unchanged=MaterialsEditorUnchanged(origin,box.Text);
+            B(5,unchanged);B(6,!unchanged);B(7,box.Text==(origin.NativeLiteral??origin.Input));
+            B(8,origin.HandedOffInput is not null);B(9,origin.HandedOffInput==box.Text);
+            B(10,origin.NativeTextResolved);B(11,origin.GroupReservationAccepted);
+            B(12,origin.GroupPriceHandoff);B(13,origin.IsComplexGroup);
+        }
+        if(_addressedMaterialsPurchase is {} purchase && ReferenceEquals(purchase.Row,grid.CurrentCell.Item) &&
+            ReferenceEquals(purchase.Column,grid.CurrentCell.Column))
+        { B(14,true);B(15,box is not null && box.Text==purchase.OpenText); }
+        B(16,box is not null);B(17,active is not null && ReferenceEquals(active.Row,grid.CurrentCell.Item) &&
+            ReferenceEquals(active.Column,grid.CurrentCell.Column));
+        var field=ScopedMaterialsField(grid.CurrentCell.Column?.Header?.ToString()??"")??"other";
+        return $"_materials_native{native:X4}_origin{flags:X8}_field_{field}";
+    }
+
     // The old realized editor retains its own physical IDs, not the next
     // cursor's group. An already reserved input is not a second write.
     private bool FinishRetiredMaterialsEditor(ScopedMaterialsEditor editor,string input)

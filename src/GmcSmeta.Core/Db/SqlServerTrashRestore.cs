@@ -549,7 +549,9 @@ public static partial class SqlServerTrash
         foreach (var table in restoreOrder)
         {
             var rows = decoded[table];
-            if (Array.IndexOf(SelfParentTables, table) >= 0)
+            if (legacyAreaProof is not null && table == "positions")
+                rows = legacyAreaProof.OrderForRestore(rows,r=>RequiredId(r,"id"));
+            else if (Array.IndexOf(SelfParentTables, table) >= 0)
                 rows = TrashRestoreSafety.ParentFirst(rows, r => RequiredId(r, "id"),
                     r => r.GetValueOrDefault("parent_id") is object parent
                         ? Convert.ToInt64(parent, CultureInfo.InvariantCulture) : null).ToList();
