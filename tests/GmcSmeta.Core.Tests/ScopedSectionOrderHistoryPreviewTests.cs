@@ -143,6 +143,42 @@ public sealed class ScopedSectionOrderHistoryPreviewTests
     }
 
     [Fact]
+    public void PickerPlacementKeepsExactOwnerAndSelectionAfterItsOwnReservation()
+    {
+        var source=AppResourceSource.ReadSource("EstimateView.ScopedStructure.cs");
+        var route=source.Split("private async Task MoveScopedSectionToAnchorAsync()")[1].Split("private async Task ApplyScopedOrderAsync(")[0];
+        var owner=route.Split("bool OwnerCurrent()")[1].Split("bool Current()")[0];
+        Assert.Contains("ScopedSectionOwnerCurrent(context)",owner);
+        Assert.Contains("ReferenceEquals(source,row.Source)",owner);
+        Assert.Contains("ReferenceEquals(window,Window.GetWindow(this)) && visit==_scopedEstimateVisit",owner);
+        Assert.Contains("_scopedStructureIdentity==context.Identity",owner);
+        Assert.Contains("_scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true",owner);
+        Assert.Contains("_scopedFeedCursor.Version==cursor.Version",owner);
+        Assert.Contains("_saveError is null && !_saveAwaitingReadback",owner);
+        Assert.Contains("EstimateWriteStateCurrent() && EstimateActionSurface(false)",owner);
+        Assert.Contains("!HasActiveEstimateEdit() && !HasNestedCacheActivity && CommandSelectionCurrent([row]",owner);
+        Assert.Contains("ScopedOrderViewReady && _scopedFeedKinds?.Contains(SqlSectionOrderCommand.FixtureKind)==true",owner);
+        Assert.Contains("bool Current() => OwnerCurrent() && ScopedSectionContextCurrent(context,reorder:true)",route);
+        Assert.Contains("bool Ready() => Current() && PlacementCurrent()",route);
+        Assert.Contains("if (!Ready()) return;",route);
+        Assert.Contains("&& Ready())",route);
+        var reservation=route.Split("bool BeforeAdmission()")[1].Split(';')[0];
+        Assert.Contains("OwnerCurrent() && PlacementCurrent() && _scopedWritePending",reservation);
+        Assert.Contains("Volatile.Read(ref _pendingWrites)==1",reservation);
+        Assert.Contains("ScopedQueuePending==0",reservation);
+        Assert.Contains("_scopedUnresolved is null && _scopedQueue?.Blocked!=true",reservation);
+        Assert.DoesNotContain("ScopedEstimateReady",reservation);
+        Assert.DoesNotContain("ScopedSectionContextCurrent",reservation);
+        Assert.Contains("bool Admission() => Ready() || BeforeAdmission()",route);
+        var apply=source.Split("private async Task ApplyScopedOrderAsync(")[1].Split("private static IReadOnlyDictionary")[0];
+        Assert.Equal(2,apply.Split("!ScopedStructureReady(snapshot, selection, reorder: true) || ownerBeforeAdmission?.Invoke() == false",StringSplitOptions.None).Length-1);
+        var submit=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs").Split("private async Task SubmitScopedEstimateAsync(")[1];
+        var reserve=submit.IndexOf("Interlocked.Increment(ref _pendingWrites)",StringComparison.Ordinal);
+        var dispatch=submit.IndexOf("await DispatchScopedEstimateAsync",StringComparison.Ordinal);
+        Assert.True(reserve>=0&&dispatch>reserve);
+    }
+
+    [Fact]
     public void ASubsectionChangingItsParentDoesNotQualifyForASiblingOrderDisplay()
     {
         var d = Document(false);

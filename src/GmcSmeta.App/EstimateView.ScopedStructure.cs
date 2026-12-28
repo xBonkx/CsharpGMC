@@ -230,7 +230,24 @@ public partial class EstimateView
             CaptureScopedSectionContext(snapshot, row) is not { } context ||
             !ScopedSectionContextCurrent(context, reorder: true)) return;
         var source = row.Source;
-        bool Current() => ReferenceEquals(source,row.Source) && ScopedSectionContextCurrent(context,reorder:true);
+        var visit = _scopedEstimateVisit;
+        var window = Window.GetWindow(this);
+        if (window is null) return;
+        // The modal and preparation use the ordinary idle predicate. At FIFO
+        // admission the submitter already owns exactly one pending reservation.
+        // Keep every other owner, selection, visibility and freshness condition.
+        bool OwnerCurrent() => ReferenceEquals(source,row.Source) && ScopedSectionOwnerCurrent(context) &&
+            ReferenceEquals(window,Window.GetWindow(this)) && visit==_scopedEstimateVisit &&
+            _scopedStructureIdentity==context.Identity && context.Identity.ContractId==_contractId &&
+            _scopedCursor is {IsPartial:false} cursor && context.Identity.ProtocolEpoch==cursor.ProtocolEpoch &&
+            cursor.Version==context.Cursor.Version && _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true &&
+            _scopedFeedCursor.Version==cursor.Version && !_detached && IsLoaded && IsVisible && IsEnabled &&
+            !snapshot.Locked && !_inlineStagesOn && !_serverConflict && _deferredFinancialReadback is null &&
+            _saveError is null && !_saveAwaitingReadback && _publishedEstimateRevision==_serverRevision &&
+            _reloadCancellation is null && !_refreshing && EstimateWriteStateCurrent() && EstimateActionSurface(false) &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity && CommandSelectionCurrent([row],allowAreaSummary:true) &&
+            ScopedOrderViewReady && _scopedFeedKinds?.Contains(SqlSectionOrderCommand.FixtureKind)==true;
+        bool Current() => OwnerCurrent() && ScopedSectionContextCurrent(context,reorder:true);
         bool allowReparent=source.ParentSystemId.HasValue && ScopedSubsectionReparentReady &&
             snapshot.NativeSectionSources is { } sources && sources.Count==snapshot.Systems && sources.Values.All(id=>id is null) &&
             snapshot.NativePositionOrders?.Count==snapshot.Positions;
@@ -245,11 +262,18 @@ public partial class EstimateView
         if (picker.ShowDialog() != true || picker.SelectedSectionId is not long choice || !Current() ||
             choices.SingleOrDefault(c=>c.PickerId==choice) is not { } target) return;
         bool reparent=target.ParentId!=source.ParentSystemId;
-        bool Admission() => Current() && (!reparent || allowReparent && ScopedSubsectionReparentReady);
-        if (!Admission()) return;
+        bool PlacementCurrent() => !reparent || allowReparent && ScopedSubsectionReparentReady;
+        bool Ready() => Current() && PlacementCurrent();
+        bool BeforeAdmission() => OwnerCurrent() && PlacementCurrent() && _scopedWritePending &&
+            System.Threading.Volatile.Read(ref _pendingWrites)==1 && ScopedQueuePending==0 &&
+            _scopedUnresolved is null && _scopedQueue?.Blocked!=true;
+        // ApplyScopedOrderAsync still checks the strict idle structure guard
+        // before and after preparation; only Dispatch can use our reservation.
+        bool Admission() => Ready() || BeforeAdmission();
+        if (!Ready()) return;
         var step=await Task.Run(()=>EstimateMovePreview.TryPlanSectionPlacement(snapshot,source.SystemId,
             target.ParentId,target.AfterId,allowReparent:reparent));
-        if (step is not null && (!step.ChangesMoneyOwner || reparent) && Admission())
+        if (step is not null && (!step.ChangesMoneyOwner || reparent) && Ready())
             await ApplyScopedOrderAsync(snapshot,[row],step.Preview,ownerBeforeAdmission:Admission,
                 moneyPending:step.ChangesMoneyOwner,target:target.ParentId??source.SystemId);
     }

@@ -19,11 +19,12 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     // Real cross-parent placement of a naturally occurring subsection, without
     // rewriting any position's own system or replacing the receipt-backed route.
     private static bool ReparentFreshR=>Environment.GetEnvironmentVariable(Flag)=="9";
-    private static string ReparentDatabase=>ReparentFreshR?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228R":"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228Q";
-    private static string ReparentDeployment=>ReparentFreshR?"52699c9b0de240f482c97d349de368e3":"9d3178e6880048d2a719f61ed8d05968";
-    private static Guid ReparentGuid=>Guid.Parse(ReparentFreshR?"170fe216-8230-4b40-b0e0-2723a012721e":"41258aa9-405a-4634-a9a3-336d3a2da64a");
-    private static Guid ReparentEpoch=>Guid.Parse(ReparentFreshR?"0d34aa1b-3b1c-44d5-937f-2e6d38c328a6":"9bdf94ab-7557-4876-9bdd-f21bd5e7b3be");
-    private static string ReparentAttempt=>ReparentFreshR?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228R\subsection-reparent-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228Q\subsection-reparent-attempt.json";
+    private static bool ReparentFreshS=>Environment.GetEnvironmentVariable(Flag)=="10";
+    private static string ReparentDatabase=>ReparentFreshS?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228S":ReparentFreshR?"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228R":"GmcSmetaPilot_Test_Dot_SubsectionReparent_20261228Q";
+    private static string ReparentDeployment=>ReparentFreshS?"3e588cf2dae04300b3e19c3fbe81bdd0":ReparentFreshR?"52699c9b0de240f482c97d349de368e3":"9d3178e6880048d2a719f61ed8d05968";
+    private static Guid ReparentGuid=>Guid.Parse(ReparentFreshS?"9b3ce98c-a02e-4f6a-a125-ec8293906bcf":ReparentFreshR?"170fe216-8230-4b40-b0e0-2723a012721e":"41258aa9-405a-4634-a9a3-336d3a2da64a");
+    private static Guid ReparentEpoch=>Guid.Parse(ReparentFreshS?"52aa5920-9ad8-496f-a7e1-e9c94cecb99f":ReparentFreshR?"0d34aa1b-3b1c-44d5-937f-2e6d38c328a6":"9bdf94ab-7557-4876-9bdd-f21bd5e7b3be");
+    private static string ReparentAttempt=>ReparentFreshS?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228S\subsection-reparent-attempt.json":ReparentFreshR?@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228R\subsection-reparent-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\subsection-reparent-db-20261228Q\subsection-reparent-attempt.json";
     private const int ReparentDocument=30072,ReparentOwner=1,ReparentPositions=47,ReparentSystems=20;
     private const long ReparentSource=42949,ReparentOldParent=42948,ReparentNewParent=42952;
     private static readonly long[] ReparentMembers=[71124,71125,71126,71127];
