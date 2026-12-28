@@ -232,8 +232,10 @@ public sealed partial class SqlServerLetters
                 basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes);
             payloadDelta=new(()=>
             {
-                if(fileMetadata is not null)
-                    return PayloadDelta.CaptureFiles(before.Raw,desired,old.Files,next.Files,PayloadChange);
+                // The old file buttons also save dirty ordinary headers in
+                // this same command. An allocator/numbering change stays on
+                // the existing conservative single-step inverse route.
+                if(fileMetadata is not null && numberingChanged)return null;
                 List<(string Field,string Original,string Changed)> fields=[];
                 void Consider(string field,string original,string changed)
                 { if(original!=changed)fields.Add((field,original,changed)); }
@@ -252,7 +254,8 @@ public sealed partial class SqlServerLetters
                     if(old.Number==next.Number)Consider(nameof(LetterDocument.Date),old.Date,next.Date);
                     if(old.Date==next.Date)Consider(nameof(LetterDocument.Number),old.Number,next.Number);
                 }
-                return PayloadDelta.CaptureText(before.Raw,desired,fields,PayloadChange);
+                return PayloadDelta.Capture(before.Raw,desired,fields,PayloadChange,
+                    fileMetadata is null?null:old.Files,fileMetadata is null?null:next.Files);
             });
         }
 
@@ -383,34 +386,33 @@ public sealed partial class SqlServerLetters
         private sealed record PayloadDelta(Patch[] Patches,string BeforeDigest,string AfterDigest,bool Files)
         {
             private const int MaxRetainedLiteralChars=16*1024;
-            internal static PayloadDelta? CaptureText(string beforeRaw,string afterRaw,
-                IReadOnlyList<(string Field,string Original,string Changed)> fields,SqlWriteChange proof)
+            internal static PayloadDelta? Capture(string beforeRaw,string afterRaw,
+                IReadOnlyList<(string Field,string Original,string Changed)> fields,SqlWriteChange proof,
+                IReadOnlyList<LetterAttachment>? oldFiles,IReadOnlyList<LetterAttachment>? nextFiles)
             {
-                if(fields.Count==0)return null;
+                bool files=oldFiles is not null;
+                if(fields.Count==0 && !files)return null;
                 // Keep the existing single Subject/Recipient/manual-number capability;
-                // a mixed save has one budget shared across all its changed fields.
-                bool bounded=fields.Count>1 || fields[0].Field is nameof(LetterDocument.Body) or
+                // all mixed header or file saves share one retention budget.
+                bool bounded=files || fields.Count>1 || fields[0].Field is nameof(LetterDocument.Body) or
                     nameof(LetterDocument.Sender) or nameof(LetterDocument.Greeting) or nameof(LetterDocument.Signer);
                 if(bounded && fields.Sum(f=>(long)f.Original.Length+f.Changed.Length)>MaxRetainedLiteralChars)return null;
                 var members=fields.Select(f=>new EncodedMember(f.Field,JsonSerializer.Serialize(f.Original,LettersRules.Json),
-                    JsonSerializer.Serialize(f.Changed,LettersRules.Json))).ToArray();
+                    JsonSerializer.Serialize(f.Changed,LettersRules.Json),JsonValueKind.String)).ToList();
+                if(oldFiles is not null)
+                {
+                    // The already admitted file delta proves immutable membership,
+                    // path/hash and a single scalar or adjacent swap.
+                    if(nextFiles is null || oldFiles.Count!=nextFiles.Count || oldFiles.Count>64)return null;
+                    members.Add(new(nameof(LetterDocument.Files),JsonSerializer.Serialize(oldFiles,LettersRules.Json),
+                        JsonSerializer.Serialize(nextFiles,LettersRules.Json),JsonValueKind.Array));
+                }
                 if(bounded && members.Sum(m=>(long)m.Before.Length+m.After.Length)>MaxRetainedLiteralChars)return null;
-                return CaptureMembers(beforeRaw,afterRaw,members,JsonValueKind.String,proof);
+                return CaptureMembers(beforeRaw,afterRaw,members.ToArray(),proof);
             }
 
-            internal static PayloadDelta? CaptureFiles(string beforeRaw,string afterRaw,IReadOnlyList<LetterAttachment> old,IReadOnlyList<LetterAttachment> next,SqlWriteChange proof)
-            {
-                // DraftFileMetadataDelta already proves immutable membership,
-                // path/hash and one scalar or adjacent swap.
-                if(old.Count!=next.Count || old.Count>64)return null;
-                var original=JsonSerializer.Serialize(old,LettersRules.Json);
-                var changed=JsonSerializer.Serialize(next,LettersRules.Json);
-                if(original.Length+changed.Length>MaxRetainedLiteralChars)return null;
-                return CaptureMembers(beforeRaw,afterRaw,[new(nameof(LetterDocument.Files),original,changed)],JsonValueKind.Array,proof);
-            }
-
-            private sealed record EncodedMember(string Field,string Before,string After);
-            private static PayloadDelta? CaptureMembers(string beforeRaw,string afterRaw,EncodedMember[] members,JsonValueKind kind,SqlWriteChange proof)
+            private sealed record EncodedMember(string Field,string Before,string After,JsonValueKind Kind);
+            private static PayloadDelta? CaptureMembers(string beforeRaw,string afterRaw,EncodedMember[] members,SqlWriteChange proof)
             {
                 using var json=JsonDocument.Parse(beforeRaw);
                 if(json.RootElement.ValueKind!=JsonValueKind.Object)return null;
@@ -422,7 +424,7 @@ public sealed partial class SqlServerLetters
                     if(!names.Add(prop.Name))return null;
                     var m=Array.Find(members,m=>m.Field==prop.Name);
                     if(m is null)continue;
-                    if(prop.Value.ValueKind!=kind || prop.Value.GetRawText()!=m.Before)return null;
+                    if(prop.Value.ValueKind!=m.Kind || prop.Value.GetRawText()!=m.Before)return null;
                     var anchor=JsonSerializer.Serialize(m.Field,LettersRules.Json)+":";
                     int start=beforeRaw.IndexOf(anchor,StringComparison.Ordinal);
                     if(start<oldEnd || beforeRaw.IndexOf(anchor,start+anchor.Length,StringComparison.Ordinal)>=0)return null;
@@ -439,7 +441,7 @@ public sealed partial class SqlServerLetters
                     oldEnd=oldOffset+m.Before.Length;newEnd=newOffset+m.After.Length;
                 }
                 if(patches.Count!=members.Length || !beforeRaw.AsSpan(oldEnd).SequenceEqual(afterRaw.AsSpan(newEnd)))return null;
-                return new(patches.ToArray(),DigestValue(proof.Expected),DigestValue(proof.Desired),kind==JsonValueKind.Array);
+                return new(patches.ToArray(),DigestValue(proof.Expected),DigestValue(proof.Desired),members.Any(m=>m.Kind==JsonValueKind.Array));
             }
 
             internal string Restore(string current)

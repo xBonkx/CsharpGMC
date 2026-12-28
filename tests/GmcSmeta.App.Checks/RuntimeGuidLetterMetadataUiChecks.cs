@@ -281,6 +281,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                     CheckNativeNumber(expected);
                     Need(basis.Header.Number==expected.Number&&basis.Header.Date==expected.Date&&basis.Header.Subject==expected.Subject&&
                         ((TextBox)editor.FindName("DateBox")).Text==expected.Date&&((TextBox)editor.FindName("SubjectBox")).Text==expected.Subject&&
+                        ((TextBox)editor.FindName("RecipientBox")).Text==expected.Recipient&&
                         ((TextBox)editor.FindName("NumberBox")).Text==expected.Number,
                         "actual confirmed mixed header fields not published");
                 }
@@ -311,9 +312,13 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 var subject=basis.Document();subject.Subject="S01 mixed header and attachment history";string subjectRaw=Json(subject);
                 HeaderInput("SubjectBox",subject.Subject);Need(Json(editor.DraftInput())==subjectRaw,"subject proposal changed another member");
                 ActionCheck("subject",()=>Click(ButtonNamed("SaveButton")),subjectRaw,false,true,false);
-                tabs.SelectedIndex=2;Program.PumpUntil(()=>grid.IsVisible,"actual attachment tab after subject Save");
-                var included=basis.Document();included.Files[1].Included=true;string includeRaw=Json(included);
-                Select(Files[1]);ActionCheck("include_B",()=>Click(include),includeRaw,false,true,false);
+                var included=basis.Document();included.Recipient="S01 dirty recipient before attachment inclusion";
+                HeaderInput("RecipientBox",included.Recipient);
+                Need(Json(editor.DraftInput())==Json(included)&&known.SetEquals(JournalIds(cs,lease.Nonce)),
+                    "actual dirty header changed another member or was written prematurely");
+                tabs.SelectedIndex=2;Program.PumpUntil(()=>grid.IsVisible,"actual attachment tab after dirty header");
+                included.Files[1].Included=true;string includeRaw=Json(included);
+                Select(Files[1]);ActionCheck("dirty_recipient_include_B",()=>Click(include),includeRaw,false,true,false);
                 var dated=basis.Document();dated.Date="02.01.2027";string dateRaw=Json(dated);
                 HeaderInput("DateBox",dated.Date);Need(!dated.NumberAuto&&dated.Number==seed.Number&&Json(editor.DraftInput())==dateRaw,"manual date proposal changed another member");
                 ActionCheck("manual_date",()=>Click(ButtonNamed("SaveButton")),dateRaw,false,true,false);
@@ -384,7 +389,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             {
                 RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
                 Console.WriteLine(mixed
-                    ?"GUID_LETTER_ATTACHMENT_MIXED_RESULT subject_include_B_manual_date=true undo3_redo3_restore3=true operations=12 history=13 exact_native=true unique_native_number_key=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
+                    ?"GUID_LETTER_ATTACHMENT_MIXED_RESULT subject_include_B_manual_date=true dirty_recipient_autosaved=true undo3_redo3_restore3=true operations=12 history=13 exact_native=true unique_native_number_key=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
                     :multi
                     ?"GUID_LETTER_ATTACHMENT_MULTI_RESULT include_then_down=true undo2_redo2_restore2=true operations=8 history=9 exact_native=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
                     :"GUID_LETTER_ATTACHMENT_REVIEW_RESULT rename_undo_redo_restore=true operations=4 history=5 exact_native=true restored_open_hash_path=true history_versions=5 read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false");

@@ -761,7 +761,7 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Fact]
-    public void SubjectIncludeManualDateUseOneContiguousOwnReceiptHistory()
+    public void SubjectDirtyRecipientIncludeAndManualDateUseOneContiguousOwnReceiptHistory()
     {
         var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();long id=8;
         var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
@@ -785,6 +785,7 @@ public sealed class ScopedLetterDraftTests
             Assert.Same(observed,history.LastAccepted);Assert.Equal(current.History,observed.Basis.History.Take(current.History.Count));
             current=observed.Basis;
             Assert.Equal(initial.Header.Number,current.Header.Number);Assert.Equal(expected.Date,current.Header.Date);
+            Assert.Equal(expected.Recipient,current.Header.Recipient);Assert.Equal(expected.Recipient,current.Document().Recipient);
             Assert.Equal(initial.Document().Body,current.Document().Body);
             Assert.Equal(files,current.Document().Files.Select(f=>(f.Id,f.Title,f.Path,f.Sha256,f.Kind,f.Pages)));
         }
@@ -795,7 +796,9 @@ public sealed class ScopedLetterDraftTests
         }
         void Move(bool undo,string raw,bool fileChange=false)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1,fileChange);
         string a=Save(d=>d.Subject="mixed attachment subject");
-        string b=Save(d=>d.Files[1].Included=!d.Files[1].Included,true);
+        // The real attachment button auto-saves the dirty header with this
+        // same exact file receipt and must not drop the earlier subject step.
+        string b=Save(d=>{d.Recipient="dirty recipient with \"quotes\"";d.Files[1].Included=!d.Files[1].Included;},true);
         string c=Save(d=>d.Date="02.01.2027");
         Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
         Move(true,b);Move(true,a,true);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
@@ -807,12 +810,13 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Theory]
-    [InlineData(false)] // metadata and another raw member change together
-    [InlineData(true)] // bounded retained metadata cannot hold a large collection
-    public void MixedOrOversizedAttachmentEditKeepsOnlyExistingOneExactInverse(bool large)
+    [InlineData("scan")] // unadmitted raw member
+    [InlineData("large collection")] // unchanged retention bound
+    [InlineData("aggregate")] // encoded header and file total exceeds one shared budget
+    public void UnprovedOrOversizedAttachmentEditKeepsOnlyExistingOneExactInverse(string mode)
     {
         var (doc,basis)=FileBasis();
-        if(large)
+        if(mode=="large collection")
         {
             for(int i=3;i<65;i++)
             {
@@ -826,7 +830,16 @@ public sealed class ScopedLetterDraftTests
         var one=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session)!,basis,JsonSerializer.Serialize(doc,LettersRules.Json),9);
         history.Accept(basis,one,0);
         var next=one.Basis.Document();next.Files[1].Included=!next.Files[1].Included;
-        if(!large)next.Recipient="other changed member";
+        if(mode=="scan")next.UseScan=!next.UseScan;
+        if(mode=="aggregate")
+        {
+            next.Body=new string('\u0001',2600);
+            int text=JsonSerializer.Serialize(one.Basis.Document().Body,LettersRules.Json).Length+
+                JsonSerializer.Serialize(next.Body,LettersRules.Json).Length;
+            int files=JsonSerializer.Serialize(one.Basis.Document().Files,LettersRules.Json).Length+
+                JsonSerializer.Serialize(next.Files,LettersRules.Json).Length;
+            Assert.True(text<16*1024&&files<16*1024&&text+files>16*1024);
+        }
         var raw=JsonSerializer.Serialize(next,LettersRules.Json);
         var two=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(one.Basis,next,Guid.NewGuid(),session)!,one.Basis,raw,10);
         history.Accept(one.Basis,two,0);
