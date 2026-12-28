@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 29.12 - P0 Summary Same retained procurement: actual TVINS idle qty and both directions merged literal sale <-> one independent literal qty CLOSED B and reverse SmrTransferB (2/2 preACK each, J4 exact own Undo each); reverse with unprepared first, third/overlap/mixed vacancy/fact/other roles remain OPEN; offscreen scroll latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-summary-same-positive-existing-procurement-and-sql-null-fact-open).
+- 29.12 - P0 Summary Same retained procurement: actual TVINS idle qty and both directions merged literal sale <-> one independent literal qty CLOSED B and reverse SmrTransferB (2/2 preACK each, J4 exact own Undo each); forward one group + two retained qty + one vacancy qty now CLOSED KsVolumeA (4/4 preACK, J8 exact own Undo); 30-entry mixed series, reverse with unprepared first, repeated groups/overlap/fact/other roles remain OPEN; offscreen scroll latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-summary-same-positive-existing-procurement-and-sql-null-fact-open).
 
 - 29.12 - P0 Summary Same repeated/third groups, overlap/other roles, longer possible mixed series OPEN. Actual one merged +11 independent quantities now CLOSED E (12/12 preACK and exact all monetary values, J24 own restoration); strict visible/scroll and cross-tab latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-one-real-same-merged-price--eleven-distinct-singleton-quantities-open-groupfooter-paint).
 
