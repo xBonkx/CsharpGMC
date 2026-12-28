@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 - P0 Summary Same group price -> independent quantity: actual idle and pending native refusal confirmed on doc20070. A committed J1, no Undo/restored claim; exact fresh B common typed route required. See [evidence](docs/S1_INPUT_WAVE_20261229.md#p0-summary-same-merged-literal-price-to-distinct-singleton-quantity-open).
+
 - 29.12 - [P1 Материалы Same: literal sale history без полных снимков](docs/S1_INPUT_WAVE_20261229.md#p1-materials-same--точечная-сверка-undoredo-literal-цены): actual 3/3 sparse, full3→0, J4 exact; другие Undo/формулы/qty остаются открыты.
 
 - 29.12 - Cross-tab latency remains P0: QuickReturn B actual next editor 112.287ms from return; exact false-block regression CLOSED (J4). Historical long lock is separate. SQL owner-tail reads -5..6% but no stable warm gain: keep guard. Group identity: no two disjoint complete all-absent merged groups in the native archive; investigate real mixed cohort/singleton.

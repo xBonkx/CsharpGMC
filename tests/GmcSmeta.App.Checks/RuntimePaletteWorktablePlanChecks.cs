@@ -15,7 +15,7 @@ namespace GmcSmeta.App.Checks;
 
 // Pure read-only plan attribution against current unchanged JSON1024 palette SQL.
 // This diagnostic neither changes the query nor saves plans/parameters.
-internal static class RuntimePaletteWorktablePlanChecks
+internal static partial class RuntimePaletteWorktablePlanChecks
 {
     internal const string Flag="GMC_INPUT_PALETTE_WORKTABLE_PLAN";
     internal const string ManifestFlag="GMC_INPUT_PALETTE_WORKTABLE_MANIFEST";

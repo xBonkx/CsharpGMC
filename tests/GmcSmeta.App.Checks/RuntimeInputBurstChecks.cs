@@ -27,6 +27,7 @@ internal static class RuntimeInputBurstChecks
         {
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
+            RuntimePaletteWorktablePlanChecks.ValidateParentJoinSelector();
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyManifest) is not null)
                 RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsQuickReturnFlag) is not null)
@@ -578,6 +579,7 @@ internal static class RuntimeInputBurstChecks
                 (childStageRename?d.Id==40&&d.StageOf==13&&!d.Locked:leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
             if(RuntimePaletteOwnerTailDifferentialChecks.RunRequested)return RuntimePaletteOwnerTailDifferentialChecks.Run(cs,lease.Nonce,document);
             if(RuntimePaletteWorktablePlanChecks.RunRequested)return RuntimePaletteWorktablePlanChecks.Run(cs,lease.Nonce,document);
+            if(RuntimePaletteWorktablePlanChecks.ParentJoinRequested)return RuntimePaletteWorktablePlanChecks.RunParentJoin(cs,lease.Nonce,document);
             if(financialActDifferential)return RuntimeFinancialGraphActMembershipChecks.Run(cs,lease.Nonce,document);
             if(paletteDifferential)return RuntimeEstimatePaletteProjectionChecks.Run(cs,lease.Nonce,document);
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
