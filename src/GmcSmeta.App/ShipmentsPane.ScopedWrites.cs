@@ -138,16 +138,24 @@ public partial class ShipmentsPane
             _scopedNonce is not { } nonce ||
             _objectSnapshot is not { Cursor: { IsPartial: false } cursor } ||
             _objectSnapshot.Day != DateTime.Today) return;
+        var visibleLines = _scopedPublishedPrintLines;
+        if (visibleLines is null || visibleLines.Count != current.Lines)
+        {
+            SetStatus("Нет точного снимка состава ведомости. Обновите выдачу.");
+            return;
+        }
         if (!Ask("Удаление ведомости",
             $"Удалить черновик {SqlServerShipments.TitleOf(current.Number)} от {current.Date:dd.MM.yyyy}?\n" +
             $"Строк в ведомости: {current.Lines}. Смета и складские движения не изменятся.\n" +
             "Восстановление черновика не предусмотрено.")) return;
-        if (!CanStartScopedWrite || Current is not { } selected || !Equals(selected, current)) return;
+        if (!CanStartScopedWrite || Current is not { } selected || !Equals(selected, current) ||
+            !ReferenceEquals(visibleLines, _scopedPublishedPrintLines) ||
+            !ReferenceEquals(cursor, _objectSnapshot?.Cursor)) return;
         var operation = Guid.NewGuid();
         await RunScopedShipmentPrepareAsync(async () =>
         {
             var command = await SqlServerShipments.PrepareOwnedShipmentDeleteAsync(_connectionString, nonce,
-                _objectId, cursor, current, operation, _scopedShipmentSession);
+                _objectId, cursor, current, visibleLines, operation, _scopedShipmentSession);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }, current.Id, "Ведомость удалена.");
     }
@@ -215,7 +223,7 @@ public partial class ShipmentsPane
             if (IsLoaded) await ReloadAsync(preserveStatus: true);
             return;
         }
-        if (SqlWriteReceipt.IsConfirmedNonApplication(session, intent, result, journalOnly: true))
+        if (SqlWriteReceipt.IsConfirmedNonApplication(session, intent, result, journalOnly: pending.JournalRecovery))
         {
             _pendingScopedShipment = null;
             if (IsLoaded) await ReloadAsync(preserveStatus: true);
@@ -261,7 +269,10 @@ public partial class ShipmentsPane
             }
             else
             {
-                _pendingScopedShipment = updated;
+                // A failed journal query does not settle an unknown COMMIT.
+                // Keep the prepared identity, but query the journal again on
+                // the next Refresh instead of replaying the stale result.
+                _pendingScopedShipment = updated with { Result = null };
                 SetStatus("Исход записи не подтверждён. Не повторяйте запись.");
             }
         }

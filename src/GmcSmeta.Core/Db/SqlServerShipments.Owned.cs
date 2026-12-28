@@ -10,7 +10,49 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerShipments
 {
     internal sealed record CreateState(string ObjectName, int NextNumber, string LastRecipient, string LastIssuedBy);
-    internal sealed record ShipmentLineSnapshot(long LineId, long PositionId, long QtyBits);
+    internal sealed record ShipmentLineSnapshot(long LineId, long PositionId, long QtyBits, string? Note,
+        long ContractId, long SystemId, string? Kind);
+
+    // Reuse the native row evidence already captured for printing in the displayed
+    // shipment snapshot. Never replace the user's confirmed draft by a fresh
+    // SQL list having merely the same header and number of rows.
+    internal static ShipmentLineSnapshot[] CaptureDisplayedShipmentLines(ShipmentInfo shipment,
+        IReadOnlyList<SqlServerShipmentPrintData.NativeLine> lines)
+    {
+        if (lines.Count != shipment.Lines || lines.Any(row => row.QuantityBits is null))
+            throw new SqlWriteDependencyException("Изменился состав ведомости. Обновите выдачу.");
+        return ValidateShipmentLineSnapshot(shipment, lines.Select(row => new ShipmentLineSnapshot(
+            row.LineId, row.PositionId, row.QuantityBits!.Value, row.Note,
+            row.ContractId, row.SystemId, row.Kind)));
+    }
+
+    private static ShipmentLineSnapshot[] ValidateShipmentLineSnapshot(ShipmentInfo shipment,
+        IEnumerable<ShipmentLineSnapshot> lines)
+    {
+        var ordered = lines.OrderBy(row => row.LineId).ToArray();
+        if (ordered.Length != shipment.Lines ||
+            ordered.Any(row => row.LineId <= 0 || row.PositionId <= 0 || row.ContractId <= 0 || row.SystemId <= 0) ||
+            ordered.Select(row => row.LineId).Distinct().Count() != ordered.Length ||
+            ordered.Select(row => row.PositionId).Distinct().Count() != ordered.Length)
+            throw new SqlWriteDependencyException("Изменился состав ведомости. Обновите выдачу.");
+        return ordered;
+    }
+
+    private static string ShipmentLinesDigest(IReadOnlyList<ShipmentLineSnapshot> lines) =>
+        SqlWriteFingerprint.ComputeEvidence(writer =>
+        {
+            writer.Write(lines.Count);
+            foreach (var row in lines)
+            {
+                writer.Write(row.LineId);
+                writer.Write(row.PositionId);
+                writer.Write(row.QtyBits);
+                SqlWriteBinaryCodec.Scalar(writer, SqlWriteValue.From(row.Note));
+                writer.Write(row.ContractId);
+                writer.Write(row.SystemId);
+                SqlWriteBinaryCodec.Scalar(writer, SqlWriteValue.From(row.Kind));
+            }
+        });
 
     private static string? ReadActiveObjectName(SqlConnection conn, SqlTransaction tx, long objectId, bool locked)
     {
@@ -78,16 +120,35 @@ public static partial class SqlServerShipments
         return shipmentId;
     }
 
-    private static void DeleteListCore(SqlConnection conn, SqlTransaction tx, long shipmentId, long objectId)
+    private static void DeleteListCore(SqlConnection conn, SqlTransaction tx, long shipmentId, long objectId,
+        IReadOnlyList<ShipmentLineSnapshot> originals)
     {
-        using (var delete = new SqlCommand("DELETE FROM dbo.shipment_lines WHERE shipment_id=@id", conn, tx))
+        // The native preimage of the actual DELETE must be exactly what was
+        // reviewed. A change after preparation must roll back, not silently
+        // be deleted by the broad shipment_id predicate. OUTPUT INTO also
+        // works when a reviewed table has triggers.
+        using (var delete = new SqlCommand("""
+            DECLARE @deleted TABLE(id bigint,position_id bigint,qty float,note nvarchar(max));
+            DELETE FROM dbo.shipment_lines
+            OUTPUT DELETED.id,DELETED.position_id,DELETED.qty,DELETED.note INTO @deleted
+            WHERE shipment_id=@id;
+            SELECT sl.id,sl.position_id,sl.qty,sl.note,c.id,p.system_id,c.kind,c.object_id
+            FROM @deleted sl LEFT JOIN dbo.positions p ON p.id=sl.position_id
+            LEFT JOIN dbo.systems sy ON sy.id=p.system_id LEFT JOIN dbo.contracts c ON c.id=sy.contract_id
+            ORDER BY sl.id;
+            """, conn, tx))
         {
             delete.Parameters.AddWithValue("@id", shipmentId);
-            delete.ExecuteNonQuery();
+            using var reader = delete.ExecuteReader();
+            RequireExactShipmentLines(ReadShipmentLineSnapshots(reader, objectId), originals);
         }
-        using (var delete = new SqlCommand("DELETE FROM dbo.shipments WHERE id=@id AND fixed=0", conn, tx))
+        using (var delete = new SqlCommand(
+            "DELETE FROM dbo.shipments WHERE id=@id AND object_id=@obj AND fixed=0 " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE shipment_id=@id) " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.movements WHERE shipment_id=@id)", conn, tx))
         {
             delete.Parameters.AddWithValue("@id", shipmentId);
+            delete.Parameters.AddWithValue("@obj", objectId);
             if (delete.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Ведомость изменилась.");
         }
         using (var log = new SqlCommand(
@@ -139,26 +200,48 @@ public static partial class SqlServerShipments
         return true;
     }
 
-    private static List<ShipmentLineSnapshot> ReadShipmentLinesRaw(SqlConnection conn, SqlTransaction tx, long shipmentId)
+    private static List<ShipmentLineSnapshot> ReadShipmentLinesRaw(SqlConnection conn, SqlTransaction tx,
+        long shipmentId, long objectId)
     {
-        var lines = new List<ShipmentLineSnapshot>();
         using var cmd = new SqlCommand(
-            "SELECT id,position_id,qty FROM dbo.shipment_lines WHERE shipment_id=@id ORDER BY position_id,id", conn, tx);
+            "SELECT sl.id,sl.position_id,sl.qty,sl.note,c.id,p.system_id,c.kind,c.object_id " +
+            "FROM dbo.shipment_lines sl LEFT JOIN dbo.positions p ON p.id=sl.position_id " +
+            "LEFT JOIN dbo.systems sy ON sy.id=p.system_id LEFT JOIN dbo.contracts c ON c.id=sy.contract_id " +
+            "WHERE sl.shipment_id=@id ORDER BY sl.id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         using var reader = cmd.ExecuteReader();
+        return ReadShipmentLineSnapshots(reader, objectId);
+    }
+
+    internal static List<ShipmentLineSnapshot> ReadShipmentLineSnapshots(System.Data.Common.DbDataReader reader, long objectId)
+    {
+        var lines = new List<ShipmentLineSnapshot>();
+        if (reader.FieldCount != 8) throw new InvalidDataException("Неожиданный состав ведомости.");
         while (reader.Read())
+        {
+            if (reader.IsDBNull(2) || reader.IsDBNull(4) || reader.IsDBNull(5) || reader.IsDBNull(7) ||
+                SqlInteger.ReadInt64(reader, 7) != objectId)
+                throw new SqlWriteDependencyException("Изменился состав или принадлежность ведомости. Обновите выдачу.");
             lines.Add(new ShipmentLineSnapshot(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
-                reader.IsDBNull(2) ? 0 : BitConverter.DoubleToInt64Bits(reader.GetDouble(2))));
-        if (reader.NextResult()) throw new InvalidDataException("Неоднозначный состав ведомости.");
+                BitConverter.DoubleToInt64Bits(reader.GetDouble(2)), reader.IsDBNull(3) ? null : reader.GetString(3),
+                SqlInteger.ReadInt64(reader, 4), SqlInteger.ReadInt64(reader, 5),
+                reader.IsDBNull(6) ? null : reader.GetString(6)));
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Неожиданный состав ведомости.");
         return lines;
     }
 
     private static void RequireExactShipmentLines(SqlConnection conn, SqlTransaction tx, long shipmentId,
+        long objectId, IReadOnlyList<ShipmentLineSnapshot> expected)
+    {
+        RequireExactShipmentLines(ReadShipmentLinesRaw(conn, tx, shipmentId, objectId), expected);
+    }
+
+    internal static void RequireExactShipmentLines(IReadOnlyList<ShipmentLineSnapshot> current,
         IReadOnlyList<ShipmentLineSnapshot> expected)
     {
-        var current = ReadShipmentLinesRaw(conn, tx, shipmentId);
         if (current.Count != expected.Count || !current.SequenceEqual(expected))
-            throw new SqlWriteDependencyException("Состав ведомости изменился. Перечитайте данные.");
+            throw new SqlWriteDependencyException("Изменился состав ведомости. Обновите выдачу.");
     }
 
     private static bool ShipmentHasMovements(SqlConnection conn, SqlTransaction tx, long shipmentId)
@@ -200,7 +283,7 @@ public static partial class SqlServerShipments
     }
 
     private static void RequireShipmentDeletedTerminal(SqlConnection conn, SqlTransaction tx,
-        long shipmentId, long objectId)
+        long shipmentId, long objectId, IReadOnlyList<ShipmentLineSnapshot> originals)
     {
         const string mismatch = "Удаление ведомости не подтверждено после записи.";
         using var cmd = new SqlCommand(
@@ -209,15 +292,18 @@ public static partial class SqlServerShipments
             "(SELECT COUNT_BIG(*) FROM dbo.movements WHERE shipment_id=@id)," +
             "(SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'shipment' AND entity_id=@id " +
             "AND action=N'delete' AND object_id=@obj AND " +
-            "CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@details));", conn, tx);
+            "CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@details))," +
+            "(SELECT COUNT_BIG(*) FROM @removed.nodes('/rows/l') AS k(n) " +
+            "JOIN dbo.shipment_lines sl ON sl.id=k.n.value('(@id)[1]','bigint'));", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, 128).Value = "Удалён черновик ведомости";
+        cmd.Parameters.Add("@removed", SqlDbType.Xml).Value = ShipmentRemovalIdsXml(originals.Select(line => line.LineId), []);
         using var reader = cmd.ExecuteReader();
-        if (!reader.Read() || reader.FieldCount != 4 ||
+        if (!reader.Read() || reader.FieldCount != 5 ||
             SqlInteger.ReadInt64(reader, 0) != 0 || SqlInteger.ReadInt64(reader, 1) != 0 ||
             SqlInteger.ReadInt64(reader, 2) != 0 || SqlInteger.ReadInt64(reader, 3) != 1 ||
-            reader.Read() || reader.NextResult())
+            SqlInteger.ReadInt64(reader, 4) != 0 || reader.Read() || reader.NextResult())
             throw new DBConcurrencyException(mismatch);
     }
 
@@ -283,10 +369,11 @@ public static partial class SqlServerShipments
 
     internal static Task<OwnedShipmentDelete> PrepareOwnedShipmentDeleteAsync(string connection, string nonce,
         long objectId, SqlWriteFeedCursor displayed, ShipmentInfo displayedShipment,
+        IReadOnlyList<SqlServerShipmentPrintData.NativeLine> displayedLines,
         Guid operation, Guid session, CancellationToken token = default)
     {
         if (objectId <= 0 || displayed is null || displayed.IsPartial || displayedShipment is null ||
-            displayedShipment.Id <= 0)
+            displayedShipment.Id <= 0 || displayedLines is null)
             throw new SqlWriteDependencyException("Нет полного исходного снимка ведомости S-01.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
@@ -303,8 +390,9 @@ public static partial class SqlServerShipments
                 throw new SqlWriteDependencyException("Ведомость уже выдана. Сначала нажмите «Отменить выдачу».");
             if (ShipmentHasMovements(conn, tx, current.Id))
                 throw new SqlWriteDependencyException("У черновика есть складские движения. Удаление запрещено до сверки.");
-            var lines = ReadShipmentLinesRaw(conn, tx, current.Id);
-            return new OwnedShipmentDelete(nonce, checkpoint.Cursor, objectId, current, lines, operation, session);
+            var originals = CaptureDisplayedShipmentLines(displayedShipment, displayedLines);
+            RequireExactShipmentLines(conn, tx, current.Id, objectId, originals);
+            return new OwnedShipmentDelete(nonce, checkpoint.Cursor, objectId, current, originals, operation, session);
         }, token);
     }
 
@@ -448,11 +536,11 @@ public static partial class SqlServerShipments
         private readonly SqlWriteScopePlan scope;
         private readonly long objectId;
         private readonly ShipmentInfo original;
-        private readonly List<ShipmentLineSnapshot> originalLines;
+        private readonly ShipmentLineSnapshot[] originalLines;
         internal long ShipmentId => original.Id;
 
         internal OwnedShipmentDelete(string nonce, SqlWriteFeedCursor cursor, long objectId,
-            ShipmentInfo original, List<ShipmentLineSnapshot> originalLines, Guid operation, Guid session)
+            ShipmentInfo original, IReadOnlyList<ShipmentLineSnapshot> originalLines, Guid operation, Guid session)
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || cursor.IsPartial ||
                 objectId <= 0 || original.Id <= 0 || original.Fixed)
@@ -460,7 +548,7 @@ public static partial class SqlServerShipments
             FixtureNonce = nonce;
             this.objectId = objectId;
             this.original = original;
-            this.originalLines = originalLines;
+            this.originalLines = ValidateShipmentLineSnapshot(original, originalLines);
             SqlWriteTarget Target(string field) => new(SqlWriteEntity.Shipment, original.Id, field);
             var dependencies = new[]
             {
@@ -470,7 +558,8 @@ public static partial class SqlServerShipments
                 new SqlWriteExpectation(Target("date"), SqlWriteValue.From(NormalizeDate(original.Date))),
                 new SqlWriteExpectation(Target("recipient"), SqlWriteValue.From(original.Recipient)),
                 new SqlWriteExpectation(Target("issued_by"), SqlWriteValue.From(original.IssuedBy)),
-                new SqlWriteExpectation(Target("lines"), SqlWriteValue.From(original.Lines))
+                new SqlWriteExpectation(Target("lines"), SqlWriteValue.From(original.Lines)),
+                new SqlWriteExpectation(Target("line_digest"), SqlWriteValue.From(ShipmentLinesDigest(this.originalLines)))
             };
             Intent = new SqlWriteIntent(operation, session, FixtureKind,
                 [new SqlWriteChange(Target("present"), SqlWriteValue.From(true), SqlWriteValue.From(false))],
@@ -509,12 +598,11 @@ public static partial class SqlServerShipments
                 throw new SqlWriteDependencyException("Ведомость изменилась. Перечитайте данные.");
             if (ShipmentHasMovements(conn, tx, original.Id))
                 throw new SqlWriteDependencyException("У черновика есть складские движения. Удаление запрещено до сверки.");
-            RequireExactShipmentLines(conn, tx, original.Id, originalLines);
-            DeleteListCore(conn, tx, original.Id, objectId);
+            DeleteListCore(conn, tx, original.Id, objectId, originalLines);
             var receipt = new SqlWriteReceipt(intent,
                 intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
             if (record) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            RequireShipmentDeletedTerminal(conn, tx, original.Id, objectId);
+            RequireShipmentDeletedTerminal(conn, tx, original.Id, objectId, originalLines);
             return receipt;
         }
 

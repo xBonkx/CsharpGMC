@@ -105,8 +105,9 @@ public sealed class ShipmentOwnedCommandTests
     [Fact]
     public void DeleteIntentCarriesExactShipmentBasisAndScopes()
     {
-        var shipment = Shipment();
-        var lines = new List<SqlServerShipments.ShipmentLineSnapshot> { new(11, 21, BitConverter.DoubleToInt64Bits(2.5)) };
+        var shipment = Shipment() with { Lines = 1 };
+        var lines = new List<SqlServerShipments.ShipmentLineSnapshot>
+            { new(11, 21, BitConverter.DoubleToInt64Bits(2.5), null, 31, 41, "main") };
         var command = new SqlServerShipments.OwnedShipmentDelete(Nonce, Cursor, 7, shipment, lines,
             Guid.NewGuid(), Guid.NewGuid());
         var change = command.Intent.Changes.Single();
@@ -126,6 +127,101 @@ public sealed class ShipmentOwnedCommandTests
         SqlWriteProtocolAdmission.AppendEnter(admission, command.Intent, schema32FixtureNonce: Nonce);
         Assert.Contains("DATALENGTH(kind)=DATALENGTH(@kind)", admission.CommandText);
         Assert.Contains("@manifestShipmentDeleteKind", admission.CommandText);
+    }
+
+    private static SqlServerShipmentPrintData.NativeLine NativeLine(long line = 11, long position = 21) =>
+        new(line, position, 31, 41, null, BitConverter.DoubleToInt64Bits(2.5), 1, 2,
+            "main", "3", "Document", "System", "Part", "pcs", null);
+
+    [Theory]
+    [InlineData("line")]
+    [InlineData("position")]
+    [InlineData("quantity")]
+    [InlineData("note")]
+    [InlineData("contract")]
+    [InlineData("system")]
+    [InlineData("kind")]
+    public void DeleteRefusesDifferentNativeDraftOfTheSameLengthAndBindsReceiptToOriginal(string field)
+    {
+        var shipment = Shipment() with { Lines = 1 };
+        var source = NativeLine();
+        var changed = field switch
+        {
+            "line" => source with { LineId = 12 },
+            "position" => source with { PositionId = 22 },
+            "quantity" => source with { QuantityBits = BitConverter.DoubleToInt64Bits(Math.BitIncrement(2.5)) },
+            "note" => source with { Note = "" },
+            "contract" => source with { ContractId = 32 },
+            "system" => source with { SystemId = 42 },
+            _ => source with { Kind = "dop" }
+        };
+        var original = SqlServerShipments.CaptureDisplayedShipmentLines(shipment, [source]);
+        var other = SqlServerShipments.CaptureDisplayedShipmentLines(shipment, [changed]);
+        SqlServerShipments.RequireExactShipmentLines(original, original);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerShipments.RequireExactShipmentLines(other, original));
+        var op = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var command = new SqlServerShipments.OwnedShipmentDelete(Nonce, Cursor, 7, shipment, original, op, session);
+        var different = new SqlServerShipments.OwnedShipmentDelete(Nonce, Cursor, 7, shipment, other, op, session);
+        Assert.NotEqual(command.Intent.RequestFingerprint, different.Intent.RequestFingerprint);
+        Assert.Contains(command.Intent.Expectations, e => e.Target.Field == "line_digest");
+    }
+
+    [Fact]
+    public void DeleteRequiresCompleteUniqueDisplayedEvidenceAndAllowsEmptyDraft()
+    {
+        var draft = Shipment() with { Lines = 2 };
+        var one = NativeLine();
+        var two = NativeLine(12, 22);
+        var canonical = SqlServerShipments.CaptureDisplayedShipmentLines(draft, [two, one]);
+        Assert.Equal(new long[] { 11, 12 }, canonical.Select(row => row.LineId));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerShipments.CaptureDisplayedShipmentLines(draft, [one]));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerShipments.CaptureDisplayedShipmentLines(draft, [one, two with { LineId = 11 }]));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerShipments.CaptureDisplayedShipmentLines(draft, [one, two with { PositionId = 21 }]));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerShipments.CaptureDisplayedShipmentLines(draft, [one, two with { QuantityBits = null }]));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerShipments.CaptureDisplayedShipmentLines(draft, [one, two with { SystemId = 0 }]));
+        var empty = SqlServerShipments.CaptureDisplayedShipmentLines(Shipment(), []);
+        Assert.Empty(empty);
+        _ = new SqlServerShipments.OwnedShipmentDelete(Nonce, Cursor, 7, Shipment(), empty,
+            Guid.NewGuid(), Guid.NewGuid());
+    }
+
+    [Theory]
+    [InlineData(7L, true)]
+    [InlineData(8L, false)]
+    public void NativeDeletedRowsPreserveExactQuantityAndNullNoteAndRequireOriginalObject(long objectId, bool allowed)
+    {
+        using var table = new System.Data.DataTable();
+        foreach (var column in new[] { "line", "position", "quantity", "note", "contract", "system", "kind", "object" })
+            table.Columns.Add(column, column switch
+            {
+                "quantity" => typeof(double),
+                "note" or "kind" => typeof(string),
+                _ => typeof(long)
+            });
+        table.Rows.Add(11L, 21L, Math.BitIncrement(2.5), DBNull.Value, 31L, 41L, "main", objectId);
+        using var reader = table.CreateDataReader();
+        if (!allowed)
+            Assert.Throws<SqlWriteDependencyException>(() => SqlServerShipments.ReadShipmentLineSnapshots(reader, 7));
+        else
+        {
+            var line = Assert.Single(SqlServerShipments.ReadShipmentLineSnapshots(reader, 7));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(Math.BitIncrement(2.5)), line.QtyBits);
+            Assert.Null(line.Note);
+            Assert.Equal(31L, line.ContractId);
+        }
+    }
+
+    [Fact]
+    public void ADirectShipmentRefusalSettlesButTheSameJournalResultDoesNotSettleAnUnknownCommit()
+    {
+        var session = Guid.NewGuid();
+        var command = new SqlServerShipments.OwnedShipmentDelete(Nonce, Cursor, 7, Shipment(), [], Guid.NewGuid(), session);
+        var rejected = new SqlWriteExecutionResult(SqlWriteExecutionState.Rejected);
+        Assert.True(SqlWriteReceipt.IsConfirmedNonApplication(session, command.Intent, rejected, journalOnly: false));
+        Assert.False(SqlWriteReceipt.IsConfirmedNonApplication(session, command.Intent, rejected, journalOnly: true));
+        Assert.True(SqlWriteReceipt.IsConfirmedNonApplication(session, command.Intent,
+            new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedFenced), journalOnly: true));
     }
 
     [Fact]
@@ -170,6 +266,11 @@ public sealed class ShipmentOwnedCommandTests
         var loading = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ShipmentsPane.Loading.cs"));
         Assert.Contains("PrepareOwnedShipmentCreateAsync", scoped);
         Assert.Contains("PrepareOwnedShipmentDeleteAsync", scoped);
+        Assert.Contains("var visibleLines = _scopedPublishedPrintLines;", scoped);
+        Assert.Contains("ReferenceEquals(visibleLines, _scopedPublishedPrintLines)", scoped);
+        Assert.Contains("_objectId, cursor, current, visibleLines, operation, _scopedShipmentSession", scoped);
+        Assert.Contains("journalOnly: pending.JournalRecovery", scoped);
+        Assert.Contains("_pendingScopedShipment = updated with { Result = null };", scoped);
         Assert.Contains("PrepareOwnedShipmentHeaderAsync", scoped);
         Assert.Contains("ExecutePrepared(_connectionString, pending.Command)", scoped);
         Assert.Contains("ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent)", scoped);

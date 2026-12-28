@@ -359,12 +359,15 @@ public static partial class SqlServerShipments
         ) THEN 1 ELSE 0 END;
         """;
 
-    internal static string ShipmentRemovalIdsXml(ShipmentRemovalWitness expected)
+    internal static string ShipmentRemovalIdsXml(ShipmentRemovalWitness expected) =>
+        ShipmentRemovalIdsXml(expected.RemovedLineIds, expected.RemovedMovementIds);
+
+    private static string ShipmentRemovalIdsXml(IEnumerable<long> lineIds, IEnumerable<long> movementIds)
     {
         var xml = new StringBuilder("<rows>");
-        foreach (var id in expected.RemovedLineIds)
+        foreach (var id in lineIds)
             xml.Append(CultureInfo.InvariantCulture, $"<l id=\"{id}\" />");
-        foreach (var id in expected.RemovedMovementIds)
+        foreach (var id in movementIds)
             xml.Append(CultureInfo.InvariantCulture, $"<m id=\"{id}\" />");
         return xml.Append("</rows>").ToString();
     }
