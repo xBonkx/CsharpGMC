@@ -6,7 +6,8 @@ internal sealed partial class SqlFinancialGraphCommand
 {
     // Existing complete System/Same Work commands or one real physical
     // markup receipt. Reuse exact native selection and work-range decoders
-    // inside the same Snapshot; no fabricated group or individual receipts.
+    // inside the same Snapshot. A serial group retains every actual receipt;
+    // only its terminal postimage can be checked against native SQL now.
     internal static FinancialIdentityLabelsRead? ReadOwnFinancialSystemWorkGroups(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal displayed,FinancialRootSeries series,SqlEstimateIdentityOriginal source,
         IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)> writes,
@@ -38,12 +39,15 @@ internal sealed partial class SqlFinancialGraphCommand
         try
         {
             phase="receipt";
-            if(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseGroups(writes.Select(w=>w.Command)) is not {} commands ||
+            var commands=writes.Select(w=>w.Command).ToArray();
+            if(SqlPurchasePriceKeyCommand.IndependentCompanySystemWorkSparseCohorts(commands) is not {} cohorts ||
                 commands.Any(command=>command.IndependentGroupOwner!=displayed.Identity || command.FixtureNonce!=displayed.FixtureNonce ||
                     command.Intent.ProtocolEpoch!=floor.ProtocolEpoch || !command.MatchesCompanySystemWorkSparseSelector(source)) ||
                 writes.Any(w=>!w.Command.MatchesCompanySystemWorkSparseReceipt(w.Receipt,session)))return Refused(phase);
+            var terminals=cohorts.Select(c=>c[^1]).ToHashSet();
             var ids=commands.SelectMany(command=>command.PositionIds).ToHashSet();
-            if(ids.Count!=writes.Sum(w=>w.Receipt.Changes.Count) || !ids.SetEquals(actualRows.Keys) || !ids.SetEquals(operands.Keys))return Refused("members");
+            if(ids.Count!=terminals.Sum(c=>c.Intent.Changes.Count) || !ids.SetEquals(actualRows.Keys) ||
+                !ids.SetEquals(operands.Keys))return Refused("members");
             phase="feed";
             if(!page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true))return Refused(phase);
             var graph=displayed.Graph;
@@ -53,6 +57,7 @@ internal sealed partial class SqlFinancialGraphCommand
             foreach(var (command,receipt) in writes)
             {
                 var field=SqlPositionNumericPolicy.Column(command.Field);
+                bool terminalCommand=terminals.Contains(command);
                 foreach(var delta in receipt.Changes)
                 {
                     phase="native_operand";
@@ -63,28 +68,45 @@ internal sealed partial class SqlFinancialGraphCommand
                     var actual=operands[id];var work=AddressedFinancialRoot.Operand(actual,field);
                     if(actual.PositionId!=id || actual.WorkCost is null || actual.WorkSell is null || actual.Quantity is null ||
                         !prior.Quantity.Equals(actual.Quantity) || !prior.Formulas.Equals(actual.Plan.Formulas) ||
-                        work is null || !work.Equals(delta.After))return Refused(phase);
-                    // Each disjoint group changes only its own Work scalar,
-                    // leaving native fact/opposite/price/formula operands intact.
+                        work is null || terminalCommand && !work.Equals(delta.After))return Refused(phase);
+                    // For a historical receipt substitute only its own
+                    // confirmed Work field into the terminal native operand.
+                    // Every other native price, opposite Work, fact and map
+                    // must match both graph images unchanged.
                     var opening=field=="work_cost"?actual with{WorkCost=delta.Before}:actual with{WorkSell=delta.Before};
+                    var after=terminalCommand?actual:field=="work_cost"?actual with{WorkCost=delta.After}:actual with{WorkSell=delta.After};
                     var next=graph.ProjectCell(new(delta.Target,delta.Before,delta.After));
                     if(!AddressedFinancialRoot.MatchesSystemWorkGroupGraph(displayed with{Graph=graph},opening,prior.Outside is null) ||
-                        !AddressedFinancialRoot.MatchesSystemWorkGroupGraph(displayed with{Graph=next},actual,prior.Outside is null))return Refused(phase);
+                        !AddressedFinancialRoot.MatchesSystemWorkGroupGraph(displayed with{Graph=next},after,prior.Outside is null))return Refused(phase);
                     var raw=actual.Plan.Formulas;
-                    var identity=actual.Sale.Identity.WithNumericOwner(source.Owner);
-                    if(!effects.TryAdd(id,(delta,new(new(SqlWriteEntity.Position,id,"formulas"),raw,raw))) ||
-                        !native.TryAdd((id,field),new(identity,command.Field,work,SqlWriteValue.From(null))) ||
-                        command.HasMarkupCostDependency && !native.TryAdd((id,"work_cost"),
-                            new(identity,SqlPositionNumericField.WorkCost,actual.WorkCost,SqlWriteValue.From(null))))return Refused("members");
-                    if(!series.Operands.ContainsKey(id) || !parentSeries.Operands.ContainsKey(id))openingOnly.Add(id,opening);
+                    var map=new SqlWriteAppliedChange(new(SqlWriteEntity.Position,id,"formulas"),raw,raw);
+                    if(effects.TryGetValue(id,out var previous))
+                    {
+                        // Only the validated same-field cohort may replace
+                        // this local graph effect, never an actual receipt.
+                        if(previous.Rate.Target!=delta.Target || !previous.Rate.After.Equals(delta.Before) ||
+                            !previous.Map.After.Equals(raw))return Refused("members");
+                        effects[id]=(new(delta.Target,previous.Rate.Before,delta.After),map);
+                    }
+                    else effects.Add(id,(delta,map));
+                    if(terminalCommand)
+                    {
+                        var identity=actual.Sale.Identity.WithNumericOwner(source.Owner);
+                        if(!native.TryAdd((id,field),new(identity,command.Field,work,SqlWriteValue.From(null))) ||
+                            command.HasMarkupCostDependency && !native.TryAdd((id,"work_cost"),
+                                new(identity,SqlPositionNumericField.WorkCost,actual.WorkCost,SqlWriteValue.From(null))))return Refused("members");
+                    }
+                    // If one root role was missing, retain exactly the
+                    // opening operand from the first confirmed receipt.
+                    if(!series.Operands.ContainsKey(id) || !parentSeries.Operands.ContainsKey(id))openingOnly.TryAdd(id,opening);
                     graph=next;
                 }
                 phase="current_group";
-                if(!command.MatchesOwnedReadback(receipt,native))return Refused(phase);
+                if(terminalCommand && !command.MatchesOwnedReadback(receipt,native))return Refused(phase);
             }
-            // All pure local receipt/operand checks precede native verification.
-            // Each actual complete selector still proves its own current range.
-            if(writes.Any(w=>!currentGroup(w.Command,w.Receipt)) || !termsCurrent(graph))return Refused(phase);
+            // Every actual receipt was checked against the exact own feed;
+            // current native range belongs to the terminal selector only.
+            if(writes.Any(w=>terminals.Contains(w.Command) && !currentGroup(w.Command,w.Receipt)) || !termsCurrent(graph))return Refused(phase);
             var terminal=displayed with{Graph=graph};var parentTerminal=parentOriginal with{Graph=graph};
             // Reuse the common exact group operand reducer. Absent scalar
             // roles stay absent; retained roles must match all prior and

@@ -457,6 +457,10 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Theory]
+    [InlineData("name","work_cost",false,true)]
+    [InlineData("unit","work_sell",false,true)]
+    [InlineData("name","work_sell",true,true)]
+    [InlineData("unit","work_cost",true,true)]
     [InlineData("name","qty",false,false)]
     [InlineData("name","qty",false,true)]
     [InlineData("name","price",false,false)]
@@ -483,13 +487,15 @@ public sealed class SqlFinancialRootSeriesTests
     [InlineData("unit","purchase_price",true,true)]
     public void CompanySameRootLabelAndFinancialNumberNeedExactConfirmedIntermediateCatalogAndMap(string field,string amountField,bool textFirst,bool absentProcurement)
     {
-        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        bool work=amountField is "work_cost" or "work_sell";
+        var (basis,operands)=work?WorkBasis():Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
         operands[3]=operands[3] with{Quantity=V(8d)};
         long? oldCatalog=absentProcurement?161L:null;
         if(absentProcurement)
         {
             basis=basis with{IndependentCompanyQuantities=new HashSet<long>{3L}};
-            operands[3]=Operand(epoch,3,catalog:oldCatalog) with{Quantity=V(8d),ProcurementId=null};
+            operands[3]=Operand(epoch,3,catalog:oldCatalog) with{Quantity=V(8d),ProcurementId=null,
+                WorkCost=operands[3].WorkCost,WorkSell=operands[3].WorkSell};
         }
         var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
         SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,22,null,null,false,V("root"+id),V("m"),V(id==3?oldCatalog:null),V(8d),V(null),V(null),V(Raw));
@@ -546,12 +552,21 @@ public sealed class SqlFinancialRootSeriesTests
         var events=window.Select((w,i)=>Event(w.Receipt,11+i)).ToArray();var page=new SqlWriteFeedPage(end,events);
         var terminal=basis with{Graph=terminalGraph};
         var native=Operand(epoch,3,sale:(double)terminalGraph.Cells[P(3,"price")].Value!,plan:(double)terminalGraph.Cells[P(3,"purchase_price")].Value!,
-            formulas:after.Formulas.Value as string,name:after.Name.Value as string,unit:after.Unit.Value as string??"",catalog:72) with{Quantity=after.Quantity,ProcurementId=absentProcurement?null:503L};
+            formulas:after.Formulas.Value as string,name:after.Name.Value as string,unit:after.Unit.Value as string??"",catalog:72) with{Quantity=after.Quantity,ProcurementId=absentProcurement?null:503L,
+                WorkCost=work?terminalGraph.Cells[P(3,"work_cost")]:null,WorkSell=work?terminalGraph.Cells[P(3,"work_sell")]:null};
         SqlEstimateIdentityOriginal Observed(SqlEstimateIdentityOriginal.Row row)=>new(basis.FixtureNonce!,basis.Identity,[row,Row(4),Row(5)]){EstimateCells=true};
         IReadOnlySet<Guid>? Read(SqlWriteFeedPage actual,SqlEstimateIdentityOriginal.Row? row=null,SqlMaterialMarkupOriginal? operand=null,IReadOnlySet<Guid>? persisted=null,SqlFinancialGraphOriginal? current=null)=>
             SqlFinancialGraphCommand.MatchFinancialRootIdentitySeries(basis,series,source,Observed(row??after),current??terminal,window,
                 new Dictionary<long,SqlMaterialMarkupOriginal>{{3,operand??native}},persisted??new HashSet<Guid>{labelReceipt.OperationId},session,floor,actual,end);
         Assert.NotNull(Read(page));Assert.Equal(2,Read(page)!.Count);
+        if(work)
+        {
+            // A same-id singleton that merely LOOKS like a work receipt cannot grant this window.
+            var receipts=window.Select(w=>w.Receipt).ToArray();
+            Assert.False(page.ProvesCellWrites(floor,receipts,exactFifo:true,ownedIdentityTextReceipts:[labelReceipt],sameRootIdentityPair:true));
+            // The unedited sibling and raw map remain required terminal operands, including SQL NULL vs 0.
+            Assert.Null(Read(page,operand:amountField=="work_sell"?native with{WorkCost=V(0d)}:native with{WorkSell=V(null)}));
+        }
         if(absentProcurement)
         {
             Assert.Null(Read(page,current:terminal with {IndependentCompanyQuantities=null}));

@@ -349,7 +349,9 @@ public partial class EstimateView
             var effects=numbers.Length==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(numbers,session,token);
             if(effects is null||effects.Last.Count!=numbers.Length)return Refused("scalar_members");
             var groupIds=groups.SelectMany(w=>((SqlPurchasePriceKeyCommand)w.Adapter).PositionIds).ToArray();
-            if(groupIds.Distinct().Count()!=groupIds.Length &&
+            // CompanySystemWorkWindow already proves the exact ordered
+            // same-field cohort; only its distinct native rows are reread.
+            if(groupIds.Distinct().Count()!=groupIds.Length && !companyWork &&
                 SqlPurchasePriceKeyCommand.IndependentCompanyMaterialGroupSparseCohorts(groups.Select(w=>(SqlPurchasePriceKeyCommand)w.Adapter)) is null)
                 return Refused("members");
             var ids=groupIds.Distinct().Concat(effects.Last.Keys).Take(SqlWriteQueueMode.MaxPendingCommands+1).ToArray();

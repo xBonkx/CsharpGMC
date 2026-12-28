@@ -93,8 +93,10 @@ public sealed record SqlWriteFeedPage
         IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? ownedMaterialGroupReceipts=null,
         (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,
             SqlFinancialGraphCommand Command)? ownedCompanyFirstMaterial=null,
-        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)? ownedIdentityLabelGroup=null)
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)? ownedIdentityLabelGroup=null,
+        (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)? sameRootWork=null)
     {
+        if(sameRootWork is not null && !sameRootIdentityPair)return false;
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
             exactFifo && (HasSilentJournalEntries || receipts.Select((r,i) => Notifications[i].OperationId == r.OperationId &&
@@ -201,7 +203,15 @@ public sealed record SqlWriteFeedPage
                     other.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) &&
                         c.Target.Field is ("qty" or "price" or "purchase_price"))==1 &&
                     other.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) && c.Target.Field=="formulas")==1;
-                if(!note && !numeric)return false;
+                // WorkCost/WorkSell have no formula delta. Unlike an arbitrary scalar,
+                // only the typed, forward, same-session physical reservation can grant the work slot.
+                if(sameRootWork is {} work)
+                {
+                    if(note || numeric || !ReferenceEquals(other,work.Receipt) || other.ClientSessionId!=label.ClientSessionId ||
+                        work.Command.OwnSameRootIdentityWork(other,label.ClientSessionId) is not {} value ||
+                        !textRoots.Contains(value.Target.Id))return false;
+                }
+                else if(!note && !numeric)return false;
             }
             else if(receipts.Any(r=>!typedText.Contains(r) && r.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id))))return false;
         }

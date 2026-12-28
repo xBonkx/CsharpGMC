@@ -45,7 +45,7 @@ public sealed class CompanySummaryWorkFastPathSourceTests
         var aggregate=Read("EstimateView.CostSummary.Aggregates.cs");
         var label=aggregate.Split("private SummarySingleWorkDisplay? PrepareSingleSummaryWorkDisplay(")[1].Split("private void UpdateSummaryCombinedPrice(")[0];
         Assert.Contains("SummaryWorkDisplayOwnerCurrent(row,ScopedSummaryNumericField(edit.Field)!,post)",label);
-        Assert.Contains("FullSummaryMoneyLabel(row,post,marks,raw)",label);
+        Assert.Contains("FullSummaryMoneyLabel(row,post,SummaryMoneyDisplay.ActiveMarkKinds(_summaryMissingOn,marks),raw)",label);
         var paint=aggregate.Split("private bool PaintOrdinaryWorkOnEnter(")[1].Split("internal static CostSummaryData? OverlaySummaryDraftRows(")[0];
         Assert.Contains("SummaryWorkDisplayOwnerCurrent(row,last.Field,post)",paint);
         Assert.Contains("AdvanceFixedSummaryWork(",paint);

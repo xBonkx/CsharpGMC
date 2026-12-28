@@ -150,7 +150,7 @@ public partial class EstimateView
         _summarySearchSystems.UpdateQuery(query);
         _summarySearchSuppliers.UpdateQuery(query);
         return new(query, _summaryMode, _summarySort, _summaryMissingOn, mask,
-            _summaryMissingOn ? new HashSet<string>(chosen) : new HashSet<string>(),
+            SummaryMoneyDisplay.ActiveMarkKinds(_summaryMissingOn,chosen),
             new HashSet<long>(_summarySelectedSystems), _summarySearchSystems.CaptureCollapsed(_collapsedSummarySystems),
             _summarySearchSuppliers.CaptureCollapsed(_collapsedSummarySuppliers));
     }

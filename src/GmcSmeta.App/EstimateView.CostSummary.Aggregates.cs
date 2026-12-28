@@ -240,7 +240,7 @@ public partial class EstimateView
         var raw=SummaryDisplayRawCents(data,id,post,series,out var required);
         if(required&&raw is null)return null;
         using var mapped=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_single_work_map");
-        var display=FullSummaryMoneyLabel(row,post,marks,raw);
+        var display=FullSummaryMoneyLabel(row,post,SummaryMoneyDisplay.ActiveMarkKinds(_summaryMissingOn,marks),raw);
         return new(row,data,rows,post,prepared,display,Current);
     }
 
@@ -293,7 +293,8 @@ public partial class EstimateView
         var raw=SummaryDisplayRawCents(data,id,native,writers,out var required);
         if(required && raw is null){owner.SetBurstPriceMoney(owner);return;}
         using var mapped=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_combined_money_map");
-        owner.SetBurstPriceMoney(FullSummaryMoneyLabel(owner,native,SummaryMissingSelected(),raw));
+        owner.SetBurstPriceMoney(FullSummaryMoneyLabel(owner,native,
+            SummaryMoneyDisplay.ActiveMarkKinds(_summaryMissingOn,SummaryMissingSelected()),raw));
     }
 
     // A warm KP prefix owns the first quantity/price but not a Summary draft.
