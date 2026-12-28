@@ -20,8 +20,12 @@ public sealed class SqlEmptyKpCreateCommandTests
         var insert = apply.IndexOf("InsertEmptyContract(", StringComparison.Ordinal);
         var journal = apply.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
         var verify = apply.IndexOf("VerifyCreatedContract(", StringComparison.Ordinal);
-        var confirm = apply.IndexOf("SqlWriteGeneratedIds.Read(", StringComparison.Ordinal);
+        var confirm = apply.IndexOf("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), SqlWriteGeneratedIds.PayloadBytes(1), default)", StringComparison.Ordinal);
         Assert.True(insert >= 0 && insert < journal && journal < verify && verify < confirm);
+        Assert.Contains("DecodeConfirmedId(SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), SqlWriteGeneratedIds.PayloadBytes(1), token), ack.GeneratedIdentity)", code);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.Read(conn", code);
+        Assert.Equal(2, code.Split("SqlWriteGeneratedIds.IsFixtureColumnInstalled(").Length - 1);
+        Assert.Contains("!generated.AsSpan().SequenceEqual(stored)", apply);
         Assert.DoesNotContain("CheckRevision", code);
         Assert.DoesNotContain("BumpRevision", code);
         Assert.DoesNotContain("SqlServerExcelImport", code);

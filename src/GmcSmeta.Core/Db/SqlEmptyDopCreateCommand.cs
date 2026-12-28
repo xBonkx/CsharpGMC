@@ -165,7 +165,7 @@ internal sealed class SqlEmptyDopCreateCommand : ISqlWriteAdapter
         SqlServerWorkspace.VerifyCreatedContract(conn,tx,created,folder.ObjectId,desired,Vat,folder.Form??"",AgreementId);
         Kp.RequireEmptyAndAudit(conn,tx,created.Id,audit,"Созданное допсоглашение больше не пустое.");
         RequireExactBasis(conn,tx,created.Id);
-        if(SqlWriteGeneratedIds.Read(conn,tx,intent,1,default) is not { } stored ||
+        if(SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(intent),SqlWriteGeneratedIds.PayloadBytes(1),default) is not { } stored ||
             !generated.AsSpan().SequenceEqual(stored))
             throw new SqlWriteDependencyException("Не подтверждена квитанция создания ДС.");
         return receipt;
@@ -198,7 +198,7 @@ internal sealed class SqlEmptyDopCreateCommand : ISqlWriteAdapter
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,token,floor);
             if(!cursor.IsCompletedContinuationOf(floor))
                 throw new SqlWriteDependencyException("Не подтверждён снимок нового ДС.");
-            var id=DecodeConfirmedId(SqlWriteGeneratedIds.Read(conn,tx,Intent,1,token),receipt.GeneratedIdentity);
+            var id=DecodeConfirmedId(SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),token),receipt.GeneratedIdentity);
             var parent=Workspace.ReadDocumentMetadata(conn,Parent.Id,token,tx);
             if(parent is null || !SupportsParent(parent) || parent.ObjectId!=Parent.ObjectId ||
                 parent.LegalIdentity!.AgreementId!=AgreementId || parent.CompanyId!=Parent.CompanyId ||

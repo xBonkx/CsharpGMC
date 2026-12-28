@@ -22,7 +22,13 @@ public sealed class SqlEmptyDopCreateSourceTests
         var journal=source.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal);
         var proof=source.IndexOf("SqlServerWorkspace.VerifyCreatedContract(",StringComparison.Ordinal);
         var empty=source.IndexOf("Kp.RequireEmptyAndAudit(",StringComparison.Ordinal);
-        Assert.True(insert>=0 && insert<attach && attach<journal && journal<proof && proof<empty);
+        var basis=source.IndexOf("RequireExactBasis(conn,tx,created.Id)",StringComparison.Ordinal);
+        var generated=source.IndexOf("SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(intent),SqlWriteGeneratedIds.PayloadBytes(1),default)",StringComparison.Ordinal);
+        Assert.True(insert>=0 && insert<attach && attach<journal && journal<proof && proof<empty && empty<basis && basis<generated);
+        Assert.Contains("DecodeConfirmedId(SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),token),receipt.GeneratedIdentity)",source);
+        Assert.Contains("!generated.AsSpan().SequenceEqual(stored)",source);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.Read(conn",source);
+        Assert.Equal(2,source.Split("SqlWriteGeneratedIds.IsFixtureColumnInstalled(").Length-1);
         Assert.Contains("SqlWriteGeneratedIds.Decode(",source);
         Assert.Contains("RequireExactBasis(conn,tx,created.Id)",source);
         Assert.DoesNotContain("ApplyInTransaction",source);

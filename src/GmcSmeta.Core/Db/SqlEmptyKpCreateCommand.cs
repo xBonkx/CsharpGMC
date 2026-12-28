@@ -197,7 +197,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         RequireSelectedCompany(conn, tx);
         if (!MatchesMembership(original, Read(conn, tx, id, original.Cursor, locked: true, default),
                 new Member(created.Id, created.Order, desired.CompanyId)) ||
-            SqlWriteGeneratedIds.Read(conn, tx, intent, 1, default) is not { } stored ||
+            SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), SqlWriteGeneratedIds.PayloadBytes(1), default) is not { } stored ||
             !generated.AsSpan().SequenceEqual(stored))
             throw new SqlWriteDependencyException("Изменились состав объекта или квитанция создания КП.");
         return receipt;
@@ -244,7 +244,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, original.Cursor);
             if (!cursor.IsCompletedContinuationOf(original.Cursor))
                 throw new SqlWriteDependencyException("Не подтверждён снимок объекта нового КП.");
-            var id = DecodeConfirmedId(SqlWriteGeneratedIds.Read(conn, tx, Intent, 1, token), ack.GeneratedIdentity);
+            var id = DecodeConfirmedId(SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), SqlWriteGeneratedIds.PayloadBytes(1), token), ack.GeneratedIdentity);
             var objectId = checked((int)original.ObjectId);
             // Do not reopen an archived, moved, converted or missing document.
             // These are later changes, not grounds for retrying the INSERT.
