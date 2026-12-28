@@ -173,7 +173,7 @@ public partial class TrashWindow : Window
         var selected=TrashGrid.SelectedItems.OfType<Row>().ToArray();
         RestoreButton.IsEnabled=ready&&(row is not null&&CanSelectScoped(row,forget:false)||CanSelectRestoreBatch(selected));
         ForgetButton.IsEnabled = ready && (row is not null && CanSelectScoped(row, forget: true) || CanSelectBatch(selected));
-        ForgetButton.ToolTip=selected.Any(item=>item.ProtectedKpSnapshot)
+        ForgetButton.ToolTip=selected.Any(item=>item.ProtectedKpSnapshot || item.Entry.IsProtectedEmptyFolder)
             ? "Окончательное удаление этого снимка пока недоступно. Запись остаётся в корзине."
             : selected.Length>1
             ?$"Обычные независимые записи (до {SqlTrashForgetCommand.OrdinaryBatchLimit}) или непрерывная цепочка удалённых этапов одного КП. ДС проверяются отдельно." : null;
@@ -181,12 +181,14 @@ public partial class TrashWindow : Window
             ?$"Восстановление группы доступно только для этапов одного КП (до {SqlStageRestoreCommand.RestoreBatchLimit})."
             : row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
             ? "Восстановление допсоглашения пока не допущено на этом подключении. Запись остаётся в корзине."
+            : row?.Entry is { IsProtectedEmptyFolder: true, EmptyFolderRestoreAvailable:false }
+            ? "Восстановление этой папки недоступно на текущем подключении. Запись остаётся в корзине."
             : row is { ProtectedKpSnapshot: true, ProtectedKpRestoreAvailable: false }
             ? "Восстановление этого КП пока не допущено на данном подключении. Запись остаётся в корзине." : null;
     }
 
     private bool CanSelectBatch(IReadOnlyCollection<Row> rows) =>
-        _scopedFullId==0&&rows.Count>=2&&!rows.Any(row=>row.ProtectedKpSnapshot)&&(
+        _scopedFullId==0&&rows.Count>=2&&!rows.Any(row=>row.ProtectedKpSnapshot)&&!rows.Any(row=>row.Entry.IsProtectedEmptyFolder)&&(
             rows.Count<=SqlTrashForgetCommand.OrdinaryBatchLimit&&
             rows.All(row=>!row.Entry.IsPairedEmptyDop&&row.Entry.StageOf is null&&row.Entry.Kind is "object" or "contract")||
             rows.Count<=SqlServerTrash.StageForgetChainLimit&&rows.First().Entry.StageOf is long full&&full>0&&
@@ -200,6 +202,8 @@ public partial class TrashWindow : Window
     private bool CanSelectScoped(Row row, bool forget)
     {
         if (row.Entry.IsEmptyRestSnapshot && forget) return false;
+        if (row.Entry.IsProtectedEmptyFolder)
+            return !forget && row.Entry.EmptyFolderRestoreAvailable && row.Entry.StageOf is null;
         if (row.ProtectedKpSnapshot)
             return !forget && row.ProtectedKpRestoreAvailable && row.Entry.StageOf is null;
         if (row.Entry.IsPairedEmptyDop)
@@ -504,7 +508,7 @@ public partial class TrashWindow : Window
         public bool ProtectedKpRestoreAvailable =>
             Entry.IsProcurementKpSnapshot && Entry.ProcurementSnapshotRestoreAvailable ||
             Entry.IsLegacyAreaKpSnapshot && Entry.LegacyAreaSnapshotRestoreAvailable;
-        public string DocumentEntryNumber => Entry is { Kind: "contract", StageOf: null }
+        public string DocumentEntryNumber => Entry is { Kind: "contract", StageOf: null } || Entry.IsProtectedEmptyFolder
             ? Entry.Id.ToString(CultureInfo.InvariantCulture) : "";
         public string KindText => Entry.IsPairedEmptyDop ? "Допсоглашение" : Entry.Kind == "object" ? "Карточка" : "Документ";
         public string Title => Entry.Title;

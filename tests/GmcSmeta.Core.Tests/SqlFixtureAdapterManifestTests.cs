@@ -101,15 +101,16 @@ public sealed class SqlFixtureAdapterManifestTests
             ("@manifestShipmentHeaderKind", SqlServerShipments.OwnedShipmentHeader.FixtureKind),
             ("@manifestShipmentRemoveRowsKind", SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind),
             ("@manifestOrderIssueKind", SqlOrderIssueCommand.FixtureKind),
-            ("@manifestPersonActiveKind", SqlCarActiveCommand.PersonFixtureKind)
+            ("@manifestPersonActiveKind", SqlCarActiveCommand.PersonFixtureKind),
+            ("@manifestEmptyObjectTrashKind",SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind)
         ];
-        Assert.Equal(44, extensions.Length);
-        Assert.Equal(89, command.Parameters.Count); // 44 base keys + one count + 44 named optional extensions.
+        Assert.Equal(45, extensions.Length);
+        Assert.Equal(90, command.Parameters.Count); // 44 base keys + one count + 45 named optional extensions.
         Assert.Equal(44, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
         var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
             .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
         Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
-        var independent = Enumerable.Range(5, 39).Except([15, 36, 37, 41]).ToHashSet();
+        var independent = Enumerable.Range(5, 40).Except([15, 36, 37, 41]).ToHashSet();
         for (var index=0; index<extensions.Length; index++)
         {
             var (name,kind)=extensions[index];

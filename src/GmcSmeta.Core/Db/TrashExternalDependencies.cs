@@ -86,6 +86,11 @@ public static partial class SqlServerTrash
             "document_id,agreement_id", DocumentIndex: 0, AgreementIndex: 1)
     ];
 
+    // Only physical object_id projections below are admitted as reviewed soft references;
+    // a new unrelated module or an unreviewed external table must disable protected deletion.
+    internal static readonly string ExternalObjectTableSql=string.Join(",",ExternalDependencyTables
+        .Where(t=>t.ObjectIndex>=0).Select(t=>"N'"+t.Name+"'"));
+
     // Legal cards and estimates can point to the same company. Verify each
     // typed directory key once across the entire snapshot.
     internal static IReadOnlyDictionary<string, long[]> DirectoryReferences(JsonElement snapshot)

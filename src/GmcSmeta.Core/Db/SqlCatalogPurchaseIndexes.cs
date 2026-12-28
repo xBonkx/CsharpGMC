@@ -51,6 +51,14 @@ internal static class SqlCatalogPurchaseIndexes
         return CreateRangeSql(table,key);
     }
 
+    internal static string CreateEmptyFolderReferenceRangeSql(int slot)
+    {
+        if (slot < 1 || slot > SqlEmptyFolderTrashRanges.Preparable.Count)
+            throw new ArgumentOutOfRangeException(nameof(slot));
+        var (table,key) = SqlEmptyFolderTrashRanges.Preparable[slot-1];
+        return CreateRangeSql(table,key);
+    }
+
     internal static string CreateShipmentDraftRemovalRangeSql(int slot)
     {
         if(slot<1 || slot>SqlShipmentDraftRemovalRanges.Ranges.Count)throw new ArgumentOutOfRangeException(nameof(slot));
