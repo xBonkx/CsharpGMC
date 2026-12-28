@@ -87,7 +87,7 @@ public sealed class ProcurementDueMenuTests
         var gate=navigation[navigation.IndexOf("private bool TryGetScopedBulkField(",StringComparison.Ordinal)..
             navigation.IndexOf("private bool PopulateScopedBulkStatusMenu(",StringComparison.Ordinal)];
         Assert.Contains("var directTextBulk = !reviewedOrder &&",gate);
-        Assert.Contains("(field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef)",gate);
+        Assert.Contains("(field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef)",gate);
         Assert.Contains("selected.Length < 2 || reviewed is not null",gate);
         Assert.Contains("!basis.WriteScope || !basis.ProjectionAdmitted || basis.Cursor.IsPartial",gate);
         Assert.Contains("HasUnsubmittedBuyDetails())) return false",gate);
@@ -100,12 +100,20 @@ public sealed class ProcurementDueMenuTests
         Assert.Contains("original.Identity.StageSourceId is not null",gate);
         Assert.Contains("original.LegalOwner is not { Kind: \"kp\", Schema32Fixture: true, Locked: false, StageOf: null,",gate);
         Assert.Contains("BaseContractId: null, AgreementId: null, AnnexNumber: \"\", Form: \"\" or \"kp\"",gate);
-        Assert.Contains("!original.Value.MatchesNative(field == SqlProcurementField.Responsible",gate);
-        Assert.Contains("? native.Responsible : native.InvoiceRef",gate);
+        Assert.Contains("!original.Value.MatchesNative(field switch",gate);
+        Assert.Contains("SqlProcurementField.Responsible => native.Responsible",gate);
+        Assert.Contains("SqlProcurementField.InvoiceRef => native.InvoiceRef",gate);
+        Assert.Contains("_ => native.OrderRef",gate);
+        Assert.Contains("field == SqlProcurementField.OrderRef && original.Companion?.MatchesNative(native.Stage)!=true",gate);
         Assert.Contains("found.Select(o=>o.ProcurementId).Distinct().Count()!=found.Length",gate);
         var menu=ScopedStatusMenu();
         Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible)",menu);
         Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices)",menu);
+        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.OrderRef, out var bulkOrders)",menu);
+        Assert.Contains("AddDirectTextActions(SqlProcurementField.OrderRef,bulkOrders,\"Номер заказа\"",menu);
+        Assert.Contains("\"Номер заказа для выделенных…\",\"Очистить номер заказа…\"",menu);
+        Assert.Contains("остальные этапы сохранятся.",menu);
+        Assert.Contains("Этапы закупок не изменятся.",menu);
         Assert.Contains("if (!hasBulkInvoice) AddScopedBuyInvoiceAction(menu, selection);",menu);
         Assert.Contains("AddDirectTextActions(SqlProcurementField.Responsible,responsible,\"Ответственный\"",menu);
         Assert.Contains("\"Ответственный для выделенных…\",\"Снять ответственного…\"",menu);
@@ -172,6 +180,56 @@ public sealed class ProcurementDueMenuTests
             SqlWriteExecutor.Prepare(independent.Intent,independent).DomainScope));
         Assert.Throws<ArgumentException>(()=>SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,selected,Guid.NewGuid(),session,
             selected.ToDictionary(o=>o.PositionId,_=>new string('x',129)),day,Guid.NewGuid()));
+    }
+
+    [Theory]
+    [InlineData("  ORD-2026  ","plan","paid","ordered","paid")]
+    [InlineData("  ORD-2026  ","skip","shop_work","ordered","shop_work")]
+    [InlineData("  ORD-2026  ","","ordered","ordered","ordered")]
+    [InlineData("","plan","paid","plan","paid")]
+    [InlineData("","skip","shop_work","skip","shop_work")]
+    public void DirectOrderRefGroupUsesSameNativeStageRuleAndOwnExactInverse(
+        string input,string firstStage,string secondStage,string afterFirst,string afterSecond)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var day=new DateTime(2026,12,24);
+        SqlProcurementFieldOriginal Row(long id,string value,string stage)
+        {
+            var native=Original(epoch,id,null).Identity;
+            typeof(SqlNoteWriteBaseline).GetField("<Form>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!
+                .SetValue(native,SqlWriteValue.From("kp"));
+            var owner=new SqlSectionIdentity(17,18,epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+            return new(native,10000+id,SqlProcurementField.OrderRef,SqlWriteValue.From(value),SqlWriteValue.From(stage),
+                legalOwner:owner,legalOutOfKp:false);
+        }
+        var selected=new[]{Row(1," Old ORD A ",firstStage),Row(3,"Old ORD B",secondStage)};
+        var peer=Row(2,"Independent order","invoice");
+        var command=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,selected,Guid.NewGuid(),session,
+            selected.ToDictionary(o=>o.PositionId,_=>input),day,Guid.NewGuid());
+        var changes=command.Intent.Changes;
+        Assert.Equal(4,changes.Count);Assert.DoesNotContain(changes,c=>c.Target.Id==peer.ProcurementId);
+        Assert.Equal(selected.Select(o=>o.ProcurementId),changes.Select(c=>c.Target.Id).Distinct());
+        for(var i=0;i<selected.Length;i++)
+        {
+            var row=selected[i];var set=changes.Single(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,row.ProcurementId,"order_ref"));
+            var stage=changes.Single(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,row.ProcurementId,"stage"));
+            Assert.Equal(row.Value,set.Expected);Assert.Equal(input.Trim(),set.Desired.Value);
+            Assert.Equal(row.Companion,stage.Expected);Assert.Equal(i==0?afterFirst:afterSecond,stage.Desired.Value);
+        }
+        SqlWriteExecutionResult Confirm(SqlWriteIntent intent)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var receipt=Confirm(command.Intent);
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),receipt,Guid.NewGuid()));
+        var undo=command.CreateInverse(session,receipt,Guid.NewGuid());
+        var redo=undo.CreateInverse(session,Confirm(undo.Intent),Guid.NewGuid());
+        foreach(var step in new[]{command,undo,redo})Assert.NotNull(SqlWriteExecutor.Prepare(step.Intent,step));
+        Assert.All(changes,c=>Assert.Equal(c.Expected,Assert.Single(undo.Intent.Changes,u=>u.Target==c.Target).Desired));
+        Assert.Equal(changes,redo.Intent.Changes.ToArray());
+        var independent=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,peer,Guid.NewGuid(),session,"Peer value",day);
+        Assert.False(SqlWriteExecutor.Prepare(command.Intent,command).DomainScope.ConflictsWith(
+            SqlWriteExecutor.Prepare(independent.Intent,independent).DomainScope));
+        Assert.Throws<ArgumentException>(()=>SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,selected,
+            Guid.NewGuid(),session,selected.ToDictionary(o=>o.PositionId,_=>new string('x',129)),day,Guid.NewGuid()));
     }
 
     private static string ScopedStatusMenu()

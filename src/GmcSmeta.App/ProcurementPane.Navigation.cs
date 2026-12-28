@@ -89,7 +89,7 @@ public partial class ProcurementPane
         // Direct text groups require the full ordinary-root owner. The existing
         // order dialogue keeps its independent reviewed-order route.
         var directTextBulk = !reviewedOrder &&
-            (field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef);
+            (field is SqlProcurementField.Responsible or SqlProcurementField.InvoiceRef or SqlProcurementField.OrderRef);
         if (directTextBulk && (selected.Length < 2 || reviewed is not null ||
             !basis.WriteScope || !basis.ProjectionAdmitted || basis.Cursor.IsPartial ||
             HasUnsubmittedBuyDetails())) return false;
@@ -125,8 +125,12 @@ public partial class ProcurementPane
                 original.NativeParentId is not null || original.LegalOutOfKp != false || original.LegalBase is not null ||
                 original.LegalOwner is not { Kind: "kp", Schema32Fixture: true, Locked: false, StageOf: null,
                     BaseContractId: null, AgreementId: null, AnnexNumber: "", Form: "" or "kp" } ||
-                !original.Value.MatchesNative(field == SqlProcurementField.Responsible
-                     ? native.Responsible : native.InvoiceRef))) return false;
+                !original.Value.MatchesNative(field switch
+                {
+                    SqlProcurementField.Responsible => native.Responsible,
+                    SqlProcurementField.InvoiceRef => native.InvoiceRef,
+                    _ => native.OrderRef
+                }) || field == SqlProcurementField.OrderRef && original.Companion?.MatchesNative(native.Stage)!=true)) return false;
             found[i] = original;
         }
         if (directTextBulk && (found.Select(o=>o.PositionId).Distinct().Count()!=found.Length ||
@@ -143,6 +147,7 @@ public partial class ProcurementPane
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
         var hasResponsible = TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible);
         var hasBulkInvoice = TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices);
+        var hasBulkOrder = TryGetScopedBulkField(selection, SqlProcurementField.OrderRef, out var bulkOrders);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);
@@ -151,7 +156,7 @@ public partial class ProcurementPane
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
         var hasInvoice = includeSupplier && selection is [var row] && ReferenceEquals(row, SelectedHistoryRow()) &&
             CanEditScopedBuyInvoice();
-        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
+        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -193,6 +198,7 @@ public partial class ProcurementPane
             {
                 SqlProcurementField.Responsible => "Ответственный",
                 SqlProcurementField.InvoiceRef => "Номер счёта",
+                SqlProcurementField.OrderRef => "Номер заказа",
                 _ => null
             };
             var recovery = textLabel is null ? null :
@@ -249,7 +255,8 @@ public partial class ProcurementPane
                 Submit(SqlProcurementField.DueDate, dates, "");
         }, enabled: hasDue && dated > 0);
         void AddDirectTextActions(SqlProcurementField field, SqlProcurementFieldOriginal[] originals,
-            string title, string setAction, string clearAction, string entry, string clearQuestion, string countLabel)
+            string title, string setAction, string clearAction, string entry, string clearQuestion, string countLabel,
+            string setNotice = "", string clearNotice = "")
         {
             MenuAction(menu, setAction, (_, _) =>
             {
@@ -258,7 +265,7 @@ public partial class ProcurementPane
                 var common=originals[0].InputText;
                 var initial=originals.All(o=>o.InputText==common)?common:"";
                 var prompt=new PromptDialog(title,
-                    $"{entry} для {originals.Length} позиций (до 128 символов). Пустое поле не изменяет данные.",
+                    $"{entry} для {originals.Length} позиций (до 128 символов). Пустое поле не изменяет данные.{setNotice}",
                     initial,affectedRows:originals.Length){Owner=owner};
                 if(prompt.ShowDialog()==true && !string.IsNullOrWhiteSpace(prompt.Value) && prompt.RawValue!=initial)
                     Submit(field,originals,prompt.RawValue);
@@ -268,7 +275,7 @@ public partial class ProcurementPane
             {
                 if (!IsCurrent(field, originals))
                 {SetStatus("Данные или выбор изменились. Откройте меню заново.");return;}
-                if(MessageBox.Show(owner!,$"{clearQuestion} у выбранных {originals.Length} позиций? {countLabel}: {assigned}.",
+                if(MessageBox.Show(owner!,$"{clearQuestion} у выбранных {originals.Length} позиций? {countLabel}: {assigned}.{clearNotice}",
                     title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes)
                     Submit(field,originals,"");
             },enabled:assigned>0);
@@ -279,6 +286,11 @@ public partial class ProcurementPane
         if (hasBulkInvoice)
             AddDirectTextActions(SqlProcurementField.InvoiceRef,bulkInvoices,"Номер счёта",
                 "Номер счёта для выделенных…","Очистить номер счёта…","Введите номер счёта","Очистить номер счёта","Заполнено");
+        if (hasBulkOrder)
+            AddDirectTextActions(SqlProcurementField.OrderRef,bulkOrders,"Номер заказа",
+                "Номер заказа для выделенных…","Очистить номер заказа…","Введите номер заказа","Очистить номер заказа","Заполнено",
+                " Этап «Не заказано», «Не заказываем» или «План» станет «Заказано», остальные этапы сохранятся.",
+                " Этапы закупок не изменятся.");
         MenuAction(menu, "Заказ / оплата…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
