@@ -131,7 +131,8 @@ internal static class RuntimeGuidLetterMetadataUiChecks
         {
             bool review=RuntimeGuidLetterOpenReadOnlyChecks.ExistingArchiveFixture;
             bool multi=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentMulti;
-            bool mixed=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentMixed;
+            bool manualFile=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentManualFile;
+            bool mixed=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentMixed||manualFile;
             int startRevision=review?1:StartRevision,startOperations=review?0:StartOperations;
             string cs=ExactConnection(review,out var deployment,out var epoch);
             if(review)RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
@@ -312,6 +313,33 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 var subject=basis.Document();subject.Subject="S01 mixed header and attachment history";string subjectRaw=Json(subject);
                 HeaderInput("SubjectBox",subject.Subject);Need(Json(editor.DraftInput())==subjectRaw,"subject proposal changed another member");
                 ActionCheck("subject",()=>Click(ButtonNamed("SaveButton")),subjectRaw,false,true,false);
+                if(manualFile)
+                {
+                    var renamed=basis.Document();renamed.Date="02.01.2027";renamed.Number="S01-MANUAL-FILE-02";
+                    HeaderInput("DateBox",renamed.Date);HeaderInput("NumberBox",renamed.Number);
+                    Need(Json(editor.DraftInput())==Json(renamed)&&known.SetEquals(JournalIds(cs,lease.Nonce)),"dirty manual date/number changed another member or wrote prematurely");
+                    tabs.SelectedIndex=2;Program.PumpUntil(()=>grid.IsVisible,"actual attachment tab after dirty numbering");
+                    renamed.Files[0].Title="S01 manual number and renamed A";string renameRaw=Json(renamed);
+                    Select(Files[0]);ActionCheck("dirty_manual_date_number_rename",()=>RenameDialog(editor,rename,"  A  ",renamed.Files[0].Title),renameRaw,false,true,false);
+                    var ordered=basis.Document();ordered.Date="03.01.2028";ordered.Number="S01-MANUAL-FILE-03";
+                    HeaderInput("DateBox",ordered.Date);HeaderInput("NumberBox",ordered.Number);
+                    Need(Json(editor.DraftInput())==Json(ordered)&&known.SetEquals(JournalIds(cs,lease.Nonce)),"dirty numbering before move wrote prematurely");
+                    tabs.SelectedIndex=2;Program.PumpUntil(()=>grid.IsVisible,"actual attachment tab after second numbering");
+                    (ordered.Files[0],ordered.Files[1])=(ordered.Files[1],ordered.Files[0]);string orderRaw=Json(ordered);
+                    Select(Files[0]);ActionCheck("dirty_manual_date_number_down",()=>Click(down),orderRaw,false,true,false);
+                    Need(grid.SelectedItem is LetterAttachment moved&&moved.Id==Files[0]&&grid.SelectedIndex==1,"actual selected file lost on mixed adjacent move");
+                    ActionCheck("undo_number_down",()=>Click(undo),renameRaw,true,true,true);
+                    ActionCheck("undo_number_rename",()=>Click(undo),subjectRaw,true,true,true);
+                    ActionCheck("undo_subject",()=>Click(undo),original,true,false,true);
+                    ActionCheck("redo_subject",()=>Click(redo),subjectRaw,false,true,true);
+                    ActionCheck("redo_number_rename",()=>Click(redo),renameRaw,false,true,true);
+                    ActionCheck("redo_number_down",()=>Click(redo),orderRaw,false,true,false);
+                    ActionCheck("restore_number_down",()=>Click(undo),renameRaw,true,true,true);
+                    ActionCheck("restore_number_rename",()=>Click(undo),subjectRaw,true,true,true);
+                    ActionCheck("restore_subject",()=>Click(undo),original,true,false,true);
+                }
+                else
+                {
                 var included=basis.Document();included.Recipient="S01 dirty recipient before attachment inclusion";
                 HeaderInput("RecipientBox",included.Recipient);
                 Need(Json(editor.DraftInput())==Json(included)&&known.SetEquals(JournalIds(cs,lease.Nonce)),
@@ -331,6 +359,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 ActionCheck("restore_date",()=>Click(undo),includeRaw,true,true,true);
                 ActionCheck("restore_include",()=>Click(undo),subjectRaw,true,true,true);
                 ActionCheck("restore_subject",()=>Click(undo),original,true,false,true);
+                }
                 tabs.SelectedIndex=2;Program.PumpUntil(()=>grid.IsVisible,"actual restored attachment tab");
             }
             else if(multi)
@@ -388,7 +417,9 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             if(review)
             {
                 RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
-                Console.WriteLine(mixed
+                Console.WriteLine(manualFile
+                    ?"GUID_LETTER_MANUAL_FILE_RESULT subject_dirty_number_rename_dirty_number_down=true exact_cross_year_manual_numbers=true undo3_redo3_restore3=true operations=12 history=13 exact_native=true unique_native_number_key=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
+                    :mixed
                     ?"GUID_LETTER_ATTACHMENT_MIXED_RESULT subject_include_B_manual_date=true dirty_recipient_autosaved=true undo3_redo3_restore3=true operations=12 history=13 exact_native=true unique_native_number_key=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
                     :multi
                     ?"GUID_LETTER_ATTACHMENT_MULTI_RESULT include_then_down=true undo2_redo2_restore2=true operations=8 history=9 exact_native=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"

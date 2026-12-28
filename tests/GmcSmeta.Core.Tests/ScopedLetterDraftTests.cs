@@ -636,9 +636,58 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Theory]
+    [InlineData("title")]
+    [InlineData("included")]
+    [InlineData("position")]
+    public void ExactManualNumberingAndOneNativeFileEditRetainEarlierOwnHistory(string field)
+    {
+        var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();long id=8;
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        var originals=initial.Document().Files.OrderBy(f=>f.Id).Select(f=>(f.Id,f.Kind,f.Path,f.Sha256,f.Pages)).ToArray();
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction,bool fileChange)
+        {
+            var before=current.Document();var expected=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
+            Assert.False(command.RequiresNumberAllocation);Assert.False(expected.NumberAuto);
+            Assert.Equal(new[]{LettersRules.ParseDate(before.Date).Year,LettersRules.ParseDate(expected.Date).Year}.Distinct().Order(),command.NumberingYears);
+            var changes=command.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile).ToArray();
+            Assert.Equal(fileChange?(field=="position"?2:1):0,changes.Length);
+            Assert.All(changes,c=>
+            {
+                Assert.Equal(field,c.Target.Field);var index=before.Files.FindIndex(f=>f.Id==c.Target.GuidId);var after=expected.Files.FindIndex(f=>f.Id==c.Target.GuidId);
+                Assert.True(index>=0&&after>=0);
+                object Value(LetterAttachment f,int position)=>field switch {"title"=>f.Title,"included"=>f.Included,_=>position};
+                Assert.True(c.Expected.MatchesNative(Value(before.Files[index],index))&&c.Desired.MatchesNative(Value(expected.Files[after],after)));
+                Assert.Contains(command.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.LetterFile,c.Target.GuidId!.Value,"letter_id")&&e.Expected.MatchesNative(current.Key.LetterId));
+            });
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest"&&c.Expected.MatchesNative(current.Digest)&&c.Desired.MatchesNative(Hash(raw)));
+            var confirmed=ConfirmHeaderCommand(command,current,raw,++id);history.Accept(current,confirmed,direction);current=confirmed.Basis;
+            Assert.Equal(expected.Number,current.Header.Number);Assert.Equal(expected.Date,current.Header.Date);
+            Assert.Equal(originals,current.Document().Files.OrderBy(f=>f.Id).Select(f=>(f.Id,f.Kind,f.Path,f.Sha256,f.Pages)));
+            Assert.True(LetterContext.SameContext(initial.Document(),current.Document()));
+        }
+        string Save(Action<LetterDocument> edit,bool fileChange=false)
+        {var d=current.Document();edit(d);var raw=JsonSerializer.Serialize(d,LettersRules.Json);Apply(SqlServerLetters.DraftCommand.Create(current,d,Guid.NewGuid(),session)!,raw,0,fileChange);return raw;}
+        void Move(bool undo,string raw,bool fileChange=false)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1,fileChange);
+        string a=Save(d=>d.Subject="first header");
+        string b=Save(d=>
+        {
+            d.Date="02.01.2027";d.Number="S01-Mixed-Manual-File-02";
+            if(field=="title")d.Files[0].Title="renamed A";
+            else if(field=="included")d.Files[1].Included=!d.Files[1].Included;
+            else (d.Files[0],d.Files[1])=(d.Files[1],d.Files[0]);
+        },true);
+        Move(true,a,true);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a);Move(false,b,true);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,a,true);Move(true,initial.Raw);
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+8,current.Key.Revision);
+        Assert.Equal(initial.History.Count+8,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    [Theory]
     [InlineData("auto")]
     [InlineData("date and scan")]
-    [InlineData("date and file")]
+    [InlineData("date and scan and file")]
     [InlineData("date and body")]
     [InlineData("date and caption")]
     [InlineData("date and oversized header")]
@@ -651,7 +700,7 @@ public sealed class ScopedLetterDraftTests
         var next=a.Basis.Document();next.Date="02.01.2027";
         if(mode=="auto"){next.NumberAuto=true;next.Number="02.01-01";}
         else if(mode=="date and scan")next.UseScan=!next.UseScan;
-        else if(mode=="date and file")next.Files[1].Included=!next.Files[1].Included;
+        else if(mode=="date and scan and file"){next.UseScan=!next.UseScan;next.Files[1].Included=!next.Files[1].Included;}
         else if(mode=="date and body")next.Body="another body";
         else if(mode=="date and caption")next.Object="unretained display caption";
         else next.Sender=new string('\u0001',4000); // exceeds encoded aggregate retention budget

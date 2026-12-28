@@ -232,12 +232,12 @@ public sealed partial class SqlServerLetters
                 basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes);
             payloadDelta=new(()=>
             {
-                // Manual date and number are just exact literals in the same
-                // receipt as dirty headers. Every inverse still takes both-year
-                // locks and proves native uniqueness; allocation, file metadata
-                // actions and mixed scan/numbering keep their single-step route.
-                if(numberingChanged && (fileMetadata is not null || !basis.NumberingReady ||
-                    old.NumberAuto || next.NumberAuto || RequiresNumberAllocation || old.UseScan!=next.UseScan))return null;
+                // Manual date/number and the one admitted file delta are exact
+                // members of the same receipt. Every inverse still validates
+                // both-year locks, native uniqueness and file membership.
+                // Allocation, auto numbering and mixed scan/numbering retain one step.
+                if(numberingChanged && (!basis.NumberingReady || old.NumberAuto || next.NumberAuto ||
+                    RequiresNumberAllocation || old.UseScan!=next.UseScan))return null;
                 List<(string Field,string Original,string Changed)> fields=[];
                 void Consider(string field,string original,string changed)
                 { if(original!=changed)fields.Add((field,original,changed)); }
