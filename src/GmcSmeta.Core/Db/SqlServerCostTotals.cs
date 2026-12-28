@@ -498,10 +498,11 @@ public static class SqlServerCostTotals
                     // never becomes a borrowed projection or retained Undo.
                     var checkedSummary = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                         probeCursor: cached.Observed, probeKinds: cached.EnabledKinds,
-                        retainedDisplayed:SqlFeedSnapshot.OldestDisplayed(displayed,published));
+                        retainedDisplayed:SqlFeedSnapshot.OldestDisplayed(displayed,published),sealLinkedRead:retired);
                     if (!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed) ||
                         observed is not null && !checkedSummary.Cursor.IsCompletedContinuationOf(observed))
                         throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
+                    (OwnedTotals Loan,long CompanyId)? retiredArticle=null;
                     if(checkedSummary.Unchanged && !checkedSummary.HistoryLost)
                     {
                         var loan=ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce,
@@ -516,8 +517,15 @@ public static class SqlServerCostTotals
                             return loan;
                         }
                         StartupTrace.Mark("totals_summary_retired_header_refused");
+                        // The loan's fresh positive direct article read belongs
+                        // to THIS Snapshot, even if its header display cannot
+                        // be borrowed. The full fallback still reads the
+                        // canonical financial rows and native client header.
+                        if(loan.Original is not null && cached.RetiredCompanyId is long company)
+                            retiredArticle=(loan,company);
                     }
-                    return ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady,ordinaryHint);
+                    return ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady,ordinaryHint,
+                        retiredArticle:retiredArticle);
                 }
             }
             // The newer floor admits the snapshot, but either witness may
@@ -566,7 +574,8 @@ public static class SqlServerCostTotals
 
     private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, string nonce,
-        Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null,bool ordinaryHint=false)
+        Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null,bool ordinaryHint=false,
+        (OwnedTotals Loan,long CompanyId)? retiredArticle=null)
     {
         var capture = new DisplayMetadataCapture
         {
@@ -599,7 +608,8 @@ public static class SqlServerCostTotals
         // Keep the existing guard fast path for stages; neither route reuses
         // a writer original from a different tab or older SQL Snapshot.
         var result = CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
-            stageGroupHint: metadata.StageOf is not null || metadata.FromStages, displayReady: displayReady) with
+            stageGroupHint: metadata.StageOf is not null || metadata.FromStages, displayReady: displayReady,
+            retiredArticle:retiredArticle) with
         {
             Opening = checkpoint.HistoryLost || metadata.Locked ? null :
                 new(nonce, summary, rules, suppliers) { Amounts = openingAmounts,
@@ -630,9 +640,25 @@ public static class SqlServerCostTotals
         return new(next.Totals,fresh,checkpoint.Cursor,checkpoint.EnabledKinds,false) { Document = next.Summary.DocumentTotals };
     }
 
+    // Pure owner/shape check; CompleteOwnedTotals additionally requires the
+    // checkpoint's existing native read seal on the SAME SQL transaction.
+    // A missing/negative reader result is never retained.
+    internal static SqlTotalsArticleOriginal? MatchRetiredSummaryArticle(OwnedTotals loan,long companyId,int contractId,
+        ContractTotals document,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,bool stageGroupHint) =>
+        !stageGroupHint && companyId>0 && document.Id==contractId && document.Kind=="kp" &&
+        checkpoint.Unchanged && !checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial &&
+        checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) &&
+        !loan.HistoryLost && ReferenceEquals(loan.Cursor,checkpoint.Cursor) &&
+        loan.EnabledKinds.SetEquals(checkpoint.EnabledKinds) && Equals(loan.Document,document) &&
+        loan.Original is {Schema32Fixture:true,StageGroup:false,LegalOwner:{Kind:"kp",CompanyId:long company}} original &&
+        company==companyId && original.ContractId==contractId && original.ProtocolEpoch==checkpoint.Cursor.ProtocolEpoch &&
+        string.Equals(original.Form.Value as string ?? "",document.Form,StringComparison.Ordinal) &&
+        SqlTotalsArticleCommand.CompanyClientReadback(original) ? original:null;
+
     private static OwnedTotals CompleteOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
         ContractTotals document, CostTotalsData totals, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
-        CancellationToken ct, bool stageGroupHint = false, Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null)
+        CancellationToken ct, bool stageGroupHint = false, Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null,
+        (OwnedTotals Loan,long CompanyId)? retiredArticle=null)
     {
         // The entire financial projection is complete. A cold read-only grid may
         // display these actual figures while writer originals and COMMIT are pending.
@@ -642,13 +668,17 @@ public static class SqlServerCostTotals
         SqlTotalsArticleOriginal? original = null;
         if (checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
-            try
-            {
-                StartupTrace.Mark("totals_native_article_read");
-                original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct,
-                    stageGroupHint: stageGroupHint);
-            }
-            catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
+            if(retiredArticle is {} held && ReferenceEquals(conn,tx.Connection) && checkpoint.IsLinkedReadIn(tx))
+                original=MatchRetiredSummaryArticle(held.Loan,held.CompanyId,contractId,document,checkpoint,stageGroupHint);
+            if(original is not null) StartupTrace.Mark("totals_native_article_read_reused");
+            else
+                try
+                {
+                    StartupTrace.Mark("totals_native_article_read");
+                    original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct,
+                        stageGroupHint: stageGroupHint);
+                }
+                catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();
         return new OwnedTotals(totals, original, checkpoint.Cursor, checkpoint.EnabledKinds, checkpoint.HistoryLost) { Document = document, MinimumValidVersion = checkpoint.MinimumValidVersion };

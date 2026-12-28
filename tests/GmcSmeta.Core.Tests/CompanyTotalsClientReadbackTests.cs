@@ -53,6 +53,40 @@ public sealed class CompanyTotalsClientReadbackTests
         return (f,nonce,identity,Capture,parent,published,amounts,client);
     }
 
+    [Fact]
+    public void RetiredSummaryFallbackCanMatchOnlyThePositiveExactCompanyArticleShape()
+    {
+        var (f,_,identity,capture,_,published,_,_)=Fixture("sum",false,true);
+        var original=published.Original!;
+        var loan=published with {RetainedHeader=null,Opening=null};
+        var document=loan.Document!;
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(loan.Cursor,loan.EnabledKinds,true,false)
+            {Window=new(loan.Cursor,[])};
+        SqlTotalsArticleOriginal? Match(SqlServerCostTotals.OwnedTotals candidate,
+            SqlFeedSnapshot.OwnedProjectionCheckpoint current,ContractTotals terms,
+            bool stage=false,long company=811,int contract=10) =>
+            SqlServerCostTotals.MatchRetiredSummaryArticle(candidate,company,contract,terms,current,stage);
+
+        Assert.Same(original,Match(loan,checkpoint,document));
+        Assert.Null(Match(loan,checkpoint,document,company:812));
+        Assert.Null(Match(loan,checkpoint,document,contract:11));
+        Assert.Null(Match(loan,checkpoint,document,stage:true));
+        Assert.Null(Match(loan,checkpoint,document with {Transport=document.Transport+1}));
+        Assert.Null(Match(loan,checkpoint,document with {Form="other"}));
+        Assert.Null(Match(loan with {Original=null},checkpoint,document));
+        Assert.Null(Match(loan with {HistoryLost=true},checkpoint,document));
+        Assert.Null(Match(loan,checkpoint with {Unchanged=false},document));
+        Assert.Null(Match(loan,checkpoint with {HistoryLost=true},document));
+        Assert.Null(Match(loan,checkpoint with {EnabledKinds=new HashSet<string>()},document));
+        var equivalent=new SqlWriteFeedCursor(loan.Cursor.ProtocolEpoch,loan.Cursor.Version,
+            loan.Cursor.TrackingStartVersion,loan.Cursor.JournalTableObjectId);
+        Assert.Null(Match(loan,checkpoint with {Cursor=equivalent},document));
+        Assert.Null(Match(loan with {Original=capture(f.Before,identity,acts:true)},checkpoint,document));
+        Assert.Null(Match(loan with {Original=capture(f.Before,identity,stage:true)},checkpoint,document));
+        Assert.Null(Match(loan with {Original=capture(f.Before,identity,locked:true)},checkpoint,document));
+        Assert.Null(Match(loan with {Original=capture(f.Before,identity,stageTarget:true)},checkpoint,document));
+    }
+
     [Theory]
     [InlineData("sum",SqlTotalsArticle.PnrAmount,true)]
     [InlineData("sum",SqlTotalsArticle.TransportAmount,false)]

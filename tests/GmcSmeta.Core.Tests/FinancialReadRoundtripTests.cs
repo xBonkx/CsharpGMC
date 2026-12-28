@@ -202,9 +202,9 @@ public sealed class FinancialReadRoundtripTests
         int floor = text.IndexOf("!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed)", capture, StringComparison.Ordinal);
         int fast = text.IndexOf("ReadOwnedTotalsFromSummary", capture, StringComparison.Ordinal);
         Assert.True(probe > capture && floor > probe && fast > floor);
-        Assert.Contains("retainedDisplayed: displayed", text[probe..floor]);
+        Assert.Contains("retainedDisplayed:SqlFeedSnapshot.OldestDisplayed(displayed,published)", text[probe..floor]);
         Assert.Contains("checkedSummary.Unchanged", text[floor..fast]);
-        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady,ordinaryHint)", text[fast..]);
+        Assert.Contains("return ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady,ordinaryHint,", text[fast..]);
     }
 
     [Fact]
@@ -232,10 +232,41 @@ public sealed class FinancialReadRoundtripTests
         var capture = text.Split("internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(")[1]
             .Split("internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)>")[0];
         Assert.Contains("ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce,ordinaryHint).Data", capture);
-        Assert.Contains("ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce, displayReady)", capture);
+        Assert.Contains("ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce,", capture);
+        Assert.Contains("retired ? null : displayReady",capture);
         Assert.Contains("return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady,OpeningHint(checkpoint))", capture);
         Assert.Contains("ReferenceEquals(ordinaryOpeningSource?.Cursor,displayed)",capture);
         Assert.Contains("CanOmitOrdinarySaleOpening(ordinaryOpeningSource,nonce,contractId,current)",capture);
+    }
+
+    [Fact]
+    public void RetiredCompanyFallbackReusesOnlyTheSealedPositiveReadBeforeTheFullNativeProjectionCompletes()
+    {
+        var text=Source("Db/SqlServerCostTotals.cs");
+        var capture=text.Split("internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(")[1]
+            .Split("internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)>")[0];
+        Assert.Contains("sealLinkedRead:retired",capture);
+        var borrow=capture.IndexOf("var loan=ReadOwnedTotalsFromSummary(",StringComparison.Ordinal);
+        var refusal=capture.IndexOf("totals_summary_retired_header_refused",StringComparison.Ordinal);
+        var positive=capture.IndexOf("if(loan.Original is not null && cached.RetiredCompanyId is long company)",StringComparison.Ordinal);
+        var fallback=capture.IndexOf("retiredArticle:retiredArticle",StringComparison.Ordinal);
+        Assert.True(borrow>=0 && refusal>borrow && positive>refusal && fallback>positive);
+        var full=text.Split("private static OwnedTotals ReadOwnedTotals(")[1]
+            .Split("internal static OwnedTotals? TryReadMixedRoot")[0];
+        Assert.Contains("SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules",full);
+        Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata",full);
+        Assert.Contains("SqlFinancialArticleSnapshot.FromOpening",full);
+        Assert.Contains("retiredArticle:retiredArticle",full);
+        var completion=text.Split("private static OwnedTotals CompleteOwnedTotals(")[1]
+            .Split("// Caller supplies")[0];
+        Assert.Contains("checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind)",completion);
+        var sealedRead=completion.IndexOf("ReferenceEquals(conn,tx.Connection) && checkpoint.IsLinkedReadIn(tx)",StringComparison.Ordinal);
+        var reuse=completion.IndexOf("MatchRetiredSummaryArticle(held.Loan,held.CompanyId,contractId,document,checkpoint,stageGroupHint)",StringComparison.Ordinal);
+        var skipped=completion.IndexOf("if(original is not null) StartupTrace.Mark(\"totals_native_article_read_reused\")",StringComparison.Ordinal);
+        var actualRead=completion.IndexOf("SqlTotalsArticleOriginal.ReadDirectOwned(",StringComparison.Ordinal);
+        Assert.True(sealedRead>=0 && reuse>sealedRead && skipped>reuse && actualRead>skipped);
+        Assert.Contains("else",completion[skipped..actualRead]);
+        Assert.Equal(actualRead,completion.LastIndexOf("SqlTotalsArticleOriginal.ReadDirectOwned(",StringComparison.Ordinal));
     }
 
     [Theory]
