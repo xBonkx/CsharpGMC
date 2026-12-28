@@ -153,6 +153,15 @@ internal static class SummaryWideProjectionChecks
                 actual.FoldedVisible != expected.FoldedVisible || actual.Shown != (selection?.SetEquals(subtree!) == true ? 2100 : 3300) ||
                 actual.Rows.Any(r => r.IsExtraRow) == actual.Filtered)
                 throw new Exception("Exact range retail sorting changed totals, group targets, stripes, selection or extras.");
+            // Independent native row sum for a partial selection; collapsed
+            // groups stay included, while extra articles belong only to a full view.
+            var selected = data.Rows.Where(r=>selection is null || selection.Contains(r.SystemId)).ToArray();
+            var canonical = data.Amounts;
+            var expectedMoney = actual.Filtered
+                ? (selected.Sum(r=>r.MCost),selected.Sum(r=>r.MSell),selected.Sum(r=>r.WCost),selected.Sum(r=>r.WSell))
+                : (canonical.MaterialCost,canonical.MaterialSell,canonical.WorkCost,canonical.WorkSell);
+            if ((actual.MCost,actual.MSell,actual.WCost,actual.WSell)!=expectedMoney)
+                throw new Exception("Filtered/collapsed Summary no longer matches independent complete membership totals.");
             // Equal-price ties preserve source order, even when system header order differs from source storage.
             var firstSystem = data.Rows.Where(r => r.SystemId == 2).OrderByDescending(r => r.MSell + r.WSell).Select(r => r.Id);
             if (!actual.Rows[0].MemberIds.SequenceEqual(firstSystem) || !actual.Rows[0].IsSystemHeader)
@@ -183,6 +192,10 @@ internal static class SummaryWideProjectionChecks
                 actual.MCost!=expected.MCost || actual.MSell!=expected.MSell || actual.WCost!=expected.WCost || actual.WSell!=expected.WSell ||
                 actual.Filtered!=expected.Filtered || actual.Shown!=expected.Shown)
                 throw new Exception($"Alternate Summary opening changed final order, money, folded groups or row ownership: {route.Mode}/{route.Sort}.");
+            var canonical=data.Amounts;
+            if(actual.Filtered || actual.MCost!=canonical.MaterialCost || actual.MSell!=canonical.MaterialSell ||
+                actual.WCost!=canonical.WorkCost || actual.WSell!=canonical.WorkSell || !actual.Rows.Any(r=>r.IsExtraRow))
+                throw new Exception("Unfiltered alternate projection did not use authoritative amount snapshot and extras.");
         }
         using(var stopGrouped=new System.Threading.CancellationTokenSource())
         {

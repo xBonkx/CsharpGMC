@@ -477,6 +477,15 @@ public partial class EstimateView
 
         var built = new List<SummaryRow>();
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
+        // A complete plain view uses its authoritative shared amount snapshot
+        // below. Only a possibly filtered view needs these visible subtotals.
+        var sumVisible = !plain || shown != data.Rows.Count;
+        void AddVisibleTotals(decimal mc, decimal ms, decimal wc, decimal ws)
+        {
+            if (!sumVisible) return;
+            totMCost += mc; totMSell += ms;
+            totWCost += wc; totWSell += ws;
+        }
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
         var supplierGroups = input.CaptureSupplierGroups && input.Mode=="sup" && input.RawSales is null &&
@@ -533,8 +542,7 @@ public partial class EstimateView
                 built.Add(row);
                 if (row.IsMerged) aggregateReady?.Invoke(row);
                 CollectFirstRow(row);
-                totMCost += item.MCost; totMSell += item.MSell;
-                totWCost += item.WCost; totWSell += item.WSell;
+                AddVisibleTotals(item.MCost, item.MSell, item.WCost, item.WSell);
             }
         }
         else if (cacheTemplates || ranges is not null)
@@ -607,16 +615,14 @@ public partial class EstimateView
                         }
                         if (templates is not null)
                             kpGroups![id] = new SummaryKpGroupProjection(memberArray, title, markKinds, groupAmounts, templates,delta);
-                        totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;
-                        totWCost += groupAmounts.WorkCost; totWSell += groupAmounts.WorkSell;
+                        AddVisibleTotals(groupAmounts.MaterialCost, groupAmounts.MaterialSell, groupAmounts.WorkCost, groupAmounts.WorkSell);
                         continue;
                     }
                     kpGroups![id] = group;
                 }
                 // Same system order and exact unrounded group amounts as the
                 // original implementation: no subtraction/addition delta.
-                totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;
-                totWCost += group.Amounts.WorkCost; totWSell += group.Amounts.WorkSell;
+                AddVisibleTotals(group.Amounts.MaterialCost, group.Amounts.MaterialSell, group.Amounts.WorkCost, group.Amounts.WorkSell);
                 var headerSlot = built.Count;
                 group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null || groupWorkLeaves is not null ? CollectFirstRow : null);
                 aggregateReady?.Invoke(built[headerSlot]);
@@ -671,8 +677,7 @@ public partial class EstimateView
                         supplierGroups!.Add(supplierKey!,new(nativeMembers!,title,markKinds,groupAmounts,templates));
                 }
                 // Сворачивание скрывает только детали, не исключает группу из итогов.
-                totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;
-                totWCost += groupAmounts.WorkCost; totWSell += groupAmounts.WorkSell;
+                AddVisibleTotals(groupAmounts.MaterialCost, groupAmounts.MaterialSell, groupAmounts.WorkCost, groupAmounts.WorkSell);
             }
         }
 
@@ -686,8 +691,6 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 var work = kind == "works";
                 var material = kind == "mat";
-                if (work) { totWCost += cost; totWSell += sell; }
-                else if (material) { totMCost += cost; totMSell += sell; }
 
                 var costText = SumText(cost);
                 var sellText = SumText(sell);

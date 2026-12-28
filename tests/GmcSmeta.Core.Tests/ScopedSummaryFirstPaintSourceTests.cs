@@ -69,8 +69,10 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("removable?.Add(member);", build);
         Assert.Contains("var groupAmounts = delta?.Amounts ?? AccumulateSummaryGroup(records);", build);
         Assert.Contains("AddRow(SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed))", build);
-        Assert.Contains("totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;", build);
-        Assert.Contains("totWCost += groupAmounts.WorkCost; totWSell += groupAmounts.WorkSell;", build);
+        Assert.Contains("AddVisibleTotals(groupAmounts.MaterialCost, groupAmounts.MaterialSell, groupAmounts.WorkCost, groupAmounts.WorkSell);", build);
+        Assert.Contains("if (!sumVisible) return;", build);
+        Assert.Contains("totMCost += mc; totMSell += ms;", build);
+        Assert.Contains("totWCost += wc; totWSell += ws;", build);
         Assert.Contains("built.Add(live);", build);
         Assert.Contains("CollectFirstRow(live);", build);
         Assert.Contains("if (cacheTemplates && retained is null) kpGroups", build);
