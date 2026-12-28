@@ -294,3 +294,10 @@ Production 7c533dc без изменений. Общая сборка 0 errors/5
 - <a id="s01-accept-a1265"></a>**A1265** — PASS 28.12, 682d42cf4. Actual unused company Delete, Cancel leaves J2, confirm J3 exact own receipt no fake Undo. ID3 absent and exact original directory restored; 48 contracts/10 agreements+signed doc4/owner card unchanged. Both indexed held-empty ranges and native guard Core PASS.
 
 - <a id="s01-accept-a1996"></a>**A1996** — PASS 28.12, 682d42cf4. Actual new unused company metadata-address-only J2, exact native and receipt, other fields and legal links unchanged. All-field metadata scenarios A1272 remain.
+- <a id="s01-accept-a1980"></a>**A1980** — PASS 28.12, e16912e39. Controlled equal-value WPF person rebind + integrated actual Make×2, J0→2 two exact applied receipts одной сессии, 2 immutable history rows, 3 real local DOCX точный сотрудник/договор/объект, zero placeholders; first SHA unchanged, previous templates/8 native hashes unchanged, button enabled after ACK, meta.rev0/external_send=false. No release.
+
+- <a id="s01-accept-a1997"></a>**A1997** — PASS 28.12, e16912e39. Actual Tags New/Save v2 generated id4/key J1, mandatory static reader; Delete Cancel J1 then actual Delete J2. Exact original 3 tags and 7 linked contracts/0 objects untouched, id4 absent, clean close/meta.rev0/no invented Undo.
+
+- <a id="s01-accept-a1998"></a>**A1998** — PASS 28.12, e16912e39. R45.21 genuine first XLSX parent+direct child J1, повторное explicit packet J2 append new direct child and independent qty, original parent/child/source metadata exact. Own Undo J3, Redo J4 new child ID81366, exact native provenance and four receipts. Existing catalog component only; new nomenclature/ambiguous mapping/concurrent case separate.
+
+- <a id="s01-accept-a1999"></a>**A1999** — PASS 28.12, e16912e39. R38 ordinary actual ПКМ cross-object system copy (7 positions including actual direct component), native map root52991/7 new IDs J1, own Undo J2, Redo J3 root52992/new IDs, final Undo J4 exact source253,target13 and original raw restored; payable1287704,2→1905888→1287704,2, exact four receipts, No J0. Nested/incoming/other linked shapes separate.
