@@ -16,13 +16,13 @@ namespace GmcSmeta.App.Checks;
 // names, smaller ID is deliberately later in display order. One gesture only.
 internal static class RuntimeProcurementExtraCreateChecks
 {
-    const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812u";
-    const string Database="GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228U";
-    const string Deployment="5addedb0d5af4c01a28afd91e58698a1";
-    static readonly Guid DatabaseId=Guid.Parse("b2473d26-b842-48a6-ba82-c057665cbd9c");
-    static readonly Guid Epoch=Guid.Parse("74f46b86-de68-4e6c-ba45-2b6036e76ef4");
+    const string Root=@"D:\GMC-S01-Dot-Cache-20261226\procurement-extra-create-fixture-2812v";
+    const string Database="GmcSmetaPilot_Test_Dot_ProcurementExtraCreate_20261228V";
+    const string Deployment="617b5e8f3d48417b9f188f8103dde18e";
+    static readonly Guid DatabaseId=Guid.Parse("da3882b3-2888-46ce-803d-7849009cf013");
+    static readonly Guid Epoch=Guid.Parse("afa962a5-7847-497b-80c2-c993df1f7075");
     const int ObjectId=30021,DocumentId=40075,AgreementId=10013;const long Winner=52991,Peer=52992;
-    const string Name="QA bounded extra purchase U",Unit="pcs";
+    const string Name="QA bounded extra purchase V",Unit="pcs";
     const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     static void Need(bool condition,string message){if(!condition)throw new InvalidOperationException("OWNED_EXTRA_CREATE "+message);}
     static object? Member(object target,string key)=>target.GetType().GetField(key,Members)?.GetValue(target)??target.GetType().GetProperty(key,Members)?.GetValue(target);
@@ -110,7 +110,7 @@ internal static class RuntimeProcurementExtraCreateChecks
             using(var mark=new FileStream(Path.Combine(Root,"wpf-attempt.json"),FileMode.CreateNew,FileAccess.Write))JsonSerializer.Serialize(mark,new{Database,DatabaseId,Deployment,Epoch,StartedUtc=DateTime.UtcNow});
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(Root,"isolated-wpf-profile");Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");app=Program.CreateApplication();GridEditInteraction.Install();
-            ProcurementWindow Open(SqlWriteFeedCursor floor)=>new(cs,DocumentId,"QA extra purchase U",Deployment,floor,reportObjectId:ObjectId,scopedReportOwner:()=>lease.Cursor){ShowActivated=true,ShowInTaskbar=false,Width=1366,Height=820};
+            ProcurementWindow Open(SqlWriteFeedCursor floor)=>new(cs,DocumentId,"QA extra purchase V",Deployment,floor,reportObjectId:ObjectId,scopedReportOwner:()=>lease.Cursor){ShowActivated=true,ShowInTaskbar=false,Width=1366,Height=820};
             var window=Open(lease.Cursor);var pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
             bool Ready()=>pane.IsLoaded&&pane.IsVisible&&pane.IsEnabled&&!pane.HasPendingScopedBuyOutcome&&Field<bool>(pane,"ScopedBuyReportReady")&&Field<bool>(pane,"CanStartScopedExtraDeletion");
             SqlServerProcurement.ScopedBuySnapshot Basis()=>Field<SqlServerProcurement.ScopedBuySnapshot>(pane,"_scopedBuySnapshot");
