@@ -4,6 +4,8 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -31,7 +33,7 @@ internal static class RuntimeFinalQaObjectCreateChecks
     private static T P<T>(object target,string property)=>(T)target.GetType().GetProperty(property,Members)!.GetValue(target)!;
     private static T Named<T>(FrameworkElement root,string name) where T:class=>root.FindName(name) as T??throw new InvalidOperationException("Missing actual control "+name);
     private static T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
-    private static void Click(Button b){Need(b.IsEnabled&&b.IsVisible,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));}
+    private static void Click(Button b){Need(b.IsEnabled&&b.IsVisible,"actual button unavailable");((IInvokeProvider)new ButtonAutomationPeer(b).GetPattern(PatternInterface.Invoke)!).Invoke();}
 
     private sealed record Native(SqlWriteFeedCursor Cursor,object[][] Objects,object[][] Contracts,object[][] Agreements,object[][] Tags,
         string Tag,ObjectProperties? Created,long Audit,long Journal);
@@ -125,6 +127,7 @@ internal static class RuntimeFinalQaObjectCreateChecks
                     Need(ReferenceEquals(dialog.Owner,shell)&&dialog.IsLoaded&&dialog.IsVisible,"unexpected create dialog");
                     var name=Named<TextBox>(dialog,"NameInput");var tag=Named<ComboBox>(dialog,"TagInput");
                     Need(name.Text==""&&tag.Items.OfType<ObjectTag>().Any(t=>t.Key==candidate.Form),"actual blank new object/tag list differs");
+                    Console.WriteLine($"FINAL_QA_OBJECT_CREATE_MODAL submit={submit} actual_owner=true blank_name=true exact_tag=true");
                     if(!submit){name.Text=candidate.Name;Click(CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>b.IsCancel));return;}
                     name.Text=candidate.Name;Named<TextBox>(dialog,"CustomerInput").Text=candidate.Customer;Named<TextBox>(dialog,"AddressInput").Text=candidate.Address;
                     Named<TextBox>(dialog,"NoteInput").Text=candidate.Note;tag.SelectedValue=candidate.Form;
@@ -134,7 +137,8 @@ internal static class RuntimeFinalQaObjectCreateChecks
                 });
             }
             using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("FINAL_QA_OBJECT_CREATE timeout; never replay consumed fixture");Console.Error.Flush();Environment.Exit(1);},null,TimeSpan.FromSeconds(105),Timeout.InfiniteTimeSpan);
-            Modal(false);Program.PumpUntil(Idle,"create cancel quiescence");Preserve(before,Read(cs,nonce,before.Cursor),false,null);
+            Modal(false);Program.PumpUntil(()=>Idle()&&!Application.Current.Windows.OfType<ObjectDialog>().Any(w=>w.IsVisible),"actual Cancel command and clean quiescence");Preserve(before,Read(cs,nonce,before.Cursor),false,null);
+            Console.WriteLine("FINAL_QA_OBJECT_CREATE_CANCEL actual_button_command=true modal_closed=true journal=0");
             Need(!File.Exists(Marker),"cancel unexpectedly consumed write marker");
             Modal(true);Program.PumpUntil(()=>F<object?>(shell,"_objectCreatePending") is not null,"actual typed create pending capture");
             var pending=F<object>(shell,"_objectCreatePending");var command=P<CreateCommand>(pending,"Command");var intent=command.Intent;
