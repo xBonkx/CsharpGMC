@@ -326,6 +326,15 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static bool AllowsConfirmedTextBeforeRoot(SqlWritePreparedCommand earlier,SqlWritePreparedCommand next,
+        SqlEstimateIdentityOriginal source,long id,SqlWriteTarget field,bool same,bool number) =>
+        TextBeforeRootScopes(earlier.DomainScope,next.DomainScope,source,id,field,same,number);
+
+    // Prediction of lock footprint alone, never a native label receipt.
+    internal static bool PendingLabelBeforeWorkScopes(SqlWriteScopePlan text,SqlWriteScopePlan work,
+        SqlEstimateIdentityOriginal source,long id,string field) =>
+        TextBeforeRootScopes(text,work,source,id,Target(id,field),same:true,number:true);
+
+    private static bool TextBeforeRootScopes(SqlWriteScopePlan earlier,SqlWriteScopePlan next,
         SqlEstimateIdentityOriginal source,long id,SqlWriteTarget field,bool same,bool number)
     {
         var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
@@ -338,7 +347,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                  r.Key==SqlPlainPositionRead.FieldScope(Target(id,"catalog_item_id"),m).Key) ||
                 number && r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive &&
                 r.Key==SqlPlainPositionRead.FieldScope(Target(id,"formulas"),m).Key);
-        return !earlier.DomainScope.Requests.Any(r=>next.DomainScope.TryGetMode(r.Key,out var m) &&
+        return !earlier.Requests.Any(r=>next.TryGetMode(r.Key,out var m) &&
             (r.Mode==SqlWriteLockMode.Exclusive || m==SqlWriteLockMode.Exclusive) && !Allowed(r,m));
     }
 

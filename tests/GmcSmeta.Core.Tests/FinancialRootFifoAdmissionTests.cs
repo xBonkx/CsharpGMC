@@ -15,7 +15,19 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("burst.CompanyRows!.Add(id)",queue);
         Assert.Contains("burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation))",queue);
         Assert.Contains("await previous.Completion",queue);
-        Assert.Contains("commandBasis!.FinancialRoots!.Prepare(original!,financialReservation!",queue);
+        // The normal native reservation is unchanged; only the sealed pending
+        // label projection may be rebound after the actual first SQL receipt.
+        Assert.Contains("var series=commandBasis!.FinancialRoots!;",queue);
+        Assert.Contains("var nativeReservation=financialReservation!;",queue);
+        Assert.Contains("if(nativeReservation.PendingLabel is not null)",queue);
+        Assert.Contains("nativeReservation=bound;",queue);
+        Assert.Contains("series.Prepare(original!,nativeReservation,Guid.NewGuid(),session,predecessor,confirmation)",queue);
+        var ack=queue.IndexOf("SqlWriteReceipt.IsConfirmed(session,previous.Command.Intent,result)",StringComparison.Ordinal);
+        var bind=queue.IndexOf("!series.TryBindPendingLabelWork(original!,identity,nativeReservation,workLabelFirst,workLabelResult,session,out var bound)",StringComparison.Ordinal);
+        var prepare=queue.IndexOf("series.Prepare(original!,nativeReservation,Guid.NewGuid(),session,predecessor,confirmation)",StringComparison.Ordinal);
+        Assert.True(ack>=0 && bind>ack && prepare>bind);
+        Assert.Contains("workLabelFirst=previous.Command;",queue);
+        Assert.Contains("workLabelResult=result;",queue);
         Assert.Contains("!CanAppendFinancialRootInputs(burst,prepared,id,field)",queue);
         Assert.Contains("EnqueueScopedBurstInput(burst,id,field",queue);
         Assert.Contains("queue.EnqueueScoped(prepared, reservation)",burst);

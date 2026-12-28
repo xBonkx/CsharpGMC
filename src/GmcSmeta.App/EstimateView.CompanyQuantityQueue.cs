@@ -21,7 +21,7 @@ public partial class EstimateView
                 burst.Preparation.IsCompletedSuccessfully &&
                 (financialRoot is null ? burst.Accepted.All(a => OwnCellReceipt(burst,a)) : _refreshing || ExactFinancialRootPrefix(burst))) &&
             (financialRoot is null ? rows.Count < SqlWriteQueueMode.MaxPendingCommands && !rows.Contains(id) :
-                FinancialRootReservationSlot(burst,id)) &&
+                FinancialRootReservationSlot(burst,id,financialField)) &&
             (ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) ||
                 addressed && CanBeginAddressedPurchaseReadback(burst,id,mode) ||
                 linkedPrice?.RootOnlyPrice==true && CanBeginLinkedPriceReadback(burst,id,mode) ||
@@ -346,6 +346,8 @@ public partial class EstimateView
                 var original = commandBasis?.Original;
                 SqlFinancialGraphCommand? predecessor=null;
                 SqlWriteExecutionResult? confirmation=null;
+                SqlWritePreparedCommand? workLabelFirst=null;
+                SqlWriteExecutionResult? workLabelResult=null;
                 if (!addressedLane && burst.Accepted.LastOrDefault() is { } previous)
                 {
                     var receipt = await previous.Completion;
@@ -358,6 +360,14 @@ public partial class EstimateView
                         // A distinct native text slot cannot change another
                         // root's numeric operands. The identity/catalog overlay
                         // is verified against the complete terminal Snapshot.
+                        if(financialReservation?.PendingLabel is not null)
+                        {
+                            // Only B's existing Background preparation may
+                            // bind the actual first label receipt. Never read a
+                            // displayed name/catalog or wait on collector state.
+                            workLabelFirst=previous.Command;
+                            workLabelResult=result;
+                        }
                         if(!nonMoney && burst.Accepted.LastOrDefault(a=>a.Command.Adapter is SqlFinancialGraphCommand) is {} priorGraph)
                         {
                             predecessor=(SqlFinancialGraphCommand)priorGraph.Command.Adapter;
@@ -392,7 +402,16 @@ public partial class EstimateView
                     }
                     if(financialRoot)
                     {
-                        var root=commandBasis!.FinancialRoots!.Prepare(original!,financialReservation!,Guid.NewGuid(),session,predecessor,confirmation);
+                        var series=commandBasis!.FinancialRoots!;
+                        var nativeReservation=financialReservation!;
+                        if(nativeReservation.PendingLabel is not null)
+                        {
+                            if(identity is null || workLabelFirst is null || predecessor is not null || confirmation is not null ||
+                                !series.TryBindPendingLabelWork(original!,identity,nativeReservation,workLabelFirst,workLabelResult,session,out var bound))
+                                throw new SqlWriteDependencyException("Exact confirmed label and generated catalog required for the pending Work slot.");
+                            nativeReservation=bound;
+                        }
+                        var root=series.Prepare(original!,nativeReservation,Guid.NewGuid(),session,predecessor,confirmation);
                         return SqlWriteExecutor.Prepare(root.Intent,root);
                     }
                     if(linkedQty is not null)
@@ -476,6 +495,18 @@ public partial class EstimateView
                         // receipt still receives the mandatory native read;
                         // the failure fence above remains active for recovery.
                         burst.FinancialReservations.Clear();last.Remove(id);ids.Remove(id);
+                    }
+                    if(!submissionPossible && financialReservation is {PendingLabel:not null} deferredWork &&
+                        ReferenceEquals(burst,_scopedCellBurst) && burst.Accepted is [var ownLabel] && ownLabel.Id==id &&
+                        ReferenceEquals(ownLabel.Command,deferredWork.PendingLabel.First) &&
+                        OwnFinancialRootReceipt(burst,ownLabel,recorded:false,out var labelReceipt) && OwnFinancialRootText(burst,ownLabel,labelReceipt!) &&
+                        burst.FinancialReservations is [var local] && ReferenceEquals(local,deferredWork) &&
+                        burst.LastFinancialReservation is {Count:1} localLatest && ReferenceEquals(localLatest.GetValueOrDefault(id),local) &&
+                        burst.CompanyRows is {Count:1} ownRows && ownRows.Contains(id))
+                    {
+                        // B is definitively never submitted. Keep the actual
+                        // A receipt and its native root for ordinary recovery.
+                        burst.FinancialReservations.Clear();localLatest.Remove(id);
                     }
                     burst.Pending.Remove((id,field));
                     FenceFailedCrossFinancialRoot(burst,PendingCellOutcome.Rejected);

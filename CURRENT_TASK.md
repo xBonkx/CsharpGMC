@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — [Материалы 30/30 live и обратный быстрый ввод](docs/S1_INPUT_WAVE_20261229.md#3030-live-материалы-same-и-обратный-same-root-ввод). 60 exact receipts, 30 own Undo; name/unit↔literal Work preACK оба направления на независимом root. КП/Сводная 30/30 и offscreen/cold остаются P0.
+
 - 29.12 — [Третий пакет: настоящий ввод до ACK](docs/S1_INPUT_WAVE_20261229.md#третий-принятый-пакет-2912-ранний-ввод-в-общей-очереди). Материалы group↔qty 4/4, Сводная singleton name/unit 2/2, СМР→текст same-root 4/4 (prepared/unprepared); 30/30 и обратный маршрут остаются P0.
 
 - 29.12 — [СМР/текст и company sparse: второй пакет](docs/S1_INPUT_WAVE_20261229.md#второй-принятый-пакет-2912-mixed--company-sparse). Два mixed native J4 и повторный СМР group до ACK; новые RED перехода group↔qty и длинный lock остаются P0.
