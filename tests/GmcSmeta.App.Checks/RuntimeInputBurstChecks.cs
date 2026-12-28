@@ -28,6 +28,7 @@ internal static class RuntimeInputBurstChecks
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateParentJoinSelector();
+            RuntimePaletteWorktablePlanChecks.ValidateOpeningSelector();
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyFlag) is not null || Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.SummarySameGroupQtyManifest) is not null)
                 RuntimePhysicalInputChecks.RequireSummarySameGroupQtyTarget(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"",int.Parse(Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")??""));
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TvinsQuickReturnFlag) is not null)
@@ -586,7 +587,8 @@ internal static class RuntimeInputBurstChecks
             if(RuntimeInlineGroupedStageChecks.SetupRequested)return RuntimeInlineGroupedStageChecks.Setup(cs,lease.Nonce,document);
             if(RuntimeComputedRestChecks.SetupRequested)return RuntimeComputedRestChecks.Setup(cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ESTIMATE_OPEN_WHOLE_EQUIVALENCE")=="1") return RuntimeEstimateOpeningProjectionEquivalenceChecks.Run(cs,lease.Nonce,document);
-            bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
+            bool paletteOpening=RuntimePaletteWorktablePlanChecks.OpeningRequested;
+            bool openingOnly=paletteOpening||Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             bool largeOrdinary=Environment.GetEnvironmentVariable("GMC_INPUT_LARGE_ORDINARY_BURST")=="1";
             if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
             // The real footer check owns its own UI preferences; never make
@@ -605,6 +607,7 @@ internal static class RuntimeInputBurstChecks
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
+            if(paletteOpening)return RuntimePaletteWorktablePlanChecks.RunOpeningReadOnly(window,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.TwinDocumentNavFlag)=="1")
                 return RuntimePhysicalInputChecks.RunTwinDocumentNavigation(window,cs,lease.Nonce,document,lease.Documents.ToArray());
             if(cacheEviction)return RuntimeScopedCacheEvictionChecks.Run(window,cs,lease.Nonce,document);
