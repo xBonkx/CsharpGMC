@@ -1,16 +1,25 @@
+using System.Threading;
 using System.Windows;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private bool CanStartScopedPositionToSection(IReadOnlyList<EditableEstimateRow> selection)
+    private bool CanStartScopedPositionToSection(IReadOnlyList<EditableEstimateRow> selection) =>
+        _estimate is { } current && _scopedSystemCreateOriginal is { } original &&
+        ScopedStructureContextReady(current) && PositionToSectionSelectionCurrent(current,original,selection);
+
+    // Shared exact selection/native shape proof, independent of the command's
+    // own pending-write reservation. Menu availability remains idle-only.
+    private bool PositionToSectionSelectionCurrent(EstimateDocument current,SqlSectionCreateCommand.Original original,
+        IReadOnlyList<EditableEstimateRow> selection)
     {
-        if(selection.Count==0 || _estimate is not { } current || current.MoneyFromStages ||
-            _scopedSystemCreateOriginal is not { } original || original.Identity!=_scopedStructureIdentity ||
+        if(selection.Count==0 || current.MoneyFromStages || !ReferenceEquals(current,_estimate) ||
+            !ReferenceEquals(original,_scopedSystemCreateOriginal) || original.Identity!=_scopedStructureIdentity ||
             _scopedFeedKinds?.Contains(SqlPositionToSectionCommand.FixtureKind)!=true ||
-            !ScopedStructureContextReady(current) || !ScopedOrderViewReady || HasNestedCacheActivity)
+            !ScopedOrderViewReady || HasNestedCacheActivity)
             return false;
         var sources=selection.Select(row=>(long)row.Source.SystemId).Distinct().ToArray();
         if(selection.Count>SqlPositionToSectionCommand.MaxSelection(original) ||
@@ -49,31 +58,38 @@ public partial class EstimateView
         var selected=selection.Select((row,i)=>(Id:(long)row.Id,Name:sources[i].Name)).ToArray();
         var visit=_scopedEstimateVisit; var owner=_scopedSession;
         var connection=_sqlConnectionString; var window=Window.GetWindow(this);
-        bool BeforeAdmission() => !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+        bool OwnerCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled && EstimateActionSurface(false) &&
             ReferenceEquals(window,Window.GetWindow(this)) && ReferenceEquals(document,_estimate) &&
             visit==_scopedEstimateVisit && owner==_scopedSession && _scopedReadNonce==nonce && _sqlConnectionString==connection &&
-            _scopedCursor?.IsCompletedContinuationOf(shown)==true && ReferenceEquals(original,_scopedSystemCreateOriginal) &&
-            original.Identity==_scopedStructureIdentity && !document.Locked && !_inlineStagesOn &&
-            !_serverConflict && _serverRevision==_publishedEstimateRevision && ScopedOrderViewReady &&
-            EstimateWriteStateCurrent() && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
-            _scopedFeedKinds?.Contains(SqlPositionToSectionCommand.FixtureKind)==true &&
+            _scopedCursor is {IsPartial:false} current && current.IsCompletedContinuationOf(shown) &&
+            original.Identity.ContractId==_contractId && original.Identity.ProtocolEpoch==current.ProtocolEpoch &&
+            !document.Locked && !_inlineStagesOn && !_serverConflict && _serverRevision==_publishedEstimateRevision &&
+            _deferredFinancialReadback is null && _saveError is null && !_saveAwaitingReadback &&
+            _reloadCancellation is null && !_refreshing && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() &&
             !selection.Where((row,i)=>!ReferenceEquals(row.Source,sources[i])).Any() &&
-            CanStartScopedPositionToSection(selection);
-        if(!GridEditInteraction.TryCommitEditor(EstimateGrid) || !BeforeAdmission()) return;
+            PositionToSectionSelectionCurrent(document,original,selection);
+        bool Ready() => OwnerCurrent() && ScopedEstimateReady(document);
+        // SubmitScopedEstimateAsync has already set _scopedWritePending and
+        // incremented _pendingWrites before invoking this callback. Refuse all
+        // other pending/recovery owners; allow precisely this one reservation.
+        bool BeforeAdmission() => OwnerCurrent() && _scopedWritePending &&
+            Volatile.Read(ref _pendingWrites)==1 && ScopedQueuePending==0 &&
+            _scopedUnresolved is null && _scopedQueue?.Blocked!=true;
+        if(!GridEditInteraction.TryCommitEditor(EstimateGrid) || !Ready()) return;
         var label=selected.Length==1 ? "Превратить в раздел" : "Превратить в разделы";
         var question=selected.Length==1 ? $"Создать раздел «{selected[0].Name}» и перенести в него выбранную позицию?" :
             $"Создать отдельный раздел для каждой выбранной позиции ({selected.Length})?";
         question+=" Если есть комплектующие, они станут отдельными строками в новом разделе.";
         if(MessageBox.Show(window,question,label,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes ||
-            !BeforeAdmission()) return;
+            !Ready()) return;
         try
         {
             var command=await SqlPositionToSectionCommand.CaptureAsync(connection,nonce,shown,original,document,selected,owner,Guid.NewGuid());
-            if(!BeforeAdmission()) return;
+            if(!Ready()) return;
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
                 label,SqlPositionToSectionCommand.Field,selected.Length==1 ? selected[0].Name : $"Позиций: {selected.Length}",ownerBeforeAdmission:BeforeAdmission);
         }
-        catch(Exception ex) { if(BeforeAdmission()) SetStatus(ex.Message,true); }
+        catch(Exception ex) { if(Ready()) SetStatus(ex.Message,true); }
     }
 
     private async Task<bool> TryRunScopedPositionToSectionHistoryAsync(bool undo,

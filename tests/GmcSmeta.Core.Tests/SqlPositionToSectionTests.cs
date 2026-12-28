@@ -161,6 +161,43 @@ public sealed class SqlPositionToSectionTests
     }
 
     [Fact]
+    public void PromotionRechecksItsExactOwnerAndSelectionAfterItsOwnReservationWithoutRequiringIdle()
+    {
+        var app=AppResourceSource.ReadSource("EstimateView.ScopedPositionToSection.cs");
+        var menuGuard=app.Split("private bool CanStartScopedPositionToSection")[1].Split("private bool PositionToSectionSelectionCurrent")[0];
+        Assert.Contains("ScopedStructureContextReady(current)",menuGuard);
+        Assert.Contains("PositionToSectionSelectionCurrent(current,original,selection)",menuGuard);
+        var shared=app.Split("private bool PositionToSectionSelectionCurrent")[1].Split("private async Task PromoteScopedPositionAsync")[0];
+        Assert.Contains("CommandSelectionCurrent(selection)",shared);
+        Assert.Contains("original.Identity!=_scopedStructureIdentity",shared);
+        Assert.Contains("SqlPositionToSectionCommand.FitsMemberScope",shared);
+        Assert.Contains("current.NativePositionOrders",shared);
+        Assert.Contains("p.Value.StageSource is not null",shared);
+        Assert.Contains("!orders.Any",shared);
+        var route=app.Split("private async Task PromoteScopedPositionAsync")[1].Split("private async Task<bool> TryRunScopedPositionToSectionHistoryAsync")[0];
+        var owner=route.Split("bool OwnerCurrent()")[1].Split("bool Ready()")[0];
+        Assert.Contains("ReferenceEquals(window,Window.GetWindow(this))",owner);
+        Assert.Contains("current.IsCompletedContinuationOf(shown)",owner);
+        Assert.Contains("owner==_scopedSession",owner);
+        Assert.Contains("!HasActiveEstimateEdit()",owner);
+        Assert.Contains("!ReferenceEquals(row.Source,sources[i])",owner);
+        Assert.Contains("PositionToSectionSelectionCurrent(document,original,selection)",owner);
+        Assert.Contains("bool Ready() => OwnerCurrent() && ScopedEstimateReady(document)",route);
+        Assert.Contains("if(!Ready()) return;",route);
+        var admission=route.Split("bool BeforeAdmission()")[1].Split(';')[0];
+        Assert.Contains("OwnerCurrent() && _scopedWritePending",admission);
+        Assert.Contains("Volatile.Read(ref _pendingWrites)==1",admission);
+        Assert.Contains("ScopedQueuePending==0",admission);
+        Assert.Contains("_scopedUnresolved is null && _scopedQueue?.Blocked!=true",admission);
+        Assert.DoesNotContain("ScopedEstimateReady",admission);
+        Assert.DoesNotContain("CanStartScopedPositionToSection",admission);
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission",route);
+        var submit=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs").Split("private async Task SubmitScopedEstimateAsync(")[1];
+        var reservation=submit.IndexOf("Interlocked.Increment(ref _pendingWrites)",StringComparison.Ordinal);
+        var dispatch=submit.IndexOf("await DispatchScopedEstimateAsync",StringComparison.Ordinal);
+        Assert.True(reservation>=0 && dispatch>reservation);
+    }
+    [Fact]
     public void ActualMenuRoutesCreateAndMoveThroughOneJournalAndExactReadback()
     {
         var cells=AppResourceSource.ReadSource("EstimateView.Cells.cs");

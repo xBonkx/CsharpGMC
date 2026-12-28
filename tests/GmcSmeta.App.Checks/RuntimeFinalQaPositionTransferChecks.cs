@@ -141,7 +141,12 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     {
         RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
-        if(PromoteRequested)return RunPromote(page,cs,nonce);
+        if(PromoteRequested)
+        {
+            try{return RunPromote(page,cs,nonce);}
+            catch(Exception ex) when(File.Exists(PromoteAttempt))
+            {Console.Error.WriteLine(ex);Console.Error.Flush();Environment.Exit(1);return 1;}
+        }
         var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("actual main missing");
         object? M(string n)=>F(page,n);
         var session=(Guid)M("_scopedSession")!;

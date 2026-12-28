@@ -18,13 +18,13 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
     // fabricated parent/child rows or direct calls to the writer.
     // Selector 3 independently tests promotion, not the known standalone insertion Undo refusal.
     private static bool OwnComponentHistoryRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
-    private static string PromoteDatabase=>OwnComponentHistoryRequested?"GmcSmetaPilot_Test_Dot_PositionPromote_20261228J":"GmcSmetaPilot_Test_Dot_PositionPromote_20261228K";
-    private static string PromoteDeployment=>OwnComponentHistoryRequested?"fb67b4be9d3b4881ab8c2fb176932d54":"42c340d5fd334a86a05558b06dca3602";
-    private static Guid PromoteGuid=>Guid.Parse(OwnComponentHistoryRequested?"315c2e6e-13e7-40ef-aaf4-13378b5e2c3f":"bc6fcc1a-916a-4c58-881e-06e02cf579e5");
-    private static Guid PromoteEpoch=>Guid.Parse(OwnComponentHistoryRequested?"019333df-229c-497f-aa96-6e71dd4d85dc":"c766b2c2-b37c-4568-8b79-8c70de8d4190");
+    private static string PromoteDatabase=>OwnComponentHistoryRequested?"GmcSmetaPilot_Test_Dot_PositionPromote_20261228J":"GmcSmetaPilot_Test_Dot_PositionPromote_20261228L";
+    private static string PromoteDeployment=>OwnComponentHistoryRequested?"fb67b4be9d3b4881ab8c2fb176932d54":"baf12f1948c34651a6085f29f2433fd8";
+    private static Guid PromoteGuid=>Guid.Parse(OwnComponentHistoryRequested?"315c2e6e-13e7-40ef-aaf4-13378b5e2c3f":"79696c82-c43d-48ac-b5f3-d3c148c00ce9");
+    private static Guid PromoteEpoch=>Guid.Parse(OwnComponentHistoryRequested?"019333df-229c-497f-aa96-6e71dd4d85dc":"b076076e-3744-4d36-9144-0ff3e9580304");
     private const int PromoteDocument=20069,PromoteOwner=10019,PromoteCompany=2,PromotePositions=22;
     private const long PromoteRootA=58628,PromoteRootB=68654,PromoteSystemA=32767,PromoteSystemB=32768;
-    private static string PromoteAttempt=>OwnComponentHistoryRequested?@"D:\GMC-S01-Dot-Cache-20261226\position-promote-db-20261228J\promote-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\position-promote-db-20261228K\promote-attempt.json";
+    private static string PromoteAttempt=>OwnComponentHistoryRequested?@"D:\GMC-S01-Dot-Cache-20261226\position-promote-db-20261228J\promote-attempt.json":@"D:\GMC-S01-Dot-Cache-20261226\position-promote-db-20261228L\promote-attempt.json";
     private sealed record PromoteNative(CellWriteBaseline Raw,EstimateDocument Dto,SqlWriteFeedCursor Cursor,IReadOnlySet<string> Kinds,long Journal,long[] Counts);
     private static int RunPromote(EstimateView page,string cs,string nonce)
     {
