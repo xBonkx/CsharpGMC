@@ -1,13 +1,10 @@
 using System.Data;
-using System.Diagnostics;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Interop;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -27,13 +24,13 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     }
     private const string Server="WIN-03810OJ4GLM";
     private static readonly Fixture RemovalFixture=new(
-        @"D:\GMC-S01-Dot-Cache-20261226\shipment-draft-removal-fixture-2812d",
-        "GmcSmetaPilot_Test_Dot_ShipmentDraftRemoval_20261228D","9a699be634db485ab0de76328be8194a",
-        Guid.Parse("6e47e486-b8cc-454f-a3ce-379b6cd72da8"),Guid.Parse("5decdd86-e6d8-4ede-9e16-195ffe838fb3"),false);
+        @"D:\GMC-S01-Dot-Cache-20261226\shipment-draft-removal-fixture-2812f",
+        "GmcSmetaPilot_Test_Dot_ShipmentDraftRemoval_20261228F","9e2399ffe7ce4e7e87387f849b90f6d8",
+        Guid.Parse("ef55306c-6611-4f84-bf9a-4b27bd2e1d38"),Guid.Parse("ac131fc0-d76b-44f5-a19d-c8e3eae676b4"),false);
     private static readonly Fixture DeleteFixture=new(
-        @"D:\GMC-S01-Dot-Cache-20261226\shipment-full-delete-fixture-2812d",
-        "GmcSmetaPilot_Test_Dot_ShipmentFullDelete_20261228E","58785a5ad788411484c93ad20e95372d",
-        Guid.Parse("75de58b3-cd2c-4a84-91ad-5fae955b63fb"),Guid.Parse("ef7057f6-cb0d-46a4-82c3-7d78f2fb1021"),true);
+        @"D:\GMC-S01-Dot-Cache-20261226\shipment-full-delete-fixture-2812g",
+        "GmcSmetaPilot_Test_Dot_ShipmentFullDelete_20261228G","73d614c64d6a4a919ed5311b8e610f34",
+        Guid.Parse("1a636f98-752c-47aa-a2d3-8e2568c6ccc1"),Guid.Parse("d9bf55f1-fe60-4673-8fbf-bbd99733fdd9"),true);
     private static Fixture fixture=RemovalFixture;
     private static string Root=>fixture.Root;
     private static string Database=>fixture.Database;
@@ -250,7 +247,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         Named<DataGrid>(pane,"LinesGrid").Items.OfType<ShipmentPreviewRow>().Count(row=>row.InShipment)==lines;
     private static ShipmentsWindow Open(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,SqlWriteFeedCursor cursor)
     {
-        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,FullDelete?"DOT QA Shipment 1977 E":"DOT QA Shipment 1981 D",()=>false,lease.Nonce,
+        var view=new ShipmentsWindow(lease.ConnectionString,ObjectId,FullDelete?"DOT QA Shipment 1977 G":"DOT QA Shipment 1981 F",()=>false,lease.Nonce,
             ()=>SqlRuntimeAdmission.Active&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsKpArchived),
             cursor,()=>lease.Cursor)
@@ -384,61 +381,51 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         finally{window?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=previousProfile;}
     }
 
-    // Only the exact native MessageBox created by this actual button, on
-    // this isolated desktop, same process and HWND owner, is answered.
+    // ShipmentPane.Ask uses the application's global StyledMessageBox alias.
+    // The real confirmation is an owned WPF Window, not a Win32 #32770.
+    // The modal dispatcher admits exactly one fresh own confirmation, whose
+    // complete detail, title, explicit default No and actual Yes control are
+    // checked before invoking its click. No native/global input fallback.
     private static void ConfirmAction(Window owner,Action click,string title,string body)
     {
-        var ownerHandle=new WindowInteropHelper(owner).Handle;
-        var thread=GetWindowThreadProcessId(ownerHandle,out var process);
-        Need(ownerHandle!=0&&thread!=0&&process==(uint)Environment.ProcessId,"exact native window owner unavailable");
-        using var cancel=new CancellationTokenSource();
-        var watcher=Task.Run(()=>
+        Need(owner.IsLoaded&&owner.IsVisible&&PresentationSource.FromVisual(owner) is not null,
+            "exact actual WPF owner not mounted");
+        var before=Application.Current.Windows.Cast<Window>().ToHashSet();
+        using var watchdog=new System.Threading.Timer(_=>Stop("own WPF removal confirmation timeout; no replay"),
+            null,TimeSpan.FromSeconds(30),Timeout.InfiniteTimeSpan);
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        bool answered=false;
+        timer.Tick+=(_,_) =>
         {
-            var watch=Stopwatch.StartNew();
-            while(!cancel.IsCancellationRequested)
+            try
             {
-                var dialogs=new HashSet<nint>();
-                EnumThreadWindows(thread,(h,_)=>ObjectCandidate(h),0);
-                bool ObjectCandidate(nint h)
-                {
-                    GetWindowThreadProcessId(h,out var pid);
-                    if(pid==(uint)Environment.ProcessId&&IsWindowVisible(h)&&GetWindow(h,4)==ownerHandle&&
-                        Class(h)=="#32770"&&Text(h)==title)dialogs.Add(h);
-                    return true;
-                }
-                if(dialogs.Count>1)Stop("ambiguous own removal dialog");
-                if(dialogs.Count==1)
-                {
-                    var dialog=dialogs.Single();var texts=new List<string>();
-                    EnumChildWindows(dialog,(h,_)=>{if(IsWindowVisible(h)&&Class(h)=="Static")texts.Add(Text(h).Replace("\r\n","\n"));return true;},0);
-                    var yes=GetDlgItem(dialog,6);var no=GetDlgItem(dialog,7);
-                    if(!texts.Contains(body,StringComparer.Ordinal)||yes==0||no==0||Class(yes)!="Button"||Class(no)!="Button"||
-                        !IsWindowVisible(yes)||!IsWindowVisible(no)||!IsWindowEnabled(yes)||!IsWindowEnabled(no))
-                        Stop("native confirmation text/button mismatch; no answer sent");
-                    if(!PostMessage(dialog,0x111,6,yes))Stop("native exact Yes response not delivered");
-                    return true;
-                }
-                if(watch.Elapsed>TimeSpan.FromSeconds(20))Stop("own removal dialog never appeared; no replay");
-                Thread.Sleep(20);
+                var dialogs=Application.Current.Windows.Cast<Window>().Where(w=>!before.Contains(w)&&w.IsLoaded&&w.IsVisible).ToArray();
+                if(dialogs.Length==0)return;
+                Need(dialogs.Length==1,"ambiguous fresh WPF modal; no answer sent");
+                var dialog=dialogs[0];
+                var texts=CostTabToolbarChecks.Walk<TextBlock>(dialog).Where(t=>t.IsVisible).Select(t=>t.Text).ToArray();
+                var buttons=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible&&b.IsLoaded).ToArray();
+                var titleMatch=dialog.Title==title&&texts.Contains(title,StringComparer.Ordinal);
+                var bodyMatch=texts.Contains(body,StringComparer.Ordinal);
+                var ownerMatch=ReferenceEquals(dialog.Owner,owner)&&dialog.GetType()==typeof(Window);
+                Console.WriteLine($"OWNED_SHIPMENT_CONFIRM observed WPF window owner={ownerMatch} title={titleMatch} detail={bodyMatch} visible_choices={buttons.Length}");
+                Need(ownerMatch&&titleMatch&&bodyMatch&&buttons.Length==2,"unexpected WPF confirmation, no answer sent");
+                var no=buttons.Single(b=>Equals(b.Content,"Нет"));
+                var yes=buttons.Single(b=>Equals(b.Content,"Да"));
+                Need(no.IsEnabled&&yes.IsEnabled&&no.IsDefault&&!yes.IsDefault,"exact default-No confirmation required; no answer sent");
+                timer.Stop();answered=true;
+                Console.WriteLine("OWNED_SHIPMENT_CONFIRM exact owned WPF default No; actual Yes invoked");
+                yes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,yes));
             }
-            return false;
-        });
+            catch(Exception ex)
+            {
+                timer.Stop();Console.Error.WriteLine(ex);Stop("unexpected own WPF modal; no replay");
+            }
+        };
+        timer.Start();
         try{click();}
-        finally{cancel.Cancel();}
-        Need(watcher.GetAwaiter().GetResult(),"native exact confirmation not answered");
+        finally{timer.Stop();}
+        Need(answered,"actual owned WPF confirmation not answered");
     }
     private static void Stop(string reason){Console.Error.WriteLine(reason);Console.Error.Flush();Environment.Exit(3);}
-    private static string Text(nint h){var b=new StringBuilder(1024);GetWindowText(h,b,b.Capacity);return b.ToString();}
-    private static string Class(nint h){var b=new StringBuilder(128);GetClassName(h,b,b.Capacity);return b.ToString();}
-    private delegate bool EnumCallback(nint h,nint p);
-    [DllImport("user32.dll")]private static extern bool EnumThreadWindows(uint id,EnumCallback callback,nint p);
-    [DllImport("user32.dll")]private static extern bool EnumChildWindows(nint h,EnumCallback callback,nint p);
-    [DllImport("user32.dll")]private static extern uint GetWindowThreadProcessId(nint h,out uint id);
-    [DllImport("user32.dll")]private static extern nint GetWindow(nint h,uint cmd);
-    [DllImport("user32.dll")]private static extern bool IsWindowVisible(nint h);
-    [DllImport("user32.dll")]private static extern bool IsWindowEnabled(nint h);
-    [DllImport("user32.dll")]private static extern nint GetDlgItem(nint h,int id);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetWindowText(nint h,StringBuilder b,int max);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetClassName(nint h,StringBuilder b,int max);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern bool PostMessage(nint h,uint msg,nint w,nint l);
 }
