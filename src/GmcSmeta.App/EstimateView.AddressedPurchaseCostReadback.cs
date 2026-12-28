@@ -125,18 +125,29 @@ public partial class EstimateView
     private AddressedCostRead? CaptureConfirmedSelectedHistoryRead(ScopedFinancialBasis? parent,SqlWriteFeedCursor? floor,
         (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? pending)
     {
-        if(pending is not {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand writer} own ||
-            !ReferenceEquals(own.Command.Intent,writer.Intent) || writer.OwnFinancialSelectedHistoryValue(own.Receipt,_scopedSession) is not {} change ||
-            _scopedCellBurst is not null || _scopedCellReadbacks.Count!=0 || _scopedStageReadbacks.Count!=0 ||
+        if(pending is not {HistoryOwnerCurrent:true} own || _scopedCellBurst is not null ||
+            _scopedCellReadbacks.Count!=0 || _scopedStageReadbacks.Count!=0 ||
             !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 ||
             floor is not {IsPartial:false} || !ReferenceEquals(floor,_scopedCursor) ||
             parent is not {FinancialRoots:not null} || !ReferenceEquals(parent.Cursor,floor) ||
             _scopedEstimateIdentity?.Owner!=parent.Original.Identity || _scopedCells is not {} cells ||
             _estimate is not {Locked:false} document || document.MoneyFromStages)return null;
+        var writer=own.Command.Adapter;var graph=writer as SqlFinancialGraphCommand;var markup=writer as SqlPurchasePriceKeyCommand;
+        bool physical=markup is {IsCompanyPhysicalMarkupSparseReadback:true} && ReferenceEquals(own.Command.Intent,markup.Intent) &&
+            markup.MatchesCompanySystemWorkSparseReceipt(own.Receipt,_scopedSession);
+        var change=physical && own.Receipt.Changes is [var actual] ? actual :
+            graph is not null && ReferenceEquals(own.Command.Intent,graph.Intent)?graph.OwnFinancialSelectedHistoryValue(own.Receipt,_scopedSession):null;
+        if(change is null)return null;
+        var identity=physical?_scopedEstimateIdentity:null;
+        if(physical && (!ReferenceEquals(floor,_scopedIdentityCursor) || identity is not {EstimateCells:true} ||
+            identity.Owner!=_scopedStructureIdentity || identity.Nonce!=_scopedReadNonce || change.Target.Field!="work_sell" ||
+            _scopedConfirmedReadback is not {} confirmed || !ReferenceEquals(confirmed.Command,own.Command) ||
+            !ReferenceEquals(confirmed.Receipt,own.Receipt) || !_saveAwaitingReadback || _scopedWritePending || _serverConflict ||
+            _scopedUnresolved is not null || _saveError is not null || ScopedQueuePending!=0 || ScopedQueueBlocked || _stageReadbackRequired))return null;
         bool summary=_visibleEstimateMode=="summary";
         bool work=IsFinancialPlanningField(change.Target.Field);
         if(summary ? _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent :
-            work || _visibleEstimateMode!="materials" || _materialsMode!="kp" || _materialsSort!="kp" ||
+            physical || work || _visibleEstimateMode!="materials" || _materialsMode!="kp" || _materialsSort!="kp" ||
             ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null})return null;
         var tab=summary?_scopedSummaryFinancial:_scopedMaterialsFinancial;
         var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
@@ -146,14 +157,16 @@ public partial class EstimateView
             !ReferenceEquals(cursor,summary?_summaryFeedBasis:_materialsFeedBasis) || !cursor.IsSameCompletedCheckpoint(floor) ||
             observed?.IsSameCompletedCheckpoint(floor)!=true || summary && !ReferenceEquals(_scopedSummaryOwner,floor) ||
             _scopedFeedKinds is not {} kinds || tabKinds?.SetEquals(kinds)!=true || !kinds.Contains(writer.Kind) ||
-            parent.Original.Identity!=tab.Original.Identity || writer.Original.Identity!=parent.Original.Identity ||
-            writer.FixtureNonce!=parent.Original.FixtureNonce || writer.FixtureNonce!=tab.Original.FixtureNonce ||
-            !parent.FinancialRoots.Operands.ContainsKey(change.Target.Id) || !tab.FinancialRoots.Operands.ContainsKey(change.Target.Id))
+            parent.Original.Identity!=tab.Original.Identity || (physical?markup!.IndependentGroupOwner:graph!.Original.Identity)!=parent.Original.Identity ||
+            own.Command.FixtureNonce!=parent.Original.FixtureNonce || own.Command.FixtureNonce!=tab.Original.FixtureNonce ||
+            !physical && (!parent.FinancialRoots.Operands.ContainsKey(change.Target.Id) || !tab.FinancialRoots.Operands.ContainsKey(change.Target.Id)))
             return null;
         var nonce=_scopedReadNonce;var contract=_contractId;var connection=_sqlConnectionString;var session=_scopedSession;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
-            session==_scopedSession && !_serverConflict && _scopedUnresolved is null;
-        var read=new CellReadback(document,cells,[(writer,own.Receipt)],FinancialRootOriginal:tab.Original);
+            session==_scopedSession && !_serverConflict && _scopedUnresolved is null &&
+            (!physical || _scopedConfirmedReadback is {HistoryOwnerCurrent:true} current && ReferenceEquals(current.Command,own.Command) &&
+                ReferenceEquals(current.Receipt,own.Receipt) && _saveAwaitingReadback);
+        var read=new CellReadback(document,cells,[(writer,own.Receipt)],FinancialRootOriginal:physical?null:tab.Original,FinancialIdentitySource:identity);
         return summary?CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:work):
             CaptureAddressedMaterialsRead(parent,read,session,Owner);
     }
@@ -329,7 +342,8 @@ public partial class EstimateView
         {
             var before=source.Parent.Original;var after=verified.Financial.Original;
             var financialPlanSeries=source.Readback.FinancialRootOriginal is not null || group is not null;
-            bool companyWork=group is not null && source.Summary is not null && CompanySystemWorkWindow(source.Readback);
+            bool physicalMarkup=group?.StandaloneMarkupSource is not null;
+            bool companyWork=group is not null && source.Summary is not null && (physicalMarkup || CompanySystemWorkWindow(source.Readback));
             var oldPlans=source.Materials?.Original.Markup?.Originals ?? source.Summary?.Original.Plans;
             var oldSeries=source.Tab.FinancialRoots;
             var effects=mixed?.Effects??financialRead?.Effects;
@@ -338,8 +352,12 @@ public partial class EstimateView
             var effectMaps=group?.FormulaMaps??effects?.FormulaMaps;
             var effectIds=group?.Operands.Keys.ToHashSet()??effects?.Last.Keys.ToHashSet();
             if(group is not null && (mixed is not null || financialRead is not null || source.CrossTab ||
-                source.Readback.GroupSource is not {} groupSource || !ReferenceEquals(groupSource.Basis,source.Tab) ||
-                !ReferenceEquals(groupSource.Identity,group.Source) || !ReferenceEquals(group.Sparse,verified) ||
+                (physicalMarkup ? !ReferenceEquals(group.StandaloneMarkupSource,source) || source.Summary is null ||
+                    source.Readback.SummaryGroupWork || source.Readback.GroupSource is not null ||
+                    !ReferenceEquals(source.Readback.FinancialIdentitySource,group.Source) ||
+                    source.Readback.Writes is not [(SqlPurchasePriceKeyCommand {IsCompanyPhysicalMarkupSparseReadback:true},var _)] :
+                    source.Readback.GroupSource is not {} groupSource || !ReferenceEquals(groupSource.Basis,source.Tab) ||
+                    !ReferenceEquals(groupSource.Identity,group.Source)) || !ReferenceEquals(group.Sparse,verified) ||
                 group.Native.Original.Identity!=source.Tab.Original.Identity || !ReferenceEquals(group.Native.Original.Graph,after.Graph) ||
                 !group.Native.Operations.SetEquals(operations) || !ReferenceEquals(group.Proof.Cursor,verified.Financial.Cursor) ||
                 group.Proof.Owner!=before.Identity || group.Proof.Session!=source.Session || group.Proof.Nonce!=before.FixtureNonce ||
@@ -995,10 +1013,16 @@ public partial class EstimateView
                 // instead own its native scalar solely in FinancialRoots;
                 // never manufacture a group-only numeric cell for that root.
                 if(group is not null && source.Readback.Writes.Any(w=>
-                    w.Adapter is SqlPurchasePriceKeyCommand writer && (writer.IsCompanyMaterialGroupSparseReadback || companyWork && writer.IsCompanySystemWorkSparseReadback) &&
+                    w.Adapter is SqlPurchasePriceKeyCommand writer && (writer.IsCompanyMaterialGroupSparseReadback || companyWork && (writer.IsCompanySystemWorkSparseReadback || physicalMarkup && writer.IsCompanyPhysicalMarkupSparseReadback)) &&
                     (old.Numbers is not {} groupNumbers ||
                         writer.PositionIds.Any(id=>!groupNumbers.Numbers.ContainsKey((id,SqlPositionNumericPolicy.Column(writer.Field)))))))
                     return Refused("group_number_roles");
+                if(physicalMarkup && (ids.Count!=1 || old.Numbers is not {} retainedMarkup ||
+                    !retainedMarkup.Numbers.TryGetValue((ids.Single(),"work_cost"),out var openingCost) ||
+                    openingCost.Field!=SqlPositionNumericField.WorkCost || openingCost.FormulaEvidence.Value is not null ||
+                    !openingCost.Value.Equals(planOperands[ids.Single()].WorkCost) ||
+                    !SqlPlainPositionRead.SameIdentity(openingCost.Identity,planOperands[ids.Single()].Plan.Identity.WithNumericOwner(source.Tab.Original.Identity))))
+                    return Refused("physical_markup_cost_role");
                 var numbers=AdvanceNumbers(old.Numbers);
                 stage="summary_plan_operands";
                 var plans=AdvancePlans(old.Plans);
@@ -1067,7 +1091,8 @@ public partial class EstimateView
             if(current() && ReferenceEquals(summary.Data,_costSummaryData) &&
                 ReferenceEquals(readback.Parent.Cursor,_scopedSummaryCursor) && _summaryRevision==loaded.Revision)
             {ObserveMixedSummaryPublication(readback);
-                StartupTrace.Mark(readback.Source.Readback.GroupSource is not null?
+                StartupTrace.Mark(readback.Source.Readback.GroupSource is null && readback.Source.Readback.Writes is [(SqlPurchasePriceKeyCommand {IsCompanyPhysicalMarkupSparseReadback:true},var _)]?
+                    "summary_scoped_native_physical_work_markup_sparse":readback.Source.Readback.GroupSource is not null?
                     (CompanySystemWorkWindow(readback.Source.Readback)?"summary_scoped_native_system_work_group_sparse":"summary_scoped_native_material_group_sparse"):
                 readback.Source.Readback.Writes is [(SqlMaterialSupplierCreateCommand {IsOwnedSummaryCreation:true},var _)]?
                 "summary_scoped_own_supplier_creation_sparse":readback.Source.Readback.Writes is [(SqlProcurementFieldCommand {IsMaterialInvoiceFact:true},var _)]?

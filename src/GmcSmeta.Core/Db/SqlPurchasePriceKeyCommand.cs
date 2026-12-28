@@ -1853,11 +1853,20 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsCompanySystemWorkSparseReadback => CompanySystemWorkSelection(allowMarkup:true,allowSame:true) &&
         originals.Length is >=1 and <=MaxPreparedEstimateFifoMembers && Intent.Expectations.Contains(displayGroup!.Evidence);
 
+    // A real standalone physical markup has no displayed group selector.
+    // Its existing atomic receipt owns one native sell and unchanged WorkCost,
+    // never a fabricated one-member group, scalar queue grant or bulk slot.
+    internal bool IsCompanyPhysicalMarkupSparseReadback => IsOwnedIndependentSummaryMarkup && displayGroup is null &&
+        originals.Length==1 && Intent.Changes.Count==1 && Changes(0).Price.Desired.Value is double &&
+        CompanySelectedWorkOwner && CompanySelectedWorkOperands;
+    internal bool IsCompanySelectedWorkSparseReadback => IsCompanyPhysicalMarkupSparseReadback || IsCompanySystemWorkSparseReadback;
+
     private bool CompanySystemWorkSelection(bool allowMarkup,bool allowSame=false) => (!markup || allowMarkup) &&
         (OwnedSummarySystemSelectorId is not null && displayGroup is {IsCompleteOwnedSummarySystem:true} ||
             allowSame && displayGroup is {Mode:SqlCostGroupMode.Same,IsCompleteOwnedMaterialsSelector:true}) &&
-        IsIndependentSummaryWorkGroup && IndependentGroupOwner is {} owner && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) &&
-        originals.Select((o,i)=>(Original:o,Rate:Changes(i).Price)).All(p=>
+        IsIndependentSummaryWorkGroup && CompanySelectedWorkOwner && CompanySelectedWorkOperands;
+    private bool CompanySelectedWorkOwner => IndependentGroupOwner is {} owner && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner);
+    private bool CompanySelectedWorkOperands => originals.Select((o,i)=>(Original:o,Rate:Changes(i).Price)).All(p=>
             NativePlanOperand(p.Rate.Expected) && (p.Rate.Desired.Value is double next && double.IsFinite(next) ||
                 markup && p.Rate.Desired.Value is null && p.Rate.Expected.Equals(p.Rate.Desired)) &&
             (!markup || p.Original.MarkupCost is {} cost && NativePlanOperand(cost) &&
@@ -1868,6 +1877,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal static SqlPurchasePriceKeyCommand[]? IndependentCompanySystemWorkSparseGroups(IEnumerable<SqlPurchasePriceKeyCommand> writers)
     {
         var frozen=writers.ToArray();
+        if(frozen is [var physical] && physical.IsCompanyPhysicalMarkupSparseReadback)return frozen;
         if(frozen.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || frozen.Any(w=>!w.IsCompanySystemWorkSparseReadback ||
             w.IndependentGroupOwner!=frozen[0].IndependentGroupOwner || w.FixtureNonce!=frozen[0].FixtureNonce ||
             w.Intent.ProtocolEpoch!=frozen[0].Intent.ProtocolEpoch || w.Intent.ClientSessionId!=frozen[0].Intent.ClientSessionId ||
@@ -1881,12 +1891,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     internal bool MatchesCompanySystemWorkSparseReceipt(SqlWriteReceipt receipt,Guid session)=>
-        IsCompanySystemWorkSparseReadback && MatchesCompanySparseGroupReceipt(receipt,session);
+        IsCompanySelectedWorkSparseReadback && MatchesCompanySparseGroupReceipt(receipt,session);
 
     internal bool MatchesCompanySystemWorkSparseSelector(SqlEstimateIdentityOriginal identity)
     {
-        if(!IsCompanySystemWorkSparseReadback || identity.Owner!=IndependentGroupOwner || identity.Nonce!=FixtureNonce ||
-            !identity.EstimateCells || displayGroup is not {} selector)return false;
+        if(!IsCompanySelectedWorkSparseReadback || identity.Owner!=IndependentGroupOwner || identity.Nonce!=FixtureNonce ||
+            !identity.EstimateCells)return false;
+        // A physical editor owns its exact native row, not every lookalike.
+        if(IsCompanyPhysicalMarkupSparseReadback)return MatchesCompanySparseGroupRows(identity);
+        if(displayGroup is not {} selector)return false;
         var full=identity.Rows.Values.Where(r=>r.Parent is null && r.Outside!=true &&
             selector.Matches(r.System,r.Name.Value as string,r.Unit.Value as string,null)).Select(r=>r.Id);
         return selector.MatchesOwnedSummaryNumericSelection(selector.Mode,selector.SystemId??0,selector.Name,selector.Unit,PositionIds,full) &&

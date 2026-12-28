@@ -4,9 +4,9 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    // The existing complete System/Same Work commands, not material prices or a
-    // fabricated series of individual receipts. Reuse exact native group
-    // selectors and work-range decoders inside the same selected Snapshot.
+    // Existing complete System/Same Work commands or one real physical
+    // markup receipt. Reuse exact native selection and work-range decoders
+    // inside the same Snapshot; no fabricated group or individual receipts.
     internal static FinancialIdentityLabelsRead? ReadOwnFinancialSystemWorkGroups(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal displayed,FinancialRootSeries series,SqlEstimateIdentityOriginal source,
         IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)> writes,

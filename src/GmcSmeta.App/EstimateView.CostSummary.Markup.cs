@@ -55,11 +55,76 @@ public partial class EstimateView
             costs.TryGetValue(id,out var expected) && expected.Equals(original.Value));
     }
 
-    private static Action<PendingCellOutcome>? BeginEnteredSummaryGroupMarkup(ScopedSummaryInlineEdit edit,string input) =>
-        SummaryMarkupInput.Parse(input) is decimal percent ? BeginEnteredSummaryMarkup(edit.Row,percent) : null;
+    private const int SummaryMarkupEnterLimit=32;
+    private sealed record SummaryMarkupOpening(SqlWriteValue Cost,IReadOnlyDictionary<SqlWriteValue,long> DistinctSell);
+    private sealed record OpenedSummaryGroupMarkupFrame(string Text,SqlWriteChange[]? Changes=null,
+        EstimateGroups.PreparedRateFrame? Rates=null,IReadOnlyDictionary<long,CostSummaryRow>? Money=null,SummaryRow? Label=null);
 
-    private static Action<PendingCellOutcome> BeginEnteredSummaryMarkup(SummaryRow row,decimal percent,string? sell=null) =>
-        row.BeginSalePricePreview(sell??row.WorkSellText,"w_usell",markup:NumberText.QtyText(percent));
+    private Action<PendingCellOutcome>? BeginEnteredSummaryGroupMarkup(ScopedSummaryInlineEdit edit,string input,
+        SummaryRateInput plan,SummaryMarkupOpening? opening,CostSummaryData lookup,bool prepareMoney,
+        Action<OpenedSummaryGroupMarkupFrame?> retain)
+    {
+        if(SummaryMarkupInput.Parse(input) is not decimal percent || !ScopedSummaryInlineAdmissionCurrent(edit))return null;
+        OpenedSummaryGroupMarkupFrame? forecast=null;
+        try {forecast=OpenedSummaryGroupMarkup(edit.Row,plan,opening,lookup,percent,prepareMoney);}
+        catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+        retain(forecast);
+        return BeginEnteredSummaryMarkup(edit.Row,percent,forecast?.Text,
+            forecast?.Label is {} label?new Lazy<SummaryRow?>(()=>label):null);
+    }
+
+    private static Action<PendingCellOutcome> BeginEnteredSummaryMarkup(SummaryRow row,decimal percent,string? sell=null,
+        Lazy<SummaryRow?>? money=null) =>
+        row.BeginSalePricePreview(sell??row.WorkSellText,"w_usell",markup:NumberText.QtyText(percent),money:money);
+
+    // Every raw pair is represented exactly by the already validated native
+    // opening. No representative is borrowed from a mixed or missing cost.
+    private static OpenedSummaryGroupMarkupFrame? OpenedSummaryGroupMarkup(SummaryRow row,SummaryRateInput plan,
+        SummaryMarkupOpening? opening,CostSummaryData lookup,decimal percent,bool prepareMoney)
+    {
+        var ids=plan.MemberIds;
+        if(row.Kind is not ("system" or "pos") || row.IsTransport || row.HasKids || ids.Length==0 ||
+            plan.Column!="markup" || plan.Kind!=row.Kind)return null;
+        if(opening is null && ids is [var sole] &&
+            plan.Originals.Numbers.TryGetValue((sole,"work_cost"),out var singleCost) &&
+            plan.Originals.Numbers.TryGetValue((sole,"work_sell"),out var singleSell) &&
+            singleCost.Field==SqlPositionNumericField.WorkCost && singleSell.Field==SqlPositionNumericField.WorkSell &&
+            singleCost.FormulaEvidence.Value is null && singleSell.FormulaEvidence.Value is null &&
+            SqlPlainPositionRead.SameIdentity(singleCost.Identity,singleSell.Identity))
+            opening=new(singleCost.Value,new Dictionary<SqlWriteValue,long>{{singleSell.Value,sole}});
+        if(opening is not {Cost.Value:double raw} || raw<=0d || Convert.ToDecimal(raw)<=0m ||
+            opening.DistinctSell.Count is <1 or >SummaryMarkupEnterLimit)return null;
+        var representatives=opening.DistinctSell.Select(p=>new SqlWriteChange(new(SqlWriteEntity.Position,p.Value,"work_sell"),
+            p.Key,SqlPositionNumericPolicy.PrepareMarkup(p.Key,opening.Cost,percent))).ToArray();
+        if(EstimateGroups.PreparedRates(representatives.Select(c=>c.Target.Id).ToArray(),"work_sell",representatives) is not
+            {IsUniform:true,Uniform:decimal rate})return null;
+        var text=row.Kind=="system"?SummaryGroupRateText(rate):SummaryMoneyDisplay.Unit(rate,false,false).Text;
+        var rateOnly=new OpenedSummaryGroupMarkupFrame(text);
+        // Only a small indexed selection can show all dependent amounts
+        // without blocking the next editor. The existing worker owns larger,
+        // filtered or already-composed groups and every actual SQL command.
+        if(!prepareMoney || ids.Length>SummaryMarkupEnterLimit ||
+            !CostRowPreview.HasMatchingIndex(lookup.Rows,SqlServerCostSummary.PreviewRowId))return rateOnly;
+        var after=representatives.ToDictionary(c=>c.Expected,c=>c.Desired);
+        var changes=new List<SqlWriteChange>(ids.Length);
+        var selected=new List<CostSummaryRow>(ids.Length);
+        foreach(var id in ids.Order())
+        {
+            if(!plan.Originals.Numbers.TryGetValue((id,"work_sell"),out var sell) ||
+                !after.TryGetValue(sell.Value,out var next) ||
+                !CostRowPreview.TryGetUniqueById(lookup.Rows,id,SqlServerCostSummary.PreviewRowId,out var source) ||
+                source is not {Kids:false} || source.NativeCostValues?.MatchesBefore("work_cost",opening.Cost)!=true ||
+                source.NativeCostValues?.MatchesBefore("work_sell",sell.Value)!=true)return rateOnly;
+            changes.Add(new(new(SqlWriteEntity.Position,id,"work_sell"),sell.Value,next));
+            selected.Add(source);
+        }
+        var vector=changes.ToArray();
+        var rates=EstimateGroups.PreparedRates(ids,"work_sell",vector);
+        var money=SqlServerCostSummary.PreparedMoneyRows(lookup with {Rows=selected},ids,vector);
+        if(rates is not {IsUniform:true,Uniform:decimal confirmed} || confirmed!=rate || money.Count!=ids.Length ||
+            PreparedSummaryMoneyLabel(row,money) is not {} label)return rateOnly;
+        return new(text,vector,rates,money,label);
+    }
 
     // Only the already captured ordinary physical pair can show a derived
     // rate before preparation. No supplier, document scan or new arithmetic.

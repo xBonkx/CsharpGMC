@@ -60,7 +60,44 @@ public partial class EstimateView
         var current=CaptureMaterialsScalarHistoryOwner(undo,previous,NativePublished);
         var paintOwner=new MaterialPaintOwner(_materialsFeedVisit,_contractId,nonce,data);
         if(!current())return null;
+        var observed=_materialsFeedObserved;var parent=_estimate;var rows=grid.ItemsSource;
+        var connection=_sqlConnectionString;var session=_scopedSession;
+        var destination=undo?_scopedRedo:_scopedUndo;
         Action<PendingCellOutcome>? settle=null;
+        void KeepHistoryOwner()
+        {
+            // This is the one actual accepted paint, not a second reservation.
+            if(settle is null || !current() || _materialsSalePreviews.Count!=1)return;
+            var (key,paint)=_materialsSalePreviews.Single();
+            if(!ReferenceEquals(row,key.Row) || paint.Batch is not {} batch ||
+                !ReferenceEquals(batch.NativeWriter,prepared) || !ReferenceEquals(batch.Inputs,prepared.Intent.Changes) ||
+                batch.Before.Count!=1 || batch.After.Count!=1 ||
+                !ReferenceEquals(batch.Before.GetValueOrDefault(id),source) || !batch.After.ContainsKey(id))return;
+            batch.HistoryOwner=()=>
+            {
+                if(!paintOwner.Current(this) || !OrdinaryEstimateMoneyOwner || _scopedCellBurst is not null ||
+                    _serverConflict || _scopedUnresolved is not null || _saveError is not null ||
+                    !ReferenceEquals(parent,_estimate) || !ReferenceEquals(owner,_scopedCursor) ||
+                    !ReferenceEquals(cursor,_scopedMaterialsCursor) || !ReferenceEquals(observed,_materialsFeedObserved) ||
+                    !cursor.IsSameCompletedCheckpoint(owner) || observed?.IsSameCompletedCheckpoint(cursor)!=true ||
+                    !ReferenceEquals(publication,MaterialsWarmNumericPublication(data)) ||
+                    !ScopedQueueIntentCurrent(prepared,connection,nonce,cursor.ProtocolEpoch) || session!=_scopedSession ||
+                    !ReferenceEquals(grid,MaterialsGrid) || !ReferenceEquals(rows,grid.ItemsSource) ||
+                    !GridSelectionScope.IsCurrentRow(grid,row) || !ReferenceEquals(source,row.Source) ||
+                    !ReferenceEquals(source,_materialsById.GetValueOrDefault(id)) ||
+                    _materialsSalePreviews.Count!=1 || !ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault(key)) ||
+                    !ReferenceEquals(batch,paint.Batch) || paint.Uncertain || paint.SupersededFinancial)return false;
+                var confirmed=paint.SettledAfter!=long.MaxValue;
+                if(field=="qty" ? !row.OwnsQuantityMoneyToken(paint.Token,confirmed) :
+                    !row.OwnsLiteralPriceToken(field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost,paint.Token,confirmed))return false;
+                return !confirmed ? _scopedWritePending && _scopedConfirmedReadback is null :
+                    _saveAwaitingReadback && _scopedConfirmedReadback is {HistoryOwnerCurrent:true} acknowledgement &&
+                    ReferenceEquals(acknowledgement.Command,prepared) && destination.Count!=0 &&
+                    ReferenceEquals(destination[^1].Command,prepared) &&
+                    ReferenceEquals(destination[^1].Result.Receipt,acknowledgement.Receipt) &&
+                    SqlWriteReceipt.IsConfirmed(session,prepared.Intent,destination[^1].Result);
+            };
+        }
         void Begin()
         {
             if(!paintOwner.Current(this) || !current() || !GridSelectionScope.IsCurrentRow(grid,row) ||
@@ -72,6 +109,7 @@ public partial class EstimateView
             if(field=="qty" && !graphQuantity)
             {
                 settle=BeginPreparedCostTabQuantityPreview(row,[id],prepared);
+                KeepHistoryOwner();
                 return;
             }
             // The already proved typed scalar feeds the normal money image;
@@ -100,11 +138,13 @@ public partial class EstimateView
                     try{quantity(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);}
                     finally{money(outcome);}
                 };
+                KeepHistoryOwner();
                 return;
             }
             var cell=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
             if(source.NativeProcurementId is null && source.Fact is null && IsMaterialsLiteralPairCommand(prepared,id,field))batch.Scalar=cell;
             settle=PaintMaterialsCell(row,field=="price"?display.PriceText:display.CostText,cell,paintOwner,display);
+            KeepHistoryOwner();
         }
         return (Begin,outcome=>NotifyPendingCellOutcome(settle,outcome));
     }

@@ -22,37 +22,68 @@ internal sealed partial class SqlEstimateIdentityCommand
         MatchesCostTabFamily(original,data,row.Id,field,children,out _,out _,out _,summaryGroup:true) ? children : null;
 
     internal static bool SupportsSummaryGroupText(SqlEstimateIdentityOriginal original, CostSummaryData? data,
-        IReadOnlyList<long> members, string name, string unit, string field)
+        IReadOnlyList<long> members, string name, string unit, string field,
+        CostSummaryAmounts.Snapshot? completeDisplay=null,IReadOnlyList<long>? completeDisplayedMembers=null) =>
+        SummaryGroupTextRows(original,data,members,name,unit,field,completeDisplay,completeDisplayedMembers) is not null;
+
+    private static CostSummaryRow[]? SummaryGroupTextRows(SqlEstimateIdentityOriginal original,CostSummaryData? data,
+        IReadOnlyList<long> members,string name,string unit,string field,
+        CostSummaryAmounts.Snapshot? completeDisplay=null,IReadOnlyList<long>? completeDisplayedMembers=null)
     {
         if (field is not ("name" or "unit") || original.Owner is not
             { Kind: "kp", Locked: false, Schema32Fixture: true, Form: "" or "kp", CompanyId: null or >0,
                 StageOf: null or >0, AgreementId: null, BaseContractId: null, AnnexNumber: "" } ||
             data?.Origin?.ContractId != original.Owner.ContractId || members.Count is < 2 or > EstimateDragPlan.MaxPositions)
-            return false;
+            return null;
         var ids = members.Order().ToArray();
         if (ids.Distinct().Count() != ids.Length || ids.Any(id => !(original.Owner.StageOf is null?SupportsCostTabRootText(original,id,field):
                 original.Supports(id,field) && original.Rows[id] is {Parent:null,Outside:false} root &&
                     (root.StageSource is null?root.SourceOwner is null:root.StageSource>0 && root.SourceOwner==original.Owner.StageOf) &&
                     !SqlEstimateIdentityOriginal.Summary(root)) ||
-            !OrdinarySummaryGroupMetadata(original.Rows[id].Extra.Value as string))) return false;
+            !OrdinarySummaryGroupMetadata(original.Rows[id].Extra.Value as string))) return null;
         var key = MaterialsMerge.IdentityKey(name, unit);
-        if (!original.SummaryGroup(key).SequenceEqual(ids)) return false;
-        var displayed = data!.Rows.Where(row => MaterialsMerge.IdentityKey(row.Name,row.Unit) == key).OrderBy(row => row.Id).ToArray();
-        if(!displayed.Select(row => row.Id).SequenceEqual(ids))return false;
+        if (!original.SummaryGroup(key).SequenceEqual(ids)) return null;
+        CostSummaryRow[] displayed;
+        // Only the actual mounted, unfiltered Same projection may supply its
+        // complete displayed membership. Its exact published amount snapshot
+        // can lend an already-owned row index, never build a new one here.
+        if(completeDisplay is not null || completeDisplayedMembers is not null)
+        {
+            if(completeDisplay is null || !ReferenceEquals(completeDisplay.Data,data) ||
+                completeDisplayedMembers is null || !completeDisplayedMembers.Order().SequenceEqual(ids))return null;
+        }
+        if(completeDisplay is {} published && CostSummaryAmounts.PreparedIndex(published) is {} indexed &&
+            CostRowPreview.HasMatchingIndex(indexed.Data.Rows,SqlServerCostSummary.PreviewRowId))
+        {
+            displayed=new CostSummaryRow[ids.Length];
+            for(int i=0;i<ids.Length;i++)
+            {
+                if(!CostRowPreview.TryGetUniqueById(indexed.Data.Rows,ids[i],SqlServerCostSummary.PreviewRowId,out var row) ||
+                    row is null || MaterialsMerge.IdentityKey(row.Name,row.Unit)!=key)return null;
+                displayed[i]=row;
+            }
+        }
+        else
+        {
+            // No exact complete projected membership/index: retain the old
+            // independent full Summary display membership proof.
+            displayed=data!.Rows.Where(row=>MaterialsMerge.IdentityKey(row.Name,row.Unit)==key).OrderBy(row=>row.Id).ToArray();
+            if(!displayed.Select(row=>row.Id).SequenceEqual(ids))return null;
+        }
         var complexSize=0;
         foreach(var row in displayed)
         {
             var native=original.Rows[row.Id];
             if(!row.ProcurementIdentityKnown || row.SystemId!=native.System || row.Name!=(native.Name.Value as string??"") ||
-                row.Unit!=(native.Unit.Value as string??"") || row.Work!=EstimateStatistics.IsWorkName(row.Name))return false;
+                row.Unit!=(native.Unit.Value as string??"") || row.Work!=EstimateStatistics.IsWorkName(row.Name))return null;
             if(ComplexSummaryGroupMember(original,row,field))
             {
                 if(SummaryGroupFamily(original,data,row,field) is not {} children ||
-                    (complexSize+=1+children.Length)>MaxProvenFamilyComponents)return false;
+                    (complexSize+=1+children.Length)>MaxProvenFamilyComponents)return null;
             }
-            else if(row is not {Kids:false,ComponentCost:0m,Fact:false,FactPrice:null})return false;
+            else if(row is not {Kids:false,ComponentCost:0m,Fact:false,FactPrice:null})return null;
         }
-        return true;
+        return displayed;
     }
 
     private static bool SummaryGroupReclassification(SqlEstimateIdentityOriginal original,IReadOnlyList<long> members,string field,string input) =>
@@ -98,13 +129,76 @@ internal sealed partial class SqlEstimateIdentityCommand
                 families.Add(row.Id,new(Array.AsReadOnly(children),ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,
                     unlinked:true,retainedPlans:plans,retainedFacts:facts,retainedRootFact:rootFact),plans,facts,rootFact));
             }
-            var command=CreateCore(original,field,members,input,Guid.NewGuid(),session,null,costTabRootText:false,
-                summaryGroupKey:MaterialsMerge.IdentityKey(name,unit),summaryGroupFamilies:families,summaryGroupDraft:draft);
-            if(command.SummaryGroupKindChange && !MatchesGroupReclassificationBasis(original,data))throw InvalidSummaryGroup();
+            var command=CreatePreparedSummaryGroup(original,data,members,name,unit,field,input,session,families,draft);
             command.RequireGroup(conn,tx,terminal:false);
             command.RequireSummaryGroupProof(conn,tx,ct,writing:false);
             return SqlWriteExecutor.Prepare(command.Intent,command);
         },CancellationToken.None);
+
+    private static SqlEstimateIdentityCommand CreatePreparedSummaryGroup(SqlEstimateIdentityOriginal original,CostSummaryData data,
+        IReadOnlyList<long> members,string name,string unit,string field,string input,Guid session,
+        IReadOnlyDictionary<long,ExcelReplacementFamily> families,SummaryGroupDraftWitness? draft)
+    {
+        var command=CreateCore(original,field,members,input,Guid.NewGuid(),session,null,costTabRootText:false,
+            summaryGroupKey:MaterialsMerge.IdentityKey(name,unit),summaryGroupFamilies:families,summaryGroupDraft:draft);
+        if(command.SummaryGroupKindChange && !MatchesGroupReclassificationBasis(original,data))throw InvalidSummaryGroup();
+        return command;
+    }
+
+    // The two actual published root series already own the complete independent
+    // native ranges at this checkpoint, including absence of purchase, children,
+    // incoming links and act lines. Avoid a second preliminary Snapshot only
+    // for this exact simple group. The SAME writer still verifies owner, current
+    // group membership and independent ranges before DML and after its journal.
+    internal static SqlWritePreparedCommand? PrepareFinancialSummaryGroupText(SqlEstimateIdentityOriginal original,CostSummaryData data,
+        IReadOnlyList<long> members,string name,string unit,string field,string input,string connection,SqlWriteFeedCursor shown,Guid session,
+        SqlFinancialGraphOriginal writer,SqlFinancialGraphCommand.FinancialRootSeries writerRoots,SqlWriteFeedCursor writerCursor,
+        SqlFinancialGraphOriginal parent,SqlFinancialGraphCommand.FinancialRootSeries parentRoots,SqlWriteFeedCursor parentCursor,
+        CostSummaryAmounts.Snapshot? completeDisplay=null,IReadOnlyList<long>? completeDisplayedMembers=null)
+    {
+        if(session==Guid.Empty || shown.IsPartial || shown.ProtocolEpoch!=original.Owner.ProtocolEpoch ||
+            !writerCursor.IsSameCompletedCheckpoint(shown) || !parentCursor.IsSameCompletedCheckpoint(shown) ||
+            !original.EstimateCells || original.Owner.CompanyId is not >0 || original.Owner.StageOf is not null ||
+            members.Count is <2 or >SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers ||
+            writer.EstimateCells || !parent.EstimateCells || writer.Identity!=original.Owner || parent.Identity!=original.Owner ||
+            writer.FixtureNonce!=original.Nonce || parent.FixtureNonce!=original.Nonce ||
+            writer.SummaryLink is not null || parent.SummaryLink is not null ||
+            writer.Graph.HasOtherContract || parent.Graph.HasOtherContract || writer.Graph.OwnerId!=original.Owner.ContractId ||
+            parent.Graph.OwnerId!=original.Owner.ContractId)return null;
+        try
+        {
+            // This connection is never opened. If its literal transport
+            // identity differs from the original native Summary origin, use
+            // the existing checked preparation instead.
+            using var origin=new SqlConnection(connection);
+            if(!CostSummaryOrigin.Matches(data,origin,checked((int)original.Owner.ContractId)) ||
+                SummaryGroupTextRows(original,data,members,name,unit,field,completeDisplay,completeDisplayedMembers) is not {} rows ||
+                !SqlLinkedFinancialGraph.Same(writer.Graph,parent.Graph))return null;
+            foreach(var row in rows)
+            {
+                var id=row.Id;
+                if(ComplexSummaryGroupMember(original,row,field,input) || row.Supplier.Length!=0 ||
+                    !SqlServerCostSummary.IsSingleWorkLeaf(row,id) ||
+                    writer.IndependentCompanyQuantities?.Contains(id)!=true || parent.IndependentCompanyQuantities?.Contains(id)!=true ||
+                    !writerRoots.MatchesIdentityOriginal(writer,original,id,field) || !parentRoots.MatchesIdentityOriginal(parent,original,id,field))return null;
+                var actual=writerRoots.Operands[id];var retained=parentRoots.Operands[id];
+                if(actual.ProcurementId is not null || retained.ProcurementId is not null || actual.Fact.Value is not null || retained.Fact.Value is not null ||
+                    actual.Quantity is not {} quantity || actual.WorkCost is not {} workCost || actual.WorkSell is not {} workSell ||
+                    !SqlFinancialGraphCommand.SameFinancialRootOperands(actual,retained,requireWorkPrice:false) ||
+                    row.NativeSaleValues is not {} sale || !sale.MatchesSaleBefore("qty",quantity) || !sale.MatchesSaleBefore("price",actual.Sale.Price) ||
+                    row.NativeCostValues is not {} cost || !cost.MatchesBefore("purchase_price",actual.Plan.Price) ||
+                    !cost.MatchesBefore("work_cost",workCost) || !cost.MatchesBefore("work_sell",workSell) || !cost.MatchesBefore("cost_price",actual.Fact))return null;
+            }
+            var command=CreatePreparedSummaryGroup(original,data,members,name,unit,field,input,session,
+                new Dictionary<long,ExcelReplacementFamily>(),null);
+            // Same typed group marker as the bounded DML/ACK. No new target
+            // merge, reclassification, area/family or fake unchanged receipt.
+            return command.CompanyFinancialGroupLabelIds(original) is not null
+                ?SqlWriteExecutor.Prepare(command.Intent,command):null;
+        }
+        catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or InvalidDataException or OverflowException or InvalidOperationException)
+        {return null;}
+    }
 
     private static bool MatchesGroupReclassificationBasis(SqlEstimateIdentityOriginal original,CostSummaryData data) =>
         data.DocumentTotals is {Kind:"kp"} totals && totals.Id==original.Owner.ContractId &&

@@ -318,26 +318,32 @@ public partial class EstimateView
     private sealed record OwnFinancialGroupRead(CompanyScalarSparse Sparse,ScopedCells Cells,
         SqlFinancialGraphCommand.FinancialIdentityLabelsRead Native,SqlEstimateIdentityOriginal Source,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> Values,
-        IReadOnlyDictionary<long,SqlWriteAppliedChange> FormulaMaps,SummaryGroupReceiptProof Proof);
+        IReadOnlyDictionary<long,SqlWriteAppliedChange> FormulaMaps,SummaryGroupReceiptProof Proof,AddressedCostRead? StandaloneMarkupSource=null);
 
     private static OwnFinancialGroupRead? TryReadOwnFinancialMaterialGroups(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CellReadback sparse,SqlEstimateIdentityOriginal? identity,
-        ScopedFinancialBasis prior,Guid session,CancellationToken token)
+        ScopedFinancialBasis prior,Guid session,CancellationToken token,AddressedCostRead? standaloneMarkup=null)
     {
-        bool companyWork=CompanySystemWorkWindow(sparse);
-        var phase=companyWork?"system_work_group":"material_group";
+        bool physical=standaloneMarkup is {Summary:not null,CrossTab:false} && ReferenceEquals(standaloneMarkup.Readback,sparse) &&
+            ReferenceEquals(standaloneMarkup.Parent,prior) && sparse is {SummaryGroupWork:false,MaterialsScalarGroupWork:false,GroupSource:null,FinancialRootOriginal:null,
+                Writes:[(SqlPurchasePriceKeyCommand {IsCompanyPhysicalMarkupSparseReadback:true} physicalWriter,var physicalReceipt)]} &&
+            ReferenceEquals(identity,sparse.FinancialIdentitySource) && physicalWriter.MatchesCompanySystemWorkSparseReceipt(physicalReceipt,session);
+        var offer=sparse.GroupSource;var writerBasis=physical?standaloneMarkup!.Tab:offer?.Basis;var mode=physical?"summary":offer?.Mode;
+        bool companyWork=physical||CompanySystemWorkWindow(sparse);
+        var phase=physical?"physical_work_markup":companyWork?"system_work_group":"material_group";
         OwnFinancialGroupRead? Refused(string reason){StartupTrace.Mark("p0_native_"+phase+"_"+reason+"_refused");return null;}
-        if(sparse is not {SummaryGroupWork:true,MaterialsScalarGroupWork:false,GroupSource:{} offer}||identity is not {EstimateCells:true}||
-            !ReferenceEquals(identity,offer.Identity)||identity.Nonce!=nonce||!ReferenceEquals(prior.Cursor,floor)||!ReferenceEquals(page.Cursor,cursor)||
-            !cursor.IsCompletedContinuationOf(floor)||!offer.Basis.Cursor.IsSameCompletedCheckpoint(floor)||offer.Basis.Original.Identity!=identity.Owner||
-            prior.Original.Identity!=identity.Owner||offer.Basis.Original.FixtureNonce!=nonce||prior.Original.FixtureNonce!=nonce||
-            sparse.Document.ContractId!=contract||sparse.Document.Locked||sparse.Document.MoneyFromStages||offer.Basis.FinancialRoots is not {} writerRoots||
+        if(standaloneMarkup is not null && !physical || !physical && sparse is not {SummaryGroupWork:true,MaterialsScalarGroupWork:false,GroupSource:not null} ||
+            identity is not {EstimateCells:true} || !physical && !ReferenceEquals(identity,offer!.Identity) || writerBasis is null || mode is null ||
+            identity.Nonce!=nonce || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
+            !cursor.IsCompletedContinuationOf(floor) || !writerBasis.Cursor.IsSameCompletedCheckpoint(floor) || writerBasis.Original.Identity!=identity.Owner ||
+            prior.Original.Identity!=identity.Owner||writerBasis.Original.FixtureNonce!=nonce||prior.Original.FixtureNonce!=nonce||
+            sparse.Document.ContractId!=contract||sparse.Document.Locked||sparse.Document.MoneyFromStages||writerBasis.FinancialRoots is not {} writerRoots||
             prior.FinancialRoots is not {} parentRoots||sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands||
             !companyWork && sparse.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IsCompanySystemWorkSparseReadback:true}) ||
-            sparse.Writes.Any(w=>!MaterialGroupRootAdapter(w.Adapter,w.Receipt,identity,offer.Mode,session)))return Refused("owner");
+            !physical && sparse.Writes.Any(w=>!MaterialGroupRootAdapter(w.Adapter,w.Receipt,identity,mode,session)))return Refused("owner");
         try
         {
-            var first=offer.Basis.Original;
+            var first=writerBasis.Original;
             var groups=sparse.Writes.Where(w=>w.Adapter is SqlPurchasePriceKeyCommand).ToArray();
             var numbers=sparse.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
             var effects=numbers.Length==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(numbers,session,token);
@@ -352,7 +358,7 @@ public partial class EstimateView
             if(ReadFinancialRootNativePacket(conn,tx,contract,floor,sparse.Document,identity,prior,writerRoots,parentRoots,ids,
                 companyWork || effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
                 sparse.Cells.Numbers.Keys.Any(k=>selected.Contains(k.Id)&&IsFinancialPlanningField(k.Field)) ||
-                (offer.Mode is "summary" or "materials") && ids.Any(id=>identity.Rows.TryGetValue(id,out var opening)&&opening.Outside is null),
+                (mode is "summary" or "materials") && ids.Any(id=>identity.Rows.TryGetValue(id,out var opening)&&opening.Outside is null),
                 phase,token) is not {} packet)return null;
             Action<string>? refusal=StartupTrace.LiveInputEnabled
                 ? reason=>StartupTrace.LiveMark("live_ui_p0_native_"+phase+"_core_"+reason+"_refused") : null;
@@ -386,7 +392,7 @@ public partial class EstimateView
             var financial=new ScopedFinancialBasis(cursor,native.ParentOriginal){FinancialRoots=native.ParentRoots};
             var projected=new CompanyScalarSparse(packet.Document,packet.Metadata,native.Identity,financial,native.Operations);
             var proof=new SummaryGroupReceiptProof(cursor,identity.Owner,session,nonce,sparse.Writes,cells.Numbers);
-            return new(projected,cells,native,identity,packet.Operands,values,maps,proof);
+            return new(projected,cells,native,identity,packet.Operands,values,maps,proof,StandaloneMarkupSource:physical?standaloneMarkup:null);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException){return Refused("exception");}
     }

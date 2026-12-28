@@ -144,7 +144,8 @@ public partial class EstimateView
     // WPF queries availability several times per keypress. Reuse only the
     // immutable native part, never the current editor, view or FIFO admission.
     private sealed record SummaryGroupNativeProof(CostGroupKey Key,string Field,long Contract,long Object,
-        Guid Epoch,SqlSectionIdentity? Owner,long[] Members,bool MarkupCost,bool OrderedMaterialKeys,CostSummaryData Data);
+        Guid Epoch,SqlSectionIdentity? Owner,long[] Members,bool MarkupCost,bool OrderedMaterialKeys,CostSummaryData Data,
+        SummaryMarkupOpening? MarkupOpening);
 
     private static bool CostGroupMaterialField(string field)=>field is "price" or "purchase_price";
     // Retain the actual logical formula text, not its evaluated decimal.
@@ -435,6 +436,11 @@ public partial class EstimateView
         var seen=members.Length>1?new HashSet<long>(members.Length):null;
         bool orderedMaterialKeys=true;
         List<SqlScopedNumericCell>? storedFormulaCells=null;
+        // The existing native admission already visits every selected pair.
+        // Retain only bounded distinct raw operands for a later instant rate
+        // preview, never scan the mounted rows again at Enter.
+        Dictionary<SqlWriteValue,long>? markupRates=markup && cacheable?new():null;
+        SqlWriteValue? markupCost=null;
         foreach(var id in members)
         {
             if(id<=0 || seen is not null && !seen.Add(id) || !numbers.Numbers.TryGetValue((id,field),out var cell) ||
@@ -447,16 +453,28 @@ public partial class EstimateView
                 if(cell.FormulaEvidence.Value is null)orderedMaterialKeys&=SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialOriginal(cell);
                 else (storedFormulaCells??=[]).Add(cell);
             }
-            if(markup && (cell.Field!=SqlPositionNumericField.WorkSell || cell.FormulaEvidence.Value is not null ||
-                !numbers.Numbers.TryGetValue((id,"work_cost"),out var cost) || cost.Field!=SqlPositionNumericField.WorkCost ||
-                cost.FormulaEvidence.Value is not null || !SqlPlainPositionRead.SameIdentity(cell.Identity,cost.Identity)))return false;
+            if(markup)
+            {
+                if(cell.Field!=SqlPositionNumericField.WorkSell || cell.FormulaEvidence.Value is not null ||
+                    !numbers.Numbers.TryGetValue((id,"work_cost"),out var cost) || cost.Field!=SqlPositionNumericField.WorkCost ||
+                    cost.FormulaEvidence.Value is not null || !SqlPlainPositionRead.SameIdentity(cell.Identity,cost.Identity))return false;
+                if(markupRates is not null)
+                {
+                    if(cost.Value.Value is not double raw || raw<=0d || cell.Value.Value is not (null or double) ||
+                        markupCost is not null && !markupCost.Equals(cost.Value) ||
+                        markupRates.Count>=SummaryMarkupEnterLimit && !markupRates.ContainsKey(cell.Value))
+                        markupRates=null; // Missing/mixed cost or an unbounded forecast: keep the actual writer.
+                    else {markupCost=cost.Value;markupRates.TryAdd(cell.Value,id);}
+                }
+            }
         }
         if(storedFormulaCells is not null)orderedMaterialKeys&=SqlPurchasePriceKeyCommand.AreOrderedSummaryMaterialOriginals(storedFormulaCells);
         if((serialMaterial || typedPromotion) && !orderedMaterialKeys)return false;
         // The live row exposes a mutable array. Retain one private copy per
         // publication, so an in-place replacement/reorder cannot pass by reference.
         if(cacheable)_summaryGroupNative.AddOrUpdate(numbers,new(key,field,_contractId,_objectId,
-            cursor.ProtocolEpoch,owner,members.ToArray(),markup,orderedMaterialKeys,data));
+            cursor.ProtocolEpoch,owner,members.ToArray(),markup,orderedMaterialKeys,data,
+            markupRates is not null && markupCost is not null?new(markupCost,markupRates):null));
         return true;
     }
 
@@ -1591,6 +1609,14 @@ public partial class EstimateView
         try
         {
         var lookup=SummaryDisplayLookup(data);var markup=edit.Field=="markup";
+        OpenedSummaryGroupMarkupFrame? enteredMarkup=null;
+        var markupOpening=markup && key is not null && _summaryGroupNative.TryGetValue(originals,out var markupProof) &&
+            markupProof.Key==key && markupProof.Field==field && markupProof.MarkupCost &&
+            ReferenceEquals(markupProof.Data,data) && markupProof.Epoch==edit.Cursor.ProtocolEpoch &&
+            edit.MemberIds.AsSpan().SequenceEqual(markupProof.Members) ? markupProof.MarkupOpening:null;
+        // A same-cohort material predecessor may already change the whole
+        // group amount, but cannot change the captured work-cost/sell pair.
+        var markupMoney=markup && !options.MissingOnly && key is not null && !lane.Reservations.Any(r=>r.Key==key);
         var orderedMaterial=key is not null && CostGroupMaterialField(field) && SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input) &&
             (edit.MemberIds.Length==1 ? originals.Numbers.TryGetValue((edit.MemberIds[0],field),out var only) && SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialOriginal(only) :
                 _summaryGroupNative.TryGetValue(originals,out var native) && native.Key==key && native.Field==field && native.OrderedMaterialKeys &&
@@ -1599,7 +1625,8 @@ public partial class EstimateView
             _cellRecovery.Begin(edit.MemberIds,markup?"markup":field,input,edit.Row.Name))
             {SummarySlot=summarySlot,SummaryMarkup=markup,OrderedMaterialRate=orderedMaterial,
                 SummaryMissingMayChange=mayChange,SummaryMissingChildren=heldChildren},edit.Row.Name,Owner,
-            ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>markup ? BeginEnteredSummaryGroupMarkup(edit,input) :
+            ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>markup ? BeginEnteredSummaryGroupMarkup(edit,input,
+                plan,markupOpening,lookup,markupMoney,frame=>enteredMarkup=frame) :
                 key is null ? edit.Row.BeginSalePricePreview(Money.Format(NumberText.Parse(input)!.Value),edit.Field)
                 : BeginScopedSummarySalePreview(edit,input),
             (priorWriters,effective)=>
@@ -1623,10 +1650,12 @@ public partial class EstimateView
                 // The repeated command's Before is its predecessor's After.
                 // Display needs the validated opening→terminal net image,
                 // while history/SQL still own every actual command unchanged.
+                var entered=markup && priorWriters.Length==0 && enteredMarkup is {} forecast &&
+                    forecast.Changes is {} changes && changes.SequenceEqual(cmd.Intent.Changes) ? forecast:null;
                 var rows=serial?SqlServerCostSummary.ComposeSummaryPriceInputs(lookup,jointWriters):
-                    SqlServerCostSummary.PreparedMoneyRows(lookup,edit.MemberIds,cmd.Intent.Changes);
+                    entered?.Money??SqlServerCostSummary.PreparedMoneyRows(lookup,edit.MemberIds,cmd.Intent.Changes);
                 if(rows is null)throw new SqlWriteDependencyException("Ordered Summary group price projection changed.");
-                var frame=EstimateGroups.PreparedRates(edit.MemberIds,field,cmd.Intent.Changes,financialGraph:false);
+                var frame=entered?.Rates??EstimateGroups.PreparedRates(edit.MemberIds,field,cmd.Intent.Changes,financialGraph:false);
                 var money=PrepareSummaryMoneyDraft(cmd,rows);
                 var joint=priorWriters.Length==0||serial?rows:SqlServerCostSummary.ComposeSummaryPriceInputs(lookup,jointWriters);
                 if(joint is null)throw new SqlWriteDependencyException("Independent Summary group fields changed.");
@@ -1638,7 +1667,7 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Summary missing-price selection changed.");
                 if(priorWriters.Length!=0)money=money with {GroupCombined=(jointWriters,joint)};
                 var shown=money is {Complete:true} && frame is not null
-                    ? PreparedSummaryMoneyLabel(edit.Selector.Kind,edit.Selector.PositionId,edit.Selector.IsTransport,edit.MemberIds,joint):null;
+                    ? entered?.Label??PreparedSummaryMoneyLabel(edit.Selector.Kind,edit.Selector.PositionId,edit.Selector.IsTransport,edit.MemberIds,joint):null;
                 if(shown is null || rows.Count!=edit.MemberIds.Length || rows.Values.Any(r=>r is not
                     {Id:>0,Kids:false,ProcurementIdentityKnown:true,ComponentCost:0m} ||
                     field=="purchase_price" && (r.Fact || r.FactPrice is not null) ||

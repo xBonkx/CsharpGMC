@@ -450,18 +450,33 @@ public partial class EstimateView
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=history.Parent.Cursor.Version &&
                 enabled.SetEquals(history.Kinds) && checkpoint.Window is {} historyPage)
             {
-                var nativeHistory=ReadOwnSelectedFinancialHistory(conn,tx,nonce,history,historyPage,cursor,ct);
-                if(nativeHistory is {} exact && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
-                    history.Readback,displayedIdentity,history.Parent,exact,literalSession,ct) is {} projected &&
-                    PrepareAddressedCostRead(history,projected.Sparse,enabled,ct,financialRead:exact,conn:conn,tx:tx) is {} selected)
+                if(history.Readback.Writes is [(SqlPurchasePriceKeyCommand {IsCompanyPhysicalMarkupSparseReadback:true},var _)])
                 {
-                    // Both parent and mounted Summary must own this exact cut.
-                    // Only then retire the full history reader and carry its ACK.
-                    financialRootRead=exact;companySparse=projected.Sparse;document=companySparse.Document;
-                    metadata=companySparse.Metadata;sparseCells=projected.Cells;addressedCost=selected;
-                    StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_exact");
+                    if(TryReadOwnFinancialMaterialGroups(conn,tx,nonce,_contractId,history.Parent.Cursor,historyPage,cursor,
+                        history.Readback,displayedIdentity,history.Parent,literalSession,ct,standaloneMarkup:history) is {} physical &&
+                        PrepareAddressedCostRead(history,physical.Sparse,enabled,ct,conn:conn,tx:tx,group:physical) is {} physicalCost)
+                    {
+                        financialGroupRead=physical;companySparse=physical.Sparse;document=companySparse.Document;
+                        metadata=companySparse.Metadata;sparseCells=physical.Cells;addressedCost=physicalCost;
+                        StartupTrace.Mark("estimate_scoped_summary_physical_markup_sparse_exact");
+                    }
+                    else StartupTrace.Mark("estimate_scoped_summary_physical_markup_sparse_refused");
                 }
-                else StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_refused");
+                else
+                {
+                    var nativeHistory=ReadOwnSelectedFinancialHistory(conn,tx,nonce,history,historyPage,cursor,ct);
+                    if(nativeHistory is {} exact && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
+                        history.Readback,displayedIdentity,history.Parent,exact,literalSession,ct) is {} projected &&
+                        PrepareAddressedCostRead(history,projected.Sparse,enabled,ct,financialRead:exact,conn:conn,tx:tx) is {} selected)
+                    {
+                        // Both parent and mounted Summary must own this exact cut.
+                        // Only then retire the full history reader and carry its ACK.
+                        financialRootRead=exact;companySparse=projected.Sparse;document=companySparse.Document;
+                        metadata=companySparse.Metadata;sparseCells=projected.Cells;addressedCost=selected;
+                        StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_exact");
+                    }
+                    else StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_refused");
+                }
             }
             if(document is null && checkOrdinaryWork && capturedOrdinaryWork is {} ordinary &&
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=ordinary.Parent.Cursor.Version &&

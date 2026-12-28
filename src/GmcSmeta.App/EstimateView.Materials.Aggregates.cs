@@ -20,6 +20,9 @@ public partial class EstimateView
         internal SqlFinancialGraphCommand.FinancialRootSeries.Reservation? RootReservation { get; init; }
         internal CostMaterialsPosition? RootCombined { get; init; }
         internal MaterialsRow? RootDisplay { get; init; }
+        // A standalone own inverse owns its display until native publication,
+        // even when its real receipt arrives before the aggregate worker.
+        internal Func<bool>? HistoryOwner { get; set; }
         // The same native row may compose a sale with a plan, or with an
         // already accepted literal quantity. In both cases join unit operands
         // on the immutable original; the normal renderer computes sums once.
@@ -361,6 +364,7 @@ public partial class EstimateView
             }
             if (prefix is {} graph) batches=[graph.Sales,batches[0]];
             bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
+            bool StandaloneMoney() => batches is [{HistoryOwner:{} history}] ? history() : AllPending();
             // The one actual FIFO may now have an exactly confirmed head and a
             // still-running tail. Do not treat either display values or queue position as an ACK.
             // The first Materials-only literal series already owns the exact
@@ -513,7 +517,7 @@ public partial class EstimateView
                     tickets.Contains(r) && mixedSlots.Any(a=>ReferenceEquals(a.Command,writer))) &&
                 retained.All(p=>!p.Value.Uncertain && !p.Value.SupersededFinancial && ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key)));
             bool Publishable() => (groupedDrafts ? OwnGroupedMoney() :
-                warm ? OwnWarm() || Carried() : AllPending() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
+                warm ? OwnWarm() || Carried() : StandaloneMoney() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
                 (suffix is null || prepared is {} basis && (basis.Owns() || Carried()));
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
@@ -552,7 +556,7 @@ public partial class EstimateView
                 }
                 else if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
             }
-            var projectContract = (groupedDrafts ? OwnGroupedMoney() : warm || AllPending() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) && CompanySupplierPairMoney() && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
+            var projectContract = (groupedDrafts ? OwnGroupedMoney() : warm || StandaloneMoney() || OwnMixedMoney() || OwnRepeatMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) && CompanySupplierPairMoney() && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
                 exactRootOrder && (!repeatedRoot || rootContract is not null);
             var contractWriter=groupedDrafts?null:CurrentMoneyWriter(batches is [var contractBatch]?contractBatch.NativeWriter:null,cursor);
             var detachedTextOwner=CaptureMixedTextNumberProjection("materials",contractWriter);
@@ -663,7 +667,8 @@ public partial class EstimateView
                 }
             }
             if (!Current() || !CurrentGroupDrafts() || warm && !Publishable() || repeatFold is not null && !OwnRepeatMoney() || supplierPriceTail && !seriesCurrent() ||
-                prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
+                prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending()) ||
+                batches is [{HistoryOwner:{}}] && !StandaloneMoney()) return;
             Paint(projected);
             bool FooterCurrent()=>Current() && SameContractBasis() && Publishable() && CompanySupplierPairMoney() && seriesCurrent() &&
                 (repeatFold is null || OwnRepeatMoney()) &&

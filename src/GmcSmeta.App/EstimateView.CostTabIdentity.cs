@@ -81,6 +81,40 @@ public partial class EstimateView
         doc.CompanyId is >0 && !doc.IsStage ? CompanyMaterialsLegalMetadataMatches(doc) :
         doc.LegalIdentity is {AgreementId:null} legal && legal.CompanyId==doc.CompanyId;
 
+    // The complete unfiltered Same projection has already grouped every native
+    // Summary row by the very same key as the identity writer. Borrow that
+    // exact published amount/index owner; never build a second lookup on Enter.
+    private sealed record SummaryGroupNativeSource(ScopedFinancialBasis Writer,ScopedFinancialBasis Parent,
+        CostSummaryAmounts.Snapshot Display,long Generation);
+
+    private SummaryGroupNativeSource? CaptureSummaryGroupNativeSource(SqlEstimateIdentityOriginal original,
+        SummaryRow row,CostSummaryData? data)
+    {
+        if(_visibleEstimateMode!="summary" || _summaryMode!="same" || !ScopedSummaryUnfiltered ||
+            !OrdinaryEstimateMoneyOwner || !SummaryDisplayOwnerCurrent || _summaryReadOnlyShape ||
+            _summaryDeferredRows is not null || _summaryProjection.IsPending || _summarySearchProjection.IsPending ||
+            row is not {Kind:"pos",IsMerged:true,PositionId:0,IsTransport:false,IsWork:false,IsFact:false,HasKids:false,
+                SupplierGroupKey:null,MemberIds.Length:>=2 and <=128} ||
+            !ReferenceEquals(data,_costSummaryData) || data is null ||
+            _summaryAggregateBaseline is not {Filtered:false} published || published.Shown!=data.Rows.Count ||
+            !ReferenceEquals(published.AmountSnapshot.Data,data) || !ReferenceEquals(published.AmountSnapshot,_summaryPublishedAmounts) ||
+            SummaryGrid is not {} grid || grid.Items.Filter is not null || grid.Items.SortDescriptions.Count!=0 ||
+            grid.Items.GroupDescriptions?.Count is >0 || !SummaryRowMounted(row) ||
+            _scopedCursor is not {IsPartial:false} floor || !ReferenceEquals(original,_scopedEstimateIdentity) ||
+            !ReferenceEquals(_scopedIdentityCursor,floor) || !ReferenceEquals(floor,_scopedSummaryOwner) ||
+            (_scopedFeedCursor??floor).IsSameCompletedCheckpoint(floor)!=true ||
+            _scopedSummaryCursor is not {IsPartial:false} cursor || !ReferenceEquals(cursor,_summaryFeedBasis) ||
+            !cursor.IsSameCompletedCheckpoint(floor) || _summaryFeedObserved?.IsSameCompletedCheckpoint(floor)!=true ||
+            _scopedFeedKinds is not {} kinds || _summaryFeedKinds?.SetEquals(kinds)!=true ||
+            _scopedEstimateFinancial is not {Original.EstimateCells:true,FinancialRoots:not null} parent ||
+            _scopedSummaryFinancial is not {Original.EstimateCells:false,FinancialRoots:not null} writer ||
+            !FinancialBasisCurrent(parent,floor) || !FinancialRootBasisCurrent(writer,"summary") ||
+            parent.Original.Identity!=original.Owner || writer.Original.Identity!=original.Owner ||
+            parent.Original.FixtureNonce!=original.Nonce || writer.Original.FixtureNonce!=original.Nonce || original.Owner.CompanyId is not >0)
+            return null;
+        return new(writer,parent,published.AmountSnapshot,_summaryViewRestoreGeneration);
+    }
+
     private SqlEstimateIdentityOriginal? SummaryGroupIdentity(SummaryRow row,string field)
     {
         // A filter can hide unrelated groups, but must never hide a member
@@ -102,7 +136,9 @@ public partial class EstimateView
             native.Owner.ContractId != _contractId || native.Owner.ObjectId != _objectId || native.Owner.ProtocolEpoch != owner.ProtocolEpoch ||
             native.Owner.CompanyId != _doc.CompanyId || native.Owner.StageOf != _doc.StageOf || _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true)return Refused("native_owner");
-        if(!SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field))return Refused("selector");
+        var groupSource=CaptureSummaryGroupNativeSource(native,row,_costSummaryData);
+        if(!SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field,
+            groupSource?.Display,groupSource is null?null:row.MemberIds))return Refused("selector");
         if((_doc.IsStage || _estimate.MoneyFromStages) && (!FinancialBasisCurrent(_scopedEstimateFinancial,owner) ||
             _scopedEstimateFinancial is not {Original.Graph.HasCompleteNativeSnapshot:true} related || related.Original.Identity!=native.Owner))return Refused("related");
         return native;
@@ -641,6 +677,14 @@ public partial class EstimateView
         var groupUnit = groupMembers is not null && row is SummaryRow group ? group.Unit : null;
         var relatedGraph=groupMembers is not null && FinancialBasisCurrent(_scopedEstimateFinancial,cursor) &&
             _scopedEstimateFinancial is {} graph && graph.Original.Identity==original.Owner ? graph.Original.Graph:null;
+        var groupSource=groupMembers is not null && row is SummaryRow merged && groupMembers.AsSpan().SequenceEqual(merged.MemberIds)
+            ? CaptureSummaryGroupNativeSource(original,merged,groupData):null;
+        bool DirectGroupCurrent() => groupSource is {} source && row is SummaryRow current &&
+            groupMembers!.AsSpan().SequenceEqual(current.MemberIds) &&
+            CaptureSummaryGroupNativeSource(original,current,groupData) is {} next &&
+            ReferenceEquals(source.Writer,next.Writer) && ReferenceEquals(source.Parent,next.Parent) &&
+            ReferenceEquals(source.Display,next.Display) && source.Generation==next.Generation;
+        var directGroupPrepared=false;
         var preparing = false;
         Action<PendingCellOutcome>? preview = null;
         bool Current() => !_detached && IsLoaded && IsVisible && IsEnabled &&
@@ -648,7 +692,7 @@ public partial class EstimateView
             session == _scopedSession && connection == _sqlConnectionString && original.Nonce == _scopedReadNonce &&
             ReferenceEquals(metadata, _doc) && ReferenceEquals(cursor, _scopedCursor) &&
             ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(window, Window.GetWindow(this)) &&
-            capturedTab();
+            capturedTab() && (!directGroupPrepared || DirectGroupCurrent());
         try
         {
             if (_scopedWritePending || snapshot is null || !ScopedEstimateReady(snapshot) || !Current())
@@ -658,16 +702,28 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
-            var prepared = groupMembers is not null
-                ? groupData is not null && cursor is not null && SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(original,groupData,ids,field,input,relatedGraph)
-                    ? await SqlEstimateIdentityCommand.PrepareSummaryGroupTextAsync(connection,original,groupData,ids,name,groupUnit??"",field,input,cursor,session,relatedGraph)
-                    : await Task.Run(() =>
-                    {
-                        var command = SqlEstimateIdentityCommand.CreateSummaryGroupText(original,
-                            groupData ?? throw new SqlWriteDependencyException("Недоступен исходный снимок группы."),
-                            ids,name,groupUnit ?? "",field,input,Guid.NewGuid(),session);
-                        return SqlWriteExecutor.Prepare(command.Intent,command);
-                    })
+            // All group preparation, including the fallback's native-proof
+            // classification, runs off the Dispatcher. The original owner is
+            // rechecked before admission; the actual writer still rechecks SQL.
+            async Task<SqlWritePreparedCommand> PrepareGroupAsync()
+            {
+                var direct=groupSource is {} source && groupData is not null && cursor is not null
+                    ? SqlEstimateIdentityCommand.PrepareFinancialSummaryGroupText(original,groupData,ids,name,groupUnit??"",field,input,
+                        connection,cursor,session,source.Writer.Original,source.Writer.FinancialRoots!,source.Writer.Cursor,
+                        source.Parent.Original,source.Parent.FinancialRoots!,source.Parent.Cursor,source.Display,ids):null;
+                if(direct is not null)
+                {
+                    directGroupPrepared=true;
+                    StartupTrace.LiveMark("live_ui_summary_group_identity_prepared_native");
+                    return direct;
+                }
+                if(groupData is null)throw new SqlWriteDependencyException("Недоступен исходный снимок группы.");
+                if(cursor is not null && SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(original,groupData,ids,field,input,relatedGraph))
+                    return await SqlEstimateIdentityCommand.PrepareSummaryGroupTextAsync(connection,original,groupData,ids,name,groupUnit??"",field,input,cursor,session,relatedGraph);
+                var command=SqlEstimateIdentityCommand.CreateSummaryGroupText(original,groupData,ids,name,groupUnit??"",field,input,Guid.NewGuid(),session);
+                return SqlWriteExecutor.Prepare(command.Intent,command);
+            }
+            var prepared = groupMembers is not null ? await Task.Run(PrepareGroupAsync)
                 : row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
                 SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,id,field,input)
                 ? await SqlEstimateIdentityCommand.PrepareCostTabFamilyTextAsync(connection,original,data,id,field,input,cursor,session)
