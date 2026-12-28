@@ -26,6 +26,8 @@ public static partial class SqlServerTrash
         internal bool StageForgetCandidate { get; init; }
         internal bool IsEmptyRestSnapshot { get; init; }
         internal bool IsPairedEmptyDop { get; init; }
+        internal bool IsProtectedEmptyFolder { get; init; }
+        internal bool EmptyFolderRestoreAvailable { get; init; }
         internal bool PairedEmptyDopRestoreAvailable { get; init; }
         internal bool IsProcurementKpSnapshot { get; init; }
         internal bool ProcurementSnapshotRestoreAvailable { get; init; }
@@ -176,7 +178,9 @@ public static partial class SqlServerTrash
                 "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.ProcurementKpMarker+"')) THEN 1 ELSE 0 END)" +
                 ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
                 "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.LegacyAreaKpMarker+"' " +
-                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.LegacyAreaKpMarker+"')) THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
+                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.LegacyAreaKpMarker+"')) THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'object' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
+                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+EmptyObjectMarker+"') THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
@@ -202,8 +206,23 @@ public static partial class SqlServerTrash
                 StageForgetCandidate = scoped && SqlFlag.Read(r, 9),
                 IsEmptyRestSnapshot = scoped && SqlFlag.Read(r, 10),
                 IsProcurementKpSnapshot = scoped && SqlFlag.Read(r, 11),
-                IsLegacyAreaKpSnapshot = scoped && SqlFlag.Read(r, 12)
+                IsLegacyAreaKpSnapshot = scoped && SqlFlag.Read(r, 12),
+                IsProtectedEmptyFolder = scoped && SqlFlag.Read(r, 13)
             });
+        }
+        if (tx is not null && entries.Any(entry => entry.IsProtectedEmptyFolder))
+        {
+            r.Close();
+            try
+            {
+                RequireLifecyclePair(conn,tx,false,SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind,
+                    SqlStandaloneTrashRestoreCommand.FixtureKind,token);
+                for (var i=0;i<entries.Count;i++)
+                    if (entries[i].IsProtectedEmptyFolder)
+                        entries[i]=entries[i] with { EmptyFolderRestoreAvailable=true };
+            }
+            catch(Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
+            { /* Unavailable marked rows cannot block ordinary entries. */ }
         }
         if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))
         {
@@ -354,6 +373,15 @@ public static partial class SqlServerTrash
                 (document, digest) = ReadStagePayload(stream, token);
             if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначная запись корзины.");
             token.ThrowIfCancellationRequested();
+            // The paired DOP route has its own restore DML; it too must reject
+            // a former protected folder even if reclassified as a document.
+            if(document.RootElement.ValueKind!=JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty(EmptyObjectMarker,out _))
+            {
+                reader.Close();
+                RequireOrdinaryTrashEntry(conn,tx,trashId,document.RootElement,token);
+            }
+            else if(entry.Kind!="object") throw ProtectedFolder();
             // DaysLeft is a UI clock projection, not persisted evidence.
             return new(entry, document, SqlActSignatureCommand.Digest(new
             {
@@ -369,15 +397,29 @@ public static partial class SqlServerTrash
         RestoreRecord record, long? intoObjectId, Guid? scopedStageOperation = null)
     {
         using var document = JsonDocument.Parse(record.Payload);
+        RequireOrdinaryTrashEntry(conn,tx,trashId,document.RootElement);
         return RestoreCore(conn, tx, trashId, record.Kind, record.Title, record.ObjectName,
             record.Rows, document.RootElement, intoObjectId, scopedStageOperation);
     }
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
         long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false,bool legacyAreaRestore=false) =>
-        RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
-            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage, emptyRestSource, procurementRestore,legacyAreaRestore);
+        Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false,bool legacyAreaRestore=false,
+        VerifiedEmptyObject? confirmedFolder=null)
+    {
+        if(confirmedFolder is null)
+            RequireOrdinaryTrashEntry(conn,tx,record.Entry.Id,record.Document.RootElement);
+        else
+        {
+            if(recordStandalone is null || recordStage is not null || intoObjectId is not null ||
+                emptyRestSource is not null || procurementRestore || legacyAreaRestore)
+                throw ProtectedFolder();
+            confirmedFolder.RequireSource(conn,tx,record);
+        }
+        return RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
+            record.Entry.Rows, (confirmedFolder?.Document??record.Document).RootElement, intoObjectId, scopedStageOperation,
+            recordStandalone, recordStage, emptyRestSource, procurementRestore,legacyAreaRestore);
+    }
 
     private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         string kind, string title, string objectName, long rowCount, JsonElement root,
@@ -909,6 +951,7 @@ public static partial class SqlServerTrash
         JsonElement root, string? scopedAudit = null, EmptyDopEvidence? provenEmptyDop = null,
         StageForgetBasis? provenEmptyStage = null)
     {
+        RequireOrdinaryTrashEntry(conn,tx,trashId,root);
         if (provenEmptyStage is { } stage)
         {
             if(provenEmptyDop is not null||scopedAudit is null) throw InvalidStageForget();

@@ -41,7 +41,10 @@ public static partial class SqlServerTrash
         out string reviewedSnapshot) => DescribeValidatedRows(BuildObjectDump(conn, tx, objectId, out reviewedSnapshot));
 
     private static Dictionary<string, object?> BuildObjectDump(SqlConnection conn, SqlTransaction tx, long objectId,
-        out string reviewedSnapshot)
+        out string reviewedSnapshot) => BuildObjectDump(conn,tx,objectId,out reviewedSnapshot,out _,protectedEmpty:false);
+
+    private static Dictionary<string, object?> BuildObjectDump(SqlConnection conn, SqlTransaction tx, long objectId,
+        out string reviewedSnapshot, out EmptyFolderRestoreProof? emptyProof, bool protectedEmpty)
     {
         SqlServerWorkspace.RequireDeletionScope(conn, tx, objectId, wholeObject: true);
         var contractIds = IdList(conn, tx,
@@ -62,7 +65,7 @@ public static partial class SqlServerTrash
             dump["agreements"] = cards;
             dump["agreement_files"] = DumpRows(conn, tx, "agreement_files", legalIds, "agreement_id");
         }
-        dump[SavedFolderMode.Section] = SavedFolderMode.Read(conn, tx, objectId).Snapshot();
+        dump[SavedFolderMode.Section] = SavedFolderMode.Read(conn, tx, objectId, forInsert: protectedEmpty && tx.IsolationLevel==IsolationLevel.ReadCommitted).Snapshot();
         dump["objects"] = DumpRows(conn, tx, "objects", new List<long> { objectId }, "id");
         dump["access_lists"] = DumpRows(conn, tx, "access_lists", new List<long> { objectId }, "object_id");
         dump["shipments"] = shipments;
@@ -74,7 +77,8 @@ public static partial class SqlServerTrash
         // lossless, independently restorable open snapshot may enter the trash.
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         TrashRestoreSafety.ValidateSnapshot(snapshot, "object");
-        if (EmptyFolderRestoreProof.FromSnapshot(conn, tx, snapshot) is { } empty)
+        emptyProof = EmptyFolderRestoreProof.FromSnapshot(conn, tx, snapshot);
+        if (emptyProof is { } empty)
         {
             // Validate the JSON against the actual row (including SQL NULL,
             // dates and UTF-16 text) before it becomes the copy in the trash.
@@ -83,7 +87,7 @@ public static partial class SqlServerTrash
         RequireNoExternalDependencies(conn, tx, snapshot);
         // A position, folder header or legal card can change without changing the list of document IDs.
         // Both confirmation and Store must refer to the same validated trash payload.
-        reviewedSnapshot = SqlActSignatureCommand.Digest(snapshot);
+        reviewedSnapshot = protectedEmpty ? NativeTrashPayloadDigest(snapshot.GetRawText()) : SqlActSignatureCommand.Digest(snapshot);
         return dump;
     }
 

@@ -830,6 +830,44 @@ public sealed class SqlEstimateIdentityTests
         }
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(55L)]
+    public void MaterialsAndEstimateGroupRenameOwnTheSamePhysicalRows(long? company)
+    {
+        var owner=Owner() with {Form="kp",CompanyId=company};
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,
+            [R(1,"Клапан","шт"),R(2,"КЛАПАН","шт",system:12),R(3,"Новое","шт"),R(4,"Клапан","м")]){EstimateCells=true};
+        var key=EstimateGroups.Key("Клапан","шт");
+        Assert.True(original.SupportsGroupLabel(key,[2,1],"name"));
+        Assert.False(original.SupportsGroupLabel(key,[1],"name"));
+        Assert.False(original.SupportsGroupLabel(key,[1,1],"name"));
+        Assert.False(original.SupportsGroupLabel(key,[1,4],"name"));
+        Assert.False(original.SupportsGroupLabel(key,[1,2],"qty"));
+        Assert.False(new SqlEstimateIdentityOriginal(Nonce,owner with {Locked=true},original.Rows.Values)
+            .SupportsGroupLabel(key,[1,2],"name"));
+        var session=Guid.NewGuid();
+        var command=SqlEstimateIdentityCommand.Create(original,"name",[2,1],"Новое",Guid.NewGuid(),session,key);
+        Assert.NotNull(command.Intent.AtomicGroupId);
+        Assert.Equal(new long[]{1,2},command.Intent.Changes.Select(c=>c.Target.Id));
+        var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.Equal(new[]{"Клапан","КЛАПАН"},inverse.Intent.Changes.Select(c=>c.Desired.Value as string));
+    }
+
+    [Fact]
+    public void GroupRateNoEffectRequiresExactNativePriceAndFormulaIncludingPendingEdits()
+    {
+        bool Same(string input,string? previous=null,string? formula=null) =>
+            SqlPositionNumericPolicy.Unchanged(SqlPositionNumericField.SalePrice,V(123d),V(formula),input,previous);
+        Assert.True(Same("123,00"));
+        Assert.False(Same("=120+3"));
+        Assert.False(Same("123",formula:"=120+3"));
+        Assert.False(Same("123","213"));
+        Assert.True(Same("213,00","213"));
+        Assert.False(Same("213","=210+3"));
+        Assert.False(Same("bad"));
+    }
+
     [Fact]
     public void IdentityGroupsOwnExactlyFormerMembersAndNeverDestinationPeers()
     {
@@ -1043,15 +1081,16 @@ public sealed class SqlEstimateIdentityTests
         var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         Assert.Contains("groupMembers:edit.MemberIds,groupData:edit.Data",summary);
         Assert.Contains("ReferenceEquals(identity, SummaryGroupIdentity(row,edit.Field))",summary);
-        Assert.Contains("var groupIdentity = row.IsMerged && costTabIdentity is not null && identityTextField is not null",summary);
-        Assert.Contains("var groupRate = IsScopedSummaryRate(column) && SummaryGroupKey(row,_summaryMode) is not null",summary);
+        Assert.Contains("var groupIdentity = _summaryMode==\"same\" && costTabIdentity is not null && identityTextField is not null",summary);
+        Assert.Contains("var groupRate = IsScopedSummaryGroupRate(column) && (SummaryGroupKey(row,_summaryMode) is not null || _scopedCellBurst?.SummaryGroupLane is not null)",summary);
         Assert.Contains("|| groupIdentity || groupRate || filteredCompanyWork ? _summaryTransportFilterVersion : null",summary);
         Assert.Contains("edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion",summary);
         Assert.Contains("edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds)",summary);
         Assert.Contains("edit.Selector == SummaryEditSelector.Capture(row)",summary);
         Assert.Contains("GroupIdentitySort = groupIdentity ? _summarySort : null",summary);
         Assert.Contains("edit.GroupIdentitySort is null || edit.GroupIdentitySort == _summarySort",summary);
-        Assert.Contains("edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryGroupIdentity(edit.Row, edit.Field))",summary);
+        Assert.Contains("edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryCostTabIdentity(edit.Row, edit.Field))",summary);
+        Assert.Contains("if (row.IsMerged) return SummaryGroupIdentity(row,field);",ui);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
         Assert.Contains("RequireGroup(conn, tx, terminal: false)",sql);
         Assert.Contains("RequireGroup(conn, tx, terminal: true)",sql);

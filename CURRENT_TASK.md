@@ -1,5 +1,9 @@
 # Текущая работа S‑01
 
+- 29.12 · P0 №01.1 · [Материалы и Сводная при группировке](docs/S1_INPUT_WAVE_20261229.md#same-label-enter) · CODE READY. Открыта проверка на двух клиентах с изолированной БД.
+
+- 29.12 - P1 retained positive Same literal qty own Undo/Redo sparse CLOSED on fresh corrective HistoryB (6/6 exact sparse, 2/2 control full, J12 exact own restore); group retail, vacancy and other roles remain separate OPEN. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p1-retained-same-quantity-own-history-sparse-readback-bounded-closed).
+
 - 29.12 - P0 Summary Same retained procurement: actual TVINS idle qty and both directions merged literal sale <-> one independent literal qty CLOSED B and reverse SmrTransferB (2/2 preACK each, J4 exact own Undo each); forward one group + two retained qty + one vacancy qty now CLOSED KsVolumeA (4/4 preACK, J8 exact own Undo); 30-entry group-first mixed series CLOSED GeneralA (30/30 preACK incl22 src records, J60 own Undo and full restore); positive src-only standalone qty and prepared reverse CLOSED fresh SrcSnapshotA (1+2 actual inputs preACK, J6 own Undo exact); reverse with unprepared first, repeated groups/overlap/fact/other roles and cross-tab/strict latency remain OPEN; offscreen scroll latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-summary-same-positive-existing-procurement-and-sql-null-fact-open).
 
 - 29.12 - P0 Summary Same repeated/third groups, overlap/other roles, longer possible mixed series OPEN. Actual one merged +11 independent quantities now CLOSED E (12/12 preACK and exact all monetary values, J24 own restoration); strict visible/scroll and cross-tab latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-one-real-same-merged-price--eleven-distinct-singleton-quantities-open-groupfooter-paint).
@@ -45,7 +49,7 @@
 
 - 28.12 · №01.4.01 · [ТВИНС, обе цены групп Материалов](docs/FINAL_QA_20261227.md#tvins-group-prices) — CODE READY, проверено через Enter и SQL на копии.
 
-- 28.12 — [OFFICE-SQL-01](docs/SQL_MIGRATION_RELEASE_TODO.md#office-sql-health-20261228): ручная проверка в «О программе» (права, журнал, структура и штатный допуск S‑01), CODE READY; App Release 0 ошибок, 8/8 статических сверок, живая SQL/WPF-приёмка отдельно. Рабочая БД, стартовая проверка, релиз и версия не изменены.
+- [OFFICE-SQL-01](docs/SQL_MIGRATION_RELEASE_TODO.md#office-sql-access) · автоматическое пополнение прав роли при запуске S-01 и ручная диагностика CODE READY. 255/255 адресных тестов, включая две сессии LocalDB. Перед выпуском нужна однократная настройка группы на сервере и приёмка на двух офисных ПК.
 
 - 27.12 21:03 - [FQA-02](docs/FINAL_QA_20261227.md#fqa-02--actual-native-input-opening-and-rate-transfer): live strict mixed input RED, exact redundant owner query removed and native customer-rate transfer/Undo/Redo PASS. Shared build 0 errors; other actual checks continue.
 

@@ -113,7 +113,7 @@
 - [ ] **P2.3.** Довести «Изготовлено → на склад» после уже проведённого прихода. [R33](#s01-queue-r33)
 - [ ] **P2.4.** Изменять и удалять движения из истории с защищённым пересчётом остатков. [R33](#s01-queue-r33)
 - [ ] **P2.5.** Довести импорт контроля оборудования из Excel для остальных сочетаний полей. Для статусов прихода и выдачи нужны защищённые движения. Заданные поля не заменять. [R46](#s01-queue-r46)
-- [ ] **P2.6.** Менять количество и состав ведомости: «Весь остаток», «Отметить всё, что на складе», «Убрать из ведомости». В S‑01 ввод количества и три кнопки пока отключены: нет штатного адаптера состава. Индекс движений по `shipment_id` не гарантирован, поэтому точная защита полной связи ведомости с движениями без замка чужих данных не доказана. Нужна также штатная регистрация нового адаптера на уже установленных базах. [R34](#s01-queue-r34)
+- [ ] **P2.6.** Ведомость: ввод количества, «Весь остаток», «Отметить всё, что на складе» и общий filtered/stock batch. Обычный selected-only draft Add/Remove [A2060](S1_COMPLETED.md#s01-accept-a2060) принят, не включать непроверенные команды. [R34](#s01-queue-r34)
 - [ ] **P2.7.** Фиксировать ведомость и снимать фиксацию: нужен защищённый реестр выдачи. [R34](#s01-queue-r34)
 - [ ] **P2.8.** Порционная отрисовка закупок/выдачи: BuyGrid adaptive, PrepareBuyRows сейчас готовит весь список; применить общий viewport+4 с сохранением факта, редактирования и фильтров. Это не прежний NaN-gate Сводной. Не назначать без отдельного поручения (P2).
 
@@ -254,13 +254,13 @@
 
 ### R34 · №023 · [Исходная карточка](https://github.com/xBonkx/CsharpGMC/blob/b3b0831d1a6fc87d8427b00052035e84e77b8048/docs/S1_R34.md)
 
-- [ ] R34 **(№ 023)** ([S-1.28](S1_SQL_4.md#sql-28)) — **P2** (исходно P1; вкладки отложены владельцем) · Перенести действующую выдачу AddRows/RemoveRows/Fix/Unfix с атомарным реестром и подтверждением.
-  - [ ] R34.01 — Штатный AddRows.
-  - [ ] R34.02 — Штатный RemoveRows.
+- [ ] R34 **(№ 023)** ([S-1.28](S1_SQL_4.md#sql-28)) — **P2** (исходно P1; вкладки отложены владельцем) · Перенести действующую выдачу remaining all-filtered AddRows / broader RemoveRows / Fix/Unfix с атомарным реестром и подтверждением.
+  - [ ] R34.01 - AddRows all-filtered/stock and other variants outside exact selected ordinary draft. [A2060](S1_COMPLETED.md#s01-accept-a2060).
+  - [ ] R34.02 - RemoveRows wider protected/other draft variants; exact selected ordinary draft removal [A2060](S1_COMPLETED.md#s01-accept-a2060).
   - [ ] R34.03 — Fix с точным составом реестра.
   - [ ] R34.04 — Unfix с защитой зависимостей.
 
-Реквизиты обычной и выданной ведомости — [№778, PASS](S1_COMPLETED.md#s01-accept-778), точный состав реестра проверен. Блокер AddRows/RemoveRows/Fix/Unfix — [P2.6–7](#закупки-и-выдача--p2).
+Реквизиты обычной и выданной ведомости — [№778, PASS](S1_COMPLETED.md#s01-accept-778), точный состав реестра проверен. Блокер all-filtered AddRows / broader RemoveRows / Fix/Unfix — [P2.6–7](#закупки-и-выдача--p2).
 
 <a id="s01-queue-r36"></a>
 
@@ -372,7 +372,7 @@
     - [ ] R45.20 — Добавление новой обычной позиции при повторном импорте: адресно сверить остаток. Actual new independent section/key [A2048](S1_COMPLETED.md#s01-accept-a2048); existing-section/component and multi-family variants separate.
     - [ ] R45.21 — Добавление новой произвольной комплектующей при повторном импорте с прежней связью и собственным inverse. Two direct components across independent new families/shared key [A2049](S1_COMPLETED.md#s01-accept-a2049).
   - [ ] R45.05 — Обработка исчезнувших позиций по прежним правилам. В обычном КП отсутствие позиции в выбранном листе не мешает записать подтверждённые объёмы других строк. Отсутствующая позиция остаётся без изменений. Живая приёмка открыта.
-  - [ ] R45.06 — Отказ при конкурентном изменении исходного состава. Actual held review with peer creation of the absent shared key refused Yes [A2053](S1_COMPLETED.md#s01-accept-a2053); delete/substitution/ambiguous raw key and stale UI Redo remain separate.
+  - [ ] R45.06 — Отказ при конкурентном изменении исходного состава. Actual held review with peer creation of the absent shared key refused Yes [A2053](S1_COMPLETED.md#s01-accept-a2053); ambiguous raw key actual refusal [A2056](S1_COMPLETED.md#s01-accept-a2056); delete/substitution and stale UI Redo remain separate.
 
 Повторный импорт — [A1769](S1_ACCEPT_A1000.md#s01-accept-a1769). На двух клиентах проверить изменение состава, байты и длину extra_json, сохранность ручных цен/поставщиков, отказ без частичной записи и собственную отмену. Формулы не пересчитывать: для неподтверждённого кэша нужна ручная сверка.
 

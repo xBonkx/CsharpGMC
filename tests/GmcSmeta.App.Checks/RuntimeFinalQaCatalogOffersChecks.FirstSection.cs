@@ -24,7 +24,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
 {
     internal const string FirstManifestFlag="GMC_INPUT_CATALOG_FIRST_MANIFEST";
     internal sealed record FirstTarget(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string ConnectionString,
-        string EvidenceDirectory,string Marker);
+        string EvidenceDirectory,string Marker,bool SingleWithTransport);
     internal static FirstTarget RequireFirstTarget(string manifestPath)
     {
         Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
@@ -51,7 +51,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
         var builder=new SqlConnectionStringBuilder(cs);
         Need(builder.InitialCatalog==db&&builder.IntegratedSecurity&&!builder.TrustServerCertificate&&
             builder.DataSource is "localhost" or "tcp:localhost,1433","wrong local protected connection");
-        return new(db,guid,deployment,epoch,cs,folder,marker);
+        return new(db,guid,deployment,epoch,cs,folder,marker,target.TryGetProperty("SingleWithTransport",out var single)&&single.GetBoolean());
     }
     internal static void RunFirstSection(EstimateView page,MainWindow main,string cs,string nonce,FirstTarget target,int document,int owner)
     {
@@ -69,29 +69,76 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             ((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)M(u?"_scopedUndo":"_scopedRedo")!).ToArray();
         void Wait(Func<bool> done,string reason){Program.PumpUntil(()=>Failed()||done(),reason);Need(!Failed()&&done(),reason+" status="+Named<TextBlock>(main,"StatusText").Text);}
         Wait(Idle,"new genuine empty owner settled");
-        var before=Read(cs,nonce,document:document,owner:owner);
-        Need(before.Journal==1&&before.Dto.Positions==0&&before.Dto.Systems==0&&before.Dto.NativePositionOrders?.Count==0&&
-            before.Dto.Totals.Total==0m&&!before.Dto.VatTop&&before.Dto.Totals.DiscountPercent==0m&&
-            before.Raw.Snapshot.Rows("positions").Count==0&&before.Raw.Snapshot.Rows("systems").Count==0&&
+        var created=Read(cs,nonce,document:document,owner:owner);
+        Need(created.Journal==1&&created.Dto.Positions==0&&created.Dto.Systems==0&&created.Dto.NativePositionOrders?.Count==0&&
+            created.Dto.Totals.Total==0m&&!created.Dto.VatTop&&created.Dto.Totals.DiscountPercent==0m&&
+            created.Raw.Snapshot.Rows("positions").Count==0&&created.Raw.Snapshot.Rows("systems").Count==0&&
             M("_scopedFirstSectionOriginal") is SqlRootPositionInsertCommand.Original {SystemId:0,RequiresProtectedIdentity:true} original&&
             original.Identity.ContractId==document&&original.Identity.ObjectId==owner&&grid.SelectedItems.Count==0&&
             History().Length==0&&History(false).Length==0,"exact generated empty owner after separate J1 create differs");
+        const decimal transport=137m;
+        bool single=target.SingleWithTransport;
+        long baselineJournal=single?2:1;
+        int prefix=single?1:0;
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? expenseStep=null;
+        if(single)
+        {
+            // Use the ordinary footer control and its existing LostFocus
+            // handler. No injected adapter or manual SQL prerequisite.
+            var box=Named<TextBox>(page,"TransportEdit");
+            Need(box.IsVisible&&box.IsEnabled&&!box.IsReadOnly&&NumberText.Parse(box.Text)==0m,"ordinary empty KP transport editor unavailable");
+            ((IValueProvider)new TextBoxAutomationPeer(box).GetPattern(PatternInterface.Value)!).SetValue("137");
+            Need(box.Text=="137","actual footer transport input differs");
+            box.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Wait(()=>Idle()&&History().Length==1&&History(false).Length==0&&NumberText.Parse(box.Text)==transport&&
+                M("_estimate") is EstimateDocument d&&d.Totals.Transport==transport,"actual ordinary transport write settled");
+            expenseStep=History().Single();var e=expenseStep.Value;var change=e.Command.Intent.Changes.Single();
+            Need(e.Command.Adapter is SqlTotalsArticleCommand&&change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,document,"transport_amount")&&
+                (change.Expected.Value is null||change.Expected.MatchesNative(0d))&&change.Desired.MatchesNative((double)transport)&&
+                SqlWriteReceipt.IsConfirmed(session,e.Command.Intent,e.Result),"wrong separate typed transport receipt");
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+            {SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);RuntimeInlineGroupedStageChecks.VerifyJournal(conn,tx,session,e.Command.Intent,e.Result);tx.Commit();}
+            Console.WriteLine($"CATALOG_FIRST_EXPENSE own={session} op={e.Command.Intent.OperationId} transport={transport} actual_footer=true");
+        }
+        var before=single?Read(cs,nonce,document:document,owner:owner):created;
+        if(single)
+        {
+            var emptyTotals=created.Dto.Totals;
+            Need(before.Journal==2&&before.Dto.Positions==0&&before.Dto.Systems==0&&
+                before.Dto.Totals==(emptyTotals with{Transport=transport,Net=transport,Total=transport,Vat=Money.VatIncluded(transport,emptyTotals.VatRate)})&&
+                before.Catalogue==created.Catalogue&&before.Donors==created.Donors&&before.Collateral.SequenceEqual(created.Collateral)&&
+                before.Kinds.SetEquals(created.Kinds)&&before.Raw.Context==created.Raw.Context&&before.Raw.Snapshot.TableNames.ToHashSet().SetEquals(created.Raw.Snapshot.TableNames),
+                "ordinary empty KP did not retain exact nonzero expense totals/owner");
+            foreach(string table in created.Raw.Snapshot.TableNames)
+            {
+                var old=created.Raw.Snapshot.Rows(table);var now=before.Raw.Snapshot.Rows(table);
+                if(table!="contract"){Need(old.Count==now.Count&&old.Zip(now).All(pair=>SameRow(pair.First,pair.Second)),"transport changed unrelated "+table);continue;}
+                var expected=new Dictionary<string,object?>(old.Single());expected["transport_amount"]=(double)transport;
+                Need(SameRow(expected,now.Single()),"transport changed another native contract field");
+            }
+        }
         var independent=SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(cs,nonce,"",0,201,before.Cursor,default,includeEstimateOffer:true).GetAwaiter().GetResult();
-        var offers=CatalogIds.Select(id=>independent.Rows.Single(e=>e.Id==id)).ToArray();
+        var selectedIds=single?CatalogIds.Take(1).ToArray():CatalogIds;
+        var allOffers=CatalogIds.Select(id=>independent.Rows.Single(e=>e.Id==id)).ToArray();
+        var offers=allOffers.Take(selectedIds.Length).ToArray();
         Need(independent.Cursor.IsSameCompletedCheckpoint(before.Cursor)&&independent.Rows.Take(4).Select(e=>e.Id).SequenceEqual([218L,3339L,2515L,2080L])&&
-            offers[0].EstimateOffer is {DonorId:11007} a&&a.Price.MatchesNative(321.66d)&&a.PurchasePrice.Value is null&&
-            offers[1].EstimateOffer is {DonorId:10180} b&&b.Price.MatchesNative(4230d)&&b.PurchasePrice.MatchesNative(2760d),
+            allOffers[0].EstimateOffer is {DonorId:11007} a&&a.Price.MatchesNative(321.66d)&&a.PurchasePrice.Value is null&&
+            allOffers[1].EstimateOffer is {DonorId:10180} b&&b.Price.MatchesNative(4230d)&&b.PurchasePrice.MatchesNative(2760d),
             "exact first-section native donor offers differ");
-        const decimal quantity=2m,amount=9103.32m;
+        const decimal quantity=2m;decimal amount=single?643.32m:9103.32m;
         void Frame(long journal,SqlRootPositionInsertCommand.FirstSectionIds? map,SqlRootPositionInsertCommand.FirstSectionIds? removed=null)
         {
-            var actual=Read(cs,nonce,(map??removed)?.PositionIds.ToArray(),document,owner);
+            var dependencyIds=(map??removed)?.PositionIds.ToArray();
+            if(dependencyIds is {Length:1})dependencyIds=[dependencyIds[0],-1L]; // common native two-slot dependency reader, second sentinel is not a generated row
+            var actual=Read(cs,nonce,dependencyIds,document,owner);
             var positions=map?.PositionIds.ToArray();
             int delta=positions?.Length??0,sections=map is null?0:1;
             var collateral=(long[])before.Collateral.Clone();collateral[6]+=sections;
             Need(actual.Journal==journal&&actual.Kinds.SetEquals(before.Kinds)&&actual.Catalogue==before.Catalogue&&actual.Donors==before.Donors&&
                 actual.Collateral.SequenceEqual(collateral)&&actual.GeneratedDependencies.All(x=>x==0)&&Retained(before.Raw,actual.Raw,positions,map?.SectionId)&&
                 actual.Dto.Systems==sections&&actual.Dto.Positions==delta&&Current()&&
+                (!single||History().Take(prefix).SequenceEqual([expenseStep!.Value]))&&
                 M("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(actual.Cursor)&&M("_estimate") is EstimateDocument shown&&
                 shown.Systems==sections&&shown.Positions==delta&&shown.Totals==actual.Dto.Totals&&shown.NativePositionOrders?.Count==delta,
                 "exact native created empty owner, catalogue, donors, collateral or visible projection differs");
@@ -106,7 +153,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                 Need(Id(section)==map.SectionId&&Num(section,"contract_id")==document&&Num(section,"order")==0&&section["parent_id"] is null&&
                     Equals(section["name"],SqlServerDatabase.FirstSectionName)&&section["stage_sys_src"] is null,"generated section native owner/order/name differs");
                 var physical=actual.Raw.Snapshot.Rows("positions").ToDictionary(Id);
-                for(int i=0;i<2;i++)
+                for(int i=0;i<selectedIds.Length;i++)
                 {
                     var r=physical[map.PositionIds[i]];var e=offers[i];var offer=e.EstimateOffer!.Value;
                     Need(Num(r,"system_id")==map.SectionId&&Num(r,"order")==i&&r["parent_id"] is null&&Num(r,"catalog_item_id")==e.Id&&
@@ -125,7 +172,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             else Need(before.Raw.MatchesDocument(actual.Raw),"own Undo did not restore the genuine newly created empty KP");
             Console.WriteLine($"CATALOG_FIRST_FRAME journal={journal} native={actual.Dto.Positions}/{actual.Dto.Systems} section={map?.SectionId} positions={string.Join(",",positions??[])} offers_exact=true total={actual.Dto.Totals.Total}");
         }
-        Frame(1,null);
+        Frame(baselineJournal,null);
         void Choose(bool accept)
         {
             Need(grid.SelectedItems.Count==0&&toolbar.IsVisible&&toolbar.IsEnabled&&Equals(toolbar.Content,"Из справочника")&&
@@ -154,12 +201,12 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                         var col=picker.Columns.OfType<DataGridTextColumn>().Single(c=>c.Binding is System.Windows.Data.Binding binding&&binding.Path.Path=="Name");
                         picker.ScrollIntoView(first,col);picker.UpdateLayout();
                         var cell=ScopedEnterHarness.VisibleCell(picker,first,col)??throw new InvalidOperationException("actual catalogue row absent");
-                        GridEditingChecks.Click(cell,1);picker.SelectedItems.Add(second);
-                        Need(picker.SelectedItems.OfType<SqlServerWorkspaceNavigation.CatalogEntry>().Select(e=>e.Id).SequenceEqual(CatalogIds),
-                            "exact two actual catalogue rows not selected");
+                        GridEditingChecks.Click(cell,1);if(!single)picker.SelectedItems.Add(second);
+                        Need(picker.SelectedItems.OfType<SqlServerWorkspaceNavigation.CatalogEntry>().Select(e=>e.Id).SequenceEqual(selectedIds),
+                            "exact actual catalogue rows not selected");
                         var qty=CostTabToolbarChecks.Walk<TextBox>(dialog).Single(t=>t.IsVisible&&t.IsEnabled&&!t.IsReadOnly&&AutomationProperties.GetName(t)=="Количество");
                         ((IValueProvider)new TextBoxAutomationPeer(qty).GetPattern(PatternInterface.Value)!).SetValue("2");
-                        Need(qty.Text=="2"&&dialog.EstimatePicks is null&&picker.SelectedItems.Count==2,"actual common quantity or selection differs");
+                        Need(qty.Text=="2"&&dialog.EstimatePicks is null&&picker.SelectedItems.Count==selectedIds.Length,"actual common quantity or selection differs");
                         var go=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>b.IsVisible&&Equals(b.Content,"Добавить отмеченные"));
                         phase=1;Click(go);return;
                     }
@@ -169,9 +216,9 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                         if(confirm is null)return;
                         var text=string.Join("\n",CostTabToolbarChecks.Walk<TextBlock>(confirm).Select(t=>t.Text));
                         var buttons=CostTabToolbarChecks.Walk<Button>(confirm).Where(b=>b.IsVisible).ToArray();
-                        Need(dialog is not null&&!dialog.IsVisible&&dialog.DialogResult==true&&dialog.EstimatePicks is {Count:2} picks&&
-                            picks.Select(p=>p.Item.Id).SequenceEqual(CatalogIds)&&picks.All(p=>p.Quantity==quantity)&&
-                            text.Contains($"Создать первый раздел «{SqlServerDatabase.FirstSectionName}» и добавить 2 поз. из справочника?",StringComparison.Ordinal)&&
+                        Need(dialog is not null&&!dialog.IsVisible&&dialog.DialogResult==true&&dialog.EstimatePicks is { } picks&&picks.Count==selectedIds.Length&&
+                            picks.Select(p=>p.Item.Id).SequenceEqual(selectedIds)&&picks.All(p=>p.Quantity==quantity)&&
+                            text.Contains($"Создать первый раздел «{SqlServerDatabase.FirstSectionName}» и добавить {selectedIds.Length} поз. из справочника?",StringComparison.Ordinal)&&
                             offers.All(e=>text.Contains($"• {e.Name}, {quantity:G} {e.Unit} — {Money.Format(e.Price)}",StringComparison.Ordinal))&&
                             text.Contains($"Сумма: {Money.Format(amount)}",StringComparison.Ordinal)&&
                             buttons.Length==2&&buttons.Count(b=>b.IsDefault)==1&&Equals(buttons.Single(b=>b.IsDefault).Content,"Нет")&&
@@ -190,10 +237,10 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             };
             timer.Start();try{Click(toolbar);Wait(()=>error is not null||phase==2,"actual first-section picker and confirmation");}finally{timer.Stop();}
             Need(error is null&&phase==2,"actual first-section picker/confirmation failed: "+error);
-            Wait(()=>Idle()&&History().Length==(accept?1:0)&&History(false).Length==0,"actual first-section decision settled");
+            Wait(()=>Idle()&&History().Length==prefix+(accept?1:0)&&History(false).Length==0,"actual first-section decision settled");
             Console.WriteLine($"CATALOG_FIRST_CONFIRM accept={accept} exact_native_offers=true");
         }
-        Choose(false);Frame(1,null);
+        Choose(false);Frame(baselineJournal,null);
         // Observe the actual writer's managed rejection before its existing executor
         // translates it to the generic queue message; no writer or admission hook.
         int diagnosticCount=0,diagnosticActive=0;
@@ -219,7 +266,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
         SqlRootPositionInsertCommand.FirstSectionIds? latest=null;
         void Terminal(bool inserted,int journal,bool onUndoStack)
         {
-            var step=History(onUndoStack).Single();var cmd=step.Command;
+            var step=History(onUndoStack).Last();var cmd=step.Command;
             var adapter=cmd.Adapter as SqlRootPositionInsertCommand??throw new InvalidOperationException("wrong first-section catalogue adapter");
             Need(adapter.CreatesFirstSection&&!adapter.IsClipboardInsert&&adapter.RemovesRoot!=inserted&&adapter.FixtureNonce==nonce&&
                 ops.Add(cmd.Intent.OperationId)&&cmd.Intent.Changes.Count==1&&
@@ -235,7 +282,11 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
             {SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);RuntimeInlineGroupedStageChecks.VerifyJournal(conn,tx,session,cmd.Intent,step.Result);tx.Commit();}
-            var resolved=adapter.ResolveConfirmedFirstSectionAsync(cs,session,step.Result,(SqlWriteFeedCursor)M("_scopedCursor")!).GetAwaiter().GetResult();
+            // The async adapter awaits the snapshot worker and resumes on this Dispatcher.
+            // Keep the actual WPF test pump alive until the exact readback is terminal.
+            var resolve=adapter.ResolveConfirmedFirstSectionAsync(cs,session,step.Result,(SqlWriteFeedCursor)M("_scopedCursor")!);
+            Program.PumpUntil(()=>resolve.IsCompleted,"exact first-section native receipt readback");
+            var resolved=resolve.GetAwaiter().GetResult();
             SqlRootPositionInsertCommand.FirstSectionIds map;
             if(inserted)
             {
@@ -251,22 +302,24 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                 Need(receipt.GeneratedIdentity is null,"catalog-only inverse unexpectedly carries a generated payload");map=resolved;
                 Need(latest is not null&&map.SectionId==latest.SectionId&&map.PositionIds.SequenceEqual(latest.PositionIds),"Undo removed IDs not owned by exact previous receipt");
             }
-            Need(map.CatalogIds is null&&map.SectionId>0&&map.PositionIds.Count==2&&map.PositionIds.All(id=>id>0)&&map.PositionIds.Distinct().Count()==2,
+            Need(map.CatalogIds is null&&map.SectionId>0&&map.PositionIds.Count==selectedIds.Length&&map.PositionIds.All(id=>id>0)&&map.PositionIds.Distinct().Count()==selectedIds.Length,
                 "wrong protected first-section position map");
             Frame(journal,inserted?map:null,inserted?null:map);
             Console.WriteLine($"CATALOG_FIRST_RECEIPT op={cmd.Intent.OperationId:D} inserted={inserted} section={map.SectionId} ids={string.Join(",",map.PositionIds)} exact=true");
         }
-        Terminal(true,2,true);
+        Terminal(true,checked((int)baselineJournal+1),true);
         void Inverse(bool ownUndo,int journal)
         {
             var button=Named<Button>(page,ownUndo?"UndoButton":"RedoButton");
-            Wait(()=>Idle()&&button.IsEnabled&&History(ownUndo).Length==1,"actual own first-section inverse available");Click(button);
-            Wait(()=>Idle()&&History(!ownUndo).Length==1&&History(ownUndo).Length==0,"actual first-section inverse settled");
+            Wait(()=>Idle()&&button.IsEnabled&&History(ownUndo).Length==(ownUndo?prefix+1:1),"actual own first-section inverse available");Click(button);
+            Wait(()=>Idle()&&History(!ownUndo).Length==(!ownUndo?prefix+1:1)&&History(ownUndo).Length==(ownUndo?prefix:0),"actual first-section inverse settled");
             Terminal(!ownUndo,journal,!ownUndo);
         }
-        Inverse(true,3);Inverse(false,4);Inverse(true,5);
-        Need(ops.Count==4&&allGeneratedSections.Count==2&&allGeneratedPositions.Count==4,"wrong native first-section history");
-        Console.WriteLine("CATALOG_FIRST PASS: genuine newly created empty KP, actual multi-select catalog window/qty2, confirmation No at J1, two exact nullable/filled offers, generated first-section+position maps, own Undo/Redo/Undo four receipts.");
+        Inverse(true,checked((int)baselineJournal+2));Inverse(false,checked((int)baselineJournal+3));Inverse(true,checked((int)baselineJournal+4));
+        Need(ops.Count==4&&allGeneratedSections.Count==2&&allGeneratedPositions.Count==2*selectedIds.Length,"wrong native first-section history");
+        Console.WriteLine(single
+            ?"CATALOG_FIRST_SINGLE_TRANSPORT PASS: genuine New KP, actual footer expense137 J2; one nullable purchase offer/qty2, Cancel J2, actual Add/Undo/Redo/final Undo J3-6, retained expense exact and own original expense history preserved."
+            :"CATALOG_FIRST PASS: genuine newly created empty KP, actual multi-select catalog window/qty2, confirmation No at J1, two exact nullable/filled offers, generated first-section+position maps, own Undo/Redo/Undo four receipts.");
         }
         finally{AppDomain.CurrentDomain.FirstChanceException-=FirstSectionException;}
     }

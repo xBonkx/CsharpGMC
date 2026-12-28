@@ -111,7 +111,7 @@ public partial class EstimateView
         }
 
         public string NameTooltip => IsGroup
-            ? $"{Name}\n{MemberIds.Length} одинаковых строк — изменения группы относятся ко всем её позициям, включая скрытые фильтром. Для изменения отдельных позиций раскройте группу."
+            ? $"{PreviewIdentityName}\n{MemberIds.Length} одинаковых строк — изменения группы относятся ко всем её позициям, включая скрытые фильтром. Для изменения отдельных позиций раскройте группу."
             : $"{PreviewIdentityName}\n{SystemLabel}\nДвойной щелчок — поправить наименование (меняется и в смете)";
         public string CostTooltip => HasFact
             ? $"Фактическая цена по счёту. План был: {(Plan is decimal plan ? Money.Format(plan) : "—")}"
@@ -626,9 +626,12 @@ public partial class EstimateView
                 ? [row.PositionId] : null;
         // Only this frozen typed root may reopen or extend a financial-series read.
         if ((inline || probeReadback) && MaterialsFinancialRootOperand(row,field,cursor) is not null) return [row.PositionId];
-        // This company's Same labels require the exact typed root offer;
-        // never fall through to a generic or grouped identity command.
-        if(_materialsMode=="same" && _doc.CompanyId is >0 && field is ("name" or "unit"))return null;
+        if(inline && _materialsMode=="same" && field is ("name" or "unit"))
+        {
+            if(MaterialsEstimateLabel(row,field,cursor) is not null)
+                return MaterialsGroupMemberIds(row);
+            if(_doc.CompanyId is >0 || row.IsGroup)return null;
+        }
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
         if (inline && CostCurrentMaterialsQuantity(row,field,cursor) is not null) return [row.PositionId];
@@ -1397,6 +1400,19 @@ public partial class EstimateView
             }
             if (editor.CostTabIdentity is { } identity)
             {
+                if(_materialsMode=="same" && field is ("name" or "unit"))
+                {
+                    if(!ReferenceEquals(identity,MaterialsEstimateLabel(row,field,editor.Cursor)) ||
+                        !ReferenceEquals(editor.ParentCursor,_scopedCursor) || !ReferenceEquals(editor.Observed,_materialsFeedObserved) ||
+                        !MaterialsEditorRecoveryOwner(editor))return false;
+                    if(!ExactUnchangedEstimateGroupLabel(identity,ids,field,input))
+                    {
+                        StartupTrace.LiveMark(row.IsGroup?"live_ui_materials_same_label_group":"live_ui_materials_same_label_singleton");
+                        QueueMaterialsCostTabIdentity(editor,identity,input);
+                    }
+                    onGroupReserved?.Invoke();
+                    return true;
+                }
                 if (!ReferenceEquals(identity, MaterialsCostTabIdentity(row, field, editor.Cursor))) return false;
                 if (field!="qty" && MaterialsBurstScalarReady(row, field))
                 {
@@ -3115,6 +3131,7 @@ public partial class EstimateView
                  !(_scopedMaterialsCursor is { } financialCursor &&
                    (MaterialsFinancialRootOperand(scopedRow,field,financialCursor) is not null ||
                     MaterialsCostTabIdentity(scopedRow, field, financialCursor) is not null ||
+                    MaterialsEstimateLabel(scopedRow,field,financialCursor) is not null ||
                     ScopedMaterialsFinancialSale(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsFinancialPlan(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsCompanyQuantityBasis(scopedRow, field, financialCursor) is not null ||
@@ -3142,7 +3159,7 @@ public partial class EstimateView
                 ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 field=="purchase_price" && financialRootOffer is not null ? null : ScopedMaterialsFinancialPlan(scopedRow, field, cursor),
-                MaterialsCostTabIdentity(scopedRow, field, cursor))
+                MaterialsCostTabIdentity(scopedRow, field, cursor) ?? MaterialsEstimateLabel(scopedRow,field,cursor))
             { IsComplexGroup = scopedRow.IsGroup || groupHandoff, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
                 Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
                 GroupPriceHandoff=groupHandoff,GroupDisplayOrder=groupHandoff?scopedRow.MemberIds.ToArray():null,
@@ -3288,7 +3305,8 @@ public partial class EstimateView
                 SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None);
             }
         }
-        if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
+        if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid,e,
+            trackAcceptedEditor:captured is {Field:"name" or "unit"} && _scopedReadNonce is not null);
         // An inline editor may still fall back to its standalone writer.
         // Pin the original now; a later native event must not borrow a newer input.
         _materialsEditorOrigins.Remember(captured is not null && TracksMaterialsEditor(captured)?captured:null,captured?.Row,captured?.Column,e);
@@ -3467,6 +3485,20 @@ public partial class EstimateView
                 if(((!ReferenceEquals(exactOrigin,_scopedMaterialsEditor) || !MaterialsGroupEditorCurrent(exactOrigin)) &&
                     FinishRetiredMaterialsEditor(exactOrigin,raw)) ||
                     (ReferenceEquals(exactOrigin,_scopedMaterialsEditor) && PreserveSettledMaterialsGroupDraft(exactOrigin,raw)))ResolveNativeEditor(raw);
+            }
+            else if(e.Cancel && ReferenceEquals(exactOrigin,scoped) && _materialsMode=="same" &&
+                scoped.Field is ("name" or "unit") && MaterialsEditorRecoveryOwner(scoped) &&
+                MaterialsEditPolicy.Validate(e.Column.Header?.ToString()??"",raw) is {Handled:true,Allowed:true} &&
+                SqlServerDatabase.ValidateCellInput(scoped.Field,raw,out _,out _,out _) is null &&
+                PreserveComplexCostDraft(scoped.Ids,scoped.Field,raw,scoped.RecoveryLabel,scoped.RecoveredDraft,
+                    value=>scoped.RecoveredDraft=value,"Правка не отправлена: изменился состав группы или очередь сохранения."))
+            {
+                // A valid draft must not keep the previous receipt waiting for
+                // a readback that would itself be required to retry this edit.
+                StartupTrace.LiveMark("live_ui_materials_same_label_draft_recovered");
+                scoped.NativeTextResolved=true;
+                ResolveNativeEditor(raw);
+                SetStatus("Ввод не отправлен. Значение сохранено в «Несохранённых правках».",true);
             }
             else if (e.Cancel && scoped is { IsComplexGroup: true } &&
                 PreserveRetiredMaterialsGroupDraft(scoped, scopedRow, e.Column, raw))

@@ -15,7 +15,7 @@ namespace GmcSmeta.App.Checks;
 // A1981: one actual protected draft-row removal, with an independent stale
 // preparation refusal and exact native receipt / survivor reconciliation.
 // A consumed fixture is never retried, including after unknown COMMIT.
-internal static class RuntimeOwnedShipmentRemovalChecks
+internal static partial class RuntimeOwnedShipmentRemovalChecks
 {
     private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool FullDelete,bool HeaderEdit=false,bool CreateDraft=false,bool FixedHeaderEdit=false)
     {
@@ -113,6 +113,8 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             (FullDelete||HeaderEdit||CreateDraft?!kinds.Contains(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind):
                 kinds.Contains(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind)&&SqlShipmentDraftRemovalRanges.ReviewedShape(conn,tx)),
             "native capability differs from exact fixture mode");
+        if(Database==AddDatabase)Need(kinds.Contains(SqlServerShipments.OwnedShipmentAddRows.FixtureKind)&&
+            SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx),"Add native capability/ranges mismatch");
         var shipments=SqlServerShipments.ShipmentsOf(conn,ObjectId,transaction:tx).ToArray();
         Need(!CreateDraft||kinds.Contains(SqlServerShipments.OwnedShipmentCreate.FixtureKind)&&
             SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default),"generated draft identity not admitted");
@@ -134,13 +136,14 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             SELECT * FROM dbo.shipments WHERE object_id=@obj ORDER BY id;
             SELECT sl.* FROM dbo.shipment_lines sl JOIN dbo.shipments sh ON sh.id=sl.shipment_id
                 WHERE sh.object_id=@obj ORDER BY sl.id;
-            SELECT m.* FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id
-                WHERE p.system_id=@sys ORDER BY m.id;
+            SELECT m.* FROM dbo.movements m WHERE @allMovements=1 OR EXISTS
+                (SELECT 1 FROM dbo.positions p WHERE p.id=m.position_id AND p.system_id=@sys) ORDER BY m.id;
             SELECT object_id,CONVERT(bit,fixed),fixed_at,fixed_by,number,[date],recipient,issued_by,note,created_at
                 FROM dbo.shipments WHERE id=@positive;
             SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations ORDER BY operation_id;
             SELECT COUNT(*) FROM dbo.shipment_lines WHERE id IN (@lineA,@lineB) OR (@full=1 AND id=@lineC);
             """,conn,tx);
+        cmd.Parameters.Add("@allMovements",SqlDbType.Bit).Value=Database==AddDatabase;
         cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;
         cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=SystemId;
@@ -179,12 +182,13 @@ internal static class RuntimeOwnedShipmentRemovalChecks
         return new(cursor,shipments,lines,header,graph,journal.ToArray(),selected);
     }
 
-    private static string Digest(Native native,bool omitSelected=false,bool omitPositiveHeader=false,long? omitCreatedHeader=null)=>SqlWriteFingerprint.ComputeEvidence(writer=>
+    private static string Digest(Native native,bool omitSelected=false,bool omitPositiveHeader=false,long? omitCreatedHeader=null,IReadOnlySet<long>? omitLineIds=null)=>SqlWriteFingerprint.ComputeEvidence(writer=>
     {
         foreach(var (table,rows) in native.Graph)
         {
             SqlWriteBinaryCodec.Text(writer,table);
-            var expected=rows.Where(pair=>(table!="shipments"||(!omitPositiveHeader||pair.Key!=Positive)&&pair.Key!=omitCreatedHeader)&&
+            var expected=rows.Where(pair=>(table!="shipment_lines"||omitLineIds?.Contains(pair.Key)!=true)&&
+                    (table!="shipments"||(!omitPositiveHeader||pair.Key!=Positive)&&pair.Key!=omitCreatedHeader)&&
                     (!omitSelected||
                     !(table=="shipment_lines"&&((pair.Key is LineA or LineB)||FullDelete&&pair.Key==LineC))&&
                     !(FullDelete&&table=="shipments"&&pair.Key==Positive)))
@@ -292,13 +296,13 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     private static ShipmentsPane Pane(ShipmentsWindow window)=>
         Named<ContentControl>(window,"InlinePaneHost").Content as ShipmentsPane??throw new InvalidOperationException("actual issuance pane missing");
 
-    internal static int Run(string manifest)
+    internal static int Run(string manifest,bool addition=false)
     {
         Application? app=null;ShipmentsWindow? window=null;
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
-            fixture=new[]{RemovalFixture,DeleteFixture,HeaderFixture,CreateFixture,FixedHeaderFixture}.SingleOrDefault(f=>f.Manifest==Path.GetFullPath(manifest))
+            fixture=addition?AddFixtureFromEvidence(manifest):new[]{RemovalFixture,DeleteFixture,HeaderFixture,CreateFixture,FixedHeaderFixture}.SingleOrDefault(f=>f.Manifest==Path.GetFullPath(manifest))
                 ??throw new InvalidOperationException("Unknown exact shipment fixture manifest.");
             var cs=ExactConnection(manifest);
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -308,10 +312,10 @@ internal static class RuntimeOwnedShipmentRemovalChecks
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived),
                 "exact active synthetic document owner not admitted");
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,Deployment);
-            var before=Read(cs,Deployment,lease.Cursor);CheckBaseline(before);
+            var before=Read(cs,Deployment,lease.Cursor);if(addition)CheckAddBaseline(before);else CheckBaseline(before);
             using(var marker=new FileStream(Attempt,FileMode.CreateNew,FileAccess.Write))
                 JsonSerializer.Serialize(marker,new{Database,DatabaseId,Deployment,Epoch,ObjectId,Positive,StartedUtc=DateTime.UtcNow});
-            if(!HeaderEdit&&!CreateDraft&&!FixedHeaderEdit)StalePreparation(cs,Deployment,before);
+            if(!addition&&!HeaderEdit&&!CreateDraft&&!FixedHeaderEdit)StalePreparation(cs,Deployment,before);
 
             var profile=Path.Combine(Root,"private-profile");Directory.CreateDirectory(profile);
             EstimateUiSettings.CheckProfileDirectory=profile;
@@ -319,6 +323,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             app=Program.CreateApplication();GridEditInteraction.Install();
             window=Open(lease,before.Cursor);
+            if(addition){var addWindow=window;window=null;return RunAddition(addWindow,lease,before,guard.ReportPath);}
             var pane=Pane(window);
             Program.PumpUntil(()=>Ready(pane,3),"actual admitted draft opening");
             Need(Ready(pane,3),"draft window did not settle");

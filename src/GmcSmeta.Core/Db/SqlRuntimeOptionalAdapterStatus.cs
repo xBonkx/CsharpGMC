@@ -33,8 +33,10 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind, true),
         new(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind, false),
         new(SqlCarActiveCommand.PersonFixtureKind, false),
+        new(SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind,true),
         new(SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind, true),
-        new(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind, true)
+        new(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind, true),
+        new(SqlServerShipments.OwnedShipmentAddRows.FixtureKind,true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -97,7 +99,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 state = cmd.ExecuteScalar() is int exact ? exact : -1;
                 // A KP move requires the independently enabled
                 // inverse, not just its own row and the generated-ID slot.
-                if (state == 1 && generated && SqlRuntimeObjectCreateUpgrade.IsReviewedKpTrashKind(capability.Kind))
+                if (state == 1 && generated && SqlRuntimeObjectCreateUpgrade.UsesStandaloneTrashInverse(capability.Kind))
                 {
                     cmd.Parameters.Clear();
                     BindTrashRestoreProbe(cmd);
@@ -106,7 +108,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     {
                         try
                         {
-                            SqlRuntimeObjectCreateUpgrade.RequireKpTrashNativePrerequisites(conn, tx, capability.Kind);
+                            SqlRuntimeObjectCreateUpgrade.RequireStandaloneMovePrerequisites(conn,tx,capability.Kind);
                             populatedShape = true;
                         }
                         catch (SqlWriteDependencyException) { /* Known incompatible metadata, never activate here. */ }
@@ -134,6 +136,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     shipmentShape=SqlShipmentDraftRemovalRanges.RequiredAdaptersEnabled(conn,tx) &&
                         SqlShipmentDraftRemovalRanges.ReviewedShape(conn,tx);
                 }
+                if (state == 1 && generated && capability.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind)
+                    shipmentShape=SqlShipmentDraftAdditionRanges.RequiredAdaptersEnabled(conn,tx) &&
+                        SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx);
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
@@ -183,13 +188,15 @@ internal static class SqlRuntimeOptionalAdapterStatus
             _ when !registered => new(capability.Kind, "INCOMPATIBLE", "TYPED_ADAPTER_NOT_REGISTERED", false),
             _ when capability.RequiresGeneratedIdentity && !generated =>
                 new(capability.Kind, "INCOMPATIBLE", "GENERATED_ID_SLOT_NOT_VERIFIED", true),
-            _ when SqlRuntimeObjectCreateUpgrade.IsReviewedKpTrashKind(capability.Kind) && trashRestore != 1 =>
+            _ when SqlRuntimeObjectCreateUpgrade.UsesStandaloneTrashInverse(capability.Kind) && trashRestore != 1 =>
                 new(capability.Kind, "INCOMPATIBLE", trashRestore switch
                 {
                     0 => "TRASH_RESTORE_MISSING",
                     2 => "TRASH_RESTORE_DISABLED",
                     _ => "TRASH_RESTORE_METADATA_INVALID"
                 }, true),
+            _ when capability.Kind==SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind && !populatedShape =>
+                new(capability.Kind,"INCOMPATIBLE","EMPTY_FOLDER_NATIVE_SHAPE_NOT_VERIFIED",true),
             _ when dop && dopPair != 1 =>
                 new(capability.Kind, "INCOMPATIBLE", "EMPTY_DOP_PAIR_NOT_VERIFIED", true),
             _ when dop && !dopShape =>
@@ -202,6 +209,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind, "INCOMPATIBLE", "POPULATED_KP_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind && !shipmentShape =>
                 new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_NATIVE_RANGES_NOT_VERIFIED", true),
+            _ when capability.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind && !shipmentShape =>
+                new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_ADDITION_NATIVE_RANGES_NOT_VERIFIED", true),
             _ when capability.Kind == SqlCarActiveCommand.PersonFixtureKind && !personShape =>
                 new(capability.Kind, "INCOMPATIBLE", "PERSON_ACTIVE_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)

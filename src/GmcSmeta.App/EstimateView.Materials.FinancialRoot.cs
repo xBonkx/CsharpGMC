@@ -325,9 +325,9 @@ public partial class EstimateView
             var queued=TryQueueFinancialRootIdentityText(row,source.Id,"Материалы: "+row.Name,field,input,plan.Financial,identity,Owns,
                 prepared=>Admitting()?BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""):null,
                 editorCurrent:sameSingleton?Admitting:null);
-            // Do not turn a rejected Same destination into the generic
-            // standalone label writer (which does not own its grouping).
-            return sameSingleton ? queued??false : queued;
+            // A merge changes membership. Only the exact idle estimate
+            // selector can own that regrouping, never a generic scalar.
+            return sameSingleton && queued is null && MaterialsEstimateLabel(row,field,editor.Cursor) is null ? false : queued;
         }
         // Materials has historically treated an empty quantity edit as zero.
         var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;

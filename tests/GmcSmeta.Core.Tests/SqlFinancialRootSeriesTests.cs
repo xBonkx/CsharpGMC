@@ -1765,6 +1765,27 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Fact]
+    public void SummaryIndependentRetainedQuantitiesReserveBeforePreparationAndKeepFormula()
+    {
+        var (opening,operands)=Basis();
+        var basis=opening with {EstimateCells=false,IndependentCompanyQuantities=new HashSet<long>()};
+        foreach(long id in new[]{3L,4L})operands[id]=operands[id] with {Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.False(series.TryProject(basis,3,"qty","=1+2",null,out _));
+        Assert.True(series.TryProjectSummaryQuantity(basis,3,"=1+2",out var a));
+        Assert.True(series.TryProjectSummaryQuantity(basis,4,"9",out var b));
+        Assert.True(series.TryProjectSummaryQuantity(basis,3,"10",out var repeat));
+        Assert.False(series.ReservationScope(basis,a)!.ConflictsWith(series.ReservationScope(basis,b)!));
+        Assert.True(series.ReservationScope(basis,a)!.ConflictsWith(series.ReservationScope(basis,repeat)!));
+        var session=Guid.NewGuid();
+        var first=series.Prepare(basis,a,Guid.NewGuid(),session);
+        var second=series.Prepare(basis,b,Guid.NewGuid(),session,first,Confirm(first));
+        Assert.Equal(V(3d),second.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(V(9d),second.ExpectedGraph.Cells[P(4,"qty")]);
+        Assert.Equal(a.After.Plan.Formulas,second.ExpectedGraph.Cells[P(3,"formulas")]);
+    }
+
+    [Fact]
     public void PreAckReservationsUseNativeOperandInsteadOfAnIntermediateGraphOverlay()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -1772,13 +1793,13 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlFinancialGraphCommand.FinancialRootSeries.cs"));
         var preview=source.Split("private bool TryProjectCore(")[1].Split("internal bool OwnsReservation(")[0];
-        Assert.Contains("AddressedFinancialRoot.ProjectOperand(row,amount,next.Formulas)",preview);
+        Assert.Contains("AddressedFinancialRoot.ProjectOperand(row,amount,next.Formulas,priceFormulaKey,allowPlanClear:materialsPlan)",preview);
         Assert.DoesNotContain("ProjectCell(",preview);Assert.DoesNotContain("ProjectCells(",preview);
         Assert.DoesNotContain("ProjectedGraph",source);
         // CPU/SQL preparation is still required to prove the actual complete
         // confirmed graph and exact physical postimage before dispatch.
-        Assert.Contains("AddressedFinancialRoot.MatchesGraph(current,row)",source);
-        Assert.Contains("SameFinancialRootOperands(proof.Advance(command.ExpectedGraph).Row,reservation.After)",source);
+        Assert.Contains("AddressedFinancialRoot.MatchesGraph(current,row,allowSaleFact:field is \"price\" or \"work_price\")",source);
+        Assert.Contains("SameFinancialRootOperands(proof.Advance(command.ExpectedGraph).Row,reservation.After,requireWorkPrice:field==\"work_price\")",source);
     }
 
     [Theory]

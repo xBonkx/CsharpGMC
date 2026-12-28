@@ -338,7 +338,7 @@ public sealed class ShipmentOwnedCommandTests
     }
 
     [Fact]
-    public void ScopedPaneRoutesOnlyReviewedHeaderAndExplicitDraftRemoval()
+    public void ScopedPaneRoutesOnlyReviewedHeaderAndExplicitDraftMembership()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ShipmentsPane.ScopedWrites.cs")))
@@ -359,6 +359,16 @@ public sealed class ShipmentOwnedCommandTests
         Assert.Contains("ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent)", scoped);
         Assert.Contains("VerifyScopedShipmentReadback(scopedPending, snapshot)", loading);
         Assert.Contains("AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;", scoped);
+        Assert.Contains("AddRowsButton.IsEnabled=CanStartScopedWrite && ReadAdmissionCurrent",scoped);
+        Assert.Contains("TryCaptureScopedDraftAddition(current,obj,out _)",scoped);
+        Assert.Contains("obj.DraftAdditionRangesReady",scoped);
+        Assert.Contains("LinesGrid.SelectedCells.Count==0",scoped);
+        Assert.Contains("!row.InShipment && row.WriteEvidence is { Line:null }",scoped);
+        Assert.Contains("if (_scopedNonce is not null) { await AddScopedDraftRowsAsync(); return; }",pane);
+        Assert.Contains("PrepareOwnedShipmentAddRowsAsync",scoped);
+        Assert.Contains("addition!.HydrateConfirmedAsync",scoped);
+        Assert.Contains("added.MatchesReadback(snapshot.Object.Shipments,snapshot.PrintLines",scoped);
+        Assert.Contains("DraftAdditionRangesReady=SqlShipmentDraftAdditionRanges.RequiredAdaptersEnabled",loading);
         Assert.Contains("RemoveRowsButton.IsEnabled = ScopedCanRemoveDraftRows(current, obj);", scoped);
         Assert.Contains("if (_scopedNonce is not null) { await RemoveScopedDraftRowsAsync(); return; }", pane);
         Assert.Contains("PrepareOwnedShipmentRemoveRowsAsync", scoped);

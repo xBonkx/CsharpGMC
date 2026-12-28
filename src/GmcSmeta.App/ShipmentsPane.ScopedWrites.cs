@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -42,6 +43,46 @@ public partial class ShipmentsPane
         ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
         ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind);
 
+    private static bool ScopedCanAddDraftRows(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj) =>
+        !current.Fixed && current.Lines is >=0 and <SqlServerShipments.MaxOwnedDraftAdditionLines &&
+        obj.DraftAdditionRangesReady && ScopedKindEnabled(obj,SqlServerShipments.OwnedShipmentAddRows.FixtureKind) &&
+        ScopedKindEnabled(obj,SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind) &&
+        ScopedKindEnabled(obj,SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
+        ScopedKindEnabled(obj,SqlServerShipments.OwnedShipmentDelete.FixtureKind);
+
+    private bool TryCaptureScopedDraftAddition(SqlServerShipments.ShipmentInfo current,ObjectSnapshot obj,
+        out ShipmentPreviewRow[] selected)
+    {
+        selected=[];
+        if(!ScopedCanAddDraftRows(current,obj) || _shipmentId!=current.Id ||
+            !ReferenceEquals(obj.Cursor,_scopedShipmentCursor) ||
+            _scopedPublishedPrintLines is not { } lines || lines.Count!=current.Lines ||
+            lines.Any(line=>line.LineId<=0 || line.PositionId<=0 || line.ContractId<=0 || line.SystemId<=0 ||
+                line.QuantityBits is null || line.Kind is not ("main" or "dop")) ||
+            lines.Select(line=>line.LineId).Distinct().Count()!=lines.Count ||
+            lines.Select(line=>line.PositionId).Distinct().Count()!=lines.Count || HeaderDirty())return false;
+        // Bound cell enumeration before projecting the exact distinct row scope.
+        // The large/full filtered selection is not permission to insert anything.
+        var maximum=Math.Min(SqlServerShipments.MaxOwnedDraftAdditionSelection,
+            SqlServerShipments.MaxOwnedDraftAdditionLines-current.Lines);
+        if(LinesGrid.SelectedCells.Count==0 || LinesGrid.SelectedCells.Count>maximum*LinesGrid.Columns.Count)return false;
+        var rows=GridSelectionScope.Rows(LinesGrid);
+        if(rows.Length is 0 || rows.Length>maximum)return false;
+        selected=rows.OfType<ShipmentPreviewRow>().ToArray();
+        return selected.Length==rows.Length && selected.Select(row=>row.PositionId).Distinct().Count()==selected.Length &&
+            selected.All(row=>!row.InShipment && row.WriteEvidence is { Line:null } evidence &&
+                evidence.Candidate.PositionId==row.PositionId && evidence.Candidate.ContractId==row.ContractId &&
+                evidence.Candidate.SystemId==row.SystemId && !string.IsNullOrEmpty(evidence.Candidate.Name) && row.Suggested>0.000001m &&
+                ShipmentQuantityPolicy.IsValidEdit(row.Suggested) && CurrentShipmentSourceRow(row));
+    }
+
+    private void RefreshScopedDraftAddButton()
+    {
+        if(_scopedNonce is null)return;
+        AddRowsButton.IsEnabled=CanStartScopedWrite && ReadAdmissionCurrent && Current is { } current && _objectSnapshot is { } obj &&
+            TryCaptureScopedDraftAddition(current,obj,out _);
+    }
+
     private void ApplyScopedShipmentPermissions(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj)
     {
         if (_scopedNonce is null) return;
@@ -54,7 +95,8 @@ public partial class ShipmentsPane
         FinishFixedButton.Visibility = IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
         DeleteShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind) &&
             !current.Fixed;
-        // Explicit native draft removal opt-in; add/stock/quantity and fixation are still unavailable.
+        // Selected draft additions are admitted only after the current native snapshot
+        // and exact cell selection are published. Stock/quantity/fix remain disabled.
         AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;
         RemoveRowsButton.IsEnabled = ScopedCanRemoveDraftRows(current, obj);
         QtyColumn.IsReadOnly = true;
@@ -123,6 +165,7 @@ public partial class ShipmentsPane
             _building = false;
             _quantityBusy = false;
             IsEnabled = ReadAdmissionCurrent;
+            RefreshScopedDraftAddButton();
             if (attachment != _attachmentGeneration ||
                 visit != _receiptVisibilityGeneration && _shipmentReadback is not null)
                 ResumeShipmentReadIfNeeded();
@@ -172,6 +215,29 @@ public partial class ShipmentsPane
                 _objectId, cursor, current, visibleLines, operation, _scopedShipmentSession);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }, current.Id, "Ведомость удалена.");
+    }
+
+    private async Task AddScopedDraftRowsAsync()
+    {
+        if(!CanStartScopedWrite || !ReadAdmissionCurrent || !RequireSavedHeader() || Current is not { Fixed:false } current ||
+            _scopedNonce is not { } nonce || _objectSnapshot is not { Cursor:{IsPartial:false} cursor } basis ||
+            !ScopedCanAddDraftRows(current,basis) || _scopedPublishedPrintLines is not { } visibleLines ||
+            !TryCaptureScopedDraftAddition(current,basis,out var selected) || !CurrentShipmentSelection(selected))return;
+        var evidence=selected.Select(row=>row.WriteEvidence!).ToArray();
+        bool CurrentTarget()=>Equals(Current,current) && ReferenceEquals(basis,_objectSnapshot) &&
+            ReferenceEquals(visibleLines,_scopedPublishedPrintLines) && ReferenceEquals(cursor,_scopedShipmentCursor) &&
+            !HeaderDirty() && CurrentShipmentSelection(selected);
+        if(!CurrentTarget())return;
+        var operation=Guid.NewGuid();
+        // As with the legacy explicitly selected command there is no all-rows
+        // fallback or additional confirmation. The native prepare/terminal proof
+        // must agree with this frozen selection and its displayed quantities.
+        await RunScopedShipmentPrepareAsync(async ()=>
+        {
+            var command=await SqlServerShipments.PrepareOwnedShipmentAddRowsAsync(_connectionString,nonce,
+                _objectId,cursor,current,visibleLines,evidence,operation,_scopedShipmentSession);
+            return SqlWriteExecutor.Prepare(command.Intent,command);
+        },current.Id,$"Добавлено {selected.Length} строк, количества сохранены.",CurrentTarget);
     }
 
     private async Task RemoveScopedDraftRowsAsync()
@@ -276,15 +342,19 @@ public partial class ShipmentsPane
         var confirmed = pending with { Result = result };
         _pendingScopedShipment = confirmed;
         long? createdId = null;
-        if (confirmed.Command.Adapter is SqlServerShipments.OwnedShipmentCreate create)
+        var create=confirmed.Command.Adapter as SqlServerShipments.OwnedShipmentCreate;
+        var addition=confirmed.Command.Adapter as SqlServerShipments.OwnedShipmentAddRows;
+        if (create is not null || addition is not null)
         {
             try
             {
-                var hydrated = await create.HydrateConfirmedAsync(_connectionString, _scopedShipmentSession, result);
+                var hydrated = create is not null
+                    ? await create.HydrateConfirmedAsync(_connectionString, _scopedShipmentSession, result)
+                    : await addition!.HydrateConfirmedAsync(_connectionString,_scopedShipmentSession,result);
                 if (!ReferenceEquals(_pendingScopedShipment, confirmed)) return;
                 confirmed = confirmed with { Result = hydrated };
                 _pendingScopedShipment = confirmed;
-                createdId = create.ConfirmedId(_scopedShipmentSession, hydrated);
+                if(create is not null)createdId = create.ConfirmedId(_scopedShipmentSession, hydrated);
             }
             catch (Exception ex)
             {
@@ -348,6 +418,7 @@ public partial class ShipmentsPane
             _building = false;
             _quantityBusy = false;
             IsEnabled = ReadAdmissionCurrent;
+            RefreshScopedDraftAddButton();
             if (attachment != _attachmentGeneration ||
                 visit != _receiptVisibilityGeneration && _shipmentReadback is not null)
                 ResumeShipmentReadIfNeeded();
@@ -367,6 +438,9 @@ public partial class ShipmentsPane
         if (adapter is SqlServerShipments.OwnedShipmentRemoveRows removed)
             return snapshot.ShipmentId == pending.TargetShipmentId &&
                 removed.MatchesReadback(snapshot.Object.Shipments, snapshot.PrintLines, _scopedShipmentSession, result);
+        if (adapter is SqlServerShipments.OwnedShipmentAddRows added)
+            return snapshot.ShipmentId == pending.TargetShipmentId &&
+                added.MatchesReadback(snapshot.Object.Shipments,snapshot.PrintLines,_scopedShipmentSession,result);
         return false;
     }
 }

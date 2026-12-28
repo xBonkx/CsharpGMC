@@ -120,6 +120,23 @@ public static partial class SqlServerTrash
             cursor.TrackingStartVersion,cursor.JournalTableObjectId) };
     }
 
+    // Use the original NVARCHAR bytes, never a parse/reserialize, for both kinds.
+    private static (KpReceiptMarker Marker,string Source) ReadLifecycleMarker(JsonElement snapshot,
+        string name,JsonElement markerJson,Guid epoch)
+    {
+        var marker=markerJson.Deserialize<KpReceiptMarker>(JsonOptions);
+        if (marker is null || marker.Operation==Guid.Empty || marker.Session==Guid.Empty || marker.Epoch!=epoch ||
+            markerJson.GetRawText()!=JsonSerializer.Serialize(marker,JsonOptions))
+            throw new SqlWriteDependencyException("Изменилось основание или поколение переноса КП.");
+        string raw=snapshot.GetRawText(), suffix=",\""+name+"\":"+markerJson.GetRawText()+"}";
+        if (!raw.EndsWith(suffix,StringComparison.Ordinal))
+            throw new InvalidDataException("Нарушена точная форма квитанции КП.");
+        return (marker,raw[..^suffix.Length]+"}");
+    }
+
+    private static string NativeTrashPayloadDigest(string raw) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(raw)));
+
     // A marker merely names the original immutable typed delete receipt. The
     // exact raw pre-marker snapshot must reconstruct that request fingerprint;
     // a generic or changed trash row never authorizes procurement restoration.
@@ -133,18 +150,12 @@ public static partial class SqlServerTrash
         string name=legacyArea ? TrashRestoreSafety.LegacyAreaKpMarker : TrashRestoreSafety.ProcurementKpMarker;
         if (entry.Kind!="contract" || entry.Id<=0 || !snapshot.TryGetProperty(name,out var markerJson))
             throw new InvalidDataException("Не найдено точное основание восстановления КП.");
-        var marker=markerJson.Deserialize<KpReceiptMarker>(JsonOptions);
-        if (marker is null || marker.Operation==Guid.Empty || marker.Session==Guid.Empty || marker.Epoch!=epoch ||
-            markerJson.GetRawText()!=JsonSerializer.Serialize(marker,JsonOptions))
-            throw new SqlWriteDependencyException("Изменилось основание или поколение переноса КП.");
+        var (marker,source)=ReadLifecycleMarker(snapshot,name,markerJson,epoch);
         var root=snapshot.GetProperty("contracts")[0];
         long document=root.GetProperty("id").GetInt64(), owner=root.GetProperty("object_id").GetInt64();
         var rows=RequirePopulatedKpPayload(snapshot,document,owner,withProcurement:!legacyArea,marked:true,legacyArea:legacyArea);
         if (entry.Rows!=rows.Positions.LongLength) throw new InvalidDataException("Изменилось число позиций корзины.");
-        string raw=snapshot.GetRawText(), suffix=",\""+name+"\":"+markerJson.GetRawText()+"}";
-        if (!raw.EndsWith(suffix,StringComparison.Ordinal))
-            throw new InvalidDataException("Нарушена точная форма квитанции КП.");
-        var digest=Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(raw[..^suffix.Length]+"}")));
+        var digest=NativeTrashPayloadDigest(source);
         var cursor=new SqlWriteFeedCursor(marker.Epoch,marker.Version,marker.TrackingStartVersion,marker.JournalTableObjectId);
         var original=new SqlServerWorkspace.SqlEmptyKpTrashCommand.Original(cursor,document,owner,entry.Title,entry.ObjectName,digest)
         { Sections=rows.Systems.Length,Positions=rows.Positions.Length,ProcurementCount=rows.Procurement.Length,HasLegacyArea=legacyArea };
@@ -181,7 +192,7 @@ public static partial class SqlServerTrash
     // dbo.trash.data is native NVARCHAR. Use the same exact bytes as the
     // standard restoration reader; do not hash a reserialized parsed document.
     internal static string EmptyKpPayloadDigest(Dictionary<string, object?> dump) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(JsonSerializer.Serialize(dump, JsonOptions))));
+        NativeTrashPayloadDigest(JsonSerializer.Serialize(dump, JsonOptions));
 
     internal static long KeepEmptyKpPayload(SqlConnection conn, SqlTransaction tx, long document, long owner,
         string title, string objectName, Dictionary<string, object?> dump)

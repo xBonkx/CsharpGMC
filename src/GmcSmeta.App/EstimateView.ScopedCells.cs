@@ -115,6 +115,9 @@ public partial class EstimateView
         internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
         internal CostGroupLane? GroupLane { get; set; }
+        // The group has reserved the existing Preparation tail. The scalar
+        // still owns its writer until the real prepared prefix can transfer.
+        internal Task? PromotingScalarPreparation {get;set;}
         internal CostGroupLane? SummaryGroupLane => GroupLane is { Mode:"summary" } lane ? lane : null;
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;

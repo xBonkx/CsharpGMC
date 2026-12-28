@@ -49,7 +49,8 @@ public sealed class SqlSystemAuxiliaryMetadataTests
         Assert.Contains("if(letters) SqlServerTrash.RequireNoIncomingCopyLetterOwners(conn,tx,map.TargetId);",undo);
         var dependency=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/TrashExternalDependencies.cs");
         Assert.Contains("ExternalDependencyTables.Where(t=>t.Name is \"gmc_letters\" or \"gmc_letter_history\")",dependency);
-        Assert.Contains("referenced = scope.MatchesPayload(reader.GetString(table.PayloadIndex));",dependency);
+        Assert.Contains("referenced = MatchExternalTrashPayload(scope,reader.GetString(table.PayloadIndex),typedDependency);",dependency);
+        Assert.Contains("try { return scope.MatchesPayload(payload); }",dependency);
         Assert.Contains("if (referenced)",dependency);
         Assert.Contains("auxiliary.tbl=t.name COLLATE Latin1_General_100_BIN2",system);
         Assert.Contains("auxiliary.shape=HASHBYTES('SHA2_256'",system);

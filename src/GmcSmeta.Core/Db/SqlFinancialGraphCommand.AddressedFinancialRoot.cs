@@ -154,7 +154,8 @@ internal sealed partial class SqlFinancialGraphCommand
             if(amount is null || formula is null || Amount is not { } native || !amount.Expected.Equals(native) ||
                 !formula.Expected.Equals(row.Plan.Formulas) ||
                 sameSourceQuantity is {} sourceMap &&
-                    (!formula.Expected.Equals(sourceMap.Row.Formulas) || !formula.Desired.Equals(sourceMap.Row.Formulas)))return false;
+                    !(formula.Expected.Equals(sourceMap.Row.Formulas) && formula.Desired.Equals(sourceMap.AfterFormulas) ||
+                      inverse && formula.Expected.Equals(sourceMap.AfterFormulas) && formula.Desired.Equals(sourceMap.Row.Formulas)))return false;
             if(ExactRateKey)
                 return SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,changes) &&
                     (inverse || (amount.Desired.Value is double || materialsRateFormula && rootField=="purchase_price" &&
@@ -165,9 +166,18 @@ internal sealed partial class SqlFinancialGraphCommand
                 return formula.Desired.Equals(row.Plan.Formulas) && SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,amount);
             // Exact inverse is constructed only from the confirmed previous
             // command. It may restore the original raw bytes, not a normalized map.
-            return SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,changes) &&
-                (inverse || amount.Desired.Value is double && formula.Desired.Equals(SqlFormulaKeyEvidence.Patch(
-                    formula.Expected,"qty",SqlFormulaKeyEvidence.Read(formula.Expected,"qty"),SqlWriteValue.From(null))));
+            if(!SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,changes))return false;
+            if(inverse)return true;
+            if(amount.Desired.Value is not double)return false;
+            var desiredKey=SqlFormulaKeyEvidence.Read(formula.Desired,"qty");
+            if(desiredKey.Value is string)
+            {
+                if(original.EstimateCells)return false;
+                var verified=PrepareQuantity(native,formula.Expected,SqlScopedNumericCell.DisplayEvidence(amount.Desired,desiredKey));
+                return verified.Price.Equals(amount.Desired) && verified.Formulas.Equals(formula.Desired);
+            }
+            return formula.Desired.Equals(SqlFormulaKeyEvidence.Patch(formula.Expected,"qty",
+                SqlFormulaKeyEvidence.Read(formula.Expected,"qty"),SqlWriteValue.From(null)));
         }
 
         internal IEnumerable<SqlWriteExpectation> Dependencies(IReadOnlySet<SqlWriteTarget> writes)

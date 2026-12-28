@@ -126,6 +126,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlServerShipments.OwnedShipmentRemoveRows shipmentRemoval ||
              !ReferenceEquals(shipmentRemoval.Intent,intent) || shipmentRemoval.FixtureNonce!=prepared.FixtureNonce))
             throw new InvalidOperationException("The exact registered draft removal command is required.");
+        if (intent.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind &&
+            (adapter is not SqlServerShipments.OwnedShipmentAddRows shipmentAddition ||
+             !ReferenceEquals(shipmentAddition.Intent,intent) || shipmentAddition.FixtureNonce!=prepared.FixtureNonce))
+            throw new InvalidOperationException("The exact registered draft addition command is required.");
         if (intent.Kind == SqlCatalogRenameCommand.FixtureKind &&
             (adapter is not SqlCatalogRenameCommand catalog || catalog.FixtureNonce != prepared.FixtureNonce ||
              catalog.Intent.RequestFingerprint != intent.RequestFingerprint))
@@ -236,6 +240,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(objectArchive.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlKpArchiveCommand kpArchive)
                 return (SqlWriteJournalResult.Recorded(kpArchive.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlEmptyObjectTrashCommand emptyObjectTrash)
+                return (SqlWriteJournalResult.Recorded(emptyObjectTrash.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlServerWorkspace.SqlEmptyKpTrashCommand emptyKpTrash)
                 return (SqlWriteJournalResult.Recorded(emptyKpTrash.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlKsSitePartCommand part)
@@ -359,6 +365,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(shipmentHeader.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerShipments.OwnedShipmentRemoveRows shipmentRemoveRows)
                 return (SqlWriteJournalResult.Recorded(shipmentRemoveRows.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerShipments.OwnedShipmentAddRows shipmentAddRows)
+                return (SqlWriteJournalResult.Recorded(shipmentAddRows.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPositionOrderCommand { RequiresTerminalJournalProof:true } positionOrder)
                 return (SqlWriteJournalResult.Recorded(positionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
             SqlWriteReceipt receipt;

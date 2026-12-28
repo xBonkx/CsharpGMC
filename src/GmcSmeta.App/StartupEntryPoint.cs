@@ -146,6 +146,13 @@ internal static class StartupEntryPoint
                 .ReadForRuntimeAsync(connectionString, deployment, epoch, timeout.Token,contractVersion).GetAwaiter().GetResult();
             return RunApplication(lease);
         }
+        catch (SqlRuntimeClientAccess.AccessException)
+        {
+            MessageBox.Show("Не удалось подтвердить права SQL для S-01. Попросите администратора проверить " +
+                "настройку автоматической выдачи прав, членство в роли gmc_s01_client и явные запреты доступа.",
+                "ГМЦ-Смета — доступ к базе", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return 1;
+        }
         catch (Exception ex)
         {
             // Never disclose credentials or raw server text; no legacy retry.

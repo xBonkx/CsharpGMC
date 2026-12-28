@@ -20,6 +20,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         internal SqlServerTrash.EmptyFolderRestoreProof? EmptyFolder { get; init; }
         internal int ProcurementCount { get; init; }
         internal bool HasLegacyArea { get; init; }
+        internal bool HasProtectedEmptyObject { get; init; }
     }
 
     private readonly Original original;
@@ -32,7 +33,10 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         if (!Guid.TryParseExact(nonce, "N", out _) || original.Epoch == Guid.Empty ||
             original.Entry.Id <= 0 || original.Entry.Kind is not ("object" or "contract") ||
             original.ObjectId <= 0 || original.RootId <= 0 || original.ProcurementCount<0 ||
-            (original.ProcurementCount>0 || original.HasLegacyArea) && !original.RequiresProtectedIdentity ||
+            (original.ProcurementCount>0 || original.HasLegacyArea || original.HasProtectedEmptyObject) && !original.RequiresProtectedIdentity ||
+            original.HasProtectedEmptyObject && (original.Entry.Kind!="object" || original.ObjectId!=original.RootId ||
+                original.EmptyFolder is null || original.FolderMode is null || original.DestinationExists ||
+                original.Contracts.Length!=0 || original.Agreements.Length!=0 || original.LinkedContracts.Length!=0) ||
             original.HasLegacyArea && original.ProcurementCount>0 || string.IsNullOrWhiteSpace(original.Digest))
             throw new ArgumentException("Exact owned standalone restoration original required.");
         FixtureNonce = nonce;
@@ -53,6 +57,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
             SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Trash, original.Entry.Id, "restore_original"), SqlWriteLockMode.Shared)
         };
+        if (original.HasProtectedEmptyObject)
+            requests.Add(new(new(SqlWriteEntity.Object,original.ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive));
         foreach (var id in original.Contracts.Concat(original.LinkedContracts).Distinct())
             foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
                 requests.Add(new(new(SqlWriteEntity.Contract, id, role), SqlWriteLockMode.Exclusive));
@@ -72,6 +78,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             value.Entry.Id, value.Digest, value.Epoch, value.ObjectId, value.RootId,
             value.DestinationExists, value.Contracts, value.Agreements, value.LinkedContracts
         });
+        if (value.HasProtectedEmptyObject)
+            return SqlActSignatureCommand.Digest(new { Ordinary=ordinary,ProtectedRestorePair=true,EmptyObject=true });
         if (value.HasLegacyArea)
             return SqlActSignatureCommand.Digest(new { Ordinary=ordinary,ProtectedRestorePair=true,LegacyArea=true });
         if (value.ProcurementCount>0)
@@ -82,10 +90,12 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     }
 
     private static Original Read(SqlConnection conn, SqlTransaction tx, SqlServerTrash.StageRestoreRecord record,
-        Guid epoch, string nonce, bool forWrite, CancellationToken token)
+        Guid epoch, string nonce, bool forWrite, CancellationToken token, SqlServerTrash.VerifiedEmptyObject? confirmedEmptyObject=null)
     {
         var entry = record.Entry;
-        var root = record.Document.RootElement;
+        var marked = record.Document.RootElement.TryGetProperty(SqlServerTrash.EmptyObjectMarker,out _);
+        using var verified=marked && confirmedEmptyObject is null ? SqlServerTrash.OpenConfirmedEmptyObject(conn,tx,record,nonce,epoch,forWrite,token) : null;
+        var root = ((verified ?? confirmedEmptyObject)?.Document ?? record.Document).RootElement;
         var procurementCount=0;
         bool legacyArea=root.TryGetProperty(TrashRestoreSafety.LegacyAreaKpMarker,out _);
         if (legacyArea || root.TryGetProperty(TrashRestoreSafety.ProcurementKpMarker,out _))
@@ -121,7 +131,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             FolderMode: mode)
         {
             EmptyFolder = mode is null ? null : SqlServerTrash.EmptyFolderRestoreProof.FromSnapshot(conn, tx, root),
-            ProcurementCount=procurementCount,HasLegacyArea=legacyArea
+            ProcurementCount=procurementCount,HasLegacyArea=legacyArea,HasProtectedEmptyObject=marked
         };
     }
 
@@ -201,6 +211,16 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         reader.Close();
         original.FolderMode?.RequireCurrent(conn, tx, actual.ObjectId, token);
         original.EmptyFolder?.RequireRestored(conn, tx, actual.ObjectId, token);
+        if(original.HasProtectedEmptyObject)
+        {
+            // New identity and old source must both remain unreferenced. An
+            // optional semantic link or old mode is not represented by an FK.
+            bool locked=tx.IsolationLevel==IsolationLevel.ReadCommitted;
+            SqlEmptyFolderTrashRanges.Require(conn,tx,token);
+            SqlServerTrash.RequireEmptyObjectRetired(conn,tx,original.ObjectId,locked,token);
+            SqlEmptyFolderTrashRanges.RequireState(conn,tx,actual.ObjectId,locked,present:true,token);
+            SqlServerTrash.RequireNoExternalFolderRefs(conn,tx,actual.ObjectId);
+        }
         if (original.LinkedContracts.Length != 0)
         {
             // The common restore transaction repaired exactly these detached
@@ -316,13 +336,17 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, original.Entry.Id, forWrite: true, allowObject: true);
-        var current = Read(conn, tx, record, original.Epoch, FixtureNonce, true, default) with
+        using var empty=original.HasProtectedEmptyObject ? SqlServerTrash.OpenConfirmedEmptyObject(conn,tx,record,
+            FixtureNonce,original.Epoch,true,default) : null;
+        var current = Read(conn, tx, record, original.Epoch, FixtureNonce, true, default, empty) with
             { RequiresProtectedIdentity = original.RequiresProtectedIdentity };
         if (Fingerprint(current) != Fingerprint(original) || current.FolderMode != original.FolderMode ||
             (current.EmptyFolder is null) != (original.EmptyFolder is null))
             throw new SqlWriteDependencyException("Корзина или объект назначения изменились после подтверждения.");
         SqlWriteReceipt? receipt = null;
         NativeRestoreIdentity expected = default;
+        // Old snapshots follow the unchanged generic path. A marked one reaches
+        // it only with the verified original envelope, never by ignoring a marker.
         var restored = SqlServerTrash.RestoreCore(conn, tx, record,
             original.Entry.Kind == "contract" && original.DestinationExists ? original.ObjectId : null, intent.OperationId,
             recordStandalone: (root, owner, audit) =>
@@ -333,7 +357,12 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
                     GeneratedIdentity = original.RequiresProtectedIdentity ? expected.Encode(intent, FixtureNonce) : null
                 };
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            },procurementRestore:original.ProcurementCount>0,legacyAreaRestore:original.HasLegacyArea);
+            },procurementRestore:original.ProcurementCount>0,legacyAreaRestore:original.HasLegacyArea,confirmedFolder:empty);
+        if(original.HasProtectedEmptyObject)
+        {
+            using var sourceAfter=SqlServerTrash.OpenConfirmedEmptyObject(conn,tx,record,FixtureNonce,
+                original.Epoch,true,default);
+        }
         if (original.ProcurementCount>0 || original.HasLegacyArea)
             _=SqlServerTrash.RequireReviewedKpTrashReceipt(conn,tx,record,FixtureNonce,original.Epoch,true,default,original.HasLegacyArea);
         if (receipt is null || restored.Kind != original.Entry.Kind || restored.Id != expected.RootId ||

@@ -545,7 +545,7 @@ public partial class EstimateView
             }
             if(row is MaterialsRow sameMaterial && _materialsMode=="same")
             {
-                if(!MaterialsSingletonLabelDestinationCurrent(sameMaterial,source,id,field,text))return false;
+                if(!MaterialsSingletonLabelDestinationCurrent(sameMaterial,source,id,field,text))return _scopedCellBurst is null?null:false;
                 var capturedEditor=editorCurrent;
                 editorCurrent=()=>capturedEditor?.Invoke()!=false && MaterialsSingletonLabelDestinationCurrent(sameMaterial,source,id,field,text);
             }

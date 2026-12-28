@@ -26,6 +26,8 @@ internal static class Program
         }
         return OwnedS01TabChecks.Run();
 #else
+        if (args is ["--final-qa-empty-object-trash-stale-check",var staleFolderManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(staleFolderManifest,stale:true);
+        if (args is ["--final-qa-empty-object-trash-check",var folderTrashManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(folderTrashManifest);
         if (args is ["--contract-lock-progress-check"]) { var app=CreateApplication(); try { ContractLockProgressChecks.Run(); } finally { app.Shutdown(); } return 0; }
         if (args is ["--excel-replacement-progress-check"]) { var app=CreateApplication(); try { ExcelReplacementProgressChecks.Run(); return 0; } finally { app.Shutdown(); } }
         if (args is ["--scoped-smr-mode-footer-check"]) { var app=CreateApplication(); try { ScopedSmrModeFooterChecks.Run(); return 0; } finally { app.Shutdown(); } }
@@ -259,6 +261,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--materials-same-label-check"])
+        {
+            var app = CreateApplication();
+            try { GridEditInteraction.Install(); MaterialsScopedEnterChecks.RunSameLabels(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--summary-group-editor-owner-check"])
         {
             var app = CreateApplication();
@@ -299,6 +308,7 @@ internal static class Program
         if (args is ["--runtime-addressed-linked-sale-effect-check"]) return RuntimeAddressedLinkedSaleEffectChecks.Run();
         if (args is ["--runtime-financial-root-series-concurrent-check"]) return RuntimeFinancialRootSeriesConcurrentChecks.Run();
         if (args is ["--runtime-empty-kp-create-ui-check"]) return RuntimeEmptyKpCreationUIChecks.Run();
+        if (args is ["--runtime-owned-shipment-add-check",var shipmentAddManifest]) return RuntimeOwnedShipmentRemovalChecks.Run(shipmentAddManifest,addition:true);
         if (args is ["--runtime-owned-shipment-removal-check",var shipmentRemovalManifest]) return RuntimeOwnedShipmentRemovalChecks.Run(shipmentRemovalManifest);
         if (args is ["--runtime-procurement-first-receipt-check",var firstReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.Run(firstReceiptManifest);
         if (args is ["--runtime-procurement-extra-create-check",var extraCreateManifest]) return RuntimeProcurementExtraCreateChecks.Run(extraCreateManifest);

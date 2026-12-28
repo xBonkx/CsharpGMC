@@ -218,13 +218,16 @@ public static partial class SqlServerWorkspace
         }
 
         internal static void RequireRestorableNativeColumns(SqlConnection conn,SqlTransaction tx,bool includeTree,
-            CancellationToken token=default)
+            CancellationToken token=default) => RequireRestorableNativeColumns(conn,tx,includeTree,false,token);
+
+        internal static void RequireRestorableNativeColumns(SqlConnection conn,SqlTransaction tx,bool includeTree,
+            bool folderOnly, CancellationToken token=default)
         {
             // The common restore inserts every native user column with a new
             // identity. Refuse non-insertable columns before offering a move.
             using var columns=new SqlCommand("""
                 SELECT COUNT(*) FROM sys.tables t WHERE t.schema_id=SCHEMA_ID(N'dbo')
-                    AND (t.name=N'contracts' OR (@tree=1 AND t.name IN(N'systems',N'positions')))
+                    AND ((@folder=1 AND t.name=N'objects') OR (@folder=0 AND (t.name=N'contracts' OR (@tree=1 AND t.name IN(N'systems',N'positions')))))
                     AND EXISTS(SELECT 1 FROM sys.identity_columns c WHERE c.object_id=t.object_id
                         AND c.name=N'id' AND c.user_type_id=c.system_type_id AND c.system_type_id=TYPE_ID(N'bigint')
                         AND c.increment_value=CONVERT(bigint,1))
@@ -234,6 +237,8 @@ public static partial class SqlServerWorkspace
                             N'decimal',N'numeric',N'money',N'smallmoney',N'date',N'datetime',N'datetime2',N'smalldatetime',
                             N'uniqueidentifier',N'varchar',N'nvarchar',N'char',N'nchar',N'text',N'ntext')));
                 """,conn,tx);
+            if (folderOnly && includeTree) throw new ArgumentException("Only a single empty folder is supported.");
+            columns.Parameters.Add("@folder",SqlDbType.Bit).Value=folderOnly;
             columns.Parameters.Add("@tree",SqlDbType.Bit).Value=includeTree;
             if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(columns,token))!=(includeTree?3:1))
                 throw new SqlWriteDependencyException("Не подтверждено восстановление полей заполненного КП.");

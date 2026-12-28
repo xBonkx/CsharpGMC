@@ -67,7 +67,7 @@ Windows Release: первичная общая сборка выявила C# 14
 
 <a id="s01-accept-a1017"></a>
 
-- [ ] **№A1017 Недостающие ключи каталога при повторном импорте новых разделов (№03) - CODE READY, live acceptance PARTIAL.** Целые новые разделы, ordinary root и прямые компоненты; отсутствующие ключи, в том числе повтор между семьями. Preview показывает число общих записей и что Undo их оставит. Проверенный уникальный key-gap + точное отсутствие перед записью; старый append actual OUTPUT и VerifyCreatedExcelCatalog после journal, полный native образ catalog IDs привязан к audit/receipt при удалении/повторе и чтении квитанции. Чужой новый ключ/переименование/двусмысленная метка отказывают; без удаления общего каталога или старой истории. Смешанные изменённые старые строки, неоднозначное ручное сопоставление остаются. 29.12 actual ordinary independent section/new key, unchanged row and retained catalog with own Undo/Redo passed [A2048](S1_COMPLETED.md#s01-accept-a2048). Actual multiple families/direct components/repeated shared key and exact own history also passed [A2049](S1_COMPLETED.md#s01-accept-a2049); actual distinct peer rename and native stale Redo refusal [A2052](S1_COMPLETED.md#s01-accept-a2052). Actual held confirmation with distinct peer creating the same previously absent key refused original Yes [A2053](S1_COMPLETED.md#s01-accept-a2053), exact J1/J2 only. Remaining delete/substitution/ambiguous raw spelling and real UI stale Redo/feed; no UI Redo submitted.
+- [ ] **№A1017 Недостающие ключи каталога при повторном импорте новых разделов (№03) - CODE READY, live acceptance PARTIAL.** Целые новые разделы, ordinary root и прямые компоненты; отсутствующие ключи, в том числе повтор между семьями. Preview показывает число общих записей и что Undo их оставит. Проверенный уникальный key-gap + точное отсутствие перед записью; старый append actual OUTPUT и VerifyCreatedExcelCatalog после journal, полный native образ catalog IDs привязан к audit/receipt при удалении/повторе и чтении квитанции. Чужой новый ключ/переименование/двусмысленная метка отказывают; без удаления общего каталога или старой истории. Смешанные изменённые старые строки, неоднозначное ручное сопоставление остаются. 29.12 actual ordinary independent section/new key, unchanged row and retained catalog with own Undo/Redo passed [A2048](S1_COMPLETED.md#s01-accept-a2048). Actual multiple families/direct components/repeated shared key and exact own history also passed [A2049](S1_COMPLETED.md#s01-accept-a2049); actual distinct peer rename and native stale Redo refusal [A2052](S1_COMPLETED.md#s01-accept-a2052). Actual held confirmation with distinct peer creating the same previously absent key refused original Yes [A2053](S1_COMPLETED.md#s01-accept-a2053), exact J1/J2 only. Actual ambiguous raw spellings refused with disabled Apply and exact native J1 [A2056](S1_COMPLETED.md#s01-accept-a2056). Remaining delete/substitution and real UI stale Redo/feed; no UI Redo submitted.
 
 Windows Release: первичная общая сборка выявила namespace синтетического теста, исправлено; итоговая сборка 17 предупреждений / 0 ошибок. Адресные xUnit 205/207 PASS, 0 пропусков. Два прежних source-сбоя (ColumnFitLayoutLifecycleSourceTests.HiddenTotalsDoNotPollOnUnrelatedLayoutAndVisibleGuardIsPreserved; ScopedEstimateHistorySourceTests.ToolbarAndShortcutsRequireOwnCurrentEpochAndRespectSignedNumericPolicy) воспроизведены на исходных src 1048a56 тем же бинарником. --summary-opening-stability-check PASS: 3300 строк, 0 tail invalidations, bounded fitting, stable selection без SQL; --tab-column-fit-check PASS (2500 строк/13 visible, scroll/edit/hidden); --materials-prewarm-check PASS. Живую проблему владелец сообщил на открытии; исправление подтверждено синтетикой, пользовательскую сборку не заменяли. Живая двухклиентская SQL/WPF, №785, полный прогон и релиз отдельно.
 
@@ -3030,9 +3030,9 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 <a id="s01-accept-a1855"></a>
 
-## A1855 — 06.2 — Полный native proof пустой папки — CODE READY (часть)
+## A1855 - 06.2 empty folder native proof - DONE
 
-- [ ] Existing prepare→оба подтверждения→KeepObject несёт точный full empty header/mode/composition digest; смена отменяет перенос. S‑01 standalone object restore после terminal/F5 сверяет все native header поля кроме generated ID, exact mode и отсутствие docs/agreements/access/issue/metal. Новый forward object→trash kind/admission/UI не подключён, не считать папку CODE DONE. Live на изолированной копии отдельно.
+See [A2057](S1_COMPLETED.md#s01-accept-a2057) and [A2058](S1_COMPLETED.md#s01-accept-a2058).
 
 <a id="s01-accept-a1856"></a>
 
@@ -3066,7 +3066,7 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 ## A1861 — 06.2 — Полный снимок при подтверждении удаления папки — CODE READY (preflight)
 
-- [ ] Existing prepare→double confirm→KeepObject сверяет digest полного уже проверенного trash payload и для непустой папки, не только ID документов. Изменение строки/реквизитов отменяет операцию; список ID повторно не читается. Полный native header пустой папки и прежние связанные/подписанные guards сохранены. Typed forward Object→Trash всё ещё отсутствует; восстановление архивных markers дочерних КП на новые ID не доказано. Новых запретов/обхода не введено.
+- [ ] Existing prepare→double confirm→KeepObject сверяет digest полного уже проверенного trash payload и для непустой папки, не только ID документов. Изменение строки/реквизитов отменяет операцию; список ID повторно не читается. Полный native header пустой папки и прежние связанные/подписанные guards сохранены. Typed forward Object→Trash всё ещё отсутствует; восстановление архивных markers дочерних КП на новые ID не доказано. Новых запретов/обхода не введено. Scope remaining: populated folder. Empty active folder forward/restore and stale confirmation passed [A2057](S1_COMPLETED.md#s01-accept-a2057), [A2058](S1_COMPLETED.md#s01-accept-a2058).
 
 
 <a id="s01-accept-a1862"></a>
@@ -3148,7 +3148,7 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 ## A1874 — 06.2 — Адресная выдача native-only архивных зависимостей — CODE READY (часть)
 
-- [ ] Общий TrashExternalDependencies для одного объекта: пять таблиц с единственной нативной ссылкой object_id, доказанный BIGINT → 0/1 выходная строка вместо передачи всех. При ином типе, нескольких объектах или JSON прежний decoder и HOLDLOCK, без утверждений о плане/lock count. Отложенные модули не менялись. Typed Object→Trash не готов: письма/история/часть ПТО содержат owner внутри JSON без адресного индекса или общего протокола защиты появления связи; нужны доказуемая защита от phantom reference и отдельная native receipt, а не повторные preflight улучшения.
+- [ ] Общий TrashExternalDependencies для одного объекта: пять таблиц с единственной нативной ссылкой object_id, доказанный BIGINT → 0/1 выходная строка вместо передачи всех. При ином типе, нескольких объектах или JSON прежний decoder и HOLDLOCK, без утверждений о плане/lock count. Отложенные модули не менялись. Typed Object→Trash не готов: письма/история/часть ПТО содержат owner внутри JSON без адресного индекса или общего протокола защиты появления связи; нужны доказуемая защита от phantom reference и отдельная native receipt, а не повторные preflight улучшения. Scope remaining: populated folder. Empty active folder forward/restore and stale confirmation passed [A2057](S1_COMPLETED.md#s01-accept-a2057), [A2058](S1_COMPLETED.md#s01-accept-a2058).
 
 
 <a id="s01-accept-a1875"></a>
@@ -3254,7 +3254,7 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 ## A1891 — 06.2 — Корзина: подтверждение всей записи Store и общий снимок заголовка — CODE READY (часть)
 
-- [ ] KeepObject берёт имя из точно проверенного native dump, SELECT name 1→0. Общий Store подтверждает один ID и все 7 полей после INSERT в том же SQL-пакете, включая бинарный текст/точный native timestamp. Real LocalDB trigger: неизменённая запись подтверждена, подмена каждого поля отдельно отклонена (8/8), savepoint rollback; интегрированный stage-trash Pilot 11/11 named PASS (5 сценариев продублированы runner). Typed Object→Trash и JSON range/owner/receipt остаются закрыты, меню не включено.
+- [ ] KeepObject берёт имя из точно проверенного native dump, SELECT name 1→0. Общий Store подтверждает один ID и все 7 полей после INSERT в том же SQL-пакете, включая бинарный текст/точный native timestamp. Real LocalDB trigger: неизменённая запись подтверждена, подмена каждого поля отдельно отклонена (8/8), savepoint rollback; интегрированный stage-trash Pilot 11/11 named PASS (5 сценариев продублированы runner). Typed Object→Trash и JSON range/owner/receipt остаются закрыты, меню не включено. Scope remaining: populated folder. Empty active folder forward/restore and stale confirmation passed [A2057](S1_COMPLETED.md#s01-accept-a2057), [A2058](S1_COMPLETED.md#s01-accept-a2058).
 
 <a id="s01-accept-a1892"></a>
 

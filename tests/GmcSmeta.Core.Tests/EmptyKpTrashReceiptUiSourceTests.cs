@@ -49,8 +49,9 @@ public sealed class EmptyKpTrashReceiptUiSourceTests
     {
         var move = Source("MainWindow.EmptyKpTrash.cs").ReplaceLineEndings("\n");
         Assert.Contains("long Visit, long Generation, object? Page, NavigationMode Mode", move);
-        var submit = move.IndexOf("if (ticket.HasQueueAdmission && _openDocumentId == doc.Id) ShowEmptyPage();", StringComparison.Ordinal);
-        var capture = move.IndexOf("if (ticket.HasQueueAdmission)\n                    pending = _emptyKpTrashPending = pending with", submit, StringComparison.Ordinal);
+        Assert.Contains("() => { if (_openDocumentId==doc.Id) ShowEmptyPage(); }", move);
+        var submit = move.IndexOf("if (ticket.HasQueueAdmission) onAdmission?.Invoke();", StringComparison.Ordinal);
+        var capture = move.IndexOf("if (ticket.HasQueueAdmission)\n                pending = _emptyKpTrashPending = pending with", submit, StringComparison.Ordinal);
         var awaitCompletion = move.IndexOf("ack = await completion;", capture, StringComparison.Ordinal);
         Assert.True(submit >= 0 && capture > submit && awaitCompletion > capture);
         var finish = move[move.IndexOf("private async Task FinishEmptyKpTrashAsync", StringComparison.Ordinal)..];

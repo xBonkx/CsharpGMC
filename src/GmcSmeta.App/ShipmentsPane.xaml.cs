@@ -174,6 +174,17 @@ public partial class ShipmentsPane : UserControl
         _scopedAdmission = scopedAdmission;
         _scopedLiveCursor = scopedLiveCursor;
         InitializeComponent();
+        if (_scopedNonce is not null)
+        {
+            AddRowsButton.IsEnabled=false;
+            AddRowsButton.Content="Добавить выбранные";
+            AddRowsButton.ToolTip="Только явно выбранные отсутствующие в черновике позиции (до 64).";
+            LinesGrid.SelectedCellsChanged += (_,_)=>RefreshScopedDraftAddButton();
+            NumberBox.TextChanged += (_,_)=>RefreshScopedDraftAddButton();
+            RecipientBox.TextChanged += (_,_)=>RefreshScopedDraftAddButton();
+            IssuedByBox.TextChanged += (_,_)=>RefreshScopedDraftAddButton();
+            DateBox.SelectedDateChanged += (_,_)=>RefreshScopedDraftAddButton();
+        }
         CaptionText.Text = $"Выдача на объект: {objectName}";
         Loaded += (_, _) =>
         {
@@ -346,7 +357,9 @@ public partial class ShipmentsPane : UserControl
         if (!CurrentBind()) return;
         UpdateShipmentSteps(current, scopedBindCurrent);
         if (!CurrentBind()) return;
-        FooterText.Text = _scopedNonce is not null ? (ScopedCanRemoveDraftRows(current, snapshot.Object)
+        FooterText.Text = _scopedNonce is not null ? (ScopedCanAddDraftRows(current,snapshot.Object)
+            ? "S-01: выберите отсутствующие строки для добавления или строки черновика для удаления."
+            : ScopedCanRemoveDraftRows(current, snapshot.Object)
             ? "S-01: из черновика можно убирать выбранные строки."
             : "S-01: доступны создание, удаление и изменение реквизитов ведомости.") :
             !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
@@ -758,6 +771,7 @@ public partial class ShipmentsPane : UserControl
             view.Refresh();
             if (HasShipmentGridEdit() || !ReferenceEquals(LinesGrid.ItemsSource, view)) return;
             RestoreGridState(state, view);
+            RefreshScopedDraftAddButton();
         }
     }
 
@@ -772,7 +786,11 @@ public partial class ShipmentsPane : UserControl
         SetStatus($"Выбрана система: {rows.Count} поз. Можно добавить или убрать выбранные строки.");
     }
 
-    private async void AddRows_Click(object sender, RoutedEventArgs e) => await AddVisibleRows(false);
+    private async void AddRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedNonce is not null) { await AddScopedDraftRowsAsync(); return; }
+        await AddVisibleRows(false);
+    }
     private async void StockRows_Click(object sender, RoutedEventArgs e) => await AddVisibleRows(true);
 
     private SqlServerShipments.RowWriteScope CaptureShipmentRowScope(
