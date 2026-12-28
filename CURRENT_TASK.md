@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 29.12 - P0 Summary Same long mix D: 12/12 real input preACK and 24 exact receipts/restore; group/footer PRE-ACK monetary paint RED, actual prepared prefix2/drafts12. Fix display-only forecast with exact issued tokens; fresh E verification. Repeated/third groups and other roles remain OPEN. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-one-real-same-merged-price--eleven-distinct-singleton-quantities-open-groupfooter-paint).
+- 29.12 - P0 Summary Same repeated/third groups, overlap/other roles, longer possible mixed series OPEN. Actual one merged +11 independent quantities now CLOSED E (12/12 preACK and exact all monetary values, J24 own restoration); strict visible/scroll and cross-tab latency separate. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p0-one-real-same-merged-price--eleven-distinct-singleton-quantities-open-groupfooter-paint).
 
 - 29.12 - [P1 Материалы Same: literal sale history без полных снимков](docs/S1_INPUT_WAVE_20261229.md#p1-materials-same--точечная-сверка-undoredo-literal-цены): actual 3/3 sparse, full3→0, J4 exact; другие Undo/формулы/qty остаются открыты.
 
