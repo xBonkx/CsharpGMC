@@ -22,15 +22,22 @@ internal static class RuntimeFinalQaTagNoteChecks
 
     internal static int Run(string manifestPath)
     {
-        const string database="GmcSmetaPilot_Test_Dot_FinalQA_TagNote_20261227A",
-            server="WIN-PJILKU9M5U1",deployment="6e50817c45f045f0ae4069c42ab39750";
-        var databaseGuid=Guid.Parse("1fdaa993-15a7-4931-99e4-b78790294fe8");
-        var epoch=Guid.Parse("b10da81f-8e1a-49f4-9162-64456ea89d8e");
+        // A newly restored full SQL copy with the exact native tag inventoried
+        // before the official installation. The previous TagNoteA stays pinned
+        // to its original one-use marker; it is not replayed for Redo.
+        const string freshRoot=@"D:\GMC-S01-Dot-Cache-20261226\feature-2812e-tag-redo-qa";
+        var freshManifest=Path.Combine(freshRoot,"approved-target.json");
+        bool fresh=Path.GetFullPath(manifestPath)==freshManifest;
+        var database=fresh?"GmcSmetaPilot_TxMeasure_20261228TagRedoE":"GmcSmetaPilot_Test_Dot_FinalQA_TagNote_20261227A";
+        var server=fresh?"WIN-03810OJ4GLM":"WIN-PJILKU9M5U1";
+        var deployment=fresh?"63f67061bcd54d1eaf60e48ca23d6983":"6e50817c45f045f0ae4069c42ab39750";
+        var databaseGuid=Guid.Parse(fresh?"dda8dcc0-7f83-43dc-8906-13dc936ef992":"1fdaa993-15a7-4931-99e4-b78790294fe8");
+        var epoch=Guid.Parse(fresh?"d0ee6f3e-572c-430c-9332-4be6efc2a7e6":"b10da81f-8e1a-49f4-9162-64456ea89d8e");
         var evidenceRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "GMC_S01_Dot_20261225");
-        var exactManifest=Path.Combine(evidenceRoot,"finalQATagNoteA-target.json");
-        var exactInstall=Path.Combine(evidenceRoot,"finalQATagNoteA-install");
-        var marker=Path.Combine(evidenceRoot,"finalQATagNoteA-attempt.json");
+        var exactManifest=fresh?freshManifest:Path.Combine(evidenceRoot,"finalQATagNoteA-target.json");
+        var exactInstall=fresh?freshRoot:Path.Combine(evidenceRoot,"finalQATagNoteA-install");
+        var marker=fresh?Path.Combine(freshRoot,"tag-redo-attempt.json"):Path.Combine(evidenceRoot,"finalQATagNoteA-attempt.json");
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
@@ -60,7 +67,7 @@ internal static class RuntimeFinalQaTagNoteChecks
                 connection,deployment,epoch,timeout.Token));
             Need(lease.Nonce==deployment && lease.Cursor.ProtocolEpoch==epoch && !lease.Cursor.IsPartial,
                 "pinned native startup cursor differs");
-            return RunCore(lease,marker,1);
+            return RunCore(lease,marker,1,fresh);
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }
@@ -206,7 +213,7 @@ internal static class RuntimeFinalQaTagNoteChecks
 
     // Only the exact coordinator-pinned, private, unused lease is supplied.
     // Marker before the only actual write attempt; no replay on failure.
-    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,long tagId)
+    private static int RunCore(SqlWorkspaceStartupAdmission.OwnedStartupLease lease,string marker,long tagId,bool fresh)
     {
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         Application? app=null;MainWindow? shell=null;
@@ -220,12 +227,18 @@ internal static class RuntimeFinalQaTagNoteChecks
             Need(baseline.Journal==0&&tagId==1&&original is {Documents:5,Objects:0,Note.Length:<=16000}&&
                 !string.IsNullOrWhiteSpace(original.Key)&&original.Key.Length<=32&&neighbor is not null,
                 "exact existing referenced native tag/neighbor absent");
+            if(fresh)
+                Need(baseline.Directory.Rows.Count==3 &&
+                    SqlServerPeopleAccess.OrderStateDigest("tag-redo-qa",
+                        original.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),original.Key,
+                        original.Name,original.Rules,original.Note)=="3EFE539FBABA4B1C100487D076B4783F354E9BC1F1EFCA496DB338D212CE3773",
+                    "exact freshly inventoried native tag signature differs");
             var sentinel="Final QA tag note "+Guid.NewGuid().ToString("N");
             Need(sentinel!=original.Note,"tag note sentinel collision");
             var changed=baseline.Directory.Rows.Select(t=>t.Id==tagId?t with {Note=sentinel}:t).ToArray();
             Console.WriteLine($"FINAL_QA_TAG_NOTE_BASELINE tag={tagId} rows={baseline.Directory.Rows.Count} linked_contracts={original.Documents} linked_objects={original.Objects} journal=0");
 
-            var profile=Path.Combine(Path.GetTempPath(),"gmc-finalqa-tag-note-"+Guid.NewGuid().ToString("N"));
+            var profile=Path.Combine(fresh?Path.GetDirectoryName(marker)!:Path.GetTempPath(),"gmc-finalqa-tag-note-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
             Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");
             Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
