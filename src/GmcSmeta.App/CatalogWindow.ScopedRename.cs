@@ -19,7 +19,7 @@ public sealed partial class CatalogWindow
         internal string FixtureNonce=>Original.Nonce;
         internal SqlWriteFeedCursor ReviewedAt=>Merge?.Confirmed.Cursor??Leaf?.Confirmed.Cursor??Delete?.Confirmed.Cursor??Original.Cursor;
     }
-    private RenameAttempt? _pendingRename, _undoRename;
+    private RenameAttempt? _pendingRename, _renameHistory;
 
     private void AddOwnedRenameActions(DockPanel bar)
     {
@@ -45,7 +45,8 @@ public sealed partial class CatalogWindow
         if (_renameButton is null || _undoRenameButton is null) return;
         _renameButton.Visibility = basis is null ? Visibility.Collapsed : Visibility.Visible;
         if(_deleteButton is not null) _deleteButton.Visibility=basis?.DeleteReady==true?Visibility.Visible:Visibility.Collapsed;
-        _undoRenameButton.Visibility = basis is not null && _undoRename is { Command: { } own } &&
+        _undoRenameButton.Content = _renameHistory?.IsUndo==true ? "Повторить переименование" : "Отменить переименование";
+        _undoRenameButton.Visibility = basis is not null && _renameHistory is { Command: { } own } &&
             own.Matches(basis) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -80,16 +81,20 @@ public sealed partial class CatalogWindow
         catch(Exception ex) { if(!_closed) WorkspaceWindowUi.Error(this,ex,"Справочник"); }
     }
 
-    private async Task PrepareRenameAsync(bool undo)
+    private async Task PrepareRenameAsync(bool fromHistory)
     {
         if (_catalogNonce is null || Selected is not { } entry || _renameBasis is not { } basis || basis.Item.Id != entry.Id ||
             _catalogPage is not { } page || !OwnsSelectedRename(entry,page,basis.Cursor)) return;
         try
         {
             SqlCatalogRenameCommand command;
-            if (undo)
+            var undo=false;
+            if (fromHistory)
             {
-                if (_undoRename is not { Ack: { } receipt, Command: { } own }) return;
+                if (_renameHistory is not { Ack: { } receipt, Command: { } own } prior) return;
+                // Reverse only the immediately preceding owned, confirmed rename.
+                // Redo is the inverse of Undo, never a replay of the initial intent.
+                undo = !prior.IsUndo;
                 command = own.Inverse(_renameSession,receipt,basis);
             }
             else
@@ -234,7 +239,7 @@ public sealed partial class CatalogWindow
             }
             if (!ReferenceEquals(pending,_pendingRename) || !_catalogRouteCurrent() ||
                 !cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor))) return;
-            _undoRename = matches && !pending.IsUndo && pending.Command is not null ? pending : null;
+            _renameHistory = matches && pending.Command is not null ? pending : null;
             _pendingRename = null;
             status = matches ? pending.Delete is not null ? "Карточка удалена." : (pending.Merge is not null || pending.Leaf is not null)?"Карточки объединены.":pending.IsUndo ? "Переименование отменено." : "Переименование сохранено." :
                 "Запись подтверждена журналом, но текущая позиция уже отличается.";

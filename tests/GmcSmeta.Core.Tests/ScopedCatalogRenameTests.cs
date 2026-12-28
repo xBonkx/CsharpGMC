@@ -54,6 +54,28 @@ public sealed class ScopedCatalogRenameTests
     }
 
     [Fact]
+    public void RedoReversesOnlyItsOwnConfirmedUndoWithFreshOperationAndUnchangedReferences()
+    {
+        var before=Original();
+        var forward=new SqlCatalogRenameCommand(before,"Changed",before.Item.Unit,Guid.NewGuid(),session);
+        static SqlWriteExecutionResult Ack(SqlCatalogRenameCommand c)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        var undo=forward.Inverse(session,Ack(forward),before with { Item=forward.Desired });
+        var restored=before with { Item=undo.Desired };
+        Assert.Equal(before.Item,restored.Item);
+        var redo=undo.Inverse(session,Ack(undo),restored);
+        Assert.Equal(forward.Desired,redo.Desired);
+        Assert.Equal(3,new[]{forward,undo,redo}.Select(c=>c.Intent.OperationId).Distinct().Count());
+        Assert.All(redo.Intent.Changes,c=>Assert.Equal(SqlWriteEntity.CatalogItem,c.Target.Entity));
+        Assert.Throws<InvalidOperationException>(()=>undo.Inverse(session,Ack(forward),restored));
+        Assert.Throws<InvalidOperationException>(()=>undo.Inverse(Guid.NewGuid(),Ack(undo),restored));
+        Assert.Throws<InvalidOperationException>(()=>undo.Inverse(session,new(SqlWriteExecutionState.Unconfirmed),restored));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.Inverse(session,Ack(undo),restored with {
+            Item=restored.Item with { Links=new string('B',64) } }));
+        Assert.Equal(before.Item,redo.Inverse(session,Ack(redo),restored with { Item=redo.Desired }).Desired);
+    }
+
+    [Fact]
     public void IncompleteOrOversizeSourceAndNoOpAreNotWrites()
     {
         var before=Original();

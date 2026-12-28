@@ -219,8 +219,9 @@ internal static class RuntimeFinalQaCatalogRenameChecks
 
             var phase=0;var promptPhase=0;
             CatalogWindow? dialog=null;PromptDialog? handled=null;
-            SqlServerWorkspaceNavigation.CatalogPageBasis? beforeRefresh=null,beforeRename=null,beforeUndo=null;
+            SqlServerWorkspaceNavigation.CatalogPageBasis? beforeRefresh=null,beforeRename=null,beforeUndo=null,beforeHistory=null;
             SqlWriteIntent? forward=null,inverse=null;
+            var historyOperations=new HashSet<Guid>();
             Guid session=Guid.Empty;
             bool retainedRename=false,retainedUndo=false,retainedRefresh=false;
             SqlWriteFeedCursor? finalCursor=null;
@@ -327,7 +328,7 @@ internal static class RuntimeFinalQaCatalogRenameChecks
                         if(ReferenceEquals(page,beforeRename))return;
                         var row=CurrentRow(grid,id);
                         Need(row.Name==desired.Name&&row.Unit==original.Unit,"confirmed renamed row not present on current page");
-                        var own=F<object?>(window,"_undoRename");Need(own is not null,"own rename receipt absent");
+                        var own=F<object?>(window,"_renameHistory");Need(own is not null,"own rename receipt absent");
                         forward??=Captured(own!,session,epoch,original,desired,false);
                         Need(ReferenceEquals(P<SqlCatalogRenameCommand>(own!,"Command").Intent,forward),"own rename command replaced");
                         retainedRename=ReferenceEquals(grid.SelectedItem,row);
@@ -339,18 +340,24 @@ internal static class RuntimeFinalQaCatalogRenameChecks
                     {
                         if(ReferenceEquals(page,beforeUndo))return;
                         var row=CurrentRow(grid,id);
-                        Need(row.Name==original.Name&&row.Unit==original.Unit&&F<object?>(window,"_undoRename") is null,
-                            "confirmed Undo did not restore original card and clear own history");
-                        Need(inverse is not null,"actual inverse attempt not observed; never replay");
+                        Need(row.Name==original.Name&&row.Unit==original.Unit&&F<object?>(window,"_renameHistory") is { } reversed&&P<bool>(reversed,"IsUndo"),
+                            "confirmed Undo did not restore original card and keep its own inverse receipt");
+                        inverse??=Captured(F<object>(window,"_renameHistory"),session,epoch,desired,original,true);
                         retainedUndo=ReferenceEquals(grid.SelectedItem,row);
                         Console.WriteLine($"FINAL_QA_CATALOG_UNDO_PAGE item_remains=true selection_retained={retainedUndo} submit_to_page_ms={watch.Elapsed.TotalMilliseconds:F2}");
                         phase=9;watch.Restart();if(!retainedUndo)grid.SelectedItem=row;return;
                     }
 
+                    if(phase is 10 or 11 && ReferenceEquals(page,beforeHistory))return;
                     var selected=CurrentRow(grid,id);
+                    if(phase is 10 or 11 && !ReferenceEquals(grid.SelectedItem,selected))
+                    {
+                        if(requireRetained)throw new InvalidOperationException("history changed selection");
+                        grid.SelectedItem=selected;return;
+                    }
                     if(!ReferenceEquals(grid.SelectedItem,selected)||basis is null||basis.Item.Id!=id||
                         !ReferenceEquals(basis.Cursor,cursor)||!rename.IsEnabled||!rename.IsVisible)return;
-                    Need(basis.Item==(phase==7?desired:original),"exact selected catalog owner differs");
+                    Need(basis.Item==(phase is 7 or 10?desired:original),"exact selected catalog owner differs");
                     var actualHistory=Await(SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(cs,nonce,selected,page,cursor,cursor,
                         CancellationToken.None,inspectRename:true));
                     Need(actualHistory.Cursor.IsSameCompletedCheckpoint(cursor)&&actualHistory.Rename?.Item==basis.Item&&
@@ -372,7 +379,7 @@ internal static class RuntimeFinalQaCatalogRenameChecks
                     }
                     if(phase==5)
                     {
-                        Need(promptPhase==2&&F<object?>(window,"_undoRename") is null&&
+                        Need(promptPhase==2&&F<object?>(window,"_renameHistory") is null&&
                             RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==0,"actual Cancel unexpectedly wrote");
                         Preserve(baseline,Await(ReadLinks(cs,nonce,cursor,id)),original);
                         Console.WriteLine($"FINAL_QA_CATALOG_CANCEL actual_cancel=true journal=0 elapsed_ms={watch.Elapsed.TotalMilliseconds:F2}");
@@ -385,7 +392,7 @@ internal static class RuntimeFinalQaCatalogRenameChecks
                     {
                         Need(forward is not null&&undo.IsVisible&&undo.IsEnabled,"actual own Rename Undo unavailable");
                         Console.WriteLine($"FINAL_QA_CATALOG_TIMING postrename_selected_history_undo_ready_ms={watch.Elapsed.TotalMilliseconds:F2}");
-                        var own=F<object?>(window,"_undoRename");Need(own is not null,"own confirmed rename absent");
+                        var own=F<object?>(window,"_renameHistory");Need(own is not null,"own confirmed rename absent");
                         var ack=P<SqlWriteExecutionResult?>(own!,"Ack");
                         var ui=SqlWriteReceipt.RequireConfirmed(session,forward!,ack!);
                         Preserve(baseline,Await(ReadLinks(cs,nonce,cursor,id)),desired);
@@ -397,12 +404,24 @@ internal static class RuntimeFinalQaCatalogRenameChecks
                         if(pending is not null)inverse=Captured(pending,session,epoch,desired,original,true);
                         return;
                     }
-                    Need(phase==9&&undo.Visibility!=Visibility.Visible,"unexpected active Undo after inverse");
-                    Preserve(baseline,Await(ReadLinks(cs,nonce,cursor,id)),original);
-                    var receipt=ReadReceipt(cs,nonce,inverse!);
-                    Need(receipt.Changes.Count==3&&receipt.Changes.Count(c=>!c.Before.Equals(c.After))==2&&
-                        RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==2,"exact native inverse receipt absent");
-                    finalCursor=cursor;phase=10;timer.Stop();prompts.Stop();
+                    Need(phase is 9 or 10 or 11&&forward is not null&&inverse is not null,
+                        "unexpected catalog history phase");
+                    // Drive the same real button for inverse, redo and final restore.
+                    var restored=phase!=10;
+                    var expected=restored?original:desired;
+                    Need(undo.IsVisible&&undo.IsEnabled&&Equals(undo.Content,restored?"Повторить переименование":"Отменить переименование"),
+                        "the selected item offers the wrong history action");
+                    var history=F<object>(window,"_renameHistory");
+                    var intent=Captured(history,session,epoch,restored?desired:original,expected,restored);
+                    var receipt=ReadReceipt(cs,nonce,intent);
+                    var confirmed=SqlWriteReceipt.RequireConfirmed(session,intent,P<SqlWriteExecutionResult>(history,"Ack"));
+                    Need((phase!=9||ReferenceEquals(intent,inverse))&&intent.OperationId!=forward!.OperationId&&
+                        historyOperations.Add(intent.OperationId)&&receipt.Changes.SequenceEqual(confirmed.Changes)&&
+                        receipt.Changes.Count==3&&receipt.Changes.Count(c=>!c.Before.Equals(c.After))==2&&
+                        RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==phase-7,"missing or repeated native history receipt");
+                    Preserve(baseline,Await(ReadLinks(cs,nonce,cursor,id)),expected);
+                    if(phase<11){beforeHistory=page;phase++;Click(undo);return;}
+                    finalCursor=cursor;phase=12;timer.Stop();prompts.Stop();
                     Click(RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(window)
                         .Single(b=>Equals(b.Content,"\u0417\u0430\u043a\u0440\u044b\u0442\u044c")));
                 }
@@ -412,12 +431,12 @@ internal static class RuntimeFinalQaCatalogRenameChecks
             prompts.Start();timer.Start();watch.Restart();
             try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,entry));}
             finally{timer.Stop();prompts.Stop();menu.IsSubmenuOpen=false;}
-            Need(phase==10&&finalCursor is not null&&!Application.Current.Windows.OfType<CatalogWindow>().Any(w=>w.Owner==shell),
+            Need(phase==12&&finalCursor is not null&&!Application.Current.Windows.OfType<CatalogWindow>().Any(w=>w.Owner==shell),
                 "actual catalog audit incomplete");
             Preserve(baseline,Await(ReadLinks(cs,nonce,finalCursor!,id)),original);
-            Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==2&&!File.Exists(guard.ReportPath),
+            Need(RuntimeArchivedAttachmentMenuChecks.Journal(cs,nonce)==4&&!File.Exists(guard.ReportPath),
                 "unexpected final journal or forbidden meta.rev");
-            Console.WriteLine($"FINAL_QA_CATALOG_RENAME_RESULT actual_menu=true history=true refresh_selection_retained={retainedRefresh} cancel=true actual_rename=true rename_selection_retained={retainedRename} own_undo=true undo_selection_retained={retainedUndo} durable_receipts=2 original_restored=true linked_raw_unchanged=true journal=0->1->2 clean_close=true meta_rev=0 external_file_open=false timing=dispatcher_sample");
+            Console.WriteLine($"FINAL_QA_CATALOG_RENAME_RESULT actual_menu=true history=true refresh_selection_retained={retainedRefresh} cancel=true actual_rename=true rename_selection_retained={retainedRename} own_undo=true undo_selection_retained={retainedUndo} own_redo=true final_undo=true durable_receipts=4 original_restored=true linked_raw_unchanged=true journal=0->1->2->3->4 clean_close=true meta_rev=0 external_file_open=false timing=dispatcher_sample");
             // Even a reproduced UI selection defect restores original native
             // values via its real own Undo before failing fixed acceptance.
             return !requireRetained||(retainedRefresh&&retainedRename&&retainedUndo)?0:1;
