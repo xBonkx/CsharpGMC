@@ -8,6 +8,12 @@ namespace GmcSmeta.App;
 /// group the full available width. Children own their own wrapping.</summary>
 public sealed class ResponsiveToolbarPanel : Panel
 {
+    public static readonly DependencyProperty KeepInputColorProperty = DependencyProperty.RegisterAttached(
+        "KeepInputColor", typeof(bool), typeof(ResponsiveToolbarPanel), new PropertyMetadata(false));
+    public static bool GetKeepInputColor(DependencyObject target) => (bool)target.GetValue(KeepInputColorProperty);
+    public static void SetKeepInputColor(DependencyObject target, bool value) =>
+        target.SetValue(KeepInputColorProperty, value);
+
     private const double Gap = 10;
     public static readonly DependencyProperty MinimumLeftWidthProperty = DependencyProperty.Register(
         nameof(MinimumLeftWidth), typeof(double), typeof(ResponsiveToolbarPanel),

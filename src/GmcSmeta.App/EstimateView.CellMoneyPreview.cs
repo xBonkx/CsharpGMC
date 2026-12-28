@@ -753,12 +753,7 @@ public partial class EstimateView
     {
         if(!preserveEditor)RetainAcceptedCellMoney(result);
         PublishEstimateMoney(result,preserveEditor,preserveLayout,provisional:true);
-        SmrHintText.Text = result.MoneyFromStages ? "сумма СМР этапов и остатка · предварительно" : result.SmrMode == "percent"
-            ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
-            : "Предварительно · ожидается сверка";
-        SmrHintText.Visibility = Visibility.Visible;
-        // Caption/compact footer/source check already received their final
-        // provisional value from the common formatter above.
+        RenderSmrHint(result, pendingMode: true);
         _cellMoneyWaiting = false;
         if(!preserveEditor)FinishAcceptedCellMoney(result);
     }
@@ -802,8 +797,7 @@ public partial class EstimateView
             SmrEdit.IsReadOnly && SmrEdit.Text=="…" || TransportEdit.IsReadOnly && TransportEdit.Text=="…")
             PublishEstimateMoney(snapshot,preserveEditor:true,preserveLayout:true,provisional:true);
         if(!Current())return true; // a reentrant publication now owns the labels
-        SmrHintText.Text="До пересчёта";
-        SmrHintText.Visibility=Visibility.Visible;
+        if (SmrHintText.Visibility == Visibility.Visible) SmrHintText.Visibility = Visibility.Hidden;
         TotalCaption.Text="ИТОГО · ДО ПЕРЕСЧЁТА";
         TotalsSummary.Text="Предыдущие суммы · пересчёт";
         SourceCheckChip.Visibility=Visibility.Collapsed;
@@ -829,8 +823,7 @@ public partial class EstimateView
         // must not masquerade as current amounts while the preview is unknown.
         if (SmrEdit.IsReadOnly) SmrEdit.Text = "…";
         if (TransportEdit.IsReadOnly) TransportEdit.Text = "…";
-        SmrHintText.Text = "Ожидается сверка";
-        SmrHintText.Visibility = Visibility.Visible;
+        if (SmrHintText.Visibility == Visibility.Visible) SmrHintText.Visibility = Visibility.Hidden;
         TotalCaption.Text = "ИТОГО · СВЕРКА";
         DiscountTotalText.Visibility = SourceCheckChip.Visibility = Visibility.Collapsed;
         TotalsSummary.Text = "Правки приняты в очередь · итоги уточняются…";

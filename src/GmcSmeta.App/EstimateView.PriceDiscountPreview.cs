@@ -144,10 +144,7 @@ public partial class EstimateView
             foreach (var container in GridViewportOffsets.RealizedRows(EstimateGrid).ToArray())
                 Paint(container);
             if (!active || !owner()) return;
-            PublishEstimateMoney(money);
-            SourceCheckChip.Visibility = Visibility.Collapsed;
-            TotalCaption.Text += " (предварительно)";
-            TotalsSummary.Text += " · Сверка с SQL Server…";
+            PublishEstimateMoney(money, provisional: true);
             if (prices is not null && active && owner()) _paintedDiscountMoney=money;
         }
         void Complete(PendingCellOutcome outcome)

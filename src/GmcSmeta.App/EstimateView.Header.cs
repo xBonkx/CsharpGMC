@@ -431,6 +431,16 @@ public partial class EstimateView
         _estimate is { } snapshot && Window.GetWindow(this) is MainWindow main &&
         KpExportMenuCurrent(main, snapshot, _doc, _serverRevision, _scopedReadNonce, _scopedCursor);
 
+    private void KeepInputColor(Button button, bool canExecute)
+    {
+        // Leave command admission intact while the cell editor hands off to the save queue.
+        bool keep = !canExecute && _estimate is not null && !_serverConflict && _saveError is null &&
+            _scopedUnresolved is null && !HasCellRecovery &&
+            (HasDocumentSwitchInput || _scopedCellBurst is not null || _scopedConfirmedReadback is not null);
+        if (ResponsiveToolbarPanel.GetKeepInputColor(button) != keep)
+            ResponsiveToolbarPanel.SetKeepInputColor(button, keep);
+    }
+
     private void InitializeHeaderMenuActions()
     {
         // Live WPF command requery and the captured popup share the exact
@@ -438,12 +448,14 @@ public partial class EstimateView
         CommandBindings.Add(new CommandBinding(KpExportMenuCommand, ExportExcelPdf_Click, (_, e) =>
         {
             e.CanExecute = CanOpenKpExportMenu();
+            KeepInputColor(ExportButton, e.CanExecute);
             e.Handled = true;
         }));
         ExportButton.Command = KpExportMenuCommand;
         CommandBindings.Add(new CommandBinding(KpPhaseMenuCommand, Phase_Click, (_, e) =>
         {
             e.CanExecute = _estimate is { } snapshot && CanOpenKpPhase(snapshot);
+            KeepInputColor(PhaseButton, e.CanExecute);
             e.Handled = true;
         }));
         PhaseButton.Command = KpPhaseMenuCommand;
@@ -593,6 +605,43 @@ public partial class EstimateView
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     // ---------------------------------------------------------------- итоговые карточки (tile_smr / tile_tr / tile_pnr)
+    private void RenderSmrHint(EstimateDocument est, bool pendingMode)
+    {
+        var mode = est.SmrMode;
+        var byPos = mode == "pos";
+        var bySys = mode == "systems";
+        var pct = mode == "percent";
+        switch (mode)
+        {
+            case "pos":
+                var emptyWork = pendingMode ? 0 : _rows.Count(r => !r.IsSystem && !r.IsSub && !r.IsVirtual &&
+                                                 r.Source.WorkPrice is null or 0m);
+                SmrHintText.Text = "сумма работ по строкам" +
+                    (emptyWork > 0 ? $" · без цены работы: {emptyWork}" : "");
+                break;
+            case "systems":
+                SmrHintText.Text = $"сумма СМР систем — правится в строках систем";
+                break;
+            case "percent":
+                SmrHintText.Text = $"= {N2(est.Totals.Smr)} ₽";
+                break;
+            default:
+                SmrHintText.Text = est.Statistics.Materials != 0 && est.Statistics.Smr != 0
+                    ? $"{est.Statistics.Smr / est.Statistics.Materials * 100m:0.0}% от материалов"
+                    : "";
+                break;
+        }
+        if ((pct || bySys || byPos) && est.Statistics.WorkRows != 0)
+            SmrHintText.Text += (SmrHintText.Text.Length == 0 ? "" : " · ") +
+                $"+ монтаж строками {N2(est.Statistics.WorkRows)}";
+        if (est.MoneyFromStages)
+        {
+            SmrHintText.Text = "сумма СМР этапов и остатка";
+        }
+        SmrHintText.Visibility = string.IsNullOrEmpty(SmrHintText.Text)
+            ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void SetSmrControls(EstimateDocument est) => RenderSmrControls(est, pendingMode:false);
 
     private void RenderSmrControls(EstimateDocument est, bool pendingMode)
@@ -631,36 +680,8 @@ public partial class EstimateView
             : bySys ? "СМР по системам: правится в строках систем"
             : pct ? $"Процент от материалов (Enter — сохранить): {NumberText.QtyText(est.SmrPercent)}% = {N2(est.Totals.Smr)} ₽"
             : "СМР: общая сумма (Enter — сохранить)";
-        switch (mode)
-        {
-            case "pos":
-                var emptyWork = pendingMode ? 0 : _rows.Count(r => !r.IsSystem && !r.IsSub && !r.IsVirtual &&
-                                                 r.Source.WorkPrice is null or 0m);
-                SmrHintText.Text = "сумма работ по строкам" +
-                    (emptyWork > 0 ? $" · без цены работы: {emptyWork}" : "");
-                break;
-            case "systems":
-                SmrHintText.Text = $"сумма СМР систем — правится в строках систем";
-                break;
-            case "percent":
-                SmrHintText.Text = $"= {N2(est.Totals.Smr)} ₽";
-                break;
-            default:
-                SmrHintText.Text = est.Statistics.Materials != 0 && est.Statistics.Smr != 0
-                    ? $"{est.Statistics.Smr / est.Statistics.Materials * 100m:0.0}% от материалов"
-                    : "";
-                break;
-        }
-        if ((pct || bySys || byPos) && est.Statistics.WorkRows != 0)
-            SmrHintText.Text += (SmrHintText.Text.Length == 0 ? "" : " · ") +
-                $"+ монтаж строками {N2(est.Statistics.WorkRows)}";
-        if (est.MoneyFromStages)
-        {
-            SmrEdit.ToolTip = "СМР определяется этапами и остатком";
-            SmrHintText.Text = "сумма СМР этапов и остатка";
-        }
-        SmrHintText.Visibility = string.IsNullOrEmpty(SmrHintText.Text)
-            ? Visibility.Collapsed : Visibility.Visible;
+        if (est.MoneyFromStages) SmrEdit.ToolTip = "СМР определяется этапами и остатком";
+        RenderSmrHint(est, pendingMode);
         SmrCaption.Text = est.MoneyFromStages ? "СМР — сумма этапов" : "Монтаж · СМР";
         TransportCaption.Text = est.MoneyFromStages ? "Транспорт — сумма этапов" : "Транспорт, ₽";
         TransportEdit.ToolTip = est.MoneyFromStages

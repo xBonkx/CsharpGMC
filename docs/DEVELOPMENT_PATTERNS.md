@@ -701,3 +701,8 @@ R44.22 · Для разной длины EstimateView.ExcelReplace → SqlEstima
 ### Реквизиты самостоятельного КП · 28.12.2026
 
 В SqlServerWorkspace.ContractHeaderCommand.cs метод Create собирает номер, название, примечание, дату, организацию и НДС в одном запросе. PrepareScope при наличии номера защищает состав и идентичность КП, WriteContractHeaderFields записывает весь набор, MatchesReadback и CreateInverse проверяют и отменяют его целиком. NumberEligible и повторная проверка связей обязательны. Форму менять отдельно. Проверены модель команды и обратная операция в SqlContractHeaderCommandTests, реальная SQL-запись ещё не проверена.
+
+<a id="kp-input-2812"></a>
+### 28.12.2026 · Ввод в смете КП
+В EstimateView.Header.cs метод RenderSmrHint используется и для подтверждённого документа, и из PublishCellMoneyTotals. При предварительном расчёте не обходить все строки для подсчёта пустых цен. Временное ожидание скрывает прежнюю подсказку с сохранением её места. Не включать скрытую строку только ради статуса. FormatEstimateMoneyLabels сохраняет состав подписей и скрывает проверку источника до подтверждения.
+Для экспорта и этапа KeepInputColor меняет только оформление через ResponsiveToolbarPanel.KeepInputColor и два шаблона ActionStyles.xaml. KpExportMenuCurrent и CanOpenKpPhase по-прежнему проверяют доступность. Проверки App.Checks --estimate-money-labels-check и --scoped-smr-mode-footer-check на изолированном рабочем столе прошли, включая высоту при нулевой СМР и фон обеих заблокированных кнопок.

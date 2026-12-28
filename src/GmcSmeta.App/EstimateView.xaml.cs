@@ -512,7 +512,7 @@ public partial class EstimateView : UserControl
         string Discount,bool HasDiscount,bool SourceCheckVisible,string? SourceCheckToolTip);
 
     // Both confirmed and provisional frames use the final same formatter.
-    // Never paint a confirmed caption first just to append a pending suffix.
+    // Suppress source comparison during preview without changing footer geometry.
     internal static EstimateMoneyLabels FormatEstimateMoneyLabels(EstimateDocument est,bool provisional)
     {
         string materials=N2(est.VatTop?est.Totals.Materials:est.Statistics.Materials);
@@ -528,7 +528,6 @@ public partial class EstimateView : UserControl
               (est.Totals.Pnr!=0 ? $"   ·   ПНР {N2(est.Totals.Pnr)}" : "") +
               $"   ·   ИТОГО с НДС {total} ₽";
         if(hasDiscount)compact += $"   ·   {discount}";
-        if(provisional){caption += " (предварительно)";compact += " · Сверка с SQL Server…";}
         var sourceCheck=est.SourceCheck;
         return new(materials,total,vat,caption,compact,discount,hasDiscount,!provisional&&sourceCheck.Matches==false,
             sourceCheck.Details.Length>0?sourceCheck.Details:null);

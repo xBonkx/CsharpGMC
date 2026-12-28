@@ -32,7 +32,7 @@ internal static class EstimateMoneyLabelsChecks
             if(normal.Materials!=expectedMaterial||normal.Total!=N2(totals.Total)||normal.Vat!=expectedVat||
                 normal.Caption!=expectedCaption||normal.Compact!=expectedCompact||normal.Discount!=expectedDiscount||
                 normal.HasDiscount!=discount||!normal.SourceCheckVisible||normal.SourceCheckToolTip!=doc.SourceCheck.Details||
-                pending!=(normal with{Caption=expectedCaption+" (предварительно)",Compact=expectedCompact+" · Сверка с SQL Server…",SourceCheckVisible=false}))
+                pending!=(normal with{SourceCheckVisible=false}))
                 throw new InvalidOperationException("Final confirmed/provisional labels, source-check visibility or shared value differ.");
             var noDeclared=doc with{DeclaredMaterial=null,DeclaredTotal=null};
             var absent=EstimateView.FormatEstimateMoneyLabels(noDeclared,false);

@@ -65,7 +65,7 @@ internal static class ScopedSmrModeFooterChecks
         Require(ReferenceEquals(source,h.Get("_estimate")) && (string?)((ComboBoxItem?)combo.SelectedItem)?.Tag==visibleMode &&
             Control<TextBlock>(h,"TotalText").Text==total && Control<TextBox>(h,"SmrEdit").Text==smr &&
             Control<FrameworkElement>(h,"PnrCard").Visibility==(visibleMode=="pos" ? Visibility.Visible : Visibility.Collapsed) &&
-            Control<TextBlock>(h,"TotalCaption").Text.Contains("предварительно",StringComparison.OrdinalIgnoreCase)==pending,
+            Control<TextBlock>(h,"TotalCaption").Text=="ИТОГО с НДС",
             "Mode, PNR, SMR and monetary frame must move together, without replacing the input document.");
         if(pending)
             Require(!combo.IsEnabled && Control<TextBox>(h,"SmrEdit").IsReadOnly,"Provisional mode granted editing rights.");
@@ -144,8 +144,40 @@ internal static class ScopedSmrModeFooterChecks
         finally {h.FinishLinkedQuantityFixture();}
     }
 
+    private static void StableInput()
+    {
+        var doc=Document("sum") with { Statistics=new(200,0,0) };
+        using var h=new ScopedEnterHarness(doc);
+        try
+        {
+            Mount(h,doc);
+            var footer=Control<FrameworkElement>(h,"TotalsFooterPanel");
+            var height=footer.ActualHeight;
+            Call(h,"PublishCellMoneyTotals",doc,true,true);
+            h.Window.UpdateLayout();
+            Require(height>0 && height==footer.ActualHeight &&
+                Control<TextBlock>(h,"SmrHintText").Visibility==Visibility.Collapsed,
+                "Zero SMR must not add a preview line.");
+            h.Set("_pendingWrites",1);
+            foreach(var (name,part) in new[]{("ExportButton","PrimaryChrome"),("PhaseButton","ButtonBorder")})
+            {
+                var button=Control<Button>(h,name);
+                button.ApplyTemplate();
+                button.IsEnabled=false;
+                Call(h,"KeepInputColor",button,false);
+                var border=(Border)button.Template.FindName(part,button);
+                Require(!button.IsEnabled && border.Background==button.Background,
+                    name+" must retain the normal brush while blocked.");
+                Call(h,"KeepInputColor",button,true);
+                Require(border.Background!=button.Background,name+" must restore ordinary disabled styling.");
+            }
+        }
+        finally {h.Set("_pendingWrites",0);h.FinishLinkedQuantityFixture();}
+    }
+
     internal static void Run()
     {
+        StableInput();
         foreach(var scenario in new[]{"reject","unknown","displaced","confirm"}) Forward(scenario);
         OwnHistory(true);OwnHistory(false);
         Console.WriteLine("PASS SAFE mode: mounted ComboBox, held native FIFO, owner displacement, confirmed/rejected/unknown, own Undo and Redo.");
