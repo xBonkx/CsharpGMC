@@ -69,14 +69,28 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var planning = Source("EstimateView.ScopedSummaryAckReadback.cs");
         var work=planning[planning.IndexOf("private ScopedCells? ReadSummaryWorkCells(",StringComparison.Ordinal)..
             planning.IndexOf("private (ScopedCells Cells,SummaryGroupReceiptProof Proof)? ReadSummaryGroupReceipts(",StringComparison.Ordinal)];
-        AssertOrdered(work,"adapter is not SqlPurchasePriceKeyCommand {IsIndependentSummaryWork:true} writer",
+        AssertOrdered(work,"!basis.Writes.Any(w=>w.Adapter is SqlPurchasePriceKeyCommand {IndependentGroupOwner:not null})",
+            "HasPlainSummaryWorkParents(basis.Cells,basis.Writes)", "ReadCellOriginals(conn,tx,nonce,basis,epoch,token,out ids,out _) is {} plain)return plain;",
+            "adapter is not SqlPurchasePriceKeyCommand writer", "!(writer.IsIndependentSummaryWork || writer.IsOwnedSummarySupplierWorkCost)",
             "writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=epoch || writer.Intent.ClientSessionId!=session",
             "receipt.GeneratedIdentity is not null", "receipt.Changes.SequenceEqual(writer.Intent.Changes.Select",
-            "writer.MatchesSummaryWorkReadback(conn,tx,receipt,token,out var native)",
+            "writer.MatchesSummaryWorkReadback(conn,tx,receipt,token,out var native) || native is null)return null;",
             "target.Entity!=SqlWriteEntity.Position || target.Field!=SqlPositionNumericPolicy.Column(writer.Field)",
             "native.TryGetValue((target.Id,target.Field),out var cell)", "cell.ContractId!=basis.Document.ContractId",
             "cell.Identity.ProtocolEpoch!=epoch || !updates.TryAdd((target.Id,target.Field),cell)",
-            "return basis.Cells with {Numbers=numbers};");
+            "writer.HasMarkupCostDependency", "!native.TryGetValue((target.Id,\"work_cost\"),out var cost)",
+            "!updates.TryAdd((target.Id,\"work_cost\"),cost)", "independentlyVerified=true;", "return basis.Cells with {Numbers=numbers};");
+        // Both admitted work variants must still use the same typed terminal
+        // proof, not relax the independent scalar readback to a generic adapter.
+        var workWriter=Source("../GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
+        AssertOrdered(workWriter,"internal bool MatchesSummaryWorkReadback(",
+            "if (!IsOwnedSummarySupplierWorkCost && !IsIndependentSummaryWork) return false;",
+            "displayGroup?.RequireCurrent(conn, tx);", "ReadCurrentSummaryWork(conn, tx, token, readback: true)",
+            "if(!MatchesOwnedReadback(receipt,cells))return false;", "native=cells;");
+        AssertOrdered(workWriter,"internal bool MatchesOwnedReadback(", "receipt.OperationId != Intent.OperationId",
+            "receipt.ClientSessionId != Intent.ClientSessionId", "receipt.RequestFingerprint != Intent.RequestFingerprint",
+            "receipt.Changes.Count != Intent.Changes.Count", "!SqlPlainPositionRead.SameIdentity(original.Identity, actual.Identity)",
+            "!price.After.Equals(actual.Value)","!receipt.Changes[i * 2].After.Equals(actual.FormulaEvidence)");
         AssertOrdered(planning, "private AddressedCostRead? CaptureConfirmedSummaryPlanningRead(",
             "ReferenceEquals(burst.Document,document) && ReferenceEquals(burst.Cursor,floor) && burst.Nonce==nonce",
             "burst.Next==burst.Accepted.Count && _scopedCellReadbacks.Count==burst.Accepted.Count",
@@ -100,8 +114,12 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "ReferenceEquals(editor, _scopedMaterialsEditor)", "ScopedQueueIntentCurrent(prepared,", "ReferenceEquals(editor.Snapshot, _materialsData)",
             "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)", "return EnqueueScopedBurstInput",
             "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "CaptureCostGridIdleRow(grid, row",
-            "private bool TrySubmitScopedMaterialsCell(", "ScopedMaterialsTargets(row, editor.Field, inline: true)",
-            "IsDirectCostBurstScalarCommand(prepared, row.PositionId, field)", "return AcceptMaterialsScalar(editor, prepared, input)",
+            "private bool TrySubmitScopedMaterialsCell(", "!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column)",
+            "!ReferenceEquals(editor.Originals, _scopedMaterialsCells)", "editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData)",
+            "editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce", "editor.Contract != _contractId",
+            "ScopedMaterialsTargets(row, editor.Field, inline: true,groupPrice:groupPrice) is not { } ids || !ids.SequenceEqual(editor.Ids)",
+            "IsDirectCostBurstScalarCommand(prepared, row.PositionId, field)", "(!row.IsSub || MaterialsComponentIntentReady(row, prepared))",
+            "return AcceptMaterialsScalar(editor, prepared, input,onGroupReserved)",
             "if (_scopedCellBurst?.CostTabOwner is not null) return false", "SubmitScalarCostTabQuantityAsync(prepared, ids");
     }
 
@@ -576,7 +594,13 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var resolve = formula[formula.IndexOf("private bool ResolveEstimateFormulaEdit(", StringComparison.Ordinal)..
             formula.IndexOf("private void EstimateFormula_Unloaded(", StringComparison.Ordinal)];
         AssertOrdered(resolve,
-            "!ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field)",
+            "!ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field,pinned.GroupFifo)",
+            "pinned.GroupFifo is not null && !EstimateGroupFifoOriginalCurrent(pinned)",
+            "pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids)", "pinned.Ids.Length == 1 && pinned.Ids[0] == pinned.Row.Id",
+            "!ReferenceEquals(pinned.Financial, EstimateFormulaFinancialBasis(pinned.Ids,field))",
+            "!(pinned.Row.IsGroup && pinned.Financial is not null && _scopedCellBurst is null &&",
+            "pinned.Originals.All(original=>ReferenceEquals(original.Owner,pinned.Financial)))",
+            "!TryGetFormulaEditorOriginal(pinned.Ids[i], field, pinned.Financial, out var current,pinned.GroupFifo)",
             "!original.SameOwner(current)).Any()",
             "var stageCurrent = stage && _formulaStageSnapshot is not null &&",
             "ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&",
@@ -596,6 +620,18 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "if (resolved.Input is null)",
             "return false;",
             "if (scoped) scopedInput = resolved.Input;");
+        // The extra FIFO argument cannot authorize a different projected
+        // group, member, publication, editor context or native owner.
+        var groupOwner=formula[formula.IndexOf("private bool EstimateGroupFifoOwnerCurrent(",StringComparison.Ordinal)..
+            formula.IndexOf("private void BeginEstimateFormulaEdit(",StringComparison.Ordinal)];
+        AssertOrdered(groupOwner,"ReferenceEquals(owner.Document,_estimate)", "ReferenceEquals(owner.Native,_scopedCells)",
+            "ReferenceEquals(owner.Identity,_scopedEstimateIdentity)", "ReferenceEquals(owner.Source,EstimateGrid.ItemsSource)",
+            "owner.Visit==_scopedEstimateVisit", "owner.Nonce==_scopedReadNonce && owner.Session==_scopedSession && owner.Connection==_sqlConnectionString",
+            "ReferenceEquals(owner.Cursor,_scopedCursor)", "owner.ProjectionVersion==EstimateGridRowUpdates.PublicationVersionFor(EstimateGrid)",
+            "owner.Row.GroupMemberIds.SequenceEqual(owner.Ids)", "GridSelectionScope.IsCurrentRow(EstimateGrid,owner.Row)",
+            "edit.GroupFifo is {} owner && EstimateGroupFifoOwnerCurrent(owner)", "ReferenceEquals(owner.Row,edit.Row)",
+            "ReferenceEquals(owner.Column,edit.Column)", "ReferenceEquals(owner.Ids,edit.Ids)",
+            "ReferenceEquals(edit.Editor.DataContext,edit.Row)", "edit.Contract==_contractId");
         var pickGuard = formula[formula.IndexOf("private bool ScopedEstimateFormulaPickCurrent(", StringComparison.Ordinal)..
             formula.IndexOf("private decimal? ReadEstimateFormulaValue(", StringComparison.Ordinal)];
         AssertOrdered(pickGuard, "!ReferenceEquals(saved.Cursor, current.Cursor)",
