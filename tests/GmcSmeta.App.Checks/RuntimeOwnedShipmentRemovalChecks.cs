@@ -749,7 +749,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
     // The modal dispatcher admits exactly one fresh own confirmation, whose
     // complete detail, title, explicit default No and actual Yes control are
     // checked before invoking its click. No native/global input fallback.
-    internal static void ConfirmAction(Window owner,Action click,string title,string body)
+    internal static void ConfirmAction(Window owner,Action click,string title,string body,bool answerYes=true,bool deferred=false)
     {
         Need(owner.IsLoaded&&owner.IsVisible&&PresentationSource.FromVisual(owner) is not null,
             "exact actual WPF owner not mounted");
@@ -777,8 +777,8 @@ internal static class RuntimeOwnedShipmentRemovalChecks
                 var yes=buttons.Single(b=>Equals(b.Content,"Да"));
                 Need(no.IsEnabled&&yes.IsEnabled&&no.IsDefault&&!yes.IsDefault,"exact default-No confirmation required; no answer sent");
                 timer.Stop();answered=true;
-                Console.WriteLine("OWNED_SHIPMENT_CONFIRM exact owned WPF default No; actual Yes invoked");
-                yes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,yes));
+                Console.WriteLine($"OWNED_SHIPMENT_CONFIRM exact owned WPF default No; actual {(answerYes ? "Yes" : "No")} invoked");
+                var answer=answerYes?yes:no;answer.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,answer));
             }
             catch(Exception ex)
             {
@@ -786,7 +786,7 @@ internal static class RuntimeOwnedShipmentRemovalChecks
             }
         };
         timer.Start();
-        try{click();}
+        try{click();if(deferred)Program.PumpUntil(()=>answered,"exact deferred own confirmation");}
         finally{timer.Stop();}
         Need(answered,"actual owned WPF confirmation not answered");
     }
