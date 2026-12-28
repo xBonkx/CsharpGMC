@@ -145,9 +145,9 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                         if(wrong is not null){wrong.Close();throw new InvalidOperationException("actual empty estimate opened existing-section picker");}
                         dialog=Application.Current.Windows.OfType<CatalogWindow>().SingleOrDefault(w=>w.IsVisible&&w.Owner==main);
                         if(dialog is null||F(dialog,"_catalogPage") is not SqlServerWorkspaceNavigation.CatalogPageBasis basis)return;
-                        Need(dialog.Title=="Добавление из справочника"&&Field<bool>(dialog,"_allowMultipleForEstimate")&&
-                            Field<Func<bool>>(dialog,"_catalogRouteCurrent")()&&Current()&&basis.Rows.Take(200).SequenceEqual(independent.Rows.Take(200)),
-                            "actual first-section offered page/owner differs");
+                        Need(dialog.Title=="Добавить из справочника"&&Field<bool>(dialog,"_allowMultipleForEstimate"),"actual first-section picker title/mode differs: "+dialog.Title);
+                        Need(Field<Func<bool>>(dialog,"_catalogRouteCurrent")()&&Current(),"actual first-section picker owner no longer current");
+                        Need(basis.Rows.Take(200).SequenceEqual(independent.Rows.Take(200)),"actual first-section native offer page differs");
                         var picker=Field<DataGrid>(dialog,"_items");var rows=picker.Items.OfType<SqlServerWorkspaceNavigation.CatalogEntry>().ToArray();
                         Need(rows.SequenceEqual(independent.Rows.Take(200))&&picker.SelectionMode==DataGridSelectionMode.Extended,"actual native selectable catalogue page differs");
                         var first=rows.Single(e=>e.Id==CatalogIds[0]);var second=rows.Single(e=>e.Id==CatalogIds[1]);
