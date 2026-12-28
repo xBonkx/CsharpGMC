@@ -128,11 +128,17 @@ public static partial class SqlServerWorkspace
 
             RequireCreatedObject(conn, tx, id, createdAt, audit);
             RequireTag(conn, tx);
-            if (SqlWriteGeneratedIds.Read(conn, tx, intent, 1, default) is not { } stored ||
+            if (ReadCreatedIdentity(conn, tx, intent, default) is not { } stored ||
                 !generated.AsSpan().SequenceEqual(stored))
                 throw new DBConcurrencyException("Не подтверждена квитанция нового объекта.");
             return receipt;
         }
+
+        // Both admitted creation phases require the installed generated-ID slot.
+        // Do not execute the optional legacy column-discovery batch here.
+        private static byte[]? ReadCreatedIdentity(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+            CancellationToken token) => SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent),
+                SqlWriteGeneratedIds.PayloadBytes(1), token);
 
         private void RequireCreatedObject(SqlConnection conn, SqlTransaction tx, long id, DateTime created,
             WorkspaceAuditEvidence audit)
@@ -173,7 +179,7 @@ public static partial class SqlServerWorkspace
                 var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, basis.Cursor);
                 if (!cursor.IsCompletedContinuationOf(basis.Cursor))
                     throw new SqlWriteDependencyException("Не подтверждён снимок нового объекта.");
-                var stored = SqlWriteGeneratedIds.Read(conn, tx, Intent, 1, token);
+                var stored = ReadCreatedIdentity(conn, tx, Intent, token);
                 if (stored is null || ack.GeneratedIdentity is { } acknowledged && !acknowledged.AsSpan().SequenceEqual(stored))
                     throw new InvalidDataException("Не подтверждён ID нового объекта.");
                 var id = checked((int)SqlWriteGeneratedIds.Decode(stored, Intent, FixtureNonce, 1).Single());

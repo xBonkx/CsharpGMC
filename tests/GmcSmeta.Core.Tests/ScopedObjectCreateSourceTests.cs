@@ -31,7 +31,18 @@ public sealed class ScopedObjectCreateSourceTests
         var record = scoped.IndexOf("SqlWriteReceiptStore.Record", StringComparison.Ordinal);
         var check = scoped.IndexOf("RequireCreatedObject(", record, StringComparison.Ordinal);
         Assert.True(record >= 0 && check > record);
-        Assert.Contains("SqlWriteGeneratedIds.Read", scoped[check..]);
+        var terminal = scoped.IndexOf("ReadCreatedIdentity(conn, tx, intent, default)", check, StringComparison.Ordinal);
+        Assert.True(terminal > check);
+        Assert.Contains("!generated.AsSpan().SequenceEqual(stored)", scoped[terminal..]);
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent)", scoped);
+        Assert.Contains("SqlWriteGeneratedIds.PayloadBytes(1), token)", scoped);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.Read(conn", scoped);
+        var confirmed = scoped[scoped.IndexOf("internal Task<Created> ReadConfirmedAsync", StringComparison.Ordinal)..];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner, Intent, result)", confirmed);
+        Assert.Contains("ReadCreatedIdentity(conn, tx, Intent, token)", confirmed);
+        Assert.Contains("!acknowledged.AsSpan().SequenceEqual(stored)", confirmed);
+        Assert.Contains("SqlWriteGeneratedIds.Decode(stored, Intent, FixtureNonce, 1)", confirmed);
+        Assert.Equal(2, scoped.Split("SqlWriteGeneratedIds.IsFixtureColumnInstalled(").Length - 1);
     }
 
     [Fact]
