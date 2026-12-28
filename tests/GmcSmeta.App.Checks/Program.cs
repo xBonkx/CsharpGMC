@@ -186,6 +186,8 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--generated-slot-owner-packet-diff",var ownerPacketManifest]) return RuntimeGeneratedSlotOwnerPacketChecks.Run(ownerPacketManifest);
+
         if (args is ["--summary-row-sequence-check"])
         {
             var app=CreateApplication();

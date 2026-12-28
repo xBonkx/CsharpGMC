@@ -445,6 +445,39 @@ internal sealed class SqlSectionOrderOriginal
         return identity;
     }
 
+    // Owned sparse ACK needs both exact generated-slot shape and the existing
+    // rename/order owner. Keep both native SELECTs in the same Snapshot and
+    // decode them independently; only their provider round trip is shared.
+    internal static SqlSectionIdentity? ReadRenameOrderIdentityWithGeneratedSlot(SqlConnection conn,SqlTransaction tx,
+        long contractId,CancellationToken token=default)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
+        if(tx.IsolationLevel!=IsolationLevel.Snapshot)
+            throw new InvalidOperationException("The batched readback requires an active Snapshot.");
+        using var cmd=new SqlCommand(SqlWriteGeneratedIds.FixtureColumnProbeSql+"\n"+RenameOrderIdentitySql,conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
+        return DecodeRenameOrderIdentityWithGeneratedSlot(reader,contractId,token);
+    }
+
+    internal static SqlSectionIdentity? DecodeRenameOrderIdentityWithGeneratedSlot(DbDataReader reader,long contractId,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(reader.FieldCount!=1 || !reader.Read()) throw new InvalidDataException("Missing generated identity slot probe.");
+        var installed=SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0));
+        if(reader.Read() || !reader.NextResult())
+            throw new InvalidDataException("Unexpected generated identity slot probe.");
+        token.ThrowIfCancellationRequested();
+        if(!installed)return null; // No native generated slot: keep the old refusal.
+        if(reader.FieldCount!=15)throw new InvalidDataException("Unexpected native section identity shape.");
+        var identity=SqlSectionIdentity.ReadOwned(reader,contractId,token);
+        if(identity.Locked || reader.NextResult())
+            throw new SqlWriteDependencyException("Signed or ineligible section document.");
+        return identity;
+    }
+
     internal static SqlSectionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,
         CancellationToken token=default, bool readCollateral=false,bool estimateCells=false)
     {
