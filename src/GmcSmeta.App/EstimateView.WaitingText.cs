@@ -11,7 +11,19 @@ public partial class EstimateView
 {
     // A denied BeginEdit has no editor to park. Keep text only, never a prepared
     // write. Re-enter the normal WPF route after the previous writer settles.
-    private sealed record WaitingTarget(long Id, string Field, string Original, string Label);
+    private sealed record WaitingTarget(long Id, string Field, string Original, string Label,
+        IReadOnlyList<long>? Members=null, string? Unit=null, string? Mode=null)
+    {
+        // Virtual IDs can be reused after regrouping. Freeze only on capture,
+        // never allocate another member array per keystroke or timer tick.
+        internal WaitingTarget Freeze() => Members is null ? this : this with { Members=Members.ToArray() };
+
+        internal bool SameAddress(WaitingTarget? other) => other is not null && Id==other.Id && Field==other.Field &&
+            Mode==other.Mode && Unit==other.Unit && (Members is null ? other.Members is null :
+                other.Members is not null && Members.SequenceEqual(other.Members));
+
+        internal bool Matches(WaitingTarget? other) => SameAddress(other) && Original==other!.Original;
+    }
 
     private WaitingTarget? WaitingCell(DataGrid grid)
     {
@@ -23,6 +35,18 @@ public partial class EstimateView
     {
         switch (item)
         {
+            case EditableEstimateRow { IsGroup:true, IsSystem:false, IsTypeHeader:false, OutOfKp:false } group
+                when grid==EstimateGrid && _visibleEstimateMode=="estimate" && Field(column)=="name":
+                return new(0,"name",group.Name,group.Name,group.GroupMemberIds,group.Unit,_temporaryGroupMode);
+            case MaterialsRow { IsGroup:true, IsSystemHeader:false, IsSub:false, MemberIds.Length:>1 } merged
+                when grid==MaterialsGrid && _visibleEstimateMode=="materials" && _materialsMode=="same" &&
+                    ScopedMaterialsField(column.Header?.ToString() ?? "")=="name":
+                return new(0,"name",merged.Name,merged.Name,MaterialsGroupMemberIds(merged),merged.Unit,_materialsMode);
+            case SummaryRow { Kind:"pos", IsMerged:true, IsTransport:false, PositionId:0, SupplierGroupKey:null,
+                    MemberIds.Length:>1 } combined
+                when grid==SummaryGrid && _visibleEstimateMode=="summary" && _summaryMode=="same" &&
+                    SummaryColumnKey(column)=="name":
+                return new(0,"name",combined.Name,combined.Name,combined.MemberIds,combined.Unit,_summaryMode);
             case EditableEstimateRow { IsSystem:false, IsVirtual:false, IsSub:false, IsGroup:false,
                     IsAreaSummary:false, OutOfKp:false, Id:>0 } row when grid == EstimateGrid && _visibleEstimateMode=="estimate":
                 var field = Field(column);
@@ -62,10 +86,10 @@ public partial class EstimateView
 
     internal bool BeginWaitingText(DataGrid grid, DataGridCell cell, string text)
     {
-        if (!WaitingOwnerReady || !(_saveAwaitingReadback && _refreshing ||
-            _scopedCellBurst is {Accepted.Count:>0} && (_saveAwaitingReadback || _scopedWritePending)) ||
-            grid.GetValue(WaitingTextProperty) is not null ||
-            WaitingCell(grid) is not {} target || AdornerLayer.GetAdornerLayer(cell) is not {} layer) return false;
+        if (!WaitingOwnerReady || grid.GetValue(WaitingTextProperty) is not null ||
+            !(_scopedWritePending || _saveAwaitingReadback) || WaitingCell(grid) is not {} target ||
+            target.Members is null && !(_saveAwaitingReadback && _refreshing) && _scopedCellBurst is not {Accepted.Count:>0} ||
+            AdornerLayer.GetAdornerLayer(cell) is not {} layer) return false;
         var draft = new WaitingText(this,grid,cell,target,layer);
         grid.SetValue(WaitingTextProperty,draft);
         layer.Add(draft);
@@ -92,7 +116,7 @@ public partial class EstimateView
         internal WaitingText(EstimateView page, DataGrid grid, DataGridCell cell, WaitingTarget target, AdornerLayer layer)
             : base(cell)
         {
-            this.page=page; this.grid=grid; this.target=target; this.layer=layer;
+            this.page=page; this.grid=grid; this.target=target.Freeze(); this.layer=layer;
             column=cell.Column;
             var floor=page._scopedCursor;var nonce=page._scopedReadNonce;var session=page._scopedSession;
             var connection=page._sqlConnectionString;var mode=page._visibleEstimateMode;
@@ -115,7 +139,7 @@ public partial class EstimateView
         private bool Current() => page.WaitingOwnerReady && grid.IsKeyboardFocusWithin && grid.IsVisible && grid.IsEnabled && !grid.IsReadOnly &&
             column.Visibility==Visibility.Visible && !column.IsReadOnly &&
             grid.CurrentCell.Column==column && ownsVisit() &&
-            page.WaitingCell(grid) is {} now && now.Id==target.Id && now.Field==target.Field && now.Original==target.Original;
+            target.Matches(page.WaitingCell(grid));
 
         internal bool Append(DataGridCell cell,string text)
         {
@@ -145,7 +169,7 @@ public partial class EstimateView
                 {
                     enter=true;
                     int i=grid.Items.IndexOf(grid.CurrentCell.Item);
-                    next=i>=0 && i+1<grid.Items.Count ? page.WaitingCell(grid,grid.Items[i+1],column):null;
+                    next=i>=0 && i+1<grid.Items.Count ? page.WaitingCell(grid,grid.Items[i+1],column)?.Freeze():null;
                 }
             }
             else if (key==Key.Back)
@@ -194,15 +218,15 @@ public partial class EstimateView
             if(following.Count>2 || following.Count==2 && following[1].Length!=0 ||
                 following[0].Length==0 || next is null || !ownsVisit() || !page.WaitingOwnerReady ||
                 !grid.IsVisible || !grid.IsKeyboardFocusWithin || grid.CurrentCell.Column!=column ||
-                page.WaitingCell(grid)!=next || column.GetCellContent(grid.CurrentCell.Item) is not {} content)return false;
+                !next.Matches(page.WaitingCell(grid)) || column.GetCellContent(grid.CurrentCell.Item) is not {} content)return false;
             string value=following[0];
             if(!Type(content,value) || !ownsVisit() || grid.CurrentCell.Column!=column ||
-                page.WaitingCell(grid) is not {} actual || actual.Id!=next.Id || actual.Field!=next.Field)return false;
+                !next.SameAddress(page.WaitingCell(grid)))return false;
             if(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)) is {IsKeyboardFocusWithin:true} editor &&
                 editor.Text==value)
                 return following.Count==1 || Enter(editor);
             if(grid.GetValue(WaitingTextProperty) is WaitingText draft && !ReferenceEquals(draft,this) &&
-                draft.Current() && draft.target==next && !draft.enter && draft.preview.Text==value)
+                draft.Current() && next.Matches(draft.target) && !draft.enter && draft.preview.Text==value)
                 return following.Count==1 || draft.HandleKey(Key.Enter);
             return false;
         }
@@ -241,7 +265,7 @@ public partial class EstimateView
             {
                 if (Type(content,preview.Text) && GridEditInteraction.EditingCellContent(grid) is {} editor &&
                     GridEditInteraction.FindTextEditor(editor) is {IsKeyboardFocusWithin:true} box &&
-                    box.Text==preview.Text && grid.CurrentCell.Column==column && page.WaitingCell(grid)?.Id==target.Id)
+                    box.Text==preview.Text && grid.CurrentCell.Column==column && target.SameAddress(page.WaitingCell(grid)))
                 {
                     if(enter && Current() && Enter(box))
                     {
@@ -252,7 +276,7 @@ public partial class EstimateView
                 }
             }
             PreserveFollowing();
-            page.PreserveComplexCostDraft([target.Id],target.Field,preview.Text,target.Label,null,_=>{},
+            page.PreserveComplexCostDraft(target.Members?.ToArray() ?? [target.Id],target.Field,preview.Text,target.Label,null,_=>{},
                 "Ячейка изменилась во время сверки. Ввод не отправлен.");
         }
     }

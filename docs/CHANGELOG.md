@@ -1,3 +1,9 @@
+## 29.12.2026 · №01.4.02 · Ввод наименований при группировке · v1.35.31 без изменения, не опубликовано
+
+В КП, Материалах и Сводной при занятом редакторе начало следующего наименования группы могло пропасть. В src/GmcSmeta.App/EstimateView.WaitingText.cs расширен существующий временный ввод для одиночных строк. Текст ждёт освобождения редактора, при изменении группы остаётся для восстановления. Проверки перед записью не менялись. См. docs/S1_INPUT_BURST.md, docs/DEVELOPMENT_PATTERNS.md и CURRENT_TASK.md.
+
+App Release без ошибок, 198 предупреждений. На синтетических строках собранного приложения для каждой вкладки проверены совпадение, замена участника, добавление позиции, смена имени, единицы, режима и исключение столбца единиц. Без показа окон, SQL и замера задержки. Полный прогон отложен до релиза.
+
 ## S-01 — 27.12 — тринадцатая пачка: bounded opening grant, live bulk Del, ordinary phase trace
 
 - A1944 actual candidate indexed native opening all 167668 values exact, CT/journal0, first607.9/native935.6ms. Exact same indexed deterministic control previous main first606.3/925.0, CPU53ms both. Peak grant old29016→max9408KB, final wide0/no Sort, one owner/tag; logical reads5614→21185, deliberate memory/read tradeoff, no global speed claim. Prior two failed wider candidates remain reverted.
