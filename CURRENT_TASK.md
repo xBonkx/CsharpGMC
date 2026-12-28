@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — [S-01 · два и три клиента](docs/S1_INPUT_WAVE_20261229.md#live-peer-2912). 9 прогонов, 18 процессов, 38 операций. Ожидание чужих изменений 7–9 с, проверка ускорения открыта.
+
 - 29.12 · P0 №01.1 · [Материалы и Сводная при группировке](docs/S1_INPUT_WAVE_20261229.md#same-label-enter) · CODE READY. Открыта проверка на двух клиентах с изолированной БД.
 
 - 29.12 - P1 retained positive Same literal qty own Undo/Redo sparse CLOSED on fresh corrective HistoryB (6/6 exact sparse, 2/2 control full, J12 exact own restore); group retail, vacancy and other roles remain separate OPEN. [Evidence](docs/S1_INPUT_WAVE_20261229.md#p1-retained-same-quantity-own-history-sparse-readback-bounded-closed).
