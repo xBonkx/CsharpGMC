@@ -30,8 +30,8 @@ internal static class RuntimeKpApplicationActualChecks
     private static T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
     private static void Click(Button b){Need(b.IsEnabled&&b.IsVisible,"actual button unavailable "+b.Name);((IInvokeProvider)new ButtonAutomationPeer(b).GetPattern(PatternInterface.Invoke)!).Invoke();}
     private static void Click(MenuItem i){Need(i.IsEnabled&&i.IsVisible,"actual menu item unavailable");((IInvokeProvider)new MenuItemAutomationPeer(i).GetPattern(PatternInterface.Invoke)!).Invoke();}
-    private sealed record Native(SqlWriteFeedCursor Cursor,Dictionary<string,object?> SourceRow,object[][] OtherRows,long Audit,long Journal,long Members);
-    private static Native Read(string cs,string nonce,SqlWriteFeedCursor floor)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+    internal sealed record Native(SqlWriteFeedCursor Cursor,Dictionary<string,object?> SourceRow,object[][] OtherRows,long Audit,long Journal,long Members);
+    internal static Native Read(string cs,string nonce,SqlWriteFeedCursor floor)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
     {
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,floor);
         using var cmd=new SqlCommand("""
@@ -73,10 +73,10 @@ internal static class RuntimeKpApplicationActualChecks
         (Array x,Array y)=>StructuralComparisons.StructuralEqualityComparer.Equals(x,y),_=>Equals(a,b)
     };
     private static bool SameRows(object[][] a,object[][] b)=>a.Length==b.Length&&a.Zip(b).All(pair=>pair.First.Length==pair.Second.Length&&pair.First.Zip(pair.Second).All(fields=>SameValue(fields.First,fields.Second)));
-    private static void Preserve(Native before,Native after,SqlWriteIntent? intent)
+    internal static void Preserve(Native before,Native after,SqlWriteIntent? intent,long memberDelta=1)
     {
         Need(after.Cursor.IsCompletedContinuationOf(before.Cursor)&&after.SourceRow.Count==before.SourceRow.Count&&SameRows(before.OtherRows,after.OtherRows)&&
-            after.Journal==(intent is null?0:1)&&after.Audit==before.Audit+(intent is null?0:1)&&after.Members==before.Members+(intent is null?0:1),"collateral or native counts changed");
+            after.Journal==before.Journal+(intent is null?0:1)&&after.Audit==before.Audit+(intent is null?0:1)&&after.Members==before.Members+(intent is null?0:memberDelta),"collateral or native counts changed");
         foreach(var field in before.SourceRow)
         {
             Need(after.SourceRow.TryGetValue(field.Key,out var value),"native source field missing");
@@ -85,7 +85,7 @@ internal static class RuntimeKpApplicationActualChecks
             else Need(change.Target.Entity==SqlWriteEntity.Contract&&change.Target.Id==Source&&change.Expected.MatchesNative(field.Value)&&change.Desired.MatchesNative(value),"exact addressed native source field differs: "+field.Key);
         }
     }
-    private static void Receipt(string cs,string nonce,SqlWriteIntent intent)
+    internal static void Receipt(string cs,string nonce,SqlWriteIntent intent)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
