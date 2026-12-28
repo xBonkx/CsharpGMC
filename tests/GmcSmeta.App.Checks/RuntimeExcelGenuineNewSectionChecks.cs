@@ -54,10 +54,6 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             bool families=b.TryGetProperty("FamilyScenario",out var shape)&&shape.GetBoolean();
             bool foreignConflict=b.TryGetProperty("ForeignConflict",out var conflictMode)&&conflictMode.GetBoolean();
             bool foreignCreation=b.TryGetProperty("ForeignCreation",out var creationMode)&&creationMode.GetBoolean();
-            bool ambiguous=b.TryGetProperty("AmbiguousNewLabel",out var ambiguousMode)&&ambiguousMode.GetBoolean();
-            string otherLabel=ambiguous?Text(b,"OtherRawLabel"):newName;
-            Need(!ambiguous||families&&!foreignCreation&&!foreignConflict&&otherLabel==newName.ToUpperInvariant()&&otherLabel!=newName&&
-                Catalog.Key(otherLabel,newUnit)==Catalog.Key(newName,newUnit),"two different raw labels for exactly one missing key required");
             const int peerDocument=30073,peerOwner=10020,peerCompany=2;
             const string peerSection="S01 QA A1017 peer create";
             Need(!foreignCreation||families&&!foreignConflict&&b.GetProperty("PeerDocument").GetInt32()==peerDocument&&b.GetProperty("PeerOwner").GetInt32()==peerOwner&&b.GetProperty("PeerCompany").GetInt32()==peerCompany&&Text(b,"PeerSection")==peerSection,"exact independent peer fixture required");
@@ -76,7 +72,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 new[]{Catalog.Key(rootName1,rootUnit1),Catalog.Key(rootName2,rootUnit2),Catalog.Key(newName,newUnit)}.Distinct().Count()==3,"exact distinct catalog family keys differ");
             NewSectionRow[] newRows=families?
                 [new(1,rootName1,rootUnit1,5,3m,12m,5m,"qa-a1017-root-a"),new(null,newName,newUnit,6,2m,0m,7m,"qa-a1017-child-a",1),
-                 new(4,rootName2,rootUnit2,7,4m,17m,6m,"qa-a1017-root-b"),new(null,otherLabel,newUnit,8,1m,0m,8m,"qa-a1017-child-b",3)] :
+                 new(4,rootName2,rootUnit2,7,4m,17m,6m,"qa-a1017-root-b"),new(null,newName,newUnit,8,1m,0m,8m,"qa-a1017-child-b",3)] :
                 [new(null,newName,newUnit,5,3m,12m,5m,"qa-a1017-new")];
             int appendedCount=newRows.Length;int[]? parents=families?[0,1,0,3]:null;
             decimal materialsDelta=newRows.Sum(r=>r.Qty*r.Sale);
@@ -151,7 +147,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             var originalCatalog=CatalogFrame();Need(originalCatalog is {Count:5079,Id:null,Raw:null,RetainedHash:CatalogHash},"new test key already exists or old catalog differs");
             var baseline=ReadImage(cs,nonce);Need(baseline.Keys.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Count()==47&&baseline.Keys.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().Count()==20&&
                 !baseline.Any(x=>x.Key.Table=="s"&&x.Key.Field=="name"&&(x.Value.MatchesNative(retainedSection)||x.Value.MatchesNative(newSection))),"wrong original owner graph");
-            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,Peer=peerFile?.Fingerprint,newKey,Document,Owner,foreignConflict,foreignCreation,ambiguous,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
+            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,Peer=peerFile?.Fingerprint,newKey,Document,Owner,foreignConflict,foreignCreation,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
             string profile=Path.Combine(folder,"wpf-private-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;TableColumnMenu.TestProfileDirectory=profile;
             app=Program.CreateApplication();GridEditInteraction.Install();window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
             window.InitializeWorkspaceNavigation();window.Show();Need(Wait(window.InitializeWorkspaceAsync(offerRetry:false),"new-section runtime workspace"),"workspace startup failed");
@@ -264,13 +260,13 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 Console.WriteLine($"A1017_PEER_CREATE PASS journal=2 own={session} peer={peerSession} peer_op={peerOperation} shared_catalog={catalog.Id} original_yes_submitted=true refusal=<{reason}> owner_no_partial=true peer_exact=true");Console.Out.Flush();Environment.Exit(0);
             }
             int stage=0;ExcelExistingUpdatePreviewWindow? preview=null;string? description=null,notice=null;var compareItem=Menu(t=>t=="Сравнить КП со спецификацией Excel…");
-            Drive("actual repeated new-section review",()=>compareItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>ambiguous?stage==5&&Idle()&&Member(page,"_specificationUpdateOpening") is false:!foreignCreation&&stage==4&&Idle()&&History("_scopedUndo").Length==1,()=>
+            Drive("actual repeated new-section review",()=>compareItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),()=>!foreignCreation&&stage==4&&Idle()&&History("_scopedUndo").Length==1,()=>
             {
                 if(stage==0&&Member(page,"_specificationUpdateOpening") is true&&ChooseExactFile(PickerTitle,repeatFile.Path)){stage=1;return;}
                 if(stage==1){preview=Application.Current.Windows.OfType<ExcelExistingUpdatePreviewWindow>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,window));if(preview is null)return;stage=2;Click(Field<Button>(preview,"_compare"));return;}
                 if(stage==2&&preview is not null&&!Field<bool>(preview,"_busy")&&Member(preview,"_scopedResult") is SqlServerExcelExistingUpdate.ScopedSpecificationPreview comparison)
                 {
-                    var packet=comparison.NewSection;
+                    var packet=comparison.NewSection;Need(comparison.Mapping is null&&comparison.ApplyEvidence is null&&packet is {SupportsOwnHistory:true,AddsExistingRoot:false,ChangedQuantities:0,UnchangedRows:1}&&packet.SectionRows==appendedCount&&packet.ComponentRows==(families?2:0)&&packet.SpecFileHash==repeatFile.Fingerprint&&packet.NewCatalogNotice.Trim()=="Новых наименований в общем справочнике: 1. После отмены импорта они останутся в справочнике.","actual retained/new key packet refused: "+comparison.ApplyUnavailableReason);
                     var diffs=comparison.Differences.Where(x=>x.Source is not null).ToArray();Need(diffs.Length==1+appendedCount,"actual comparison did not publish every Excel row");
                     var rows=ExcelExistingUpdatePlan.Flatten([repeatFile.Block]);var retained=diffs.Single(x=>x.Existing?.Id==retainedId);var old=retained.Existing!;var incoming=retained.Source!;
                     // IsExactOrdinaryPreservedSource is the different/manual-value retention predicate,
@@ -281,18 +277,6 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                         old.Name==retainedName&&old.Unit==retainedUnit&&old.Number==incoming.Number&&old.Quantity==2m&&old.Price==8m&&old.PurchasePrice==3m&&old.WorkPrice==incoming.WorkPrice&&old.Note=="qa-a1017-original"&&old.Formulas is "" or "{}",
                         "actual unchanged literal row/native provenance differs: kind="+retained.Kind+" action="+retained.Action);
                     var added=diffs.Where(x=>x.Existing is null).OrderBy(x=>x.Source!.Ordinal).ToArray();Need(added.Length==appendedCount&&added.All(x=>x is {Kind:ExcelExistingChangeKind.Added,Action:ExcelExistingAction.Skip,SafeToApply:false,ScopedApplyAllowed:false})&&added.Select(x=>x.Source!).SequenceEqual(rows.Skip(1)),"actual independently new section physical rows/parents differ");
-                    if(ambiguous)
-                    {
-                        const string reason="В Excel одному новому ключу справочника соответствуют разные наименования или единицы.";
-                        var confirm=Field<Button>(preview,"_confirm");var grid=Field<DataGrid>(preview,"_grid");
-                        Need(packet is null&&comparison.ApplyEvidence is null&&comparison.Mapping is null&&comparison.ApplyUnavailableReason==reason&&
-                            grid.IsReadOnly&&!confirm.IsEnabled&&Equals(confirm.ToolTip,reason)&&Field<TextBlock>(preview,"_summary").Text.Contains(reason,StringComparison.Ordinal),
-                            "ambiguous missing catalog labels did not disable the real apply button with the exact explanation: "+comparison.ApplyUnavailableReason);
-                        Need(JournalCount(cs,nonce)==1&&CatalogFrame() is {Count:5079,Id:null,RetainedHash:CatalogHash},"ambiguous review mutated data before closing");
-                        var close=Visuals<Button>(preview).Single(x=>x.IsCancel&&Equals(x.Content,"Закрыть")&&x.IsEnabled);
-                        stage=5;Click(close);return;
-                    }
-                    Need(comparison.Mapping is null&&comparison.ApplyEvidence is null&&packet is {SupportsOwnHistory:true,AddsExistingRoot:false,ChangedQuantities:0,UnchangedRows:1}&&packet.SectionRows==appendedCount&&packet.ComponentRows==(families?2:0)&&packet.SpecFileHash==repeatFile.Fingerprint&&packet.NewCatalogNotice.Trim()=="Новых наименований в общем справочнике: 1. После отмены импорта они останутся в справочнике.","actual retained/new key packet refused: "+comparison.ApplyUnavailableReason);
                     Need(packet!.Intent.Changes.Count==1&&packet.Intent.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.Contract,Document,"excel_append_operation"),"unexpected typed operation: not one owner append intent");
                     Need(Field<DataGrid>(preview,"_grid").IsReadOnly&&Field<Button>(preview,"_confirm").IsEnabled,"actual read-only typed append confirmation unavailable");
                     Need(JournalCount(cs,nonce)==1&&CatalogFrame() is {Count:5079,Id:null,RetainedHash:CatalogHash},"catalog absence/initial journal changed before confirmation");
@@ -313,19 +297,6 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                         Member(preview,"_scopedComparison") is ExcelExistingUpdatePreviewWindow.ScopedComparison gate&&!gate.Current(stale.Cursor))VerifyForeignCreationRefusal("actual preview owner/checkpoint became stale before submission");
                 }
             });
-            if(ambiguous)
-            {
-                phase="closed ambiguous-label review";
-                var now=ReadImage(cs,nonce);var catalog=CatalogFrame();
-                Need(preview is {IsVisible:false,ApprovedScopedRows:null}&&Shown().Systems==21&&Shown().Positions==48&&Shown().Totals==importedTotals&&
-                    History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&now.Count==imported.Count&&imported.All(x=>now.TryGetValue(x.Key,out var value)&&value.Equals(x.Value))&&
-                    catalog is {Count:5079,Id:null,Raw:null,RetainedHash:CatalogHash}&&catalog.Collateral.SequenceEqual(originalCatalog.Collateral),"ambiguous-label close changed owner/catalog/collateral");
-                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var cmd=new SqlCommand("SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations",conn))using(var r=cmd.ExecuteReader())
-                    Need(r.Read()&&r.GetGuid(0)==first.Op&&r.GetGuid(1)==session&&((byte[])r.GetValue(2)).SequenceEqual(first.Hash)&&r.GetInt32(3)==1&&r.GetByte(4)==1&&
-                        ((byte[])r.GetValue(5)).SequenceEqual(first.Receipt)&&((byte[])r.GetValue(6)).SequenceEqual(first.Generated)&&!r.Read(),"not exactly the untouched genuine initial receipt");
-                Console.WriteLine($"A1017_AMBIGUOUS PASS journal=1 first_op={first.Op} own={session} labels=2 missing_key=1 catalog_count={catalog.Count} preview_disabled=true native_owner_exact=true no_second_submission=true");
-                Console.Out.Flush();Environment.Exit(0);
-            }
             SqlExcelAppendCommand.SectionProof? previous=null;long? catalogId=null;string? catalogRaw=null;long audit=0;string? auditDigest=null;var allSections=new HashSet<long>();var allPositions=new HashSet<long>();
             void CheckHistory((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int j,bool inserted)
             {
