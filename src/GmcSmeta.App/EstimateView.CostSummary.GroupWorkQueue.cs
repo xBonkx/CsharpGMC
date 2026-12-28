@@ -175,11 +175,20 @@ public partial class EstimateView
     }
     private readonly ConditionalWeakTable<ScopedCells,SummaryGroupNativeProof> _summaryGroupNative=new();
 
+    // Physical scalar admission is a native witness, never a group caption.
+    // A named supplier work selector excludes the vacant scalar's branch;
+    // the worker still verifies the actual complete native membership.
+    private static bool SummaryGroupExcludesPhysical(CostGroupKey key,SummaryRow scalar) =>
+        key is {Mode:SqlCostGroupMode.System} && key.System!=scalar.SystemId ||
+        key is {Mode:SqlCostGroupMode.Supplier,Supplier:{Length:>0}} && scalar.SupplierRaw.Length==0 && !scalar.SupplierMixed;
+
     // A physical leaf needs its own native scalar original (not the grouped
-    // material-only cell). The system selector still owns its full members.
+    // material-only cell). Every selector still owns its full members.
     private bool SummaryGroupLaneScalarSource(SummaryRow row,string field,ScopedCells numbers,ScopedCells kp,CostSummaryData data)
     {
-        if(_doc.CompanyId is not null || _summaryMode!="kp" || !ScopedSummaryUnfiltered ||
+        if(_doc.CompanyId is not null || _summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
+            _summaryMode=="sup" && (field is not ("price" or "purchase_price") ||
+                SummarySupplierScalarLeaf(row,field=="price"?"m_uprice":"m_ucost") is not {IsProcurementAbsent:true}) ||
             row is not {Kind:"pos",IsTransport:false,HasKids:false,IsFact:false,SupplierGroupKey:null,MemberIds:[var id]} ||
             id<=0 || id!=row.PositionId || row.SystemId<=0 || row.SupplierMixed || !string.IsNullOrEmpty(row.SupplierRaw) ||
             !numbers.Numbers.TryGetValue((id,field),out var cell) || cell.GroupMaterialPriceOnly || cell.FormulaEvidence.Value is not null ||
@@ -199,11 +208,11 @@ public partial class EstimateView
     }
 
     // A formerly ordinary scalar burst keeps its existing route until an
-    // actual complete system selector needs to join. Reuse its real accepted
+    // actual complete disjoint selector needs to join. Reuse its real accepted
     // input, preview, recovery token and (if settled) own receipt.
     private CostGroupReservation[]? SummaryGroupScalarPrefix(ScopedCellBurst burst,bool confirmed=false)
     {
-        if(_doc.CompanyId is not null || _summaryMode!="kp" || !ScopedSummaryUnfiltered ||
+        if(_doc.CompanyId is not null || _summaryMode is not ("kp" or "sup") || !ScopedSummaryUnfiltered ||
             burst is not {GroupLane:null,CostTabOwner:not null,Arrival:null,CompanyRows:null,StageSnapshot:null,
                 PurchasePair:null,FinancialRootBasis:null,LinkedPriceSeries:null,AddressedPurchaseLane:false,CrossNotesJoined:false} ||
             burst.Accepted.Count is <1 or >=SqlWriteQueueMode.MaxPendingCommands || !burst.Preparation.IsCompletedSuccessfully ||
@@ -241,7 +250,7 @@ public partial class EstimateView
     {
         var key=SummaryGroupKey(row,_summaryMode);var markup=column=="markup";
         if(!IsScopedSummaryGroupRate(column) || key?.Mode==SqlCostGroupMode.Supplier && !IsScopedSummarySupplierRateHeader(row,column) ||
-            key is null && (markup || _scopedCellBurst?.SummaryGroupLane is null || _summaryMode!="kp") ||
+            key is null && (markup || _scopedCellBurst?.SummaryGroupLane is null || _summaryMode is not ("kp" or "sup")) ||
             row is not {IsTransport:false,HasKids:false} || !OrdinaryEstimateMoneyOwner ||
             _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible || !(readingOwn?SummaryDisplayOwnerCurrent:SummaryDisplayCurrent) ||
             !SummaryGroupOrderScope || !SummaryGroupSearchScope(row,key,column) || _summaryReadOnlyShape ||
@@ -266,22 +275,22 @@ public partial class EstimateView
             if(burst.SummaryGroupLane is not { } lane)
             {
                 // No mutation or new queue on BeginningEdit; only an exact
-                // disjoint system candidate can consume a positive old reader.
-                if(key is not {Mode:SqlCostGroupMode.System} || SummaryGroupScalarPrefix(burst,confirmed:readingOwn || !burst.Running) is not {} prior ||
+                // disjoint selector can consume a positive old reader.
+                if(key is not {Mode:SqlCostGroupMode.System or SqlCostGroupMode.Supplier} || SummaryGroupScalarPrefix(burst,confirmed:readingOwn || !burst.Running) is not {} prior ||
                     prior.Length>=SqlWriteQueueMode.MaxPendingCommands || row.MemberIds.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-prior.Length ||
-                    prior.Any(r=>((SummaryRow)r.Row).SystemId==row.SystemId || row.MemberIds.Contains(r.MemberIds[0])) ||
+                    prior.Any(r=>r.Row is not SummaryRow scalar || !SummaryGroupExcludesPhysical(key,scalar) || row.MemberIds.Contains(r.MemberIds[0])) ||
                     !(readingOwn?CanContinueSummaryGroupPromotion(burst):ScopedCellBurstCurrent(burst,"summary") &&
                         (burst.Running || _saveAwaitingReadback && !_scopedWritePending && ScopedQueuePending==0)))return false;
             }
             else
             {
             if(!CostGroupLaneAvailable(burst,"summary",readingOwn) || lane.Reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
-            // Disjoint means full physical system membership, including an
+            // Disjoint means full physical selector membership, including an
             // unshown member, not only the selected/visible IDs of the header.
-            if(key is null && (!lane.Reservations.All(r=>r.Key is null || r.Key is {Mode:SqlCostGroupMode.System} && r.Key.System!=row.SystemId) ||
+            if(key is null && (!lane.Reservations.All(r=>r.Key is null || SummaryGroupExcludesPhysical(r.Key,row)) ||
                 lane.Members.Contains(row.PositionId)) || key is not null &&
-                lane.Reservations.Any(r=>r.Key is null && (key.Mode!=SqlCostGroupMode.System || !ScopedSummaryUnfiltered ||
-                    ((SummaryRow)r.Row).SystemId==row.SystemId)))return false;
+                lane.Reservations.Any(r=>r.Key is null && (!ScopedSummaryUnfiltered ||
+                    r.Row is not SummaryRow scalar || !SummaryGroupExcludesPhysical(key,scalar))))return false;
             var cohort=key is null?Array.Empty<CostGroupReservation>():lane.Reservations.Where(r=>r.Key==key).ToArray();
             if(cohort.Length==0)
             {

@@ -154,6 +154,7 @@ public partial class EstimateView
 
     private void InvalidateCostTotals()
     {
+        RetireCostOpeningPrewarm();
         SupersedeTotalsRead();
         _mixedArticleTerminal = null;
         _costTotalsData = null;
@@ -194,6 +195,100 @@ public partial class EstimateView
         ReferenceEquals(pending,_totalsPendingDisplay) && pending.Visit == _totalsFeedVisit &&
         batch.Count == burst.Accepted.Count && batch.All(c => c.Outcome == PendingCellOutcome.Confirmed)
             ? TotalsFifoReadback(burst) : null;
+
+    private sealed record CostOpeningPrewarm(EstimateDocument Document,DocRow Metadata,SqlWriteFeedCursor Cursor,string Connection,string Nonce,
+        Guid Session,string Revision,IReadOnlySet<string> Kinds,CancellationTokenSource Cancellation,Task<SqlServerCostTotals.OwnedTotals> Read);
+    private CostOpeningPrewarm? _costOpeningPrewarm;
+    private Guid? _costOpeningPrewarmEpoch;
+    private bool _costOpeningPrewarmScheduled;
+
+    private bool CostOpeningPrewarmCurrent(CostOpeningPrewarm held) =>
+        ReferenceEquals(held,_costOpeningPrewarm) && !_detached && IsLoaded && IsVisible && IsEnabled &&
+        OrdinaryEstimateMoneyOwner && SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,held.Document.MoneyFromStages) &&
+        ReferenceEquals(held.Metadata,_doc) && ReferenceEquals(held.Document,_estimate) && ReferenceEquals(held.Cursor,_scopedCursor) &&
+        (_scopedFeedCursor??held.Cursor).IsSameCompletedCheckpoint(held.Cursor) && held.Document.ContractId==_contractId &&
+        held.Connection==_sqlConnectionString && held.Nonce==_scopedReadNonce && held.Session==_scopedSession &&
+        held.Revision==_serverRevision && held.Revision==_publishedEstimateRevision &&
+        _scopedFeedKinds is {} kinds && held.Kinds.SetEquals(kinds) && !_serverConflict && _saveError is null && _scopedUnresolved is null &&
+        _scopedQueue?.Blocked!=true && !_estimateReadbackPublicationPending;
+
+    private SqlServerCostTotals.OwnedTotals? MatchCostOpeningPrewarm(CostOpeningPrewarm held)
+    {
+        if(!CostOpeningPrewarmCurrent(held) || !held.Read.IsCompletedSuccessfully)return null;
+        var packet=held.Read.Result;var doc=held.Document;
+        return !packet.HistoryLost && packet.MinimumValidVersion<=held.Cursor.Version && packet.Cursor.IsSameCompletedCheckpoint(held.Cursor) &&
+            held.Kinds.SetEquals(packet.EnabledKinds) && packet.Opening is {} opening && opening.Nonce==held.Nonce &&
+            opening.SameOpeningAmounts is {Exact:true} amounts && ReferenceEquals(amounts.Data,opening.Data) &&
+            ReferenceEquals(packet.Document,opening.Data.DocumentTotals) && packet.Document==doc.Totals &&
+            opening.Data.Origin?.ContractId==doc.ContractId && opening.Data.SmrContract==doc.Totals.Smr &&
+            doc.RoundRows is bool roundRows && opening.Data.RoundClientRows==roundRows && opening.Data.RowRounding==doc.RowRounding &&
+            opening.Data.Rows is SqlServerCostSummary.OpeningRows rows && rows.IsOwner(opening.Data) &&
+            opening.Rules.Has(doc.Form,"vat_top")==doc.VatTop && packet.Totals.VatTop==doc.VatTop && !packet.Totals.Locked
+            ? packet:null;
+    }
+
+    // The optional native read has its own cancellation, not the active write
+    // queue, the hidden WPF grid or a destination visit's request token.
+    private void RetireCostOpeningPrewarm()
+    {
+        var held=_costOpeningPrewarm;_costOpeningPrewarm=null;
+        if(held is not null)_=CancelCostOpeningPrewarmAsync(held);
+    }
+    private static async Task CancelCostOpeningPrewarmAsync(CostOpeningPrewarm held)
+    {
+        try{await held.Cancellation.CancelAsync().ConfigureAwait(false);}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+        try{await held.Read.ConfigureAwait(false);}catch(Exception){/* optional canceled/refused read */}
+        finally{held.Cancellation.Dispose();}
+    }
+    private async Task ObserveCostOpeningPrewarmAsync(CostOpeningPrewarm held)
+    {
+        try{await held.Read;}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+        if(ReferenceEquals(held,_costOpeningPrewarm) && MatchCostOpeningPrewarm(held) is null)RetireCostOpeningPrewarm();
+    }
+    private async Task<(SqlServerCostTotals.OwnedTotals Packet,Func<bool> Current)?> AwaitCostOpeningPrewarmAsync(
+        EstimateDocument? document,SqlWriteFeedCursor? owner,CancellationToken token)
+    {
+        if(_costOpeningPrewarm is not {} held || !ReferenceEquals(document,held.Document) || !ReferenceEquals(owner,held.Cursor) ||
+            !CostOpeningPrewarmCurrent(held))return null;
+        try{await held.Read.WaitAsync(token);}
+        catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+        catch(Exception){return null;}
+        if(MatchCostOpeningPrewarm(held) is not {} packet)return null;
+        return (packet,()=>ReferenceEquals(packet,MatchCostOpeningPrewarm(held)));
+    }
+    private void ScheduleCostOpeningPrewarm()
+    {
+        if(_costOpeningPrewarmScheduled || _costOpeningPrewarm is not null || _detached || _visibleEstimateMode!="estimate" ||
+            _scopedCursor is not {IsPartial:false} floor || _costOpeningPrewarmEpoch==floor.ProtocolEpoch ||
+            _costSummaryData is not null || _costTotalsData is not null || _summaryFeedBasis is not null || _totalsPublishedCursor is not null)return;
+        _costOpeningPrewarmScheduled=true;
+        _=Dispatcher.InvokeAsync(()=>
+        {
+            _costOpeningPrewarmScheduled=false;
+            if(_costOpeningPrewarm is not null || _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible ||
+                !OrdinaryEstimateMoneyOwner || _estimate is not {} document || document.Form is not ("" or "kp") ||
+                !SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,document.MoneyFromStages) ||
+                _scopedCursor is not {IsPartial:false} owner || _costOpeningPrewarmEpoch==owner.ProtocolEpoch || _scopedReadNonce is not {} nonce ||
+                _scopedFeedKinds is not {} enabled || !enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) ||
+                _materialsPrewarmScheduled || _materialsLoading || _summaryLoading || _totalsLoading ||
+                _costSummaryData is not null || _costTotalsData is not null || _summaryFeedBasis is not null || _totalsPublishedCursor is not null ||
+                !ScopedEstimateReady(document) || !CanReadSettledEstimate || _reloadTimer.IsEnabled || _reloadAfterAttach ||
+                HasCellRecovery || HasActiveCostGridEdit() || !(_scopedFeedCursor??owner).IsSameCompletedCheckpoint(owner) ||
+                Window.GetWindow(this) is not MainWindow shell || !shell.IsCurrentEstimatePage(_contractId,_objectId,this))return;
+            _costOpeningPrewarmEpoch=owner.ProtocolEpoch; // one passive attempt per document/epoch, not per edit
+            var cancellation=new CancellationTokenSource();var kinds=enabled.ToHashSet();
+            try
+            {
+                var read=SqlServerCostTotals.CaptureOwnedTotalsAsync(_sqlConnectionString,nonce,_contractId,owner,cancellation.Token,
+                    ordinaryHint:true,ordinaryOpeningSource:CaptureWarmSummarySource(document,owner));
+                var held=new CostOpeningPrewarm(document,_doc,owner,_sqlConnectionString,nonce,_scopedSession,_serverRevision,kinds,cancellation,read);
+                _costOpeningPrewarm=held;
+                StartupTrace.Mark("cost_opening_prewarm_started");
+                _=ObserveCostOpeningPrewarmAsync(held);
+            }
+            catch(Exception ex){cancellation.Dispose();System.Diagnostics.Trace.WriteLine(ex);}
+        },DispatcherPriority.ApplicationIdle);
+    }
 
     private async Task LoadCostTotalsAsync()
     {
@@ -306,6 +401,27 @@ public partial class EstimateView
                     }
                     else
                     {
+                        financial=null;
+                        var prewarm=expense is null && firstSummary is null && observedHistory is null && published is null
+                            ? await AwaitCostOpeningPrewarmAsync(document,displayed,token):null;
+                        if(!ScopedContextCurrent())return;
+                        if(prewarm is {} held && held.Current())
+                        {
+                            var checkedOpening=await SqlServerCostTotals.PollOwnedTotalsAsync(connection,nonce,contract,displayed,
+                                held.Packet.Cursor,held.Packet.EnabledKinds,token,held.Packet.Cursor,ordinaryHint:ordinaryHint);
+                            if(!ScopedContextCurrent())return;
+                            if(!checkedOpening.Checkpoint.Cursor.IsCompletedContinuationOf(displayed))
+                                throw new InvalidOperationException("Изменилось поколение истории итогов S-01.");
+                            financial=checkedOpening.Data;
+                            if(financial is null && held.Current() && checkedOpening.Checkpoint.Unchanged &&
+                                checkedOpening.Checkpoint.MatchesDisplayFloor(held.Packet.Cursor,held.Packet.EnabledKinds))
+                            {
+                                financial=held.Packet;
+                                StartupTrace.Mark("totals_native_opening_prewarm_reused");
+                            }
+                        }
+                        if(financial is null)
+                        {
                         bool ColdOwner() => ScopedContextCurrent() && _totalsLoading && !_serverConflict &&
                             !HasUnsettledCacheWrites && _totalsPendingDisplay is null && !_totalsProjection.IsPending &&
                             !_totalsBindingIncomplete && _costTotalsData is null && _scopedTotalsGridOriginal is null &&
@@ -318,6 +434,7 @@ public partial class EstimateView
                             offer is null ? null : (data, cursor) => offer.TrySetResult((data, cursor)),ordinaryHint,ordinaryOpeningSource);
                         financial = offer is null ? await read :
                             await ReadTotalsWithOpeningAsync(read, offer.Task, view, ColdOwner, displayed, version, token);
+                        }
                     }
                 }
                 finally { _totalsReadGate.Release(); }

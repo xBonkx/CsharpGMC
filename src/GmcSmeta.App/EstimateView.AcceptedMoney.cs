@@ -1447,7 +1447,8 @@ public partial class EstimateView
             read.Document == burst.Document.Totals;
         AcceptedColdTarget? cold = null;
         SqlFinancialArticleSnapshot? companyCold = null;
-        bool ColdCurrent() => cold?.Current == true && Current() &&
+        Func<bool>? prewarmMoneyOwner=null;
+        bool ColdCurrent() => cold?.Current == true && Current() && (prewarmMoneyOwner?.Invoke()!=false) &&
             (companyCold is null || ReferenceEquals(companyCold,CompanyTotalsColdHeader(tab)));
         void MountCold(object source)
         {
@@ -1884,14 +1885,22 @@ public partial class EstimateView
                 // A previously visited, exact Summary also owns the article
                 // metadata of a cold Totals page. No SQL or writer loan is
                 // needed while that same complete native publication is held.
-                if(ordinaryTotalsRoots && cold is {Empty:true} && CaptureAcceptedColdTotalsBasis(burst,SummaryCurrent) is {} coldBasis)
+                var coldBasis=ordinaryTotalsRoots && cold is {Empty:true}?CaptureAcceptedColdTotalsBasis(burst,SummaryCurrent):null;
+                var prewarmCold=coldBasis is null && cold is {Empty:true} && OwnsAcceptedOrdinaryTotalsRoots(tab,delta)
+                    ? await AwaitCostOpeningPrewarmAsync(burst.Document,burst.Cursor,token):null;
+                if(!Current() || cold is not null && !ColdCurrent())return;
+                if(prewarmCold is {} loan && loan.Current() && OwnsAcceptedOrdinaryTotalsRoots(tab,delta))
+                    prewarmMoneyOwner=loan.Current;
+                else prewarmCold=null;
+                if(ordinaryTotalsRoots && cold is {Empty:true} && (coldBasis is not null || prewarmCold is not null))
                 {
-                    bool ColdTotalsOwner()=>ColdCurrent() && OrdinaryTotalsRootsCurrent() && coldBasis.Current();
+                    var amounts=coldBasis?.Amounts??prewarmCold!.Value.Packet.Opening!.SameOpeningAmounts!;
+                    bool ColdTotalsOwner()=>ColdCurrent() && OrdinaryTotalsRootsCurrent() && (coldBasis?.Current()??true);
                     var coldFrame=await Task.Run(()=>
                     {
-                        var before=SqlServerCostTotals.BuildTotalsFromMetadata(coldBasis.Amounts.Data,burst.Document.Totals,
-                            coldBasis.Rules,coldBasis.Metadata,token,coldBasis.Amounts);
-                        var after=delta.ProjectSummary(coldBasis.Amounts.Data,coldBasis.Amounts,token);
+                        var before=coldBasis is {} warm?SqlServerCostTotals.BuildTotalsFromMetadata(amounts.Data,burst.Document.Totals,
+                            warm.Rules,warm.Metadata,token,amounts):prewarmCold!.Value.Packet.Totals;
+                        var after=delta.ProjectSummary(amounts.Data,amounts,token);
                         return after is not null && after.Data.DocumentTotals==image.Totals
                             ? (Before:before,After:delta.TotalsView(before,after)) : ((CostTotalsData Before,CostTotalsData After)?)null;
                     },token);
@@ -1902,6 +1911,14 @@ public partial class EstimateView
                         if(painted)RestoreColdView();
                         return;
                     }
+                    if(prewarmCold is not null)return; // exact source but unsupported projection: do not repeat the same SQL
+                }
+                if(mode=="summary" && prewarmCold is {} prewarmed)
+                {
+                    var openingBasis=prewarmed.Packet.Opening!;
+                    if(!ReferenceEquals(tab.ColdSummary,openingBasis.Data)){tab.SummaryAmounts=null;tab.ColdSummaryRead=null;}
+                    tab.ColdSummary=openingBasis.Data;tab.ColdRules=openingBasis.Rules;
+                    tab.ColdSummaryOrdinarySales=openingBasis.OrdinarySales is {} sales?(sales,prewarmed.Packet.Cursor):null;
                 }
                 // A native retained company header is already the complete
                 // Summary source. It is not a projected/foreign cold cache.
@@ -1910,7 +1927,7 @@ public partial class EstimateView
                     companyCold=CompanyTotalsColdHeader(tab);
                     if(companyCold is null)return;
                 }
-                var prior = companyCold?.Amounts ?? ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
+                var prior = companyCold?.Amounts ?? ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null) ?? prewarmCold?.Packet.Opening?.SameOpeningAmounts;
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
                 var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
                 SummaryRawProjection? RawSource(CostSummaryData? data)
@@ -1932,7 +1949,7 @@ public partial class EstimateView
                 var coldSummary = mode == "summary" && cold is { Empty: true };
                 var checkedCold=standalone && (coldSummary || coldTotals);
                 var coldVisit = coldTotals ? _totalsFeedVisit : _summaryFeedVisit;
-                var verifyCold = companyCold is null && (coldSummary || coldTotals) && !ReuseAcceptedColdRead(coldTotals ? tab.ColdTotalsRead : tab.ColdSummaryRead,
+                var verifyCold = companyCold is null && prewarmMoneyOwner is null && (coldSummary || coldTotals) && !ReuseAcceptedColdRead(coldTotals ? tab.ColdTotalsRead : tab.ColdSummaryRead,
                     burst.Cursor,kinds,coldVisit);
                 var retained=checkedCold && TotalsCurrent() ? _totalsPublishedRead : null;
                 var borrowedWarm = checkedCold && coldTotals && prior is not null && SummaryCurrent() && _scopedSummaryTotalsRules is not null ? prior.Data : null;

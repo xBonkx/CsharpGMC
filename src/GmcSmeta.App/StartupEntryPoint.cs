@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using GmcSmeta.Core;
@@ -45,6 +46,7 @@ internal static class StartupEntryPoint
         try
         {
             var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            RequireExplicitHomeRuntimeLaunch();
             DemoMode.RequireNotOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory);
             DemoMode.RequireExplicitLaunch(args, localData, Environment.ProcessPath);
             if (demo)
@@ -60,6 +62,25 @@ internal static class StartupEntryPoint
             return 1;
         }
         return RunApplication();
+    }
+
+    // The home updater deliberately produces ordinary Release binaries, but
+    // publishes them with a unique installation manifest for the explicit
+    // S-01 runtime launcher. Opening one directly must not become legacy.
+    // These are only refusal markers, never a source of runtime credentials.
+    private static void RequireExplicitHomeRuntimeLaunch()
+    {
+        var directory=Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
+        var marker=Path.Combine(directory,"gmc-s01-build.json");
+        var programData=Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var home=string.IsNullOrWhiteSpace(programData)?null:Path.Combine(programData,"GmcSmetaS01Home");
+        bool Same(string? left,string? right)=>string.Equals(left,right,StringComparison.OrdinalIgnoreCase);
+        var installed=home is not null && (Same(directory,home) || Same(directory,Path.Combine(home,"app")) ||
+            Same(Path.GetDirectoryName(directory),Path.Combine(home,"versions")));
+        // A copied home build retains its marker. Even a damaged marker
+        // cannot authorize fallback to the old writer.
+        if(installed || File.Exists(marker) || Directory.Exists(marker))
+            throw new InvalidOperationException("Эта сборка предназначена для S-01. Запустите ярлык «ГМЦ-Смета S01», а не EXE из папки сборки. Обычный режим не запущен.");
     }
 
     private static IDisposable? CreateStrictGuard(string[] args, bool enabled)

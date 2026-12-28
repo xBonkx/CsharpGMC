@@ -65,6 +65,11 @@ public sealed class SqlCostGroupOriginal
     internal sealed record SummarySupplierMember(long? ProcurementId, long? SupplierId, string Source = "", double? InvoiceFact = null);
     private readonly IReadOnlyDictionary<long, SummarySupplierMember>? summarySupplierMembers;
     internal bool IsOwnedSummarySupplierWorkCost => Mode==SqlCostGroupMode.Supplier && summarySupplierMembers is not null;
+    // The complete native supplier map owns even an undisplayed member.
+    // A named work selector may share a true vacant physical material leaf
+    // only after excluding its ID from that map, not from its caption.
+    internal bool ExcludesOwnedSummarySupplierLeaf(long positionId)=>IsOwnedSummary && IsOwnedSummarySupplierWorkCost &&
+        Supplier.Length>0 && summaryFullGroupIds is null && positionId>0 && !summarySupplierMembers!.ContainsKey(positionId);
     internal bool IsOwnedMaterialSupplierSame => IsOwnedSummary && Mode==SqlCostGroupMode.SupplierSame && summarySupplierMembers is not null;
     internal bool IsCompleteOwnedMaterialsSelector => IsOwnedSummary && summaryFullGroupIds is null && materialKeys is null &&
         (Mode==SqlCostGroupMode.Same || IsOwnedMaterialSupplierSame);

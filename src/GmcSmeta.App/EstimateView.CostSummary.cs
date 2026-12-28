@@ -358,6 +358,12 @@ public partial class EstimateView
         try
         {
             if (nonce is not null) UpdateUndoButtons();
+            if(nonce is not null && !force && summaryBasis is null && observed is null && retainedTotals is null)
+            {
+                var prewarm=await AwaitCostOpeningPrewarmAsync(document,displayed,token);
+                if(!ReadCurrent() || !ScopedReadCurrent(displayed))return;
+                if(prewarm is {} held && held.Current())retainedTotals=held.Packet;
+            }
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
             var grid = SummaryGrid;
@@ -2579,7 +2585,8 @@ public partial class EstimateView
         {
             FinancialRoot = root, Session = _scopedSession, CostCurrentQuantity=currentQuantity,
             MountedSlot=SummaryMountedAt(row,_summaryLastMountedSlot)?_summaryLastMountedSlot:-1,
-            GroupLanePhysical=_scopedCellBurst?.SummaryGroupLane is not null && _summaryMode=="kp" && row.Kind=="pos" && IsScopedSummaryRate(column),
+            GroupLanePhysical=_scopedCellBurst?.SummaryGroupLane is not null && row.Kind=="pos" && IsScopedSummaryRate(column) &&
+                (_summaryMode=="kp" || _summaryMode=="sup" && SummarySupplierScalarLeaf(row,column) is {IsProcurementAbsent:true}),
             GroupRateRepeat=groupRepeat is not null,
             // Markup shares the sale target, but its editor shows a percent.
             NativeLiteral = groupRepeat ?? (column=="markup" && root?.Previous is not null ? row.PreviewMarkupText :

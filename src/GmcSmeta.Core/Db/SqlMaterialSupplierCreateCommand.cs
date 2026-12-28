@@ -1139,6 +1139,21 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         selected is {} supplier && summaryFirstName==supplier.Name;
     internal bool IsKnownFirstMaterialRoot => !summaryLeaves && IsKnownFirstRoot && summaryFirstName is null;
 
+    // Readback-only witness for an actual single company creation. The plain
+    // independent FIFO marker stays NULL-company, and no new write is granted.
+    internal SqlMaterialSupplierAbsence? KnownFirstCompanyMaterialAbsence(SqlSectionIdentity owner) =>
+        IsOwnedMaterialCreation && previous is null && !delete && selected is {Id:>0} && requestedName is null &&
+        materialGroup is null && createTargets.Length==0 && Intent.AtomicGroupId is null &&
+        owner is {Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:>0,StageOf:null,
+            AgreementId:null,BaseContractId:null,AnnexNumber:"",Form:"" or "kp"} &&
+        original is {ParentId:null,Locked:false,LockedAt:null,OrdinaryRootForm:"" or "kp",
+            MaterialCompanyId:>0,CompanyCatalog:{Value:null or long}} && string.IsNullOrEmpty(original.LockedBy) &&
+        original.MaterialCompanyId==owner.CompanyId && original.ContractId==owner.ContractId &&
+        original.ObjectId==owner.ObjectId && original.ProtocolEpoch==owner.ProtocolEpoch &&
+        original.OrdinaryRootForm==owner.Form && Intent.ProtocolEpoch==owner.ProtocolEpoch &&
+        Intent.Changes is [var change] && change.Target==new SqlWriteTarget(SqlWriteEntity.Position,original.PositionId,"material_supplier_creation") &&
+        change.Expected.Value is null ? original:null;
+
     internal static bool MatchesIndependentFirstMaterial(SqlEstimateIdentityOriginal source,SqlMaterialSupplierAbsence absence)
     {
         var owner=source.Owner;

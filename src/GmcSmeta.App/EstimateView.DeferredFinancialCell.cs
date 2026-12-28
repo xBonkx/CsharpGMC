@@ -55,12 +55,20 @@ public partial class EstimateView
             !EstimateEditorPolicy.CellAllowed("price",false,false,false,false,false,burst.Document.Locked,false,
                 burst.Document.BasisAllowed,_serverConflict,0))return false;
         long a=roots.Single();
-        if(a==row.Id||a<=0||a>int.MaxValue||!series.HasRestCopy(a)||
+        bool copied=series.HasRestCopy(a);
+        if(a==row.Id||a<=0||a>int.MaxValue||
             !RowViewIndex.ByPositionId.TryGetValue((int)a,out var prior)||
             !series.CanReserve(identity,basis.Original,burst.Document,burst.Cursor,prior.Source)||
             burst.Accepted.Count!=0&&(burst.Accepted[0].Id!=a||burst.Accepted[0].Field!="qty"||
-                burst.Accepted[0].Command.Adapter is not SqlEstimateIdentityCommand {IsLinkedRestCopyQuantity:true}))return false;
-        try{offer=SqlFinancialGraphCommand.DeferredFullGraphCell.Capture(basis.Original,burst.Document,row.Source,a);}
+                burst.Accepted[0].Command.Adapter is not SqlEstimateIdentityCommand {IsLinkedIndependentQuantity:true} writer ||
+                writer.IsLinkedRestCopyQuantity!=copied))return false;
+        try
+        {
+            offer=copied
+                ? SqlFinancialGraphCommand.DeferredFullGraphCell.Capture(basis.Original,burst.Document,row.Source,a)
+                : basis.LinkedPriceSeries is {IsAddressedOnly:true} fixedPrice
+                    ? SqlFinancialGraphCommand.DeferredFullGraphCell.CaptureFixedOnly(basis.Original,burst.Document,row.Source,a,fixedPrice) : null;
+        }
         catch(Exception ex) when(ex is ArgumentException or System.IO.InvalidDataException or OverflowException){return false;}
         return offer is not null;
     }
@@ -148,11 +156,14 @@ public partial class EstimateView
         if(!LinkedPhysicalRootEditor(tail.Row)){Refuse("old_layout");return;}
         if(oldIdentity is null){Refuse("old_identity");return;}
         if(burst.Accepted is not [var prior]||burst.CompanyRows is not {Count:1} roots||!roots.Contains(offer.PriorRoot)){Refuse("accepted_prefix");return;}
-        if(prior.Id!=offer.PriorRoot||prior.Field!="qty"||prior.Command.Adapter is not SqlEstimateIdentityCommand cmd){Refuse("prior_adapter");return;}
+        if(prior.Id!=offer.PriorRoot||prior.Field!="qty"||
+            prior.Command.Adapter is not SqlEstimateIdentityCommand {IsLinkedIndependentQuantity:true} cmd ||
+            cmd.IsLinkedRestCopyQuantity==offer.FixedRootOnly){Refuse("prior_adapter");return;}
         if(!OwnCellReceipt(burst,prior)||prior.ConfirmedReceipt is not {} receipt||burst.LinkedQuantities is not {} series){Refuse("prior_receipt");return;}
         if(series.OwnReceipt(cmd,receipt,tail.Session,oldIdentity) is not {} delta){Refuse("prior_literal_receipt");return;}
         if(loaded.IdentityBurstProof is not {} proof||!proof.SetEquals([receipt.OperationId])){Refuse("native_operation_proof");return;}
-        if(holder?.LinkedQuantities is not {FromOwnReadback:true} retained||!retained.HasRestCopy(offer.PriorRoot)){Refuse("retained_rest_proof");return;}
+        if(holder?.LinkedQuantities is not {FromOwnReadback:true} retained ||
+            retained.HasRestCopy(offer.PriorRoot)==offer.FixedRootOnly){Refuse("retained_qty_proof");return;}
         if(loaded.ScopedCursor is not {IsPartial:false} cursor||!ReferenceEquals(holder.Cursor,cursor)){Refuse("new_cursor");return;}
         if(!cursor.IsCompletedContinuationOf(burst.Cursor)){Refuse("new_continuation");return;}
         if(loaded.IdentityCells?.Owner!=offer.Original.Identity){Refuse("new_identity");return;}
@@ -172,6 +183,8 @@ public partial class EstimateView
             }
             Refuse("exact_rebase");return;
         }
+        if(!tail.Reservation.MatchesFixedOnlyRebase(holder.Original,doc,doc.Rows[offer.Row.SortKey],holder.LinkedPriceSeries))
+        {Refuse("fixed_only_rebase");return;}
         StartupTrace.Mark("deferred_stage_verified");
         // The new document must actually publish and verify all native
         // receipts before the reservation may transfer. Keep the existing
@@ -256,7 +269,8 @@ public partial class EstimateView
             if(!ReferenceEquals(cursor,_scopedCursor)||!ReferenceEquals(cursor,_scopedIdentityCursor))return Refuse("new_cursor");
             if(!ReferenceEquals(basis,_scopedEstimateFinancial)||!ReferenceEquals(shown.IdentityCells,_scopedEstimateIdentity))return Refuse("new_basis");
             if(!ReferenceEquals(items,EstimateGrid.ItemsSource)||!LinkedPhysicalRootEditor(row))return Refuse("new_items");
-            if(!reservation.MatchesRebase(basis.Original,doc,row.Source,prior))return Refuse("rebase");
+            if(!reservation.MatchesRebase(basis.Original,doc,row.Source,prior) ||
+                !reservation.MatchesFixedOnlyRebase(basis.Original,doc,row.Source,basis.LinkedPriceSeries))return Refuse("rebase");
             return true;
         }
         if(!Current()||_scopedWritePending||_reloadCancellation is not null||_refreshing)
@@ -274,6 +288,16 @@ public partial class EstimateView
         if(retained is null&&tail.PriceToken is {} oldToken)
             tail.Row.CompletePendingPriceEdit(oldToken,PendingCellOutcome.Rejected);
         _deferredFinancialReadback=null;
+        if(reservation.Offer.FixedRootOnly)
+        {
+            // The new native linked-price series and its ordinary FIFO own B,
+            // not a standalone full graph command or a synthetic A+B receipt.
+            if(!QueueCompanyRow(row!,row!.Id,row.Source.Name,reservation.Input,basis,null,
+                linkedPrice:basis!.LinkedPriceSeries,financialEditorCurrent:Current,
+                deferredSale:(reservation,tail.Recovery,retained)))
+                RejectDeferredFinancial(tail,"Отложенная цена не получила подтверждённый новый редактор.");
+            return;
+        }
         _ = SubmitFinancialInputAsync(row!,"price",reservation.Input,[row!.Id],Current,ordinaryGroup:false,
             deferred:reservation,preparedRecovery:tail.Recovery,deferredPriceEdit:retained);
     }

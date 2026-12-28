@@ -322,6 +322,7 @@ public partial class EstimateView
 
     private void ScheduleMaterialsPrewarm()
     {
+        ScheduleCostOpeningPrewarm();
         // Вызывается из хвоста публикации, пока чтение сметы ещё считается активным:
         // здесь — только устойчивые признаки, условие «смета осела» — при простое.
         if (_materialsPrewarmScheduled || !_isKp || _detached || _scopedReadNonce is null ||
@@ -333,8 +334,13 @@ public partial class EstimateView
             _materialsPrewarmScheduled = false;
             if (!CanPrewarmMaterials || _scopedCursor is not { } current) return;
             _materialsPrewarmEpoch = current.ProtocolEpoch;
-            _ = LoadMaterialsAsync(prewarm: true);
+            _ = PrewarmMaterialsThenCostAsync();
         }, DispatcherPriority.ApplicationIdle);
+        async Task PrewarmMaterialsThenCostAsync()
+        {
+            await LoadMaterialsAsync(prewarm:true);
+            ScheduleCostOpeningPrewarm();
+        }
     }
 
     // Только осевшая опубликованная смета простого КП в scoped-режиме: без правок, записи,

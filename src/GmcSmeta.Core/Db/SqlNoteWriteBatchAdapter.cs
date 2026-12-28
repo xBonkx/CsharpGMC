@@ -13,7 +13,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     internal const int MaxEstimateColorPositions = GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions;
     internal bool IsEstimateColorSelection { get; }
     internal bool RequireUnsignedColor { get; }
-    internal const int MaxIndependentPalettePositions = 8;
+    internal const int MaxIndependentPalettePositions = MaxPositions;
     // Only the explicit admitted physical-root palette may enter the root
     // FIFO. Large/group/system/legacy palettes keep their original route.
     internal bool IsIndependentEstimatePalette { get; }

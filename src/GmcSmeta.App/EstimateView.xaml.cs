@@ -227,6 +227,7 @@ public partial class EstimateView : UserControl
         Unloaded += (_, _) =>
         {
             _detached = true;
+            RetireCostOpeningPrewarm();
             _ownedDocumentActionAfterRead = null;
             _excelAppendProbeCancellation?.Cancel();
             ClearInitialEstimateViewport();

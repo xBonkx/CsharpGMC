@@ -12,11 +12,11 @@ internal static partial class SqlLinkedFinancialGraph
         internal LinkedSaleTopology? CachedLinkedTopology =>
             linkedTopologies.TryGetValue(this,out var topology)?topology:null;
 
-        internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? CaptureDeferredPositionPair(long root,long copy)
+        internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? CaptureDeferredPositionPair(long root,long? copy)
         {
             var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
             var fields=NativeColumns[Array.IndexOf(Entities,SqlWriteEntity.Position)].Skip(1);
-            foreach(var id in new[]{root,copy})
+            foreach(var id in copy is long child?new[]{root,child}:new[]{root})
                 foreach(var field in fields)
                 {
                     var target=new SqlWriteTarget(SqlWriteEntity.Position,id,field);
@@ -39,12 +39,14 @@ internal sealed partial class SqlFinancialGraphCommand
         internal EstimateDocument Document {get;}
         internal EstimateRow Row {get;}
         internal long PriorRoot {get;}
-        internal long Copy {get;}
+        internal long? Copy {get;}
         private readonly IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> raw;
+        private readonly LinkedLiteralPriceSeries? fixedPrice;
+        internal bool FixedRootOnly=>fixedPrice is not null;
 
         private DeferredFullGraphCell(SqlFinancialGraphOriginal original,EstimateDocument document,EstimateRow row,
-            long priorRoot,long copy,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> raw)
-            =>(Original,Document,Row,PriorRoot,Copy,this.raw)=(original,document,row,priorRoot,copy,raw);
+            long priorRoot,long? copy,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> raw,LinkedLiteralPriceSeries? fixedPrice=null)
+            =>(Original,Document,Row,PriorRoot,Copy,this.raw,this.fixedPrice)=(original,document,row,priorRoot,copy,raw,fixedPrice);
 
         internal static DeferredFullGraphCell? Capture(SqlFinancialGraphOriginal original,EstimateDocument document,EstimateRow row,long priorRoot)
         {
@@ -80,6 +82,26 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(original,document,row,priorRoot,copy,raw);
         }
 
+        // The existing addressed price series owns this root and exact fixed
+        // terms. The earlier independent no-copy quantity is a different root.
+        internal static DeferredFullGraphCell? CaptureFixedOnly(SqlFinancialGraphOriginal original,EstimateDocument document,
+            EstimateRow row,long priorRoot,LinkedLiteralPriceSeries series)
+        {
+            var owner=original.Identity;var graph=original.Graph;
+            if(!original.EstimateCells || original.SummaryLink is not null || original.HistoricalSale is not null ||
+                !SqlEstimateIdentityCommand.LinkedQuantitySeries.Owner(owner) || graph.OwnerId!=owner.ContractId || !graph.HasOtherContract ||
+                document.ContractId!=owner.ContractId || document is not {MoneyFromStages:true,SmrMode:"sum",Locked:false} ||
+                document.Form!=owner.Form || !SqlEstimateIdentityCommand.LinkedQuantitySeries.PhysicalRoot(row) ||
+                priorRoot<=0 || row.Id==priorRoot || graph.CachedLinkedTopology is not {} topology ||
+                topology.Incoming(priorRoot).Count!=0 || !series.IsAddressedOnly || !series.CanReserve(original,document,row) ||
+                graph.CaptureDeferredPositionPair(row.Id,null) is not {} raw ||
+                !raw.TryGetValue(new(SqlWriteEntity.Position,row.Id,"price"),out var price) ||
+                !raw.TryGetValue(new(SqlWriteEntity.Position,row.Id,"qty"),out var qty) ||
+                row.NativeReadValues is not {} native || !native.MatchesSaleBefore("price",price) || !native.MatchesSaleBefore("qty",qty))
+                return null;
+            return new(original,document,row,priorRoot,null,raw,series);
+        }
+
         internal Reservation? Reserve(string input)
         {
             if(string.IsNullOrWhiteSpace(input)||input.Length>32||input.TrimStart().StartsWith('=')||
@@ -88,14 +110,25 @@ internal sealed partial class SqlFinancialGraphCommand
             {
                 var target=new SqlWriteTarget(SqlWriteEntity.Position,Row.Id,"price");
                 var map=new SqlWriteTarget(SqlWriteEntity.Position,Row.Id,"formulas");
-                var copy=new SqlWriteTarget(SqlWriteEntity.Position,Copy,"price");
                 var old=raw[target];var oldMap=raw[map];
                 if(SqlFormulaKeyEvidence.Read(oldMap,"price").Value is not null)return null;
                 var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,oldMap,input,"price");
                 if(next.Price.Value is not double price||!double.IsFinite(price)||price<0||
                     old.Equals(next.Price)||SqlFormulaKeyEvidence.Read(next.Formulas,"price").Value is not null)return null;
                 _=Money.Amount(Row.Qty,Money.FromDouble(price));
-                return new(this,input,new(target,old,next.Price),new(map,oldMap,next.Formulas),new(copy,raw[copy],next.Price));
+                var change=new SqlWriteChange(target,old,next.Price);
+                SqlWriteChange? copy=null;
+                if(fixedPrice is not null)
+                {
+                    if(!fixedPrice.TryLiteral(Original,Document,Row,input,out var checkedChange) || checkedChange!=change)return null;
+                }
+                else
+                {
+                    if(Copy is not long child)return null;
+                    var copyTarget=new SqlWriteTarget(SqlWriteEntity.Position,child,"price");
+                    copy=new(copyTarget,raw[copyTarget],next.Price);
+                }
+                return new(this,input,change,new(map,oldMap,next.Formulas),copy);
             }
             catch(Exception ex) when(ex is ArgumentException or System.IO.InvalidDataException or OverflowException){return null;}
         }
@@ -105,8 +138,9 @@ internal sealed partial class SqlFinancialGraphCommand
             internal DeferredFullGraphCell Offer {get;}
             internal string Input {get;}
             internal SqlWriteChange Change {get;}
-            private readonly SqlWriteChange map,copy;
-            internal Reservation(DeferredFullGraphCell offer,string input,SqlWriteChange change,SqlWriteChange map,SqlWriteChange copy)
+            private readonly SqlWriteChange map;
+            private readonly SqlWriteChange? copy;
+            internal Reservation(DeferredFullGraphCell offer,string input,SqlWriteChange change,SqlWriteChange map,SqlWriteChange? copy)
                 =>(Offer,Input,Change,this.map,this.copy)=(offer,input,change,map,copy);
 
             // The sparse reader's exact A-only native receipt/range proof is
@@ -126,14 +160,23 @@ internal sealed partial class SqlFinancialGraphCommand
                     offer.raw.All(p=>current.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value));
             }
 
+            internal bool MatchesFixedOnlyRebase(SqlFinancialGraphOriginal current,EstimateDocument document,EstimateRow row,
+                LinkedLiteralPriceSeries? series) => !Offer.FixedRootOnly ||
+                series is {IsAddressedOnly:true} && series.TryLiteral(current,document,row,Input,out var currentChange) && currentChange==Change;
+
             // Do not dispatch the reservation as a fabricated command. The
             // normal full factory may discover extra dependencies/effects;
             // this bounded first continuation must refuse those, not weaken it.
             internal bool MatchesPrepared(SqlFinancialGraphOriginal current,SqlFinancialGraphCommand command)=>
-                ReferenceEquals(command.Original,current)&&command.fullCellSelection is {Field:"price",Positions:[var id]}&&
-                id==Offer.Row.Id&&!command.IsAddressedLinkedSale&&command.Intent.AtomicGroupId is null&&
-                command.Intent.Changes.Count==3&&command.Intent.Changes.Contains(Change)&&
-                command.Intent.Changes.Contains(map)&&command.Intent.Changes.Contains(copy);
+                ReferenceEquals(command.Original,current) && command.Intent.AtomicGroupId is null &&
+                command.Intent.Changes.Contains(Change) && command.Intent.Changes.Contains(map) &&
+                (Offer.FixedRootOnly
+                    ? copy is null && command.addressedLinkedSale is {FixedOnly:true} addressed && addressed.Position==Offer.Row.Id &&
+                        command.priceSeries is {IsAddressedOnly:true} && command.priceSeriesRoots is {Count:1} roots &&
+                        roots.Contains(Offer.Row.Id) && command.Intent.Changes.Count==2
+                    : command.fullCellSelection is {Field:"price",Positions:[var id]} && id==Offer.Row.Id &&
+                        !command.IsAddressedLinkedSale && command.Intent.Changes.Count==3 && copy is {} linkedCopy &&
+                        command.Intent.Changes.Contains(linkedCopy));
         }
     }
 }

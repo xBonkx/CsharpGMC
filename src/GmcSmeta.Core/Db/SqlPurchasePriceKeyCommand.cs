@@ -1719,6 +1719,18 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsIndependentSummaryLaneScalar => IsOrdinaryInputLiteral &&
         originals[0].Identity.NumericOwner is null && Changes(0).Price.Desired.Value is double &&
         (IsDirectMaterialsSalePrice || IsDirectMaterialsPurchasePrice || RequiresOwnedSummaryWorkJournalProof);
+    // A real unassigned physical material leaf can accompany a complete
+    // named supplier work selector. Both commands keep their actual native
+    // owner, disjoint operands and physical scopes. No synthetic group ID.
+    private bool CanShareOwnedSummarySupplierScalar(SqlPurchasePriceKeyCommand scalar) =>
+        IsIndependentSummaryWorkGroup && IndependentGroupOwner is null &&
+        scalar is {IsIndependentSummaryLaneScalar:true,Field:SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice} &&
+        displayGroup!.ContractId==scalar.originals[0].Identity.ContractId &&
+        displayGroup.ExcludesOwnedSummarySupplierLeaf(scalar.originals[0].Identity.PositionId) &&
+        FixtureNonce==scalar.FixtureNonce && Intent.ClientSessionId==scalar.Intent.ClientSessionId &&
+        Intent.ProtocolEpoch==scalar.Intent.ProtocolEpoch && Intent.OperationId!=scalar.Intent.OperationId &&
+        !scope.ConflictsWith(scalar.scope) && IndependentGroupTargets(scalar);
+
     // A real physical Materials scalar uses the already admitted direct price
     // adapter (including its existing typed fact witness). No displayed group,
     // new factory, company grant or synthetic atomic ID.
@@ -1946,7 +1958,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 cohorts.Values.Any(g=>g.Any(w=>!w.IsIndependentSummaryMaterialPriceGroup ||
                     w.displayGroup is not {IsCompleteOwnedMaterialsSelector:true} || w.IndependentGroupOwner is not null)))return null;
         }
-        else if(scalars.Count!=0 && cohorts.Values.Any(g=>g[0].displayGroup is not {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} || g[0].IndependentGroupOwner is not null))return null;
+        else if(scalars.Count!=0 && cohorts.Values.Any(g=>g[0].IndependentGroupOwner is not null ||
+            !(g[0].displayGroup is {Mode:SqlCostGroupMode.System,IsCompleteOwnedSummarySystem:true} ||
+                g.All(w=>scalars.All(s=>w.CanShareOwnedSummarySupplierScalar(s[0]))))))return null;
         return cohorts.Values.Select(g=>g.ToArray()).Concat(scalars).ToArray();
     }
 

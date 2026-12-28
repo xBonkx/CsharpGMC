@@ -2303,6 +2303,24 @@ public partial class MainWindow : Window
                 database = new SqlConnectionStringBuilder(_sqlConnectionString).InitialCatalog;
         }
         catch (ArgumentException) { }
+        // Diagnose the actual admitted shell and currently opened editor, not
+        // the database name, shortcut title or a generic "test" flag. This is
+        // local information and does not open a SQL connection.
+        string LaunchReport()
+        {
+            var nonce=ScopedShellNonce;
+            var mode=nonce is null
+                ? SqlRuntimeAdmission.Active || DemoMode.OwnedShellActive
+                    ? "S-01: сессия не подтверждена" : "Обычный режим (не S-01)"
+                : SqlRuntimeAdmission.Active ? "S-01: runtime" : "S-01: изолированный стенд";
+            var editor=PageHost.Content is EstimateView page
+                ? page.ScopedNonce is null ? "Старый маршрут (не S-01)"
+                    : page.ScopedNonce==nonce ? "S-01" : "S-01: изменился владелец сессии"
+                : "Смета не открыта";
+            var build=typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                ?? typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "—";
+            return $"Режим запуска: {mode}\nОткрытая смета: {editor}\nСборка: {build}";
+        }
         var window = new Window
         {
             Title = "О программе", Owner = this, ShowInTaskbar = false,
@@ -2320,7 +2338,8 @@ public partial class MainWindow : Window
         actions.SetResourceReference(MarginProperty, "LayoutReviewFooterGap");
         DockPanel.SetDock(actions, Dock.Bottom); panel.Children.Add(actions);
         var report = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Text = "Нажмите «Проверить работоспособность». Данные и права не изменяются." };
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Text = LaunchReport()+"\n\nНажмите «Проверить работоспособность». Данные и права не изменяются." };
         panel.Children.Add(report);
         Button Action(string caption, bool primary = false)
         {
@@ -2330,7 +2349,7 @@ public partial class MainWindow : Window
             actions.Children.Add(button); return button;
         }
         var check = Action("Проверить работоспособность", primary: true);
-        var copy = Action("Скопировать отчёт"); copy.IsEnabled = false;
+        var copy = Action("Скопировать отчёт");
         var close = Action("Закрыть"); close.Click += (_, _) => window.Close();
         CancellationTokenSource? active = null;
         window.Closed += (_, _) => { _aboutWindow = null; active?.Cancel(); };
@@ -2346,15 +2365,16 @@ public partial class MainWindow : Window
             using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             active = cancellation;
             check.IsEnabled = copy.IsEnabled = false;
-            report.Text = "Проверяем подключение и готовность S-01…";
+            var launch=LaunchReport()+"\n\n";
+            report.Text = launch+"Проверяем подключение и готовность S-01…";
             try
             {
                 var nonce = ScopedShellNonce;
-                report.Text = await SqlRuntimeHealthCheck.CheckAsync(_sqlConnectionString, nonce,
+                report.Text = launch+await SqlRuntimeHealthCheck.CheckAsync(_sqlConnectionString, nonce,
                     nonce is null ? null : ScopedShellCursor, cancellation.Token);
             }
-            catch (OperationCanceledException) { report.Text = "Проверка не завершена: истекло время ожидания или окно закрыто."; }
-            catch (Exception) { report.Text = "Проверка не завершена. Повторите её или обратитесь к администратору."; }
+            catch (OperationCanceledException) { report.Text = launch+"Проверка не завершена: истекло время ожидания или окно закрыто."; }
+            catch (Exception) { report.Text = launch+"Проверка не завершена. Повторите её или обратитесь к администратору."; }
             finally
             {
                 active = null;

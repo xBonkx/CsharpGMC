@@ -11,14 +11,20 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? pending)
     {
         var company=_doc.CompanyId;
+        var companyFirst=pending is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand first} &&
+            parent is {} opening && first.KnownFirstCompanyMaterialAbsence(opening.Original.Identity) is {} firstAbsence &&
+            opening.Original.IndependentCompanyQuantities?.Contains(firstAbsence.PositionId)==true &&
+            _scopedMaterialsSupplier?.Absent.TryGetValue(firstAbsence.PositionId,out var frozen)==true && frozen==firstAbsence &&
+            _scopedMaterialsFinancial?.FinancialRoots?.Operands.TryGetValue(firstAbsence.PositionId,out var operand)==true &&
+            operand is {ProcurementId:null,Fact.Value:null};
         if(pending is not {HistoryOwnerCurrent:true} own ||
             !(own.Command.Adapter is SqlProcurementFieldCommand {IsOwnedSummarySupplier:false} writer &&
                 (writer.IsMaterialInvoiceFact || writer.IsMaterialSupplier) && ReferenceEquals(writer.Intent,own.Command.Intent) ||
               own.Command.Adapter is SqlMaterialSupplierCreateCommand create &&
                 (create.IsOwnedMaterialCreation || create.IsOwnedMaterialReassignment) && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner ||
-            company is not null && (company is <=0 ||
-                own.Command.Adapter is not SqlProcurementFieldCommand {IsMaterialSupplier:true,IsOwnedSummarySupplier:false} supplierWriter ||
-                own.Command.Intent.Changes.Count!=2 && supplierWriter.MaterialSupplierTransition is null) ||
+            company is not null && (company is <=0 || !companyFirst &&
+                (own.Command.Adapter is not SqlProcurementFieldCommand {IsMaterialSupplier:true,IsOwnedSummarySupplier:false} supplierWriter ||
+                own.Command.Intent.Changes.Count!=2 && supplierWriter.MaterialSupplierTransition is null)) ||
             _visibleEstimateMode!="materials" || parent is null || parent.Original.Identity.CompanyId!=company || floor is null || !ReferenceEquals(parent.Cursor,floor) ||
             !ReferenceEquals(floor,_scopedCursor) || _scopedEstimateIdentity?.Owner!=parent.Original.Identity ||
             _scopedCells is not {} cells || _estimate is not {} document || _scopedMaterialsCursor is not {} cursor ||
@@ -95,17 +101,31 @@ public partial class EstimateView
         var old=material.Original;var before=source.Parent.Original;var after=terminal.Original;var tab=source.Tab.Original;
         var companySupplier=before.Identity.CompanyId is not null;
         var confirmedRoots=companySupplier?SqlFinancialGraphCommand.ConfirmedCompanySupplierRoots(before.Identity,native,before.IndependentCompanyQuantities):null;
+        SqlMaterialSupplierAbsence? companyFirstAbsence=null;
+        if(companySupplier && isCreation)
+        {
+            companyFirstAbsence=create!.KnownFirstCompanyMaterialAbsence(before.Identity);
+            if(companyFirstAbsence is not {} exactAbsence || creation is not {Delete:false,Created:[var created],Existing.Count:0} ||
+                !ReferenceEquals(creation.VerifiedReceipt,receipt) || created.Absence!=exactAbsence || created.CatalogId is not null ||
+                created.Proof.Id<=0 || old.Markup?.Originals.TryGetValue(exactAbsence.PositionId,out var priorOperand)!=true ||
+                priorOperand is not {ProcurementId:null,Fact.Value:null} ||
+                source.Tab.FinancialRoots?.Operands.TryGetValue(exactAbsence.PositionId,out var admittedOperand)!=true ||
+                !ReferenceEquals(priorOperand,admittedOperand))return null;
+            confirmedRoots=new Dictionary<long,long>{{exactAbsence.PositionId,created.Proof.Id}};
+        }
         if(old.Suppliers is not {} supplier || !ReferenceEquals(old.Financial,source.Tab) ||
             before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
                 AgreementId:null,BaseContractId:null} owner || tab.Identity!=owner || after.Identity!=owner ||
             !before.EstimateCells || !after.EstimateCells || tab.EstimateCells || before.FixtureNonce!=nonce || after.FixtureNonce!=nonce || tab.FixtureNonce!=nonce ||
             tab.HistoricalSale is not null || tab.SummaryLink is not null || tab.AddressedPurchases is not null ||
-            (companySupplier ? writer is not {IsMaterialSupplier:true} || confirmedRoots is null ||
-                confirmedRoots.Count>1 && transition is null ||
+            (companySupplier ? confirmedRoots is null || companyFirstAbsence is null &&
+                (writer is not {IsMaterialSupplier:true} || confirmedRoots.Count>1 && transition is null) ||
                 tab.IndependentCompanyQuantities is not {} tabQuantities || before.IndependentCompanyQuantities is not {} priorQuantities ||
                 after.IndependentCompanyQuantities is not {} freshQuantities ||
                 !tabQuantities.SetEquals(priorQuantities) ||
-                !priorQuantities.SetEquals(freshQuantities) : tab.IndependentCompanyQuantities is not null) ||
+                (companyFirstAbsence is {} firstRoot ? !priorQuantities.Contains(firstRoot.PositionId) ||
+                    freshQuantities.Contains(firstRoot.PositionId) || freshQuantities.Count!=priorQuantities.Count-1 ||
+                    !freshQuantities.All(priorQuantities.Contains) : !priorQuantities.SetEquals(freshQuantities)) : tab.IndependentCompanyQuantities is not null) ||
             source.Tab.EstimateSales is not null || source.Tab.LinkedPriceSeries is not null ||
             !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(before.Graph,owner) || !SqlLinkedFinancialGraph.Same(before.Graph,tab.Graph) ||
             !SqlLinkedFinancialGraph.Same(before.Graph,after.Graph) || source.Readback.Document.Totals!=document.Totals ||
@@ -233,6 +253,12 @@ public partial class EstimateView
                 !MatchesMaterialSupplierRoles(roles,refreshed)))return null;
             roles=refreshed;
         }
+        if(companyFirstAbsence is {} companyAbsent &&
+            (!roles.Originals.TryGetValue(companyAbsent.PositionId,out var confirmedSupplier) ||
+                !confirmedSupplier.IsStandaloneCompanySupplier(owner) || companyAbsent.CompanyCatalog is not {} companyCatalog ||
+                !confirmedSupplier.Identity.CatalogId.Equals(companyCatalog) ||
+                confirmedSupplier.DocumentLockedBy!=companyAbsent.LockedBy ||
+                confirmedSupplier.DocumentLockedAt!=companyAbsent.LockedAt))return null;
         // The special marker is retired only after the actual group receipt
         // proves its changed targets and every retained source/destination
         // member (including an absent-procurement peer) on this same image.
@@ -248,6 +274,10 @@ public partial class EstimateView
             financial=WithFinancialRootSeries(financial,newMarkup?.Originals,token)!;
             if(financial.FinancialRoots is null)return null;
         }
+        if(companyFirstAbsence is {} createdRoot &&
+            (financial.FinancialRoots?.Operands.TryGetValue(createdRoot.PositionId,out var terminalOperand)!=true ||
+                terminalOperand is null || terminalOperand.ProcurementId!=confirmedRoots![createdRoot.PositionId] ||
+                terminalOperand.Fact.Value is not null))return null;
         // A supplier rename/reassignment does not change material-price
         // operands. Creation/deletion (plain scalar eligibility) and a changed
         // invoice fact can add/remove a group-only role. Refresh only those
@@ -260,6 +290,13 @@ public partial class EstimateView
             foreach(var row in actual.Values)
             {
                 if(row is not {ParentId:null,Work:false,IsAreaSummary:false})continue;
+                if(companyFirstAbsence?.PositionId==row.Id)
+                {
+                    // A previously vacant-company group operand is not a
+                    // witness for the newly created procurement role.
+                    prices.Remove((row.Id,"price"));
+                    prices.Remove((row.Id,"purchase_price"));
+                }
                 if(row.Fact.HasValue || owner.CompanyId is null && row.NativeProcurementId is null)
                     prices.Remove((row.Id,"purchase_price"));
                 if(owner.CompanyId is null && row.NativeProcurementId is null)
@@ -296,6 +333,13 @@ public partial class EstimateView
                         row.NativeProcurementId,row.NativeSaleValues,row.NativeCostValues)).ToArray();
                 if(newOperands.Length!=0)AppendGroupMaterialPrices(conn,tx,nonce,newOperands,financial,prices,false,token);
             }
+            // Do not publish a narrower group grant if the optional native
+            // refresh failed. The authoritative full reader remains the fallback.
+            if(companyFirstAbsence is {} firstGroupRoot &&
+                (financial.GroupPrices?.ContainsKey((firstGroupRoot.PositionId,"price"))==true &&
+                    !prices.ContainsKey((firstGroupRoot.PositionId,"price")) ||
+                 financial.GroupPrices?.ContainsKey((firstGroupRoot.PositionId,"purchase_price"))==true &&
+                    !prices.ContainsKey((firstGroupRoot.PositionId,"purchase_price"))))return null;
             financial=financial with {GroupPrices=prices};
         }
         var leaf=old.PlanLeaf is {} held?held with {Leaf=actual.GetValueOrDefault(held.Leaf.Id,held.Leaf),

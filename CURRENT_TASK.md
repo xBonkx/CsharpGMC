@@ -2,7 +2,7 @@
 
 - 28.12 · КП, Действия. [Совместное сохранение реквизитов](docs/DEVELOPMENT_PATTERNS.md#kp-header-2812). Осталась ручная проверка 18 команд на разрешённой SQL-копии, включая доступность после загрузки и перечитывание реквизитов.
 
-- 28.12 · №01.4/01.5 · [Групповые цены: 13/28 открытых сценариев](docs/S1_INPUT_BURST.md#fast-input-scenarios-20261228). Одиннадцатый проход: #11 в приёмку (группы Сводной, включая развёрнутые «Без цен»); #1 medium reserve-first, #17 atomic palette 2–8, #21 known supplier first Summary before/during SELECT, #16 physical deferred editor. Остатки в таблице: #1 large/company, #3 mixed group/physical, #17 большие палитры, #25 общий native prewarm. Живая скорость отдельно; предыдущий фоновый тест Dima SHA 6bdf033: Enter 63/6 мс, p95 не измерен.
+- 28.12 · №01.4/01.5 · [Групповые цены: 13/28 открытых сценариев](docs/S1_INPUT_BURST.md#fast-input-scenarios-20261228). Двенадцатый проход: #3 supplier group↔physical, #17 palette 2–32, #16 linked qty→fixed-only price, #21 company first supplier ACK, #25 общий native prewarm. Реальный скриншот 10:07 показал legacy launch (старое «О программе»); добавлены диагностика и отказ bare S-01 EXE, старый writer не менялся. Живая скорость/корректный запуск отдельно.
 
 - 28.12 · №01.4.01 · [ТВИНС, обе цены групп Материалов](docs/FINAL_QA_20261227.md#tvins-group-prices) — CODE READY, проверено через Enter и SQL на копии.
 

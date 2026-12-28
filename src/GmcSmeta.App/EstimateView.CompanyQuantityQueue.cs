@@ -96,7 +96,9 @@ public partial class EstimateView
     private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null,
         SqlNoteWriteBaseline? addressedNote=null, SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null,
         string? financialField=null, Func<bool>? financialEditorCurrent=null, FinancialReservation? financialReservation=null,SqlWritePreparedCommand? financialText=null,
-        EstimateEditPreview.LinkedPriceMoney? linkedInput=null,Action? directEditorAccepted=null)
+        EstimateEditPreview.LinkedPriceMoney? linkedInput=null,Action? directEditorAccepted=null,
+        (SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation Reservation,CellEditRecoveryLedger.Attempt Recovery,
+            PendingCellDisplay.Edit? RetainedEdit)? deferredSale=null)
     {
         var linkedQty=linkedInput?.QuantitySeries;
         var mode = _visibleEstimateMode;
@@ -153,6 +155,12 @@ public partial class EstimateView
             linkedPrice is not null && (addressedLane || mode!="estimate" || row is not EditableEstimateRow linked ||
                 basis is null || linked.Id!=id || !ReferenceEquals(basis.LinkedPriceSeries,linkedPrice) ||
                 !linkedPrice.TryLiteral(basis.Original,doc,linked.Source,input,out linkedPriceAmount))) return false;
+        if(deferredSale is {} transferred && (linkedPrice is not {IsAddressedOnly:true} || mode!="estimate" || field!="price" ||
+            addressedLane || financialRoot || linkedQty is not null || _scopedCellBurst is not null ||
+            !transferred.Reservation.Offer.FixedRootOnly || transferred.Reservation.Offer.Row.Id!=id ||
+            transferred.Reservation.Input!=input || transferred.Reservation.Change!=linkedPriceAmount ||
+            transferred.Recovery.Field!=field || transferred.Recovery.Input!=input || !transferred.Recovery.PositionIds.SequenceEqual([id]) ||
+            financialEditorCurrent?.Invoke()!=true))return false;
         var linkedRow=linkedPrice is not null ? ((EditableEstimateRow)row).Source : null;
         var financialRow=financialRoot && row is EditableEstimateRow estimateRow ? estimateRow.Source : null;
         var identityRow=mode=="estimate" && !addressedLane && linkedPrice is null && !financialRoot && row is EditableEstimateRow identityKp
@@ -204,7 +212,9 @@ public partial class EstimateView
         // its exact original for a definitive refusal; unknown COMMIT still reconciles.
         Action<PendingCellOutcome>? preview;
         using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_begin_preview"))
-        preview = row is EditableEstimateRow kp
+        preview = deferredSale?.RetainedEdit is {} retainedEdit && row is EditableEstimateRow retainedRoot &&
+            retainedRoot.OwnsPendingPriceEdit(retainedEdit) ? outcome=>retainedRoot.CompletePendingPriceEdit(retainedEdit,outcome) :
+            row is EditableEstimateRow kp
             ? financialColor ? BeginScopedColorPreview(new HashSet<long>{id},input,kp) :
               addressedNote is not null || financialLabel ? outcome =>
             {
@@ -216,7 +226,7 @@ public partial class EstimateView
                     if(field=="unit" && kp.Unit==(change.Desired.Value as string??""))kp.Unit=change.Expected.Value as string??"";
                 }
             } : BeginScopedPricePreview(kp,field,input,preparedPrice:(financialReservation?.Change.Desired.Value ?? linkedPriceAmount?.Desired.Value) is double native ?
-                Money.FromDouble(native) : null,nativeChange:linkedInput?.Change)
+                Money.FromDouble(native) : null,nativeChange:deferredSale?.Reservation.Change ?? linkedInput?.Change)
             : addressed is not null || financialRoot ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
         if((addressedLane || linkedPrice is not null || linkedQty is not null || financialRoot) && preview is null)return false;
         if(linkedQty is not null && (financialEditorCurrent?.Invoke()==false || !ReferenceEquals(heldBurst,_scopedCellBurst) || !Owner() ||
@@ -268,7 +278,7 @@ public partial class EstimateView
                 return false;
             }
         }
-        var recovery = _cellRecovery.Begin([id],field,input,name);
+        var recovery = deferredSale?.Recovery ?? _cellRecovery.Begin([id],field,input,name);
         _scopedCellBurst = burst;
         burst.CompanyRows!.Add(id);
         if(financialRoot)
@@ -389,6 +399,8 @@ public partial class EstimateView
                     if(linkedPrice is not null)
                     {
                         var linkedCommand=linkedPrice.Prepare(original!,doc,linkedRow!,input,Guid.NewGuid(),session,predecessor,confirmation);
+                        if(deferredSale is {} transfer && !transfer.Reservation.MatchesPrepared(original!,linkedCommand))
+                            throw new SqlWriteDependencyException("Отложенная цена изменила ожидаемый состав финансовой операции.");
                         return SqlWriteExecutor.Prepare(linkedCommand.Intent,linkedCommand);
                     }
                     if(addressedNote is not null)
