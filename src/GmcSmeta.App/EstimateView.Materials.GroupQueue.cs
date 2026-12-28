@@ -575,15 +575,8 @@ public partial class EstimateView
             edit.GroupSingletonSource is not {} source || !ReferenceEquals(row.Source,source) ||
             !MaterialsGroupEditorCurrent(edit) || probe?.CompanyPhysicalCell is not {} current ||
             !ReferenceEquals(probe.Financial,financial) || !SameCompanyMaterialsPhysicalNumber(pinned,current) || MaterialsGrid is not {} grid)return false;
-        bool NativeUnchanged()
-        {
-            try
-            {
-                var desired=SqlPositionNumericPolicy.Prepare(pinned.Field,pinned.Value,pinned.FormulaEvidence,input);
-                return desired.Value.Equals(pinned.Value) && desired.Formula.Equals(pinned.FormulaEvidence) && MaterialsGroupEditorCurrent(edit);
-            }
-            catch(Exception ex) when(ex is ArgumentException or System.IO.InvalidDataException or OverflowException){return false;}
-        }
+        bool NativeUnchanged()=>SqlPositionNumericPolicy.Unchanged(pinned.Field,pinned.Value,pinned.FormulaEvidence,input) &&
+            MaterialsGroupEditorCurrent(edit);
         bool FinishUnchanged(){try{onReserved?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}return true;}
         if(edit.GroupStandaloneCompanyPhysical)
         {
@@ -719,6 +712,12 @@ public partial class EstimateView
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
             _materialsRevision==_serverRevision && GridSelectionScope.IsCurrentRow(grid,row);
+        if(key is not null && Owner() && GroupRateUnchanged(key,ids,originals,field,input) && Owner())
+        {
+            StartupTrace.LiveMark("live_ui_materials_group_exact_no_effect");
+            onReserved?.Invoke();
+            return true;
+        }
         var burst=_scopedCellBurst??new ScopedCellBurst(document,parent,edit.Nonce,edit.Connection,null)
             {GroupLane=new("materials",Owner){CompanyBasis=edit.GroupFinancialBasis is {FinancialRoots:not null} admitted?admitted:null},
                 CostTabOwner=Owner,CanProjectEstimateMoney=false};

@@ -54,6 +54,20 @@ internal static class SqlPositionNumericPolicy
         return SqlWriteValue.From((double)price);
     }
 
+    // Compare the native value and its own logical key, including an earlier
+    // unpublished edit of the same field. Equal display text is insufficient.
+    internal static bool Unchanged(SqlPositionNumericField field,SqlWriteValue value,SqlWriteValue formula,
+        string input,string? previousInput=null)
+    {
+        try
+        {
+            if(previousInput is not null)(value,formula)=Prepare(field,value,formula,previousInput);
+            var desired=Prepare(field,value,formula,input);
+            return desired.Value.Equals(value) && desired.Formula.Equals(formula);
+        }
+        catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException){return false;}
+    }
+
     internal static (SqlWriteValue Value, SqlWriteValue Formula) Prepare(SqlPositionNumericField field,
         SqlWriteValue original, SqlWriteValue originalFormula, string input)
     {

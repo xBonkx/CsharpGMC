@@ -13,6 +13,77 @@ namespace GmcSmeta.App.Checks;
 // The harness holds only the SQL writer/reader. Never issue an SQL command.
 internal static class MaterialsScopedEnterChecks
 {
+    internal static void RunSameLabels()
+    {
+        foreach(long? company in new long?[]{55,null})
+        foreach(bool group in new[]{true,false})
+        foreach(bool stale in new[]{false,true})
+        {
+            const int contract=41,system=7;
+            var roots=new[]{1,2,3}.Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
+                id.ToString(),id==3?"Решётка":"Клапан","шт",2,10,20,null,false,""){ SystemId=system }).ToArray();
+            var doc=new EstimateDocument(contract,"Test","KP","","","kp",0,false,false,"",1,3,roots,roots,
+                new(contract,"kp","kp",0,60,0,60,60,0,3)){RoundRows=true,SmrMode="sum",Statistics=new(60,0,0)};
+            using var h=new ScopedEnterHarness(doc,new DocRow(contract,14,"kp","КП",doc.Title,"","","",false,0,0,0,3)
+                {CompanyId=company,LegalIdentity=new(null,false,"","",null,"")});
+            void Call(string method,params object?[] args) =>
+                typeof(EstimateView).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,args);
+            static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
+            var owner=new SqlSectionIdentity(contract,14,h.Cursor.ProtocolEpoch,"kp","kp",company,null,null,"",null,null,null,false,true);
+            var original=new SqlEstimateIdentityOriginal(h.Nonce,owner,roots.Select(r=>new SqlEstimateIdentityOriginal.Row(
+                r.Id,system,null,null,false,V(r.Name),V(r.Unit),V(77L),V(2d),V(null),V(null),V(null))).ToArray()){EstimateCells=true};
+            var data=new CostMaterialsData([(system,"System",false,null)],roots.Select(r=>new CostMaterialsPosition(
+                r.Id,system,null,r.Name,r.Unit,2,10,null,null,"","","",false)).ToArray(),0,null,false);
+            Call("EnsureMaterialsView");h.Set("_estimate",null);h.Page.RetentionCostMode("materials");h.Set("_estimate",doc);
+            h.Set("_scopedEstimateIdentity",original);h.Set("_scopedIdentityCursor",h.Cursor);
+            h.Set("_scopedMaterialsCursor",h.Cursor);h.Set("_materialsFeedBasis",h.Cursor);h.Set("_materialsFeedObserved",h.Cursor);
+            h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_materialsRevision",h.Get("_serverRevision"));
+            h.Set("_materialsMode","same");h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",false,false);
+            var grid=((EstimateMaterialsPanel)((Border)h.Page.FindName("MaterialsPanel")).Child).MaterialsGrid;
+            h.Window.Activate();h.Window.UpdateLayout();
+            var row=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>!r.IsSystemHeader && r.IsGroup==group);
+            var column=grid.Columns.Single(c=>c.Header?.ToString()=="Наименование");
+            string target=group?"Решётка":"Клапан";
+            void Edit(EstimateView.MaterialsRow current,string input)
+            {
+                var editor=ScopedEnterHarness.Begin(grid,current,column)??throw new InvalidOperationException($"Label refused group={group}, company={company}");
+                editor.Text=input;
+                if(stale && ReferenceEquals(current,row) && input==target)h.Set("_scopedIdentityCursor",null);
+                ScopedEnterHarness.Enter(grid);
+                h.Window.UpdateLayout();
+                if(h.Get("_scopedMaterialsEditor") is not null || GridEditInteraction.HasActiveCellEditor(grid) ||
+                    grid.Items.Cast<object>().Any(item=>GridEditInteraction.FindTextEditor(column.GetCellContent(item)) is not null))
+                    throw new InvalidOperationException("Enter retained an editing cell");
+            }
+            var other=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>!r.IsSystemHeader && r.IsGroup!=group);
+            Edit(other,other.Name);
+            if(h.Submitted.Length!=0)throw new InvalidOperationException("Unchanged label issued a write");
+            Edit(row,target);
+            if(stale)
+            {
+                var ledger=(CellEditRecoveryLedger)h.Get("_cellRecovery")!;
+                var failed=ledger.Snapshot();
+                if(failed is not [{UnknownCommit:false,Edit.Field:"name"} draft] || draft.Edit.Input!=target ||
+                    !draft.Edit.PositionIds.SequenceEqual(group?new long[]{1,2}:[3L]) || h.Submitted.Length!=0)
+                    throw new InvalidOperationException("Stale name was lost, duplicated or sent");
+                ledger.Acknowledge(failed);
+                ScopedEnterHarness.Wait(()=>!GridEditInteraction.HasLayoutBlockingEdit(grid),"retire stale label");
+                continue;
+            }
+            if(row.PreviewIdentityName!=target)throw new InvalidOperationException("Label was not painted on Enter");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"same label to offline queue");
+            ScopedEnterHarness.Wait(()=>!GridEditInteraction.HasLayoutBlockingEdit(grid),"retire accepted label before ACK");
+            var changes=h.Submitted.Single().Intent.Changes;
+            if(!changes.Select(c=>c.Target.Id).SequenceEqual(group?new long[]{1,2}:[3L]) ||
+                changes.Any(c=>c.Target.Field!="name" || !Equals(c.Desired.Value,target)))
+                throw new InvalidOperationException("Rename touched destination peers");
+            h.RejectNext(false);
+            ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"same label refusal");
+            if(row.PreviewIdentityName==target || h.Submitted.Length!=1)throw new InvalidOperationException("Refusal kept or repeated label");
+        }
+        Console.WriteLine("PASS Materials Same labels, group and singleton, with and without company");
+    }
+
     internal static void RunWarmMaterialNoteKpSaleReturn()
     {
         Scenario(false,materialNoteKpSale:true);

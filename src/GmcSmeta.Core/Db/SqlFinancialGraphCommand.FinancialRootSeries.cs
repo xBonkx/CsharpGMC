@@ -41,12 +41,13 @@ internal sealed partial class SqlFinancialGraphCommand
 
         // One exact, already decoded legacy source-provenance row. The seal
         // does not retain the entire identity dictionary in command history.
-        internal sealed class SummarySourceQuantityMetadata(SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal.Row row)
+        internal sealed class SummarySourceQuantityMetadata(SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal.Row row,SqlWriteValue afterFormulas)
         {
             private readonly WeakReference<SqlEstimateIdentityOriginal> identity=new(source);
             internal SqlSectionIdentity Owner {get;}=source.Owner;
             internal string Nonce {get;}=source.Nonce;
             internal SqlEstimateIdentityOriginal.Row Row {get;}=row;
+            internal SqlWriteValue AfterFormulas {get;}=afterFormulas;
             internal bool IsFrom(SqlEstimateIdentityOriginal actual)=>identity.TryGetTarget(out var issued) && ReferenceEquals(issued,actual);
         }
 
@@ -556,6 +557,16 @@ internal sealed partial class SqlFinancialGraphCommand
             [NotNullWhen(true)] out Reservation? reservation)
         =>TryProjectCore(original,position,field,input,prior,null,out reservation);
 
+        // The Summary editor proves a complete physical singleton. Keep
+        // formulas out of borrowed, repeated and generic literal reservations.
+        internal bool TryProjectSummaryQuantity(SqlFinancialGraphOriginal original,long position,string input,
+            [NotNullWhen(true)] out Reservation? reservation)
+        {
+            reservation=null;
+            return !original.EstimateCells && TryProjectCore(original,position,"qty",input,null,null,
+                out reservation,summaryQuantity:true);
+        }
+
         // A newly permitted nonempty src-only Summary quantity must issue
         // its own sealed metadata witness. Never lend the weaker generic
         // quantity token to this role or rebase a source name from display.
@@ -572,13 +583,13 @@ internal sealed partial class SqlFinancialGraphCommand
                 raw.Name.Value is not string name || raw.Unit.Value is not string unit ||
                 EstimateStatistics.IsWorkName(name) || Area.AutoArea(name,unit).Value is not null ||
                 !source.SummaryGroup(MaterialsMerge.IdentityKey(name,unit)).SequenceEqual([position]) ||
-                !TryProject(original,position,"qty",input,null,out var ticket) ||
+                !TryProjectSummaryQuantity(original,position,input,out var ticket) ||
                 raw.System!=ticket.Before.Plan.Identity.SystemId || !raw.Name.Equals(ticket.Before.Plan.Identity.Name) ||
                 !raw.Unit.Equals(ticket.Before.Plan.Identity.Unit) || !raw.Catalog.Equals(ticket.Before.Plan.Identity.CatalogId) ||
                 !raw.Quantity.Equals(ticket.Before.Quantity) || !raw.Formulas.Equals(ticket.Before.Plan.Formulas) ||
-                SqlSummarySamePendingMoney.RetainedQuantityLiteral(original,this,ticket,native,witness) is null)return false;
+                SqlSummarySamePendingMoney.RetainedQuantityLiteral(original,this,ticket,native,witness,allowFormula:true) is null)return false;
             reservation=new(reservationSeal,position,"qty",input,ticket.Before,ticket.After,ticket.Change,null,
-                sameSourceQuantity:new(source,raw));
+                sameSourceQuantity:new(source,raw,ticket.After.Plan.Formulas));
             return true;
         }
 
@@ -594,7 +605,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 prior,null,out reservation,percent);
 
         private bool TryProjectCore(SqlFinancialGraphOriginal original,long position,string field,string input,Reservation? prior,
-            ConfirmedLabel? label,[NotNullWhen(true)] out Reservation? reservation,decimal? markupPercent=null)
+            ConfirmedLabel? label,[NotNullWhen(true)] out Reservation? reservation,decimal? markupPercent=null,bool summaryQuantity=false)
         {
             reservation=null;
             if(!CanReserve(original,position,field))return false;
@@ -602,7 +613,7 @@ internal sealed partial class SqlFinancialGraphCommand
             bool materialsPlan=field=="purchase_price" && root.MaterialsRateFormulas;
             bool rateFormula=field=="work_price" || field is ("price" or "purchase_price") && root.EstimateRateFormulas ||
                 field=="price" && root.MaterialsRateFormulas || materialsPlan;
-            if((rateFormula?input.Length>SqlWriteBinaryCodec.MaxTextLength || field!="work_price" && !materialsPlan && string.IsNullOrWhiteSpace(input):
+            if((rateFormula || summaryQuantity?input.Length>SqlWriteBinaryCodec.MaxTextLength || field!="work_price" && !materialsPlan && string.IsNullOrWhiteSpace(input):
                     string.IsNullOrWhiteSpace(input) || input.Length>32 ||
                     input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null) ||
                 prior is not null && (!prior.IssuedBy(reservationSeal) || prior.PendingLabel is not null ||
@@ -662,7 +673,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 reservation.Before.Fact.Value is null && reservation.After.Fact.Value is null &&
                 metadata.Row.Quantity.Equals(reservation.Before.Quantity) &&
                 metadata.Row.Formulas.Equals(reservation.Before.Plan.Formulas) &&
-                metadata.Row.Formulas.Equals(reservation.After.Plan.Formulas));
+                metadata.AfterFormulas.Equals(reservation.After.Plan.Formulas));
 
         // Historical callers still use the same path; actual confirmed
         // predecessor supplies the exact current reservation for that row.

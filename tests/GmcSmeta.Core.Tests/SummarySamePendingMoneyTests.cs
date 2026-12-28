@@ -138,7 +138,7 @@ public sealed class SummarySamePendingMoneyTests
         Assert.False(Project(Source(row with {Extra=V("{\"src\":\"a\",\"m2\":null}")})));
         Assert.False(Project(Source(row with {Extra=V("{\"src\":\""+new string('x',4096)+"\"}")})));
         Assert.False(Project(Source(row,row with {Id=6}))); // no complete singleton
-        Assert.False(Project(source,"=2*5"));
+        Assert.False(Project(source,"=2/0"));
         Assert.False(series.TryProject(basis,5,"qty","10",ticket,out _));
         Assert.False(series.TryProject(basis,5,"price","17",ticket,out _));
         Assert.True(series.TryProject(basis,5,"qty","9",null,out var oldTicket));
@@ -174,6 +174,21 @@ public sealed class SummarySamePendingMoneyTests
             Assert.DoesNotContain(SqlPlainPositionRead.FieldScope(P(5,"extra_json"),SqlWriteLockMode.Exclusive),scope.Requests);
         }
         ExpectScope(write);
+        foreach(var expression in new[]{"=2*5","=1+2","4+4"})
+        {
+            Assert.True(series.TryProjectSummarySourceQuantity(basis,source,5,expression,native,witness,out var formula));
+            Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,formula,native,witness));
+            var changed=series.Prepare(basis,formula,Guid.NewGuid(),session);
+            ExpectScope(changed);
+            Assert.Equal((double)NumberText.Parse(expression)!,changed.ExpectedGraph.Cells[P(5,"qty")].Value);
+            Assert.Equal(SqlFormulaKeyEvidence.FromInput("qty",expression),SqlFormulaKeyEvidence.Read(changed.ExpectedGraph.Cells[P(5,"formulas")],"qty"));
+            var restore=changed.CreateInverse(session,Confirm(changed),Guid.NewGuid());
+            ExpectScope(restore);
+            Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,restore.ExpectedGraph));
+            var again=restore.CreateInverse(session,Confirm(restore),Guid.NewGuid());
+            ExpectScope(again);
+            Assert.True(SqlLinkedFinancialGraph.Same(changed.ExpectedGraph,again.ExpectedGraph));
+        }
         var undo=write.CreateInverse(session,Confirm(write),Guid.NewGuid());
         ExpectScope(undo);
         Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,undo.ExpectedGraph));

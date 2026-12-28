@@ -449,6 +449,10 @@ internal sealed class SqlEstimateIdentityOriginal
     }
     internal long[] Group(string key) => GroupMembers(key).ToArray();
 
+    internal bool SupportsGroupLabel(string key,IReadOnlyList<long> ids,string field) =>
+        field is ("name" or "unit") && ids.Count is >=1 and <=EstimateDragPlan.MaxPositions &&
+        MatchesEstimateGroup(key,ids) && ids.All(id=>Supports(id,field));
+
     internal bool MatchesEstimateGroup(string key,IReadOnlyList<long> ids)
     {
         var expected=GroupMembers(key);

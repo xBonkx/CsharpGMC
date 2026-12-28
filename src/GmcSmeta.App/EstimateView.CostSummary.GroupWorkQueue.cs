@@ -302,6 +302,14 @@ public partial class EstimateView
         return pending;
     }
 
+    private bool GroupRateUnchanged(CostGroupKey key,long[] ids,ScopedCells originals,string field,string input)
+    {
+        var previous=_scopedCellBurst?.GroupLane?.Reservations.LastOrDefault(r=>r.Key==key && r.Field==field);
+        if(previous is not null && (!previous.OrderedMaterialRate || !previous.MemberIds.AsSpan().SequenceEqual(ids)))return false;
+        return ids.Length>0 && ids.All(id=>originals.Numbers.TryGetValue((id,field),out var cell) &&
+            SqlPositionNumericPolicy.Unchanged(cell.Field,cell.Value,cell.FormulaEvidence,input,previous?.Input));
+    }
+
     // A worker rebases only the selected logical key of the actual previous
     // material writer. Never copy or mutate the whole opening cell publication.
     private static ScopedCells RebaseCostGroupMaterialOriginals(CostGroupReservation reservation,SqlPurchasePriceKeyCommand[] prior) =>
@@ -473,7 +481,7 @@ public partial class EstimateView
                     singleton.RetainedSuppliers is not {} supplierProof || !ReferenceEquals(supplierProof,retainedGroup.RetainedSuppliers) ||
                     singleton.RetainedMembers is not [var opening] ||
                     !_addressedSummaryBefore.TryGetValue(heldDraft,out var draftOpening) || !ReferenceEquals(opening,draftOpening) ||
-                    ForwardSameMoneyLiteral(singleton,financial,ticket,opening) is null)return null;
+                    SameQuantityChange(singleton,financial,ticket,opening) is null)return null;
             }
             return physical;
         });
@@ -506,8 +514,38 @@ public partial class EstimateView
         return CompanyFinancialGroupPromotionCurrent(burst,"summary",readingOwn,checkedLease)?prior:null;
     }
 
+    // Only the issued local reservation and its own provisional display
+    // authorize Enter. The normal promotion proof runs again after preparation.
+    private bool CanReserveSummaryGroupAfterQuantity(ScopedCellBurst burst,ScopedFinancialBasis basis,
+        SummaryRow group,string field)
+    {
+        if(_summaryMode!="same" || burst.Preparation.IsCompleted || burst is not
+            {Running:true,GroupLane:null,Arrival:null,Accepted.Count:0,PromotingScalarPreparation:null,
+             FinancialReservations:[{Field:"qty",Previous:null} ticket],FinancialTextReservations.Count:0,
+             CompanyRows.Count:1,LastFinancialReservation.Count:1,Pending.Count:1} ||
+            !ReferenceEquals(burst.FinancialRootBasis,basis) || !ReferenceEquals(basis,_scopedSummaryFinancial) ||
+            !ReferenceEquals(burst.LastFinancialReservation.GetValueOrDefault(ticket.Position),ticket) ||
+            !burst.CompanyRows.Contains(ticket.Position) || !burst.Pending.Contains((ticket.Position,"qty")) ||
+            !ScopedCellBurstCurrent(burst,"summary") || !FinancialRootBasisCurrent(basis,"summary") ||
+            !FinancialRootReadLeaseCurrent(burst) || _summaryMoneyDrafts.Values.ToArray() is not
+                [{Complete:true,PriceOwner:{} row,DisplayWriter:null,RootWriter:null} draft] ||
+            !ReferenceEquals(draft.RootReservation,ticket) || !SummaryFinancialRootPaintCurrent(row,ticket) ||
+            !SummaryRowMounted(row) || !_addressedSummaryBefore.TryGetValue(draft,out var native) ||
+            SummaryGroupKey(group,_summaryMode) is not {Mode:SqlCostGroupMode.Same} key ||
+            key.Matches(row.SystemId,row.Name,row.Unit) || group.MemberIds.Contains(ticket.Position) ||
+            group.MemberIds.Length>=CompanyEstimateGroupLimit)return false;
+        var source=ticket.Before.ProcurementId is null ? SummarySameVacantNumericSource(row,true,"qty") :
+            SummarySameRetainedNumericSource(row,true,"qty",ticket);
+        if(source is null || SameQuantityChange(source,basis,ticket,native) is null)return false;
+        if(ticket.Before.ProcurementId is not long procurement)return CompanySummarySameMaterialGroup(key,group,field,false);
+        return CompanySummaryRetainedMaterialGroup(key,group,field,false) is {RetainedSuppliers:{} suppliers} &&
+            ReferenceEquals(suppliers,source.RetainedSuppliers) &&
+            SqlSummarySameNumericSelection.DisjointRetainedProcurements(suppliers,group.MemberIds,ticket.Position,procurement);
+    }
+
     private bool SummaryGroupWorkAvailable(SummaryRow row,string column,bool readingOwn=false)
     {
+        if(_scopedCellBurst?.PromotingScalarPreparation is not null)return false;
         if(_scopedCellBurst?.SummaryGroupLane?.CompanyBasis is not null && _estimate is {} root &&
             SummaryFinancialRoot(row,column,root,readingOwn)?.GroupLane is not null)return true;
         // Beyond the one true retained qty admitted above, preserve the
@@ -544,7 +582,8 @@ public partial class EstimateView
                 // disjoint selector can consume a positive old reader.
                 if(burst.FinancialRootBasis is {} financial)
                 {
-                    if(CompanySummaryGroupPromotion(burst,financial,row,field,readingOwn) is null)return false;
+                    if(CompanySummaryGroupPromotion(burst,financial,row,field,readingOwn) is null &&
+                        (readingOwn || !CanReserveSummaryGroupAfterQuantity(burst,financial,row,field)))return false;
                     typedPromotion=true;
                 }
                 else if(key is not {Mode:SqlCostGroupMode.System or SqlCostGroupMode.Supplier} ||
@@ -992,7 +1031,7 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor,_scopedCursor) || !ReferenceEquals(burst.Cursor,_scopedIdentityCursor) ||
             !ReferenceEquals(burst,_scopedCellBurst) || burst.Nonce!=_scopedReadNonce || burst.Connection!=_sqlConnectionString ||
             _scopedEstimateIdentity is not {} identity || identity.Owner!=financial.Original.Identity || identity.Nonce!=burst.Nonce ||
-            !burst.Preparation.IsCompletedSuccessfully || slots.Count is <1 or >=CompanyEstimateGroupLimit || slots.Count!=burst.Accepted.Count ||
+            !(burst.PromotingScalarPreparation??burst.Preparation).IsCompletedSuccessfully || slots.Count is <1 or >=CompanyEstimateGroupLimit || slots.Count!=burst.Accepted.Count ||
             slots.Count!=touched.Count || slots.Count!=latest.Count || !FinancialRootReadLeaseCurrent(burst) ||
             confirmed && !ExactFinancialRootPrefix(burst))return null;
         var retained=new CostGroupReservation[slots.Count];var ids=new HashSet<long>();
@@ -1331,8 +1370,7 @@ public partial class EstimateView
                 foreach(var id in ids)
                 {
                     if(!displayedNumbers.Numbers.TryGetValue((id,field),out var cell) || !cell.GroupMaterialPriceOnly)return false;
-                    var desired=SqlPositionNumericPolicy.Prepare(cell.Field,cell.Value,cell.FormulaEvidence,input);
-                    if(!desired.Value.Equals(cell.Value) || !desired.Formula.Equals(cell.FormulaEvidence))return false;
+                    if(!SqlPositionNumericPolicy.Unchanged(cell.Field,cell.Value,cell.FormulaEvidence,input))return false;
                 }
                 return identity.Group(key.Name).SequenceEqual(ids.Order());
             }
@@ -1722,6 +1760,7 @@ public partial class EstimateView
         if(options.MissingOnly && (key is null || indices is null || !ReferenceEquals(indices.Data,data)))return false;
         var openedFilter=indices is null?null:MakeSummaryProjectionInput(data,indices.Search,indices.Labels,options);
         bool mayChange=options.MissingOnly && !SummaryGroupFilterStable(field);
+        if(!SummaryRowMounted(edit.Row))return false;
         var summarySlot=_summaryLastMountedSlot;
         SummaryRow[]? heldChildren=null;
         if(mayChange && key?.Mode!=SqlCostGroupMode.Same)
@@ -1762,18 +1801,25 @@ public partial class EstimateView
             ReferenceEquals(edit.Cursor,_scopedSummaryCursor) && ReferenceEquals(edit.Owner,_scopedCursor) &&
             _summaryFeedObserved?.IsSameCompletedCheckpoint(edit.Observed)==true &&
             ReferenceEquals(doc,_estimate) && edit.Nonce==_scopedReadNonce && edit.Connection==_sqlConnectionString;
+        if(key is not null && CostGroupMaterialField(field) && Owner() &&
+            GroupRateUnchanged(key,edit.MemberIds,originals,field,input) && Owner())
+        {
+            onReserved?.Invoke();
+            return true;
+        }
         var burst=_scopedCellBurst ?? new ScopedCellBurst(doc,edit.Owner,edit.Nonce,edit.Connection,null);
         var typedBasis=burst.GroupLane is null?burst.FinancialRootBasis:null;
         var typedPrior=typedBasis is not null?CompanySummaryGroupPromotion(burst,typedBasis,edit.Row,field):null;
-        if(typedBasis is not null && (typedPrior is null || !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input) ||
-            _summaryMode=="same" && typedPrior.Any(r=>r.FinancialReservation?.Before.ProcurementId is not null) &&
+        var deferred=typedBasis is not null && typedPrior is null && CanReserveSummaryGroupAfterQuantity(burst,typedBasis,edit.Row,field);
+        if(typedBasis is not null && (typedPrior is null && !deferred || !SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input) ||
+            _summaryMode=="same" && burst.FinancialReservations!.Any(r=>r.Before.ProcurementId is not null) &&
                 (retainedSource is null || !ReferenceEquals(retainedSource.Writer,typedBasis))))return false;
         var promoted=typedBasis is null && burst.GroupLane is null && _scopedCellBurst is not null?SummaryGroupScalarPrefix(burst):null;
-        if(!Owner() || burst.GroupLane is null && _scopedCellBurst is not null && promoted is null && typedPrior is null)return false;
+        if(!Owner() || burst.GroupLane is null && _scopedCellBurst is not null && promoted is null && typedPrior is null && !deferred)return false;
         var oldOwner=burst.CostTabOwner;var oldReadOwner=burst.CostTabReadOwner;var oldMoney=burst.CanProjectEstimateMoney;
         using var transfer=typedPrior is not null?PromoteCompanyFinancialGroup(burst,typedBasis!,"summary",Owner,typedPrior,retainedSuppliers):null;
         if(typedPrior is not null && transfer is null)return false;
-        if(burst.GroupLane is null || transfer is not null)
+        if(!deferred && (burst.GroupLane is null || transfer is not null))
         {
             if(transfer is null)
             {
@@ -1793,6 +1839,10 @@ public partial class EstimateView
                     {newLane.Reservations.Add(prior);newLane.Members.UnionWith(prior.MemberIds);newLane.FullMembers.UnionWith(prior.MemberIds);}
                 burst.GroupLane=newLane;burst.CostTabOwner=Owner;burst.CanProjectEstimateMoney=false;
             }
+            BindReadOwner();
+        }
+        void BindReadOwner()
+        {
             burst.CostTabReadOwner=()=>!burst.Running && _saveAwaitingReadback && !_scopedWritePending &&
                 (burst.GroupLane?.Owner()==true || ReferenceEquals(burst,_scopedCellBurst) && CompleteGroupWorkReceipts(burst) &&
                     OrdinaryEstimateMoneyOwner && session==_scopedSession &&
@@ -1802,7 +1852,19 @@ public partial class EstimateView
                     NavigableCellTab is {Mode:"summary",Navigated:true,SummaryOriginReturn:{ } returned} tab &&
                     ReferenceEquals(tab.Burst,burst) && ReferenceEquals(tab.Grid,SummaryGrid) && ReferenceEquals(tab.Rows,source) && returned());
         }
-        if(burst.SummaryGroupLane is not {} lane)return false;
+        CostGroupLane? ActivateGroup(CostGroupReservation reserved)
+        {
+            if(typedBasis is null || !Owner() || !ScopedSummaryInlineAdmissionCurrent(edit) ||
+                CompanySummaryGroupPromotion(burst,typedBasis,edit.Row,field) is not {} prefix)return null;
+            using var lease=PromoteCompanyFinancialGroup(burst,typedBasis,"summary",Owner,prefix,retainedSuppliers);
+            if(lease is null)return null;
+            lease.Lane.Reservations.Add(reserved);
+            lease.Lane.Members.UnionWith(reserved.MemberIds);
+            BindReadOwner();
+            return lease.Lane;
+        }
+        var lane=deferred ? new CostGroupLane("summary",Owner){CompanyBasis=typedBasis} : burst.SummaryGroupLane;
+        if(lane is null)return false;
         try
         {
         var lookup=SummaryDisplayLookup(data);var markup=edit.Field=="markup";
@@ -1907,7 +1969,8 @@ public partial class EstimateView
                         ReplaceSummaryAggregateLabel(SummaryAggregateLabels,_summaryPaintedGroups,edit.Row,shown);
                     return WithSummaryDraft(cell,cmd,money,groupEdit:edit);
                 });
-            },()=>CaptureScopedSummaryAckIdleRow(doc,edit.Owner,edit.MemberIds),onReserved);
+            },()=>CaptureScopedSummaryAckIdleRow(doc,edit.Owner,edit.MemberIds),onReserved,
+                staging:deferred?lane:null,activate:deferred?ActivateGroup:null);
         }
         finally
         {
@@ -1922,9 +1985,12 @@ public partial class EstimateView
         Func<bool> editCurrent,Func<Action<PendingCellOutcome>?> beginEntered,
         Func<SqlPurchasePriceKeyCommand[],ScopedCells,PreparedCostGroupWork?>? prepare,Func<Action?>? finishRow=null,Action? onReserved=null,
         InitialEstimateGroupFallback? initialFallback=null,
-        Func<SqlWritePreparedCommand,Func<bool>,Action<PendingCellOutcome>?>? companyNumberPaint=null,bool retainCompanyEntered=false)
+        Func<SqlWritePreparedCommand,Func<bool>,Action<PendingCellOutcome>?>? companyNumberPaint=null,bool retainCompanyEntered=false,
+        CostGroupLane? staging=null,Func<CostGroupReservation,CostGroupLane?>? activate=null)
     {
-        if(burst.GroupLane is not { } lane || !lane.Owner() || !owner() ||
+        if((staging is null)!=(activate is null) || staging is not null && (burst.GroupLane is not null || !burst.Running ||
+            burst.PromotingScalarPreparation is not null || burst.Preparation.IsCompleted) ||
+            (staging??burst.GroupLane) is not { } lane || !lane.Owner() || !owner() ||
             retainCompanyEntered && (reservation.FinancialReservation is null ||
                 lane.Mode is not ("materials" or "summary") && !(lane.Mode=="estimate" && reservation.Row is EditableEstimateRow {DisplayIndentLevel:1,IsGroup:false})) ||
             (reservation.FinancialReservation is not null ? companyNumberPaint is null || prepare is not null ||
@@ -1932,6 +1998,7 @@ public partial class EstimateView
         var (key,ids,_,field,input,_,recovery)=reservation;
         var queue=GetOrCreateScopedQueue(burst.Connection,burst.Cursor.ProtocolEpoch);
         _scopedCellBurst=burst;
+        if(staging is not null)burst.PromotingScalarPreparation=burst.Preparation;
         lane.Reservations.Add(reservation);
         lane.Members.UnionWith(ids);
         burst.Pending.Add((ids[0],field));
@@ -1959,6 +2026,13 @@ public partial class EstimateView
             try
             {
                 await prior;
+                if(activate is not null)
+                {
+                    if(!ReferenceEquals(prior,burst.PromotingScalarPreparation) || activate(reservation) is not {} promoted)
+                        throw new SqlWriteDependencyException("Изменился исходный состав группы Сводной.");
+                    lane=promoted;
+                    burst.PromotingScalarPreparation=null;
+                }
                 if(enteredReady is not null)await enteredReady.Task;
                 bool Current()=>owner() && lane.Owner() && ScopedCellBurstCurrent(burst,lane.Mode=="estimate"?null:lane.Mode,reserved:true) && editCurrent();
                 if(!Current())throw new SqlWriteDependencyException("Cost group input owner changed.");
@@ -2117,6 +2191,7 @@ public partial class EstimateView
             }
             catch(Exception ex)
             {
+                if(activate is not null)burst.PromotingScalarPreparation=null;
                 // No later reserved group can acquire a ticket after this refusal.
                 reservation.RefusedBeforeTicket=!submissionPossible;
                 var firstLocalRefusal=!submissionPossible && !_serverConflict && _saveError is null;

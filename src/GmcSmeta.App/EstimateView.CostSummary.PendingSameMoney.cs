@@ -122,8 +122,8 @@ public partial class EstimateView
                     !_addressedSummaryBefore.TryGetValue(pending.Value,out var opening) || opening.Id!=id ||
                     nativeMembersForDisplay.Take(2).ToArray() is not [var nativeRow] ||
                     !ReferenceEquals(nativeRow,opening))return null;
-                var quantity=forwardRoles is null ? SqlSummarySamePendingMoney.QuantityLiteral(basis.Original,roots,token) :
-                    ForwardSameMoneyLiteral(forwardRoles[i],basis,token,opening);
+                var quantity=forwardRoles is null ? SqlSummarySamePendingMoney.QuantityLiteral(basis.Original,roots,token,allowFormula:true) :
+                    SameQuantityChange(forwardRoles[i],basis,token,opening);
                 if(quantity is null || opening.NativeSaleValues is not {} native || !native.MatchesSaleBefore("qty",quantity.Expected) ||
                     pending.Value.Rows.GetValueOrDefault(id) is not {} next ||
                     next.Qty!=Money.FromDouble((double)quantity.Desired.Value!))return null;
