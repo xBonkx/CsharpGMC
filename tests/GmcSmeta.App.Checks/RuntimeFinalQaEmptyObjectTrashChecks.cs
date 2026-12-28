@@ -18,12 +18,12 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
 {
     // One natural empty folder in the restored, reviewed AL test copy. No seed,
     // direct DML, manual capability/epoch substitution or repeat on failure.
-    private const string FolderRoot=@"D:\GMC-S01-Dot-Cache-20261226\empty-object-trash-fixture-2812al";
-    private const string FolderDb="GmcSmetaPilot_Test_Dot_EmptyObjectTrash_20261229AL",FolderKind="fixture32_empty_object_to_trash";
+    private const string FolderRoot=@"D:\GMC-S01-Dot-Cache-20261226\empty-object-trash-fixture-2812an";
+    private const string FolderDb="GmcSmetaPilot_Test_Dot_EmptyObjectTrash_20261229AN",FolderKind="fixture32_empty_object_to_trash";
     private const string FolderStaleRoot=@"D:\GMC-S01-Dot-Cache-20261226\empty-object-trash-fixture-2812am",FolderStaleDb="GmcSmetaPilot_Test_Dot_EmptyObjectTrash_20261229AM";
     private static readonly Guid FolderStaleGuid=Guid.Parse("eedbb019-8dd8-493c-8701-7162a021da6e");
     private const int FolderOld=10017,FolderPeer=10018;
-    private static readonly Guid FolderGuid=Guid.Parse("365b8cc0-5882-4bcf-9d11-96f7aa841697");
+    private static readonly Guid FolderGuid=Guid.Parse("958417bb-d7b8-4408-925b-c53c7725d3f8");
     private sealed record FolderFrame(Dictionary<long,Dictionary<string,DopNativeCell>> Objects,
         List<Dictionary<string,DopNativeCell>> Retained,Dictionary<long,Dictionary<string,DopNativeCell>> Trash,
         Journal[] Operations,long[] References,SqlServerTrash.SavedFolderMode Mode);
@@ -32,7 +32,17 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
         var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default);Need(cursor.ProtocolEpoch==epoch&&!cursor.IsPartial&&kinds.Contains(FolderKind)&&kinds.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind),"exact empty-folder move/restore activation absent");
-        var mode=SqlServerTrash.SavedFolderMode.Read(conn,tx,restored==0?FolderOld:restored);
+        var oldMode=SqlServerTrash.SavedFolderMode.Read(conn,tx,FolderOld);
+        var mode=restored==0?oldMode:SqlServerTrash.SavedFolderMode.Read(conn,tx,restored);
+        long OpeningCount(long id)
+        {
+            // One fully bound non-rev positive prefix per query. Do not mix
+            // metadata predicates with OR or change the strict SQL guard.
+            using var opening=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.meta WHERE [key] LIKE @prefix",conn,tx);
+            opening.Parameters.Add("@prefix",SqlDbType.NVarChar,64).Value=FormattableString.Invariant($"ks3[_]opening:{id}:%");
+            return (long)opening.ExecuteScalar()!;
+        }
+        long openingCount=OpeningCount(FolderOld)+(restored==0||restored==FolderOld?0:OpeningCount(restored));
         var shown=new Dictionary<long,Dictionary<string,DopNativeCell>>();var retained=new List<Dictionary<string,DopNativeCell>>();var trash=new Dictionary<long,Dictionary<string,DopNativeCell>>();var ops=new List<Journal>();
         using var cmd=new SqlCommand("""
             SELECT * FROM dbo.objects ORDER BY id;
@@ -42,9 +52,8 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations ORDER BY operation_id;
             SELECT (SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id IN(@old,@new)),(SELECT COUNT_BIG(*) FROM dbo.agreements WHERE object_id IN(@old,@new)),(SELECT COUNT_BIG(*) FROM dbo.access_lists WHERE object_id IN(@old,@new)),
               (SELECT COUNT_BIG(*) FROM dbo.shipments WHERE object_id IN(@old,@new)),(SELECT COUNT_BIG(*) FROM dbo.metal_entries WHERE object_id IN(@old,@new)),(SELECT COUNT_BIG(*) FROM dbo.gmc_metal_movements WHERE object_id IN(@old,@new)),
-              (SELECT COUNT_BIG(*) FROM dbo.meta WHERE [key] LIKE N'ks3[_]opening:'+CONVERT(nvarchar(20),@old)+N':%' OR [key] LIKE N'ks3[_]opening:'+CONVERT(nvarchar(20),@new)+N':%'),
-              (SELECT COUNT_BIG(*) FROM dbo.meta WHERE [key]=N'gmc_empty_object_mode:'+CONVERT(nvarchar(20),@old)),(SELECT COUNT_BIG(*) FROM dbo.positions),(SELECT COUNT_BIG(*) FROM dbo.systems),(SELECT COUNT_BIG(*) FROM dbo.acts);
-            """,conn,tx);cmd.Parameters.AddWithValue("@old",(long)FolderOld);cmd.Parameters.AddWithValue("@new",restored==0?FolderOld:restored);
+              @opening,@oldMode,(SELECT COUNT_BIG(*) FROM dbo.positions),(SELECT COUNT_BIG(*) FROM dbo.systems),(SELECT COUNT_BIG(*) FROM dbo.acts);
+            """,conn,tx);cmd.Parameters.AddWithValue("@old",(long)FolderOld);cmd.Parameters.AddWithValue("@new",restored==0?FolderOld:restored);cmd.Parameters.Add("@opening",SqlDbType.BigInt).Value=openingCount;cmd.Parameters.Add("@oldMode",SqlDbType.BigInt).Value=oldMode.Exists?1L:0L;
         using var r=cmd.ExecuteReader();Dictionary<string,DopNativeCell> Row(bool includeId=true){var row=new Dictionary<string,DopNativeCell>(StringComparer.Ordinal);for(int i=0;i<r.FieldCount;i++)if(includeId||r.GetName(i)!="id")row.Add(r.GetName(i),DopNativeCell.Read(r,i));return row;}
         while(r.Read())shown.Add(Convert.ToInt64(r["id"]),Row(false));for(int i=0;i<4;i++){Need(r.NextResult(),"missing folder collateral table");while(r.Read())retained.Add(Row());}
         Need(r.NextResult(),"missing trash");while(r.Read())trash.Add(Convert.ToInt64(r["id"]),Row());Need(r.NextResult(),"missing receipts");while(r.Read()){Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&(peerMode?r.IsDBNull(6):!r.IsDBNull(6)),"invalid confirmed journal artifacts");ops.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r[2],(byte[])r[5],r.IsDBNull(6)?[]:(byte[])r[6]));}
