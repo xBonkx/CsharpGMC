@@ -374,6 +374,11 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     }
     internal static int Run(bool mixed=false,bool family=false,bool formulaFamily=false)
     {
+        if(Environment.GetEnvironmentVariable(Biff8AppendFlag) is {Length:>0} biff8)
+        {
+            Need(mixed&&!family&&!formulaFamily,"BIFF8 append selector requires only the actual mixed Excel review host");
+            return RunBiff8Append(biff8);
+        }
         if(Environment.GetEnvironmentVariable(GenuineProvenanceFlag) is {Length:>0} genuine)
         {
             Need((genuine is "1" or "2")&&mixed&&!family&&!formulaFamily,"genuine provenance selector requires only the actual mixed Excel review mode");
