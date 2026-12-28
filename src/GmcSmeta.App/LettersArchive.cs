@@ -114,6 +114,15 @@ public sealed class LettersArchive
                 throw new InvalidDataException("Вложение или архив изменились.");
             return Path;
         }
+        // Read from the same hash-verified handle, never reopen a path for
+        // scan composition or grant write/delete sharing to another process.
+        internal void CopyCurrentTo(string currentRoot,LetterAttachment file,Stream destination)
+        {
+            RequireCurrent(currentRoot,file);
+            stream.Position=0;
+            stream.CopyTo(destination);
+            RequireCurrent(currentRoot,file);
+        }
         public void Dispose()=>stream.Dispose();
     }
 

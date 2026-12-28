@@ -395,7 +395,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                     // by ordinary shell OpenPath. Use the same RunAsync admission;
                     // do not launch the user's normal PDF/browser viewer in QA.
                     var run=typeof(LetterEditorWindow).GetMethod("RunAsync",Members)!;
-                    var task=(Task)run.Invoke(editor,[ (Func<Task>)(async()=>{path=await editor.PrepareScopedTextPreviewAsync();}),false,false ])!;
+                    var task=(Task)run.Invoke(editor,[ (Func<Task>)(async()=>{path=await editor.PrepareScopedPreviewAsync();}),false,false ])!;
                     Program.PumpUntil(()=>task.IsCompleted,"shared actual preview Save/render");task.GetAwaiter().GetResult();
                     return path??throw new InvalidOperationException("Actual preview did not publish its local PDF");
                 }

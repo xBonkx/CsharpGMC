@@ -84,41 +84,107 @@ public partial class LetterEditorWindow
     }
 
     private bool CanEditDraftBody=>_scopedDraft is {BodyEditable:true};
-    private bool ScopedTextPreviewCurrent=>CanEditDraftBody && ScanMode.IsChecked!=true &&
-        _scopedDraft is {Pending:null} && !_revisionConflict && EditorWriteAdmissionCurrent;
+    private SqlServerLetters.DraftBasis? _scanPreviewRefusedBasis;
+    private static LetterAttachment[] ScanSources(LetterDocument document)=>document.Files.Where(f=>f.Kind=="Скан письма").ToArray();
+    private bool ScopedScanMetadataReady=>_scopedDraft is {Basis.FileMetadataReady:true} draft &&
+        !ReferenceEquals(_scanPreviewRefusedBasis,draft.Basis) && _scopedOpenRoot is not null &&
+        ScanSources(_letter) is {Length:>0} scans && scans.All(LettersArchive.IsCanonicalOpenAttachment);
+    private bool ScopedPreviewCurrent=>(_scopedDraft is {Pending:null} && !_revisionConflict && EditorWriteAdmissionCurrent) &&
+        (ScanMode.IsChecked==true?ScopedScanMetadataReady:CanEditDraftBody);
 
-    internal async Task<string?> PrepareScopedTextPreviewAsync()
+    private static Dictionary<Guid,LettersArchive.VerifiedAttachment> HoldScanOriginals(
+        SqlServerLetters.DraftBasis basis,string root,IReadOnlyList<LetterAttachment> scans)
     {
-        if(!ScopedTextPreviewCurrent || _scopedDraft is not {} draft)return null;
-        var before=draft.Basis;
-        if(!await TrySaveScopedDraftAsync())return null;
-        var basis=draft.Basis;
-        bool Current()=>ScopedTextPreviewCurrent && ReferenceEquals(draft.Basis,basis);
-        if(!Current())return null;
-        // A confirmed Save already carries the authoritative native card.
-        // An unchanged Save had no SQL, so check only the current letter once.
-        if(ReferenceEquals(before,basis))
+        var held=new Dictionary<Guid,LettersArchive.VerifiedAttachment>();
+        try
         {
-            try
+            foreach(var scan in scans)
             {
-                var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis.Nonce,basis.Cursor,
-                    basis.Header with {Key=basis.Key},default);
-                if(!Current())return null;
-                if(card.Draft is not {} current || !basis.SameImage(current))
-                    throw new SqlWriteDependencyException("Версия письма изменилась. Откройте актуальный черновик.");
+                var original=ConfirmScopedOpenFile(basis,basis,scan);
+                if(held.ContainsKey(original.Id))throw new SqlWriteDependencyException("Повторяющийся оригинал скана.");
+                held.Add(original.Id,LettersArchive.OpenExistingVerifiedAttachment(root,original));
             }
-            catch(SqlWriteDependencyException)
-            {
-                if(Current())_revisionConflict=true;
-                RefreshDraftButtons();throw;
-            }
+            return held;
         }
-        // Rendering works on the exact confirmed detached draft, not live
-        // WPF controls. No archive constructor, legacy Save or file resolver.
-        string path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(basis.Document()));
-        if(!Current()){LettersPdf.DiscardScopedTextPreview(path);return null;}
-        // Return only the owned local preview. The actual button opens it.
-        return path;
+        catch {foreach(var lease in held.Values)lease.Dispose();throw;}
+    }
+
+    internal async Task<string?> PrepareScopedPreviewAsync()
+    {
+        if(!ScopedPreviewCurrent || _scopedDraft is not {} draft)return null;
+        var before=draft.Basis;bool scan=ScanMode.IsChecked==true;
+        string? root=scan?_scopedOpenRoot:null,path=null;
+        Dictionary<Guid,LettersArchive.VerifiedAttachment>? held=null;
+        LetterAttachment[] scans=[];
+        bool returned=false;
+        bool ArchiveCurrent()=>!scan || root is not null && string.Equals(root,LettersWindow.ExistingArchiveRoot(),StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            if(scan)
+            {
+                var captured=before.Document();scans=ScanSources(captured);
+                try
+                {
+                    held=await Task.Run(()=>HoldScanOriginals(before,root!,scans));
+                    if(!ScopedPreviewCurrent || !ReferenceEquals(draft.Basis,before) || ScanMode.IsChecked!=true || !ArchiveCurrent())return null;
+                    // Scan output depends only on immutable original bytes. Prove
+                    // all paths/hashes/pages and render before any dirty Save; a
+                    // missing/invalid scan cannot write a draft or make a release.
+                    captured.UseScan=true;
+                    path=await RunStaAsync(()=>LettersPdf.CreateScopedScanPreview(captured,root!,held));
+                }
+                catch
+                {
+                    if(ReferenceEquals(draft.Basis,before)){_scanPreviewRefusedBasis=before;RefreshDraftButtons();}
+                    throw;
+                }
+                if(!ScopedPreviewCurrent || !ReferenceEquals(draft.Basis,before) || ScanMode.IsChecked!=true || !ArchiveCurrent())return null;
+            }
+            if(!await TrySaveScopedDraftAsync())return null;
+            var basis=draft.Basis;
+            bool Current()=>ScopedPreviewCurrent && ReferenceEquals(draft.Basis,basis) && (ScanMode.IsChecked==true)==scan && ArchiveCurrent();
+            if(!Current())return null;
+            // A confirmed Save already carries the authoritative native card.
+            // An unchanged Save had no SQL, so check only the current letter once.
+            if(ReferenceEquals(before,basis))
+            {
+                try
+                {
+                    var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis.Nonce,basis.Cursor,
+                        basis.Header with {Key=basis.Key},default);
+                    if(!Current())return null;
+                    if(card.Draft is not {} current || !basis.SameImage(current))
+                        throw new SqlWriteDependencyException("Версия письма изменилась. Откройте актуальный черновик.");
+                }
+                catch(SqlWriteDependencyException)
+                {
+                    if(Current())_revisionConflict=true;
+                    RefreshDraftButtons();throw;
+                }
+            }
+            if(scan)
+            {
+                // The exact receipt/native readback must still describe the
+                // very same ordered scan originals, not another revision/path.
+                await Task.Run(()=>
+                {
+                    var current=ScanSources(basis.Document());
+                    if(current.Length!=scans.Length || !scans.Zip(current).All(pair=>SameOpenFile(pair.First,pair.Second)))
+                        throw new SqlWriteDependencyException("Состав скана изменился.");
+                    foreach(var file in current)
+                        held![file.Id].RequireCurrent(root!,ConfirmScopedOpenFile(basis,basis,file));
+                });
+            }
+            else path=await RunStaAsync(()=>LettersPdf.CreateScopedTextPreview(basis.Document()));
+            if(!Current())return null;
+            // Return only the owned local preview. The actual button opens it.
+            returned=true;return path;
+        }
+        finally
+        {
+            if(held is not null)foreach(var lease in held.Values)lease.Dispose();
+            if(!returned && path is not null)LettersPdf.DiscardScopedTextPreview(path);
+        }
     }
     private FlowDocument ScopedDraftBody(string? plain)
     {
@@ -262,9 +328,12 @@ public partial class LetterEditorWindow
         if(_scopedDraft is not {} draft)return;
         if(_draftUndo is not null)_draftUndo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanUndo;
         if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanRedo;
-        PreviewButton.IsEnabled=ScopedTextPreviewCurrent;
-        PreviewButton.ToolTip=ScanMode.IsChecked==true?"Предпросмотр скана пока недоступен.":!CanEditDraftBody?
-            "Формат текста не поддерживается безопасным предпросмотром.":!ScopedTextPreviewCurrent?
+        bool scan=ScanMode.IsChecked==true;
+        bool available=!scan || ScopedScanMetadataReady && ScanSources(_letter).All(file=>LettersArchive.HasExistingOpenAttachment(_scopedOpenRoot!,file));
+        PreviewButton.IsEnabled=ScopedPreviewCurrent && available;
+        PreviewButton.ToolTip=scan?!available?"Оригиналы скана не подтверждены. Проверьте архив и откройте черновик заново.":
+            !ScopedPreviewCurrent?"Сначала подтвердите текущий черновик.":"Предпросмотр сохранённых сканов (без выпуска и отправки).":
+            !CanEditDraftBody?"Формат текста не поддерживается безопасным предпросмотром.":!ScopedPreviewCurrent?
             "Сначала подтвердите текущий черновик.":"Предпросмотр сохранённого текста (без выпуска и отправки).";
     }
 

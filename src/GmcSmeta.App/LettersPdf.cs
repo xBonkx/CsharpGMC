@@ -262,9 +262,53 @@ public static class LettersPdf
         if(!letter.Body.StartsWith("xaml:",StringComparison.Ordinal))body=ReadPlainBody(letter.Body);
         else if(ScopedLetterRichBody.TryDecode(letter.Body,out var safe) && safe is not null)body=safe;
         else throw new InvalidOperationException("Формат текста не поддерживается безопасным предпросмотром.");
+        return CreateScopedPreview(path=>RenderText(letter,path,body));
+    }
+
+    internal static string CreateScopedScanPreview(LetterDocument letter,string root,
+        IReadOnlyDictionary<Guid,LettersArchive.VerifiedAttachment> verified)
+    {
+        if(!letter.UseScan || letter.Sent is not null || letter.Releases.Count!=0 || letter.Status!="Черновик")
+            throw new InvalidOperationException("Предпросмотр скана доступен только для черновика.");
+        var scans=letter.Files.Where(f=>f.Kind=="Скан письма").ToArray();
+        if(scans.Length==0 || verified.Count!=scans.Length || scans.Any(f=>!verified.ContainsKey(f.Id) || !LettersArchive.IsCanonicalOpenAttachment(f)))
+            throw new InvalidDataException("Не подтверждены все оригиналы скана письма.");
+        return CreateScopedPreview(output=>
+        {
+            if(scans.Length==1 && Path.GetExtension(scans[0].Path)==".pdf")
+            {
+                // Same one-PDF preview as Render: retain every original byte.
+                using var destination=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                verified[scans[0].Id].CopyCurrentTo(root,scans[0],destination);
+            }
+            else
+            {
+                // Existing converter/merge receives only these private, exact
+                // copies from held original handles (physical order preserved).
+                var copies=new Dictionary<Guid,string>();
+                try
+                {
+                    foreach(var scan in scans)
+                    {
+                        var copy=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(Path.GetDirectoryName(output)!,scan.Id.ToString("N")+Path.GetExtension(scan.Path)));
+                        using var destination=new FileStream(copy,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                        copies.Add(scan.Id,copy);
+                        verified[scan.Id].CopyCurrentTo(root,scan,destination);
+                    }
+                    Render(letter,output,file=>copies[file.Id]);
+                }
+                finally {foreach(var copy in copies.Values)File.Delete(copy);}
+            }
+            using var pdf=PdfReader.Open(output,PdfDocumentOpenMode.Import);
+            if(pdf.PageCount!=scans.Sum(s=>s.Pages))throw new InvalidDataException("Число страниц скана не совпало с сохранённым оригиналом.");
+        });
+    }
+
+    private static string CreateScopedPreview(Action<string> render)
+    {
         var folder=GmcSmeta.Core.Demo.DemoArchivePaths.CreateTemporaryDirectory("gmc-letter-preview-");
         var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,"preview.pdf"));
-        try {RenderText(letter,path,body);return path;}
+        try {render(path);return path;}
         catch {DiscardScopedTextPreview(path);throw;}
     }
 

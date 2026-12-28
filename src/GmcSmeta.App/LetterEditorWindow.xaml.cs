@@ -470,7 +470,7 @@ public partial class LetterEditorWindow : Window
     {
         if(_scopedDraft is not null)
         {
-            if(await PrepareScopedTextPreviewAsync() is {} preview)
+            if(await PrepareScopedPreviewAsync() is {} preview)
                 await Task.Run(()=>OpenPath(preview));
             return;
         }

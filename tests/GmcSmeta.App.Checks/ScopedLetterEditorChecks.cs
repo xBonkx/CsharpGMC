@@ -156,6 +156,66 @@ internal static class ScopedLetterEditorChecks
         finally {foreach(var path in paths)LettersPdf.DiscardScopedTextPreview(path);}
     }
 
+    private static void CheckScopedScanPreview(LetterDocument source)
+    {
+        var root=GmcSmeta.Core.Demo.DemoArchivePaths.CreateTemporaryDirectory("gmc-scan-archive-check-");
+        var originals=Path.Combine(root,"files");Directory.CreateDirectory(originals);
+        var paths=new List<string>();var preview=new List<string>();var held=new Dictionary<Guid,LettersArchive.VerifiedAttachment>();
+        var doc=JsonSerializer.Deserialize<LetterDocument>(JsonSerializer.Serialize(source,LettersRules.Json),LettersRules.Json)!;
+        doc.UseScan=true;doc.Files.Clear();
+        LetterAttachment AddPdf(params PdfSharp.PageSize[] sizes)
+        {
+            var id=Guid.NewGuid();var relative=$"files/{id:N}.pdf";var path=Path.Combine(originals,id.ToString("N")+".pdf");paths.Add(path);
+            using(var pdf=new PdfSharp.Pdf.PdfDocument())
+            {foreach(var size in sizes)pdf.AddPage().Size=size;pdf.Save(path);}
+            var file=new LetterAttachment{Id=id,Title="scan synthetic",Kind="Скан письма",Path=relative,Pages=sizes.Length,
+                Sha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant()};
+            doc.Files.Add(file);held.Add(id,LettersArchive.OpenExistingVerifiedAttachment(root,file));return file;
+        }
+        try
+        {
+            var a=AddPdf(PdfSharp.PageSize.A5);
+            var first=LettersPdf.CreateScopedScanPreview(doc,root,held);preview.Add(first);
+            Check(File.ReadAllBytes(first).SequenceEqual(File.ReadAllBytes(paths[0])),"One PDF scan preview did not preserve original verified bytes.");
+            try {using var denied=File.Open(paths[0],FileMode.Open,FileAccess.Write,FileShare.ReadWrite);throw new Exception("Held scan original was writable.");}
+            catch(IOException) { }
+            var b=AddPdf(PdfSharp.PageSize.A4,PdfSharp.PageSize.Letter);
+            var id=Guid.NewGuid();var png=Path.Combine(originals,id.ToString("N")+".png");paths.Add(png);
+            var pixels=Enumerable.Repeat((byte)255,4*8*8).ToArray();
+            var bitmap=System.Windows.Media.Imaging.BitmapSource.Create(8,8,96,96,System.Windows.Media.PixelFormats.Bgra32,null,pixels,32);
+            var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+            using(var output=File.Open(png,FileMode.CreateNew,FileAccess.Write))encoder.Save(output);
+            var image=new LetterAttachment{Id=id,Kind="Скан письма",Title="synthetic image",Path=$"files/{id:N}.png",Pages=1,
+                Sha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(png))).ToLowerInvariant()};
+            doc.Files.Add(image);held.Add(id,LettersArchive.OpenExistingVerifiedAttachment(root,image));
+            var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+            try {preview.Add(LettersPdf.CreateScopedScanPreview(doc,root,new Dictionary<Guid,LettersArchive.VerifiedAttachment>{{a.Id,held[a.Id]}}));throw new Exception("Missing scan lease accepted.");}
+            catch(InvalidDataException) { }
+            var merged=LettersPdf.CreateScopedScanPreview(doc,root,held);preview.Add(merged);
+            using(var output=PdfSharp.Pdf.IO.PdfReader.Open(merged,PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import))
+            using(var firstOriginal=PdfSharp.Pdf.IO.PdfReader.Open(paths[0],PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import))
+            using(var secondOriginal=PdfSharp.Pdf.IO.PdfReader.Open(paths[1],PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import))
+            {
+                Check(output.PageCount==4&&output.Pages[0].Width==firstOriginal.Pages[0].Width&&
+                    output.Pages[1].Width==secondOriginal.Pages[0].Width&&output.Pages[2].Width==secondOriginal.Pages[1].Width,
+                    "Scan PDF/image merge lost native physical order/page counts.");
+            }
+            Check(doc.Files.Zip(paths).All(pair=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(pair.Second))).Equals(pair.First.Sha256,StringComparison.OrdinalIgnoreCase))&&
+                JsonSerializer.Serialize(doc,LettersRules.Json)==raw&&!Directory.Exists(Path.Combine(root,"exports"))&&preview.Distinct().Count()==2,
+                "Scan preview changed originals/payload, reused a preview, or created shared exports.");
+            var wrong=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;wrong.Files[0].Sha256=new string('b',64);
+            try {preview.Add(LettersPdf.CreateScopedScanPreview(wrong,root,held));throw new Exception("Changed scan hash accepted through held handle.");}
+            catch(InvalidDataException) { }
+            Console.WriteLine("PASS scoped scan preview: held one-PDF exact bytes, ordered PDF/image merge, missing/changed lease refusal, originals and archive unchanged.");
+        }
+        finally
+        {
+            foreach(var lease in held.Values)lease.Dispose();foreach(var path in preview)LettersPdf.DiscardScopedTextPreview(path);
+            foreach(var path in paths)if(File.Exists(path))File.Delete(path);
+            if(Directory.Exists(originals))Directory.Delete(originals);if(Directory.Exists(root))Directory.Delete(root);
+        }
+    }
+
     private static void CheckActualWpfVocabulary()
     {
         var rich=new FlowDocument();
@@ -306,6 +366,7 @@ internal static class ScopedLetterEditorChecks
                 ScopedLetterRichBody.TryDecode(changed.Body,out var projected) && Text(projected).Trim()=="plain",
                 "Formatting-only input was lost.");
             CheckScopedTextPreview(doc,changed);
+            CheckScopedScanPreview(doc);
             Check(changed.Subject==doc.Subject && changed.Recipient==doc.Recipient && changed.Signer==doc.Signer &&
                 changed.Object==doc.Object && changed.Sender==doc.Sender && changed.Greeting==doc.Greeting,
                 "Formatting normalized an untouched header.");
