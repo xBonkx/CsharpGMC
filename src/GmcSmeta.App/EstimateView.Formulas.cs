@@ -145,7 +145,7 @@ public partial class EstimateView
                     ? origin.Ids.Length<2 || origin.Ids.Length>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers || origin.Ids.Any(memberId=>memberId<=0) ||
                         Field(origin.Column) is not ("price" or "purchase_price")
                     : origin.Ids.Length!=1 || origin.Ids[0]<=0 || Field(origin.Column) is not ("qty" or "price" or "purchase_price" or "work_price")
-                : origin.Ids is not [var singleId] || singleId<=0 || Field(origin.Column) is not ("qty" or "price" or "work_price")))return false;
+                : origin.Ids is not [var singleId] || singleId<=0 || Field(origin.Column) is not ("qty" or "price" or "purchase_price" or "work_price")))return false;
         if(raw==origin.HandedOffInput || origin.HandedOffInput is null && origin.PreserveUntouched && raw==origin.InitialInput)return true;
         return PreserveComplexCostDraft(origin.Ids,Field(origin.Column)!,raw,origin.DirectLabel??"Позиция",origin.RecoveredInput,
             value=>origin.RecoveredInput=value,"Правка не отправлена: исходная ячейка КП изменилась во время ввода.");

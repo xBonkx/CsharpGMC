@@ -712,7 +712,7 @@ public partial class EstimateView
     private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryProjectOwnFinancialRootRead(
         SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor floor,SqlWriteFeedCursor cursor,
         CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis prior,
-        OwnFinancialRootRead verified,CancellationToken token)
+        OwnFinancialRootRead verified,Guid session,CancellationToken token)
     {
         if(identity is not {EstimateCells:true} || identity.Nonce!=nonce || identity.Owner!=prior.Original.Identity ||
             identity.Owner!=verified.Financial.Original.Identity || verified.Operands.Count!=verified.Effects.Last.Count) return null;
@@ -796,7 +796,12 @@ public partial class EstimateView
             // Purchase-only (with an independent planning tail) keeps the same
             // existing no-client-sum projection as addressed linked purchase.
             if(verified.Values.Values.All(v=>v.Target.Field=="purchase_price" || IsFinancialPlanningField(v.Target.Field)) &&
-                !verified.Writes.Any(w=>w.Command.OwnsFinancialRateKey))
+                (!verified.Writes.Any(w=>w.Command.OwnsFinancialRateKey) ||
+                    verified.Writes.All(w=>!w.Command.OwnsFinancialRateKey || w.Command.OwnsFinancialPlanClear(w.Receipt,session)) &&
+                    verified.Values.Values.Where(v=>v.Target.Field=="purchase_price").All(v=>
+                        verified.FormulaMaps.TryGetValue(v.Target.Id,out var planMap) && planMap.Before.Equals(planMap.After) &&
+                        SqlFormulaKeyEvidence.Read(planMap.Before,"purchase_price").Value is null &&
+                        verified.Operands.TryGetValue(v.Target.Id,out var nativePlan) && nativePlan.Fact.Value is null)))
             {
                 var purchase=ProjectOwnPurchaseReadback(sparse,identity,prior,metadata,cursor,verified.Financial.Original,
                     verified.Values.Values.Where(v=>v.Target.Field=="purchase_price").ToDictionary(v=>v.Target.Id),verified.Operations,estimateNotes,MatchesRow,token,
@@ -849,7 +854,14 @@ public partial class EstimateView
             }
             var advancedIdentity=quantities.Count==0?identity:identity.AfterOwnFinancialRootQuantities(nonce,identity.Owner,quantities);
             if(advancedIdentity is not null && rateChanges.Count!=0)
-                advancedIdentity=advancedIdentity.AfterOwnFinancialRootRates(nonce,identity.Owner,rateChanges);
+            {
+                // Only the terminal actual purchase receipt for a root grants SQL NULL.
+                // An earlier clear followed by another write cannot prove that terminal.
+                var ownedPlanClears=verified.Writes.Select(w=>(w.Command,w.Receipt,Delta:w.Command.OwnFinancialRootValue(w.Receipt,session)))
+                    .Where(w=>w.Delta is {Target.Field:"purchase_price"}).GroupBy(w=>w.Delta!.Target.Id)
+                    .Select(g=>g.Last()).Where(w=>w.Command.OwnsFinancialPlanClear(w.Receipt,session)).Select(w=>w.Delta!.Target.Id).ToHashSet();
+                advancedIdentity=advancedIdentity.AfterOwnFinancialRootRates(nonce,identity.Owner,rateChanges,ownedPlanClears:ownedPlanClears);
+            }
             if(advancedIdentity is null)return null;
             // The projected rows are still based on the exact retained layout.
             // Compare the visible postimage to the same native price operands.

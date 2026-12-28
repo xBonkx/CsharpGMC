@@ -518,7 +518,7 @@ public partial class EstimateView
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
-            var rootDocument=batches.Any(b=>b.RootReservation is {Field:"qty" or "price"});
+            var rootDocument=batches.Any(b=>b.RootReservation is {Field:"qty" or "price" or "purchase_price"});
             var groupRootDocument=groupedDrafts && mixedRoot?.GroupLane?.Reservations.Any(r=>r.FinancialReservation is not null)==true;
             // Genuine group+physical slots use the exact grouped FIFO below,
             // never a scalar-only root order or a synthetic net contract run.
@@ -537,7 +537,11 @@ public partial class EstimateView
                 exactRootOrder=terminal.Length==batches.Length && terminal.All(pair=>batches.Count(b=>
                     ReferenceEquals(b.RootReservation,pair.ticket) && ReferenceEquals(b.NativeWriter,pair.command) &&
                     ReferenceEquals(b.Inputs,pair.command.Intent.Changes))==1);
-                repeatedRoot=tickets.Count!=batches.Length || tickets.Any(t=>!t.Before.Plan.Formulas.Equals(t.After.Plan.Formulas));
+                // A plan-only series leaves the contract's billable totals
+                // unchanged. Its complete actual native tickets still own
+                // the nullable purchase/margin preview above.
+                repeatedRoot=tickets.Count!=batches.Length || tickets.Any(t=>!t.Before.Plan.Formulas.Equals(t.After.Plan.Formulas)) ||
+                    tickets.All(t=>t.Field=="purchase_price");
                 if(root.CompanyFirstMaterial is not null)
                 {
                     exactRootOrder &= CompanySupplierPairMoney();

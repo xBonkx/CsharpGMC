@@ -827,7 +827,7 @@ internal static class GridEditInteraction
     private static bool RetirableAcceptedBinding(DataGrid grid,DataGridColumn column,TextBox box)=>
         box.GetBindingExpression(TextBox.TextProperty)?.ParentBinding is {} binding &&
         (binding.Mode is System.Windows.Data.BindingMode.OneWay or System.Windows.Data.BindingMode.OneTime ||
-         grid.Name=="EstimateGrid" && column.SortMemberPath is ("qty" or "price") &&
+         grid.Name=="EstimateGrid" && column.SortMemberPath is ("qty" or "price" or "purchase" or "work") &&
          binding.Mode==System.Windows.Data.BindingMode.TwoWay &&
          binding.UpdateSourceTrigger==System.Windows.Data.UpdateSourceTrigger.Explicit);
 

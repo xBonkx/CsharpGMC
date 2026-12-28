@@ -436,7 +436,7 @@ public partial class EstimateView
             {
                 var nativeHistory=ReadOwnSelectedFinancialHistory(conn,tx,nonce,history,historyPage,cursor,ct);
                 if(nativeHistory is {} exact && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
-                    history.Readback,displayedIdentity,history.Parent,exact,ct) is {} projected &&
+                    history.Readback,displayedIdentity,history.Parent,exact,literalSession,ct) is {} projected &&
                     PrepareAddressedCostRead(history,projected.Sparse,enabled,ct,financialRead:exact,conn:conn,tx:tx) is {} selected)
                 {
                     // Both parent and mounted Summary must own this exact cut.
@@ -527,7 +527,7 @@ public partial class EstimateView
                         rootRead,rootBasis,literalSession,ct);
                 if(traceRequiredNative)StartupTrace.Mark(financialRootRead is null?"p0_native_root_verify_refused":"p0_native_root_verify_exact");
                 if(financialRootRead is {} verified && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,rootFloor,cursor,
-                    rootRead,displayedIdentity,rootBasis,verified,ct) is {} projected)
+                    rootRead,displayedIdentity,rootBasis,verified,literalSession,ct) is {} projected)
                 {
                     companySparse=projected.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=projected.Cells;
                     addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified,conn:conn,tx:tx);

@@ -118,7 +118,8 @@ internal sealed class SqlEstimateIdentityOriginal
     // Accept only the native row after the verified financial receipt chain.
     internal SqlEstimateIdentityOriginal? AfterOwnFinancialRootRates(string nonce,SqlSectionIdentity owner,
         IReadOnlyList<(Row Native,SqlWriteAppliedChange? Quantity,SqlMaterialMarkupOriginal Operand,
-            IReadOnlyList<SqlWriteAppliedChange> Rates,SqlWriteAppliedChange Formulas)> changes,bool materialGroupRates=false)
+            IReadOnlyList<SqlWriteAppliedChange> Rates,SqlWriteAppliedChange Formulas)> changes,bool materialGroupRates=false,
+        IReadOnlySet<long>? ownedPlanClears=null)
     {
         if(changes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
             changes.Select(c=>c.Native.Id).Distinct().Count()!=changes.Count)return null;
@@ -144,9 +145,15 @@ internal sealed class SqlEstimateIdentityOriginal
                 var exact=rate.Target.Field switch {
                     "price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,"work_price"=>operand.WorkPrice,_=>null
                 };
+                // Only an actual exact scalar plan-clear receipt authorizes
+                // SQL NULL here. It does not opt into the group's wider row
+                // shape, and never authorizes clearing a billed plan.
+                bool planClear=rate.Target.Field=="purchase_price" && ownedPlanClears?.Contains(native.Id)==true &&
+                    operand.Fact.Value is null;
                 if(rate.Target.Entity!=SqlWriteEntity.Position || rate.Target.Id!=native.Id ||
                     rate.Before.Value is not (null or double) ||
-                    !(rate.After.Value is double after && double.IsFinite(after) || materialGroupRates && rate.After.Value is null) ||
+                    !(rate.After.Value is double after && double.IsFinite(after) ||
+                        (materialGroupRates || planClear) && rate.After.Value is null) ||
                     exact is null || !exact.Equals(rate.After))return null;
             }
             try
@@ -158,8 +165,9 @@ internal sealed class SqlEstimateIdentityOriginal
                 foreach(var rate in rates)
                 {
                     string field=rate.Target.Field;
-                    map=SqlFormulaKeyEvidence.Patch(map,field,SqlFormulaKeyEvidence.Read(map,field),
-                        SqlFormulaKeyEvidence.Read(formulas.After,field));
+                    var nextKey=SqlFormulaKeyEvidence.Read(formulas.After,field);
+                    if(!materialGroupRates && rate.After.Value is null && nextKey.Value is not null)return null;
+                    map=SqlFormulaKeyEvidence.Patch(map,field,SqlFormulaKeyEvidence.Read(map,field),nextKey);
                 }
                 // Mixed same-row edits may reorder JSON object keys. The
                 // actual raw bytes are already pinned by the exact receipt.

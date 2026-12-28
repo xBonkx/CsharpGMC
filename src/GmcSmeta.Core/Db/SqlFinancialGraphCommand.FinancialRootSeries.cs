@@ -23,7 +23,7 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         private readonly SqlFinancialGraphOriginal basis;
         private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase,bool Quantity,bool Work,bool WorkPrice,
-            bool EstimateRateFormulas,bool MaterialsRetailFormulas);
+            bool EstimateRateFormulas,bool MaterialsRateFormulas);
         private readonly ImmutableDictionary<long,Root> roots;
         private readonly object reservationSeal=new();
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Reservation,SqlWriteScopePlan> reservationScopes=new();
@@ -146,16 +146,16 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(!Owner(original))return null;
             var (candidate,blocked)=CandidateIds(original,token);candidate.ExceptWith(blocked);
-            // The explicit Materials role owns the very same retail price key
-            // and raw map as the estimate editor; it does not grant plan/SMR
-            // formula admission to other cost tabs or to a billed plan.
-            bool retail=materialsSale && !original.EstimateCells;
-            return Capture(original,operands,candidate,token,allowSaleFact:retail,materialsRetailFormulas:retail);
+            // The explicit Materials role owns both native material rate keys
+            // and their raw map, with a NULL invoice fact required for plan.
+            // Other cost tabs do not inherit this role.
+            bool materialsRates=materialsSale && !original.EstimateCells;
+            return Capture(original,operands,candidate,token,allowSaleFact:materialsRates,materialsRateFormulas:materialsRates);
         }
 
         private static FinancialRootSeries? Capture(SqlFinancialGraphOriginal original,
             IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,HashSet<long> candidate,CancellationToken token,
-            bool allowSaleFact=false,bool materialsRetailFormulas=false)
+            bool allowSaleFact=false,bool materialsRateFormulas=false)
         {
             // Equal-valued rows at a new checkpoint still need the exact new
             // native object, including when a series of edits had zero net effect.
@@ -170,8 +170,8 @@ internal sealed partial class SqlFinancialGraphCommand
                     var keys=SqlFormulaKeyEvidence.ReadSelected(row.Plan.Formulas,["price","purchase_price","qty"]);
                     bool noFact=row.Fact.Value is null;
                     bool estimateRateFormulas=allowSaleFact && original.EstimateCells;
-                    bool sale=estimateRateFormulas || materialsRetailFormulas || keys["price"].Value is null,
-                        purchase=noFact && (estimateRateFormulas || keys["purchase_price"].Value is null);
+                    bool sale=estimateRateFormulas || materialsRateFormulas || keys["price"].Value is null,
+                        purchase=noFact && (estimateRateFormulas || materialsRateFormulas || keys["purchase_price"].Value is null);
                     bool quantity=noFact && row.Quantity is not null && row.Quantity.Value is null or double;
                     // Initially only the exact independently absent procurement
                     // row can reserve literal work. Both native planning fields
@@ -183,7 +183,7 @@ internal sealed partial class SqlFinancialGraphCommand
                         try {SqlFormulaKeyEvidence.Read(row.Plan.Formulas,"work_price");}
                         catch(Exception ex) when(ex is InvalidDataException or ArgumentException) {workPrice=false;}
                     if(sale||purchase||quantity||work||workPrice)
-                        roots.Add(id,new(row,sale,purchase,quantity,work,workPrice,estimateRateFormulas,materialsRetailFormulas));
+                        roots.Add(id,new(row,sale,purchase,quantity,work,workPrice,estimateRateFormulas,materialsRateFormulas));
                 }
                 catch(Exception ex) when(ex is InvalidDataException or ArgumentException) { }
             }
@@ -253,13 +253,13 @@ internal sealed partial class SqlFinancialGraphCommand
             return reservationScopes.GetValue(reservation,CreateReservationScope);
         }
 
-        private bool OwnsMaterialsRetailFormula(Reservation reservation) =>
-            reservation.PriceFormulaKey && reservation.Field=="price" && !basis.EstimateCells &&
-            roots.TryGetValue(reservation.Position,out var root) && root.MaterialsRetailFormulas;
+        private bool OwnsMaterialsRateFormula(Reservation reservation) =>
+            reservation.PriceFormulaKey && reservation.Field is ("price" or "purchase_price") && !basis.EstimateCells &&
+            roots.TryGetValue(reservation.Position,out var root) && root.MaterialsRateFormulas;
 
         private SqlWriteScopePlan CreateReservationScope(Reservation reservation)=>
             new AddressedFinancialRoot(basis,reservation.Before,reservation.Field,reservation.MarkupPercent,
-                reservation.PriceFormulaKey,OwnsMaterialsRetailFormula(reservation)).ReservedScope();
+                reservation.PriceFormulaKey,OwnsMaterialsRateFormula(reservation)).ReservedScope();
 
         internal bool CanReserveIndependentNote(SqlFinancialGraphOriginal original,SqlNoteWriteBaseline note,
             IReadOnlyList<Reservation> reservations,SqlWriteScopePlan? preparedNoteScope=null)
@@ -395,9 +395,10 @@ internal sealed partial class SqlFinancialGraphCommand
             reservation=null;
             if(!CanReserve(original,position,field))return false;
             var root=roots[position];
+            bool materialsPlan=field=="purchase_price" && root.MaterialsRateFormulas;
             bool rateFormula=field=="work_price" || field is ("price" or "purchase_price") && root.EstimateRateFormulas ||
-                field=="price" && root.MaterialsRetailFormulas;
-            if((rateFormula?input.Length>SqlWriteBinaryCodec.MaxTextLength || field!="work_price" && string.IsNullOrWhiteSpace(input):
+                field=="price" && root.MaterialsRateFormulas || materialsPlan;
+            if((rateFormula?input.Length>SqlWriteBinaryCodec.MaxTextLength || field!="work_price" && !materialsPlan && string.IsNullOrWhiteSpace(input):
                     string.IsNullOrWhiteSpace(input) || input.Length>32 ||
                     input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null) ||
                 prior is not null && (!prior.IssuedBy(reservationSeal) || prior.Position!=position ||
@@ -424,15 +425,16 @@ internal sealed partial class SqlFinancialGraphCommand
                 // A plain literal with no stored formula keeps the established
                 // addressed writer, raw map and warm cost-tab behavior.
                 bool priceFormulaKey=rateFormula && field is ("price" or "purchase_price") &&
-                    (SqlFormulaKeyEvidence.Read(raw,field).Value is not null || NumberText.FormulaText(input) is not null);
+                    (materialsPlan && string.IsNullOrWhiteSpace(input) ||
+                     SqlFormulaKeyEvidence.Read(raw,field).Value is not null || NumberText.FormulaText(input) is not null);
                 var next=field=="qty"?AddressedFinancialRoot.PrepareQuantity(old,raw,input):AddressedFinancialRoot.IsWorkField(field)
                     ? (Price:PrepareSummaryWorkInput(input).Native,Formulas:raw)
                     : field=="work_price" || priceFormulaKey?AddressedFinancialRoot.PrepareEstimateRate(field,old,raw,input)
                     : SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input,field,preserveLiteralFormulaMap:true);
-                if(next.Price.Value is not double || old.Equals(next.Price) && next.Formulas.Equals(raw) ||
+                if(next.Price.Value is not double && !(materialsPlan && next.Price.Value is null) || old.Equals(next.Price) && next.Formulas.Equals(raw) ||
                     !priceFormulaKey && field is not ("qty" or "work_price") && !next.Formulas.Equals(raw))return false;
                 var amount=new SqlWriteChange(new(SqlWriteEntity.Position,position,field),old,next.Price);
-                var after=AddressedFinancialRoot.ProjectOperand(row,amount,next.Formulas,priceFormulaKey);
+                var after=AddressedFinancialRoot.ProjectOperand(row,amount,next.Formulas,priceFormulaKey,allowPlanClear:materialsPlan);
                 reservation=new(reservationSeal,position,field,input,row,after,amount,prior,label,markupPercent,priceFormulaKey);
                 return true;
             }
@@ -493,7 +495,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 !SameFinancialRootOperands(row,reservation.Before,requireWorkPrice:field=="work_price") ||
                 !current.Graph.Cells[reservation.Change.Target].Equals(reservation.Change.Expected))throw InvalidRoot();
             var proof=new AddressedFinancialRoot(current,row,field,reservation.MarkupPercent,reservation.PriceFormulaKey,
-                OwnsMaterialsRetailFormula(reservation));
+                OwnsMaterialsRateFormula(reservation));
             var command=field=="qty"?CreateGraphRootQuantity(current,position,reservation.Input,operation,session,addressedFinancialRoot:proof):
                 AddressedFinancialRoot.IsWorkField(field)?CreateSummaryWorkCore(current,position,field,reservation.Input,operation,session,proof):
                 CreateCellsCore(current,field,new Dictionary<long,string>{{position,reservation.Input}},operation,session,
@@ -512,7 +514,7 @@ internal sealed partial class SqlFinancialGraphCommand
             command.addressedFinancialRoot is { } proof && proof.Position==position && proof.Field==field &&
             command.financialRootReservation is { } actual && OwnsToken(actual,actual.Previous) &&
             proof.ExactRateKey==(actual.PriceFormulaKey || field=="work_price") &&
-            proof.MaterialsRetailFormula==OwnsMaterialsRetailFormula(actual) &&
+            proof.MaterialsRateFormula==OwnsMaterialsRateFormula(actual) &&
             (reservation is null || ReferenceEquals(actual,reservation)) &&
             ReferenceEquals(command.financialRootLatest?.GetValueOrDefault(position),actual);
 

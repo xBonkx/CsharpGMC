@@ -30,6 +30,18 @@ internal sealed partial class SqlFinancialGraphCommand
                 !amount.Before.Equals(amount.After) && formula.Before.Equals(formula.After)) ? amount:null;
     }
 
+    // A selected scalar plan clear owns its actual nullable rate and raw
+    // removed formula key. Only the exact forward native writer/receipt may
+    // grant this identity reducer case; inverse history has its own proof.
+    internal bool OwnsFinancialPlanClear(SqlWriteReceipt receipt,Guid session)
+    {
+        if(inverse || addressedFinancialRoot is not {Field:"purchase_price",ExactRateKey:true,Row.Fact.Value:null} ||
+            OwnFinancialRootValue(receipt,session) is not {After.Value:null} ||
+            receipt.Changes.SingleOrDefault(c=>c.Target.Field=="formulas") is not {} map)return false;
+        try{return SqlFormulaKeyEvidence.Read(map.After,"purchase_price").Value is null;}
+        catch(Exception ex) when(ex is InvalidDataException or ArgumentException or FormatException){return false;}
+    }
+
     // History owns a different proof from a forward reservation. Only a
     // real inverse/redo of the guarded, single physical work field can use
     // the current mounted graph. Its historical graph is NEVER substituted.
@@ -586,6 +598,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var quantities=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange Quantity,SqlWriteAppliedChange Formulas)>();
         var rates=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange? Quantity,
             SqlMaterialMarkupOriginal Operand,IReadOnlyList<SqlWriteAppliedChange> Rates,SqlWriteAppliedChange Formulas)>();
+        var planClears=new HashSet<long>();
         foreach(var (command,receipt) in numbers)
         {
             if(command.OwnFinancialRootValue(receipt,session) is not {} delta ||
@@ -602,10 +615,14 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             if(receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"formulas")) is not {} formulas)return null;
             if(delta.Target.Field=="qty")quantities.Add((row,delta,formulas));
-            else rates.Add((row,null,operand,[delta],formulas));
+            else
+            {
+                rates.Add((row,null,operand,[delta],formulas));
+                if(command.OwnsFinancialPlanClear(receipt,session))planClears.Add(row.Id);
+            }
         }
         var result=quantities.Count==0?identity:identity.AfterOwnFinancialRootQuantities(identity.Nonce,identity.Owner,quantities);
-        return result is null || rates.Count==0?result:result.AfterOwnFinancialRootRates(result.Nonce,result.Owner,rates);
+        return result is null || rates.Count==0?result:result.AfterOwnFinancialRootRates(result.Nonce,result.Owner,rates,ownedPlanClears:planClears);
     }
 
     // Exact ordered own feed and persisted catalog artifacts, current native

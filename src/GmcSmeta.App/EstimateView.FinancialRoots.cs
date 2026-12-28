@@ -54,6 +54,7 @@ public partial class EstimateView
             !ReferenceEquals(operand,native) || procurement is not >0 || operand.ProcurementId!=procurement || operand.Fact.Value is not null ||
             operand.Quantity?.Value is not double quantity || !double.IsFinite(quantity) || Money.FromDouble(quantity)!=shownQty ||
             !series.TryProject(cost.Original,id,field,input,null,out var ticket) ||
+            field=="purchase_price" && ticket.PriceFormulaKey || // the newer standalone cost role remains literal-only
             field=="qty" && (SqlFormulaKeyEvidence.Read(operand.Plan.Formulas,"qty").Value is not null ||
                 !ticket.Before.Plan.Formulas.Equals(ticket.After.Plan.Formulas)))return null;
         return ticket;
@@ -989,13 +990,32 @@ public partial class EstimateView
             ReturnedFinancialRootScopeCurrent(source,reservation);
     }
 
-    // A native formula reservation is issued only by its sealed estimate/Materials-retail series.
-    // Do not admit a formula through a borrowed/passive tab basis.
+    // A native formula reservation is issued only by its sealed estimate or
+    // Materials rate series. Never admit one through a borrowed/passive basis.
     private bool FinancialRootRateModeCurrent(ScopedFinancialBasis source,FinancialReservation reservation) =>
         (_scopedCellBurst?.CompanyFirstMaterial is not {} supplier || supplier.CanFollow(reservation)) &&
         (!reservation.PriceFormulaKey || _financialRootPassive is null &&
         (_visibleEstimateMode=="estimate" && source.Original.EstimateCells ||
-         _visibleEstimateMode=="materials" && !source.Original.EstimateCells && reservation.Field=="price"));
+         _visibleEstimateMode=="materials" && ReferenceEquals(source,_scopedMaterialsFinancial) &&
+            !source.Original.EstimateCells && reservation.Field is ("price" or "purchase_price")));
+
+    // A blank native plan and an actual zero are different values. Compare
+    // the same native conversion and logical formula key used by the sealed
+    // writer, including the preceding own reservation, not the formatted cell.
+    private bool FinancialRootInputUnchanged(ScopedFinancialBasis basis,long id,string field,string input)
+    {
+        if(field!="purchase_price" || _visibleEstimateMode!="materials" || _financialRootPassive is not null ||
+            !ReferenceEquals(basis,_scopedMaterialsFinancial) || !FinancialRootAvailable(id,"materials",basis,field) ||
+            !TryFinancialRootProjection(basis,id,field,out var old,out var map,out _))return false;
+        try
+        {
+            var key=SqlFormulaKeyEvidence.Read(map,field);
+            var desired=SqlPositionNumericPolicy.Prepare(SqlPositionNumericField.PurchasePrice,old,key,input);
+            return old.Equals(desired.Value) && key.Equals(desired.Formula);
+        }
+        catch(Exception ex) when(ex is ArgumentException or OverflowException or System.IO.InvalidDataException or SqlWriteDependencyException)
+        {return false;}
+    }
 
     private bool FinancialRootReservationCurrent(ScopedFinancialBasis basis,long id,string field,string input,
         FinancialReservation reservation) =>

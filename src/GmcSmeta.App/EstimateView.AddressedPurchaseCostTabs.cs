@@ -205,8 +205,10 @@ public partial class EstimateView
 
     // The existing contract preview accepts one scalar per key. A repeat can
     // use its terminal display fold only when every actual command proves
-    // an unchanged raw formula map; otherwise retain the authoritative
-    // full/readback calculation. These are display inputs, never receipts.
+    // the exact raw operands. Changed native quantity keys already use the
+    // canonical numeric value. A Materials plan key does not affect the
+    // contractual total; retain it in its actual command/receipt only.
+    // These are display inputs, never receipts.
     private static IReadOnlyList<SqlWriteChange>[]? FinancialRootLiteralContractInputs(ScopedCellBurst burst)
     {
         if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
@@ -223,7 +225,8 @@ public partial class EstimateView
                 accepted.Command.Intent.Changes.Any(c=>c.Target!=token.Change.Target &&
                     (c.Target!=new SqlWriteTarget(SqlWriteEntity.Position,token.Position,"formulas") ||
                         !c.Expected.Equals(token.Before.Plan.Formulas) || !c.Desired.Equals(token.After.Plan.Formulas) ||
-                        token.Field!="qty" && !c.Expected.Equals(c.Desired))))
+                        token.Field!="qty" && !(token.Field=="purchase_price" && token.PriceFormulaKey && !basis.Original.EstimateCells) &&
+                        !c.Expected.Equals(c.Desired))))
                 return null;
         }
         var result=new List<IReadOnlyList<SqlWriteChange>>();
@@ -321,6 +324,10 @@ public partial class EstimateView
             row.Plan!=source.Plan || row.UnitCost!=source.UnitCost || row.CostRaw!=MaterialsPlanInput(source) ||
             _scopedMaterialsCells?.Numbers.ContainsKey((row.PositionId,"purchase_price")) == true ||
             MaterialsGrid is not {IsReadOnly:false} grid || !GridSelectionScope.IsCurrentRow(grid,row)) return null;
+        // A genuine current typed root uses the common rate FIFO, including
+        // NULL/formula plans. It must not be preempted by this older lane.
+        if(_scopedCellBurst?.AddressedPurchaseLane!=true && _scopedMaterialsCursor is {} cursor &&
+            MaterialsFinancialRootOperand(row,"purchase_price",cursor) is not null)return null;
         var items=grid.ItemsSource; var load=_materialsLoadVersion; var order=_materialsOrderVersion;
         var paintOwner=new MaterialPaintOwner(_materialsFeedVisit,_contractId,_scopedReadNonce,data);
         bool Owns() => paintOwner.Current(this) && _materialsMode=="kp" && _materialsRevision==_serverRevision &&

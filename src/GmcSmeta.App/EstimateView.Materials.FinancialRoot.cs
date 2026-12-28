@@ -171,7 +171,7 @@ public partial class EstimateView
                     !FinancialRootIdentityAvailable(row.PositionId,"materials",basis,identity,field):
                 !FinancialRootAvailable(row.PositionId,"materials",basis,field)) ||
             !groupScalar && !afterCompanyFirst && (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
-             field is ("price" or "purchase_price") && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
+             field=="price" && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
             _scopedMaterialsMarkup is not {} snapshot || !ReferenceEquals(snapshot.Cursor,cursor) ||
             !snapshot.Originals.TryGetValue(source.Id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(source.Id,out var native)!=true || !ReferenceEquals(native,operand) ||
@@ -190,7 +190,10 @@ public partial class EstimateView
         // the ordinary editor, without asking the scalar-only FIFO for admission.
         if(groupScalar && !scalarLane)return MaterialsFinancialRootPaintCurrent(row,null)?(basis,snapshot,operand,null):null;
         if(field is "cost_note" or "name" or "unit")return (basis,snapshot,operand,null);
-        if(!groupScalar && !afterCompanyFirst && field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
+        // The sealed independent root already proves the exact parent,
+        // formula map and absent/present NULL-fact procurement witness. The
+        // standalone plan graph's extra procurement-presence requirement and
+        // full incoming-link scan cannot decide this scalar FIFO admission.
         if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
             !MaterialsFinancialRootPaintCurrent(row,latest))return null;
@@ -315,7 +318,8 @@ public partial class EstimateView
         // Materials has historically treated an empty quantity edit as zero.
         var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;
         if(!TryFinancialRootReservation(plan.Financial,row.PositionId,field,literal,out var reservation) || reservation is null)
-            return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty" ? false : null;
+            return field=="purchase_price" && FinancialRootInputUnchanged(plan.Financial,row.PositionId,field,literal) ? true :
+                _scopedCellBurst?.FinancialRootBasis is not null || field=="qty" || field=="purchase_price" && !groupedStandalone ? false : null;
         if(!ReferenceEquals(plan.Previous,reservation.Previous) || FinancialRootDisplayChain(reservation) is not {} chain ||
             FinancialRootDisplayChanges(chain) is not {} folded || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return false;
         // The latest field token renders its own terminal value relative to

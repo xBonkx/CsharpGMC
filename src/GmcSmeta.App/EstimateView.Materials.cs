@@ -1264,7 +1264,9 @@ public partial class EstimateView
             !ReferenceEquals(previous,RepeatMaterialQuantity(repeatBurst,row,field))))return false;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (MaterialsEditorUnchanged(editor,input) ||
+        if ((field=="purchase_price" && editor.FinancialRoot is {} planRoot
+                ? MaterialsEditorUnchanged(editor,input) && FinancialRootInputUnchanged(planRoot.Financial,row.PositionId,field,input)
+                : MaterialsEditorUnchanged(editor,input)) ||
             field == "cost_price" && input.Trim() == editor.Input ||
             field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0) return true;
         // Ordinary native sale/plan inputs use the same canonical rule as
@@ -3049,10 +3051,10 @@ public partial class EstimateView
                  groupPrice?.UsesPrivateOperands!=true &&
                  !(field is ("price" or "purchase_price") && scopedRow.Source?.NativeProcurementId is > 0) &&
                  !(_scopedMaterialsCursor is { } financialCursor &&
-                   (MaterialsCostTabIdentity(scopedRow, field, financialCursor) is not null ||
+                   (MaterialsFinancialRootOperand(scopedRow,field,financialCursor) is not null ||
+                    MaterialsCostTabIdentity(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsFinancialSale(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsFinancialPlan(scopedRow, field, financialCursor) is not null ||
-                     MaterialsFinancialRootOperand(scopedRow,field,financialCursor) is not null ||
                     ScopedMaterialsCompanyQuantityBasis(scopedRow, field, financialCursor) is not null ||
                     CostCurrentMaterialsQuantity(scopedRow,field,financialCursor) is not null))) ||
                 _scopedMaterialsCursor is not { } cursor)
@@ -3075,7 +3077,8 @@ public partial class EstimateView
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
-                ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
+                field=="purchase_price" && financialRootOffer is not null ? null : ScopedMaterialsFinancialPlan(scopedRow, field, cursor),
+                MaterialsCostTabIdentity(scopedRow, field, cursor))
             { IsComplexGroup = scopedRow.IsGroup || groupHandoff, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
                 Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
                 GroupPriceHandoff=groupHandoff,GroupDisplayOrder=groupHandoff?scopedRow.MemberIds.ToArray():null,
@@ -3090,8 +3093,12 @@ public partial class EstimateView
                 NativeLiteral = priorGroup is not null ? CostGroupMaterialEditorLiteral(field,priorGroup.Input) :
                     groupHandoff && groupPrice?.FormulaEditorText is {} groupFormula ? groupFormula :
                     repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input ??
-                    (field=="price" && financialRootOffer is {} rootSale
-                        ? SqlScopedNumericCell.DisplayEvidence(rootSale.Original.Sale.Price,rootSale.Original.Sale.FormulaEvidence) : null),
+                    (financialRootOffer is {} rootRate ? field switch
+                    {
+                        "price"=>SqlScopedNumericCell.DisplayEvidence(rootRate.Original.Sale.Price,rootRate.Original.Sale.FormulaEvidence),
+                        "purchase_price"=>SqlScopedNumericCell.DisplayEvidence(rootRate.Original.Plan.Price,rootRate.Original.Plan.FormulaEvidence),
+                        _=>null
+                    } : null),
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
