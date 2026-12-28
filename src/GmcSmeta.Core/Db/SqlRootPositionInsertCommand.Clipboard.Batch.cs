@@ -608,10 +608,13 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             // One statement owns the complete family; giving an external row
             // the same parent never entitles this operation to delete it.
+            // A parameterized CREATE executes in sp_executesql scope and the
+            // local table disappears before SqlBulkCopy. Keep creation on the
+            // same connection/transaction, but without BatchCommand parameters.
+            using(var stage=new SqlCommand("CREATE TABLE #gmc_owned_clipboard_undo (id bigint PRIMARY KEY,parent_id bigint NULL);",conn,tx))
+                stage.ExecuteNonQuery();
             using var cmd=BatchCommand(conn,tx,intent.OperationId,targetSystem);
             cmd.Parameters.Add("@n",SqlDbType.Int).Value=ids.Length;
-            cmd.CommandText="CREATE TABLE #gmc_owned_clipboard_undo (id bigint PRIMARY KEY,parent_id bigint NULL);";
-            cmd.ExecuteNonQuery();
             using var map=new DataTable();
             map.Columns.Add("id",typeof(long));
             map.Columns.Add("parent_id",typeof(long));

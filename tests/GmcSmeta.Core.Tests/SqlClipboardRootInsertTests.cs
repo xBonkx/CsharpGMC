@@ -219,6 +219,18 @@ public sealed class SqlClipboardRootInsertTests
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
         Assert.Contains("p.parent_id=e.parent_id",sql);
         Assert.Contains("#gmc_owned_clipboard_undo",sql);
+        // A local #table created through a parameterized SqlCommand vanishes
+        // at sp_executesql return (the later SqlBulkCopy then fails with 208).
+        // Keep this actual family Undo setup command parameterless before the DML.
+        const string stage="using(var stage=new SqlCommand(\"CREATE TABLE #gmc_owned_clipboard_undo (id bigint PRIMARY KEY,parent_id bigint NULL);\",conn,tx))";
+        var create=sql.IndexOf(stage,StringComparison.Ordinal);
+        var scopedDelete=sql.IndexOf("using var cmd=BatchCommand(conn,tx,intent.OperationId,targetSystem);",create,StringComparison.Ordinal);
+        var bulk=sql.IndexOf("bulk.DestinationTableName=\"#gmc_owned_clipboard_undo\";",create,StringComparison.Ordinal);
+        Assert.True(create>=0&&scopedDelete>create&&bulk>scopedDelete);
+        var setup=sql[create..scopedDelete];
+        Assert.Contains("stage.ExecuteNonQuery();",setup);
+        Assert.DoesNotContain("Parameters",setup);
+        Assert.DoesNotContain("cmd.CommandText=\"CREATE TABLE #gmc_owned_clipboard_undo",sql);
         Assert.Contains("NOT EXISTS(SELECT 1 FROM own k WHERE k.id=q.id AND k.parent_id=e.id)",sql);
         Assert.Contains("q.stage_src=e.id",sql);
         Assert.Contains("Incomplete clipboard family removal",sql);
