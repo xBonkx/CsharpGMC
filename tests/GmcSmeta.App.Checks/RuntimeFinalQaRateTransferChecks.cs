@@ -266,14 +266,27 @@ internal static partial class RuntimeFinalQaRateTransferChecks
                             Need(w.Owner==dialog&&w.Title=="Подтвердить перенос","unexpected confirmation owner or caption");
                             var text=string.Join("\n",CostTabToolbarChecks.Walk<TextBlock>(w).Select(t=>t.Text));
                             var controls=CostTabToolbarChecks.Walk<Button>(w).ToArray();
-                            Need(text.Contains($"Из: {row.Row.Source.SystemLabel} · {row.Row.Source.Name}",StringComparison.Ordinal)&&
-                                text.Contains($"В: {recipient.SystemLabel} · {recipient.Name}",StringComparison.Ordinal)&&
-                                (Retained?text.Contains($"{RateFields.Short[RateField]}: {Display(Before)?.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))??"пусто"} → {Display(After)!.Value.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))}",StringComparison.Ordinal)&&
-                                    text.Contains($"Цена от {_retained!.SourceSupplierName} (№{_retained.SourceSupplier})",StringComparison.Ordinal)&&
-                                    text.Contains(AbsentRetained?"Поставщик останется: -":$"Поставщик останется: {_retained!.TargetSupplierName} (№{_retained.TargetSupplier})",StringComparison.Ordinal):
-                                    text.Contains($"{RateFields.Short[RateFields.Price]}: 4500 → 19950",StringComparison.Ordinal))&&
-                                controls.Length==2&&Equals(controls.Single(b=>b.IsDefault).Content,"Нет"),
-                                "confirmation missing exact row/value pair or safe default");
+                            Need(text.Contains($"Из: {row.Row.Source.SystemLabel} · {row.Row.Source.Name}",StringComparison.Ordinal),
+                                "confirmation missing exact donor row");
+                            Need(text.Contains($"В: {recipient.SystemLabel} · {recipient.Name}",StringComparison.Ordinal),
+                                "confirmation missing exact recipient row");
+                            if(Retained)
+                            {
+                                var fixture=_retained!;
+                                var culture=System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+                                string before=Display(Before)?.ToString("0.######",culture)??"пусто";
+                                string after=Display(After)!.Value.ToString("0.######",culture);
+                                string targetSupplier=AbsentRetained?"\u2014":$"{fixture.TargetSupplierName} (№{fixture.TargetSupplier})";
+                                Need(text.Contains($"{RateFields.Short[RateField]}: {before} → {after}",StringComparison.Ordinal),
+                                    "confirmation missing exact purchase price pair");
+                                Need(text.Contains($"Цена от {fixture.SourceSupplierName} (№{fixture.SourceSupplier}). Поставщик останется: {targetSupplier}.",StringComparison.Ordinal),
+                                    "confirmation missing exact retained native supplier or absence caption");
+                            }
+                            else Need(text.Contains($"{RateFields.Short[RateFields.Price]}: 4500 → 19950",StringComparison.Ordinal),
+                                "confirmation missing exact customer price pair");
+                            Need(controls.Length==2&&controls.Count(b=>b.IsDefault)==1&&Equals(controls.Single(b=>b.IsDefault).Content,"Нет")&&
+                                controls.Count(b=>Equals(b.Content,"Да"))==1&&controls.Count(b=>Equals(b.Content,"Нет"))==1,
+                                "confirmation missing unique Yes/No buttons and safe default No");
                             seen=true;Click(controls.Single(b=>Equals(b.Content,accept?"Да":"Нет")));
                         }
                         catch(Exception ex){confirmationError=ex;if(w.Owner==dialog)w.Close();}
