@@ -190,6 +190,7 @@ public partial class EstimateView
         internal bool GroupPhysicalScalar { get; init; }
         internal SqlProcurementFieldOriginal? GroupPhysicalFact { get; init; }
         internal SqlScopedNumericCell? GroupCompanyPhysicalCell { get; init; }
+        internal bool GroupStandaloneCompanyPhysical { get; init; }
         internal IReadOnlyDictionary<long,SqlCostGroupOriginal.SummarySupplierMember>? GroupSupplierMembers { get; init; }
         internal bool GroupReservationAccepted { get; set; }
         internal string? HandedOffInput { get; set; }
@@ -527,10 +528,10 @@ public partial class EstimateView
                 ExactWarmSaleQuantityTail(adopted) && !adopted.Accepted.Any(a=>a.Id==row.PositionId) &&
                 adopted.Accepted.All(a=>!a.Completion.IsCompleted && a.ConfirmedReceipt is null)))) return null;
         var groupLane = _scopedCellBurst?.GroupLane;
-        var inlineGroupPrice=inline && (row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not null || groupLane?.Mode=="materials") &&
-            field is ("price" or "purchase_price");
+        var inlineGroupPrice=(inline || probeReadback && !row.IsGroup && _scopedCellBurst?.FinancialRootBasis is not null && _materialsMode=="same") &&
+            (row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not null || groupLane?.Mode=="materials") && field is ("price" or "purchase_price");
         if(inlineGroupPrice)groupPrice??=new();
-        var typedGroup=inlineGroupPrice && MaterialsGroupPriceAvailable(row,field,groupPrice);
+        var typedGroup=inlineGroupPrice && MaterialsGroupPriceAvailable(row,field,groupPrice,readingOwn:probeReadback && _inputReadback is not null);
         if(groupLane is not null && !typedGroup || row.IsGroup && inlineGroupPrice && (_doc.CompanyId is >0 || _materialsMode=="sup_same") && !typedGroup)return null;
         if (_estimate is not { } estimate ||
             !(typedGroup || groupLane is not null || ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
@@ -2975,12 +2976,15 @@ public partial class EstimateView
             }
             if(e.Row.Item is MaterialsRow restored && ScopedMaterialsField(e.Column.Header?.ToString()??"") is {} restoredField)
                 RebindWarmMaterialsOrigin(restored,restoredField);
-            if(_inputReadback is not null && (_scopedCellBurst?.GroupLane is not null || _scopedCellBurst?.MaterialsPhysicalAnchor is not null) &&
+            if(_inputReadback is not null && (_scopedCellBurst?.GroupLane is not null || _scopedCellBurst?.MaterialsPhysicalAnchor is not null ||
+                    _scopedCellBurst?.FinancialRootBasis is not null && e.Row.Item is MaterialsRow {IsGroup:true}) &&
                 e.Row.Item is MaterialsRow candidateGroup &&
                 ScopedMaterialsField(e.Column.Header?.ToString()??"") is {} groupField &&
                 MaterialsGroupPriceAvailable(candidateGroup,groupField,readingOwn:true))
             {
-                if(!TryContinueCostGroupReadback("materials")){e.Cancel=true;return;}
+                if(!(_scopedCellBurst?.FinancialRootBasis is not null ?
+                    TryContinueScopedInputReadback("materials",costGroupReadback:true,financialField:groupField,companyMaterialsGroup:candidateGroup) :
+                    TryContinueCostGroupReadback("materials"))){e.Cancel=true;return;}
             }
             if (_inputReadback is not null && _scopedCellBurst?.FinancialRootBasis is not null)
             {
@@ -3044,7 +3048,7 @@ public partial class EstimateView
                 GroupSingletonSource=groupHandoff && !scopedRow.IsGroup?scopedRow.Source:null,
                 GroupSelector=groupPrice?.Key,GroupSupplierMembers=groupPrice?.SupplierMembers,
                 GroupPhysicalScalar=groupPrice?.PhysicalCell is not null,GroupPhysicalFact=groupPrice?.PhysicalFact,
-                GroupCompanyPhysicalCell=groupPrice?.CompanyPhysicalCell,
+                GroupCompanyPhysicalCell=groupPrice?.CompanyPhysicalCell,GroupStandaloneCompanyPhysical=groupPrice?.StandaloneCompanyPhysical==true,
                 GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
                 CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),

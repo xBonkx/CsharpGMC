@@ -2516,7 +2516,8 @@ public partial class EstimateView
                 candidateGroup.MemberIds.Length,candidateGroup.PositionId,_estimate?.Locked!=false) &&
             SummaryGroupWorkAvailable(candidateGroup,column,readingOwn:true))
         {
-            if (!TryContinueCostGroupReadback("summary")) { e.Cancel=true; return; }
+            if (!TryContinueScopedInputReadback("summary",costGroupReadback:true,
+                financialField:ScopedSummaryNumericField(column),companySummaryGroup:candidateGroup)) { e.Cancel=true; return; }
         }
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&

@@ -90,7 +90,9 @@ public sealed record SqlWriteFeedPage
         IReadOnlySet<SqlWriteTarget>? ownedWorkPriceMaps=null,
         IReadOnlyList<(SqlWriteIntent Intent,SqlWriteReceipt Receipt)>? ownedRateFormulaReceipts=null,
         (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? ownedEstimatePalette=null,
-        IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? ownedMaterialGroupReceipts=null)
+        IReadOnlyList<(SqlPurchasePriceKeyCommand Command,SqlWriteReceipt Receipt)>? ownedMaterialGroupReceipts=null,
+        (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,
+            SqlFinancialGraphCommand Command)? ownedCompanyFirstMaterial=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -247,11 +249,24 @@ public sealed record SqlWriteFeedPage
                     scalar.Changes.Count(c=>c.Target.Field is "qty" or "price" or "purchase_price" or "work_price")!=1)return false;
             }
         }
+        // A genuine first company supplier belongs to one exact known native
+        // creation and one independent following rate, never an arbitrary
+        // material_supplier_creation target or any generic mixed slot.
+        SqlWriteReceipt? firstSupplier=null;
+        if(ownedCompanyFirstMaterial is {} supplier)
+        {
+            if(!exactFifo || articles is not null || singleMaterialNote || typedText is not null || nativeGroups is not null ||
+                ownedQtyMaps is {Count:>0} || ownedPriceMaps is not null || ownedWorkPriceMaps is not null ||
+                supplier.Supplier.Prepared.Intent.ProtocolEpoch!=basis.ProtocolEpoch ||
+                !supplier.Supplier.MatchesPair(supplier.Number,supplier.Command,receipts))return false;
+            firstSupplier=receipts[0];
+        }
         bool AcceptedTarget(SqlWriteTarget t,SqlWriteReceipt receipt) => articles is not null
             ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
               "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note" || typedText?.Contains(receipt)==true ||
                 nativeGroups?.Contains(receipt)==true ||
+                ReferenceEquals(firstSupplier,receipt) && t.Field=="material_supplier_creation" ||
                 t.Field=="formulas" && rateMaps?.Contains(receipt)==true ||
                 ownedQtyMaps?.Contains(t)==true || ownedPriceMaps?.Contains(t)==true ||
                 ownedWorkPriceMaps?.Contains(t)==true && receipt.Changes.Count==2 &&

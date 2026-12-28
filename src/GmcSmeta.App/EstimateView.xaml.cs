@@ -931,8 +931,9 @@ public partial class EstimateView : UserControl
 
     private void CaptureAcceptedCellTab(ScopedCellBurst burst,WarmEstimateNumber? opposing=null)
     {
+        bool companyEstimate=CompanyEstimateTotalsCandidate(burst);
         if(burst.LinkedPriceSeries is not null || burst.LinkedQuantities is not null || burst.FinancialRootBasis is not null &&
-            !CompanySummaryDisplayCandidate(burst))return; // other graph/stage owners remain local
+            !CompanySummaryDisplayCandidate(burst) && !companyEstimate)return; // other graph/stage owners remain local
         var grid = _visibleEstimateMode switch
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
         if (grid is null) return;
@@ -940,11 +941,13 @@ public partial class EstimateView : UserControl
         var returning=opposing is not null && previous is not null ? CaptureReverseCost(previous,opposing) : null;
         _acceptedCellTab?.RetireSharedPrice();
         _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource,
+            companyEstimate?RowViewIndex.MountedPosition((int)burst.Accepted[0].Id):
             burst.GroupLane is { } lane && burst.Accepted.Count<=lane.Reservations.Count ?
                 lane.Reservations[burst.Accepted.Count-1].Row : grid.CurrentCell.Item)
             { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode,
                 DisplayKinds=previous?.DisplayKinds ?? _scopedFeedKinds, DisplaySession=previous?.DisplaySession ?? _scopedSession,
                 ReverseCost=returning };
+        if(companyEstimate)CaptureCompanyEstimateTotals(_acceptedCellTab);
     }
 
     private AcceptedCellTab? CurrentAcceptedCellTab => _acceptedCellTab is { Burst: var burst } tab &&
@@ -963,9 +966,12 @@ public partial class EstimateView : UserControl
     private AcceptedCellTab? NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}} tab &&
         (tab.Burst.GroupLane is null || tab.Burst.SummaryGroupLane is { } groups &&
             groups.Reservations.Count==tab.Burst.Accepted.Count) ? tab : null;
-    private AcceptedCellTab? CompanySummaryDisplayFor(string? mode) => mode is ("summary" or "totals") &&
-        _visibleEstimateMode is ("summary" or "totals") && CurrentAcceptedCellTab is {CompanySummaryTotals:{} proof} tab && proof.Current() ? tab : null;
-    private string? CompanySummaryMode(RadioButton target)=>!_isKp?null:target==SummaryModeTab?"summary":target==TotalsModeTab?"totals":null;
+    private AcceptedCellTab? CompanySummaryDisplayFor(string? mode) =>
+        CurrentAcceptedCellTab is {CompanySummaryTotals:{} proof} tab && proof.Current() &&
+        (tab.Mode=="summary" && mode is ("summary" or "totals") && _visibleEstimateMode is ("summary" or "totals") ||
+         tab.Mode=="estimate" && mode is ("estimate" or "totals") && _visibleEstimateMode is ("estimate" or "totals")) ? tab : null;
+    private string? CompanySummaryMode(RadioButton target)=>!_isKp?null:target==SummaryModeTab?"summary":
+        target==TotalsModeTab?"totals":target==EstimateModeTab?"estimate":null;
 
     // Release retained overlays only at a real publication or failure, never on a sibling click.
     private void RetireAcceptedCellTab()

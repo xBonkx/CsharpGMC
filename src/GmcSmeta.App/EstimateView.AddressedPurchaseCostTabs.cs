@@ -614,7 +614,7 @@ public partial class EstimateView
     // and quantity additionally depend on the prepared authoritative graph.
     private CostPurchasePaint? ProjectSummaryRootMoney(SummaryRow row,CostSummaryRow native,
         CostSummaryData data,SqlWriteChange change,Func<bool> owns,Func<SqlFinancialGraphCommand,bool> ownsCommand,
-        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? reservation=null,CrossSummaryFinancialFrame? borrowed=null,bool groupLane=false)
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? reservation=null,CrossSummaryFinancialFrame? borrowed=null,int mountedSlot=-1)
     {
         var id=native.Id;
         var field=change.Target.Field;
@@ -779,7 +779,9 @@ public partial class EstimateView
                 if(!complete || fixedDocument!=early!.FixedDocument)return null;
                 var key=prepared.Intent.OperationId;
                 var admitted=early! with {Inputs=prepared.Intent.Changes,RootWriter=fixedDocument?null:prepared,
-                    DisplayWriter=groupLane?prepared:early.DisplayWriter,
+                    // Preserve this very draft and its callback if the actual
+                    // prepared scalar later lends its FIFO to a complete group.
+                    DisplayWriter=prepared,MountedSlot=SummaryMountedAt(row,mountedSlot)?mountedSlot:-1,
                     FinishIdleRow=CaptureSummaryDisplayIdleRow(prepared,aggregate)};
                 if(!_summaryMoneyDrafts.TryAdd(key,admitted))return null;
                 _addressedSummaryBefore.Add(admitted,native);

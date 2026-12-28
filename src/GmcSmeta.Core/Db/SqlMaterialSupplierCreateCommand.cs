@@ -1154,6 +1154,107 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         Intent.Changes is [var change] && change.Target==new SqlWriteTarget(SqlWriteEntity.Position,original.PositionId,"material_supplier_creation") &&
         change.Expected.Value is null ? original:null;
 
+    // A company Materials first assignment is one actual supplier slot in
+    // the existing financial FIFO, NOT a note or a financial scalar. Its
+    // private opening seals keep the generated procurement out of the editor
+    // basis until the native receipt has been read in the terminal Snapshot.
+    internal sealed class CompanyFirstMaterial
+    {
+        internal SqlWritePreparedCommand Prepared {get;}
+        internal SqlMaterialSupplierAbsence Absence {get;}
+        private readonly SqlMaterialSupplierCreateCommand command;
+        private readonly SqlEstimateIdentityOriginal source;
+        private readonly SqlFinancialGraphOriginal opening;
+        private readonly SqlFinancialGraphCommand.FinancialRootSeries series;
+        private readonly SqlMaterialMarkupOriginal before;
+
+        private CompanyFirstMaterial(SqlWritePreparedCommand prepared,SqlMaterialSupplierCreateCommand command,
+            SqlMaterialSupplierAbsence absence,SqlEstimateIdentityOriginal source,SqlFinancialGraphOriginal opening,
+            SqlFinancialGraphCommand.FinancialRootSeries series,SqlMaterialMarkupOriginal before)
+        {
+            Prepared=prepared;this.command=command;Absence=absence;this.source=source;
+            this.opening=opening;this.series=series;this.before=before;
+        }
+
+        internal static CompanyFirstMaterial? Capture(SqlWritePreparedCommand prepared,SqlMaterialSupplierAbsence frozen,
+            SqlEstimateIdentityOriginal source,SqlFinancialGraphOriginal opening,SqlFinancialGraphCommand.FinancialRootSeries series)
+        {
+            if(prepared.Adapter is not SqlMaterialSupplierCreateCommand command || !ReferenceEquals(command.Intent,prepared.Intent) ||
+                prepared.FixtureNonce!=source.Nonce || command.FixtureNonce!=source.Nonce || source.Nonce!=opening.FixtureNonce ||
+                !source.EstimateCells || opening.EstimateCells || opening.SummaryLink is not null || source.Owner!=opening.Identity ||
+                command.KnownFirstCompanyMaterialAbsence(opening.Identity)!=frozen ||
+                opening.IndependentCompanyQuantities?.Contains(frozen.PositionId)!=true ||
+                !series.CanReserve(opening,frozen.PositionId,"price") ||
+                !series.Operands.TryGetValue(frozen.PositionId,out var before) || before is not {ProcurementId:null,Fact.Value:null} ||
+                !source.Rows.TryGetValue(frozen.PositionId,out var root) || source.HasChildren(root.Id) || SqlEstimateIdentityOriginal.Summary(root) ||
+                root is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} || root.System!=frozen.SystemId ||
+                !root.Name.MatchesNative(frozen.Name) || !root.Unit.MatchesNative(frozen.Unit) || !root.Catalog.Equals(frozen.CompanyCatalog) ||
+                before.Sale.Identity.SystemId!=root.System || !before.Sale.Identity.Name.Equals(root.Name) ||
+                !before.Sale.Identity.Unit.Equals(root.Unit) || !before.Sale.Identity.CatalogId.Equals(root.Catalog) ||
+                !before.Plan.Formulas.Equals(root.Formulas) || before.Quantity?.Equals(root.Quantity)!=true ||
+                !prepared.DomainScope.Requests.SequenceEqual(command.PrepareScope(command.Intent).Requests))return null;
+            return new(prepared,command,frozen,source,opening,series,before);
+        }
+
+        internal bool CanFollow(SqlFinancialGraphCommand.FinancialRootSeries.Reservation number) =>
+            number.Position!=Absence.PositionId && number.Previous is null && number.Label is null &&
+            number.Field is ("price" or "purchase_price") && series.ReservationScope(opening,number) is {} scope &&
+            !Prepared.DomainScope.ConflictsWith(scope);
+
+        // Only shape/ownership evidence for a real own completion. This does
+        // not assert COMMIT: the caller still needs the actual queue ACK.
+        internal CreatedProof? ReceiptProof(SqlWriteReceipt receipt,Guid session)
+        {
+            if(session==Guid.Empty || command.Intent.ClientSessionId!=session || receipt.ClientSessionId!=session ||
+                receipt.OperationId!=command.Intent.OperationId || receipt.RequestFingerprint!=command.Intent.RequestFingerprint ||
+                receipt.GeneratedIdentity is not {} generated || command.Intent.Changes is not [var requested] ||
+                receipt.Changes is not [var actual] || actual.Target!=requested.Target ||
+                !actual.Before.Equals(requested.Expected) || !actual.After.Equals(requested.Desired) ||
+                actual.Before.Value is not null || command.selected is not {} chosen || !actual.After.MatchesNative(chosen.Id))return null;
+            try
+            {
+                var proof=command.DecodeProof(generated,new(command.Intent));
+                return proof.Id>0 && proof.Supplier==chosen?proof:null;
+            }
+            catch(Exception ex) when(ex is InvalidDataException or EndOfStreamException or ArgumentException or OverflowException){return null;}
+        }
+
+        // The first bounded pair has exactly one independent, sealed ordinary
+        // numeric reservation AFTER the supplier slot. Keep its actual writer
+        // and scope, and never accept a generated artifact as a rate receipt.
+        internal bool MatchesPair(SqlFinancialGraphCommand.FinancialRootSeries.Reservation number,SqlFinancialGraphCommand next,
+            IReadOnlyList<SqlWriteReceipt> receipts) => receipts is [var first,var second] &&
+            ReceiptProof(first,command.Intent.ClientSessionId) is not null && CanFollow(number) &&
+            first.OperationId!=second.OperationId && next.Intent.ProtocolEpoch==opening.Identity.ProtocolEpoch &&
+            ReferenceEquals(next.Original.Graph,opening.Graph) && series.OwnsCommand(next,opening,number.Position,number.Field,number) &&
+            series.OwnsReceipt(next,second,command.Intent.ClientSessionId) &&
+            series.ReservationScope(opening,number) is {} scope && scope.Requests.SequenceEqual(next.PrepareScope(next.Intent).Requests);
+
+        // The real generated payload and exact terminal native A are read
+        // once. The caller verifies B separately with the existing financial
+        // readback in this very Snapshot and publishes its complete result.
+        internal CreationReadback? ReadCurrent(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt,Guid session,
+            SqlFinancialGraphOriginal terminal,SqlEstimateIdentityOriginal currentSource,SqlMaterialMarkupOriginal actual,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(ReceiptProof(receipt,session) is not {} proof || terminal.Identity!=opening.Identity || terminal.FixtureNonce!=opening.FixtureNonce ||
+                terminal.SummaryLink is not null || terminal.Graph.HasOtherContract || currentSource.Nonce!=source.Nonce ||
+                !currentSource.EstimateCells || currentSource.Owner!=source.Owner ||
+                !currentSource.Rows.TryGetValue(Absence.PositionId,out var row) || row!=source.Rows[Absence.PositionId] || currentSource.HasChildren(row.Id) ||
+                opening.IndependentCompanyQuantities is not {} prior || terminal.IndependentCompanyQuantities is not {} fresh ||
+                fresh.Contains(row.Id) || fresh.Count!=prior.Count-1 || !fresh.All(prior.Contains) ||
+                !SqlFinancialGraphCommand.SameFinancialRootOperands(before with{ProcurementId=proof.Id},actual,
+                    allowAdditionalQuantity:true,allowAdditionalWork:true,requireWorkPrice:before.WorkPrice is not null))return null;
+            if(command.ReadReceiptValues(conn,tx,Absence.ContractId,token,receipt,out _,out var creation) is not {} native ||
+                creation is not {Delete:false,Created:[var created],Existing.Count:0} || !ReferenceEquals(creation.VerifiedReceipt,receipt) ||
+                created.Absence!=Absence || created.CatalogId is not null || created.Proof!=proof ||
+                !receipt.Changes.All(c=>native.TryGetValue(c.Target,out var value) && value.Equals(c.After)) ||
+                !SqlFinancialGraphCommand.IndependentCompanyRowsCurrent(conn,tx,terminal.Identity,[row.Id],token,
+                    confirmedSupplierRoots:new Dictionary<long,long>{{row.Id,proof.Id}}))return null;
+            return creation;
+        }
+    }
+
     internal static bool MatchesIndependentFirstMaterial(SqlEstimateIdentityOriginal source,SqlMaterialSupplierAbsence absence)
     {
         var owner=source.Owner;

@@ -594,7 +594,7 @@ public partial class EstimateView
                 ticket is null || !FinancialRootRateModeCurrent(basis,ticket))return false;
             bool GroupOwner()=>Owns() && ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(group,burst.SummaryGroupLane) && group.Owner();
             if(!GroupOwner() || ProjectSummaryRootMoney(row,native,data,ticket.Change,GroupOwner,
-                graph=>roots.OwnsCommand(graph,basis.Original,id,field,ticket),ticket,groupLane:true) is not {} groupPaint)return false;
+                graph=>roots.OwnsCommand(graph,basis.Original,id,field,ticket),ticket,mountedSlot:edit.MountedSlot) is not {} groupPaint)return false;
             var slot=new CostGroupReservation(null,[id],originals,field,input,row,_cellRecovery.Begin([id],field,input,row.Name))
                 {FinancialBasis=basis,FinancialReservation=ticket,SummarySlot=edit.MountedSlot};
             return QueueCostGroup(burst,slot,row.Name,GroupOwner,GroupOwner,groupPaint.Begin,prepare:null,
@@ -625,7 +625,7 @@ public partial class EstimateView
         }
         bool PaintOwner()=>Owns() && (borrowed is null || ReferenceEquals(borrowed,_crossSummaryFinancialFrame) && borrowed.Owner());
         if(!PaintOwner() || ProjectSummaryRootMoney(row,native,data,change,PaintOwner,
-                graph=>writerBasis.FinancialRoots!.OwnsCommand(graph,writerBasis.Original,id,field,reservation),reservation,borrowed) is not {} paint)return false;
+                graph=>writerBasis.FinancialRoots!.OwnsCommand(graph,writerBasis.Original,id,field,reservation),reservation,borrowed,mountedSlot:edit.MountedSlot) is not {} paint)return false;
         var accepted=QueueFinancialRoot(row,id,"summary",field,input,row.Name,basis,PaintOwner,paint.Begin,paint.Prepared,reservation:reservation);
         if(accepted && (borrowed is null || ReferenceEquals(borrowed,_crossSummaryFinancialFrame)))paint.Accepted?.Invoke();
         return accepted;

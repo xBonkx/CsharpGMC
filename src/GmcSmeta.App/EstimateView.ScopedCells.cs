@@ -1213,20 +1213,29 @@ public partial class EstimateView
     // Invalidate publication first. Preserve the FIFO, all evidence and the
     // mandatory readback even if the new editor escapes without submitting.
     private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null,bool allowQuantityReadToFinish=false,bool costGroupReadback=false,string? financialField=null,
-        EditableEstimateRow? companyEstimateGroup=null)
+        EditableEstimateRow? companyEstimateGroup=null,MaterialsRow? companyMaterialsGroup=null,SummaryRow? companySummaryGroup=null)
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst))return false;
-        var companyGroupPromotion=costGroupReadback && mode=="estimate" && lease.Burst.GroupLane is null &&
+        var companyEstimatePromotion=costGroupReadback && mode=="estimate" && lease.Burst.GroupLane is null &&
             lease.Count==lease.Burst.Accepted.Count && companyEstimateGroup is {IsGroup:true} &&
             lease.Burst.FinancialRootBasis is {} financialGroup &&
             CompanyEstimateGroupPromotion(lease.Burst,financialGroup,companyEstimateGroup,readingOwn:true,checkedLease:true) is not null;
+        var companyMaterialsPromotion=costGroupReadback && mode=="materials" && lease.Burst.GroupLane is null &&
+            lease.Count==lease.Burst.Accepted.Count && companyMaterialsGroup is {} materialGroup && financialField is {} materialField &&
+            lease.Burst.FinancialRootBasis is {} materialFinancial &&
+            CompanyMaterialsGroupPromotion(lease.Burst,materialFinancial,materialGroup,materialField,readingOwn:true,checkedLease:true) is not null;
+        var companySummaryPromotion=costGroupReadback && mode=="summary" && lease.Burst.GroupLane is null &&
+            lease.Count==lease.Burst.Accepted.Count && companySummaryGroup is {} summaryGroup && financialField is {} summaryField &&
+            lease.Burst.FinancialRootBasis is {} summaryFinancial &&
+            CompanySummaryGroupPromotion(lease.Burst,summaryFinancial,summaryGroup,summaryField,readingOwn:true,checkedLease:true) is not null;
+        var companyGroupPromotion=companyEstimatePromotion || companyMaterialsPromotion || companySummaryPromotion;
         var estimateGroupPromotion=costGroupReadback && mode=="estimate" && lease.Burst.GroupLane is null &&
-            lease.Count==lease.Burst.Accepted.Count && (companyGroupPromotion || ExactEstimateGroupPromotionPrefix(lease.Burst));
+            lease.Count==lease.Burst.Accepted.Count && (companyEstimatePromotion || ExactEstimateGroupPromotionPrefix(lease.Burst));
         var summaryGroupPromotion=costGroupReadback && mode=="summary" && lease.Burst.GroupLane is null &&
-            lease.Count==lease.Burst.Accepted.Count && ExactSummaryGroupPromotionPrefix(lease.Burst);
+            lease.Count==lease.Burst.Accepted.Count && (companySummaryPromotion || ExactSummaryGroupPromotionPrefix(lease.Burst));
         var materialsGroupPromotion=costGroupReadback && mode=="materials" && lease.Burst.GroupLane is null &&
-            lease.Count==lease.Burst.Accepted.Count && ExactMaterialsGroupPromotionPrefix(lease.Burst);
+            lease.Count==lease.Burst.Accepted.Count && (companyMaterialsPromotion || ExactMaterialsGroupPromotionPrefix(lease.Burst));
         if (!estimateGroupPromotion && !summaryGroupPromotion && !materialsGroupPromotion && costGroupReadback!=(lease.Burst.GroupLane is not null) ||
             costGroupReadback && (allowQuantityReadToFinish || !estimateGroupPromotion && !summaryGroupPromotion && !materialsGroupPromotion && !CostGroupReadOwnerCurrent(lease,mode)) ||
             lease.Burst.PurchasePair is not null && !estimateGroupPromotion && (addressedNext is not long groupId || groupId is <=0 or >int.MaxValue ||

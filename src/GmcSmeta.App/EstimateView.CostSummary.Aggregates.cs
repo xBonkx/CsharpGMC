@@ -301,7 +301,11 @@ public partial class EstimateView
     // checking the successor alone would hide 3 × 12 behind the old 3 × 10.
     private SqlWritePreparedCommand[] SummaryDraftWriters(SummaryMoneyDraft[] drafts)
     {
-        var writers=drafts.Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>();
+        // Preserve the standalone typed root's existing raw-preview path.
+        // Its actual command is retained for later exact group promotion,
+        // not an additional standalone price calculation.
+        var groupLane=_scopedCellBurst?.SummaryGroupLane is not null;
+        var writers=drafts.Where(d=>d.RootReservation is null || groupLane).Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>();
         if (_scopedCellBurst is {Arrival:WarmSummaryRoot warm} burst &&
             ExactOpposingPrefix(burst) && ReferenceEquals(burst.Accepted[0],warm.First) &&
             PendingOrConfirmedPrice(warm.First) && drafts.Any(d=>ReferenceEquals(d.DisplayWriter,burst.Accepted[1].Command)))
@@ -839,6 +843,12 @@ public partial class EstimateView
 
     private async void RefreshSummaryMoneyDrafts(SummaryProjection baseline, bool discardPrevious = false)
     {
+        // A newly promoted scalar-only prefix already owns its native row
+        // image. Until the group's worker supplies its actual ticket, leave
+        // that display alone; do not run a mixed projection without a group.
+        if(!discardPrevious && !_serverConflict && _scopedCellBurst is {SummaryGroupLane:{CompanyBasis:not null} promoted} prefix &&
+            promoted.Owner() && prefix.Accepted.Count>0 && prefix.Accepted.All(a=>a.Command.Adapter is SqlFinancialGraphCommand) &&
+            promoted.Reservations.Skip(prefix.Accepted.Count).Any(r=>r.Key is not null))return;
         var version = ++_summaryDraftGeneration;
         _summaryRetryFrame = null;
         using var request = _summaryMoneyRequest.Begin();

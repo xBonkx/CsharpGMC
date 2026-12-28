@@ -149,7 +149,7 @@ public partial class EstimateView
     // require a NULL invoice cost.
     private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)?
-        MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor,bool groupScalar=false)
+        MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor,bool groupScalar=false,bool scalarLane=false)
     {
         if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") ||
             (groupScalar ? _materialsMode!="same" || field is not ("price" or "purchase_price") : _materialsMode!="kp") || _visibleEstimateMode!="materials" ||
@@ -160,7 +160,7 @@ public partial class EstimateView
             row.HasFact!=source.Fact.HasValue || field!="price" && row.HasFact ||
             source.Id!=row.PositionId || _scopedMaterialsFinancial is not {} basis ||
             !FinancialBasisCurrent(basis,cursor) ||
-            (groupScalar ? !FinancialRootBasisCurrent(basis,"materials") || !FinancialRootScalarNativeReady(row.PositionId,basis,field) :
+            (groupScalar && !scalarLane ? !FinancialRootBasisCurrent(basis,"materials") || !FinancialRootScalarNativeReady(row.PositionId,basis,field) :
                 field=="cost_note"?_scopedMaterialsCells?.AdditionalText.TryGetValue((row.PositionId,field),out var note)!=true ||
                 !note.IsIndependentCompanyRootMaterialNote || !FinancialRootNoteAvailable(row.PositionId,"materials",basis,note) ||
                 row.NoteText!=source.CostNote || source.CostNote!=(note.OriginalNote.Value as string??"") :
@@ -185,9 +185,9 @@ public partial class EstimateView
         // The group lane separately proves the complete disjoint selector and
         // retained owner. Its true physical row uses the same native source as
         // the ordinary editor, without asking the scalar-only FIFO for admission.
-        if(groupScalar)return MaterialsFinancialRootPaintCurrent(row,null)?(basis,snapshot,operand,null):null;
+        if(groupScalar && !scalarLane)return MaterialsFinancialRootPaintCurrent(row,null)?(basis,snapshot,operand,null):null;
         if(field is "cost_note" or "name" or "unit")return (basis,snapshot,operand,null);
-        if(field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
+        if(!groupScalar && field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
         if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
             !MaterialsFinancialRootPaintCurrent(row,latest))return null;
@@ -248,11 +248,13 @@ public partial class EstimateView
 
     // A null offer means the original (idle) formula/graph editor may handle
     // the input. Never fall into it while a prior independent series owns FIFO.
-    private bool? TryQueueMaterialsFinancialRoot(ScopedMaterialsEditor editor,string input)
+    private bool? TryQueueMaterialsFinancialRoot(ScopedMaterialsEditor editor,string input,bool groupedStandalone=false,Action? onReserved=null)
     {
         var row=editor.Row;var field=editor.Field;
         if(editor.FinancialRoot is not {} plan) return _scopedCellBurst?.FinancialRootBasis is not null?false:null;
-        if(MaterialsFinancialRootOperand(row,field,editor.Cursor) is not {} current ||
+        if(groupedStandalone && (!MaterialsSameSingletonCurrent(row,editor.Snapshot) ||
+            _scopedCellBurst is {} active && (active.GroupLane is not null || !ReferenceEquals(active.FinancialRootBasis,plan.Financial))))return false;
+        if(MaterialsFinancialRootOperand(row,field,editor.Cursor,groupScalar:groupedStandalone,scalarLane:groupedStandalone) is not {} current ||
             !ReferenceEquals(plan.Financial,current.Financial) || !ReferenceEquals(plan.Snapshot,current.Snapshot) ||
             !ReferenceEquals(plan.Original,current.Original) || !ReferenceEquals(plan.Previous,current.Previous)) return false;
         if(row.Source is not {} source || MaterialsGrid is not {} grid)return false;
@@ -261,7 +263,8 @@ public partial class EstimateView
         var session=_scopedSession;var connection=_sqlConnectionString;var items=grid.ItemsSource;
         var load=_materialsLoadVersion;var order=_materialsOrderVersion;var filter=ExportFilter();var built=_materialsBuilt;
         bool Owns()=>!_detached && _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible &&
-            _materialsMode=="kp" && editor.Nonce==_scopedReadNonce && session==_scopedSession &&
+            (groupedStandalone?MaterialsSameSingletonCurrent(row,editor.Snapshot):_materialsMode=="kp") &&
+            editor.Nonce==_scopedReadNonce && session==_scopedSession &&
             editor.Contract==_contractId && connection==_sqlConnectionString && _materialsRevision==_serverRevision &&
             editor.Visit==_materialsFeedVisit && load==_materialsLoadVersion && order==_materialsOrderVersion &&
             filter==ExportFilter() && ReferenceEquals(built,_materialsBuilt) &&
@@ -396,7 +399,8 @@ public partial class EstimateView
             }
             return null;
         }
-        var accepted=QueueFinancialRoot(row,source.Id,"materials",field,literal,"Материалы: "+row.Name,plan.Financial,Owns,Paint,Prepared,reservation:reservation);
+        var accepted=QueueFinancialRoot(row,source.Id,"materials",field,literal,"Материалы: "+row.Name,plan.Financial,Owns,Paint,Prepared,
+            reservation:reservation,onReserved:onReserved);
         // Advance the immutable display operands only after the actual common
         // FIFO has accepted the reservation and its projected row. Until then
         // the prior exact frame remains available for a rejected preview.

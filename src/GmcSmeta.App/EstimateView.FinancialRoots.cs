@@ -518,7 +518,7 @@ public partial class EstimateView
     private bool FinancialRootWriterBasisCurrent(ScopedCellBurst burst,bool readback=false) =>
         burst.FinancialRootBasis is {} basis &&
         (readback && CompanySummaryDisplayFor(_visibleEstimateMode) is {} display && ReferenceEquals(display.Burst,burst)
-            ? FinancialRootBasisCurrent(basis,"summary") : _financialRootPassive is {} passive && ReferenceEquals(passive.Burst,burst)
+            ? FinancialRootBasisCurrent(basis,display.Mode) : _financialRootPassive is {} passive && ReferenceEquals(passive.Burst,burst)
             ? passive.Current && FinancialRootBasisCurrent(basis,"estimate")
             : FinancialRootBasisCurrent(basis,_visibleEstimateMode));
 
@@ -965,10 +965,10 @@ public partial class EstimateView
     // CompanyRows/Preparation owns its place in FIFO before the CPU/SQL work.
     private bool QueueFinancialRoot(object row,long id,string mode,string field,string input,string caption,
         ScopedFinancialBasis basis,Func<bool> owner,Func<Action<PendingCellOutcome>?> preview,
-        Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? preparedPreview=null,FinancialReservation? reservation=null) =>
+        Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? preparedPreview=null,FinancialReservation? reservation=null,Action? onReserved=null) =>
         mode==_visibleEstimateMode && owner() &&
         QueueCompanyRow(row,id,caption,input,basis,null,owner,preview,preparedPreview,
-            financialField:field,financialReservation:reservation);
+            financialField:field,financialReservation:reservation,directEditorAccepted:onReserved);
 
     private bool TrySubmitFinancialRoot(EditableEstimateRow row,string field,string input,Func<bool>? ownerBeforeAdmission,out bool accepted,Action? directEditorAccepted=null)
     {

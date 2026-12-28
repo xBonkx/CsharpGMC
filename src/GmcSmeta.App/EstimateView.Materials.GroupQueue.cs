@@ -21,6 +21,7 @@ public partial class EstimateView
         internal SqlScopedNumericCell? PhysicalCell;
         internal SqlProcurementFieldOriginal? PhysicalFact;
         internal SqlScopedNumericCell? CompanyPhysicalCell;
+        internal bool StandaloneCompanyPhysical;
     }
 
     // Retain the actual first direct scalar reservation and its existing paint
@@ -193,6 +194,59 @@ public partial class EstimateView
         return true;
     }
 
+    // Same has already folded every top root before the display filter. Its
+    // parentless physical row is the actual singleton, not a virtual selector.
+    private bool MaterialsSameSingletonCurrent(MaterialsRow row,CostMaterialsData data)=>
+        !row.IsGroup && MaterialsGroupKey(row,_materialsMode) is {Mode:SqlCostGroupMode.Same} &&
+        _materialsOrderedPublished is {Mode:"same"} ordered && ordered.Contract==_contractId &&
+        ordered.Sort==_materialsSort && ordered.OrderVersion==_materialsOrderVersion &&
+        ReferenceEquals(ordered.Data,data) && ReferenceEquals(ordered.Counts.Source,data.Positions) &&
+        ReferenceEquals(ordered.Rows,_materialsBuilt) && ReferenceEquals(_materialsCachedPositions,data.Positions) &&
+        _materialsVisibleRows.ContainsReference(_materialsBuilt,row) &&
+        _materialsById.TryGetValue(row.PositionId,out var singleton) && ReferenceEquals(row.Source,singleton);
+
+    private (MaterialsRow Row,MaterialsSalePreview Paint,MaterialDisplayCell Cell)? CompanyMaterialsScalarPaint(
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket,ScopedCellInput accepted)
+    {
+        if(ticket.Field is not ("price" or "purchase_price") || _materialsData is not {} data ||
+            _scopedMaterialsFinancial is not {} financial || MaterialsGrid is not {} grid ||
+            !FinancialRootScalarNativeReady(ticket.Position,financial,ticket.Field))return null;
+        var cell=ticket.Field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
+        var paints=_materialsSalePreviews.Where(p=>p.Key.Scalar==cell && p.Key.Row.PositionId==ticket.Position &&
+            ReferenceEquals(p.Value.Batch?.RootReservation,ticket)).Take(2).ToArray();
+        if(paints is not [var owned] || owned.Value is not {Uncertain:false,SupersededFinancial:false,GroupDraft:null,Batch:{} batch} paint ||
+            paint.Visit!=_materialsFeedVisit || !ReferenceEquals(paint.Snapshot,data) ||
+            !ReferenceEquals(batch.NativeWriter,accepted.Command) || !ReferenceEquals(batch.Inputs,accepted.Command.Intent.Changes) ||
+            batch.Before.Count!=1 || batch.After.Count!=1 || batch.RootDisplay is not {} displayed ||
+            owned.Key.Row is not {Source:{} source} row || !MaterialsSameSingletonCurrent(row,data) ||
+            !ReferenceEquals(batch.Before.GetValueOrDefault(ticket.Position),source) ||
+            !GridSelectionScope.IsCurrentRow(grid,row) || !row.OwnsFinancialRootPaint(cell,paint.Token,paint.SettledAfter!=long.MaxValue,displayed))return null;
+        return (row,paint,cell);
+    }
+
+    // Reverse promotion is merely an editor offer until a genuine complete
+    // Same group reserves. The existing actual scalar preview and accepted
+    // native graph command remain on their original FIFO until that instant.
+    private CostGroupReservation[]? CompanyMaterialsGroupPromotion(ScopedCellBurst burst,ScopedFinancialBasis financial,
+        MaterialsRow row,string? field,bool readingOwn=false,bool checkedLease=false)
+    {
+        if(field is not ("price" or "purchase_price") || _materialsMode!="same" || _visibleEstimateMode!="materials" ||
+            !row.IsGroup || MaterialsGroupKey(row,_materialsMode) is not {Mode:SqlCostGroupMode.Same} key ||
+            MaterialsGrid is not {} grid || !GridSelectionScope.IsCurrentRow(grid,row) || _materialsData is not {} data ||
+            _materialsOrderedPublished is not {Mode:"same"} published || !ReferenceEquals(published.Data,data) ||
+            !ReferenceEquals(published.Rows,_materialsBuilt) || !ReferenceEquals(financial,MaterialsGroupFinancialBasis()) ||
+            _scopedMaterialsCells is not {} cells || _materialsFilterDeferred || _materialsSearchDirty ||
+            _materialsLoading || _materialsBusy || _materialsProjection.IsPending || _materialsViewProjection.IsPending || _materialsSearchProjection.IsPending ||
+            CompanyFinancialScalarPrefix(burst,financial,"materials",cells,readingOwn||!burst.Running,
+                (ticket,accepted)=>CompanyMaterialsScalarPaint(ticket,accepted)?.Row) is not {} prior ||
+            row.MemberIds.Length is <2 || row.MemberIds.Length>SqlPurchasePriceKeyCommand.MaxPreparedEstimateFifoMembers-prior.Length ||
+            prior.Length>=SqlWriteQueueMode.MaxPendingCommands)return null;
+        var ids=row.MemberIds.ToHashSet();
+        if(ids.Count!=row.MemberIds.Length || prior.Any(r=>r.Row is not MaterialsRow physical ||
+            MaterialsGroupKey(physical,_materialsMode)==key || ids.Contains(r.MemberIds[0])))return null;
+        return CompanyFinancialGroupPromotionCurrent(burst,"materials",readingOwn,checkedLease)?prior:null;
+    }
+
     // Only the supplier-group selector owns procurement/supplier membership.
     // A regular same-name/unit group still edits prices across suppliers.
     private bool MaterialsGroupPriceAvailable(MaterialsRow row,string field,MaterialsGroupPriceProbe? probe=null,bool readingOwn=false)
@@ -232,12 +286,7 @@ public partial class EstimateView
         // row represents exactly one member. Sparse ordered patches preserve
         // every grouping key, owner and position; do not regroup on the UI.
         if(ids.Length<(row.IsGroup?2:1) || ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            !row.IsGroup && physical is null && (_materialsOrderedPublished is not {Mode:"same"} ordered || ordered.Contract!=_contractId ||
-                ordered.Sort!=_materialsSort || ordered.OrderVersion!=_materialsOrderVersion ||
-                !ReferenceEquals(ordered.Data,data) || !ReferenceEquals(ordered.Counts.Source,data.Positions) ||
-                !ReferenceEquals(ordered.Rows,_materialsBuilt) || !ReferenceEquals(_materialsCachedPositions,data.Positions) ||
-                !_materialsVisibleRows.ContainsReference(_materialsBuilt,row) ||
-                !_materialsById.TryGetValue(row.PositionId,out var singleton) || !ReferenceEquals(row.Source,singleton)))return false;
+            !row.IsGroup && physical is null && !MaterialsSameSingletonCurrent(row,data))return false;
         var company=physical is null?MaterialsGroupFinancialBasis():null;
         if(_doc.CompanyId is not null && company is null)return false;
         bool mixedCompany=false;
@@ -247,7 +296,12 @@ public partial class EstimateView
             {
                 // Opening A is only an offer; nobody mutates the actual
                 // preceding standalone B slot until this full group reserves.
-                if(!row.IsGroup || key is null || MaterialsGroupScalarPrefix(burst,confirmed:readingOwn || !burst.Running) is not {} prior ||
+                if(_doc.CompanyId is >0 && company is not null)
+                {
+                    if(row.IsGroup ? CompanyMaterialsGroupPromotion(burst,company,row,field,readingOwn) is null :
+                        !ReferenceEquals(burst.FinancialRootBasis,company) || !FinancialRootAvailable(row.PositionId,"materials",company,field))return false;
+                }
+                else if(!row.IsGroup || key is null || MaterialsGroupScalarPrefix(burst,confirmed:readingOwn || !burst.Running) is not {} prior ||
                     ids.Contains(prior.Reservation.MemberIds[0]) || ids.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions-1 ||
                     !(readingOwn?CanContinueMaterialsGroupPromotion(burst):ScopedCellBurstCurrent(burst,"materials") &&
                         (burst.Running || _saveAwaitingReadback && !_scopedWritePending && ScopedQueuePending==0)))return false;
@@ -266,15 +320,17 @@ public partial class EstimateView
             }
         }
         else if(!ScopedEstimateReady(document))return false;
-        if(!row.IsGroup && company is not null && key is {Mode:SqlCostGroupMode.Same} && ids is [var physicalId] &&
-            _scopedCellBurst is {} companyBurst && row.Source is {} physicalSource && positiveWouldAdd?.Invoke(physicalSource)!=true &&
-            CompanyCostGroupScalarLaneAvailable(companyBurst,"materials",company,physicalId,field,readingOwn) &&
-            CompanyMaterialsGroupPhysicalNative(row,field,cursor,company) is {} actual)
+        bool standaloneCompany=_scopedCellBurst is null || _scopedCellBurst is {GroupLane:null,FinancialRootBasis:{} scalarBasis} && ReferenceEquals(scalarBasis,company);
+        if(_doc.CompanyId is >0 && !row.IsGroup && company is not null && key is {Mode:SqlCostGroupMode.Same} && ids is [var physicalId] &&
+            row.Source is {} physicalSource && positiveWouldAdd?.Invoke(physicalSource)!=true &&
+            (standaloneCompany ? FinancialRootAvailable(physicalId,"materials",company,field) :
+                _scopedCellBurst is {} companyBurst && CompanyCostGroupScalarLaneAvailable(companyBurst,"materials",company,physicalId,field,readingOwn)) &&
+            CompanyMaterialsGroupPhysicalNative(row,field,cursor,company,scalarLane:standaloneCompany) is {} actual)
         {
             if(probe is not null)
             {
                 probe.Available=true;probe.Key=key;probe.Financial=company;probe.UsesPrivateOperands=true;
-                probe.CompanyPhysicalCell=actual;
+                probe.CompanyPhysicalCell=actual;probe.StandaloneCompanyPhysical=standaloneCompany;
                 probe.FormulaEditorText=SqlScopedNumericCell.DisplayEvidence(actual.Value,actual.FormulaEvidence);
                 if(probe.CaptureOperands)
                 {
@@ -293,7 +349,7 @@ public partial class EstimateView
         }
         // A mixed company lane must never append a former one-member group
         // adapter in lieu of an actual addressed physical reservation.
-        if(mixedCompany && !row.IsGroup)return false;
+        if(!row.IsGroup && (mixedCompany || _scopedCellBurst?.FinancialRootBasis is not null))return false;
         if(physical is {} scalar)
         {
             if(probe is not null)
@@ -350,16 +406,18 @@ public partial class EstimateView
     // Pin the actual ordinary Materials scalar, not a one-member selector.
     // The full group and immutable display owner are proved by its caller.
     private SqlScopedNumericCell? CompanyMaterialsGroupPhysicalNative(MaterialsRow row,string field,
-        SqlWriteFeedCursor cursor,ScopedFinancialBasis company)
+        SqlWriteFeedCursor cursor,ScopedFinancialBasis company,bool scalarLane=false)
     {
-        if(MaterialsFinancialRootOperand(row,field,cursor,groupScalar:true) is not {} native ||
+        if(MaterialsFinancialRootOperand(row,field,cursor,groupScalar:true,scalarLane:scalarLane) is not {} native ||
             !ReferenceEquals(native.Financial,company) || FinancialRootOperand(native.Original,field) is not {} raw ||
             row.Source is not {} source || source.NativeSaleValues?.MatchesSaleBefore(field,raw)!=true ||
             source.NativeCostValues?.MatchesBefore(field,raw)!=true)return null;
         try
         {
             var numeric=field=="price"?SqlPositionNumericField.SalePrice:SqlPositionNumericField.PurchasePrice;
-            return new(native.Original.Plan.Identity,numeric,raw,SqlFormulaKeyEvidence.Read(native.Original.Plan.Formulas,field));
+            var current=scalarLane?native.Previous?.After??native.Original:native.Original;
+            return FinancialRootOperand(current,field) is {} amount ?
+                new(current.Plan.Identity,numeric,amount,SqlFormulaKeyEvidence.Read(current.Plan.Formulas,field)):null;
         }
         catch(Exception ex) when(ex is ArgumentException or System.IO.InvalidDataException or SqlWriteDependencyException or OverflowException)
         {return null;}
@@ -481,24 +539,35 @@ public partial class EstimateView
         if(edit.GroupCompanyPhysicalCell is not {} pinned || edit.GroupFinancialBasis is not {} financial ||
             financial.FinancialRoots is not {} series || row.IsGroup || edit.Ids is not [var id] || row.PositionId!=id ||
             edit.GroupSingletonSource is not {} source || !ReferenceEquals(row.Source,source) ||
-            _scopedCellBurst is not {GroupLane:{Mode:"materials",CompanyBasis:{} laneBasis} lane} burst ||
-            !ReferenceEquals(laneBasis,financial) || !MaterialsGroupEditorCurrent(edit) ||
-            probe?.CompanyPhysicalCell is not {} current || !ReferenceEquals(probe.Financial,financial) ||
-            !SameCompanyMaterialsPhysicalNumber(pinned,current) || MaterialsGrid is not {} grid ||
-            !CompanyCostGroupScalarLaneAvailable(burst,"materials",financial,id,field))return false;
+            !MaterialsGroupEditorCurrent(edit) || probe?.CompanyPhysicalCell is not {} current ||
+            !ReferenceEquals(probe.Financial,financial) || !SameCompanyMaterialsPhysicalNumber(pinned,current) || MaterialsGrid is not {} grid)return false;
+        bool NativeUnchanged()
+        {
+            try
+            {
+                var desired=SqlPositionNumericPolicy.Prepare(pinned.Field,pinned.Value,pinned.FormulaEvidence,input);
+                return desired.Value.Equals(pinned.Value) && desired.Formula.Equals(pinned.FormulaEvidence) && MaterialsGroupEditorCurrent(edit);
+            }
+            catch(Exception ex) when(ex is ArgumentException or System.IO.InvalidDataException or OverflowException){return false;}
+        }
+        bool FinishUnchanged(){try{onReserved?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}return true;}
+        if(edit.GroupStandaloneCompanyPhysical)
+        {
+            if(!probe.StandaloneCompanyPhysical || !MaterialsSameSingletonCurrent(row,edit.Snapshot) ||
+                _scopedCellBurst is {} scalarBurst && (scalarBurst.GroupLane is not null || !ReferenceEquals(scalarBurst.FinancialRootBasis,financial)) ||
+                !FinancialRootAvailable(id,"materials",financial,field) ||
+                MaterialsFinancialRootOperand(row,field,edit.Cursor,groupScalar:true,scalarLane:true) is not {} native || !ReferenceEquals(native.Financial,financial))return false;
+            if(NativeUnchanged())return FinishUnchanged();
+            return TryQueueMaterialsFinancialRoot(edit with {FinancialRoot=native},input,groupedStandalone:true,onReserved:onReserved);
+        }
+        if(_scopedCellBurst is not {GroupLane:{Mode:"materials",CompanyBasis:{} laneBasis} lane} burst ||
+            !ReferenceEquals(laneBasis,financial) || !CompanyCostGroupScalarLaneAvailable(burst,"materials",financial,id,field))return false;
         if(!series.TryProject(financial.Original,id,field,input,null,out var ticket))
         {
             // Use the common native numeric policy for the exact no-op,
             // including formula text and NULL versus numeric zero. Closing
             // this unchanged editor never needs a ticket or Undo entry.
-            try
-            {
-                var desired=SqlPositionNumericPolicy.Prepare(pinned.Field,pinned.Value,pinned.FormulaEvidence,input);
-                if(desired.Value.Equals(pinned.Value) && desired.Formula.Equals(pinned.FormulaEvidence) &&
-                    MaterialsGroupEditorCurrent(edit) && CompanyCostGroupScalarLaneAvailable(burst,"materials",financial,id,field))
-                {try{onReserved?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}return true;}
-            }
-            catch(Exception ex) when(ex is ArgumentException or System.IO.InvalidDataException or OverflowException){}
+            if(NativeUnchanged() && CompanyCostGroupScalarLaneAvailable(burst,"materials",financial,id,field))return FinishUnchanged();
             // The sole older writer fallback is the explicit NULL plan.
             if(field=="purchase_price" && value is null)return null;
             return false;
@@ -559,13 +628,17 @@ public partial class EstimateView
                 edit.GroupSelector?.Mode!=SqlCostGroupMode.SupplierSame?null:false;
         if(edit.GroupCompanyPhysicalCell is not null)
         {
+            if(edit.GroupStandaloneCompanyPhysical && ExportFilter().NoCost && edit.Field=="price" && value is not >0m)
+                return _scopedCellBurst is null?null:false;
             var direct=TryQueueCompanyMaterialsGroupPhysical(edit,input,value,probe,onReserved);
             if(direct is bool accepted)return accepted;
-            // Legacy exact clear is available only for a pure group lane
-            // whose already pinned original is its genuine Same selector.
-            if(edit.Field!="purchase_price" || value is not null ||
-                edit.GroupOriginals?.Numbers.GetValueOrDefault((row.PositionId,edit.Field)) is not {GroupMaterialPriceOnly:true} ||
-                _scopedCellBurst?.GroupLane is not {Mode:"materials"} pure || pure.Reservations.Any(r=>r.FinancialReservation is not null))return false;
+            // Preserve only the prior exact Same-selector path for idle
+            // NULL/formula plan input, or NULL plan in a pure group lane.
+            // Never fall back after an actual scalar ticket.
+            if(edit.GroupOriginals?.Numbers.GetValueOrDefault((row.PositionId,edit.Field)) is not {GroupMaterialPriceOnly:true} ||
+                (edit.GroupStandaloneCompanyPhysical ? _scopedCellBurst is not null || edit.Field!="purchase_price" ||
+                    value is not null && NumberText.FormulaText(input) is null : edit.Field!="purchase_price" || value is not null ||
+                    _scopedCellBurst?.GroupLane is not {Mode:"materials"} pure || pure.Reservations.Any(r=>r.FinancialReservation is not null)))return false;
         }
         if(!MaterialsGroupEditorCurrent(edit) || (edit.GroupOriginals??edit.Originals) is not { } originals ||
             _estimate is not { } document || _scopedCursor is not { } parent)return false;
@@ -613,25 +686,53 @@ public partial class EstimateView
                 CostTabOwner=Owner,CanProjectEstimateMoney=false};
         var oldOwner=burst.CostTabOwner;var oldReadOwner=burst.CostTabReadOwner;var oldMoney=burst.CanProjectEstimateMoney;
         MaterialsPhysicalGroupAnchor? promoted=null;CostGroupLane? promotedLane=null;
+        CompanyFinancialGroupPromotionLease? companyPromotion=null;
+        var companyPaints=new List<MaterialsSalePreview>();
+        try
+        {
         if(burst.GroupLane is null)
         {
-            if(physical || !row.IsGroup || key is null || !Owner() ||
-                MaterialsGroupScalarPrefix(burst,confirmed:!burst.Running) is not {} prior ||
-                ids.Contains(prior.Reservation.MemberIds[0]) || prior.Paint is not {} priorPaint)return false;
-            promoted=prior;
-            promotedLane=new("materials",()=>Owner() && oldOwner?.Invoke()==true);
-            promotedLane.Reservations.Add(prior.Reservation);
-            promotedLane.Members.UnionWith(prior.Reservation.MemberIds);promotedLane.FullMembers.UnionWith(prior.Reservation.MemberIds);
-            burst.GroupLane=promotedLane;burst.CostTabOwner=promotedLane.Owner;burst.CostTabReadOwner=null;burst.CanProjectEstimateMoney=false;
-            // Same actual accepted B callback, token, writer and history. Only
-            // its private display membership now belongs to the group lane.
-            priorPaint.GroupDraft=new MaterialsGroupDraft(this,burst,prior.Reservation,(MaterialsRow)prior.Reservation.Row,prior.Cell,prior.Owner,priorPaint)
-                {Admitted=true};
+            if(physical || !row.IsGroup || key is null || !Owner())return false;
+            if(_doc.CompanyId is >0 && edit.GroupFinancialBasis is {} finance)
+            {
+                if(CompanyMaterialsGroupPromotion(burst,finance,row,field) is not {} prior)return false;
+                var retained=new (CostGroupReservation Slot,MaterialsRow Row,MaterialsSalePreview Paint,MaterialDisplayCell Cell)[prior.Length];
+                for(int i=0;i<prior.Length;i++)
+                {
+                    var slot=prior[i];
+                    if(slot.FinancialReservation is not {} ticket || CompanyMaterialsScalarPaint(ticket,burst.Accepted[i]) is not {} draft ||
+                        !ReferenceEquals(draft.Row,slot.Row))return false;
+                    retained[i]=(slot,draft.Row,draft.Paint,draft.Cell);
+                }
+                companyPromotion=PromoteCompanyFinancialGroup(burst,finance,"materials",Owner,prior);
+                if(companyPromotion is null)return false;
+                // The original exact scalar paint retains its callback/token.
+                // The common group aggregate now owns that very same draft,
+                // not a replayed display, receipt or native writer.
+                var paintOwner=new MaterialPaintOwner(edit.Visit,edit.Contract,edit.Nonce,data);
+                foreach(var draft in retained)
+                {
+                    draft.Paint.GroupDraft=new MaterialsGroupDraft(this,burst,draft.Slot,draft.Row,draft.Cell,paintOwner,draft.Paint){Admitted=true};
+                    companyPaints.Add(draft.Paint);
+                }
+            }
+            else
+            {
+                if(MaterialsGroupScalarPrefix(burst,confirmed:!burst.Running) is not {} prior ||
+                    ids.Contains(prior.Reservation.MemberIds[0]) || prior.Paint is not {} priorPaint)return false;
+                promoted=prior;
+                promotedLane=new("materials",()=>Owner() && oldOwner?.Invoke()==true);
+                promotedLane.Reservations.Add(prior.Reservation);
+                promotedLane.Members.UnionWith(prior.Reservation.MemberIds);promotedLane.FullMembers.UnionWith(prior.Reservation.MemberIds);
+                burst.GroupLane=promotedLane;burst.CostTabOwner=promotedLane.Owner;burst.CostTabReadOwner=null;burst.CanProjectEstimateMoney=false;
+                // Same actual accepted B callback, token, writer and history. Only
+                // its private display membership now belongs to the group lane.
+                priorPaint.GroupDraft=new MaterialsGroupDraft(this,burst,prior.Reservation,(MaterialsRow)prior.Reservation.Row,prior.Cell,prior.Owner,priorPaint)
+                    {Admitted=true};
+            }
         }
         var cellType=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Cost;
         var ordered=SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input);
-        try
-        {
         if(burst.GroupLane?.Reservations.Any(r=>r.Key==key)==true && !ordered)return false;
         var reservation=new CostGroupReservation(key,ids,originals,field,input,row,_cellRecovery.Begin(ids,field,input,row.Name))
             {OrderedMaterialRate=!physical && ordered,MaterialDisplayMembers=row.IsGroup?edit.GroupDisplayOrder:ids};
@@ -683,6 +784,12 @@ public partial class EstimateView
         }
         finally
         {
+            if(companyPromotion is not null)
+            {
+                if(companyPromotion.RollbackNeeded)
+                    foreach(var paint in companyPaints)paint.GroupDraft=null;
+                companyPromotion.Dispose();
+            }
             if(promoted is not null && promotedLane is {Reservations.Count:1} && ReferenceEquals(burst.GroupLane,promotedLane))
             {
                 if(promoted.Paint is {} priorPaint)priorPaint.GroupDraft=null;
