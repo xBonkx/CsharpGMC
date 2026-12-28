@@ -18,10 +18,11 @@ namespace GmcSmeta.App.Checks;
 
 // Actual ordinary KP keyboard row menu -> SectionPickerDialog -> existing
 // typed cross-system transfer -> own toolbar Undo, on exact private source.
-internal static class RuntimeFinalQaPositionTransferChecks
+internal static partial class RuntimeFinalQaPositionTransferChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_POSITION_TRANSFER_ONLY";
-    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
+    private static bool PromoteRequested=>Environment.GetEnvironmentVariable(Flag)=="2";
+    internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1"||PromoteRequested;
     private const string Database="GmcSmetaPilot_Test_Dot_FinalQA_PositionTransfer_20261227A",Deployment="c5b32495ea4549099b48839bee556fd9";
     private static readonly Guid DatabaseGuid=Guid.Parse("d86bbb52-6add-49eb-b822-22eaa984dec2"),Epoch=Guid.Parse("8abcad90-9a76-46b3-92b5-b44142443ec2");
     private const int Document=30072,ObjectId=1,Source=42953,Destination=42959,Positions=47,Systems=20;
@@ -40,8 +41,9 @@ internal static class RuntimeFinalQaPositionTransferChecks
         instance?.GetType().GetProperty(field,Members)?.GetValue(instance);
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("FINAL_QA_POSITION_TRANSFER: "+why+"; no replay");}
     internal static void RequireTarget(string catalog,Guid guid,string deployment,Guid epoch,int document)=>
-        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&catalog==Database&&guid==DatabaseGuid&&
-             deployment==Deployment&&epoch==Epoch&&document==Document&&!File.Exists(AttemptPath),"exact fresh ordinary position transfer fixture");
+        Need(RunRequested&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
+             (PromoteRequested?catalog==PromoteDatabase&&guid==PromoteGuid&&deployment==PromoteDeployment&&epoch==PromoteEpoch&&document==PromoteDocument&&!File.Exists(PromoteAttempt):
+             catalog==Database&&guid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Document&&!File.Exists(AttemptPath)),"exact fresh ordinary position transfer/promotion fixture");
     private static T Named<T>(FrameworkElement root,string name) where T:class=>root.FindName(name) as T??
         throw new InvalidOperationException("Missing actual control "+name);
     private static long Id(Dictionary<string,object?> row)=>SqlInteger.RequireInt64(row["id"]);
@@ -139,6 +141,7 @@ internal static class RuntimeFinalQaPositionTransferChecks
     {
         RequireTarget(new SqlConnectionStringBuilder(cs).InitialCatalog,Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),
             Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!),document);
+        if(PromoteRequested)return RunPromote(page,cs,nonce);
         var main=Window.GetWindow(page) as MainWindow??throw new InvalidOperationException("actual main missing");
         object? M(string n)=>F(page,n);
         var session=(Guid)M("_scopedSession")!;
