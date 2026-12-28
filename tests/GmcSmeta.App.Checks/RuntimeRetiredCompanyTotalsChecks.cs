@@ -29,7 +29,94 @@ internal static class RuntimeRetiredCompanyTotalsChecks
         if(!condition)throw new InvalidOperationException("RETIRED_COMPANY_TOTALS: "+why);
     }
 
-    private sealed record NativeState(long Journal,long Audit,string Document,string Systems,string Positions,string Procurements);
+    private sealed record NativeState(long Journal,long Audit,long TargetAudit,string Document,string Systems,string Positions,string Procurements);
+
+    private sealed record PeerFixture(long Trash,long Object,long Document,long System,long Position)
+    {
+        internal static PeerFixture FromEnvironment(int current,long[] rows)
+        {
+            var result=new PeerFixture(long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_TRASH")),
+                long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_OBJECT")),
+                long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_DOCUMENT")),long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_SYSTEM")),
+                long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_PEER_POSITION")));
+            Need(new[]{result.Trash,result.Object,result.Document,result.System,result.Position}.All(id=>id>0) &&
+                result.Document!=current&&!rows.Contains(result.Position),"explicit separate retired peer identities required");
+            return result;
+        }
+
+        // Read the exact preguard canonical envelope and verify that none of
+        // its retired native IDs is live, before starting the mounted visit.
+        internal (SqlServerTrash.TrashEntry Entry,string Digest) Inspect(string cs,string nonce,CancellationToken token) =>
+            SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
+            {
+                using var record=SqlServerTrash.ReadStageRestoreRecord(conn,tx,Trash,token:ct);
+                var envelope=record.Document.RootElement;
+                var exact=SqlServerTrash.ReadOrdinaryForgetRows(envelope,record.Entry.Kind,record.Entry.Rows);
+                Need(record.Entry is {Kind:"contract",Rows:1,StageOf:null,IsPairedEmptyDop:false} &&
+                    record.Entry.ObjectName=="S1 A1984 peer object "+nonce &&
+                    envelope.GetProperty("objects")[0].GetProperty("id").GetInt64()==Object &&
+                    envelope.GetProperty("contracts")[0].GetProperty("object_id").GetInt64()==Object &&
+                    envelope.GetProperty("contracts")[0].GetProperty("name").GetString()=="S1 A1984 peer KP "+nonce &&
+                    exact.Documents.SequenceEqual(new[]{Document}) && exact.Systems.SequenceEqual(new[]{System}) &&
+                    exact.Positions.SequenceEqual(new[]{Position}),"native unrelated ordinary peer snapshot identity changed");
+                using var missing=new SqlCommand("""
+                    SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.objects WHERE id=@obj)
+                       OR EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@doc)
+                       OR EXISTS(SELECT 1 FROM dbo.systems WHERE id=@sys)
+                       OR EXISTS(SELECT 1 FROM dbo.positions WHERE id=@pos) THEN 0 ELSE 1 END;
+                    """,conn,tx);
+                missing.Parameters.Add("@obj",SqlDbType.BigInt).Value=Object;
+                missing.Parameters.Add("@doc",SqlDbType.BigInt).Value=Document;
+                missing.Parameters.Add("@sys",SqlDbType.BigInt).Value=System;
+                missing.Parameters.Add("@pos",SqlDbType.BigInt).Value=Position;
+                Need(Convert.ToInt32(missing.ExecuteScalar())==1,"retired peer still has a live native owner");
+                return (record.Entry,record.Digest);
+            },token);
+
+        // Only this one actual reviewed peer Forget mutates the fresh fixture.
+        // Never replay it after an exception or an unknown COMMIT.
+        internal SqlWriteFeedCursor Forget(string cs,string nonce,Guid epoch,SqlWriteFeedCursor floor,
+            (SqlServerTrash.TrashEntry Entry,string Digest) shown,CancellationToken token)
+        {
+            var current=Inspect(cs,nonce,token);
+            Need(current.Digest==shown.Digest&&SqlServerTrash.SameTrashMetadata(current.Entry,shown.Entry),
+                "reviewed peer snapshot changed");
+            var original=SqlTrashForgetCommand.CaptureOwnedEntryAsync(cs,nonce,shown.Entry,epoch,token,floor)
+                .GetAwaiter().GetResult();
+            Need(original is {Ordinary:not null,Stage:null,Paired:null} && original.Digest==shown.Digest,
+                "peer typed ordinary forget basis not admitted");
+            var session=Guid.NewGuid();
+            var operation=Guid.NewGuid();
+            var command=SqlTrashForgetCommand.CreateOwnedSchema32(nonce,original,operation,session);
+            var expected=new SqlWriteTarget(SqlWriteEntity.Trash,Trash,"snapshot");
+            Need(command.Intent.Changes.Count==1&&command.Intent.Changes[0].Target==expected&&
+                command.Intent.Changes[0].Expected.Equals(SqlWriteValue.From(shown.Digest))&&
+                command.Intent.Changes[0].Desired.Value is null,"one exact peer-only operation required");
+            Console.WriteLine($"A1984_PEER_BEGIN trash={Trash} operation={operation:N} session={session:N}");
+            var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,command.Intent,result);
+            Need(!result.AlreadyRecorded&&receipt.Changes.Count==1&&receipt.Changes[0].Target==expected&&receipt.Changes[0].After.Value is null,
+                "exact native peer receipt missing");
+            var end=SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs,nonce,(conn,tx,ct)=>
+            {
+                var terminal=command.ReadReceiptValues(conn,tx,ct);
+                var page=SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,floor,token:ct);
+                Need(terminal.Count==1&&terminal.TryGetValue(expected,out var native)&&native.Value is null&&
+                    page.HasValidContinuationFrom(floor)&&!page.HasSilentJournalEntries&&!page.MoreInWindow&&
+                    !page.RequiresResync&&page.Notifications.Count==1,
+                    "actual exact terminal peer proof/window missing");
+                var published=page.Notifications[0];
+                Need(published.OperationId==operation&&published.ClientSessionId==session&&
+                    published.ProtocolEpoch==epoch&&published.RequestFingerprint==receipt.RequestFingerprint&&
+                    page.ContainsNotificationAfter(floor,published)&&published.Targets.SequenceEqual(new[]{expected})&&
+                    SqlWriteNotificationFeed.CanReuseUnchangedProjection(floor,page,SqlTrashForgetCommand.IsTrashOnlyTarget),
+                    "peer native notification was not exactly one ignorable trash-only target");
+                return page.Cursor;
+            },token);
+            Console.WriteLine($"A1984_PEER_CONFIRMED operation={operation:N} version={end.Version} exact_target=Trash:{Trash}:snapshot");
+            return end;
+        }
+    }
 
     internal static int Run()
     {
@@ -48,6 +135,8 @@ internal static class RuntimeRetiredCompanyTotalsChecks
             var company=long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_COMPANY"));
             var ids=Env("GMC_RETIRED_COMPANY_TOTALS_ROWS").Split(',').Select(long.Parse).Order().ToArray();
             var journal=long.Parse(Env("GMC_RETIRED_COMPANY_TOTALS_JOURNAL"));
+            var peer=Environment.GetEnvironmentVariable("GMC_RETIRED_COMPANY_TOTALS_PEER")=="1"
+                ?PeerFixture.FromEnvironment(document,ids):null;
             var trace=Path.GetFullPath(Env("GMC_SMETA_STARTUP_TRACE_DIR"));
             var builder=new SqlConnectionStringBuilder(connection);
             Need(SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) && epoch!=Guid.Empty &&
@@ -67,6 +156,10 @@ internal static class RuntimeRetiredCompanyTotalsChecks
                     SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')),rs.database_guid,p.epoch,
                         (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),
                         (SELECT COUNT_BIG(*) FROM dbo.change_log),
+                        (SELECT COUNT_BIG(*) FROM dbo.change_log l WHERE l.contract_id=@doc OR
+                            (l.entity IN(N'position',N'procurement') AND EXISTS(
+                                SELECT 1 FROM dbo.positions n JOIN dbo.systems s ON s.id=n.system_id
+                                WHERE s.contract_id=@doc AND n.id=l.entity_id))),
                         (SELECT c.* FROM dbo.contracts c WHERE c.id=@doc FOR JSON PATH,INCLUDE_NULL_VALUES),
                         (SELECT s.* FROM dbo.systems s WHERE s.contract_id=@doc ORDER BY s.id FOR JSON PATH,INCLUDE_NULL_VALUES),
                         (SELECT n.* FROM dbo.positions n JOIN dbo.systems s ON s.id=n.system_id
@@ -91,8 +184,8 @@ internal static class RuntimeRetiredCompanyTotalsChecks
                 using var r=cmd.ExecuteReader();
                 Need(r.Read()&&r.GetInt32(0)==1&&r.GetGuid(1)==databaseGuid&&r.GetGuid(2)==epoch,
                     "native fixture identity/standalone unsigned owner changed");
-                var state=new NativeState(r.GetInt64(3),r.GetInt64(4),r.GetString(5),r.GetString(6),
-                    r.GetString(7),r.IsDBNull(8)?"":r.GetString(8));
+                var state=new NativeState(r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),r.GetString(6),r.GetString(7),
+                    r.GetString(8),r.IsDBNull(9)?"":r.GetString(9));
                 Need(!r.Read()&&r.NextResult(),"native fixture root set missing");
                 var rows=new List<long>();
                 while(r.Read()){Need(r.IsDBNull(1),"fixture contains an unexpected component");rows.Add(SqlInteger.ReadInt64(r,0));}
@@ -102,7 +195,15 @@ internal static class RuntimeRetiredCompanyTotalsChecks
             },timeout.Token);
 
             var before=Native();
-            Need(before.Journal==journal,"fixture journal differs from reviewed seed");
+            Need(before.Journal==journal&&before.TargetAudit==0,"fixture journal differs from reviewed seed or target has prior audit");
+            var shownPeer=peer?.Inspect(connection,nonce,timeout.Token);
+            var admitted=SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection,nonce,(conn,tx,ct)=>
+                SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct),timeout.Token);
+            Need(admitted.Contains(SqlPurchasePriceKeyCommand.FixtureKind)&&admitted.Contains(SqlTotalsArticleCommand.FixtureKind)&&
+                admitted.Contains(SqlProcurementFieldCommand.FixtureKind)&&
+                (peer is null||admitted.SetEquals(new[]{SqlPurchasePriceKeyCommand.FixtureKind,SqlTotalsArticleCommand.FixtureKind,
+                    SqlProcurementFieldCommand.FixtureKind,SqlMaterialSupplierCreateCommand.FixtureKind,SqlTrashForgetCommand.FixtureKind})),
+                "required genuine registered native fixture kinds missing: "+string.Join(",",admitted.Order()));
             using var guard=SqlStrictMetaRevGuard.BeginOwned(connection,nonce);
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(connection,nonce,epoch,timeout.Token)
                 .GetAwaiter().GetResult();
@@ -144,7 +245,9 @@ internal static class RuntimeRetiredCompanyTotalsChecks
             var oldPublished=State("_totalsPublishedCursor") as SqlWriteFeedCursor;
             Need(Current()&&originalTotals?.Original is {} original&&SqlTotalsArticleCommand.CompanyClientReadback(original)&&
                 original.LegalOwner?.CompanyId==company&&oldPublished?.IsSameCompletedCheckpoint(floor)==true,
-                "first company native article publication");
+                $"first company native article publication: current={Current()} original={originalTotals?.Original is not null} " +
+                $"company={originalTotals?.Original?.LegalOwner?.CompanyId} floor={oldPublished?.IsSameCompletedCheckpoint(floor)} " +
+                $"header={originalTotals?.HasOwnHeaderBasis(nonce)}");
             Tab("Estimate");
             Program.PumpUntil(()=>Unsafe()||State("_visibleEstimateMode") is "estimate"&&Idle(),"return to mounted Estimate");
             // This is the production read request also used by the normal F5
@@ -181,6 +284,19 @@ internal static class RuntimeRetiredCompanyTotalsChecks
                 "real Summary cannot supply exact retired company header/cursor; no fallback coverage");
             string[] Marks()=>Directory.GetFiles(trace,$"startup-{Environment.ProcessId}-*.csv").SelectMany(File.ReadLines)
                 .Where(line=>!line.StartsWith("Utc,",StringComparison.Ordinal)).ToArray();
+            // A genuine independent peer operates on its separate retired snapshot
+            // only after Summary publication. The UI thread is not pumped in this
+            // narrow interval, so the existing owner/cursor guards stay authoritative.
+            var expectedFloor=parent!;
+            var expectedState=before;
+            if(peer is not null&&shownPeer is {} shown)
+            {
+                Need(Current()&&ReferenceEquals(parent,State("_scopedCursor"))&&Native()==before,"target changed before peer operation");
+                expectedFloor=peer.Forget(connection,nonce,epoch,published!,shown,timeout.Token);
+                expectedState=before with {Journal=before.Journal+1,Audit=before.Audit+1};
+                Need(Native()==expectedState&&Current()&&ReferenceEquals(parent,State("_scopedCursor"))&&
+                    ReferenceEquals(published,State("_scopedSummaryCursor")),"peer changed the company target or consumed a different cursor");
+            }
             var start=Marks();
             var sw=Stopwatch.StartNew();
             Tab("Totals");
@@ -194,7 +310,7 @@ internal static class RuntimeRetiredCompanyTotalsChecks
                 reuse=Count("totals_native_article_read_reused"), accepted=Count("totals_summary_retired_publication_reused");
             Console.WriteLine($"A1984_ROUTE refused={refused} fresh_native_read={freshReads} native_reused={reuse} accepted_header={accepted} elapsed_ms={elapsed:F1}");
             var actual=State("_totalsPublishedRead") as SqlServerCostTotals.OwnedTotals;
-            Need(Current()&&actual is not null&&actual.Cursor.IsSameCompletedCheckpoint(parent!)&&
+            Need(Current()&&actual is not null&&actual.Cursor.IsSameCompletedCheckpoint(expectedFloor)&&
                 !actual.HistoryLost&&actual.Original is not null&&ReferenceEquals(actual.Original,State("_scopedTotalsGridOriginal"))&&
                 SqlTotalsArticleCommand.CompanyClientReadback(actual.Original)&&actual.Original.LegalOwner?.CompanyId==company&&
                 actual.Document?.Id==document&&ReferenceEquals(actual.Totals,State("_costTotalsData")),
@@ -203,8 +319,8 @@ internal static class RuntimeRetiredCompanyTotalsChecks
             // the measured production trace, in one independent unchanged Snapshot.
             var expected=SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection,nonce,(conn,tx,ct)=>
             {
-                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:parent);
-                Need(checkpoint.MatchesDisplayFloor(parent!,actual!.EnabledKinds),"independent native oracle floor changed");
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:expectedFloor);
+                Need(checkpoint.MatchesDisplayFloor(expectedFloor,actual!.EnabledKinds),"independent native oracle floor changed");
                 var data=SqlServerCostSummary.Summary(conn,document,out var doc,out var tagRules,ct,transaction:tx,rehearsalSchema:32);
                 var totals=SqlServerCostTotals.BuildTotals(conn,document,data,doc,tagRules,ct,tx);
                 var role=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,document,"kp",ct);
@@ -227,13 +343,13 @@ internal static class RuntimeRetiredCompanyTotalsChecks
             Need(view.TotalsTileCostValue.Text==Money.Format(cost)&&
                 view.TotalsTileSellValue.Text==Money.Format(expected.Totals.VatTop?expected.Totals.Total:sell)&&
                 view.TotalsTileMarginValue.Text==margin,"visible cost/sale/margin tiles differ");
-            Need(Native()==before&&Current()&&!File.Exists(guard.ReportPath),"read-only database, audit, journal or strict guard changed");
+            Need(Native()==expectedState&&Current()&&!File.Exists(guard.ReportPath),"target native data, exact journal/audit or strict guard changed");
             if(refused!=1||freshReads!=1||reuse!=1||accepted!=0)
             {
                 Console.WriteLine("A1984_NOT_REACHED: native canonical/read-only parity passed, but exact refused retired-header fallback was not observed.");
                 return 1;
             }
-            Console.WriteLine($"PASS A1984 refused retired company header: exact one fresh original reused in same snapshot, lines=7, journal={before.Journal}->{before.Journal}, native unchanged");
+            Console.WriteLine($"PASS A1984 refused retired company header: exact one fresh original reused in same snapshot, lines=7, journal={before.Journal}->{expectedState.Journal}, target native unchanged, actual_peer={peer is not null}");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

@@ -69,6 +69,8 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
                 Console.WriteLine($"FAIL company fixture SQL number={error.Number} state={error.State} line={error.LineNumber}");
                 throw;
             }
+            if(Environment.GetEnvironmentVariable("GMC_RETIRED_COMPANY_TOTALS_PEER")=="1")
+                SqlSchema32RetiredTotalsPeerFixture.EnableReviewedPeerProfile(cs,nonce);
             return "s1_company_first_material_supplier_exact_owner_and_own_undo";
         }
         WideFirstSummaryCheck(cs,nonce,contract,basis.Item1.SystemId,basis.Item2);
@@ -308,6 +310,8 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         r.Close();
         if(Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_NEW_NAME")=="1")
             result=result with {NewNameHeading=SeedNewNameHeading(conn,tx,nonce,result)};
+        if(Environment.GetEnvironmentVariable("GMC_RETIRED_COMPANY_TOTALS_PEER")=="1")
+            SqlSchema32RetiredTotalsPeerFixture.SeedBeforeGuards(conn,tx,nonce);
         if(Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_MIXED")=="1")
             result=result with {MixedHeading=SeedMixedHeading(conn,tx,nonce,result)};
         if(Environment.GetEnvironmentVariable("GMC_MATERIAL_COMPONENT_SUPPLIER_BATCH")=="1")
