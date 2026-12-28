@@ -144,6 +144,16 @@ public sealed class SummarySamePendingMoneyTests
         Assert.True(series.TryProject(basis,5,"qty","9",null,out var oldTicket));
         Assert.Null(oldTicket!.SameSourceQuantity); // old empty/native route has no new witness
 
+        // Standalone admission and reverse promotion retain the same issued
+        // source token; the literal/display proof does not grant another
+        // reservation or inherit metadata from an equal-looking source.
+        Assert.Equal(ticket.Change,SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,native,witness));
+        Assert.Null(SqlSummarySamePendingMoney.QuantityLiteral(basis,series,ticket));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,native,witness with {NativeInvoiceFact=0d}));
+        Assert.Null(SqlSummarySamePendingMoney.RetainedQuantityLiteral(basis,series,ticket,native with {},witness));
+        Assert.False(series.OwnsReservation(basis,ticket,oldTicket));
+        Assert.False(series.OwnsSummarySourceQuantityMetadata(basis,oldTicket,source));
+
         var session=Guid.NewGuid();
         var op=Guid.NewGuid();
         var write=series.Prepare(basis,ticket,op,session);
