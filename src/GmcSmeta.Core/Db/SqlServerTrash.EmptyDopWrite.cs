@@ -269,7 +269,8 @@ public static partial class SqlServerTrash
             EmptyDopEvidence evidence, string exactPayloadDigest, long trashId, CancellationToken token)
         {
             var reconstructed = MakeIntent(epoch, evidence, exactPayloadDigest);
-            var ids = SqlWriteGeneratedIds.Read(conn, tx, reconstructed, 1, token);
+            // Pair admission requires the protected slot: do not run the optional dynamic-column lookup.
+            var ids = SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(reconstructed), SqlWriteGeneratedIds.PayloadBytes(1), token);
             if (ids is null || SqlWriteGeneratedIds.Decode(ids, reconstructed, nonce, 1).Single() != trashId)
                 throw new SqlWriteDependencyException("Корзина не подтверждена исходной операцией переноса ДС.");
         }
@@ -453,7 +454,7 @@ public static partial class SqlServerTrash
             var ack = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
             if (!cursor.IsCompletedContinuationOf(original.Cursor))
                 throw new SqlWriteDependencyException("Изменилось поколение истории корзины.");
-            var stored = SqlWriteGeneratedIds.Read(conn, tx, Intent, 1, token);
+            var stored = SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), SqlWriteGeneratedIds.PayloadBytes(1), token);
             var trashId = DecodeConfirmedTrashId(stored, ack.GeneratedIdentity);
             RequireMoved(conn, tx, cursor, trashId, false, token);
             return trashId;

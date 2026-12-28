@@ -342,6 +342,8 @@ internal static class RuntimeEmptyKpCreationUIChecks
             return RuntimeKpApplicationActualChecks.Run(applicationManifest);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_KP_TRASH_FRESH_N_MANIFEST") is {Length:>0} trashManifest)
             return RuntimeFinalQaEmptyTrashChecks.RunFreshN(trashManifest);
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_DOP_TRASH_AF_MANIFEST") is {Length:>0} dopTrashManifest)
+            return RuntimeFinalQaEmptyTrashChecks.RunFreshDopTrash(dopTrashManifest);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_DOP_FRESH_M_MANIFEST") is {Length:>0} dopManifest)
             return RunFreshDop(dopManifest);
         Application? app=null;MainWindow? window=null;

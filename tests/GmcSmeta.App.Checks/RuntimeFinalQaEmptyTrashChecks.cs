@@ -198,9 +198,9 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
         Need(result.Operation!=Guid.Empty&&!reader.Read()&&!reader.NextResult(),"ambiguous native operation");
         reader.Close();tx.Commit();return result;
     }
-    private static SqlWriteExecutionResult Confirmed(Journal native,SqlWriteIntent intent)
+    private static SqlWriteExecutionResult Confirmed(Journal native,SqlWriteIntent intent,Guid? exactEpoch=null)
     {
-        Need(native.Operation==intent.OperationId&&native.Session==intent.ClientSessionId&&intent.ProtocolEpoch==Epoch&&
+        Need(native.Operation==intent.OperationId&&native.Session==intent.ClientSessionId&&intent.ProtocolEpoch==(exactEpoch??Epoch)&&
             native.Hash.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)),
             "durable journal does not prove exact typed intent");
         var decoded=SqlWriteReceiptCodec.Decode(native.Receipt,intent);

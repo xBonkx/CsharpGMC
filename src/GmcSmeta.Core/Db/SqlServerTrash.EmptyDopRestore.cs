@@ -208,7 +208,7 @@ public static partial class SqlServerTrash
             byte[]? expectedGenerated, bool forWrite, CancellationToken token)
         {
             if (forWrite) SqlEmptyDopTrashCommand.RequirePairAvailable(conn, tx, locked: true, token);
-            var generated = SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, RestoreIdentity.PayloadBytes, token);
+            var generated = SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent), RestoreIdentity.PayloadBytes, token);
             if (generated is null || expectedGenerated is not null && !generated.AsSpan().SequenceEqual(expectedGenerated))
                 throw InvalidEmptyDop();
             var ids = RestoreIdentity.Decode(generated, Intent, FixtureNonce);

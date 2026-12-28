@@ -382,4 +382,24 @@ public sealed class PairedEmptyDopTrashWriteTests
         var wrongStored = SqlWriteGeneratedIds.Encode(otherOperation, nonce, [23]);
         Assert.Throws<InvalidDataException>(() => command.DecodeConfirmedTrashId(wrongStored, ack.GeneratedIdentity));
     }
+
+    [Fact]
+    public void PairedLifecycleReadsRequiredGeneratedSlotWithoutDynamicSqlInBothDirections()
+    {
+        var db = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db");
+        var move = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
+        var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("ReadRequiredPayload(conn, tx, new(reconstructed), SqlWriteGeneratedIds.PayloadBytes(1), token)",move);
+        Assert.Contains("ReadRequiredPayload(conn, tx, new(Intent), SqlWriteGeneratedIds.PayloadBytes(1), token)",move);
+        Assert.Contains("ReadRequiredPayload(conn, tx, new(Intent), RestoreIdentity.PayloadBytes, token)",restore);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.Read(",move);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(",restore);
+        Assert.Contains("SqlWriteGeneratedIds.Decode(ids, reconstructed, nonce, 1).Single() != trashId",move);
+        Assert.Contains("DecodeConfirmedTrashId(stored, ack.GeneratedIdentity)",move);
+        Assert.Contains("!generated.AsSpan().SequenceEqual(expectedGenerated)",restore);
+        Assert.Contains("RestoreIdentity.Decode(generated, Intent, FixtureNonce)",restore);
+        Assert.DoesNotContain("sp_executesql",SqlWriteGeneratedIds.ReadRequiredPayloadSql);
+        Assert.Contains("operation_id=@op AND client_session_id=@owner",SqlWriteGeneratedIds.ReadRequiredPayloadSql);
+        Assert.Contains("request_hash=@fingerprint AND receipt_version=1 AND outcome=1",SqlWriteGeneratedIds.ReadRequiredPayloadSql);
+    }
 }
