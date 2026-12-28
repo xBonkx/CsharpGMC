@@ -130,7 +130,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
     }
     // Compare exact raw existing directory, document and legal rows on the
     // two isolated snapshots; the one generated ID is verified separately.
-    private static object[][] FreshOriginals(string cs,string nonce)
+    private static object[][] FreshOriginals(string cs,string nonce,long excluded=FreshGeneratedId)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -140,7 +140,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
             SELECT * FROM dbo.agreements ORDER BY id;
             SELECT * FROM dbo.companies ORDER BY id;
             SELECT * FROM dbo.tags ORDER BY id;
-            """,conn,tx);cmd.Parameters.Add("@generated",SqlDbType.BigInt).Value=FreshGeneratedId;
+            """,conn,tx);cmd.Parameters.Add("@generated",SqlDbType.BigInt).Value=excluded;
         using var reader=cmd.ExecuteReader();var rows=new List<object[]>();int tables=0;
         do{tables++;while(reader.Read()){var row=new object[reader.FieldCount];Need(reader.GetValues(row)==row.Length,"short L raw original");rows.Add(row);}}while(reader.NextResult());
         Need(tables==5&&rows.Count==95,"unexpected L original record counts");reader.Close();tx.Commit();return rows.ToArray();
@@ -345,21 +345,29 @@ internal static class RuntimeEmptyKpCreationUIChecks
         Application? app=null;MainWindow? window=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
         var freshPath=Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_KP_FRESH_L_MANIFEST");bool freshL=!string.IsNullOrEmpty(freshPath);
+        var firstPath=Environment.GetEnvironmentVariable(RuntimeFinalQaCatalogOffersChecks.FirstManifestFlag);
+        bool firstCatalog=!string.IsNullOrEmpty(firstPath),freshRuntime=freshL||firstCatalog;
+        string? firstMarker=null;
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         try
         {
-            bool companySource=freshL||Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_KP_COMPANY_SOURCE")=="1";
-            string database=freshL?FreshDatabase:companySource?CompanyDatabase:Database,deployment=freshL?FreshDeployment:companySource?CompanyDeployment:Deployment;
-            Guid databaseId=freshL?FreshDatabaseId:companySource?CompanyDatabaseId:DatabaseId,epoch=freshL?FreshEpoch:companySource?CompanyEpoch:Epoch;
+            Need(!freshL||!firstCatalog,"ambiguous fresh empty KP manifests");
+            var first=firstCatalog?RuntimeFinalQaCatalogOffersChecks.RequireFirstTarget(firstPath!):null;
+            firstMarker=first?.Marker;
+            bool companySource=freshRuntime||Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_KP_COMPANY_SOURCE")=="1";
+            string database=first?.Database??(freshL?FreshDatabase:companySource?CompanyDatabase:Database),
+                deployment=first?.Deployment??(freshL?FreshDeployment:companySource?CompanyDeployment:Deployment);
+            Guid databaseId=first?.DatabaseGuid??(freshL?FreshDatabaseId:companySource?CompanyDatabaseId:DatabaseId),
+                epoch=first?.Epoch??(freshL?FreshEpoch:companySource?CompanyEpoch:Epoch);
             int sourceDocument=companySource?CompanySourceDocument:SourceDocument,sourceOwner=companySource?CompanyOwner:Owner;
             long? sourceCompany=companySource?Company:null;
             var originalFolder=companySource?CompanyOriginalFolder:OriginalFolder;
-            if(!freshL)Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==databaseId&&
+            if(!freshRuntime)Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==databaseId&&
                 Env("GMC_COST_DEPLOYMENT")==deployment&&Guid.Parse(Env("GMC_COST_EPOCH"))==epoch,"only the exact installed synthetic KP fixture");
-            string cs=freshL?FreshConnection(freshPath!):Env("GMC_SMETA_SQL_CONNECTION");var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
+            string cs=first?.ConnectionString??(freshL?FreshConnection(freshPath!):Env("GMC_SMETA_SQL_CONNECTION"));var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
-            using var meta=freshL?SqlStrictMetaRevGuard.BeginOwned(cs,lease.Nonce):null;
+            using var meta=freshRuntime?SqlStrictMetaRevGuard.BeginOwned(cs,lease.Nonce):null;
             var source=lease.Documents.Single(d=>d.Id==sourceDocument);
             var obj=lease.Objects.Single(o=>o.Id==source.ObjectId&&!o.Archived);
             Need(source is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null}&&
@@ -370,11 +378,12 @@ internal static class RuntimeEmptyKpCreationUIChecks
             var nativeCounts=ReadCounts(cs,lease.Nonce);Need(nativeCounts.Journal==0,"fixture already used; no replay");
             string? profile=null;
             object[][]? freshOriginals=null;
-            if(freshL)
+            if(freshRuntime)
             {
-                Need(nativeCounts is {Contracts:53,Objects:24,Agreements:13,Audit:27657},"wrong pristine native L counts");
-                freshOriginals=FreshOriginals(cs,lease.Nonce);
-                profile=Path.Combine(FreshRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+                Need(nativeCounts is {Contracts:53,Objects:24,Agreements:13,Audit:27657},"wrong pristine native empty KP baseline counts");
+                if(firstCatalog)Need(nativeCounts.Systems==2051&&nativeCounts.Positions==20979,"wrong reviewed first-catalog original counts");
+                freshOriginals=FreshOriginals(cs,lease.Nonce,firstCatalog?0:FreshGeneratedId);
+                profile=Path.Combine(first?.EvidenceDirectory??FreshRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
                 Environment.SetEnvironmentVariable("GMC_SMETA_NO_UPDATE","1");Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             }
             app=Program.CreateApplication();GridEditInteraction.Install();
@@ -491,13 +500,13 @@ internal static class RuntimeEmptyKpCreationUIChecks
                         // Keep the old empty-only fixture's hidden-button assertion, but
                         // prove the exact existing admission before accepting a visible
                         // import option. It is never invoked by this ordinary empty test.
-                        if(freshL)Need(basis.CanImportExcel&&Member(window,"CanOpenExcelImport") is true&&
+                        if(freshRuntime)Need(basis.CanImportExcel&&Member(window,"CanOpenExcelImport") is true&&
                             Member(window,"_shellTrashBusy") is false&&Member(window,"_excelCreatePending") is null,
                             "fresh L separately admitted Excel capability differs");
                         Need((!pickerRequired||picked)&&form.Title=="Добавить документ"&&Named<TextBlock>(form,"ObjectText").Text==obj.Name&&
                             !Named<ComboBox>(form,"KindCombo").IsEnabled&&Member(Named<ComboBox>(form,"KindCombo").SelectedItem,"Key") is string kind&&kind=="kp"&&
                             Named<RadioButton>(form,"EmptyRadio").IsChecked==true&&!Named<RadioButton>(form,"CopyRadio").IsEnabled&&
-                            Named<Button>(form,"ImportExcelButton").Visibility==(freshL?Visibility.Visible:Visibility.Collapsed),"actual new KP form is not the protected empty route");
+                            Named<Button>(form,"ImportExcelButton").Visibility==(freshRuntime?Visibility.Visible:Visibility.Collapsed),"actual new KP form is not the protected empty route");
                         Input(Named<TextBox>(form,"NumberBox"),Number);Input(Named<TextBox>(form,"DateBox"),Date);Input(Named<TextBox>(form,"NameBox"),Name);
                         var companies=Named<ComboBox>(form,"CompanyCombo");companies.SelectedItem=companies.Items.Cast<object>().Single(c=>Member(c,"Id") is long id&&id==Company);
                         Need(form.SelectedCompanyId==Company,"actual company selection mismatch");
@@ -505,9 +514,9 @@ internal static class RuntimeEmptyKpCreationUIChecks
                         var activity=Observe("actual_form_ready");
                         Console.WriteLine($"EMPTY_KP_UI_PREWARM passive_block_observed={passiveBeforePicker is not null} exact_reader_retired={passiveRetired} strict_form_ready={activity.Strict}");
                         Phase("exact_empty_form_ready");HoldExactParent();
-                        if(freshL)
+                        if(freshRuntime)
                         {
-                            using var marker=new FileStream(FreshMarker,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                            using var marker=new FileStream(firstMarker??FreshMarker,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                             var bytes=System.Text.Encoding.UTF8.GetBytes($"object={obj.Id} source={sourceDocument} session={ownSession:D} epoch={epoch:D}");
                             marker.Write(bytes);marker.Flush(true);
                         }
@@ -551,6 +560,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
             long generated=ReadGeneratedId(cs,lease.Nonce,actual!.Intent,ownSession);
             Need(generated is >0 and <=int.MaxValue&&basis.Members.All(m=>m.Id!=generated),"native generated identity was not new");
             if(freshL)Need(generated==FreshGeneratedId&&File.Exists(FreshMarker),"fresh L generated ID/marker differs");
+            if(firstCatalog)Need(firstMarker is not null&&File.Exists(firstMarker),"first-catalog creation marker missing");
             var created=Member(window,"_docs") is IEnumerable<DocRow> docs?docs.Single(d=>d.Id==generated):throw new InvalidOperationException("Actual published navigation missing");
             Need(created.ObjectId==obj.Id&&created.Kind=="kp"&&created.Number==Number&&created.Date==Date&&created.Name==Name&&created.CompanyId==Company&&
                 !created.Locked&&!created.IsStage&&!created.IsKpArchived&&created.LegalIdentity?.AgreementId is null&&created.Positions==0&&created.Total==0m&&
@@ -564,6 +574,21 @@ internal static class RuntimeEmptyKpCreationUIChecks
             var createdPage=(EstimateView)host.Content;
             Need(!Named<Button>(createdPage,"UndoButton").IsEnabled&&!Named<Button>(createdPage,"RedoButton").IsEnabled,
                 "new document must not pretend its empty row history supports deleting creation");
+            if(first is not null)
+            {
+                Need(meta is not null&&!File.Exists(meta.ReportPath)&&freshOriginals is not null&&
+                    SameFreshOriginals(freshOriginals,FreshOriginals(cs,lease.Nonce,generated)),"actual New KP changed unrelated original records");
+                Console.WriteLine($"CATALOG_FIRST_SETUP actual_new_kp=true source={sourceDocument} generated={generated} exact_creation_receipt=true journal=1");
+                RuntimeFinalQaCatalogOffersChecks.RunFirstSection(createdPage,window,cs,lease.Nonce,first,checked((int)generated),sourceOwner);
+                var afterCatalog=ReadCounts(cs,lease.Nonce);
+                Need(afterCatalog==(expectedCounts with{Audit=afterCatalog.Audit,Journal=5})&&
+                    !File.Exists(meta.ReportPath)&&SameFreshOriginals(freshOriginals,FreshOriginals(cs,lease.Nonce,generated)),
+                    "catalogue history did not restore original directory/native counts");
+                window.Close();window=null;
+                Need(ReadCounts(cs,lease.Nonce)==afterCatalog,"normal close repeated catalog creation/history");
+                Console.WriteLine($"CATALOG_FIRST_RESULT actual_new_kp=true exact_creation_receipt=true created={generated} first_section_undo_restored_empty=true journal=5 no_meta_rev=true");
+                return 0;
+            }
             window.Close();window=null;
             Need(ReadCounts(cs,lease.Nonce)==expectedCounts,"normal close repeated or changed native creation");
             if(freshL)
@@ -580,7 +605,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
             Console.Error.WriteLine(ex);Console.Error.Flush();
             // Never trigger the original close recovery or repeat an
             // unresolved write just to clean up a failed test process.
-            if(window is not null&&(Member(window,"_emptyKpPending") is not null||Member(window,"_emptyKpBusy") is true))Environment.Exit(1);
+            if(firstMarker is not null&&File.Exists(firstMarker)||window is not null&&(Member(window,"_emptyKpPending") is not null||Member(window,"_emptyKpBusy") is true))Environment.Exit(1);
             return 1;
         }
         finally{window?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}

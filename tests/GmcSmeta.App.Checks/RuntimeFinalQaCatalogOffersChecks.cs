@@ -22,7 +22,7 @@ namespace GmcSmeta.App.Checks;
 // A genuine native KP39 and two existing first-page catalog offers. Actual
 // «Из справочника» -> checkboxes/quantities -> confirmation No/Yes -> own batch
 // history. Existing catalog and donor prices are read-only; no OS clipboard.
-internal static class RuntimeFinalQaCatalogOffersChecks
+internal static partial class RuntimeFinalQaCatalogOffersChecks
 {
     internal const string Flag="GMC_INPUT_FINAL_QA_CATALOG_OFFERS_ONLY",ManifestFlag="GMC_INPUT_CATALOG_OFFERS_MANIFEST";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable(Flag)=="1";
@@ -64,7 +64,7 @@ internal static class RuntimeFinalQaCatalogOffersChecks
     }
     private sealed record Image(CellWriteBaseline Raw,EstimateDocument Dto,SqlWriteFeedCursor Cursor,IReadOnlySet<string> Kinds,
         long Journal,string Catalogue,string Donors,long[] Collateral,long[] GeneratedDependencies);
-    private static Image Read(string cs,string nonce,long[]? generated=null)
+    private static Image Read(string cs,string nonce,long[]? generated=null,int document=Document,int owner=ObjectId)
     {
         var f=fixture!;using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -73,11 +73,11 @@ internal static class RuntimeFinalQaCatalogOffersChecks
             SELECT CONVERT(bit,CASE WHEN DB_NAME()=@db AND @@SERVERNAME=@server AND
                 EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@guid)
                 AND EXISTS(SELECT 1 FROM dbo.gmc_write_runtime WHERE id=1 AND deployment_id=@deployment AND epoch=@epoch)
-                AND EXISTS(SELECT 1 FROM dbo.contracts WHERE id=39 AND object_id=13 AND company_id=2 AND kind=N'kp'
+                AND EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@document AND object_id=@owner AND company_id=2 AND kind=N'kp'
                     AND locked=0 AND stage_of IS NULL AND stage_rest=0 AND agreement_id IS NULL AND base_contract_id IS NULL
                     AND annex_number=N'' AND smr_mode=N'sum' AND m2_mode=N'' AND form=N'' AND vat_rate=22 AND discount_percent=0)
-                AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=39 OR base_contract_id=39)
-                AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=39)
+                AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@document OR base_contract_id=@document)
+                AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@document)
                 AND EXISTS(SELECT 1 FROM dbo.positions WHERE id=11007 AND catalog_item_id=2515 AND price=CONVERT(float,321.66) AND purchase_price IS NULL)
                 AND EXISTS(SELECT 1 FROM dbo.positions WHERE id=10180 AND catalog_item_id=2080 AND price=4230 AND purchase_price=2760)
             THEN 1 ELSE 0 END);
@@ -85,14 +85,14 @@ internal static class RuntimeFinalQaCatalogOffersChecks
         {
             verify.Parameters.AddWithValue("@db",f.Database);verify.Parameters.AddWithValue("@server",Environment.MachineName);
             verify.Parameters.AddWithValue("@guid",f.DatabaseGuid);verify.Parameters.AddWithValue("@deployment",f.Deployment);
-            verify.Parameters.AddWithValue("@epoch",f.Epoch);Need(verify.ExecuteScalar() is true,"wrong native identity, owner or exact donor offers");
+            verify.Parameters.AddWithValue("@epoch",f.Epoch);verify.Parameters.AddWithValue("@document",document);verify.Parameters.AddWithValue("@owner",owner);Need(verify.ExecuteScalar() is true,"wrong native identity, owner or exact donor offers");
         }
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
         var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default);
         Need(cursor.ProtocolEpoch==f.Epoch&&!cursor.IsPartial&&kinds.Contains(SqlRootPositionInsertCommand.FixtureKind)&&
             SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default)&&!kinds.Contains("fixture32_kp_copy"),"wrong standard native capability");
-        var raw=SqlServerDatabase.ReadCellWriteBaseline(conn,tx,Document)??throw new InvalidOperationException("owner raw absent");
-        var dto=EstimateReader.LoadSqlAsync(conn,Document,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
+        var raw=SqlServerDatabase.ReadCellWriteBaseline(conn,tx,document)??throw new InvalidOperationException("owner raw absent");
+        var dto=EstimateReader.LoadSqlAsync(conn,document,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
         using var cmd=new SqlCommand("""
             SELECT (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),
                 (SELECT c.* FROM dbo.catalog_items c WHERE c.id IN(2515,2080) ORDER BY c.id FOR JSON PATH,INCLUDE_NULL_VALUES),
@@ -116,15 +116,17 @@ internal static class RuntimeFinalQaCatalogOffersChecks
         Need(!reader.Read()&&!reader.NextResult(),"ambiguous native counts");
         reader.Close();tx.Commit();return new(raw,dto,cursor,kinds,journal,catalog,donors,counts,deps);
     }
-    private static bool Retained(CellWriteBaseline before,CellWriteBaseline after,long[]? generated)
+    private static bool Retained(CellWriteBaseline before,CellWriteBaseline after,long[]? generated,long? generatedSection=null)
     {
         var ids=generated?.ToHashSet()??[];
         if(before.ContractId!=after.ContractId||before.Context!=after.Context||!before.Snapshot.TableNames.ToHashSet().SetEquals(after.Snapshot.TableNames))return false;
         foreach(var table in before.Snapshot.TableNames)
         {
             var a=before.Snapshot.Rows(table);var b=after.Snapshot.Rows(table);
-            var kept=table=="positions"?b.Where(r=>!ids.Contains(Id(r))).ToArray():b.ToArray();
-            if(a.Count!=kept.Length||!a.Zip(kept).All(pair=>SameRow(pair.First,pair.Second))||table=="positions"&&b.Count!=a.Count+ids.Count)return false;
+            var kept=table=="positions"?b.Where(r=>!ids.Contains(Id(r))).ToArray():
+                table=="systems"&&generatedSection is long section?b.Where(r=>Id(r)!=section).ToArray():b.ToArray();
+            int delta=table=="positions"?ids.Count:table=="systems"&&generatedSection.HasValue?1:0;
+            if(a.Count!=kept.Length||!a.Zip(kept).All(pair=>SameRow(pair.First,pair.Second))||b.Count!=a.Count+delta)return false;
         }
         return true;
     }
