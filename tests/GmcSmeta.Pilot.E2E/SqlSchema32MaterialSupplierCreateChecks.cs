@@ -210,7 +210,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     // Dedicated disposable company fixture, not a change to any existing KP.
     internal sealed record HeadingSeed(long Doc,long A,long B,long Peer);
     internal sealed record ComponentBatchSeed(long Doc,long A,long B,long Peer,long Absent,
-        long LinkedDoc,long LinkedA,long LinkedB);
+        long LinkedDoc,long LinkedA,long LinkedB,long[] Additional);
     internal sealed record CompanySeed(long Company,long Other,long Doc,long System,long A,long B,long Peer,
         long BlockedDoc,long BlockedSystem,long BlockedA,long BlockedB,long ExistingDoc,long ExistingA,long ExistingB,
         HeadingSeed CompanyHeading,HeadingSeed OrdinaryHeading,HeadingSeed? NewNameHeading=null,HeadingSeed? MixedHeading=null,
@@ -406,6 +406,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
     private static ComponentBatchSeed SeedComponentBatch(SqlConnection conn,SqlTransaction tx,string nonce,CompanySeed seed)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        var additional=Environment.GetEnvironmentVariable("GMC_MATERIAL_COMPONENT_SUPPLIER_LARGE_BATCH")=="1" ? 31 : 0;
         using var cmd=new SqlCommand("""
             DECLARE @object bigint=(SELECT object_id FROM dbo.contracts WHERE id=@source
                 AND company_id IS NULL AND kind=N'kp' AND locked=0 AND stage_of IS NULL AND base_contract_id IS NULL);
@@ -444,10 +445,21 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
                 CROSS JOIN (VALUES(N'S1 supplier component A',2,5.25,1,0),(N'S1 supplier component peer',4,7.25,2,0),
                     (N'S1 supplier component B',3,6.25,4,3),(N'S1 absent supplier component',5,8.25,5,3)) v(name,qty,[plan],n,parentOrder)
                 JOIN @parents r ON r.sys=s.id AND r.n=v.parentOrder;
+            -- The optional 33-target case has exactly 31 additional direct
+            -- physical children in the standalone owner, never the linked one.
+            INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,purchase_price,work_price,[order])
+                OUTPUT inserted.id,inserted.system_id,inserted.[order] INTO @children
+                SELECT s.id,r.id,CONCAT(N'S1 supplier component extra ',RIGHT(CONCAT(N'00',n.i),2)),
+                    N'ea',n.i+1,0,10.25+n.i,NULL,n.i+5
+                FROM @systems s CROSS JOIN (VALUES(0),(1),(2),(3)) a(i)
+                CROSS JOIN (VALUES(1),(2),(3),(4),(5),(6),(7),(8)) b(i)
+                CROSS APPLY (VALUES(a.i*8+b.i)) n(i)
+                JOIN @parents r ON r.sys=s.id AND r.n=CASE WHEN n.i%2=0 THEN 0 ELSE 3 END
+                WHERE s.doc=@doc AND n.i<=@additional;
             INSERT dbo.procurement(position_id,supplier_id,source,stage,buy_name,note,updated_by)
                 SELECT p.id,@supplier,N'buy',N'plan',p.name,
                     CASE WHEN c.n=2 THEN N'unchanged peer cost note' ELSE N'' END,N'S1 native component fixture'
-                FROM @children c JOIN dbo.positions p ON p.id=c.id WHERE c.n IN(1,2,4)
+                FROM @children c JOIN dbo.positions p ON p.id=c.id WHERE c.n IN(1,2,4) OR c.n>=6
                 UNION ALL
                 SELECT p.id,@supplier,N'buy',N'plan',p.name,N'',N'S1 native component fixture'
                 FROM @parents r JOIN dbo.positions p ON p.id=r.id WHERE r.n=0;
@@ -456,18 +468,26 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
                 (SELECT c.id FROM @children c WHERE c.sys=s.id AND c.n=5),@linked,
                 (SELECT c.id FROM @children c WHERE c.sys=l.id AND c.n=1),(SELECT c.id FROM @children c WHERE c.sys=l.id AND c.n=4)
                 FROM @systems s CROSS JOIN @systems l WHERE s.doc=@doc AND l.doc=@linked;
+            SELECT c.id FROM @children c JOIN @systems s ON s.id=c.sys
+                WHERE s.doc=@doc AND c.n>=6 ORDER BY c.id;
             """,conn,tx);
+        cmd.Parameters.Add("@additional",SqlDbType.Int).Value=additional;
         cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=seed.OrdinaryHeading.Doc;
         cmd.Parameters.Add("@supplierName",SqlDbType.NVarChar,255).Value="S1 component fixture supplier "+nonce;
-        cmd.Parameters.Add("@title",SqlDbType.NVarChar,100).Value="S1 ordinary component supplier KP "+nonce;
+        cmd.Parameters.Add("@title",SqlDbType.NVarChar,100).Value=
+            (additional>0 ? "S1 ordinary large component supplier KP " : "S1 ordinary component supplier KP ")+nonce;
         cmd.Parameters.Add("@baseTitle",SqlDbType.NVarChar,100).Value="S1 linked component base KP "+nonce;
         cmd.Parameters.Add("@linkedTitle",SqlDbType.NVarChar,100).Value="S1 linked component supplier KP "+nonce;
         using var r=cmd.ExecuteReader();
         Check(r.Read()&&r.FieldCount==8,"Component batch fixture seed missing.");
         long L(int i)=>SqlInteger.ReadInt64(r,i);
-        var result=new ComponentBatchSeed(L(0),L(1),L(2),L(3),L(4),L(5),L(6),L(7));
-        Check(!r.Read()&&!r.NextResult(),"Ambiguous component batch fixture seed.");
-        return result;
+        var result=new ComponentBatchSeed(L(0),L(1),L(2),L(3),L(4),L(5),L(6),L(7),[]);
+        Check(!r.Read()&&r.NextResult()&&r.FieldCount==1,"Missing exact additional component IDs.");
+        var extra=new List<long>();
+        while(r.Read()) extra.Add(L(0));
+        Check(!r.NextResult()&&extra.Count==additional&&extra.All(id=>id>0&&id!=result.A&&id!=result.B&&id!=result.Peer&&id!=result.Absent)
+            &&extra.Distinct().Count()==additional,"Ambiguous additional component fixture.");
+        return result with {Additional=extra.ToArray()};
     }
 
     private static void CompanyFirstBatchCheck(string cs, string nonce, SqlSupplierChoice choice,CompanySeed seed)
@@ -534,7 +554,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         InitializeHeading(companyHeading,company,"company");
         InitializeHeading(ordinaryHeading,null,"ordinary");
         if(seed.ComponentBatch is { } components)
-            Console.WriteLine($"PASS ordinary component batch supplier fixture doc={components.Doc} roots={components.A},{components.B} peer={components.Peer} absent={components.Absent} linked_doc={components.LinkedDoc} linked_rows={components.LinkedA},{components.LinkedB}");
+            Console.WriteLine($"PASS ordinary component batch supplier fixture doc={components.Doc} roots={string.Join(",",new[]{components.A,components.B}.Concat(components.Additional).Order())} peer={components.Peer} absent={components.Absent} linked_doc={components.LinkedDoc} linked_rows={components.LinkedA},{components.LinkedB}");
         if(newNameHeading is { } fresh)
         {
             var originals=Snapshot((c,tx,ct)=>SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,fresh.Doc,

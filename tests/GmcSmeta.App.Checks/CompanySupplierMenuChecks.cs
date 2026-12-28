@@ -38,6 +38,9 @@ internal static class CompanySupplierMenuChecks
             var document=int.Parse(Env("GMC_COMPANY_SUPPLIER_DOCUMENT"));
             var ids=Env("GMC_COMPANY_SUPPLIER_ROWS").Split(',').Select(long.Parse).Order().ToArray();
             bool components=Environment.GetEnvironmentVariable("GMC_MATERIAL_COMPONENT_SUPPLIER_BATCH")=="1";
+            bool largeComponents=Environment.GetEnvironmentVariable("GMC_MATERIAL_COMPONENT_SUPPLIER_LARGE_BATCH")=="1";
+            Need(!largeComponents||components,"large component profile requires the ordinary component fixture");
+            var targetCount=largeComponents?33:2;
             bool existing=components||Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_EXISTING")=="1";
             bool newName=Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_NEW_NAME")=="1";
             bool mixed=Environment.GetEnvironmentVariable("GMC_COMPANY_SUPPLIER_MIXED")=="1";
@@ -47,7 +50,8 @@ internal static class CompanySupplierMenuChecks
             Need(!components||!heading&&!newName&&!mixed,"component batch is a separate explicit direct-child selection");
             Need(!mixed||ordinary&&!newName&&!existing,"mixed fixture is only the ordinary explicit mixed pair");
             Need(!newName || !ordinary && !existing,"new-name fixture requires fresh absent company roots through heading");
-            Need(ids.Length==2 && ids.Distinct().Count()==2 && ids.All(id=>id>0),"exact independent pair required");
+            Need(ids.Length==targetCount && ids.Distinct().Count()==targetCount && ids.All(id=>id>0),
+                "exact independent selected IDs required");
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection,nonce);
             using var guard=SqlStrictMetaRevGuard.BeginOwned(connection,nonce);
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -56,7 +60,8 @@ internal static class CompanySupplierMenuChecks
                 &&!d.Locked&&!d.IsStage&&!d.StageRest&&d.BaseContractId is null &&
                 (!newName || d.Name=="S1 company new name supplier KP "+nonce) &&
                 (!mixed || d.Name=="S1 ordinary mixed heading supplier KP "+nonce) &&
-                (!components || d.Name=="S1 ordinary component supplier KP "+nonce&&d.LegalIdentity?.AgreementId is null)),
+                (!components || d.Name==(largeComponents?"S1 ordinary large component supplier KP ":"S1 ordinary component supplier KP ")+nonce&&
+                    d.LegalIdentity?.AgreementId is null)),
                 "exact standalone unsigned owner KP");
             DemoMode.ConfigureOwnedProcess(lease);
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(Path.GetTempPath(),"gmc-company-supplier-"+Guid.NewGuid().ToString("N"));
@@ -100,7 +105,7 @@ internal static class CompanySupplierMenuChecks
                 Program.PumpUntil(()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&
                     M(page,"HasNestedCacheActivity") is false,"direct component view idle");
                 ChooseGrouping(page,"Развернуть всё");
-                Program.PumpUntil(()=>VisibleComponents(grid).Length==4,"actual direct component rows expanded");
+                Program.PumpUntil(()=>VisibleComponents(grid).Length==targetCount+2,"actual direct component rows expanded");
             }
             var selected=Rows();
             var header=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.IsSystemHeader&&r.SystemId==selected[0].SystemId);
@@ -193,6 +198,7 @@ internal static class CompanySupplierMenuChecks
             var before=Native("baseline");
             Console.WriteLine("PHASE baseline: journal counters read start");
             var baseline=Journal();
+            if(components)Need(baseline.OwnApplied==0,"fresh component history session required");
             Console.WriteLine($"PHASE baseline: journal={baseline.Total} own={baseline.OwnApplied}");
             var last=baseline;
             void AwaitOwnReceipt(int step,string phase)
@@ -249,13 +255,15 @@ internal static class CompanySupplierMenuChecks
                 "the unselected native peer must also have existing procurement/supplier");
             if(components)
             {
-                Need(before.Count==6&&ids.Select(id=>before[id].Name).ToHashSet().SetEquals(
-                    ["S1 supplier component A","S1 supplier component B"])&&
+                string[] expectedNames=["S1 supplier component A","S1 supplier component B",
+                    ..Enumerable.Range(1,targetCount-2).Select(i=>$"S1 supplier component extra {i:D2}")];
+                Need(before.Count==targetCount+4&&ids.Select(id=>before[id].Name).ToHashSet().SetEquals(expectedNames)&&
                     ids.All(id=>before[id] is {Procurement:>0,Supplier:>0,ParentId:>0,Fact:null,Source:"buy",Stage:"plan"})&&
-                    before[ids[0]].Supplier==before[ids[1]].Supplier&&before[ids[0]].ParentId!=before[ids[1]].ParentId&&
+                    ids.Select(id=>before[id].Procurement).Distinct().Count()==targetCount&&
+                    ids.Select(id=>before[id].Supplier).Distinct().Count()==1&&ids.Select(id=>before[id].ParentId).Distinct().Count()==2&&
                     before.Values.Single(r=>r.Name=="S1 supplier component peer") is {Procurement:>0,Supplier:>0,ParentId:>0,Note:"unchanged peer cost note"}&&
                     before.Values.Single(r=>r.Name=="S1 absent supplier component") is {Procurement:null,ParentId:>0},
-                    "exact two existing components under different parents, retained peer and absent child");
+                    "exact existing components under different parents, retained peer and absent child");
                 var absent=grid.Items.OfType<EstimateView.MaterialsRow>().Single(row=>row.PositionId==
                     before.Single(p=>p.Value.Name=="S1 absent supplier component").Key&&row.IsSub);
                 var root=grid.Items.OfType<EstimateView.MaterialsRow>().Single(row=>row.PositionId==
@@ -264,18 +272,23 @@ internal static class CompanySupplierMenuChecks
                 Need(Menu([selected[0],root]) is not {IsEnabled:true},"mixed root/component assignment enabled");
                 Need(Menu([header,selected[0],absent]) is not {IsEnabled:true},"heading hid an unproved component");
                 Need(Menu([header,selected[0],root]) is not {IsEnabled:true},"heading hid a mixed physical selection");
-                Need(Menu(selected) is {IsEnabled:true},"exact physical component pair not offered");
-                Need(Menu([header,..selected]) is {IsEnabled:true},"decorative heading hid exact component pair");
+                if(largeComponents)
+                {
+                    Need(Menu([header,..selected,absent]) is not {IsEnabled:true},"large selection silently narrowed away absent component");
+                    Need(Menu([header,..selected,root]) is not {IsEnabled:true},"large selection silently narrowed away root");
+                }
+                Need(Menu(selected) is {IsEnabled:true},"exact physical component batch not offered");
+                Need(Menu([header,..selected]) is {IsEnabled:true},"decorative heading hid exact component batch");
                 ChooseGrouping(page,"По поставщику");
                 Program.PumpUntil(()=>M(page,"_materialsMode") is "sup"&&Idle(),"supplier grouped Materials view");
                 var grouped=VisibleComponents(grid).Where(row=>ids.Contains(row.PositionId)).ToArray();
-                if(grouped.Length==2)Need(Menu(grouped) is not {IsEnabled:true},"grouped component batch assignment enabled");
+                if(grouped.Length==targetCount)Need(Menu(grouped) is not {IsEnabled:true},"grouped component batch assignment enabled");
                 // The normal grouped view omits direct child rows; don't
                 // synthesize a selection of invisible physical components.
                 ChooseGrouping(page,"Как в КП (по системам)");
                 Program.PumpUntil(()=>M(page,"_materialsMode") is "kp"&&Idle(),"return to document order");
                 ChooseGrouping(page,"Развернуть всё");
-                Program.PumpUntil(()=>VisibleComponents(grid).Length==4,"exact component rows restored");
+                Program.PumpUntil(()=>VisibleComponents(grid).Length==targetCount+2,"exact component rows restored");
                 selected=Rows();
                 header=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.IsSystemHeader&&r.SystemId==selected[0].SystemId);
                 CloseMenu();
@@ -314,8 +327,8 @@ internal static class CompanySupplierMenuChecks
                     "directory must retain all old IDs/names and exactly one new supplier");
             }
             var command=Menu(existing&&!heading&&!components?selected:[header,..selected]);
-            Need(command is {IsEnabled:true}&&command.Header?.ToString()?.Contains("(2)",StringComparison.Ordinal)==true,
-                components?"exact two-component assignment menu not offered":"exact two-root menu not offered");
+            Need(command is {IsEnabled:true}&&command.Header?.ToString()?.Contains($"({targetCount})",StringComparison.Ordinal)==true,
+                components?"exact component assignment menu count not offered":"exact two-root menu not offered");
             grid.Dispatcher.BeginInvoke(new Action(()=>{
                 var prompt=Application.Current.Windows.OfType<PromptDialog>().Single();
                 ((TextBox)M(prompt,"Box")!).Text=requestedName;prompt.DialogResult=true;
@@ -375,6 +388,31 @@ internal static class CompanySupplierMenuChecks
                 AwaitOwnReceipt(4,"component final undo");
                 Need(Native("component final undo").SequenceEqual(before)&&DirectorySnapshot("component final undo").SequenceEqual(directoryBefore!),
                     "component final Undo did not restore the isolated fixture");
+                // Every committed operation must address the complete exact
+                // physical supplier set, not just the visible rows or the
+                // first chunk. Unchanged source is not an invalidation.
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
+                using(var evidence=new SqlCommand("""
+                    SELECT operation_id,request_hash,notification FROM dbo.gmc_write_operations
+                    WHERE client_session_id=@session AND outcome=1 ORDER BY created_at,operation_id;
+                    """,conn){CommandTimeout=ReadTimeoutSeconds})
+                {
+                    evidence.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=session;
+                    var expectedTargets=ids.Select(id=>new SqlWriteTarget(SqlWriteEntity.Procurement,
+                        before[id].Procurement!.Value,"supplier_id")).ToHashSet();
+                    using var reader=evidence.ExecuteReader();
+                    var operations=new HashSet<Guid>();
+                    while(reader.Read())
+                    {
+                        var operation=reader.GetGuid(0);
+                        Need(operations.Count<4&&operations.Add(operation),"unexpected component operation");
+                        var notification=SqlWriteNotificationCodec.Decode(reader.GetFieldValue<byte[]>(2),
+                            operation,session,epoch,Convert.ToHexString(reader.GetFieldValue<byte[]>(1)),0);
+                        Need(notification.Targets.Count==targetCount&&expectedTargets.SetEquals(notification.Targets),
+                            "component receipt omitted a selected target or wrote an unrelated field");
+                    }
+                    Need(operations.Count==4&&!reader.NextResult(),"missing exact component notifications");
+                }
                 // Negative linked boundary in a distinctly named, unused
                 // native KP with its own separate ordinary base, not the
                 // previously edited standalone owner.
@@ -411,7 +449,7 @@ internal static class CompanySupplierMenuChecks
                 Need(Native("linked unchanged",linked.Id).SequenceEqual(linkedBefore)&&Journal()==last,
                     "negative linked menu changed a native row or acquired a receipt");
                 Need(!File.Exists(guard.ReportPath),"strict meta.rev blocked");
-                Console.WriteLine($"PASS ordinary material component supplier WPF explicit pair: different parents, known supplier, two retained procurement IDs, untouched peer, own Undo/Redo/Undo, decorative heading allowed, root/absence/group/link exclusions, journal={baseline.Total}->{last.Total}");
+                Console.WriteLine($"PASS ordinary material component supplier WPF explicit batch: {targetCount} retained procurement IDs under different parents, known supplier, untouched peer, own Undo/Redo/Undo, decorative heading allowed, root/absence/group/link exclusions, journal={baseline.Total}->{last.Total}");
                 return 0;
             }
             if(mixed)
