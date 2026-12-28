@@ -28,14 +28,31 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("if (mixed && _materialsMode != \"kp\") return false;", selector);
         Assert.Contains("FitsCreationScope(0, ids.Length, companyOwner: true)", selector);
         Assert.Contains("absent.MaterialCompanyId is null || companyBatch && _doc?.CompanyId == absent.MaterialCompanyId", supplier);
-        Assert.Contains("if (companyFirst && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) return;", supplier);
+        var offer = supplier[supplier.IndexOf("private SupplierNameOffer MaterialsSupplierNameOffer(", StringComparison.Ordinal)..
+            supplier.IndexOf("private SqlWritePreparedCommand? PrepareSupplierNameOffer(", StringComparison.Ordinal)];
+        Assert.Contains("firstBatch?.Any(absence => absence.MaterialCompanyId is not null) == true", offer);
+        Assert.Contains("if (companyFirst && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids)) firstBatch = null;", offer);
+        Assert.Contains("return new(first, groupKey, mixed, groupKeys, firstBatch, existing, existingComponent);", offer);
         var writer = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlMaterialSupplierCreateCommand.cs"));
         Assert.Contains("companyBatch && !FitsCreationScope(0, targets.Length, companyOwner: true)", writer);
         Assert.Contains("row.MaterialCompanyId != first.MaterialCompanyId", writer);
         Assert.Contains("RequireOriginal(nonce, target, companyBatch: companyBatch,", writer);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(targets, sameGroups)", writer);
-        Assert.Contains("if (companyFirst && !known && basis.Directory!.Any", supplier);
-        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch", supplier);
+        var prepare = supplier[supplier.IndexOf("private SqlWritePreparedCommand? PrepareSupplierNameOffer(", StringComparison.Ordinal)..
+            supplier.IndexOf("private long[]? ScopedInlineMaterialSupplierTargets(", StringComparison.Ordinal)];
+        Assert.Contains("if (!resolved && directory.Any(s => string.Equals(s.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))", prepare);
+        Assert.Contains("throw new SqlWriteDependencyException", prepare);
+        Assert.Contains("if (first.MaterialCompanyId is not null && !ScopedMaterialsCompanyFirstBatch(basis, selection, ids))", prepare);
+        Assert.Contains("var (first, group, mixed, groups, batch, existing, component) = offer;", prepare);
+        Assert.Contains("else if (batch is not null)", prepare);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, batch, input, operation, _scopedSession, group, groups)", prepare);
+        Assert.Contains("var offer = MaterialsSupplierNameOffer(basis, selection, ids);", supplier);
+        Assert.Contains("PrepareSupplierNameOffer(writeNonce, basis, selection, ids, offer, dialog.Value)", supplier);
+        // An invalid company offer cannot fall back to creating an absent
+        // procurement through the existing-field adapter.
+        var existingWriter = supplier[supplier.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialSupplier(", StringComparison.Ordinal)..];
+        Assert.Contains("if (ids.Any(id => !basis.Originals.ContainsKey(id)))", existingWriter);
+        Assert.Contains("throw new SqlWriteDependencyException(ids.Any(basis.Absent.ContainsKey)", existingWriter);
         Assert.Contains("companySupplierBatch: companyBatch", view);
         Assert.Contains("if (companyBatch) rows = physicalRows", view);
         Assert.Contains("MenuSelectionCurrent()", supplier);
@@ -310,10 +327,14 @@ public sealed class MaterialsSupplierActionSourceTests
         var retry = settle[settle.IndexOf("if (retrySettled)", StringComparison.Ordinal)..];
         Assert.Contains("_materialsSupplierPublication = null;", retry);
         Assert.Contains("ClearScopedEstimateHistory();", retry);
-        var apply = feed.IndexOf("MaterialsRebuild(preserveRows: true)", StringComparison.Ordinal);
+        var apply = feed.IndexOf("MaterialsRebuild(preserveRows: true,preferAddressedGroupPatch:preferAddressedGroupPatch)", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
         var recheck = feed.IndexOf("if (!PublicationCurrent()) return;", apply, StringComparison.Ordinal);
-        var unlock = feed.IndexOf("_materialsSupplierPublication = null", recheck, StringComparison.Ordinal);
-        Assert.True(apply >= 0 && apply < recheck && recheck < unlock);
+        Assert.True(apply < recheck);
+        var evidence = feed.IndexOf("PublishScopedMaterialsEvidence(scoped);", recheck, StringComparison.Ordinal);
+        Assert.True(recheck < evidence);
+        var unlock = feed.IndexOf("_materialsSupplierPublication = null", evidence, StringComparison.Ordinal);
+        Assert.True(evidence < unlock);
         Assert.Contains("if (!supplierMatches || scoped.HistoryLost)", feed);
     }
 
@@ -832,8 +853,16 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys)", groups);
         Assert.Contains("selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true,", groups);
         Assert.Contains("companyBatch: companyGroup) is not null)", groups);
-        Assert.Contains("CreateBatch(nonce, firstBatch, choice!, operation, _scopedSession, groupKey, groupKeys)", owned);
-        Assert.Contains("CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey, groupKeys)", owned);
+        var prepare = owned[owned.IndexOf("private SqlWritePreparedCommand? PrepareSupplierNameOffer(", StringComparison.Ordinal)..
+            owned.IndexOf("private long[]? ScopedInlineMaterialSupplierTargets(", StringComparison.Ordinal)];
+        Assert.Contains("var resolved = SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice);", prepare);
+        Assert.Contains("else if (batch is not null)", prepare);
+        Assert.Contains("CreateBatch(nonce, batch, choice, operation, _scopedSession, group, groups)", prepare);
+        Assert.Contains("CreateBatchByName(nonce, batch, input, operation, _scopedSession, group, groups)", prepare);
+        Assert.Contains("return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);", prepare);
+        Assert.Contains("var offer = MaterialsSupplierNameOffer(basis, selection, ids);", owned);
+        Assert.Contains("PrepareSupplierNameOffer(writeNonce, basis, selection, ids, offer, dialog.Value)", owned);
+        Assert.Contains("PrepareSupplierNameOffer(nonce, basis, [inlineRow], ids, MaterialsSupplierNameOffer(basis, [inlineRow], ids), input)", owned);
         Assert.Contains("var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&", owned);
         Assert.Contains("ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&", owned);
         Assert.Contains("(groupKeys is not null || groupKey.HasValue || selection.All(row => !row.IsGroup && !row.IsSub)) &&", owned);

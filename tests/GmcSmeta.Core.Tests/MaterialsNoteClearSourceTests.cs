@@ -131,7 +131,8 @@ public sealed class MaterialsNoteClearSourceTests
         var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Contains("materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null", materials);
         Assert.Contains("row.IsWork && field is not (\"cost_note\" or \"supplier\")", materials);
-        Assert.Contains("if (field == \"supplier\") return ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);", materials);
+        Assert.Contains("if (field == \"supplier\") return inline ? ScopedInlineMaterialSupplierTargets(row, cursor)", materials);
+        Assert.Contains(": ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);", materials);
         var supplier = Read("src/GmcSmeta.App/EstimateView.Materials.Supplier.cs");
         Assert.Contains("(!source.Work || source.ParentId is null) && !source.IsAreaSummary", supplier);
         Assert.Contains("original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch", supplier);
@@ -165,8 +166,13 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("EstimateScalarOnly: false, ComponentNumeric: false, ParentId: null, StageSourceId: null, NoteOwner: null", original);
         Assert.Contains("!change.After.Equals(after.OriginalNote)", adapter);
         var terminal = adapter[adapter.IndexOf("internal void VerifyTerminalMaterialNote", StringComparison.Ordinal)..];
-        Assert.Contains("SqlPlainPositionRead.ReadSchema32Notes(connection, transaction", terminal);
-        Assert.Contains("DisplayGroup?.RequireCurrent(connection, transaction)", terminal);
+        // The atomic terminal proof now bounds each read, not the operation.
+        Assert.Contains("originals.Select(o=>(o.ContractId,o.PositionId)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", terminal);
+        Assert.Contains("SqlPlainPositionRead.ReadSchema32Notes(connection,transaction,packet,budget:budget,", terminal);
+        Assert.Contains(".ToDictionary(o=>(o.PositionId,o.Field))", terminal);
+        Assert.Contains("MatchesMaterialNoteReadback(intent,receipt,current)", terminal);
+        Assert.True(terminal.IndexOf("MatchesMaterialNoteReadback(intent,receipt,current)", StringComparison.Ordinal) <
+            terminal.IndexOf("DisplayGroup?.RequireCurrent(connection, transaction)", StringComparison.Ordinal));
         var executor = Read("src/GmcSmeta.Core/Db/SqlWriteExecutor.cs");
         var journal = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
         var verify = executor.IndexOf("materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);", journal, StringComparison.Ordinal);
@@ -234,7 +240,9 @@ public sealed class MaterialsNoteClearSourceTests
         var baseline = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs");
         Assert.Contains("Field == \"cost_note\" && owner.Locked", baseline);
         var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");
-        Assert.Contains("field: field, estimateScalarOnly: originals[0].EstimateScalarOnly", adapter);
+        var terminal = adapter[adapter.IndexOf("internal void VerifyTerminalMaterialNote", StringComparison.Ordinal)..];
+        Assert.Contains("field:field,estimateScalarOnly:originals[0].EstimateScalarOnly,", terminal);
+        Assert.Contains("MatchesMaterialNoteReadback(intent,receipt,current)", terminal);
         Assert.Contains("field == \"cost_note\" && displayGroup.IsOwnedMaterials", adapter);
     }
 
