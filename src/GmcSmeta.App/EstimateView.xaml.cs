@@ -1281,7 +1281,7 @@ public partial class EstimateView : UserControl
                     else TotalsFooterPanel.Visibility=Visibility.Collapsed;
                 }
             }
-            else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint();
+            else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint(observedCrossMove:true);
             return; // unproved destination stays covered until authoritative publication
         }
         if(PassiveFinancialCovered(mode))return;

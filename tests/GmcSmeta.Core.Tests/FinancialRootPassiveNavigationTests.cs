@@ -127,6 +127,50 @@ public sealed class FinancialRootPassiveNavigationTests
     }
 
     [Fact]
+    public void OnlyObservedCoveredWarmMoveCanPromoteTheSamePendingFirstRootKickoff()
+    {
+        // Source fences; real WPF scheduling, held native SQL and own Undo
+        // are exercised on a fresh two-branch cross fixture separately.
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        var nav=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var queue=AppResourceSource.ReadSource("EstimateView.CompanyQuantityQueue.cs");
+        var burst=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        var capture=queue[queue.IndexOf("var precedingPreparation=burst.Preparation;",StringComparison.Ordinal)..
+            queue.IndexOf("async Task Prepare(Task prior)",StringComparison.Ordinal)];
+        foreach(var fence in new[]{"heldBurst is null && _isKp && financialRoot && !nonMoney && mode==\"estimate\"",
+            "field is (\"qty\" or \"price\")", "Previous:null,PendingLabel:null,Label:null,PriceFormulaKey:false",
+            "ReferenceEquals(first,ticket)", "precedingPreparation.IsCompletedSuccessfully",
+            "ReferenceEquals(burst,_scopedCellBurst) && kickoff.Status==DispatcherOperationStatus.Pending",
+            "FinancialRootKickoff=new(ticket,burst.Preparation,kickoff)"}) Assert.Contains(fence,capture);
+        Assert.Contains("kickoff=Dispatcher.InvokeAsync(work,DispatcherPriority.Background);",burst);
+        Assert.Contains("return kickoff.Task.Unwrap();",burst);
+        Assert.Contains("PostCompanyBurstWork(()=>CollectScopedCellReceiptsAsync(burst,queue,afterInput:true))",burst);
+        var promote=roots[roots.IndexOf("private void PromotePendingFinancialRootKickoff(",StringComparison.Ordinal)..
+            roots.IndexOf("private bool TryStartFinancialRootCrossPaint(",StringComparison.Ordinal)];
+        foreach(var fence in new[]{"Active:false,Sealed:false,TargetWriterOwner:null", "!PassiveFinancialCovered(cross.Target.Mode)",
+            "!ReferenceEquals(burst,_scopedCellBurst) || burst.Accepted.Count!=0", "!ReferenceEquals(kickoff.Ticket,ticket)",
+            "!ReferenceEquals(kickoff.Tail,burst.Preparation)", "!ReferenceEquals(kickoff.Operation.Dispatcher,Dispatcher)",
+            "kickoff.Operation.Status!=DispatcherOperationStatus.Pending || kickoff.Operation.Priority!=DispatcherPriority.Background",
+            "kickoff.Operation.Priority=DispatcherPriority.Input"}) Assert.Contains(fence,promote);
+        foreach(var notAllowed in new[]{"InvokeAsync(","BeginInvoke(","Task.Run(",".Wait(",".Abort(","cross.Active=true","HideFinancialRootPassiveCover("})
+            Assert.DoesNotContain(notAllowed,promote);
+        var start=roots[roots.IndexOf("private bool TryStartFinancialRootCrossPaint(",StringComparison.Ordinal)..
+            roots.IndexOf("private void CrossFinancialRootPaintReady(",StringComparison.Ordinal)];
+        Assert.Contains("!cross.Current",start);
+        Assert.Contains("!prior.Before.Sale.Formulas.Equals(prior.After.Sale.Formulas))return false",start);
+        Assert.Contains("if(observedCrossMove && cross.Burst.Accepted.Count==0)PromotePendingFinancialRootKickoff(cross,prior);",start);
+        Assert.Contains("!series.OwnsCommand(command,basis.Original,prior.Position,prior.Field,prior)",start);
+        Assert.Contains("!PendingOrConfirmedPrice(first)",start);
+        Assert.Contains("TryStartFinancialRootCrossPaint();",queue);
+        Assert.Contains("burst.FinancialRootKickoff=null;",queue);
+        var apply=nav[nav.IndexOf("private void ApplyEstimateMode(string mode)",StringComparison.Ordinal)..
+            nav.IndexOf("// A passive sibling must never pretend",StringComparison.Ordinal)];
+        Assert.True(apply.LastIndexOf("passiveFinish?.Invoke();",StringComparison.Ordinal)<
+            apply.IndexOf("TryStartFinancialRootCrossPaint(observedCrossMove:true);",StringComparison.Ordinal));
+        Assert.Contains("else if(_financialRootPassive?.Sealed!=true)TryStartFinancialRootCrossPaint(observedCrossMove:true);",apply);
+    }
+
+    [Fact]
     public void WarmProofReuseRequiresTheSameImmutableFirstTicketAndLiveTargetOwner()
     {
         var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");

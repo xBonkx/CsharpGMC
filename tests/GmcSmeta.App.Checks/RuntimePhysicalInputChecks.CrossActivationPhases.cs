@@ -23,6 +23,12 @@ internal static partial class RuntimePhysicalInputChecks
         private readonly TaskEdge sourcePreparation,parentProjection;
         private readonly long financialCrossEdgeSequence;
         private readonly bool financialCrossEdgeTrace;
+        private readonly DispatcherOperation? sourceKickoff;
+        private readonly bool exactKickoffPinned;
+        private readonly DispatcherPriority? kickoffPriorityBefore;
+        private readonly DispatcherOperationStatus? kickoffStatusBefore;
+        private DispatcherPriority? kickoffPriorityAfterSelect;
+        private DispatcherOperationStatus? kickoffStatusAfterSelect;
         private readonly ScrollViewer? viewport;
         private readonly ScrollChangedEventHandler scroll;
         private Action? nextInput;
@@ -49,8 +55,18 @@ internal static partial class RuntimePhysicalInputChecks
             dispatcher=new(grid.Dispatcher,cpu:true);dispatcher.Prepare(activationWait);dispatcher.Prepare(inputWait);
             sourcePreparation=new(Member(burst,"Preparation") as Task);
             financialCrossEdgeTrace=Environment.GetEnvironmentVariable(TvinsCrossEdgeTraceFlag)=="1";
-            if(financialCrossEdgeTrace && Member(burst,"FinancialCrossEdgeSequence") is long sequence)
-                financialCrossEdgeSequence=sequence;
+            if(financialCrossEdgeTrace)
+            {
+                if(Member(burst,"FinancialCrossEdgeSequence") is long sequence)financialCrossEdgeSequence=sequence;
+                if(Member(burst,"FinancialRootKickoff") is {} kickoff && Member(kickoff,"Operation") is DispatcherOperation operation)
+                {
+                    sourceKickoff=operation;
+                    exactKickoffPinned=ReferenceEquals(Member(kickoff,"Tail"),Member(burst,"Preparation")) &&
+                        ReferenceEquals(operation.Dispatcher,grid.Dispatcher);
+                    kickoffPriorityBefore=operation.Priority;
+                    kickoffStatusBefore=operation.Status;
+                }
+            }
             parentProjection=new(Member(burst,"FinancialParentProof") is {} proof?Member(proof,"Projection") as Task:null);
             viewport=GridViewportOffsets.FindScrollViewer(grid);scroll=Scroll;
             panel.IsEnabledChanged+=Enabled;panel.IsVisibleChanged+=Visible;
@@ -126,6 +142,10 @@ internal static partial class RuntimePhysicalInputChecks
             nextInput=input;
             Started=Stopwatch.GetTimestamp();clock.Start();
             select();selectReturn=Stopwatch.GetTimestamp();selectCompleted=true;
+            // Observe the SAME already posted dispatcher operation only. No
+            // operation is posted/promoted/aborted by the diagnostic itself.
+            if(sourceKickoff is not null)
+            {kickoffPriorityAfterSelect=sourceKickoff.Priority;kickoffStatusAfterSelect=sourceKickoff.Status;}
             if(ready==0&&!finished){dispatcher.Begin(activationWait,selectReturn);waitingActivation=true;}
             // Single deadline, not a readiness poll. A missing actual enable
             // edge remains a failed measurement and never attempts input.
@@ -159,7 +179,13 @@ internal static partial class RuntimePhysicalInputChecks
                 $"disable_edges={disabledEdges} enable_edges={enabledEdges} visible_edges={visibleEdges} layout_before_ready={layoutBefore} layout_ready_to_input={layoutToInput} layout_during_input={layoutDuringInput} "+
                 $"size_changes={sizeChanges} current_cell_changes={currentCellChanges} selection_changes={selectionChanges} scroll_changes={scrollChanges} scroll_distance={scrollDistance:F2}");
             if(financialCrossEdgeTrace)
+            {
                 Console.WriteLine($"PHYSICAL_CROSS_QPC target={target} sequence={financialCrossEdgeSequence} frequency={Stopwatch.Frequency} request_tick={Started} select_return_tick={selectReturn} enabled_edge_tick={ready} input_post_tick={post} input_dispatch_tick={dispatch} diagnostic_sequence_present={financialCrossEdgeSequence>0}");
+                var expected=exactKickoffPinned && kickoffPriorityBefore==DispatcherPriority.Background && kickoffStatusBefore==DispatcherOperationStatus.Pending;
+                var result=!expected?"not_exercised":kickoffPriorityAfterSelect==DispatcherPriority.Input?"promoted_same_operation":
+                    kickoffStatusAfterSelect==DispatcherOperationStatus.Pending?"pending_not_promoted":"started_or_finished_during_selection";
+                Console.WriteLine($"PHYSICAL_CROSS_PROMOTION target={target} sequence={financialCrossEdgeSequence} exact_pin={exactKickoffPinned} before={kickoffPriorityBefore?.ToString()??"none"}/{kickoffStatusBefore?.ToString()??"none"} after_select={kickoffPriorityAfterSelect?.ToString()??"none"}/{kickoffStatusAfterSelect?.ToString()??"none"} outcome={result}");
+            }
             Console.WriteLine($"PHYSICAL_CROSS_DISPATCHER target={target} select_return_to_cover_ready={Wait(activationWait)} activation_ui_cpu_ms={activationWait.WaitCpuMs:F2} activation_ui_cycles={activationWait.WaitCpuCycles?.ToString()??"unavailable"} "+
                 $"enabled_edge_to_input={Wait(inputWait)} input_ui_cpu_ms={inputWait.WaitCpuMs:F2} input_ui_cycles={inputWait.WaitCpuCycles?.ToString()??"unavailable"}");
             if(sample.EditorPhases is {} editor)Console.WriteLine($"PHYSICAL_CROSS_EDITOR_PHASE target={target} "+

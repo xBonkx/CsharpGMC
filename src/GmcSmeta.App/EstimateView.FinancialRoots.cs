@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
@@ -1005,15 +1006,42 @@ public partial class EstimateView
          row is SummaryRow summary && mode=="summary" && summary.PositionId==ticket.Position &&
             summary.MemberIds is [var member] && member==ticket.Position);
 
-    private bool TryStartFinancialRootCrossPaint()
+    // Called only after the actual passive visit and stale-data cover have
+    // been installed, and the same exact first-root proof below succeeded.
+    // Reprioritize the existing pending operation, never invoke work here.
+    private void PromotePendingFinancialRootKickoff(PassiveFinancialRoot cross,FinancialReservation ticket)
+    {
+        var burst=cross.Burst;
+        if(cross is not {Active:false,Sealed:false,TargetWriterOwner:null} ||
+            cross.Target.Mode is not ("materials" or "summary") || !PassiveFinancialCovered(cross.Target.Mode) ||
+            !ReferenceEquals(burst,_scopedCellBurst) || burst.Accepted.Count!=0 ||
+            burst.FinancialRootKickoff is not {} kickoff || !ReferenceEquals(kickoff.Ticket,ticket) ||
+            !ReferenceEquals(kickoff.Tail,burst.Preparation) || !Dispatcher.CheckAccess() ||
+            !ReferenceEquals(kickoff.Operation.Dispatcher,Dispatcher) ||
+            kickoff.Operation.Status!=DispatcherOperationStatus.Pending || kickoff.Operation.Priority!=DispatcherPriority.Background)return;
+        FinancialCrossEdgeMark(burst.FinancialCrossEdgeSequence,"live_ui_cross_edge_priority_promote_requested");
+        try { kickoff.Operation.Priority=DispatcherPriority.Input; }
+        catch(InvalidOperationException ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        FinancialCrossEdgeMark(burst.FinancialCrossEdgeSequence,kickoff.Operation.Priority==DispatcherPriority.Input?
+            "live_ui_cross_edge_priority_promoted_input":"live_ui_cross_edge_priority_not_changed");
+        // The cover and normal writer/paint gates remain unchanged.
+    }
+
+    private bool TryStartFinancialRootCrossPaint(bool observedCrossMove=false)
     {
         if(_financialRootPassive is not {PaintAttempted:false,ColorNavigation:null,Target.Basis:{} targetBasis} cross || !cross.Current ||
             _visibleEstimateMode!=cross.Target.Mode || _refreshing || _reloadCancellation is not null ||
             cross.Burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
             cross.Burst.FinancialReservations is not [var prior] || prior.Field is not ("qty" or "price") ||
-            !prior.Before.Sale.Formulas.Equals(prior.After.Sale.Formulas) ||
-            cross.Burst.Accepted is not [var first] ||
-            first.Command.Adapter is not SqlFinancialGraphCommand command ||
+            !prior.Before.Sale.Formulas.Equals(prior.After.Sale.Formulas))return false;
+        if(cross.Burst.Accepted is not [var first])
+        {
+            // Only a completed observed navigation can request the earlier
+            // kickoff, never ordinary consecutive Enter or the receipt collector.
+            if(observedCrossMove && cross.Burst.Accepted.Count==0)PromotePendingFinancialRootKickoff(cross,prior);
+            return false;
+        }
+        if(first.Command.Adapter is not SqlFinancialGraphCommand command ||
             !series.OwnsCommand(command,basis.Original,prior.Position,prior.Field,prior) ||
             !PendingOrConfirmedPrice(first))return false;
         cross.Prefix=prior;

@@ -13,7 +13,7 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("ReferenceEquals(burst.FinancialRootBasis,financialRoot)",queue);
         Assert.Contains("!rows.Contains(id)",queue);
         Assert.Contains("burst.CompanyRows!.Add(id)",queue);
-        Assert.Contains("burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation))",queue);
+        Assert.Contains("burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation),out var kickoff)",queue);
         Assert.Contains("await previous.Completion",queue);
         // The normal native reservation is unchanged; only the sealed pending
         // label projection may be rebound after the actual first SQL receipt.
@@ -65,7 +65,8 @@ public sealed class FinancialRootFifoAdmissionTests
             "_scopedCellBurst = burst;",
             "burst.CompanyRows!.Add(id);",
             "var precedingPreparation=burst.Preparation;",
-            "burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation));",
+            "burst.Preparation = PostCompanyBurstWork(()=>Prepare(precedingPreparation),out var kickoff);",
+            "burst.FinancialRootKickoff=new(ticket,burst.Preparation,kickoff);" ,
             "StartCellBurst(burst,queue);",
             "async Task Prepare(Task prior)",
             "await prior;",
@@ -74,7 +75,9 @@ public sealed class FinancialRootFifoAdmissionTests
             "var prepared = await Task.Run(",
             "ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch)",
             "EnqueueScopedBurstInput(burst,id,field");
-        Assert.Contains("Dispatcher.InvokeAsync(work,DispatcherPriority.Background).Task.Unwrap()",burst);
+        Assert.Contains("kickoff=Dispatcher.InvokeAsync(work,DispatcherPriority.Background);",burst);
+        Assert.Contains("return kickoff.Task.Unwrap();",burst);
+        Assert.Contains("PostCompanyBurstWork(work,out _);",burst);
         Assert.DoesNotContain("await Task.Yield();",queue);
         Assert.Contains("if(!afterInput)await Task.Yield();",burst);
         var start=burst[burst.IndexOf("private void StartCellBurst(",StringComparison.Ordinal)..];
