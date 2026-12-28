@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using ClosedXML.Excel;
 using GmcSmeta.App;
@@ -28,8 +30,16 @@ internal static class RuntimeOwnedOrderInvoiceSheetChecks
     private static T Member<T>(object target,string name)=>(T)(target.GetType().GetField(name,Members)?.GetValue(target)
         ??target.GetType().GetProperty(name,Members)?.GetValue(target)??throw new InvalidOperationException("Missing "+name));
     private static object? Invoke(object target,string method,params object?[] args)=>target.GetType().GetMethod(method,Members)!.Invoke(target,args);
-    private static void Click(Button b)
-    { Need(b.IsEnabled&&b.IsVisible,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b)); }
+    private static void InvokeButton(Button b)
+    {
+        Need(b.IsEnabled&&b.IsVisible,"actual button unavailable");
+        // IsCancel uses Button.OnClick, not just a synthetic routed Click.
+        ((IInvokeProvider)new ButtonAutomationPeer(b).GetPattern(PatternInterface.Invoke)!).Invoke();
+    }
+    private static void Phase(string label)
+    { Console.WriteLine("ORDER_INVOICE_SHEET_PHASE "+label);Console.Out.Flush(); }
+    private static void StopReview(string reason)
+    { Console.Error.WriteLine("ORDER_INVOICE_SHEET review stopped: "+reason+"; no replay");Console.Error.Flush();Environment.Exit(3); }
     private static T Await<T>(Task<T> task,string label)
     { Program.PumpUntil(()=>task.IsCompleted,label);return task.GetAwaiter().GetResult(); }
 
@@ -214,20 +224,21 @@ internal static class RuntimeOwnedOrderInvoiceSheetChecks
             try{_=InitialPrepare(stale);throw new InvalidOperationException("stale reviewed peer sheet admitted");}
             catch(SqlWriteDependencyException){Console.WriteLine("ORDER_INVOICE_SHEET_REFUSED stale_peer confirmed_peer_receipt=true no_submission=true");}
             Need(NativeState(true)==afterPeer,"stale prepare changed native state");
-            var before=NativeState();
+            var before=NativeState();Phase("peer_refusal_exact_J1_before_fresh_lease");
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs,nonce,epoch,default).GetAwaiter().GetResult();
             Need(lease.Documents.Any(d=>d.Id==document&&d.ObjectId==owner&&d.Kind=="kp"&&d.CompanyId is null&&
                 d.Name=="S1 bulk order-invoice-sheet KP "+nonce&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived&&!d.Locked&&
                 d.BaseContractId is null&&d.LegalIdentity?.AgreementId is null),"exact ordinary owner");
+            Phase("fresh_owner_lease");
             DemoMode.ConfigureOwnedProcess(lease);
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(Path.GetTempPath(),"order-invoice-sheet-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
-            app=Program.CreateApplication();GridEditInteraction.Install();
+            app=Program.CreateApplication();GridEditInteraction.Install();Phase("application_created");
             window=new ProcurementWindow(cs,document,"S01 exact order invoice sheet",lease.Nonce,lease.Cursor,reportObjectId:checked((int)owner),
                 scopedReportOwner:()=>lease.Cursor){ShowActivated=true,ShowInTaskbar=false,WindowState=WindowState.Normal,Width=1250,Height=820};
             var pane=(ProcurementPane)((ContentControl)window.FindName("InlinePaneHost")).Content;window.Show();
             bool Ready()=>pane.IsLoaded&&pane.IsVisible&&pane.IsEnabled&&!pane.HasPendingScopedBuyOutcome&&Member<bool>(pane,"ScopedBuyReportReady");
-            Program.PumpUntil(Ready,"complete exact procurement view");
+            Program.PumpUntil(Ready,"complete exact procurement view");Phase("actual_pane_ready");
             SqlServerProcurement.ScopedBuySnapshot Basis()=>Member<SqlServerProcurement.ScopedBuySnapshot>(pane,"_scopedBuySnapshot");
             SqlWriteFeedCursor Floor()=>Member<SqlWriteFeedCursor>(pane,"_scopedBuyHistoryCursor");
             var basis=Basis();var floor=Floor();var session=Member<Guid>(pane,"_scopedBuySession");
@@ -237,6 +248,7 @@ internal static class RuntimeOwnedOrderInvoiceSheetChecks
             var command=Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(cs,nonce,preview,Guid.NewGuid(),session,Guid.NewGuid()),"reviewed native command");
             ExactPlan(preview,command);
             Need(preview.Cursor.IsCompletedContinuationOf(floor)&&ReferenceEquals(basis,Basis())&&ReferenceEquals(floor,Floor()),"preview owner changed");
+            Phase("fresh_exact_review_prepared");
             string[] expectedLines=[
                 $"Строка 6, ID {pos[0]}: заказ \"{NewA}\"",
                 $"Строка 9, ID {pos[1]}: счёт \"{NewB}\"",
@@ -244,27 +256,44 @@ internal static class RuntimeOwnedOrderInvoiceSheetChecks
                 $"Строка 15, ID {pos[3]}: без изменений (\"S1-PEER-ORDER\")"];
             void Review(bool apply)
             {
-                bool? result=null;Exception? failure=null;
-                CostTabToolbarChecks.OpenModal<Window>(()=>result=(bool)Invoke(pane,"ConfirmOwnedInvoiceApply","S01 order invoice pair",preview,SqlProcurementField.OrderRef,true)!,
-                    dialog=>
-                    {
-                        Need(dialog.GetType()==typeof(Window)&&dialog.Owner==window&&dialog.Title=="Импорт заказов и счетов","unknown review modal; no response");
-                        try
+                bool? result=null;Exception? failure=null;int settled=0;
+                var action=apply?"apply":"cancel";
+                using var watchdog=new System.Threading.Timer(_=>
+                {
+                    if(Interlocked.CompareExchange(ref settled,1,0)==0)StopReview(action+" exact owned modal timed out");
+                },null,TimeSpan.FromSeconds(30),Timeout.InfiniteTimeSpan);
+                Phase("review_open_"+action);
+                try
+                {
+                    CostTabToolbarChecks.OpenModal<Window>(()=>result=(bool)Invoke(pane,"ConfirmOwnedInvoiceApply","S01 order invoice pair",preview,SqlProcurementField.OrderRef,true)!,
+                        dialog=>
                         {
-                            var text=CostTabToolbarChecks.Walk<TextBox>(dialog).Single(b=>b.IsReadOnly);
-                            Need(text.Text.Split(Environment.NewLine).SequenceEqual(expectedLines),"actual workbook review lines differ");
-                            var confirm=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Заполнить номера"));
-                            Need(confirm.IsEnabled&&!confirm.IsDefault,"explicit group confirmation required");
-                            Click(apply?confirm:CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Отмена")));
-                        }
-                        catch(Exception ex){failure=ex;dialog.DialogResult=false;}
-                    });
+                            if(dialog.GetType()!=typeof(Window)||dialog.Owner!=window||dialog.Title!="Импорт заказов и счетов")
+                            { StopReview("unknown review modal; no response");return; }
+                            try
+                            {
+                                var text=CostTabToolbarChecks.Walk<TextBox>(dialog).Single(b=>b.IsReadOnly);
+                                Need(text.Text.Split(Environment.NewLine).SequenceEqual(expectedLines),"actual workbook review lines differ");
+                                var confirm=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Заполнить номера"));
+                                var cancel=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Отмена")&&b.IsCancel);
+                                Need(confirm.IsEnabled&&!confirm.IsDefault&&cancel.IsEnabled&&!cancel.IsDefault,"explicit group confirmation required");
+                                Phase("review_exact_"+action);
+                                InvokeButton(apply?confirm:cancel);
+                                Phase("review_action_invoked_"+action);
+                            }
+                            catch(Exception ex){failure=ex;dialog.DialogResult=false;}
+                        });
+                    Phase("review_closed_"+action);
+                }
+                finally{Interlocked.Exchange(ref settled,1);}
                 if(failure is not null)throw new InvalidOperationException("actual reviewed dialog differs",failure);
                 Need(result==apply&&NativeState()==before&&Ready()&&ReferenceEquals(basis,Basis())&&ReferenceEquals(floor,Floor()),"review mutated or changed owner");
+                Phase("review_unchanged_"+action);
             }
-            Review(false);Review(true);
+            Review(false);Review(true);Phase("before_single_import_submission");
             Need(Invoke(pane,"SubmitScopedBuyPrepared",SqlWriteExecutor.Prepare(command.Intent,command),basis,0,null,false,false,null,null) is true,
                 "actual protected queue refused reviewed workbook");
+            Phase("import_admitted");
             IList History(bool undo)=>Member<IList>(pane,undo?"_scopedBuyUndo":"_scopedBuyRedo");
             var operations=new HashSet<Guid>();
             void Check(string label,int writes,bool applied)
