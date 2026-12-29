@@ -17,7 +17,7 @@ public partial class MainWindow
     private sealed record PendingKpCopy(KpCopyOrigin Origin, SqlKpCopyCommand Command,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false);
     private sealed record OwnKpCopyUndo(KpCopyOrigin Origin, int TargetId, SqlKpCopyCommand Command,
-        SqlWriteExecutionResult Receipt);
+        SqlWriteExecutionResult Receipt, Task<bool?> SchemaEligible);
 
     private bool HasKpCopyToSettle => _kpCopyBusy || _kpCopyPending is not null;
 
@@ -222,6 +222,7 @@ public partial class MainWindow
 
     internal bool CanOfferOwnedKpCopyUndo(DocRow doc) =>
         !HasKpCopyToSettle && _kpCopyUndo is { } own &&
+        (!own.SchemaEligible.IsCompletedSuccessfully || own.SchemaEligible.Result != false) &&
         own.TargetId == doc.Id && own.Origin.Folder.Id == doc.ObjectId &&
         KpCopyCapabilityCurrent(doc) && OrdinaryCopyKp(doc) && !doc.Locked &&
         KpCopyShellCurrent(own.Origin) && CurrentMode == NavigationMode.Kp &&
@@ -249,6 +250,27 @@ public partial class MainWindow
         _kpCopyBusy = true;
         try
         {
+            if (!OriginalCurrent()) return;
+            var eligible = await own.SchemaEligible;
+            if (!OriginalCurrent()) return;
+            if (eligible is null)
+            {
+                // A failed read-only preview is not a refusal or a lost copy receipt.
+                // Retry only once on this explicit Undo action, never a write.
+                own = own with
+                {
+                    SchemaEligible = ReadOwnedKpCopyUndoEligibilityAsync(own.Command, connection, own.Receipt, displayed)
+                };
+                _kpCopyUndo = own;
+                _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
+                eligible = await own.SchemaEligible;
+            }
+            if (!OriginalCurrent()) return;
+            if (eligible != true)
+            {
+                if (eligible is null) StatusText.Text = "Не удалось проверить возможность отмены. Повторите команду.";
+                return;
+            }
             if (!OriginalCurrent() || MessageBox.Show(this,
                     $"Отменить создание копии «{doc.NavigationName}»? Будет удалена только неизменённая копия. Исходное КП останется.",
                     "Отмена создания копии КП", MessageBoxButton.YesNo, MessageBoxImage.Question,
@@ -409,13 +431,39 @@ public partial class MainWindow
             if (_openDocumentId == target.Id && PageHost.Content is EstimateView editor &&
                 editor.ScopedNonce == route.Nonce && KpCopyShellCurrent(origin))
             {
-                if (read.UndoSchemaEligible)
-                    _kpCopyUndo = new(origin, target.Id, pending.Command, result);
-                else
-                    StatusText.Text = "Копия КП создана. Для этой базы автоматическая отмена недоступна.";
+                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,
+                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection, result, read.Cursor));
+                _kpCopyUndo = own;
+                _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
             }
         }
         else if (!_startupClosed) StatusText.Text = savedElsewhere;
+    }
+
+    private async Task<bool?> ReadOwnedKpCopyUndoEligibilityAsync(SqlKpCopyCommand command, string connection,
+        SqlWriteExecutionResult result, SqlWriteFeedCursor confirmed)
+    {
+        try
+        {
+            return await command.ReadUndoSchemaEligibilityAsync(connection, _kpCopySession, result, confirmed)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            LogError(ex);
+            return null;
+        }
+    }
+
+    private async Task ObserveOwnedKpCopyUndoEligibilityAsync(OwnKpCopyUndo own)
+    {
+        // Never revive a superseded copy; only a proven false removes this exact receipt.
+        if (await own.SchemaEligible != false || !ReferenceEquals(_kpCopyUndo, own)) return;
+        _kpCopyUndo = null;
+        if (KpCopyShellCurrent(own.Origin) && _openDocumentId == own.TargetId &&
+            DocumentsWorkspaceSurface.IsVisible && CurrentMode == NavigationMode.Kp &&
+            PageHost.Content is EstimateView editor && editor.ScopedNonce == own.Origin.Route.Nonce)
+            StatusText.Text = "Копия КП создана. Для этой базы автоматическая отмена недоступна.";
     }
 
     private async Task FinishOwnedKpCopyUndoAsync(KpCopyOrigin origin)

@@ -1,3 +1,4 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
@@ -25,7 +26,9 @@ public partial class EstimateView
             basis.Original.SummaryLink is not null || basis.FinancialRoots is not {} series ||
             burst.Accepted.Count==0 || burst.Accepted.Count!=reservations.Count)return null;
         var accepted=burst.Accepted.ToArray();
-        if(!accepted.Select((a,i)=>a.Field is ("price" or "qty" or "purchase_price") &&
+        if(!accepted.Select((a,i)=>(a.Field is ("price" or "qty" or "purchase_price") ||
+            a.Field=="work_price" && !string.IsNullOrWhiteSpace(reservations[i].Input) &&
+                NumberText.FormulaText(reservations[i].Input) is null) &&
             a.Command.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} graph &&
             series.OwnsCommand(graph,basis.Original,a.Id,a.Field,reservations[i]) &&
             PendingOrConfirmedPrice(a)).All(x=>x))return null;

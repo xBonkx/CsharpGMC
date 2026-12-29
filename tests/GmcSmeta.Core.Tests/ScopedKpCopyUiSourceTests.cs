@@ -136,7 +136,8 @@ public sealed class ScopedKpCopyUiSourceTests
         Assert.Contains("ValidDocumentTarget() && CanOfferOwnedKpCopyUndo(doc)",shell);
         Assert.Contains("RunOwnedKpCopyUndoAsync(doc)",shell);
         var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
-        Assert.Contains("_kpCopyUndo = new(origin, target.Id, pending.Command, result)",source);
+        Assert.Contains("_kpCopyUndo = own;",source);
+        Assert.Contains("new OwnKpCopyUndo(origin, target.Id, pending.Command, result,",source);
         Assert.Contains("own.TargetId == doc.Id",source);
         Assert.Contains("MessageBoxResult.No",source);
         Assert.Contains("own.Command.PrepareOwnUndoAsync(",source);
@@ -196,16 +197,64 @@ public sealed class ScopedKpCopyUiSourceTests
     }
 
     [Fact]
-    public void ConfirmedCopyPublishesEvenWhenTheSameSnapshotRejectsTheUndoSchema()
+    public void ConfirmedCopyPublishesBeforeOptionalUndoSchemaCheck()
     {
+        var core=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db","SqlKpCopyCommand.cs"));
+        var confirmed=core.Split("internal Task<PublishedCopy> ReadConfirmedAsync(",2)[1]
+            .Split("// Native stage_no",2)[0];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed",confirmed);
+        Assert.Contains("SqlKpCopyReceiptMap.ReadStored",confirmed);
+        Assert.Contains("HasExpectedTarget",confirmed);
+        Assert.Contains("Workspace.ReadScopedObjectNavigation",confirmed);
+        Assert.DoesNotContain("IsSnapshotSchemaEligible",confirmed);
+        var undoCore=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db","SqlKpCopyCommand.OwnUndo.cs"));
+        var eligibilityCore=undoCore.Split("internal Task<bool> ReadUndoSchemaEligibilityAsync(",2)[1]
+            .Split("internal Task<SqlKpCopyCommand> PrepareOwnUndoAsync(",2)[0];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner, Intent, result)",eligibilityCore);
+        Assert.Contains("confirmed.IsCompletedContinuationOf(basis.Cursor)",eligibilityCore);
+        Assert.Contains("RunOwnedSchema32Async(connection, FixtureNonce",eligibilityCore);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, confirmed)",eligibilityCore);
+        Assert.Contains("SqlKpCopyUndoSql.IsSnapshotSchemaEligible(conn, tx, ct)",eligibilityCore);
         var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
         var settle=source.Split("private async Task FinishOwnedKpCopyAsync(",2)[1]
             .Split("private async Task FinishOwnedKpCopyUndoAsync(",2)[0];
         var open=settle.IndexOf("OpenEstimate(target.Id);",StringComparison.Ordinal);
-        var eligibility=settle.IndexOf("if (read.UndoSchemaEligible)",StringComparison.Ordinal);
-        var history=settle.IndexOf("_kpCopyUndo = new(",StringComparison.Ordinal);
+        var eligibility=settle.IndexOf("ReadOwnedKpCopyUndoEligibilityAsync(",StringComparison.Ordinal);
+        var history=settle.IndexOf("_kpCopyUndo = own;",StringComparison.Ordinal);
         Assert.True(open>=0 && eligibility>open && history>eligibility);
-        Assert.Contains("автоматическая отмена недоступна",settle);
+        Assert.DoesNotContain("await ReadOwnedKpCopyUndoEligibilityAsync",settle);
+        Assert.Contains("_ = ObserveOwnedKpCopyUndoEligibilityAsync(own);",settle);
+        var observer=source.Split("private async Task ObserveOwnedKpCopyUndoEligibilityAsync(",2)[1]
+            .Split("private async Task FinishOwnedKpCopyUndoAsync(",2)[0];
+        Assert.Contains("await own.SchemaEligible != false",observer);
+        Assert.Contains("ReferenceEquals(_kpCopyUndo, own)",observer);
+        Assert.Contains("_kpCopyUndo = null;",observer);
+        Assert.DoesNotContain("_kpCopyUndo = own;",observer);
+    }
+
+    [Fact]
+    public void PendingOwnUndoRemainsActionableButCannotSubmitBeforeEligibilityAndCurrentOwner()
+    {
+        var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
+        var gate=source.Split("internal bool CanOfferOwnedKpCopyUndo(",2)[1].Split("private bool KpCopyUndoAffects(",2)[0];
+        Assert.Contains("!own.SchemaEligible.IsCompletedSuccessfully || own.SchemaEligible.Result != false",gate);
+        var action=source.Split("internal async Task RunOwnedKpCopyUndoAsync(",2)[1]
+            .Split("private async Task SubmitOwnedKpCopyAsync(",2)[0];
+        var wait=action.IndexOf("await own.SchemaEligible",StringComparison.Ordinal);
+        var confirm=action.IndexOf("MessageBox.Show(this",StringComparison.Ordinal);
+        var prepare=action.IndexOf("own.Command.PrepareOwnUndoAsync(",StringComparison.Ordinal);
+        var disable=action.IndexOf("RootLayout.IsEnabled = false",StringComparison.Ordinal);
+        Assert.True(wait>=0 && wait<confirm && confirm<prepare && prepare<disable);
+        Assert.Contains("var eligible = await own.SchemaEligible;",action);
+        Assert.Contains("if (!OriginalCurrent()) return;",action[wait..confirm]);
+        Assert.Contains("if (eligible is null)",action[wait..confirm]);
+        Assert.Contains("ReadOwnedKpCopyUndoEligibilityAsync(",action[wait..confirm]);
+        Assert.Contains("eligible != true",action[wait..confirm]);
+        Assert.Contains("ReferenceEquals(own, _kpCopyUndo)",action);
+        var probe=source.Split("private async Task<bool?> ReadOwnedKpCopyUndoEligibilityAsync(",2)[1]
+            .Split("private async Task ObserveOwnedKpCopyUndoEligibilityAsync(",2)[0];
+        Assert.Contains("catch (Exception ex)",probe);
+        Assert.Contains("return null;",probe);
     }
 
 }

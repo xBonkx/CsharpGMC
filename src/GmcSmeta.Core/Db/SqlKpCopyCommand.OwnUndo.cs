@@ -9,6 +9,20 @@ internal sealed partial class SqlKpCopyCommand
     private sealed record Inverse(SqlWriteIntent Forward,SqlKpCopyReceiptMap Map,byte[] Payload);
     private readonly Inverse? inverse;
 
+    // Do not hold an already confirmed copy's publication for the optional Undo preview.
+    internal Task<bool> ReadUndoSchemaEligibilityAsync(string connection, Guid owner,
+        SqlWriteExecutionResult result, SqlWriteFeedCursor confirmed, CancellationToken token = default)
+    {
+        if (inverse is not null || !confirmed.IsCompletedContinuationOf(basis.Cursor)) throw Changed();
+        _ = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, FixtureNonce, (conn, tx, ct) =>
+        {
+            using var timing=StartupTrace.LiveMeasure("s01_sql_kp_copy_undo_schema_preview");
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, confirmed);
+            return SqlKpCopyUndoSql.IsSnapshotSchemaEligible(conn, tx, ct);
+        }, token);
+    }
+
     internal Task<SqlKpCopyCommand> PrepareOwnUndoAsync(string connection,Guid owner,
         SqlWriteExecutionResult result,Guid operation,SqlWriteFeedCursor displayed,long expectedTarget,CancellationToken token=default)
     {

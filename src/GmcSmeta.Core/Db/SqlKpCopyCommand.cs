@@ -210,7 +210,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
     }
 
     internal sealed record PublishedCopy(long Id, bool Superseded, SqlWriteFeedCursor Cursor,
-        Workspace.ScopedObjectNavigation? Navigation = null, bool UndoSchemaEligible = false);
+        Workspace.ScopedObjectNavigation? Navigation = null);
 
     internal Task<PublishedCopy> ReadConfirmedAsync(string connection, Guid owner,
         SqlWriteExecutionResult result)
@@ -228,10 +228,11 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
                 var id = map.TargetId;
                 if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: false, token))
                     return new(id, true, cursor);
+                using var timing=StartupTrace.LiveMeasure("s01_sql_kp_copy_confirm_navigation");
                 var navigation = Workspace.ReadScopedObjectNavigation(conn, tx, (int)basis.ObjectId, (int)id, cursor, token);
-                // Schema eligibility only controls whether we offer Undo. A
-                // known incompatible schema must not discard a confirmed copy.
-                return new(id, false, cursor, navigation, SqlKpCopyUndoSql.IsSnapshotSchemaEligible(conn, tx, token));
+                // The exact receipt and current navigation suffice to publish the copy.
+                // Optional Undo eligibility has its own read-only path.
+                return new(id, false, cursor, navigation);
             }, default);
     }
 
