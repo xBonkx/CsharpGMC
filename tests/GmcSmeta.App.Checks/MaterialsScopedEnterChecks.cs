@@ -117,6 +117,11 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_MATERIALS_SAME_GROUP_OWN_READ")=="1")
+        {
+            Scenario(null,sameGroupRead:true);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_MATERIALS_RETURN_SCALAR") is { } scalar && scalar is ("qty" or "price" or "pending-qty" or "pending-price" or "unknown-price" or
             "next-price" or "next-qty" or "next-qty-price" or "next-qty-qty" or "escape-price" or "escape-qty" or "unknown-next-price" or "next-stale-price"))
         {
@@ -260,19 +265,20 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true,false);
         Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
     }
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false,string? returnedScalar=null)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false,string? returnedScalar=null,bool sameGroupRead=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
         var roots=Enumerable.Range(1,n).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Материал "+id,"шт",2,10,20,3,false,""){ SystemId=system }).ToArray();
+        if(sameGroupRead) for(int i=0;i<roots.Length;i++) roots[i]=roots[i] with {Name=i<2?"Group A":"Group B"};
         if(precise=="qty") { roots[0]=roots[0] with {Qty=2.675432m, Amount=26.75m}; start+=6.75m; }
         if(precise=="price") { roots[0]=roots[0] with {Price=2.675m, Amount=5.35m}; start-=14.65m; }
         var smrStart=planWork?4m*n:0m;
         if(planWork)roots=roots.Select(r=>r with {WorkPrice=2m}).ToArray();
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
             new(contract,"kp","",0,start,smrStart,start+smrStart,start+smrStart,0,n)){RoundRows=true,SmrMode=planWork?"pos":"sum",Statistics=new(start,smrStart,0)};
-        if(siblingUnknown.HasValue || returnedScalar is not null)
+        if(siblingUnknown.HasValue || returnedScalar is not null || sameGroupRead)
         {
             var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,start,null,false,""){SystemId=system};
             doc=doc with { Rows=[head,..roots],NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
@@ -285,12 +291,17 @@ internal static class MaterialsScopedEnterChecks
         void Check(bool result,string detail){if (!result) throw new InvalidOperationException(detail);}
         // The offline harness binds its isolated nonce after opening. Enable
         // the production visibility observers for this actual warm handoff.
-        if(distinctQuantitySale || distinctSaleQuantity || materialNoteKpSale || returnedScalar is not null)Call("InitializeScopedEstimateFeed");
+        if(distinctQuantitySale || distinctSaleQuantity || materialNoteKpSale || returnedScalar is not null || sameGroupRead)Call("InitializeScopedEstimateFeed");
+        if(sameGroupRead)
+        {
+            ((System.Windows.Threading.DispatcherTimer)h.Get("_scopedEstimatePollTimer")!).Stop();
+            h.Set("_scopedEstimatePollTimer",null);
+        }
         var tab=(Border)h.Page.FindName("MaterialsPanel"); Call("EnsureMaterialsView");
         h.Set("_estimate",null);
-        if(discardDraft) ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+        if(discardDraft || sameGroupRead) ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
         else h.Page.RetentionCostMode("materials");
-        if(discardDraft) h.WaitMountedCostGrid(((EstimateMaterialsPanel)tab.Child).MaterialsGrid);
+        if(discardDraft || sameGroupRead) h.WaitMountedCostGrid(((EstimateMaterialsPanel)tab.Child).MaterialsGrid);
         h.Set("_estimate",doc);
         var panel=(EstimateMaterialsPanel)tab.Child; var grid=panel.MaterialsGrid;
         var positions=roots.Select(e=>new CostMaterialsPosition(e.Id,system,null,e.Name,e.Unit,e.Qty,e.Price,3,null,"","","",false)).ToArray();
@@ -313,6 +324,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_scopedCells",cells); h.Set("_scopedMaterialsCells",cells);
         h.Set("_scopedMaterialsCursor",h.Cursor);h.Set("_materialsFeedBasis",h.Cursor);h.Set("_materialsFeedObserved",h.Cursor);
         h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_materialsRevision",h.Get("_serverRevision"));
+        if(sameGroupRead)h.Set("_materialsMode","same");
         h.Set("_materialsData",data); Call("MaterialsPrepareCache");Call("MaterialsRebuild",false,false);
         EstimateSummaryPanel? third=null;
         if(thirdSummary)
@@ -351,6 +363,70 @@ internal static class MaterialsScopedEnterChecks
             box.Text=value; ScopedEnterHarness.Enter(grid);
         }
         var source=grid.ItemsSource;
+        EstimateRowViewIndex PrepareNativeIdentity()
+        {
+            // The offline mount did not execute the real opening's native
+            // identity/index publication. Supply the same immutable ordinary
+            // roots, not an accepted command, receipt, or reader lease.
+            var identity=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+            static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+            h.Set("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,identity,roots.Select(r=>
+                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V((long)r.Id+100),V(2d),V(null),V(null),V(null))))
+                {EstimateCells=true});
+            h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",identity);
+            var index=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
+            _=index.ByPositionId;return index;
+        }
+        if(sameGroupRead)
+        {
+            _=PrepareNativeIdentity();
+            var groupA=rows.Single(r=>r.IsGroup&&r.MemberIds.SequenceEqual([1L,2L]));
+            var groupB=rows.Single(r=>r.IsGroup&&r.MemberIds.SequenceEqual([3L,4L]));
+            var groupPriceCol=grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="price");
+            TextBox? BeginGroup(EstimateView.MaterialsRow row)=>ScopedEnterHarness.Begin(grid,row,groupPriceCol);
+            void EditGroup(EstimateView.MaterialsRow row,string text)
+            {
+                var box=BeginGroup(row)??throw new InvalidOperationException("Materials Same: genuine group editor refused");
+                box.Text=text; ScopedEnterHarness.Enter(grid);
+            }
+            void ExactCommand(SqlWritePreparedCommand cmd,long[] ids,double after)
+            {
+                Check(cmd.Intent.AtomicGroupId is not null && cmd.Adapter is SqlPurchasePriceKeyCommand number &&
+                    number.MatchesOwnedGroupComposition(ids) && cmd.Intent.Changes.Where(c=>c.Target.Field=="price").Select(c=>c.Target.Id).SequenceEqual(ids) &&
+                    cmd.Intent.Changes.Where(c=>c.Target.Field=="price").All(c=>c.Expected.Value is double before && before==10d && c.Desired.Value is double value && value==after) &&
+                    cmd.Intent.Changes.All(c=>ids.Contains(c.Target.Id) && (c.Target.Field=="price" || c.Target.Field=="formula_price" && c.Expected.Equals(c.Desired))),"Materials Same: native group ticket not exact");
+            }
+            bool GroupAmount(EstimateView.MaterialsRow row,decimal expected)=>row.PendingAmountText==Money.Format(expected);
+            bool GroupFrame(decimal first,decimal second)=>GroupAmount(groupA,first)&&GroupAmount(groupB,second)&&
+                panel.MatTileRevValue.Text==Money.Format(first+second)&&panel.MatContractPreview.Visibility==Visibility.Visible&&
+                panel.MatContractPreview.Text.Contains(Money.Format(first+second));
+            h.Window.Activate();
+            Check(GroupAmount(groupA,40)&&GroupAmount(groupB,40)&&panel.MatTileRevValue.Text==Money.Format(80),"Materials Same: exact mounted two-group baseline absent");
+            EditGroup(groupA,"11");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Materials Same A actual native group dispatched");
+            ExactCommand(h.Submitted[0],[1L,2L],11d);
+            ScopedEnterHarness.Wait(()=>GroupFrame(44,40),"Materials Same A canonical groups/tile/contract before ACK");
+            h.AckNext();var groupRead=h.HoldConfirmedReadback();
+            var groupReceipts=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+            var groupKey=groupReceipts.Keys.Cast<object>().Single();var groupReceipt=groupReceipts[groupKey];
+            groupReceipts.Remove(groupKey);
+            try{Check(BeginGroup(groupB) is null&&!groupRead.IsCancellationRequested&&h.Submitted.Length==1,"Materials Same: missing A receipt stole reader");}
+            finally{groupReceipts.Add(groupKey,groupReceipt);}
+            EditGroup(groupB,"12");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"Materials Same B independent native group dispatched");
+            ExactCommand(h.Submitted[1],[3L,4L],12d);
+            Check(groupRead.IsCancellationRequested&&ReferenceEquals(source,grid.ItemsSource)&&h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId&&
+                !h.Submitted[0].DomainScope.ConflictsWith(h.Submitted[1].DomainScope),"Materials Same: independent group handoff did not retain original frame");
+            ScopedEnterHarness.Wait(()=>GroupFrame(44,48),"Materials Same A+B canonical group/tile/contract before B ACK");
+            h.FinishObsoleteRead(groupRead);h.FinishCrossTab(2,false,false);
+            var groupHistory=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+            var firstGroup=(SqlPurchasePriceKeyCommand)groupHistory[0].Command.Adapter;
+            Check(firstGroup.CreateInverse(h.Session,groupHistory[0].Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+                groupHistory[0].Result.Receipt!.Changes.Select(c=>new SqlWriteChange(c.Target,c.After,c.Before))),"Materials Same: A own Undo must restore all native members");
+            _=h.HoldConfirmedReadback();
+            Console.WriteLine("PASS Materials Same group A own ACK/read to disjoint B: exact groups, totals, both native receipts/Undo; missing receipt refused");
+            return;
+        }
         if(precise is not null)
         {
             h.Window.Activate();
@@ -370,17 +446,7 @@ internal static class MaterialsScopedEnterChecks
         }
         if(discardDraft && returnedScalar is not null)
         {
-            // The offline mount did not execute the real opening's native
-            // identity/index publication. Supply the same immutable ordinary
-            // roots, not an accepted command, receipt, or reader lease.
-            var identity=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
-            static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
-            h.Set("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,identity,roots.Select(r=>
-                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V((long)r.Id+100),V(2d),V(null),V(null),V(null))))
-                {EstimateCells=true});
-            h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",identity);
-            var index=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
-            _=index.ByPositionId;
+            var index=PrepareNativeIdentity();
             DataGridColumn NativeColumn(string field)=>grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")==field);
             var scalarField=returnedScalar.EndsWith("qty",StringComparison.Ordinal)?"qty":"price";
             var column=NativeColumn(scalarField);

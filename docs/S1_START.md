@@ -1,6 +1,6 @@
 # S‑01 · Недоступные штатные команды
 
-- [Проход 20](S1_INPUT_WAVE_20261229.md#postrelease-opt-20): обычное КП с нативной организацией в полном Snapshot исключает пустой plain article SELECT, прежний extended owner reader. Группы Same Сводной после own ACK — фактический synthetic PASS A→disjoint B, точные суммы/квитанции/Undo; код не требовал изменения. Живая SQL/скорость отдельно.
+- [Проход 20](S1_INPUT_WAVE_20261229.md#postrelease-opt-20): обычное КП с нативной организацией в полном Snapshot исключает пустой plain article SELECT, прежний extended owner reader. Группы Same Сводной после own ACK — фактический synthetic PASS A→disjoint B; [проход 21](S1_INPUT_WAVE_20261229.md#postrelease-opt-21) также подтвердил обычные КП и Материалы, точные суммы/квитанции/Undo и отказ при missing receipt; код не требовал изменения. Живая SQL/скорость отдельно.
 
 - [Проходы 18–19](S1_INPUT_WAVE_20261229.md#postrelease-opt-19): новая ложная predispatch ошибка не доказана, unknown уже имеет красный статус/обязательную сверку; общий stable unique order Материалов/Сводной уменьшает UI restore после чужого ввода, полный native read сохранён. Цвет группы нормализуется один раз для доказанно одинаковых значений. Живая скорость отдельно.
 

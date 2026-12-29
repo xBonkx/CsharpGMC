@@ -13,6 +13,7 @@ internal static class ScopedEstimateEnterChecks
 
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_KP_SAME_GROUP_READ")=="1"){ SameGroupReadback(); return; }
         if(Environment.GetEnvironmentVariable("GMC_KP_RETURN_SCALAR") is {} returned && returned is
             ("qty-price" or "qty-qty" or "price-price" or "price-qty" or "price-stale-token" or "price-stale-row" or
                 "price-stale-visit" or "price-stale-session" or "price-stale-receipt" or "price-stale-peer" or
@@ -35,6 +36,89 @@ internal static class ScopedEstimateEnterChecks
         Scenario(holdRead:false,nextField:"price",discardDraft:true);
         Scenario(holdRead:false,nextField:"price",expiryProbe:true);
         Scenario(holdRead:true,nextField:"qty",expiryPending:true);
+    }
+
+
+    private static void SameGroupReadback()
+    {
+        const int contract=12, obj=14, system=8;
+        EstimateRow Root(int id,int sort,string name)=>new(RowKind.Position,1,sort,id,false,sort.ToString(),name,"шт",2,10,20,5,false,""){SystemId=system};
+        var roots=new[]{Root(31,1,"Group A"),Root(32,2,"Group A"),Root(41,3,"Group B"),Root(42,4,"Group B")};
+        var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Section","",0,0,80,null,false,""){SystemId=system};
+        var doc=new EstimateDocument(contract,"КП","КП","","","",0m,true,false,"",1,4,[heading,..roots],roots,
+            new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=true,SmrMode="pos",Statistics=new(80,0,0),
+            NativeSectionOrders=new Dictionary<int,int?>{[system]=0},NativeSectionSources=new Dictionary<int,long?>{[system]=null},
+            NativePositionOrders=roots.ToDictionary(r=>r.Id,r=>(system,(int?)null,(int?)(r.SortKey-1),(long?)null,(bool?)false))};
+        using var h=new ScopedEnterHarness(doc);
+        var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+        static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
+        var nums=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var row in roots)
+            foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
+                nums[(row.Id,f)]=ScopedEnterHarness.Number(h.Cursor,contract,obj,row,f,v,noCatalog:true);
+        var cellType=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!;
+        h.Set("_scopedCells",Activator.CreateInstance(cellType,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public,null,
+            [new Dictionary<long,SqlNoteWriteBaseline>(),nums,new Dictionary<(long,string),SqlNoteWriteBaseline>()],null));
+        var identities=new SqlEstimateIdentityOriginal(h.Nonce,owner,roots.Select(r=>
+            new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V(null),V(2d),V(null),V(null),V(null))))
+            {EstimateCells=true};
+        h.Set("_scopedEstimateIdentity",identities);h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",owner);
+        // Use the real Same projection, not synthetic header objects. It keeps
+        // the actual four physical models and the complete published group map.
+        h.Set("_temporaryGroupMode",EstimateGroups.Same);
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var grid=(DataGrid)h.Page.FindName("EstimateGrid");
+        if(typeof(EstimateView).GetMethod("ApplyGroupedFilter",members)!.Invoke(h.Page,[false,false,false,false]) is not true)
+            throw new InvalidOperationException("KP Same: actual grouping projection failed");
+        h.Window.Activate();h.Window.UpdateLayout();
+        var source=grid.ItemsSource;
+        var groups=grid.Items.OfType<EditableEstimateRow>().Where(r=>r.IsGroup).ToArray();
+        var idsA=new long[]{31,32};var idsB=new long[]{41,42};
+        var groupA=groups.Single(r=>r.GroupMemberIds.SequenceEqual(idsA));
+        var groupB=groups.Single(r=>r.GroupMemberIds.SequenceEqual(idsB));
+        var price=grid.Columns.Single(c=>c.SortMemberPath=="price");
+        void Need(bool condition,string detail){if(!condition)throw new InvalidOperationException("KP Same: "+detail);}
+        TextBox? Begin(EditableEstimateRow group)=>ScopedEnterHarness.Begin(grid,group,price);
+        void Edit(EditableEstimateRow group,string text)
+        {
+            var box=Begin(group)??throw new InvalidOperationException("KP Same: genuine group editor refused");
+            box.Text=text; ScopedEnterHarness.Enter(grid);
+        }
+        void Exact(SqlWritePreparedCommand cmd,EditableEstimateRow group,long[] ids,double after)
+        {
+            Need(cmd.Intent.AtomicGroupId is not null && cmd.Adapter is SqlPurchasePriceKeyCommand number &&
+                number.MatchesOwnedEstimateNumericSelection(identities,group.GroupKey,ids,ids) &&
+                cmd.Intent.Changes.Where(c=>c.Target.Field=="price").Select(c=>c.Target.Id).SequenceEqual(ids) &&
+                cmd.Intent.Changes.Where(c=>c.Target.Field=="price").All(c=>c.Expected.Value is double before && before==10d && c.Desired.Value is double v && v==after) &&
+                cmd.Intent.Changes.All(c=>ids.Contains(c.Target.Id) && (c.Target.Field=="price" || c.Target.Field=="formula_price" && c.Expected.Equals(c.Desired))),
+                "native group ticket not exact");
+        }
+        bool Amount(EditableEstimateRow group,decimal amount)=>group.DisplayAmountText==EstimateVisualPolicy.AmountText(amount);
+        bool Footer(decimal amount)=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(amount);
+        Need(groups.Length==2&&groupA.IsCollapsed&&groupB.IsCollapsed&&Amount(groupA,40)&&Amount(groupB,40),"two-group canonical baseline absent");
+        Edit(groupA,"11");
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"KP Same A actual native group dispatched");
+        Exact(h.Submitted[0],groupA,idsA,11d);
+        ScopedEnterHarness.Wait(()=>Amount(groupA,44)&&Amount(groupB,40)&&Footer(84),"KP Same A canonical groups and contract total before ACK");
+        h.AckNext();var read=h.HoldConfirmedReadback();
+        var receipts=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+        var key=receipts.Keys.Cast<object>().Single();var receipt=receipts[key];
+        receipts.Remove(key);
+        try{Need(Begin(groupB) is null&&!read.IsCancellationRequested&&h.Submitted.Length==1,"missing A receipt stole reader");}
+        finally{receipts.Add(key,receipt);}
+        Edit(groupB,"12");
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"KP Same B actual disjoint group dispatched");
+        Exact(h.Submitted[1],groupB,idsB,12d);
+        Need(read.IsCancellationRequested&&ReferenceEquals(source,grid.ItemsSource)&&h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId&&
+            !h.Submitted[0].DomainScope.ConflictsWith(h.Submitted[1].DomainScope),"independent group handoff did not retain original frame");
+        ScopedEnterHarness.Wait(()=>Amount(groupA,44)&&Amount(groupB,48)&&Footer(92),"KP Same A+B canonical group and contract total before B ACK");
+        h.FinishObsoleteRead(read);h.FinishCrossTab(2,false,false);
+        var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+        var first=(SqlPurchasePriceKeyCommand)history[0].Command.Adapter;
+        Need(first.CreateInverse(h.Session,history[0].Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+            history[0].Result.Receipt!.Changes.Select(c=>new SqlWriteChange(c.Target,c.After,c.Before))),"A own Undo must restore all native members");
+        _=h.HoldConfirmedReadback();
+        Console.WriteLine("PASS KP Same group A own ACK/read -> disjoint group B: exact members, groups and contract total, both native receipts/Undo; missing receipt refused");
     }
 
     private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false,bool waitingText=false,string? returnedScalar=null)

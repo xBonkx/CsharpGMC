@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — **После 1.40, проход 21 (QA ONLY):** независимые Same группы КП и Материалов A→own ACK/read→disjoint group B фактически PASS на неизменном b2d0806: суммы 80→84→92 до ACK, точные квитанции/Undo, missing receipt refusal. Код +0/−0, тесты +166/−16, объединённый App.Checks 58 предупреждений/0 ошибок. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-21). Живая SQL/скорость отдельно.
+
 - 29.12 — **После 1.40, оптимизация, проход 20 (CODE READY):** полный native Snapshot обычного КП с company>0 сразу использует existing extended article reader, исключён гарантированно пустой plain SELECT. Same группы Сводной A→own ACK/read→disjoint B фактически PASS (80→84→92, own Undo), добавлена регрессия без изменения product. Код +6/−1, тест +107/−10; App Release 200 предупреждений/0 ошибок, Core 40/40. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-20).
 
 - 29.12 — **После 1.40, оптимизация, проходы 18–19 (CODE READY):** лишняя нормализация одинакового цвета группы убрана (модель 10 000→1); общий stable unique order Сводной и Материалов сокращает восстановление строк после чужой правки, SQL остаётся авторитетным. Код +45/−19, тест +83; App Release 200 предупреждений/0 ошибок, Core 84/84. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-19). Unknown/pre-dispatch аудит без правки.
