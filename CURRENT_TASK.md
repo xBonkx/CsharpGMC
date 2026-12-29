@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 - **После 1.40, проход 28:** №02.1 actual RED→GREEN Materials cost_note A→КП note B→независимая КП note C во время B, общий FIFO, три native квитанции/Undo и точная сверка, отказ/unknown/stale/peer защищены. Код +85/−23, тесты +163/−7, 9/9 synthetic WPF, Core119/119, App/App.Checks 0 ошибок. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-28). Более длинные/смешанные серии и live отдельно.
+
 - 29.12 - **После 1.40, проход 27:** массовый выбор поставщика в Материалах — общий временный индекс полного состава групп для 3 синхронных фаз, 5 485 206→40 038 проверок на модели, 613 проверок. Код +30/−11, тесты +119/−5; App 0 ошибок, Core 114/115 (один прежний source-test). №02.1 actual RED: Materials cost_note A→КП note B→независимая note C отказана; исправление отдельно. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-27).
 
 - 29.12 - **После 1.40, проход 26 (QA ONLY):** КП с организацией, Same A→own ACK/read→disjoint B, реальные native procurement IDs/NULL fact, суммы 80→84→92 до ACK. Общая проверка трёх вкладок, 8/8 synthetic WPF, код +0/−0, тесты +62/−20, App.Checks 0 ошибок. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-26). Существенных повторных обходов Итогов не найдено.

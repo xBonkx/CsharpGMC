@@ -416,7 +416,9 @@ public sealed class IndependentMixedRootSeriesTests
         Assert.Contains("OwnCellReceipt(burst,first)",offer);
         Assert.Contains("noteHandoff:noteArrival",fifo);Assert.Contains("noteHandoff:noteArrival,noteTargetOwner:Owns",materials);
         Assert.Contains("burst.CrossNotesJoined=true",fifo);
-        Assert.Contains("burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!)",fifo);
+        Assert.Contains("burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!,",fifo);
+        Assert.Contains("noteHandoff.Offer.First.Field==\"cost_note\" ?",fifo);
+        Assert.Contains("pair.EstimateNoteVisit!=(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit)",offer);
         Assert.Contains("SupportsIndependentRootNumber(offer.Identity,number)",offer);
         Assert.Contains("native.MatchesNativeNumber(field,number.Value)",offer);
         var prefix=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
@@ -458,7 +460,9 @@ public sealed class IndependentMixedRootSeriesTests
         Assert.Contains("if(!keepNumericOrigin)CaptureAcceptedCellTab",fifo);
         Assert.Contains("WithdrawSkippedCrossNote(burst,item)",fifo);
         Assert.Contains("first.Command.Adapter is SqlPurchasePriceKeyCommand?first.Command:last.Command",offer);
-        Assert.Contains("BeginCrossTabEstimateNote(burst,row,noteArrival,prepared)",fifo);
+        Assert.Contains("BeginCrossTabEstimateNote(burst,row,original,prepared)",fifo);
+        Assert.Contains("BeginCrossTabEstimateNote(burst,row,note,prepared)",fifo);
+        Assert.Contains("!CanAppendIndependentRootInput(burst,prepared,\"estimate\")",fifo);
     }
 
 }

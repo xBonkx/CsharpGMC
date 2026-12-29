@@ -1501,8 +1501,11 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         if (CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,
-                ()=>field=="note"?BeginCrossTabEstimateNote(burst,row,noteArrival,prepared):BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival,
+                ()=>field=="note" && noteArrival.Note is {} original?BeginCrossTabEstimateNote(burst,row,original,prepared):BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival,
                 onAccepted:noteArrival.Offer.AcceptedPrefix is null?null:directEditorAccepted);
+        if(burst.CrossNotesJoined && CrossNoteEstimateEditor(burst,row,field) is {} note)
+            return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,
+                ()=>BeginCrossTabEstimateNote(burst,row,note,prepared),estimateRow:row);
         var afterPurchase = burst.CostTabOwner is not null;
         var reverse=afterPurchase ? WarmEstimateTarget(burst,row,field) : null;
         if(reverse is WarmEstimateArticle && (field is not ("qty" or "price") || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
@@ -1739,13 +1742,26 @@ public partial class EstimateView
     {
         using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
         var groupWork=burst.GroupLane is not null;
-        if (burst.CrossNotesJoined && (field is not ("cost_note" or "qty" or "price" or "purchase_price") ||
-            groupWork || handoff is not null || reverse is not null || totalsHandoff is not null ||
-            footerHandoff is not null || predecessor is not null || otherFieldOriginal is not null || afterMaterialPurchase ||
-            !DirectInput(prepared) || prepared.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} crossNoteTarget ||
-            crossNoteTarget.Id!=id || crossNoteTarget.Field!=field || (noteHandoff is null ?
-                !CrossNoteMaterialsPrefix(burst) || !CanAppendIndependentRootInput(burst,prepared,"materials") :
-                noteHandoff.Offer.AcceptedPrefix is null || field!="price" || noteHandoff.Position!=id || noteHandoff.Field!=field)))return false;
+        if(burst.CrossNotesJoined)
+        {
+            if(groupWork || handoff is not null || reverse is not null || totalsHandoff is not null ||
+                footerHandoff is not null || predecessor is not null || otherFieldOriginal is not null || afterMaterialPurchase ||
+                !DirectInput(prepared) || prepared.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} crossNoteTarget ||
+                crossNoteTarget.Id!=id || crossNoteTarget.Field!=field)return false;
+            if(noteHandoff is not null)
+            {
+                if(noteHandoff.Offer.AcceptedPrefix is null || field!="price" || noteHandoff.Position!=id || noteHandoff.Field!=field)return false;
+            }
+            else if(field=="note" && estimateRow is {} target && target.Id==id)
+            {
+                if(prepared.Adapter is not SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} ||
+                    CrossNoteEstimateEditor(burst,target,field) is not {} note ||
+                    prepared.Intent.Changes is not [var change] || !note.OriginalNote.Equals(change.Expected) ||
+                    !CanAppendIndependentRootInput(burst,prepared,"estimate"))return false;
+            }
+            else if(field is not ("cost_note" or "qty" or "price" or "purchase_price") ||
+                !CrossNoteMaterialsPrefix(burst) || !CanAppendIndependentRootInput(burst,prepared,"materials"))return false;
+        }
         if (burst.PurchasePair?.Projection?.MemberQuantity is not null ||
             groupWork && (!GroupWorkEnqueue(burst,id,field,prepared,preparedRecovery) ||
                 burst.SupersededOwnRead is {} groupRead && !ExactGroupWorkReceiptPrefix(burst,groupRead.Count))) return false;
@@ -1899,7 +1915,11 @@ public partial class EstimateView
             // The destination owns its actual accepted scalar only after the
             // common FIFO reserved it; the borrowed visit was not writer admission.
             burst.CrossNotesJoined=true;
-            if(noteHandoff.Offer.AcceptedPrefix is null)burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!);
+            if(noteHandoff.Offer.AcceptedPrefix is null)
+                burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!,
+                    _visibleEstimateMode=="estimate" && field=="note" && noteHandoff.Offer.Tab.Mode=="materials" &&
+                    noteHandoff.Offer.First.Field=="cost_note" ?
+                    (_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit):null);
             burst.HasCrossTabSale |= keepNumericOrigin;
             burst.CostTabOwner=noteTargetOwner;
             burst.CostTabReadOwner=null;
@@ -3044,7 +3064,8 @@ public partial class EstimateView
             return EstimateGroupFifoEditorReady(row,field,pinnedGroup:groupFifo);
         if(_scopedCellBurst?.GroupLane is {Mode:"estimate"})return EstimateGroupFifoEditorReady(row,field,pinnedGroup:groupFifo);
         if((row.IsGroup || row.DisplayIndentLevel==1) && EstimateGroupFifoEditorReady(row,field,pinnedGroup:groupFifo))return true;
-        if (_scopedCellBurst is {CrossNotesJoined:true} joined && CrossTabNoteEditor(joined,row,row.Id,field,"estimate") is null) return false;
+        if (_scopedCellBurst is {CrossNotesJoined:true} joined && CrossTabNoteEditor(joined,row,row.Id,field,"estimate") is null &&
+            CrossNoteEstimateEditor(joined,row,field) is null)return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         if (_scopedCellBurst is {} areaPrefix && HasManualAreaPrefix(areaPrefix) &&
             !CanEditAfterManualArea(areaPrefix,row,field))return false;
@@ -3258,7 +3279,8 @@ public partial class EstimateView
             SetStatus(invalid,true);
             return false;
         }
-        if(_scopedCellBurst is {} noteBurst && CrossTabNoteEditor(noteBurst,row,row.Id,field,"estimate") is not null && ownerBeforeAdmission?.Invoke()==false)return false;
+        if(_scopedCellBurst is {} noteBurst && (CrossTabNoteEditor(noteBurst,row,row.Id,field,"estimate") is not null ||
+            noteBurst.CrossNotesJoined && CrossNoteEstimateEditor(noteBurst,row,field) is not null) && ownerBeforeAdmission?.Invoke()==false)return false;
         if(_scopedCellBurst is {} group && SameGroupQuantityEditorReady(group,row,field) && _scopedCells is {} groupCells)
         {
             if(ownerBeforeAdmission?.Invoke()==false)return false;
