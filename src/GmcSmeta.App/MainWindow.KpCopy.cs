@@ -48,6 +48,7 @@ public partial class MainWindow
         if (_startupClosed) return "Приложение закрывается.";
         if (_kpCopyBusy) return "Дождитесь завершения операции с копией КП.";
         if (_kpCopyPending is not null) return "Сначала нажмите F5 для сверки предыдущей операции с копией КП.";
+        if (HasForwardTrashToSettle) return "Дождитесь завершения или сверки переноса КП в корзину.";
         if (CurrentMode != NavigationMode.Kp) return "Откройте это КП в разделе КП.";
         if (!OrdinaryCopyKp(doc) && !SqlKpCopyCommand.IsRemainderSource(doc) && !SqlKpCopyCommand.IsRegularStageSource(doc))
             return "Для копирования выберите самостоятельное КП, этап или расчётный остаток.";
@@ -61,6 +62,7 @@ public partial class MainWindow
 
     private bool CanPrepareOwnedKpCopyFromTree(DocRow doc) =>
         !_startupClosed && !_objectCardTransitionPending && !HasKpCopyToSettle &&
+        (!HasForwardTrashToSettle || CanJoinReverseFirstTrash(doc)) &&
         CurrentMode == NavigationMode.Kp && _openDocumentId != doc.Id &&
         _sqlConnectionString is not null && ScopedShellNonce is not null &&
         ScopedShellCursor is { IsPartial: false } && (OrdinaryCopyKp(doc) || SqlKpCopyCommand.IsRemainderSource(doc) || SqlKpCopyCommand.IsRegularStageSource(doc)) &&
@@ -139,6 +141,7 @@ public partial class MainWindow
 
     private bool TreeKpCopyCurrent(DocRow doc, string nonce, TreeKpCopyAdmission admission) =>
         !_startupClosed && !_objectCardTransitionPending && _kpCopyPending is null &&
+        (!HasForwardTrashToSettle || CanJoinReverseFirstTrash(doc)) &&
         CurrentMode == NavigationMode.Kp && DocumentsWorkspaceSurface.IsVisible &&
         OrdinaryCopyKp(doc) && _openDocumentId != doc.Id &&
         ReferenceEquals(admission.Server, _serverConn) && ReferenceEquals(admission.Page, PageHost.Content) &&
@@ -289,7 +292,7 @@ public partial class MainWindow
     }
 
     internal bool CanOfferOwnedKpCopyUndo(DocRow doc) =>
-        !HasKpCopyToSettle && _kpCopyUndo is { } own &&
+        !HasKpCopyToSettle && !HasForwardTrashToSettle && _kpCopyUndo is { } own &&
         (!own.SchemaEligible.IsCompletedSuccessfully || own.SchemaEligible.Result != false) &&
         own.TargetId == doc.Id && own.Origin.Folder.Id == doc.ObjectId &&
         KpCopyCapabilityCurrent(doc) && OrdinaryCopyKp(doc) && !doc.Locked &&
@@ -381,6 +384,8 @@ public partial class MainWindow
         OrderedWriteGate.Ticket? ticket = null;
         ContractCellSaveQueue.Receipt ack;
         var closed = PrepareClosedOrdinaryShellCopy(pending,prepared);
+        if(HasForwardTrashToSettle && closed?.ReverseFirst is null)
+            throw new SqlWriteDependencyException("Независимое копирование КП не подтверждено. Дождитесь переноса.");
         if(closed is not null)_closedOrdinaryShellCopy=closed;
         _kpCopyPending = pending;
         try
@@ -389,7 +394,12 @@ public partial class MainWindow
             {
                 ticket = closed is null ? _shellTrashOrder.Reserve() : _shellTrashOrder.Reserve(prepared.DomainScope);
                 var completion = queue.EnqueueScoped(prepared, ticket);
-                if(closed is not null)closed.NativePending=ticket.HasQueueAdmission;
+                if(closed is not null)
+                {
+                    closed.NativePending=ticket.HasQueueAdmission;
+                    if(ticket.HasQueueAdmission && closed.ReverseFirst is {} first)
+                        closed.Trash=first.Prepared;
+                }
                 ack = await completion;
             }
             finally

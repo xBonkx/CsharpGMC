@@ -534,7 +534,7 @@
             </Grid.ColumnDefinitions>
             <Border x:Name="Sidebar" Background="#FBFCFE" BorderThickness="0" Padding="{StaticResource LayoutSidebarPadding}">
                 <DockPanel>
-                    <StackPanel DockPanel.Dock="Top">
+                    <StackPanel x:Name="SidebarHeaderControls" DockPanel.Dock="Top">
                         <DockPanel Margin="{StaticResource LayoutSidebarSectionGap}">
                             <Button x:Name="SidebarCollapseButton" DockPanel.Dock="Right" VerticalAlignment="Center"
                                     Style="{StaticResource SidebarIconButton}" ToolTip="Спрятать панель (Ctrl+B)"
@@ -675,7 +675,7 @@
                     </ControlTemplate>
                 </GridSplitter.Template>
             </GridSplitter>
-            <Grid Grid.Column="2">
+            <Grid x:Name="WorkspaceControls" Grid.Column="2">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <!-- The tab strip switches two retained workspace surfaces; the estimate is not reparented. -->
                 <TabControl x:Name="AuxWorkspaceTabs" Visibility="Collapsed" SelectedIndex="0"

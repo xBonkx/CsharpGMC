@@ -428,6 +428,7 @@ public partial class MainWindow : Window
 
     private void NavigationTree_PreviewDocumentInput(object sender, RoutedEventArgs e)
     {
+        if (HandleReverseCopyOnlyTreeInput(e)) return;
         if (e.Handled || !_ready || _syncingNavigation ||
             ScopedShellNonce is not { } nonce || PageHost.Content is not EstimateView editing ||
             editing.ScopedNonce != nonce || _openDocumentId is not int sourceId) return;
@@ -471,6 +472,7 @@ public partial class MainWindow : Window
         if (_startupClosed || !_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||
             ReferenceEquals(node.Tag, NavigationPlaceholder) ||
             !ReferenceEquals(NavigationTree.SelectedItem, node)) return;
+        if(RefuseReverseCopyOnlySelection(node))return;
         var owner = CaptureTreeSelectionOwner();
         CommandManager.InvalidateRequerySuggested();
         if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
@@ -1317,7 +1319,7 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (!_ready) return;
+        if (RefuseReverseCopyOnlyKeyboard(e) || !_ready) return;
         if (CanUsePrimaryCreate && e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
         {
             e.Handled = true;
@@ -1402,6 +1404,7 @@ public partial class MainWindow : Window
 
     internal ContextMenu BuildNavigationContextMenu(TreeViewItem? target)
     {
+        if(ReverseCopyOnlyActive)return BuildReverseCopyOnlyMenu(target);
         var menu = new ContextMenu();
         var menuMode = CurrentMode;
         var menuConnection = _sqlConnectionString;

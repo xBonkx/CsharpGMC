@@ -318,6 +318,7 @@ public partial class MainWindow
         }
         bool Current()=>CurrentRefusal() is null;
         bool disabled = false;
+        IDisposable? restricted = null;
         _emptyKpTrashBusy = true;
         InstallEmptyKpTrashCloseGuard();
         try
@@ -398,13 +399,18 @@ public partial class MainWindow
             CancelNavigationRefresh();
             if (!RootLayout.IsEnabled || !ReviewCurrent())
                 throw new SqlWriteDependencyException("Документ изменился после подтверждения. Обновите список.");
-            disabled = true;
-            RootLayout.IsEnabled = false;
+            var first=!dop?PrepareReverseFirstTrash(doc,command,prepared,connection,nonce,server):null;
+            if(first is not null)restricted=EnterReverseCopyOnlyLayout(first);
+            else
+            {
+                disabled = true;
+                RootLayout.IsEnabled = false;
+            }
             if (!ReviewCurrent())
                 throw new SqlWriteDependencyException("Контекст документа изменился перед записью.");
 
             await SubmitForwardTrashAsync(connection,nonce,server,command,prepared,ReviewCurrent,
-                () => { if (_openDocumentId==doc.Id) ShowEmptyPage(); });
+                () => { if (_openDocumentId==doc.Id) ShowEmptyPage(); },first);
         }
         catch (Exception ex)
         {
@@ -413,6 +419,7 @@ public partial class MainWindow
         }
         finally
         {
+            restricted?.Dispose();
             if (disabled && !_startupClosed) RootLayout.IsEnabled = true;
             _emptyKpTrashBusy = false;
             if(!dop)ClearUnsettledKpTrashNotice();
@@ -421,7 +428,8 @@ public partial class MainWindow
     }
 
     private async Task SubmitForwardTrashAsync(string connection,string nonce,object server,ForwardTrash command,
-        SqlWritePreparedCommand prepared,Func<bool> ReviewCurrent,Action? onAdmission=null)
+        SqlWritePreparedCommand prepared,Func<bool> ReviewCurrent,Action? onAdmission=null,
+        ClosedOrdinaryShellTrash? first=null)
     {
         bool kp=command.Adapter is TrashCommand;
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_emptyKpTrashSession,
@@ -437,14 +445,17 @@ public partial class MainWindow
         try
         {
             if (!ReviewCurrent()) throw new SqlWriteDependencyException("Документ больше не относится к открытому объекту.");
+            if(first is not null && (!ReverseFirstTrashCurrent(first) || !ReferenceEquals(first.Prepared,prepared)))
+                throw new SqlWriteDependencyException("Рабочая область изменилась перед независимым переносом.");
             _emptyKpTrashPending = pending;
             using var queueTiming=kp?StartupTrace.LiveMeasure("live_ui_kp_trash_queue_admission"):null;
             var overlap=PrepareClosedOrdinaryShellTrash(command,prepared);
             if(HasKpCopyToSettle && command.Adapter is TrashCommand && overlap is null)
                 throw new SqlWriteDependencyException("Независимый перенос КП не подтверждён. Дождитесь копирования.");
-            ticket = overlap is null ? _shellTrashOrder.Reserve() : _shellTrashOrder.Reserve(prepared.DomainScope);
+            ticket = overlap is null && first is null ? _shellTrashOrder.Reserve() : _shellTrashOrder.Reserve(prepared.DomainScope);
             var completion = queue.EnqueueScoped(prepared, ticket);
             if(overlap is not null && ticket.HasQueueAdmission)overlap.Trash=prepared;
+            if(first is not null)first.NativePending=ticket.HasQueueAdmission;
             queueTiming?.Dispose();
             if (ticket.HasQueueAdmission) onAdmission?.Invoke();
             if (ticket.HasQueueAdmission)
@@ -473,6 +484,7 @@ public partial class MainWindow
         }
         finally
         {
+            if(first is not null)first.NativePending=false;
             using var drainTiming=kp?StartupTrace.LiveMeasure("live_ui_kp_trash_queue_drain"):null;
             await queue.SealScopedAndDrainAsync();
         }

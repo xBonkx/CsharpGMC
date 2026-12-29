@@ -14,6 +14,7 @@ public partial class MainWindow
         internal KpCopyOrigin Origin { get; } = origin;
         internal SqlWritePreparedCommand Copy { get; } = prepared;
         internal bool NativePending;
+        internal ClosedOrdinaryShellTrash? ReverseFirst;
         internal SqlWritePreparedCommand? Trash;
         internal DocRow? TrashSource;
         internal ObjectRow? TrashObject;
@@ -46,14 +47,24 @@ public partial class MainWindow
     private ClosedOrdinaryShellCopy? PrepareClosedOrdinaryShellCopy(PendingKpCopy pending, SqlWritePreparedCommand prepared)
     {
         var origin=pending.Origin;
+        var reverse=CanJoinReverseFirstTrash(origin.Source)?_reverseFirstTrash:null;
         if(pending.IsUndo || origin.TreeAdmission is not { RetainedOwner:null } ||
             origin.Page is not null || PageHost.Content is not null || _openDocumentId is not null ||
-            !IsKpTrashCandidate(origin.Source) || _emptyKpTrashBusy || _emptyKpTrashPending is not null ||
+            !IsKpTrashCandidate(origin.Source) || HasForwardTrashToSettle && reverse is null ||
             !ClosedOrdinaryOtherShellIdle() || _closedOrdinaryShellCopy is not null ||
             !KpCopyViewCurrent(origin,origin.Generation) || !DocumentLocallyCurrent(origin.Source) ||
             !ReferenceEquals(prepared.Adapter,pending.Command) || prepared.Intent.Kind!=SqlKpCopyCommand.FixtureKind)
             return null;
-        return new(origin,prepared);
+        if(reverse is not null &&
+            (origin.Route.Connection!=reverse.Connection || origin.Route.Nonce!=reverse.Nonce ||
+             !ReferenceEquals(origin.Server,reverse.Server) || origin.Route.NavigationGeneration!=reverse.Visit ||
+             origin.Generation!=reverse.Generation || origin.TreeAdmission.Selection!=reverse.Selection ||
+             prepared.Intent.ProtocolEpoch!=reverse.Prepared.Intent.ProtocolEpoch ||
+             reverse.Prepared.DomainScope.ConflictsWith(prepared.DomainScope)))
+            return null;
+        // The existing pair remains sticky after both actual queue admissions;
+        // merely preparing the reverse command must not manufacture overlap.
+        return new(origin,prepared){ReverseFirst=reverse,TrashSource=reverse?.Source,TrashObject=reverse?.Folder};
     }
 
     private bool ClosedOrdinaryCopyOwnsMutation(DocRow row) =>

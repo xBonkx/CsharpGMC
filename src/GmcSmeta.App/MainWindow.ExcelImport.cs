@@ -20,7 +20,7 @@ public partial class MainWindow
     private static bool ExcelImportPageReady(object? page) =>
         page is not EstimateView editor || editor.CanTransferDocument;
 
-    private bool CanOpenExcelImport => _ready && !_startupClosed && !_excelCreateBusy &&
+    private bool CanOpenExcelImport => _ready && !_startupClosed && !_excelCreateBusy && !ReverseCopyOnlyActive &&
         (SqlWritesEnabled || ScopedShellNonce is not null &&
             (_excelCreatePending is not null ||
                 CurrentMode != NavigationMode.Archive && ExcelImportPageReady(PageHost.Content)));

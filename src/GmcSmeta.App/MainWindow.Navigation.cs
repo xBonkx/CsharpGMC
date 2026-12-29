@@ -249,7 +249,7 @@ public partial class MainWindow
 
     private void WorkspaceNavigationKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Handled || _startupClosed) return;
+        if (e.Handled || _startupClosed || RefuseReverseCopyOnlyKeyboard(e)) return;
         if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control)
         {
             RunNavigationAction("Найти везде", OpenGlobalSearch);
