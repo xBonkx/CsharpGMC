@@ -357,10 +357,13 @@ public partial class ActsEditorView
                     throw new SqlWriteDependencyException("Строки КС-3 не совпадают с листом КС-2. Откройте КС-3 заново.");
                 linkedReportLinesConfirmed = true;
             }
-            var inputs=editable && sheet is not null && details is { ContractLocked:false }
-                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds,readPhase) : null;
+            // The common native read model also carries a reviewed legal
+            // membership across the blank-number act and creation readers.
+            var readModel=editable ? new SqlKsReadModel(conn,tx,contractId,acts) : null;
+            var inputs=readModel is not null && sheet is not null && details is { ContractLocked:false }
+                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds,readModel,readPhase) : null;
             readPhase?.Invoke(CrashOrigin.Ks2ReadCreation);
-            var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
+            var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct,readModel);
             // The immutable receipt is historical COMMIT evidence; compare
             // its actual targets against the same authoritative Snapshot.
             bool Matches(ScopedConfirmedAct own) => cursor.IsCompletedContinuationOf(own.Pending.Cursor) &&

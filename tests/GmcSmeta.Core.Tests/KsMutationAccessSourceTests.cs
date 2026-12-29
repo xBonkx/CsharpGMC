@@ -60,6 +60,34 @@ public sealed class KsMutationAccessSourceTests
     }
 
     [Fact]
+    public void BlankMainKeepsHistoricalGroupingAndRequiresOneCompleteLegalOwner()
+    {
+        var sql=SqlActChargeOriginal.KsDocumentOwnerEligibility;
+        Assert.Contains("DATALENGTH(c.number)=0",sql);
+        Assert.Contains("DATALENGTH(d.number)=0",sql);
+        Assert.Contains("DATALENGTH(b.number)>0",sql); // no unsupported DS expansion
+        Assert.Contains("LTRIM(RTRIM(d.number)) COLLATE Latin1_General_100_BIN2=",sql);
+        Assert.Contains("c.company_id=g.company_id",sql);
+        Assert.DoesNotContain("DATALENGTH(c.number)=0",SqlActChargeOriginal.DocumentOwnerEligibility);
+        var documents=new SqlServerKsContractScope.Document[] {
+            new(9,7,"main","","first",null,"dns",20m,""),
+            new(10,7,"main","","second",null,"dns",20m,"")};
+        var legal=new SqlServerKsContractScope.Scope(9,"",SqlServerKsContractScope.ResolveDocuments(9,documents),[]) { LegalAgreementId=4 };
+        Assert.Equal(2,legal.Documents.Count);
+        KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{9,4},{10,4}});
+        SqlActChargeOriginal.RequireBlankMainLegalOwner(legal,9,4);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal with { AgreementNumber="legal-card-number" },9,4));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal,9,5));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal with { Documents=[documents[0] with {Number=" "},documents[1]] },9,4));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal with { Documents=[documents[0] with {Number=null!},documents[1]] },9,4));
+        var chargeSource=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
+        Assert.Contains("AND a.signed=@signed",chargeSource);
+        Assert.Contains("""cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned""",chargeSource);
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{9,4},{10,5}}));
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{9,4},{10,4},{11,4}}));
+    }
+
+    [Fact]
     public void OrdinaryCreationProtectedIdentityCannotUseAnotherActOrOperation()
     {
         const string nonce = "11223344556677889900aabbccddeeff";
@@ -178,7 +206,7 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("SqlActChargeOriginal.RequireSpecialForm(form",lifecycle);
         Assert.Contains("scope.Storage is null || !protectedIdentity",lifecycle);
         Assert.Contains("ProjectCreationStorage",lifecycle);
-        Assert.Contains("SqlActChargeOriginal.DocumentOwnerEligibility",lifecycle);
+        Assert.Contains("SqlActChargeOriginal.KsDocumentOwnerEligibility",lifecycle);
         Assert.Contains("@unstaged",lifecycle);
         var owner=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",owner);

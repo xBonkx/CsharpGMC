@@ -49,7 +49,7 @@ internal static class RuntimeOfficeAccessSetup
             throw new InvalidOperationException("Missing approved office access configuration.");
     }
 
-    private sealed record State(bool Exists,bool Member,bool Ready);
+    internal sealed record State(bool Exists,bool Member,bool Ready);
     internal static int Run(string path,bool apply,string? exportPath=null)
     {
         using var approval=JsonDocument.Parse(File.ReadAllText(path));
@@ -99,28 +99,7 @@ internal static class RuntimeOfficeAccessSetup
         var backupPath=RuntimeDatabaseBackup.Create(conn,config.Database,()=>Identity(),stamp);
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            Identity(tx);SqlRuntimeInstaller.RequireIdle(conn,tx);
-            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]),0);
-            Installation(tx);
-            state=ReadState(conn,tx,approved);
-            if(!state.Exists)RuntimeClientAccessSetup.CreateModule(conn,tx,config.Deployment,approved.Epoch,config.ContractVersion);
-            // Do not enroll any account inferred from the current admin login.
-            state=ReadState(conn,tx,approved);
-            if(!state.Member)
-            {
-                var identifier="["+config.ApprovedPrincipal.Replace("]","]]",StringComparison.Ordinal)+"]";
-                using var enroll=new SqlCommand("ALTER ROLE [gmc_s01_client] ADD MEMBER "+identifier+";",conn,tx);
-                enroll.ExecuteNonQuery();
-            }
-            using(var grant=new SqlCommand(RuntimeClientAccessSetup.GrantExecuteSql+" EXEC dbo.gmc_s01_ensure_access @deployment,@epoch,@version;",conn,tx){CommandTimeout=30})
-            {
-                grant.Parameters.Add("@deployment",SqlDbType.NVarChar,32).Value=config.Deployment;
-                grant.Parameters.Add("@epoch",SqlDbType.UniqueIdentifier).Value=approved.Epoch;
-                grant.Parameters.Add("@version",SqlDbType.Int).Value=config.ContractVersion;
-                grant.ExecuteNonQuery();
-            }
-            Installation(tx);state=ReadState(conn,tx,approved);
-            if(!state.Ready)throw new InvalidOperationException("Exact office role/module/approved membership/required grants not verified.");
+            state=ProvisionApproved(conn,tx,approved);
             try{tx.Commit();}
             catch
             {
@@ -131,6 +110,68 @@ internal static class RuntimeOfficeAccessSetup
         }
         Report(state,backupPath); return 0;
     }
+
+    internal static void RequireUninstalledAccessTarget(SqlConnection conn,SqlTransaction tx,Approved approved)
+    {
+        if(ReadState(conn,tx,approved).Exists)
+            throw new InvalidOperationException("Existing office access role requires separate inspection; no implicit adoption.");
+        // The observed office editing account has only direct reader/writer
+        // memberships, ordinary CONNECT and no administrative role. Actual
+        // inherited Windows token acceptance is a separate live check.
+        using var q=new SqlCommand("""
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM sys.database_principals p JOIN sys.server_principals sp ON sp.sid=p.sid
+                WHERE p.sid=@sid AND CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@name)
+                  AND p.type='U' AND sp.type='U' AND sp.is_disabled=0
+                  AND NOT EXISTS(SELECT 1 FROM sys.server_role_members sm WHERE sm.member_principal_id=sp.principal_id)
+                  AND NOT EXISTS(SELECT 1 FROM sys.server_permissions pe WHERE pe.grantee_principal_id=sp.principal_id
+                      AND (pe.state<>'G' OR pe.permission_name<>N'CONNECT SQL'))
+                  AND (SELECT COUNT(*) FROM sys.database_role_members rm JOIN sys.database_principals rp ON rp.principal_id=rm.role_principal_id
+                       WHERE rm.member_principal_id=p.principal_id AND rp.name IN(N'db_datareader',N'db_datawriter'))=2
+                  AND NOT EXISTS(SELECT 1 FROM sys.database_role_members rm JOIN sys.database_principals rp ON rp.principal_id=rm.role_principal_id
+                       WHERE rm.member_principal_id=p.principal_id AND rp.name NOT IN(N'db_datareader',N'db_datawriter'))
+                  AND NOT EXISTS(SELECT 1 FROM sys.database_permissions pe WHERE pe.grantee_principal_id=p.principal_id
+                       AND (pe.state<>'G' OR pe.permission_name NOT IN(N'CONNECT',N'SELECT',N'INSERT',N'UPDATE',N'DELETE',N'VIEW DEFINITION')))
+                  AND NOT EXISTS(SELECT 1 FROM sys.schemas s WHERE s.principal_id=p.principal_id)
+                  AND NOT EXISTS(SELECT 1 FROM sys.objects o WHERE o.principal_id=p.principal_id)
+                  AND NOT EXISTS(SELECT 1 FROM sys.databases d WHERE d.database_id=DB_ID() AND d.owner_sid=p.sid))
+              THEN 1 ELSE 0 END;
+            """,conn,tx){CommandTimeout=10};
+        q.Parameters.Add("@sid",SqlDbType.VarBinary,85).Value=approved.PrincipalSid;
+        q.Parameters.Add("@name",SqlDbType.NVarChar,128).Value=approved.Config.ApprovedPrincipal;
+        if(!Equals(q.ExecuteScalar(),1))
+            throw new InvalidOperationException("Exact ordinary mapped office account direct-role/permission evidence changed.");
+    }
+
+    internal static State ProvisionApproved(SqlConnection conn,SqlTransaction tx,Approved approved)
+    {
+        var config=approved.Config;
+        SqlWriteScopeLocks.AcquireApprovedOfficeAccessProtocol(conn,tx,config.Server,config.Database,config.DatabaseGuid);
+        if(!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,config.Deployment,approved.Epoch,config.ContractVersion))
+            throw new InvalidOperationException("Exact installed office S-01 manifest required for role provisioning.");
+        var state=ReadState(conn,tx,approved);
+        if(!state.Exists)RuntimeClientAccessSetup.CreateModule(conn,tx,config.Deployment,approved.Epoch,config.ContractVersion);
+        state=ReadState(conn,tx,approved);
+        if(!state.Member)
+        {
+            var identifier="["+config.ApprovedPrincipal.Replace("]","]]",StringComparison.Ordinal)+"]";
+            using var enroll=new SqlCommand("ALTER ROLE [gmc_s01_client] ADD MEMBER "+identifier+";",conn,tx);
+            enroll.ExecuteNonQuery();
+        }
+        using(var grant=new SqlCommand(RuntimeClientAccessSetup.GrantExecuteSql+" EXEC dbo.gmc_s01_ensure_access @deployment,@epoch,@version;",conn,tx){CommandTimeout=30})
+        {
+            grant.Parameters.Add("@deployment",SqlDbType.NVarChar,32).Value=config.Deployment;
+            grant.Parameters.Add("@epoch",SqlDbType.UniqueIdentifier).Value=approved.Epoch;
+            grant.Parameters.Add("@version",SqlDbType.Int).Value=config.ContractVersion;
+            grant.ExecuteNonQuery();
+        }
+        if(!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,config.Deployment,approved.Epoch,config.ContractVersion))
+            throw new InvalidOperationException("Office runtime identity changed during access provisioning.");
+        state=ReadState(conn,tx,approved);
+        if(!state.Ready)throw new InvalidOperationException("Exact office role/module/approved membership/required grants not verified.");
+        return state;
+    }
+
+    internal static bool VerifyProvisioned(SqlConnection conn,SqlTransaction tx,Approved approved)=>ReadState(conn,tx,approved).Ready;
 
     private static State ReadState(SqlConnection conn,SqlTransaction tx,Approved approved)
     {

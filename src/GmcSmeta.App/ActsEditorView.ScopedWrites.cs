@@ -291,13 +291,9 @@ public partial class ActsEditorView
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token,IReadOnlySet<string> enabled,
-        Action<CrashOrigin>? readPhase=null)
+        SqlKsReadModel readModel,Action<CrashOrigin>? readPhase=null)
     {
         readPhase?.Invoke(CrashOrigin.Ks2ReadSignature);
-        // The act list already came from the same owned Snapshot. Seed one
-        // read-only native model; the legal readers resolve membership again
-        // only until they possess a complete financial authority.
-        var readModel=new SqlKsReadModel(conn,tx,contractId,acts);
         var extraGrossAdjustment=acts.Single(a=>a.Id==actId).GrossAdjustmentCents;
         var grossAdjustment=sheet.Form.Length!=0 ? extraGrossAdjustment : 0L;
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();

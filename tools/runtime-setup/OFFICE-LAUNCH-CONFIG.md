@@ -113,3 +113,30 @@ runtime binding and actual workspace launch; only then verify the next compact
 update through the unchanged shortcut. Without compatible x64 Desktop runtime,
 retain the full package. Do not claim this pilot or release has been performed
 merely because local package checks passed.
+
+## One-time approved office protocol installation
+
+Before publishing the first S-01 office update, validate the exact final
+candidate's financial evidence from two isolated copies using the actual
+historical reader and the final compiled reader. Never reuse a previous
+candidate's report as proof of the final code.
+
+```powershell
+& '<built RuntimeSetup exe>' --office-protocol-validate-evidence '<approved office cutover json>'
+& '<built RuntimeSetup exe>' --office-protocol-status '<approved office cutover json>'
+# Only after explicit cutover approval and all legacy sessions closed permanently:
+& '<built RuntimeSetup exe>' --office-protocol-apply '<approved office cutover json>'
+```
+
+The first command validates local evidence only (no SQL). The status command
+reads the exact approved target. Apply requires the verified frozen original
+fingerprint, explicit approval, exact Windows administrator and approved SID,
+a fresh verified rollback backup, the retained exclusive administrative
+session without forced client eviction, and one transaction for installation,
+reviewed capabilities and role access. It refuses incompatible data or
+ambiguous identities; it never retries an unknown COMMIT. The existing
+database name remains unchanged. The same role is used for ordinary employees;
+no server-administrator grant is made. Eleven reviewed existing optional
+capabilities are prepared; shipment add/remove are not activated by this
+operation. Copy Undo readiness is separately reported. Application launch,
+employee access and updater acceptance remain separate from installation.

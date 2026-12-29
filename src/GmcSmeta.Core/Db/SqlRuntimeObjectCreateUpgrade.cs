@@ -394,9 +394,7 @@ internal static class SqlRuntimeObjectCreateUpgrade
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
             throw new InvalidOperationException("Explicit transaction, deployment and epoch required.");
-        target.RequireIdentity(conn, tx);
-        SqlRuntimeInstaller.RequireIdle(conn, tx);
-        SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
+        SqlWriteScopeLocks.AcquireAdministrativeProtocol(conn,tx,target);
         RequireExactInstallation(conn, tx, deployment, epoch);
     }
 
