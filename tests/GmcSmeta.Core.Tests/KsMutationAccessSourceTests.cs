@@ -43,6 +43,23 @@ public sealed class KsMutationAccessSourceTests
     }
 
     [Fact]
+    public void SameNumberMainSiblingsKeepExactOwnerAndMalformedSiblingFences()
+    {
+        var predicate=SqlActChargeOriginal.DocumentOwnerEligibility;
+        Assert.DoesNotContain("AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))",predicate);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 WHERE d.kind COLLATE Latin1_General_100_BIN2=N'main'",predicate);
+        Assert.Contains("d.object_id=c.object_id",predicate);
+        Assert.Contains("d.base_contract_id IS NULL AND d.stage_of IS NULL AND d.stage_rest=0",predicate);
+        Assert.Contains("DATALENGTH(LTRIM(RTRIM(d.number)))=DATALENGTH(LTRIM(RTRIM(COALESCE(b.number,c.number))))",predicate);
+        Assert.Contains("LTRIM(RTRIM(d.number)) COLLATE Latin1_General_100_BIN2=",predicate);
+        Assert.Contains("d.company_id=g.company_id OR (d.company_id IS NULL AND g.company_id IS NULL)",predicate);
+        Assert.Contains("ml.document_id=d.id AND ml.agreement_id<>g.id",predicate);
+        Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id)",predicate);
+        Assert.Contains("d.id NOT IN(c.id,b.id)",SqlActChargeOriginal.OrdinaryInitialLinkedOwner);
+        Assert.Contains("d.id<>c.id",SqlActChargeOriginal.OrdinaryInitialOnlyOwner);
+    }
+
+    [Fact]
     public void OrdinaryCreationProtectedIdentityCannotUseAnotherActOrOperation()
     {
         const string nonce = "11223344556677889900aabbccddeeff";
@@ -282,9 +299,11 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("if(forms.Count!=0) digest=SqlActSignatureCommand.Digest",lifecycle);
         var executor=Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core");
         var dispatch=executor.IndexOf("SqlActLifecycleCommand { IsCreation: true } actCreation",StringComparison.Ordinal);
-        var terminal=executor.IndexOf("actCreation.ApplyAndRecordCreation(conn, tx, intent)",StringComparison.Ordinal);
-        var fallback=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
-        Assert.True(dispatch>=0 && terminal>dispatch && fallback>terminal);
+        var terminal=executor.IndexOf("return (SqlWriteJournalResult.Recorded(actCreation.ApplyAndRecordCreation(conn, tx, intent)), false);",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var fallbackJournal=executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && terminal>dispatch && fallback>terminal && fallbackJournal>fallback);
+        Assert.Contains("return ApplyCore(conn,tx,intent,recordReceipt:true);", lifecycle[lifecycle.IndexOf("internal SqlWriteReceipt ApplyAndRecordCreation",StringComparison.Ordinal)..lifecycle.IndexOf("internal SqlWriteReceipt ApplyAndRecordDeletion",StringComparison.Ordinal)]);
         Assert.Contains("if(!IsCreation) throw new InvalidOperationException",lifecycle);
         var receiptId=lifecycle.IndexOf("internal long ReadReceiptCreatedId",StringComparison.Ordinal);
         var confirmedId=lifecycle.IndexOf("internal Task<long> ReadConfirmedCreatedIdAsync",StringComparison.Ordinal);

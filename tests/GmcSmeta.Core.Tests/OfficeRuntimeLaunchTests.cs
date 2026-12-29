@@ -130,6 +130,20 @@ public sealed class OfficeRuntimeLaunchTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => OfficeRuntimeLaunch.Read(true, _root));
     }
 
+    [Fact]
+    public void ExportedPasswordFreeProfileAcceptsOnlyDisabledPersistSecurityInfo()
+    {
+        var cs=Connection+";Persist Security Info=False";
+        Write(connection:cs, contractVersion:2);
+        var profile=Assert.IsType<OfficeRuntimeLaunch>(OfficeRuntimeLaunch.Read(true,_root));
+        var start=new ProcessStartInfo("not-executed.exe");
+        profile.Apply(start);
+        Assert.Equal(cs,start.Environment["GMC_SMETA_SQL_CONNECTION"]);
+        Assert.Equal(new[]{"--s01-runtime-guid",Deployment,Epoch}, start.ArgumentList.ToArray());
+        Write(connection:Connection+";Persist Security Info=True");
+        Assert.Throws<InvalidOperationException>(()=>OfficeRuntimeLaunch.Read(true,_root));
+    }
+
     [Theory]
     [InlineData("Encrypt=true", "Encrypt=Optional")]
     [InlineData("Encrypt=true", "Encrypt=false")]
@@ -251,7 +265,7 @@ public sealed class OfficeRuntimeLaunchTests : IDisposable
         Assert.Contains("OfficeRuntimeLaunch.Read(office && !options.UpdateOnly && !options.Check && !options.Dev, paths.Root)",program);
         Assert.Equal(6, program.Split("LaunchInstalled(",StringSplitOptions.None).Length-1);
         Assert.DoesNotContain("installed.Launch(",program);
-        Assert.Contains("app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime)",program);
+        Assert.Contains("app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime,office)",program);
         Assert.Contains("InstalledApp.Rollback(paths.Apps, paths.StateFile, paths.PreviousStateFile, runtime)",program);
         Assert.True(program.IndexOf("LauncherSelfUpdate.TryUpdate(releases, release, ui, paths, releaseChecksums)",StringComparison.Ordinal) <
             program.IndexOf("installer.Install(release, allowFramework: allowFramework",StringComparison.Ordinal));

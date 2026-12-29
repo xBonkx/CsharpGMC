@@ -7,6 +7,10 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
+    if(args is ["--prepare-office-client-access" or "--office-client-access-status",_])
+        return RuntimeOfficeAccessSetup.Run(args[1],apply:args[0]=="--prepare-office-client-access");
+    if(args is ["--export-office-launch-config",_,_])
+        return RuntimeOfficeAccessSetup.Run(args[1],apply:false,exportPath:args[2]);
     var exportLaunch = args is ["--export-launch-config", _, _];
     var prepareAccess = args is ["--prepare-client-access", _, _, _];
     var upgrade = prepareAccess || args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-empty-dop-trash" or "--enable-procurement-first-receipt" or "--enable-shipment-draft-remove" or "--enable-shipment-draft-add" or "--enable-person-active" or "--enable-system-copy" or "--enable-rate-transfer" or "--enable-area-by-system" or "--enable-empty-kp-trash" or "--enable-populated-kp-trash" or "--enable-kp-procurement-trash" or "--enable-kp-legacy-area-trash" or "--enable-kp-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--prepare-letter-ranges" or "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges" or "--prepare-empty-object-trash-ranges" or "--enable-empty-object-trash", _, _, _];
@@ -30,7 +34,7 @@ try
     var emptyObjectRangesPrepare = args is ["--prepare-empty-object-trash-ranges", _, _, _];
     var documentRangesPrepare = args is ["--prepare-document-lifecycle-ranges", _, _, _];
     if (!exportLaunch && !upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && !systemRangesStatus && !documentRangesStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --export-launch-config <approved target json> <absolute output runtime-launch.json> OR --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --prepare-client-access|--enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-empty-dop-trash|--enable-procurement-first-receipt|--enable-shipment-draft-remove|--enable-shipment-draft-add|--enable-person-active|--enable-system-copy|--enable-rate-transfer|--enable-area-by-system|--enable-empty-kp-trash|--enable-populated-kp-trash|--enable-kp-procurement-trash|--enable-kp-legacy-area-trash|--enable-kp-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status|--prepare-document-lifecycle-ranges|--document-lifecycle-ranges-status|--prepare-empty-object-trash-ranges|--enable-empty-object-trash <approved target json> <deployment> <epoch>");
+        throw new InvalidOperationException("Usage: --prepare-office-client-access|--office-client-access-status <approved office json> OR --export-office-launch-config <approved office json> <absolute output runtime-launch.json> OR --export-launch-config <approved target json> <absolute output runtime-launch.json> OR --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --prepare-client-access|--enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-empty-dop-trash|--enable-procurement-first-receipt|--enable-shipment-draft-remove|--enable-shipment-draft-add|--enable-person-active|--enable-system-copy|--enable-rate-transfer|--enable-area-by-system|--enable-empty-kp-trash|--enable-populated-kp-trash|--enable-kp-procurement-trash|--enable-kp-legacy-area-trash|--enable-kp-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status|--prepare-document-lifecycle-ranges|--document-lifecycle-ranges-status|--prepare-empty-object-trash-ranges|--enable-empty-object-trash <approved target json> <deployment> <epoch>");
     var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus || systemRangesStatus || systemRangesPrepare || documentRangesStatus || documentRangesPrepare || emptyObjectRangesPrepare ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var contractVersion=args[0]=="--install-guid-runtime"?SqlRuntimeSecurity.GuidContractVersion:SqlRuntimeSecurity.LegacyContractVersion;
@@ -377,6 +381,12 @@ catch (Exception ex)
 {
     // Metadata/preflight messages contain no business rows or connection strings.
     // Raw SQL errors may contain unexpected input; retain them locally, no console dump.
+    if (args is ["--prepare-office-client-access" or "--office-client-access-status" or "--export-office-launch-config", ..])
+    {
+        Console.Error.WriteLine(ex is SqlException accessSql ? $"Office access refused: SQL {accessSql.Number}." :
+            ex is InvalidOperationException ? ex.Message : "Office access refused: validate exact approved configuration and local evidence path.");
+        return 1;
+    }
     if (args is ["--export-launch-config", ..])
     {
         // Do not echo raw parsing, SQL or filesystem errors from the approved configuration.
@@ -392,16 +402,7 @@ catch (Exception ex)
 
 static string Backup(SqlConnection conn, SqlRuntimeInstallTarget target, string stamp)
 {
-    target.RequireIdentity(conn); SqlRuntimeInstaller.RequireIdle(conn);
-    using var path = new SqlCommand("SELECT CONVERT(nvarchar(4000),SERVERPROPERTY('InstanceDefaultBackupPath'));",conn);
-    var directory = path.ExecuteScalar() as string;
-    if (string.IsNullOrWhiteSpace(directory)) throw new InvalidOperationException("Missing SQL backup path.");
-    var backup = Path.Combine(directory, target.Database + "_before_s01_" + stamp + ".bak");
-    using var cmd = new SqlCommand("BACKUP DATABASE [" + target.Database.Replace("]","]]") +
-        "] TO DISK=@file WITH COPY_ONLY,CHECKSUM; RESTORE VERIFYONLY FROM DISK=@file WITH CHECKSUM;",conn)
-        { CommandTimeout=1800 };
-    cmd.Parameters.Add("@file",SqlDbType.NVarChar,4000).Value=backup;
-    cmd.ExecuteNonQuery(); return backup;
+    return RuntimeDatabaseBackup.Create(conn,target.Database,()=>target.RequireIdentity(conn),stamp);
 }
 
 internal sealed record Configuration(string ConnectionString,string Server,string Database,Guid DatabaseGuid,string EvidenceDirectory,bool PrepareLegacyStorage=false);

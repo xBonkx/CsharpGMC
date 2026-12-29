@@ -25,6 +25,7 @@ try {
     Put '.gitignore' "bin/`nobj/`n"
     Put 'tools/launcher/GmcSmeta.Launcher/Program.cs' "class Launcher { }`n"
     Put 'src/GmcSmeta.Core/StartupTrace.cs' "class Trace { }`n"
+    Put 'src/GmcSmeta.Core/StartupTrace.LiveInput.cs' "class LiveTrace { }`n"
     Put 'src/GmcSmeta.App/Assets/app.ico' 'synthetic icon bytes'
     & git -C $fixtureRoot add .
     if ($LASTEXITCODE -ne 0) { throw 'Fixture git add failed.' }
@@ -45,6 +46,9 @@ try {
     Put 'src/GmcSmeta.Core/StartupTrace.cs' 'changed linked trace'
     Check ($initial -ne (Fingerprint)) 'linked source is included'
     Put 'src/GmcSmeta.Core/StartupTrace.cs' "class Trace { }`n"
+    Put 'src/GmcSmeta.Core/StartupTrace.LiveInput.cs' 'changed linked live trace'
+    Check ($initial -ne (Fingerprint)) 'linked live trace is included'
+    Put 'src/GmcSmeta.Core/StartupTrace.LiveInput.cs' "class LiveTrace { }`n"
     Put 'src/GmcSmeta.App/Assets/app.ico' 'changed synthetic icon'
     Check ($initial -ne (Fingerprint)) 'linked icon is included'
     $assets = Join-Path $fixtureRoot 'assets'

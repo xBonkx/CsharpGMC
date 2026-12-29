@@ -13,6 +13,7 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <!-- Dedicated manual CI test artifact: strict mode cannot be disabled at runtime. -->
     <DefineConstants Condition="'$(S01StrictTest)' == 'true'">$(DefineConstants);S01_STRICT_TEST</DefineConstants>
+    <DefineConstants Condition="'$(S01OfficeRelease)' == 'true'">$(DefineConstants);S01_OFFICE_RELEASE</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -32,6 +33,7 @@
     <EmbeddedResource Include="Assets\templates\pto\aosr.xlsx" LogicalName="GmcSmeta.App.Templates.pto.aosr.xlsx" />
     <EmbeddedResource Include="Assets\templates\pto\registry.xlsx" LogicalName="GmcSmeta.App.Templates.pto.registry.xlsx" />
     <EmbeddedResource Include="Assets\templates\orders\*.docx" LogicalName="GmcSmeta.App.OrderTemplates.%(Filename)%(Extension)" />
+    <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\OfficeRuntimeLaunchProfile.cs" Link="OfficeRuntimeLaunchProfile.cs" />
     <ProjectReference Include="..\GmcSmeta.Core\GmcSmeta.Core.csproj" />
     <PackageReference Include="ClosedXML" Version="0.105.0" />
     <PackageReference Include="OpenMcdf" Version="3.1.4" />

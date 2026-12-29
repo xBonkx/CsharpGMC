@@ -76,21 +76,7 @@ internal static class PackageIntegrity
         if (!IsHash(manifestHash) || files.Count == 0) return false;
         try
         {
-            if (ReadSchema(directory, version) != schema) return false;
-            var manifest = Path.Combine(directory, ManifestFile);
-            RequireRegularFile(manifest);
-            using var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length is <= 0 or > 1024 * 1024) return false;
-            var bytes = new byte[(int)stream.Length];
-            stream.ReadExactly(bytes);
-            if (stream.ReadByte() != -1 || !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)),
-                manifestHash, StringComparison.OrdinalIgnoreCase)) return false;
-            using var json = JsonDocument.Parse(bytes);
-            if (json.RootElement.ValueKind != JsonValueKind.Object) return false;
-            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var entry in json.RootElement.EnumerateObject())
-                if (entry.Value.ValueKind != JsonValueKind.String || entry.Value.GetString() is not { } expected ||
-                    !IsHash(expected) || !hashes.TryAdd(entry.Name, expected)) return false;
+            if (ReadSealedHashes(directory,version,schema,manifestHash!) is not {} hashes) return false;
             foreach (var name in files)
             {
                 if (string.IsNullOrEmpty(name) || name is "." or ".." ||
@@ -110,6 +96,38 @@ internal static class PackageIntegrity
             return false;
         }
     }
+    // Distinguish an authentic older package from a damaged required
+    // release even when both transition witness files have been removed.
+    // Unknown/corrupt metadata must not turn a required Office build legacy.
+    internal static bool? IsFileInSeal(string directory,string version,int schema,string? manifestHash,string name)
+    {
+        if(!IsHash(manifestHash))return null;
+        try{return ReadSealedHashes(directory,version,schema,manifestHash!)?.ContainsKey(name);}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {return null;}
+    }
+
+    private static Dictionary<string,string>? ReadSealedHashes(string directory,string version,int schema,string manifestHash)
+    {
+        if (ReadSchema(directory, version) != schema) return null;
+        var manifest = Path.Combine(directory, ManifestFile);
+        RequireRegularFile(manifest);
+        using var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length is <= 0 or > 1024 * 1024) return null;
+        var bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1 || !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)),
+            manifestHash, StringComparison.OrdinalIgnoreCase)) return null;
+        using var json = JsonDocument.Parse(bytes);
+        if (json.RootElement.ValueKind != JsonValueKind.Object) return null;
+        var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in json.RootElement.EnumerateObject())
+            if (entry.Value.ValueKind != JsonValueKind.String || entry.Value.GetString() is not { } expected ||
+                !IsHash(expected) || !hashes.TryAdd(entry.Name, expected)) return null;
+        return hashes;
+    }
+
     private static int ReadSchema(string directory, string version)
     {
         RequirePackageRoot(directory);

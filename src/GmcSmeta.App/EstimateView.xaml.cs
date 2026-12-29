@@ -218,6 +218,7 @@ public partial class EstimateView : UserControl
         Unloaded += (_, _) =>
         {
             _detached = true;
+            _ownedDraftNavigation=null;
             RetireCostOpeningPrewarm();
             _ownedDocumentActionAfterRead = null;
             _excelAppendProbeCancellation?.Cancel();
@@ -291,6 +292,9 @@ public partial class EstimateView : UserControl
             // An admitted note may finish while this cached contract is detached.
             // Reuse the same completed parent fence on its next attachment.
             CompleteCoveredContractActs();
+            // Shell navigation can hand off the exact draft before this
+            // cached page receives Loaded. Never redirect a later tab visit.
+            if(_ownedDraftNavigation is not null)RequestContractActs();
         };
         SetStatus("Загрузка сметы из SQL Server…", false);
         _ = ReloadDocumentAsync();
@@ -478,7 +482,7 @@ public partial class EstimateView : UserControl
         // snapshot exists. The checked tab is the intent; a later user tab
         // selection supersedes it rather than being overridden by the load.
         if (_isContract && !_detached && ContractActsTab.IsChecked == true &&
-            _activeContractWorkspace != "acts")
+            (_activeContractWorkspace != "acts" || _ownedDraftNavigation is not null))
             SetContractWorkspace("acts");
         return true;
     }
@@ -635,6 +639,17 @@ public partial class EstimateView : UserControl
     private void ContractActs_Checked(object sender, RoutedEventArgs e) =>
         SetContractWorkspace("acts");
 
+    private ContractActsWorkspace.OwnedDraftTarget? _ownedDraftNavigation;
+
+    internal void RequestOwnedContractAct(ContractActsWorkspace.OwnedDraftTarget target)
+    {
+        if(!_isContract || target.ContractId!=_contractId || _scopedReadNonce is null ||
+            target.AgreementId<=0 || target.ActId<=0 || target.Cursor.IsPartial)
+            throw new SqlWriteDependencyException("Исходный владелец КС-2 изменился.");
+        _ownedDraftNavigation=target;
+        if(IsLoaded && !_detached)RequestContractActs();
+    }
+
     internal void RequestContractActs()
     {
         if (!_isContract || _detached || !IsEnabled) return;
@@ -676,11 +691,20 @@ public partial class EstimateView : UserControl
         {
             if (_scopedCursor is not { IsPartial:false } ksCursor)
                 throw new InvalidOperationException("Сначала обновите исходный снимок договора S-01.");
+            var draft=_ownedDraftNavigation;
+            if(draft is not null)
+            {
+                if(!ksCursor.IsCompletedContinuationOf(draft.Cursor) || _refreshing && !_estimateReadbackPublicationPending)
+                    return; // exact destination waits for its own fresh estimate
+                _ownedDraftNavigation=null;
+                if(draft.ContractId!=_contractId || _doc.LegalIdentity?.AgreementId!=draft.AgreementId)
+                    throw new SqlWriteDependencyException("Изменилась принадлежность выбранной КС-2.");
+            }
             ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate!.Title, ksCursor,
                 () => IsLoaded && IsVisible && !_detached && !_serverConflict && !_estimateReadbackPublicationPending &&
                     _scopedReadNonce == ksNonce && _estimate is { } shown &&
                     (_scopedFeedCursor ?? _scopedCursor) is { IsPartial: false } floor
-                    ? new(_doc, shown.Title, floor) : null);
+                    ? new(_doc, shown.Title, floor) : null,draft);
         }
         else
             ks.Bind(_sqlConnectionString, _contractId, _estimate!.Title);
@@ -755,6 +779,7 @@ public partial class EstimateView : UserControl
             _coveredContractActs=null;
             HideFinancialRootPassiveCover();
         }
+        if(page!="acts" && page!=was)_ownedDraftNavigation=null;
         var openingDocument = _estimate;
         var openingCursor = _scopedCursor;
         _contractTabs.SelectPage(page);
@@ -1999,7 +2024,7 @@ public partial class EstimateView : UserControl
             return;
         }
         if (ownedMoveReadback && !_moveOwnedReadback) return;
-        if (ownedMoveReadback) allowUnchanged = false;
+        if (ownedMoveReadback || _ownedDraftNavigation is not null) allowUnchanged = false;
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
         // A direct reload also satisfies an earlier queued refresh. Consume
         // that request now, but do not turn mandatory readback into a cache hit.

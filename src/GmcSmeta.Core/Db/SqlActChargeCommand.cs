@@ -217,8 +217,24 @@ internal sealed class SqlActChargeOriginal
                     AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))
                     AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                         WHERE ml.document_id=b.id AND ml.agreement_id<>g.id)))
+              -- Several numbered MAIN applications of one legal contract are valid.
+              -- Their historical KS number must remain the same; never infer a
+              -- missing base or admit a malformed sibling as an ordinary owner.
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
-                  AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
+                  AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id)
+                  AND NOT EXISTS(SELECT 1 WHERE d.kind COLLATE Latin1_General_100_BIN2=N'main'
+                      AND DATALENGTH(d.kind)=DATALENGTH(N'main') AND d.object_id=c.object_id
+                      AND d.base_contract_id IS NULL AND d.stage_of IS NULL AND d.stage_rest=0
+                      AND d.form IS NOT NULL AND DATALENGTH(d.annex_number) BETWEEN 0 AND 400
+                      AND DATALENGTH(d.number)>0
+                      AND DATALENGTH(LTRIM(RTRIM(d.number)))=DATALENGTH(LTRIM(RTRIM(COALESCE(b.number,c.number))))
+                      AND LTRIM(RTRIM(d.number)) COLLATE Latin1_General_100_BIN2=
+                          LTRIM(RTRIM(COALESCE(b.number,c.number))) COLLATE Latin1_General_100_BIN2
+                      AND (d.company_id=g.company_id OR (d.company_id IS NULL AND g.company_id IS NULL))
+                      AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                          WHERE ml.document_id=d.id AND ml.agreement_id<>g.id)
+                      AND NOT EXISTS(SELECT 1 FROM dbo.meta m
+                          WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id))))
               AND (@unstaged=0 OR NOT EXISTS(SELECT 1 FROM dbo.contracts d
                   WHERE d.stage_of=c.id OR d.stage_of=b.id))
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml

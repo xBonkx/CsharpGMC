@@ -19,6 +19,7 @@
     <Using Include="System.Net.Http" />
     <Resource Include="..\..\..\src\GmcSmeta.App\Assets\app.ico" Link="app.ico" />
     <Compile Include="..\..\..\src\GmcSmeta.Core\StartupTrace.cs" Link="StartupTrace.cs" />
+    <Compile Include="..\..\..\src\GmcSmeta.Core\StartupTrace.LiveInput.cs" Link="StartupTrace.LiveInput.cs" />
   </ItemGroup>
 
 </Project>

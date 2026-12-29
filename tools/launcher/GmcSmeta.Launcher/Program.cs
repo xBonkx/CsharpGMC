@@ -45,11 +45,11 @@ try
     // Update-only/diagnostic modes still work if the operator must repair config.
     var runtime = OfficeRuntimeLaunch.Read(office && !options.UpdateOnly && !options.Check && !options.Dev, paths.Root);
     void LaunchInstalled(InstalledApp app, bool autoRestart = false) =>
-        app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime);
+        app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime,office);
     bool FrameworkReady(string? sourceHash) => LauncherSelfUpdate.CanAdoptFramework(paths, sourceHash, RuntimeProbe.HasDesktopRuntime10());
     InstalledApp? LaunchCandidate(InstalledApp? current, string? sourceHash = null) =>
         InstalledApp.SelectLaunchable(current, paths.Apps, paths.PreviousStateFile,
-            current?.Flavor != "fx" || FrameworkReady(sourceHash ?? AppVersion.CurrentLauncherSourceHash()), runtime);
+            current?.Flavor != "fx" || FrameworkReady(sourceHash ?? AppVersion.CurrentLauncherSourceHash()), runtime,office);
     var installed = InstalledApp.Load(paths);
     StartupTrace.Mark("launcher_installed_state_read");
 

@@ -16,7 +16,12 @@ public partial class App : Application
     private static ImageSource? _applicationIcon;
     private readonly SqlWorkspaceStartupAdmission.OwnedStartupLease? _ownedStartupLease;
 
-    internal App(SqlWorkspaceStartupAdmission.OwnedStartupLease lease) : this() => _ownedStartupLease = lease;
+    private readonly string[]? _officeLaunchArgs;
+    internal App(SqlWorkspaceStartupAdmission.OwnedStartupLease lease, string[]? officeLaunchArgs = null) : this()
+    {
+        _ownedStartupLease = lease;
+        _officeLaunchArgs = officeLaunchArgs;
+    }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
@@ -66,9 +71,10 @@ public partial class App : Application
         var owned = _ownedStartupLease is not null;
         if (_ownedStartupLease is { } lease)
         {
-            if (!DemoMode.OwnedShellActive || !lease.HasRetainedTransport ||
+            if ((_officeLaunchArgs is not null && e.Args.Length != 0) ||
+                !DemoMode.OwnedShellActive || !lease.HasRetainedTransport ||
                 !(SqlRuntimeAdmission.Active
-                    ? SqlRuntimeAdmission.TryParseCurrent(e.Args, out var nonce, out var epoch)
+                    ? SqlRuntimeAdmission.TryParseCurrent(_officeLaunchArgs ?? e.Args, out var nonce, out var epoch)
                     : SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(e.Args, out nonce, out epoch)) ||
                 nonce != lease.Nonce || epoch != lease.Cursor.ProtocolEpoch || lease.Cursor.IsPartial)
             {

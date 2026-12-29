@@ -12,6 +12,27 @@ if ((Test-Path $out) -and @(Get-ChildItem -LiteralPath $out -Force).Count) { thr
 if ((Test-Path $work) -and @(Get-ChildItem -LiteralPath $work -Force).Count) { throw 'Work directory must be empty.' }
 New-Item -ItemType Directory -Path $work,$out -Force | Out-Null
 $hash = & (Join-Path $PSScriptRoot 'Get-LauncherSourceHash.ps1') -RepositoryRoot $repo
+# All executables use the same SDK/runtime. Keep one copy of each file
+# and reject an inconsistent assembly rather than overwriting either build.
+function Merge-PublishedFiles([string]$Source,[string]$Destination) {
+    $prefix = $Source.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+    foreach ($file in Get-ChildItem -LiteralPath $Source -File -Recurse) {
+        if (-not $file.FullName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Published file escaped its directory: $($file.FullName)"
+        }
+        # Path.GetRelativePath is unavailable in Windows PowerShell 5.1.
+        $relative = $file.FullName.Substring($prefix.Length)
+        $target = Join-Path $Destination $relative
+        if (Test-Path -LiteralPath $target) {
+            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
+                throw "Shared runtime collision: $relative"
+            }
+        } else {
+            New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $target
+        }
+    }
+}
 Push-Location $repo
 try {
     # First install uses the full bundle. Existing .NET 10 Desktop installations
@@ -21,32 +42,26 @@ try {
         $app = Join-Path $work ('app-' + $flavor)
         $launcher = Join-Path $work ('launcher-' + $flavor)
         & dotnet publish src/GmcSmeta.App/GmcSmeta.App.csproj -c Release -r win-x64 --self-contained $selfContained `
-            -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o $app --nologo -v q
+            -p:Version=$Version -p:S01OfficeRelease=true -p:DebugType=None -p:DebugSymbols=false -o $app --nologo -v q
         if ($LASTEXITCODE -ne 0) { throw "Application publish failed: $flavor." }
         & dotnet publish tools/launcher/GmcSmeta.Launcher/GmcSmeta.Launcher.csproj -c Release -r win-x64 --self-contained $selfContained `
             -p:PublishSingleFile=false -p:Version=$Version -p:LauncherSourceHash=$hash -p:DebugType=None -p:DebugSymbols=false -o $launcher --nologo -v q
         if ($LASTEXITCODE -ne 0) { throw "Launcher publish failed: $flavor." }
-        # Both use the same SDK/runtime. Never silently overwrite differing shared files.
-        $launcherPrefix = $launcher.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
-        foreach ($file in Get-ChildItem -LiteralPath $launcher -File -Recurse) {
-            if (-not $file.FullName.StartsWith($launcherPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-                throw "Launcher file escaped its publish directory: $($file.FullName)"
-            }
-            # Path.GetRelativePath is unavailable in Windows PowerShell 5.1.
-            $relative = $file.FullName.Substring($launcherPrefix.Length)
-            $target = Join-Path $app $relative
-            if (Test-Path -LiteralPath $target) {
-                if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
-                    throw "Shared runtime collision: $relative"
-                }
-            } else {
-                New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null
-                Copy-Item -LiteralPath $file.FullName -Destination $target
-            }
-        }
+        # Ship the explicit, separately invoked administrative tool inside
+        # the same checksummed release. The ordinary updater never runs it.
+        $setup = Join-Path $work ('runtime-setup-' + $flavor)
+        & dotnet publish tools/runtime-setup/GmcSmeta.RuntimeSetup/GmcSmeta.RuntimeSetup.csproj -c Release -r win-x64 --self-contained $selfContained `
+            -p:PublishSingleFile=false -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o $setup --nologo -v q
+        if ($LASTEXITCODE -ne 0) { throw "RuntimeSetup publish failed: $flavor." }
+        Merge-PublishedFiles $launcher $app
+        Merge-PublishedFiles $setup $app
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'runtime-setup/OFFICE-LAUNCH-CONFIG.md') -Destination $app
         Copy-Item -LiteralPath (Join-Path $app 'GmcSmeta.Launcher.exe') -Destination (Join-Path $app 'GMC-Smeta-CSharp-Start.exe')
         Set-Content -LiteralPath (Join-Path $app 'gmc-package-version.txt') -Value $Version -Encoding utf8
         Set-Content -LiteralPath (Join-Path $app 'gmc-package-schema.txt') -Value $SchemaVersion -Encoding utf8
+        # Only the new official release requires S-01 on the Office path.
+        # Earlier capability-only packages and isolated/demo builds keep their contract.
+        Set-Content -LiteralPath (Join-Path $app 's01-office-runtime-required.txt') -Value 'GMC-S01-OFFICE-RUNTIME-REQUIRED-1' -Encoding utf8
         & (Join-Path $PSScriptRoot 'verify-brand-icons.ps1') -ExePaths @(
             (Join-Path $app 'GMC-Smeta-Next.exe'), (Join-Path $app 'GmcSmeta.Launcher.exe'))
         $asset = if ($flavor -eq 'sc') { 'GMC-Smeta-Next-win-x64.zip' } else { 'GMC-Smeta-Next-win-x64-fx.zip' }

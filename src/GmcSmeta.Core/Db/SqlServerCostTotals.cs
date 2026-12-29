@@ -572,7 +572,7 @@ public static class SqlServerCostTotals
         return (opening,prepareFinancial ? CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token) : null);
     }
 
-    private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
+    internal static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, string nonce,
         Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null,bool ordinaryHint=false,
         (OwnedTotals Loan,long CompanyId)? retiredArticle=null)

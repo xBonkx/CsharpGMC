@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -30,38 +31,74 @@ public sealed record MigrationFinanceSnapshot(
         return ReadCore(connection,expectedVersion);
     }
 
-    private static MigrationFinanceSnapshot ReadCore(SqlConnection connection,int expectedVersion)
+    // The release comparison uses the very same native readers as migration,
+    // inside one frozen Snapshot per isolated copy. The old migration gates
+    // still fail immediately; diagnostics may record a precise missing owner.
+    internal static MigrationFinanceSnapshot ReadInSnapshot(SqlConnection connection,SqlTransaction tx,int expectedVersion,string? ownedNonce,
+        Action<int,IReadOnlyList<SqlServerActs.ActInfo>,SqlServerKsContractScope.Scope?> local,
+        Action<int,KsGroupReport> group,Action<int,string,Exception> failure)
+    {
+        if(ownedNonce is null || SqlRuntimeAdmission.Active) SqlMigrationPlan.RequireRehearsalSource(connection.Database);
+        if(tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(tx.Connection,connection))
+            throw new InvalidOperationException("Release finance comparison requires an active Snapshot.");
+        if(ownedNonce is not null)
+        {
+            if(expectedVersion!=32) throw new InvalidOperationException("Owned schema32 finance snapshot required.");
+            SqlFeedSnapshot.RequireSnapshot(connection,tx);
+            SqlWriteClientAdmission.RequireOwnedFixture(connection,tx,ownedNonce);
+        }
+        return ReadCore(connection,expectedVersion,tx,local,group,failure,ownedNonce is not null);
+    }
+
+    private static MigrationFinanceSnapshot ReadCore(SqlConnection connection,int expectedVersion,SqlTransaction? tx=null,
+        Action<int,IReadOnlyList<SqlServerActs.ActInfo>,SqlServerKsContractScope.Scope?>? observeLocal=null,
+        Action<int,KsGroupReport>? observeGroup=null,Action<int,string,Exception>? failure=null,bool owned=false)
     {
         _=SqlMigrationPlan.Script(expectedVersion,expectedVersion);
         using(var cmd=new SqlCommand(
-            "SET QUOTED_IDENTIFIER ON; SELECT [value] FROM dbo.meta WHERE [key]=N'schema_version'",connection))
+            "SET QUOTED_IDENTIFIER ON; SELECT [value] FROM dbo.meta WHERE [key]=N'schema_version'",connection,tx))
         using(var reader=cmd.ExecuteReader())
         {
             if(!reader.Read()||
                 Convert.ToString(reader.GetValue(0),CultureInfo.InvariantCulture)!=expectedVersion.ToString(CultureInfo.InvariantCulture)
                 ||reader.Read())throw new InvalidOperationException("Unexpected finance snapshot schema.");
         }
-        var contracts=Totals.ReadSqlBatch(connection,null,out _,expectedVersion).ToDictionary(c=>c.Id);
+        var contracts=Totals.ReadSqlBatch(connection,null,out _,expectedVersion,transaction:tx).ToDictionary(c=>c.Id);
         var acts=new Dictionary<long,SqlServerActs.ActInfo>();
         var groups=new Dictionary<(long DocumentId,string Key),GroupAmounts>();
         foreach(var contract in contracts.Values.OrderBy(c=>c.Id))
         {
-            var local=SqlServerActs.ActsOfVersion(connection,contract.Id,null,expectedVersion);
-            foreach(var act in local)acts.Add(act.Id,act);
-            // Also exercise the real legal-agreement scope and its cumulative KS3
-            // opening-balance logic. Unrelated KP documents have no legal scope.
-            if(local.Count==0||contract.Kind is not ("main" or "dop"))continue;
-            var scope=SqlServerKsContractScope.Read(connection,contract.Id,expectedVersion);
-            foreach(var group in KsWorkspaceProjection.Build(scope.Acts))
+            try
             {
-                var report=KsGroupReport.Calculate(scope,group.Key);
-                groups.Add((contract.Id,group.Key),new(report.PeriodNet,report.PeriodVat,
-                    report.PeriodGross,report.YearNet,report.SinceStartNet,report.GrossCumulative,report.Acts.Count));
+                var local=SqlServerActs.ActsOfVersion(connection,contract.Id,tx,expectedVersion);
+                foreach(var act in local)acts.Add(act.Id,act);
+                SqlServerKsContractScope.Scope? scope=null;
+                // Also exercise real legal scope and cumulative KS3 openings.
+                // Nonlegal KP acts still get their individual KS3 in observeLocal.
+                if(local.Count!=0 && contract.Kind is "main" or "dop")
+                {
+                    var model=owned && expectedVersion==32 && tx is not null ? new SqlKsReadModel(connection,tx,contract.Id,local):null;
+                    scope=SqlServerKsContractScope.Read(connection,contract.Id,expectedVersion,transaction:tx,readModel:model);
+                    var prepared=new KsGroupReport.Prepared(scope);
+                    foreach(var grouping in KsWorkspaceProjection.Build(scope.Acts))
+                    {
+                        var report=prepared.Group(grouping.Key);
+                        groups.Add((contract.Id,grouping.Key),new(report.PeriodNet,report.PeriodVat,
+                            report.PeriodGross,report.YearNet,report.SinceStartNet,report.GrossCumulative,report.Acts.Count));
+                        observeGroup?.Invoke(contract.Id,report);
+                    }
+                }
+                observeLocal?.Invoke(contract.Id,local,scope);
             }
+            catch(Exception ex) when(failure is not null) { failure(contract.Id,"KS2/KS3",ex); }
         }
-        using(var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts",connection))
+        using(var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.acts",connection,tx))
             if(SqlInteger.RequireInt64(count.ExecuteScalar())!=acts.Count)
-                throw new InvalidOperationException("Incomplete act finance snapshot.");
+            {
+                var error=new InvalidOperationException("Incomplete act finance snapshot.");
+                if(failure is null) throw error;
+                failure(0,"Act census",error);
+            }
         return new(contracts,acts,groups);
     }
 

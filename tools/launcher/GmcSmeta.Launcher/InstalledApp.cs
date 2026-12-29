@@ -21,8 +21,10 @@ internal sealed partial record InstalledApp
     public static InstalledApp? Load(AppPaths paths) => Read(paths.Apps, paths.StateFile, allowDemoSeed: paths.IsDemo);
 
     // Same exact process contract for offline, fast/background and first-install paths.
-    internal ProcessStartInfo CreateStartInfo(string? connectionString, bool autoRestart, OfficeRuntimeLaunch? runtime = null)
+    internal ProcessStartInfo CreateStartInfo(string? connectionString, bool autoRestart, OfficeRuntimeLaunch? runtime = null,
+        bool office = false)
     {
+        RequireOfficeBinding(office,runtime);
         runtime?.RequireCompatiblePackage(this);
         var start = new ProcessStartInfo(Exe) { WorkingDirectory = Directory, UseShellExecute = false };
         if (runtime is not null)
@@ -36,9 +38,53 @@ internal sealed partial record InstalledApp
         return start;
     }
 
-    internal static InstalledApp? SelectLaunchable(InstalledApp? current, string apps, string previousStateFile,
-        bool frameworkReady, OfficeRuntimeLaunch? runtime)
+    // Distinguish the new required Office release from earlier packages
+    // that only advertised optional runtime compatibility.
+    internal const string OfficeRuntimeRequiredFile=GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.RequiredFile;
+    internal const string OfficeRuntimeRequiredMarker=GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.RequiredMarker;
+    internal void RequireOfficeBinding(bool office,OfficeRuntimeLaunch? runtime)
     {
+        if(!office)return;
+        var marker=Path.Combine(Directory,OfficeRuntimeRequiredFile);
+        var setup=Path.Combine(Directory,"GmcSmeta.RuntimeSetup.exe");
+        bool Present(string path)
+        {
+            try{_ = File.GetAttributes(path);return true;}
+            catch(FileNotFoundException){return false;}
+            catch(DirectoryNotFoundException){return false;}
+        }
+        const string damaged="Повреждён пакет обязательного запуска S-01. Обновите программу; старый режим не запущен.";
+        // The sealed administrative tool is also a transition witness if
+        // the required marker is damaged. Do not inspect or run that tool.
+        bool required;
+        try
+        {
+            required=Present(marker) || Present(setup);
+            if(!required && PackageSchema is int knownSchema && PackageIntegrity.IsHash(ManifestHash))
+                required=PackageIntegrity.IsFileInSeal(Directory,Version,knownSchema,ManifestHash,OfficeRuntimeRequiredFile)
+                    ?? throw new InvalidOperationException(damaged);
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException)
+        {throw new InvalidOperationException(damaged);}
+        if(!required)return;
+        if(runtime is null)
+            throw new InvalidOperationException("Для рабочей версии S-01 нужна одобренная настройка runtime-launch.json. " +
+                "Администратор должен подготовить доступ к базе; старый режим не запущен.");
+        try
+        {
+            if(PackageSchema is not int schema ||
+                !PackageIntegrity.VerifySelectedFiles(Directory,Version,schema,ManifestHash,[OfficeRuntimeRequiredFile]) ||
+                PackageIntegrity.ReadRegularText(marker).Trim()!=OfficeRuntimeRequiredMarker)
+                throw new InvalidOperationException(damaged);
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException)
+        {throw new InvalidOperationException(damaged);}
+    }
+
+    internal static InstalledApp? SelectLaunchable(InstalledApp? current, string apps, string previousStateFile,
+        bool frameworkReady, OfficeRuntimeLaunch? runtime,bool office=false)
+    {
+        current?.RequireOfficeBinding(office,runtime);
         if (current is null || current.Flavor != "fx" || frameworkReady) return current;
         // The installed pointer is retained. A previously verified autonomous
         // package may launch while the ordinary updater prepares a usable SC

@@ -4,6 +4,7 @@ using System.Windows;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Demo;
+using GmcSmeta.RuntimeLaunch;
 
 namespace GmcSmeta.App;
 
@@ -47,6 +48,15 @@ internal static class StartupEntryPoint
         {
             var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             RequireExplicitHomeRuntimeLaunch();
+            // Old Office launcher starts the new executable without runtime args.
+            // Never use inherited legacy connection settings for a released S-01 app.
+            if (!demo && TryReadOfficeReleaseProfile(args, localData) is { } profile)
+            {
+                profile.ApplyEnvironment((key, value) => Environment.SetEnvironmentVariable(key, value));
+                if (!SqlRuntimeAdmission.TryParse(profile.Arguments, out var deployment, out var epoch, out var version))
+                    throw new InvalidOperationException("Некорректная настройка запуска S-01.");
+                return RunRuntimeApplication(deployment!, epoch, version, profile.Arguments);
+            }
             DemoMode.RequireNotOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory);
             DemoMode.RequireExplicitLaunch(args, localData, Environment.ProcessPath);
             if (demo)
@@ -81,6 +91,48 @@ internal static class StartupEntryPoint
         // cannot authorize fallback to the old writer.
         if(installed || File.Exists(marker) || Directory.Exists(marker))
             throw new InvalidOperationException("Эта сборка предназначена для S-01. Запустите ярлык «ГМЦ-Смета S01», а не EXE из папки сборки. Обычный режим не запущен.");
+    }
+
+    private static OfficeRuntimeLaunchProfile? TryReadOfficeReleaseProfile(string[] args, string localData)
+    {
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
+        var marker = Path.Combine(directory, OfficeRuntimeLaunchProfile.RequiredFile);
+        static bool Present(string path)
+        {
+            try { _ = File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+#if S01_OFFICE_RELEASE
+        const bool required = true;
+#else
+        var required = Present(marker) || Present(Path.Combine(directory, "GmcSmeta.RuntimeSetup.exe"));
+#endif
+        if (!required) return null;
+        const string message = "Для рабочей версии S-01 нужна одобренная настройка runtime-launch.json в рабочем лаунчере. Старый режим не запущен.";
+        if (args.Length != 0 || string.IsNullOrWhiteSpace(localData))
+            throw new InvalidOperationException(message);
+        var office = Path.Combine(Path.GetFullPath(localData), "GMC-Smeta-Office");
+        var apps = Path.Combine(office, "apps");
+        if (!string.Equals(Path.GetDirectoryName(directory), apps, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(message);
+        try
+        {
+            OfficeRuntimeLaunchProfile.RequireOrdinaryDirectory(office);
+            OfficeRuntimeLaunchProfile.RequireOrdinaryDirectory(apps);
+            OfficeRuntimeLaunchProfile.RequireOrdinaryDirectory(directory);
+            var attributes = File.GetAttributes(marker);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                new FileInfo(marker).Length is <= 0 or > 256 ||
+                !string.Equals(File.ReadAllText(marker).Trim(), OfficeRuntimeLaunchProfile.RequiredMarker, StringComparison.Ordinal))
+                throw new InvalidOperationException(message);
+            return OfficeRuntimeLaunchProfile.Read(office) ?? throw new InvalidOperationException(message);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+        {
+            throw new InvalidOperationException(message);
+        }
     }
 
     private static IDisposable? CreateStrictGuard(string[] args, bool enabled)
@@ -135,7 +187,7 @@ internal static class StartupEntryPoint
         }
     }
 
-    private static int RunRuntimeApplication(string deployment, Guid epoch,int contractVersion)
+    private static int RunRuntimeApplication(string deployment, Guid epoch,int contractVersion, string[]? officeLaunchArgs = null)
     {
         try
         {
@@ -144,7 +196,7 @@ internal static class StartupEntryPoint
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease
                 .ReadForRuntimeAsync(connectionString, deployment, epoch, timeout.Token,contractVersion).GetAwaiter().GetResult();
-            return RunApplication(lease);
+            return RunApplication(lease, officeLaunchArgs);
         }
         catch (SqlRuntimeClientAccess.AccessException)
         {
@@ -165,7 +217,7 @@ internal static class StartupEntryPoint
 
     // Do not touch StartupTrace before the isolated profile has removed inherited trace paths.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int RunApplication(SqlWorkspaceStartupAdmission.OwnedStartupLease? lease = null)
+    private static int RunApplication(SqlWorkspaceStartupAdmission.OwnedStartupLease? lease = null, string[]? officeLaunchArgs = null)
     {
         using var startupEvidence = WpfStartupEvidence.Begin();
         StartupTrace.Mark("app_process_entry");
@@ -174,7 +226,7 @@ internal static class StartupEntryPoint
         using (StartupTrace.Measure("app_application_ctor"))
         {
             if (lease is null) app = new App();
-            else app = new App(lease);
+            else app = new App(lease, officeLaunchArgs);
         }
         StartupTrace.Mark("app_application_ctor_end");
         StartupTrace.Mark("app_application_initialize_begin");
