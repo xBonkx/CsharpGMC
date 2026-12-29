@@ -835,8 +835,7 @@ public partial class EstimateView
         var visit = _summaryFeedVisit;
         var revision = _serverRevision;
         var initialRevision = _summaryRevision;
-        var options = CaptureSummaryProjectionOptions();
-        var cache = CaptureSummaryPreparationCache();
+        var viewAtStart = (_summaryMode, _summarySort, _summaryTransportFilterVersion, _summaryViewRestoreGeneration);
         var published = canProbe && ReferenceEquals(_summaryIndexedData, previous) &&
             ReferenceEquals(_summaryPublishedAmounts?.Data, previous);
         var retained = _summaryFeedObserved;
@@ -875,6 +874,11 @@ public partial class EstimateView
             }
             if (result.Snapshot is { } snapshot)
             {
+                // An unchanged journal needs only its checkpoint, not copies of view sets.
+                // As in Materials, capture current view options only after the SQL read still owns the view.
+                if (viewAtStart != (_summaryMode, _summarySort, _summaryTransportFilterVersion, _summaryViewRestoreGeneration)) return;
+                var options = CaptureSummaryProjectionOptions();
+                var cache = CaptureSummaryPreparationCache();
                 var data = snapshot.Data;
                 var raw=snapshot.OrdinarySales is {} sales
                     ? new SummaryRawProjection(data,data,result.Checkpoint.Cursor,sales.Publication):null;

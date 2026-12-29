@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -132,9 +133,8 @@ internal static class SqlFeedSnapshot
                 var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, out var probeMinimum, token: token);
                 historyLost = page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded";
                 if (!page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(probeCursor) &&
-                    IsSchema32ReadAdmitted(conn, tx, token))
+                    ReadAdmittedSchema32Kinds(conn, tx, token) is { } enabled)
                 {
-                    var enabled = ReadEnabledSchema32Kinds(conn, tx, token);
                     historyLost |= CannotRetainHistory(page.Cursor, retainedDisplayed, probeMinimum);
                     return Finish(new(page.Cursor, enabled, !historyLost && enabled.SetEquals(probeKinds) &&
                         (SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget) ||
@@ -142,11 +142,13 @@ internal static class SqlFeedSnapshot
                         historyLost) { Window = page, MinimumValidVersion = probeMinimum });
                 }
             }
-            var cursor = CaptureSchema32ReadCursor(conn, tx, token, recoveryBasis, out var minimum);
+            var cursor = CaptureSchema32Continuation(conn, tx, token, recoveryBasis, out var minimum);
+            var kinds = ReadAdmittedSchema32Kinds(conn, tx, token) ??
+                throw new InvalidOperationException(Schema32ReadUnavailableMessage);
             historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
                 CannotRetainHistory(cursor, probeCursor, minimum) ||
                 CannotRetainHistory(cursor, retainedDisplayed, minimum);
-            return Finish(new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost) { MinimumValidVersion = minimum });
+            return Finish(new(cursor, kinds, false, historyLost) { MinimumValidVersion = minimum });
         }
     }
 
@@ -163,6 +165,9 @@ internal static class SqlFeedSnapshot
         SqlWriteFeedCursor? retainedDisplayed = null, Func<SqlWriteFeedPage, bool>? canReuseWindow = null, bool sealLinkedRead=false) =>
         OwnedProjectionCheckpoint.Capture(conn,tx,token,displayed,probeCursor,probeKinds,retainedDisplayed,canReuseWindow,sealLinkedRead);
 
+    private const string EnabledSchema32KindsSql =
+        "SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1";
+
     // Caller has already captured the fully guarded schema32 cursor in this
     // Snapshot. Read the small registered capability set once, independently
     // of native data readback needed to verify a previously confirmed COMMIT.
@@ -170,10 +175,43 @@ internal static class SqlFeedSnapshot
         CancellationToken token)
     {
         RequireSnapshot(conn, tx);
-        var enabled = new HashSet<string>(StringComparer.Ordinal);
-        using var cmd = new SqlCommand("SELECT kind FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1", conn, tx);
+        using var cmd = new SqlCommand(EnabledSchema32KindsSql, conn, tx);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return DecodeEnabledSchema32Kinds(reader, token);
+    }
+
+    // One command in the caller's Snapshot: first the unchanged admission guard,
+    // then (only on admission) the exact enabled set. No cached permissions.
+    private static IReadOnlySet<string>? ReadAdmittedSchema32Kinds(SqlConnection conn, SqlTransaction tx,
+        CancellationToken token)
+    {
+        RequireSnapshot(conn, tx);
+        using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
+        command.CommandText = BindSchema32ReadAdmissionPacket(command);
+        using var cancel = SqlReadCancellation.Register(command, token);
+        using var reader = SqlReadCancellation.ExecuteReader(command, token);
+        return DecodeSchema32AdmissionKinds(reader, token);
+    }
+
+    internal static string BindSchema32ReadAdmissionPacket(SqlCommand command) =>
+        "DECLARE @readAdmission int = " + BindSchema32AdmissionExpression(command, 0, false) +
+        "; SELECT @readAdmission; IF @readAdmission=1 BEGIN " + EnabledSchema32KindsSql + "; END;";
+
+    internal static IReadOnlySet<string>? DecodeSchema32AdmissionKinds(DbDataReader reader, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var admitted = reader.Read() && reader.GetValue(0) is int flags && flags == 1;
+        token.ThrowIfCancellationRequested();
+        if (reader.Read() || reader.NextResult() != admitted)
+            throw new InvalidDataException("Unexpected schema32 admission result.");
+        token.ThrowIfCancellationRequested();
+        return admitted ? DecodeEnabledSchema32Kinds(reader, token) : null;
+    }
+
+    private static IReadOnlySet<string> DecodeEnabledSchema32Kinds(DbDataReader reader, CancellationToken token)
+    {
+        var enabled = new HashSet<string>(StringComparer.Ordinal);
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -212,13 +250,24 @@ internal static class SqlFeedSnapshot
     internal static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn, SqlTransaction tx,
         CancellationToken token, SqlWriteFeedCursor? displayed, out long minimum, SqlPositionFeedFields requiredFields = 0)
     {
-        var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,out minimum,token,requireCompleteGuardCoverage:true);
+        var current = CaptureSchema32Continuation(conn, tx, token, displayed, out minimum);
         // A field projection checks the same schema/runtime manifest AND its required adapters
         // in one statement. Do not query the unqualified manifest first in the same Snapshot.
-        if((displayed is not null && !current.IsCompletedContinuationOf(displayed)) ||
-            !(requiredFields == 0 ? IsSchema32ReadAdmitted(conn,tx,token) :
+        if (!(requiredFields == 0 ? IsSchema32ReadAdmitted(conn,tx,token) :
                 IsSchema32ProjectionAdmitted(conn,tx,requiredFields,token)))
-            throw new InvalidOperationException("S-01: недоступен согласованный снимок. Обновите данные.");
+            throw new InvalidOperationException(Schema32ReadUnavailableMessage);
+        return current;
+    }
+
+    private const string Schema32ReadUnavailableMessage = "S-01: недоступен согласованный снимок. Обновите данные.";
+
+    private static SqlWriteFeedCursor CaptureSchema32Continuation(SqlConnection conn, SqlTransaction tx,
+        CancellationToken token, SqlWriteFeedCursor? displayed, out long minimum)
+    {
+        var current = SqlWriteNotificationFeed.CaptureCursor(conn, tx, out minimum, token,
+            requireCompleteGuardCoverage: true);
+        if (displayed is not null && !current.IsCompletedContinuationOf(displayed))
+            throw new InvalidOperationException(Schema32ReadUnavailableMessage);
         return current;
     }
 
@@ -268,17 +317,24 @@ internal static class SqlFeedSnapshot
     {
         RequireSnapshot(conn, tx);
         using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
+        command.CommandText = "SELECT " + BindSchema32AdmissionExpression(command, fields, includeFirstReceipt) + ";";
+        using var cancellation = SqlReadCancellation.Register(command, token);
+        return SqlReadCancellation.Scalar(command, token) is int flags ? flags : 0;
+    }
+
+    private static string BindSchema32AdmissionExpression(SqlCommand command, SqlPositionFeedFields fields,
+        bool includeFirstReceipt)
+    {
         var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command);
-        command.CommandText = "SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
+        var expression = "CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
             ") AND (@needNote=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@note AND protocol_version=2 AND enabled=1))" +
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
             " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
             " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
             " AND " + manifest + " THEN 1 ELSE 0 END";
         if (includeFirstReceipt)
-            command.CommandText += " + CASE WHEN " + SqlServerProcurement.OwnedFirstReceipt.BindEnabledPredicate(command) +
+            expression += " + CASE WHEN " + SqlServerProcurement.OwnedFirstReceipt.BindEnabledPredicate(command) +
                 " THEN 2 ELSE 0 END";
-        command.CommandText += ";";
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
         command.Parameters.Add("@needNote", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Note) != 0;
@@ -287,8 +343,7 @@ internal static class SqlFeedSnapshot
         command.Parameters.Add("@articles", SqlDbType.NVarChar, 64).Value = SqlTotalsArticleCommand.FixtureKind;
         command.Parameters.Add("@needProcurement", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ProcurementAll) != 0;
         command.Parameters.Add("@needArticles", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
-        using var cancellation = SqlReadCancellation.Register(command, token);
-        return SqlReadCancellation.Scalar(command, token) is int flags ? flags : 0;
+        return expression;
     }
 }
 

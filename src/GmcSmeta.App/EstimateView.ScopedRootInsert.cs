@@ -77,14 +77,18 @@ public partial class EstimateView
             original.Identity!=_scopedStructureIdentity ||
             (original.Members?.Count??0)>=SqlPositionOrderOriginal.MaxPositions ||
             original.Members?.Any(entry=>entry.StageSource is not null)==true) return false;
-        var section=_rows.FirstOrDefault(item=>item.IsSystem && item.Source.SystemId==row.Source.SystemId);
+        var index=CurrentMoneyRowIndex;
+        var section=index?.MountedSections is not null ? index.FindSection(row.Source.SystemId) :
+            _rows.FirstOrDefault(item=>item.IsSystem && item.Source.SystemId==row.Source.SystemId);
         if(section is null || original.Name!=section.Source.Name || original.ParentSystemId!=section.ParentSystemId) return false;
         if(!row.IsSystem && original.Members?.Any(entry=>entry.Id==row.Id && entry.ParentId==row.Source.ParentPositionId &&
             (entry.Outside==true)==row.Source.OutOfKp)!=true) return false;
         if(!component) return true;
         if(row.IsSystem || row.Source.OutOfKp) return false;
         var parent=row.Source.ParentPositionId??row.Id;
-        return _rows.Any(item=>!item.IsSystem && item.Id==parent && !item.IsAreaSummary && !item.Source.OutOfKp);
+        return index?.MountedPosition(parent) is { } mounted
+            ? !mounted.IsAreaSummary && !mounted.Source.OutOfKp
+            : _rows.Any(item=>!item.IsSystem && item.Id==parent && !item.IsAreaSummary && !item.Source.OutOfKp);
     }
 
     // Right-click already selects its actual row through GridSelectionScope.
