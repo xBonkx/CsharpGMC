@@ -2541,10 +2541,10 @@ public partial class EstimateView
 
     // A real return retired the original editor's visit, not its positive
     // scalar receipt. The old reader can authorize one fresh independent
-    // price editor on that exact frame, but is never a new writer owner.
+    // quantity or price editor on that exact frame, but is never a new writer owner.
     private ScopedSummaryInlineEdit? ContinueReturnedSummaryScalarReadback(object sender,DataGridBeginningEditEventArgs e,string column)
     {
-        if(column!="m_uprice" || _doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner ||
+        if(column is not ("m_uprice" or "qty") || _doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner ||
             _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent ||
             _summaryReadOnlyShape || _summaryConfirmedOrder is not null || !ReferenceEquals(sender,SummaryGrid) ||
             SummaryGrid is not {IsReadOnly:false,ItemsSource:{} items} grid || GridEditInteraction.EditingCellContent(grid) is not null ||
@@ -2600,7 +2600,7 @@ public partial class EstimateView
         }
         if(!SummaryBurstScalarReadyCore(row,column,resumingRead:true,returnedScalar:burst) ||
             CaptureSummaryEdit(row,e.Column,nonce,cursor,parent,seen) is not {IsComplexGroup:false,FinancialRoot:null,
-                SingleSaleBasis:null,ScalarSupplier:null,MemberIds:[var target]} fresh || target!=id)return null;
+                SingleSaleBasis:null,ScalarSupplier:null,CostCurrentQuantity:null,CompanyQuantityBasis:null,MemberIds:[var target]} fresh || target!=id)return null;
 
         var session=_scopedSession;var filter=_summaryTransportFilterVersion;var suppliers=_scopedSummarySuppliers;
         var beforeA=sourceA.Source;var beforeB=sourceB.Source;

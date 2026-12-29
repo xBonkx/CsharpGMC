@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — **После 1.40, оптимизация, проход 12 (CODE READY):** №22 ordinary no-company КП — Сводная qty/price A → уход/возврат → exact own ACK → независимое qty/price B: 4 комбинации через единый handoff. 10 synthetic WPF, код +3/−3, тест +17/−10; App.Checks+App 257 предупреждений/0 ошибок, Core 84/84. В Материалах точно воспроизведены 2 RED возврата, далее отдельный этап. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-12).
+
 - 29.12 — **После 1.40, оптимизация, проход 11 (CODE READY):** №22 ordinary no-company КП — Сводная qty/price A → уход/возврат → exact own ACK → независимая literal customer price B: один общий handoff, typed sale/qty proof, прежняя очередь. 10 synthetic WPF вариантов, включая Escape, unknown, stale A/B, same ID, Undo. Код +56/−36, тесты +15/−21; App.Checks+App 257 предупреждений/0 ошибок, Core 83/83. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-11). Живая SQL-приёмка и другие варианты отдельно.
 
 - 29.12 — **После 1.40, оптимизация, проход 10 (CODE READY):** Сводная возвращает авторитетную сверку ранее подтверждённой literal client price A без возобновления старого writer; 4 synthetic WPF варианта. Штатное меню КП «Строки из Excel (скопированные)» подключено к существующей вставке Ctrl+V/ПКМ с exact cell/owner/clipboard fence. Код +99/−13, тесты +105/−4, App Release 200 предупреждений/0 ошибок, Core 94/94. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-10). Живая приёмка отдельно.
