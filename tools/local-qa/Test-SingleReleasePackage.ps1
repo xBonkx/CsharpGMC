@@ -95,21 +95,18 @@ try {
                 $count = @($archive.Entries | Where-Object FullName -match ('(^|[/\\])' + [regex]::Escape($runtime) + '$')).Count
                 Check ($count -eq $(if ($flavor -eq 'sc') { 1 } else { 0 })) "$flavor has expected runtime copy count of $runtime"
             }
-            foreach ($name in @('GMC-Smeta-Next.runtimeconfig.json','GmcSmeta.Launcher.runtimeconfig.json')) {
+            # The packaged administrative tool uses the same desktop runtime
+            # as the two ordinary entry points; its standalone CLI remains separate.
+            $sharedFrameworks = $null
+            foreach ($name in @('GMC-Smeta-Next.runtimeconfig.json','GmcSmeta.Launcher.runtimeconfig.json','GmcSmeta.RuntimeSetup.runtimeconfig.json')) {
                 $config = (Read-EntryText $archive $name | ConvertFrom-Json).runtimeOptions
-                if ($flavor -eq 'sc') {
-                    Check (@($config.includedFrameworks | Where-Object name -eq 'Microsoft.WindowsDesktop.App').Count -eq 1) "$flavor $name includes Desktop runtime"
-                } else {
-                    Check (@($config.frameworks | Where-Object { $_.name -eq 'Microsoft.WindowsDesktop.App' -and $_.version -match '^10\.' }).Count -eq 1) "$flavor $name references Desktop 10 runtime"
-                }
-            }
-            # The administrative tool shares the single Core/.NET runtime
-            # already bundled above and is never executed by this check.
-            $setupConfig = (Read-EntryText $archive 'GmcSmeta.RuntimeSetup.runtimeconfig.json' | ConvertFrom-Json).runtimeOptions
-            if ($flavor -eq 'sc') {
-                Check (@($setupConfig.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App').Count -eq 1) "$flavor RuntimeSetup includes Core runtime"
-            } else {
-                Check ($setupConfig.framework.name -eq 'Microsoft.NETCore.App' -and $setupConfig.framework.version -match '^10\.') "$flavor RuntimeSetup uses installed Core 10 runtime"
+                $frameworks = @(if ($flavor -eq 'sc') { $config.includedFrameworks } else { $config.frameworks })
+                Check ($config.tfm -ceq 'net10.0' -and $frameworks.Count -eq 2) "$flavor $name uses the exact shared .NET 10 framework pair"
+                Check (@($frameworks | Where-Object { $_.name -ceq 'Microsoft.NETCore.App' -and $_.version -match '^10\.\d+\.\d+$' }).Count -eq 1) "$flavor $name uses stable Core 10"
+                Check (@($frameworks | Where-Object { $_.name -ceq 'Microsoft.WindowsDesktop.App' -and $_.version -match '^10\.\d+\.\d+$' }).Count -eq 1) "$flavor $name uses stable Desktop 10"
+                $frameworkKey = ($frameworks | Sort-Object name | ForEach-Object { "$($_.name)=$($_.version)" }) -join ';'
+                if ($null -eq $sharedFrameworks) { $sharedFrameworks = $frameworkKey }
+                Check ($frameworkKey -ceq $sharedFrameworks) "$flavor $name matches the exact shared framework versions"
             }
             if ($flavor -eq 'sc') {
                 $fullVersion = $version
