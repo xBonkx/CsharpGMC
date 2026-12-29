@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Reflection;
 using System.Windows.Controls;
 using GmcSmeta.App;
@@ -23,7 +25,7 @@ internal static class SummaryEnterChecks
             SummaryGroupedWorkEnterChecks.Run();
             return;
         }
-        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT") is "1" or "escape" or "unknown" or "same" or "peer" or "visit" or "filter" or "conflict" or "receipt")
+        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT") is "1" or "escape" or "unknown" or "same" or "peer" or "visit" or "filter" or "conflict" or "receipt" or "stale" or "price" or "price-stale")
         {
             Scenario("kp",discardDraft:true,returnedNext:Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT"));
             return;
@@ -146,6 +148,19 @@ internal static class SummaryEnterChecks
             Call("MaterialsPrepareCache"); Call("MaterialsRebuild",false,false);
         }
         h.Window.Activate();h.Window.UpdateLayout();
+        Action? replacingPhysical=null;
+        if(returnedNext=="stale")
+        {
+            // Same real replacement window as SummaryGroupEditorOwnerChecks:
+            // subscribe before WPF, so the collection has the new owner while
+            // the older physical container is still ending its actual edit.
+            var published=new ObservableCollection<EstimateView.SummaryRow>(grid.Items.OfType<EstimateView.SummaryRow>());
+            published.CollectionChanged+=(_,args)=>
+            {
+                if(args.Action==NotifyCollectionChangedAction.Replace) replacingPhysical?.Invoke();
+            };
+            grid.ItemsSource=published;h.Window.UpdateLayout();
+        }
         var source=grid.ItemsSource;
         var rows=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").OrderBy(r=>r.PositionId).ToArray();
         if(waitingText) { h.CheckWaitingInput(grid,rows[1],grid.Columns.Single(c=>c.SortMemberPath=="m_uprice")); return; }
@@ -219,11 +234,14 @@ internal static class SummaryEnterChecks
                 var prepared=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
                 _=prepared.ByPositionId;
             }
-            Edit(0,"qty","3");
-            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Summary first accepted before tab draft");
+            var firstPrice=returnedNext is "price" or "price-stale";
+            decimal amountA=firstPrice?22m:30m;
+            Edit(0,firstPrice?"m_uprice":"qty",firstPrice?"11":"3");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && (!firstPrice || rows[0].ShownMoney.Value.MSellText==Money.Format(amountA)),
+                "Summary first accepted and painted before tab draft");
             var draft=Begin(rows[1],"m_uprice")??throw new Exception("No independent Summary draft");
             draft.Text="незавершённое";
-            h.DiscardGridDraftAndSwitch(grid,"EstimateModeTab","estimate",()=>rows[0].ShownMoney.Value.MSellText==Money.Format(30m),preview:true);
+            h.DiscardGridDraftAndSwitch(grid,"EstimateModeTab","estimate",()=>rows[0].ShownMoney.Value.MSellText==Money.Format(amountA),preview:true);
             if(returnedNext is not null)
             {
                 // This is the actual held OWN native reader after a real radio
@@ -234,6 +252,37 @@ internal static class SummaryEnterChecks
                 Func<bool> Owner(string key)=>(Func<bool>)burst.GetType().GetProperty(key,members)!.GetValue(burst)!;
                 var oldWriter=Owner("CostTabOwner"); var oldReader=Owner("CostTabReadOwner");
                 var held=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
+                if(firstPrice)
+                {
+                    var firstReceipt=held.Single().Value.Receipt;
+                    var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+                    Check(!oldWriter() && oldReader() && firstReceipt.ClientSessionId==h.Session &&
+                        firstReceipt.OperationId==h.Submitted[0].Intent.OperationId && history.Count==1 &&
+                        ReferenceEquals(history[0].Result.Receipt,firstReceipt),"retired price writer or wrong own A receipt/Undo");
+                    var inverse=((SqlPurchasePriceKeyCommand)history[0].Command.Adapter).CreateInverse(h.Session,history[0].Result,Guid.NewGuid());
+                    Check(inverse.Intent.Changes.SequenceEqual(firstReceipt.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
+                        "price A native inverse differs from its own receipt");
+                    if(returnedNext=="price-stale")
+                    {
+                        var physical=rows[0];var paint=physical.DisplayedPrice(true)??throw new InvalidOperationException("No original sale paint");
+                        Check(physical.OwnsSalePaint(paint,true),"A's original price paint was not settled");
+                        var finish=physical.BeginSalePricePreview(paint.Text,"m_uprice");
+                        finish(PendingCellOutcome.Confirmed);
+                        Check(physical.DisplayedPrice(true) is {} replaced && !ReferenceEquals(replaced,paint) && replaced.Text==paint.Text &&
+                            physical.OwnsSalePaint(replaced,true) && !oldReader() && !oldWriter() && h.Submitted.Length==1 &&
+                            ReferenceEquals(firstReceipt,held.Single().Value.Receipt) && h.Get("_saveAwaitingReadback") is true,
+                            "a value-equal replacement sale token acquired A's retained read authority");
+                        Console.WriteLine("PASS returned Summary refuses stale settled price token with identical value, retains A receipt/Undo");
+                    }
+                    else
+                    {
+                        Check(Begin(rows[1],"m_uprice") is null && h.Submitted.Length==1 && !reader.IsCancellationRequested &&
+                            ReferenceEquals(lease,h.Get("_inputReadback")) && ReferenceEquals(oldWriter,Owner("CostTabOwner")) && oldReader() && !oldWriter(),
+                            "price A read-only resume armed a new writer or lost its native reader");
+                        Console.WriteLine("PASS returned Summary price A exact terminal reader and native own Undo; B separately fenced");
+                    }
+                    return;
+                }
                 var own=held.Single();
                 Check(!oldWriter() && oldReader() && own.Value.Receipt.OperationId==h.Submitted[0].Intent.OperationId &&
                     ReferenceEquals(grid.ItemsSource,source),"expected exact returned own readback, not a revived editor");
@@ -263,6 +312,32 @@ internal static class SummaryEnterChecks
                 var next=Begin(rows[1],"m_uprice")??throw new InvalidOperationException("RED: independent Summary B waits for returned qty A's exact own reader");
                 Check(reader.IsCancellationRequested && ReferenceEquals(burst,h.Get("_scopedCellBurst")) &&
                     !oldWriter() && Owner("CostTabOwner")() && h.Submitted.Length==1,"B did not safely take the same queue and retire only A's reader");
+                if(returnedNext=="stale")
+                {
+                    var published=(ObservableCollection<EstimateView.SummaryRow>)source;
+                    var physical=rows[1];var replacement=physical with {};
+                    Check(replacement.Equals(physical) && !ReferenceEquals(replacement,physical),"expected value-equal replacement");
+                    var slot=published.IndexOf(physical);bool notified=false;
+                    next.Text="12";
+                    replacingPhysical=()=>
+                    {
+                        notified=true;
+                        Check(ReferenceEquals(grid.CurrentCell.Item,physical) && ReferenceEquals(published[slot],replacement) &&
+                            ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)),next),
+                            "old actual B editor must still be mounted after native source replaced");
+                        ScopedEnterHarness.Enter(grid);
+                        Check(h.Submitted.Length==1 && !Owner("CostTabOwner")(),"stale B borrowed replacement authority");
+                    };
+                    published[slot]=replacement;replacingPhysical=null;
+                    ((EstimateRefreshScheduler)h.Get("_reloadTimer")!).Stop();
+                    h.FinishObsoleteRead(reader);
+                    var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+                    Check(notified && h.Submitted.Length==1 && held.Count==1 && ReferenceEquals(held.Single().Value.Receipt,own.Value.Receipt) &&
+                        history.Count==1 && ReferenceEquals(history[0].Result.Receipt,own.Value.Receipt) && h.Get("_saveAwaitingReadback") is true &&
+                        !oldWriter() && !Owner("CostTabReadOwner")(),"stale B lost A receipt/Undo or reused obsolete reader");
+                    Console.WriteLine("PASS actual stale value-equal B refuses Enter, retains A receipt/Undo and requires reconciliation");
+                    return;
+                }
                 if(returnedNext=="escape")
                 {
                     next.Text="12";

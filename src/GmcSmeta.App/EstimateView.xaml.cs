@@ -1580,7 +1580,37 @@ public partial class EstimateView : UserControl
         Add(_scopedReadNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
             AddFromCatalog_Click,
             shortcut: "Ctrl+K", glyph: "Book", scopedGuard: CanOpenScopedCatalogFromEstimate);
-        Add("Строки из Excel (скопированные)", PasteRows_Click, shortcut: "Ctrl+V", glyph: "Download");
+        // Unlike the legacy import guard, clipboard admission uses the existing
+        // native position/first-section paths. Pin the toolbar's actual cell.
+        var pasteCell = EstimateGrid.CurrentCell;
+        var pasteSource = row?.Source;
+        var pasteCursor = _scopedCursor;
+        var pasteSession = _scopedSession;
+        var pasteDocument = _doc;
+        var pasteConnection = _sqlConnectionString;
+        ClipboardMenuAvailability clipboardPreview = nonce is null ? default : ReadClipboardMenuAvailability();
+        bool ScopedPasteMenuOwnerCurrent() => nonce is not null && nonce == _scopedReadNonce &&
+            visit == _scopedEstimateVisit && pasteSession == _scopedSession && pasteConnection == _sqlConnectionString &&
+            !_detached && IsLoaded && IsEnabled && EstimateTablePanel.IsVisible && EstimateGrid.IsEnabled &&
+            _visibleEstimateMode == "estimate" && ReferenceEquals(snapshot, _estimate) && !snapshot.Locked &&
+            ReferenceEquals(pasteDocument, _doc) && pasteCursor is { IsPartial: false } && ReferenceEquals(pasteCursor, _scopedCursor) &&
+            revision == _serverRevision && ReferenceEquals(row, EstimateGrid.SelectedItem) &&
+            ReferenceEquals(pasteSource, row?.Source) && EstimateGrid.CurrentCell.Equals(pasteCell) &&
+            (row is null ? !GridSelectionScope.HasSelection(EstimateGrid) :
+                ReferenceEquals(row, EstimateGrid.CurrentItem) && ReferenceEquals(pasteCell.Column, EstimateGrid.CurrentColumn) &&
+                GridSelectionScope.IsCurrentVisibleCell(EstimateGrid, pasteCell)) &&
+            EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selected, ReferenceEqualityComparer.Instance) &&
+            Window.GetWindow(this) is MainWindow shell && shell.IsCurrentEstimatePage(_contractId, _objectId, this) &&
+            clipboardPreview.MatchesSequence(ClipboardMenuMetadata.Sequence);
+        bool ScopedPasteMenuReady() => ScopedPasteMenuOwnerCurrent() &&
+            ScopedClipboardLocationReady(row, pasteCell, clipboardPreview) && ScopedPasteMenuOwnerCurrent();
+        async void PasteFromMenu(object menuSender, RoutedEventArgs args)
+        {
+            if (nonce is null) PasteRows_Click(menuSender, args);
+            else await PasteRowsAsync(clipboardPreview, ScopedPasteMenuOwnerCurrent);
+        }
+        Add("Строки из Excel (скопированные)", PasteFromMenu, shortcut: "Ctrl+V", glyph: "Download",
+            scopedGuard: ScopedPasteMenuReady);
         Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload",
             scopedGuard: () => CanRequestScopedExcelAppend(snapshot));
         AddSpecificationUpdateCommand(menu);

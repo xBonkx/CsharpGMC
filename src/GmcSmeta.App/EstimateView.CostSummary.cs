@@ -1647,6 +1647,29 @@ public partial class EstimateView
         prepared.Intent.Changes.All(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Id == id &&
             (c.Target.Field == field || SqlPositionNumericPolicy.HasFormula(number.Field) && c.Target.Field == "formula_" + field));
 
+    // The returned scalar can own a read only with its original native sale
+    // and settled display token. No editor visit or writer owner is revived.
+    private bool RetainedSummarySaleReadOwner(ScopedCellBurst burst,ScopedCellInput first,ScopedSummaryInlineEdit opening,
+        double raw,PendingCellDisplay.Edit? paint,SummarySalePreviewOwner? owner)
+    {
+        var row=opening.Row;
+        if(paint is null || owner is null || !ReferenceEquals(owner,burst.SummaryPrices) || !ReferenceEquals(owner,_summarySalePreviewOwner) ||
+            !ReferenceEquals(paint,row.DisplayedPrice(true)) || !row.OwnsSalePaint(paint,true) ||
+            _doc.CompanyId is not null || _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent ||
+            row is not {Kind:"pos",IsTransport:false,IsFact:false,IsWork:false,HasKids:false,SupplierGroupKey:null,SupplierRaw.Length:0,
+                MemberIds:[var id]} || id!=first.Id || id!=row.PositionId || id is <=0 or >int.MaxValue ||
+            !(SummaryMountedAt(row,opening.MountedSlot) || SummaryRowMounted(row)) ||
+            _scopedCells is not {} kp || _scopedSummaryNumbers is not {} native || !ReferenceEquals(native,opening.NumericOriginals) ||
+            !ReferenceEquals(opening.Data,_costSummaryData) || _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows) ||
+            index.MountedPosition((int)id) is not {IsVirtual:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} source ||
+            !SameSummarySalePeer(source.Source,burst,native,kp) || !SameWarmRootNumbers(kp,native,id,burst.Cursor.ProtocolEpoch) ||
+            !SummarySaleLineMatches(row,source.Source) || ConfirmedSummaryNumberDraft(first) is not {RootWriter:{} writer} draft ||
+            !ReferenceEquals(writer,first.Command) || !ReferenceEquals(draft.PriceOwner,row) ||
+            draft.Rows.GetValueOrDefault(id) is not {ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,Fact:false,Kids:false,Work:false} post ||
+            post.Qty!=source.Source.Qty || post.UPrice!=Money.FromDouble(raw))return false;
+        return !ReferenceEquals(row.OwnMoney,row) && row.OwnMoney.MSellText==SummaryExpectedSaleText(opening.Data,id,post,first.Command);
+    }
+
     private bool AcceptSummaryScalar(ScopedSummaryInlineEdit edit, SqlWritePreparedCommand prepared, string input)
     {
         if (!ScopedSummaryInlineAdmissionCurrent(edit) || !SummaryBurstScalarReady(edit.Row, edit.Field) ||
@@ -1659,6 +1682,9 @@ public partial class EstimateView
         var source = SummaryGrid.ItemsSource;
         var filter = _summaryTransportFilterVersion;
         var burst = _scopedCellBurst;
+        double? returnedSaleRaw=null;
+        PendingCellDisplay.Edit? returnedSalePaint=null;
+        SummarySalePreviewOwner? returnedSaleOwner=null;
         if (burst is null)
         {
             Func<bool> admission = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
@@ -1666,12 +1692,21 @@ public partial class EstimateView
             var origin = new ScopedCellBurst(document, edit.Owner, edit.Nonce, edit.Connection, null) { CostTabOwner = admission };
             // CancelSummaryRead retires the editor's load/visit token on a real
             // tab move. Never revive that editor. Only an acknowledged, exact
-            // ordinary root quantity may use the retained source display's
-            // independently observed return to own its readback. The writer
+            // ordinary root quantity or literal sale may use the retained
+            // source display's observed return to own its readback. The writer
             // continues to use CostTabOwner and its original admission checks.
-            if (field == "qty" && prepared.Adapter is SqlPurchasePriceKeyCommand scalar &&
-                scalar.ProjectLiteralEstimateNumber() is { Field: SqlPositionNumericField.Quantity, PositionId: var position } && position == id)
-                origin.CostTabReadOwner = () => !origin.Running && _saveAwaitingReadback && !_scopedWritePending &&
+            var projection=(prepared.Adapter as SqlPurchasePriceKeyCommand)?.ProjectLiteralEstimateNumber();
+            if(field=="price" && _doc.CompanyId is null && _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered &&
+                edit.Row is {Kind:"pos",IsTransport:false,IsFact:false,IsWork:false,HasKids:false,SupplierGroupKey:null,MemberIds:[var physical]} && physical==id &&
+                prepared.Adapter is SqlPurchasePriceKeyCommand saleNumber &&
+                saleNumber.OrdinarySaleLiteral() is {Identity.PositionId:var projected,Change.Desired.Value:double raw} saleLiteral && projected==id &&
+                double.IsFinite(raw) && raw>=0 && raw<=(double)NumberText.MaxNumber &&
+                SqlServerCostSummary.LiteralRootPrice(prepared) is {Target.Field:"price",Target.Id:var saleTarget} directSale && saleTarget==id &&
+                ReferenceEquals(directSale,saleLiteral.Change))
+                returnedSaleRaw=raw;
+            if (field == "qty" && projection is { Field: SqlPositionNumericField.Quantity, PositionId: var position } && position == id || returnedSaleRaw is not null)
+                origin.CostTabReadOwner = () => returnedSaleRaw is not null && admission() ||
+                    !origin.Running && _saveAwaitingReadback && !_scopedWritePending &&
                     (admission() || ReferenceEquals(origin, _scopedCellBurst) && ReferenceEquals(origin.CostTabOwner, admission) &&
                     origin.Arrival is null && origin.Accepted is [var first] && origin.Next == 1 && origin.Pending.Count == 0 &&
                     first.Id == id && first.Field == field && ReferenceEquals(first.Command, prepared) && OwnCellReceipt(origin, first) &&
@@ -1680,7 +1715,8 @@ public partial class EstimateView
                     ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                     NavigableCellTab is { Mode: "summary", Navigated: true, SummaryOriginReturn: { } returnOwner } tab &&
                     ReferenceEquals(tab.Burst, origin) && ReferenceEquals(tab.Grid, SummaryGrid) && ReferenceEquals(tab.Rows, source) &&
-                    returnOwner());
+                    returnOwner() && (returnedSaleRaw is not double sale || ReferenceEquals(tab.Row,edit.Row) &&
+                        RetainedSummarySaleReadOwner(origin,first,edit,sale,returnedSalePaint,returnedSaleOwner)));
             burst = origin;
         }
         if(burst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand))
@@ -1776,10 +1812,19 @@ public partial class EstimateView
         if (!(burst.SupersededOwnRead is not null && (edit.CostTabIdentity is not null ||
                 ConfirmedRootTextsBeforeNumber(burst,id,field,"summary")) && ScopedInputLaneAllows(burst,prepared)) &&
             !CostRowPriceIntentReady(burst,id,prepared,()=> (composed=PrepareSummaryBurstPrice(edit,prepared)) is not null))return false;
+        Action<PendingCellOutcome>? BeginPrice()
+        {
+            var complete=BeginSummaryBurstPrice(burst,edit,prepared,composed);
+            if(complete is not null && returnedSaleRaw is not null)
+            {
+                returnedSalePaint=edit.Row.DisplayedPrice(true);
+                returnedSaleOwner=burst.SummaryPrices;
+            }
+            return complete;
+        }
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
             () => field is ("name" or "unit") ? WithSummaryText(BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? ""), prepared) :
-                field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) :
-                BeginSummaryBurstPrice(burst, edit, prepared, composed),
+                field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) : BeginPrice(),
             CaptureScopedSummaryAckIdleRow(document, edit.Owner, edit.MemberIds));
     }
 

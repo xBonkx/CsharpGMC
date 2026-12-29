@@ -83,4 +83,30 @@ public sealed class MainAndAddMenuParitySourceTests
         Assert.Contains("if (!RouteIdentityCurrent() || !CanStartScopedExcelAppend(snapshot))", import);
         Assert.Contains("ImportStructuredExcelFile(picker.FileName, revision, null, RouteIdentityCurrent)", import);
     }
+
+    [Fact]
+    public void AddMenuOffersClipboardPasteThroughNativeOwnerAndExactCell()
+    {
+        var menu = Source("EstimateView.xaml.cs").Split("private void AddOptions_Click", StringSplitOptions.None)[1]
+            .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0];
+        Assert.Contains("scopedGuard: ScopedPasteMenuReady", menu);
+        Assert.Contains("PasteRowsAsync(clipboardPreview, ScopedPasteMenuOwnerCurrent)", menu);
+        Assert.Contains("PasteRows_Click(menuSender, args)", menu); // retain legacy path
+        Assert.Contains("EstimateGrid.CurrentCell.Equals(pasteCell)", menu);
+        Assert.Contains("ReferenceEquals(row, EstimateGrid.CurrentItem)", menu);
+        Assert.Contains("ReferenceEquals(pasteCell.Column, EstimateGrid.CurrentColumn)", menu);
+        Assert.Contains("ReferenceEquals(pasteCursor, _scopedCursor)", menu);
+        Assert.Contains("clipboardPreview.MatchesSequence(ClipboardMenuMetadata.Sequence)", menu);
+        Assert.Contains("SequenceEqual(selected, ReferenceEqualityComparer.Instance)", menu);
+        var clipboard = Source("EstimateView.Clipboard.cs");
+        Assert.Contains("FirstClipboardShortcutReady()", clipboard);
+        Assert.Contains("CanStartScopedClipboardRoot(anchor)", clipboard);
+        Assert.Contains("CanPasteScopedNumber(anchor, Field(cell.Column))", clipboard);
+        Assert.Contains("CanStartScopedExcelTablePaste(anchor)", clipboard);
+        var paste = clipboard.Split("private async Task PasteRowsAsync(", StringSplitOptions.None)[1]
+            .Split("if (!isInternal) ClipboardIsOurs = false;", StringSplitOptions.None)[0];
+        Assert.Contains("Func<bool>? menuOwnerCurrent = null", paste);
+        Assert.Contains("_scopedReadNonce != clipboardOwner || menuOwnerCurrent?.Invoke() == false", paste);
+        Assert.Contains("out var snapshotRead) || menuOwnerCurrent?.Invoke() == false", paste);
+    }
 }
