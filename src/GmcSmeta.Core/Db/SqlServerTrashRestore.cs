@@ -512,7 +512,9 @@ public static partial class SqlServerTrash
                 procurementRestore && legacyAreaRestore)
                 throw new SqlWriteDependencyException("Проверяемое восстановление требует точной самостоятельной квитанции КП.");
             TrashRestoreSafety.ValidatePopulatedKpCapture(root,withProcurement:procurementRestore,marked:true,legacyArea:legacyAreaRestore);
-            if (legacyAreaRestore)
+            if (procurementRestore)
+                legacyAreaProof=LegacyAreaTrashProof.CaptureCopied(root,root.GetProperty("contracts")[0].GetProperty("id").GetInt64());
+            else if (legacyAreaRestore)
                 legacyAreaProof=LegacyAreaTrashProof.Capture(root,root.GetProperty("contracts")[0].GetProperty("id").GetInt64()) ??
                     throw new SqlWriteDependencyException("Не подтверждены сохранённые старые свёрнутые группы м².");
         }
@@ -602,7 +604,8 @@ public static partial class SqlServerTrash
             {
                 var oldId = RequiredId(row, "id");
                 if (table == "positions" && row.TryGetValue("extra_json", out var areaMetadata) && areaMetadata is string areaJson)
-                    row["extra_json"] = AreaCollapsePlan.RemapOriginalLocation(areaJson, maps["systems"]);
+                    row["extra_json"] = legacyAreaProof?.RemapLocation(areaJson, maps["systems"]) ??
+                        AreaCollapsePlan.RemapOriginalLocation(areaJson, maps["systems"]);
                 if(table=="acts"&&row.TryGetValue("section_amounts_json",out var allocation)&&allocation is string json)
                 {
                     var originalContract=RequiredId(row,"contract_id");

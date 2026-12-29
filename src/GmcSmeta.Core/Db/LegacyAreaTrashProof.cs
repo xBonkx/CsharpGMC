@@ -13,9 +13,38 @@ internal sealed class LegacyAreaTrashProof
     private readonly HashSet<long> systems;
     private readonly long[][] tiedOrders;
     private readonly long[] insertionOrder;
+    private readonly IReadOnlyDictionary<long,long>? copiedHomes;
 
-    private LegacyAreaTrashProof(Position[] positions,HashSet<long> systems,long[][] tiedOrders,long[] insertionOrder) =>
-        (this.positions,this.systems,this.tiedOrders,this.insertionOrder)=(positions,systems,tiedOrders,insertionOrder);
+    // Older copies can have an empty mode and a complete per-section tree,
+    // but refer to the system IDs of the source estimate. Only a protected
+    // procurement receipt can carry this shape. Never infer a whole-project group.
+    internal static LegacyAreaTrashProof? CaptureCopied(JsonElement snapshot, long document)
+    {
+        if (TextOrNull(snapshot.GetProperty("contracts")[0], "m2_mode", allowMissing:true) is { Length: > 0 })
+            throw Refused("для старой копии требуется пустой режим");
+        foreach (var row in snapshot.GetProperty("positions").EnumerateArray())
+        {
+            if (TextOrNull(row,"extra_json",allowMissing:true) is not { } raw || string.IsNullOrWhiteSpace(raw)) continue;
+            using var json=JsonDocument.Parse(raw);
+            if (json.RootElement.ValueKind==JsonValueKind.Object &&
+                json.RootElement.EnumerateObject().Any(p=>p.Name is "m2_source" or "m2_sys" or "m2_order" or "m2"))
+                return Capture(snapshot,document,copied:true);
+        }
+        return null;
+    }
+
+    internal string RemapLocation(string raw, IReadOnlyDictionary<long,long> systemsMap)
+    {
+        if (copiedHomes is null || AreaCollapsePlan.OriginalLocation(raw) is not { } origin)
+            return AreaCollapsePlan.RemapOriginalLocation(raw,systemsMap);
+        if (!copiedHomes.TryGetValue(origin.System,out var home) || !systemsMap.TryGetValue(home,out var mapped))
+            throw Refused("не подтверждён раздел копии");
+        return AreaCollapsePlan.RemapOriginalLocation(raw,new Dictionary<long,long>{{origin.System,mapped}});
+    }
+
+    private LegacyAreaTrashProof(Position[] positions,HashSet<long> systems,long[][] tiedOrders,long[] insertionOrder,
+        IReadOnlyDictionary<long,long>? copiedHomes=null) =>
+        (this.positions,this.systems,this.tiedOrders,this.insertionOrder,this.copiedHomes)=(positions,systems,tiedOrders,insertionOrder,copiedHomes);
 
     private static SqlWriteDependencyException Refused(string reason) =>
         new("Не подтверждён целый состав свёртки м²: "+reason+". Операция отменена.");
@@ -23,7 +52,9 @@ internal sealed class LegacyAreaTrashProof
     // A non-area document is still the existing ordinary route. Any area
     // metadata needs its native mode; a protected S-01 source cannot be
     // interpreted as an old physical collapse just because its JSON parses.
-    internal static LegacyAreaTrashProof? Capture(JsonElement snapshot,long document)
+    internal static LegacyAreaTrashProof? Capture(JsonElement snapshot,long document) => Capture(snapshot,document,copied:false);
+
+    private static LegacyAreaTrashProof? Capture(JsonElement snapshot,long document,bool copied)
     {
         if(snapshot.GetProperty("contracts").GetArrayLength()!=1 ||
             snapshot.GetProperty("contracts")[0].GetProperty("id").GetInt64()!=document)
@@ -33,6 +64,7 @@ internal sealed class LegacyAreaTrashProof
         var active=!string.IsNullOrEmpty(mode);
         if(active && !Area.IsCollapseMode(mode))throw Refused("неизвестный режим свёртки");
         var whole=active && Area.IsWholeCollapseMode(mode!);
+        active |= copied;
         var positionRows=snapshot.GetProperty("positions");
         if(active && positionRows.GetArrayLength()>AreaCollapsePlan.MaxPositions)
             throw Refused("слишком много позиций");
@@ -114,13 +146,16 @@ internal sealed class LegacyAreaTrashProof
             throw Refused("некорректные группы раздела");
         // Per-system unfolds renumber disjoint systems. For two families in
         // the same section we additionally prove both possible sequences of
-        // mixed partial unfolds below. Larger mixtures are still refused.
-        if(!whole && (summaries.Values.GroupBy(s=>s.System).Any(g=>g.Count()>2) ||
+        // mixed partial unfolds below. The separate copy proof below preserves the entire ID order.
+        if(!whole && (!copied && summaries.Values.GroupBy(s=>s.System).Any(g=>g.Count()>2) ||
             summaries.Values.Any(s=>!systems.TryGetValue(s.System,out var name)||name==Area.AllSystems)))
             throw Refused("не подтверждён независимый состав групп по системам");
 
         var byId=positions.ToDictionary(p=>p.Id);
         var parents=positions.Where(p=>p.Parent.HasValue).Select(p=>p.Parent!.Value).ToHashSet();
+        var copiedHomes=new Dictionary<long,long>();
+        var sectionOrigins=new Dictionary<long,long>();
+        bool? restoredHomes=null;
         var homes=new HashSet<(long,int)>();
         var seenGroups=new HashSet<long>();
         foreach(var p in positions)
@@ -129,6 +164,19 @@ internal sealed class LegacyAreaTrashProof
                 throw Refused("потерянная связь позиции");
             if(origins.TryGetValue(p.Id,out var origin))
             {
+                if(copied)
+                {
+                    // After a successful restore all home IDs are local. Never mix
+                    // these with stale ones or accept a different local section.
+                    restoredHomes ??= origin.Home==p.System;
+                    if(restoredHomes.Value!=(origin.Home==p.System) ||
+                        !restoredHomes.Value && systems.ContainsKey(origin.Home) ||
+                        !copiedHomes.TryAdd(origin.Home,p.System) && copiedHomes[origin.Home]!=p.System ||
+                        !sectionOrigins.TryAdd(p.System,origin.Home) && sectionOrigins[p.System]!=origin.Home)
+                        throw Refused("неоднозначное соответствие исходных разделов копии");
+                    origin.Home=p.System;
+                    origins[p.Id]=origin;
+                }
                 if(!summaries.TryGetValue(origin.Parent,out var group)||p.System!=group.System||
                     p.Parent!=origin.Parent||parents.Contains(p.Id)||
                     (whole ? origin.Home==destination : origin.Home!=group.System)||
@@ -140,6 +188,17 @@ internal sealed class LegacyAreaTrashProof
                 throw Refused("вложенная строка без исходной привязки");
         }
         if(seenGroups.Count!=summaries.Count)throw Refused("пустая сводная строка");
+
+        if(copied)
+        {
+            // Preserve every original ID tie-break, including intermediate
+            // ranks of arbitrary partial unfolds. No parent may move later.
+            var ordered=positions.Select(p=>p.Id).Order().ToArray();
+            if(positions.Any(p=>p.Parent is long parent && parent>=p.Id))
+                throw Refused("родитель копии не предшествует вложенной строке");
+            return new(positions.ToArray(),systems.Keys.ToHashSet(),[ordered],ordered,
+                restoredHomes==true ? null : copiedHomes);
+        }
 
         // The native legacy unfolding renumbers all rows in the touched
         // home systems by (order,id). A newer untouched home row can tie an
@@ -239,7 +298,7 @@ internal sealed class LegacyAreaTrashProof
                 !MatchesId(parentValue,original.Parent is long parent?positionMap[parent]:null)||
                 !row.TryGetValue("order",out var orderValue)||!MatchesId(orderValue,original.Order)||
                 !row.TryGetValue("extra_json",out var extra)||
-                !Equals(extra,original.Extra is null?null:AreaCollapsePlan.RemapOriginalLocation(original.Extra,systemMap)))
+                !Equals(extra,original.Extra is null?null:RemapLocation(original.Extra,systemMap)))
                 throw Refused("изменились исходные разделы, порядок или метаданные восстановленной позиции");
         }
     }

@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 30.12 · [№06.1 · Корзина старых копий КП с закупками и группами м²](docs/S1_INPUT_BURST.md#populated-kp-procurement-trash-2812) — CODE READY, проверены перенос и восстановление с откатом на тестовой БД.
+
 - 30.12 · [AGR-05 · Добавить документ в Договорах](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-05) — CODE READY для приложения, ДС и копии. Приёмка на двух клиентах открыта.
 
 - 30.12 — [P0 linked strict: ускорена exact область больших SQL locks](docs/S1_INPUT_WAVE_20261229.md#postrelease-financial-json-lock): 104795 scopes, live price locks 4.0–4.8→3.2–3.6 с, J4 exact B/C, остаётся 4/114 RED. Следующее: scoped rest-copy sale и общий FIFO.

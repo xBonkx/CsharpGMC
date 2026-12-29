@@ -54,13 +54,13 @@ public static partial class SqlServerTrash
     // remapped value after recording its receipt.
     internal static Dictionary<string, object?> CapturePopulatedKpPayload(SqlConnection conn, SqlTransaction tx,
         long document, long owner, out RetiredTrashRows rows, bool withProcurement = false, bool legacyArea = false,
-        bool batchOrdinaryDeletionScope = false)
+        bool batchOrdinaryDeletionScope = false, bool procurementReduction = false)
     {
         var dump = BuildContractDump(conn, tx, document, allowStage: false, expectedObjectId: owner,
-            populatedCapture: true, procurementCapture: withProcurement, legacyAreaCapture:legacyArea, batchOrdinaryDeletionScope:batchOrdinaryDeletionScope);
+            populatedCapture: true, procurementCapture: withProcurement, legacyAreaCapture:legacyArea, batchOrdinaryDeletionScope:batchOrdinaryDeletionScope, procurementReduction:procurementReduction);
         using var shapeTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("payload_retired_shape");
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
-        rows = RequirePopulatedKpPayload(snapshot, document, owner, withProcurement,legacyArea:legacyArea);
+        rows = RequirePopulatedKpPayload(snapshot, document, owner, withProcurement,legacyArea:legacyArea,procurementReduction:procurementReduction);
         shapeTiming?.Dispose();
         using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_schema_columns"))
             RequireOrdinaryForgetColumns(conn, tx, snapshot, withProcurement);
@@ -68,7 +68,7 @@ public static partial class SqlServerTrash
     }
 
     internal static RetiredTrashRows RequirePopulatedKpPayload(JsonElement snapshot, long document, long owner,
-        bool withProcurement = false, bool marked = false, bool legacyArea = false)
+        bool withProcurement = false, bool marked = false, bool legacyArea = false, bool procurementReduction = false)
     {
         if (withProcurement || legacyArea) TrashRestoreSafety.ValidatePopulatedKpCapture(snapshot,withProcurement,marked,legacyArea);
         var count = snapshot.GetProperty("positions").GetArrayLength();
@@ -86,6 +86,8 @@ public static partial class SqlServerTrash
                 throw new SqlWriteDependencyException("Не подтверждены старые свёрнутые группы м² КП.");
             return rows;
         }
+        if ((withProcurement || procurementReduction) && LegacyAreaTrashProof.CaptureCopied(snapshot,document) is not null)
+            return rows;
         // A reopened S-01 area group carries an operation and original native
         // IDs. Remapping m2_sys alone cannot rebind that protected history.
         // Leave these groups in place instead of restoring an unusable copy.

@@ -79,6 +79,61 @@ public sealed class LegacyAreaSystemTrashTests
             JsonSerializer.SerializeToElement(dump),12,84,legacyArea:true));
     }
 
+    private static Row[] CopiedRows() => [
+        new(10,2,null,5,Summary),new(11,2,10,3,Child(101)),
+        new(12,2,null,6,"""{"m2":"steel:07"}"""),new(13,2,12,4,Child(101,2)),
+        new(14,2,null,7,"""{"m2":"steel:08"}"""),new(15,2,14,5,Child(101,3)),
+        new(16,7,null,4,Summary),new(17,7,16,6,Child(102))];
+
+    [Fact]
+    public void CopiedAreaRestoresOriginalIdOrderAndOnlyRebindsHomeTokens()
+    {
+        var rows=CopiedRows().Reverse().ToArray();
+        var snapshot=JsonSerializer.SerializeToElement(Dump("",rows));
+        var proof=Assert.IsType<LegacyAreaTrashProof>(LegacyAreaTrashProof.CaptureCopied(snapshot,12));
+        Assert.Throws<SqlWriteDependencyException>(()=>LegacyAreaTrashProof.Capture(snapshot,12));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequirePopulatedKpPayload(snapshot,12,84));
+        var ids=proof.OrderForRestore(rows,r=>r.id).Select(r=>r.id).ToArray();
+        Assert.Equal(ids.Order(),ids);
+        var systemMap=new Dictionary<long,long>{{2,200},{7,700}};
+        var positionMap=ids.ToDictionary(id=>id,id=>id+1000);
+        var restored=rows.Select(r=>new Dictionary<string,object?>
+        {
+            ["id"]=positionMap[r.id],["system_id"]=systemMap[r.system_id],
+            ["parent_id"]=r.parent_id is long parent?positionMap[parent]:(long?)null,
+            ["order"]=r.order,["extra_json"]=proof.RemapLocation(r.extra_json!,systemMap)
+        }).ToList();
+        var local=rows.Select(r=>r with {extra_json=proof.RemapLocation(r.extra_json!,new Dictionary<long,long>{{2,2},{7,7}})}).ToArray();
+        Assert.NotNull(LegacyAreaTrashProof.CaptureCopied(JsonSerializer.SerializeToElement(Dump("",local)),12));
+        Assert.Equal(Child(700),restored[0]["extra_json"]);
+        Assert.Equal(Child(200,3),restored[2]["extra_json"]);
+        proof.RequireRemapped(systemMap,positionMap,restored);
+        restored[0]["extra_json"]=Child(200);
+        Assert.Throws<SqlWriteDependencyException>(()=>proof.RequireRemapped(systemMap,positionMap,restored));
+    }
+
+    [Fact]
+    public void CopiedAreaRejectsAmbiguousHomesHistoryAndReversedParents()
+    {
+        void Reject(int index, Row altered)
+        {
+            var rows=CopiedRows();
+            rows[index]=altered;
+            Assert.Throws<SqlWriteDependencyException>(()=>LegacyAreaTrashProof.CaptureCopied(
+                JsonSerializer.SerializeToElement(Dump("",rows)),12));
+        }
+        var source=CopiedRows();
+        Reject(7,source[7] with {extra_json=Child(101,5)});
+        Reject(3,source[3] with {extra_json=Child(103,2)});
+        Reject(7,source[7] with {extra_json=Child(2)});
+        Reject(7,source[7] with {extra_json=Child(7)});
+        Reject(3,source[3] with {extra_json=Child(101)});
+        Reject(3,source[3] with {extra_json="""{"m2_source":{}}"""});
+        Reject(3,source[3] with {extra_json="""{"m2_sys":101,"m2_sys":101,"m2_order":2}"""});
+        Reject(3,source[3] with {id=1});
+        Reject(3,source[3] with {parent_id=16});
+    }
+
     private static Row[] MixedRows() => [
         new(44,2,null,5,Summary),new(17,2,44,3,Child(2)),new(21,2,null,1,""),
         new(38,2,null,4,"""{"m2":"steel:07"}"""),new(11,2,38,6,Child(2,2))];

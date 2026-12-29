@@ -216,7 +216,7 @@ public static partial class SqlServerTrash
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
         long contractId, bool allowStage, long? expectedObjectId, bool checkExternal = true,
         bool allowStageAgreement = false, string? emptyRestSource = null, bool populatedCapture = false,
-        bool procurementCapture = false, bool legacyAreaCapture = false, bool batchOrdinaryDeletionScope = false)
+        bool procurementCapture = false, bool legacyAreaCapture = false, bool batchOrdinaryDeletionScope = false, bool procurementReduction = false)
     {
         if (batchOrdinaryDeletionScope && (allowStage || expectedObjectId is not > 0 || !populatedCapture ||
             procurementCapture || legacyAreaCapture || allowStageAgreement || emptyRestSource is not null))
@@ -239,7 +239,8 @@ public static partial class SqlServerTrash
         validationTiming?.Dispose();
         if (!allowStage)
             using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_remap_metadata"))
-                RequireRestorableKpPositionMetadata(snapshot);
+                if (!(procurementCapture || procurementReduction) || LegacyAreaTrashProof.CaptureCopied(snapshot,contractId) is null)
+                    RequireRestorableKpPositionMetadata(snapshot);
         using (StartupTrace.MeasureOrdinaryKpTrashDetail("payload_source_links"))
             ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
         if (checkExternal)

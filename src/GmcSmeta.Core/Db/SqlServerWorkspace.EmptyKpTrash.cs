@@ -168,7 +168,8 @@ public static partial class SqlServerWorkspace
                 Dictionary<string,object?> dump;
                 using(StartupTrace.LiveMeasure(Phase(step)))
                     dump = populated ? SqlServerTrash.CapturePopulatedKpPayload(conn,tx,document,owner,out tree,procurement,legacyArea,
-                        batchOrdinaryDeletionScope:UseOrdinaryPopulatedScopeBatch(populated,procurement,legacyArea,procurementReduction)) :
+                        batchOrdinaryDeletionScope:UseOrdinaryPopulatedScopeBatch(populated,procurement,legacyArea,procurementReduction),
+                        procurementReduction:procurementReduction) :
                         SqlServerTrash.CaptureEmptyKpPayload(conn, tx, document, owner);
                 step="tree_edges";
                 if (tree is not null)
