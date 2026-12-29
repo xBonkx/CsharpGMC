@@ -186,7 +186,18 @@ public static class SqlWriteScopeLocks
                 !StringComparer.Ordinal.Equals(actual, plan.Requests[index].Key.Resource))
                 throw new ArgumentException("Scope continuation does not match the bound resource keys.", nameof(plan));
         }
-        command.CommandText += plan.Requests.Count - prefixCount >= CompactTransportThreshold
+        // The approved runtime already requires SQL compatibility >=130.
+        // Large financial full-graph plans only: same lock keys, validation,
+        // order/modes and transaction, use cheaper JSON row transport. All
+        // legacy, small and palette plans retain their reviewed XML/range path.
+        int remaining=plan.Requests.Count-prefixCount;
+        if(SqlRuntimeAdmission.Active && plan.IsFinancialSelection && remaining>=10000)
+        {
+            StartupTrace.LiveMark("s01_sql_prep_financial_scope_json");
+            StartupTrace.Sample("financial_scope_json_count",remaining);
+            command.CommandText+=SqlWriteScopeBatch.BindJson(command,plan,prefixCount,plan.Requests.Count);
+        }
+        else command.CommandText += remaining >= CompactTransportThreshold
             ? SqlWriteScopeBatch.Bind(command, plan, prefixCount, plan.Requests.Count)
             : BindRange(command, plan, prefixCount, plan.Requests.Count);
     }

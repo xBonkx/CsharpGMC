@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Xml;
 using Microsoft.Data.SqlClient;
 
@@ -52,6 +53,41 @@ internal static class SqlWriteScopeBatch
             INSERT @gmc_scope_rows(i,r,m)
             SELECT n.value('(@i)[1]','int'),n.value('(@r)[1]','nvarchar(max)'),n.value('(@m)[1]','tinyint')
             FROM @resourceBatch.nodes('/locks/lock') AS b(n);
+            """ + "\n" + AcquireOrdered;
+    }
+
+    // SQL Server compatibility >=130 only. Same validated ordinal, resource,
+    // mode and one transactional lock per row; the legacy XML remains intact.
+    internal static string BindJson(SqlCommand command,SqlWriteScopePlan plan,int start,int end)
+    {
+        if(start<0 || end<=start || end>plan.Requests.Count || plan.Requests.Count>plan.RequestLimit)
+            throw new ArgumentOutOfRangeException(nameof(end));
+        if(command.Parameters.Contains("@resourceBatch")||command.Parameters.Contains("@resourceStart")||command.Parameters.Contains("@resourceEnd"))
+            throw new ArgumentException("Compact scope range already bound.",nameof(command));
+        using var buffer=new MemoryStream();
+        using(var writer=new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            for(int index=start;index<end;index++)
+            {
+                var request=plan.Requests[index];writer.WriteStartObject();
+                writer.WriteNumber("i",index);writer.WriteString("r",request.Key.Resource);
+                writer.WriteNumber("m",request.Mode switch{SqlWriteLockMode.Shared=>0,SqlWriteLockMode.Exclusive=>1,_=>throw new ArgumentException("Invalid scope mode.",nameof(plan))});
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();writer.Flush();
+        }
+        command.Parameters.Add("@resourceBatch",SqlDbType.NVarChar,-1).Value=Encoding.UTF8.GetString(buffer.GetBuffer(),0,checked((int)buffer.Length));
+        command.Parameters.Add("@resourceStart",SqlDbType.Int).Value=start;
+        command.Parameters.Add("@resourceEnd",SqlDbType.Int).Value=end;
+        return """
+            DECLARE @gmc_scope_rows TABLE(i int PRIMARY KEY,r nvarchar(255) NOT NULL,m tinyint NOT NULL CHECK(m IN (0,1)));
+            INSERT @gmc_scope_rows(i,r,m)
+            SELECT j.i,j.r,j.m FROM OPENJSON(@resourceBatch) WITH(i int 'strict $.i',r nvarchar(max) 'strict $.r',m tinyint 'strict $.m') AS j;
+            """ + "\n" + AcquireOrdered;
+    }
+
+    private const string AcquireOrdered = """
             IF (SELECT COUNT(*) FROM @gmc_scope_rows)<>@resourceEnd-@resourceStart
                 OR EXISTS(SELECT 1 FROM @gmc_scope_rows WHERE i<@resourceStart OR i>=@resourceEnd OR DATALENGTH(r)=0)
                 THROW 51007,'Incomplete compact scope range',1;
@@ -67,5 +103,4 @@ internal static class SqlWriteScopeBatch
             END;
             SELECT 0 AS gmc_scope_code,-1 AS gmc_scope_index;
             """;
-    }
 }
