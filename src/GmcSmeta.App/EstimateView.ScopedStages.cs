@@ -205,6 +205,11 @@ public partial class EstimateView
             }
             if (dialog.ScopedStandaloneSelection is { } standalone)
             {
+                // A settled unrelated estimate does not need its own financial
+                // readback for a shell-owned, independently restored document.
+                if (window is MainWindow shell && CaptureSettledRestoreOwner(standalone) is {} retained &&
+                    await shell.TryRunSettledIndependentRestoreAsync(nonce,standalone,this,retained))
+                    return;
                 var restore = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, standalone, Guid.NewGuid(), session);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(restore.Intent, restore),
                     "Восстановление из корзины", "trash_restored", standalone.Entry.Title);
