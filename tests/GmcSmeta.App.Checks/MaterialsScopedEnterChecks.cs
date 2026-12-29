@@ -117,6 +117,11 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_MATERIALS_RETURN_SCALAR") is { } scalar && scalar is ("qty" or "price" or "pending-qty" or "pending-price" or "unknown-price"))
+        {
+            Scenario(null,discardDraft:true,returnedScalar:scalar);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
         {
             Scenario(null,discardDraft:true);
@@ -254,7 +259,7 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true,false);
         Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
     }
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false,string? returnedScalar=null)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -279,7 +284,7 @@ internal static class MaterialsScopedEnterChecks
         void Check(bool result,string detail){if (!result) throw new InvalidOperationException(detail);}
         // The offline harness binds its isolated nonce after opening. Enable
         // the production visibility observers for this actual warm handoff.
-        if(distinctQuantitySale || distinctSaleQuantity || materialNoteKpSale)Call("InitializeScopedEstimateFeed");
+        if(distinctQuantitySale || distinctSaleQuantity || materialNoteKpSale || returnedScalar is not null)Call("InitializeScopedEstimateFeed");
         var tab=(Border)h.Page.FindName("MaterialsPanel"); Call("EnsureMaterialsView");
         h.Set("_estimate",null);
         if(discardDraft) ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
@@ -349,6 +354,132 @@ internal static class MaterialsScopedEnterChecks
             draft.Text="7,123";
             h.FailWithUnsubmittedCostDraft(grid,rows[1].PositionId,"qty",draft.Text,draftUnknown);
             Check(panel.MatContractPreview.Visibility!=Visibility.Visible,"failed first write must not keep calculated contract preview");
+            return;
+        }
+        if(discardDraft && returnedScalar is not null)
+        {
+            // The offline mount did not execute the real opening's native
+            // identity/index publication. Supply the same immutable ordinary
+            // roots, not an accepted command, receipt, or reader lease.
+            var identity=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+            static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+            h.Set("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,identity,roots.Select(r=>
+                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V((long)r.Id+100),V(2d),V(null),V(null),V(null))))
+                {EstimateCells=true});
+            h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",identity);
+            var index=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
+            _=index.ByPositionId;
+            DataGridColumn NativeColumn(string field)=>grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")==field);
+            var scalarField=returnedScalar.EndsWith("qty",StringComparison.Ordinal)?"qty":"price";
+            var column=NativeColumn(scalarField);
+            var nextColumn=NativeColumn("price");
+            bool PendingPaint()=>scalarField=="qty"?rows[0].PreviewQtyText==NumberText.QtyText(3):rows[0].PendingSaleText==Money.Format(11);
+            h.Window.Activate();
+            var firstBox=ScopedEnterHarness.Begin(grid,rows[0],column)??throw new InvalidOperationException("Materials scalar A did not open");
+            firstBox.Text=scalarField=="qty"?"3":"11";
+            ScopedEnterHarness.Enter(grid);
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+            Func<bool>? OriginReturn()=>h.Get("_acceptedCellTab") is {} tabOwner
+                ? tabOwner.GetType().GetField("MaterialsOriginReturn",members)?.GetValue(tabOwner) as Func<bool>:null;
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && PendingPaint() && OriginReturn()?.Invoke()==true,
+                "native Materials A display and exact retained visit lease");
+            var burst=h.Get("_scopedCellBurst")!;
+            Func<bool>? Owner(string key)=>burst.GetType().GetProperty(key,members)!.GetValue(burst) as Func<bool>;
+            var oldWriter=Owner("CostTabOwner")??throw new InvalidOperationException("Missing Materials A writer");
+            Check(oldWriter(),"A writer did not own its original native visit");
+            var first=h.Submitted.Single();
+            Check(first.Adapter is SqlPurchasePriceKeyCommand && first.Intent.Changes.Any(d=>d.Target.Id==rows[0].PositionId &&
+                d.Target.Field==scalarField && d.Desired.Value is double expected && expected==(scalarField=="qty"?3d:11d)),"A did not use ordinary native scalar command");
+            if(returnedScalar.StartsWith("pending-",StringComparison.Ordinal) || returnedScalar=="unknown-price")
+            {
+                ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+                Check(PendingPaint() && h.Submitted.Length==1 && !oldWriter() && Owner("CostTabReadOwner") is null &&
+                    ReferenceEquals(grid.ItemsSource,source) && OriginReturn()?.Invoke()==true,"pending return obtained a new read owner before ACK");
+                if(returnedScalar=="unknown-price")
+                {
+                    h.FinishCrossTab(1,true,false);
+                    Check(Owner("CostTabReadOwner") is null && h.Submitted.Length==1,"unknown committed A installed a reader or replayed");
+                    Console.WriteLine("PASS unknown returned Materials A did not acquire new read authority or replay");
+                    return;
+                }
+                var pendingB=ScopedEnterHarness.Begin(grid,rows[1],nextColumn)??throw new InvalidOperationException("pending return regression: B refused before A ACK");
+                Check(Owner("CostTabReadOwner") is null && Owner("CostTabOwner")?.Invoke()==true && !oldWriter(),"pending rebind lost its own writer");
+                pendingB.Text="12"; ScopedEnterHarness.Enter(grid);
+                h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"pending returned B same FIFO");
+                h.FinishCrossTab(2,false,false);
+                Check(Owner("CostTabReadOwner") is null,"confirmed A overwrote the pending rebind's writer/reader");
+                _=h.HoldConfirmedReadback();
+                Console.WriteLine("PASS existing pending Materials return "+scalarField+" A -> B unchanged");
+                return;
+            }
+            var draft=ScopedEnterHarness.Begin(grid,rows[1],nextColumn)??throw new InvalidOperationException("Independent unsubmitted Materials B draft unavailable");
+            draft.Text="13";
+            try
+            {
+                // Drives real radio switches; only A reaches fake FIFO ACK.
+                // HoldConfirmedReadback hooks before its SQL snapshot opens.
+                h.DiscardGridDraftAndSwitch(grid,"EstimateModeTab","estimate",PendingPaint,preview:true);
+            }
+            catch(Exception ex) when(ex.Message=="Retained receipts did not authorize this reader")
+            {
+                var held=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
+                Check(ReferenceEquals(burst,h.Get("_scopedCellBurst")) && h.Submitted.Length==1 && !oldWriter() &&
+                    ReferenceEquals(grid.ItemsSource,source) && (string?)h.Get("_visibleEstimateMode")=="materials" &&
+                    PendingPaint() && held.Count==1 && held.Single().Value.Receipt.OperationId==first.Intent.OperationId &&
+                    held.Single().Value.Receipt.ClientSessionId==h.Session && ReferenceEquals(held.Single().Value.Adapter,first.Adapter),
+                    "Materials RED lost exact returned source or A's positive receipt");
+                throw new InvalidOperationException("RED: returned Materials "+returnedScalar+" A owns exact ACK and paint, but no owned reader before B",ex);
+            }
+            var lease=h.Get("_inputReadback");
+            var reader=(System.Threading.CancellationTokenSource?)h.Get("_reloadCancellation");
+            Check(lease is not null && reader is not null && !oldWriter() && Owner("CostTabReadOwner")?.Invoke()==true,
+                "Returned Materials A did not arm only its own reader");
+            var readOwner=Owner("CostTabReadOwner")!;
+            var receipts=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
+            var own=receipts.Single();
+            var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+            Check(history.Count==1 && ReferenceEquals(history[0].Result.Receipt,own.Value.Receipt) &&
+                own.Value.Receipt.OperationId==first.Intent.OperationId && own.Value.Receipt.ClientSessionId==h.Session,
+                "Returned Materials A lost own receipt/history");
+            var inverse=((SqlPurchasePriceKeyCommand)first.Adapter).CreateInverse(h.Session,history[0].Result,Guid.NewGuid());
+            Check(inverse.Intent.Changes.SequenceEqual(own.Value.Receipt.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
+                "A inverse must use its own exact native receipt");
+            void Refuse(string key,object? substitute)
+            {
+                var old=h.Get(key);h.Set(key,substitute);
+                try { Check(!readOwner(),"Returned A reader accepted changed "+key); }
+                finally{h.Set(key,old);}
+            }
+            Refuse("_materialsFeedObserved",new SqlWriteFeedCursor(h.Cursor.ProtocolEpoch,h.Cursor.Version+1,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId));
+            Refuse("_materialsFeedVisit",(int)h.Get("_materialsFeedVisit")!+1);
+            Refuse("_scopedMaterialsCells",cells.GetType().GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)
+                .Single(c=>c.GetParameters().Length==3).Invoke([new Dictionary<long,SqlNoteWriteBaseline>(),numbers,notes]));
+            Refuse("_materialsData",data with {});
+            Refuse("_serverConflict",true);
+            receipts.Remove(own.Key);
+            try{Check(!readOwner(),"A reader accepted a missing receipt");}finally{receipts.Add(own.Key,own.Value);}
+            Check(readOwner() && !oldWriter() && ScopedEnterHarness.Begin(grid,rows[1],nextColumn) is null &&
+                h.Submitted.Length==1 && !reader!.IsCancellationRequested && ReferenceEquals(lease,h.Get("_inputReadback")),
+                "A-only returned Materials reader admitted B or lost its lease");
+            // Value-equal replacement of the actual display token is not A's
+            // receipt, even when it happens to contain the same confirmed text.
+            if(scalarField=="price")
+            {
+                var replacement=rows[0].BeginScalarPrice(Money.Format(11),EstimateView.MaterialDisplayCell.Sale,null);
+                rows[0].CompleteSalePreview(replacement,PendingCellOutcome.Confirmed);
+                Check(rows[0].OwnsLiteralSaleToken(replacement,true),"expected replacement settled price token");
+            }
+            else
+            {
+                var replacement=(Action<PendingCellOutcome>)typeof(EstimateView).GetMethod("BeginCostTabIdentityPreview",BindingFlags.NonPublic|BindingFlags.Instance)!
+                    .Invoke(h.Page,[rows[0],"qty",NumberText.QtyText(3),null])!;
+                replacement(PendingCellOutcome.Confirmed);
+            }
+            Check(!readOwner() && !oldWriter() && h.Submitted.Length==1 && receipts.Count==1 &&
+                ReferenceEquals(receipts.Single().Value.Receipt,own.Value.Receipt) && !reader!.IsCancellationRequested,
+                "A reader borrowed value-equal replacement paint or lost positive receipt");
+            Console.WriteLine("PASS returned Materials "+scalarField+" A reader, receipt/Undo, disjoint B still fenced, stale/peer/visit/native/receipt refusals");
             return;
         }
         if(discardDraft)

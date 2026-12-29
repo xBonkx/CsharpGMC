@@ -902,6 +902,83 @@ public partial class EstimateView
         burst.CostTabOwner=Owns;
     }
 
+    // A settled ordinary root can lend only its actual mandatory readback
+    // to the observed return. Capture the original display tokens before ACK;
+    // do not install a read owner while RebindWarmMaterialsOrigin can run.
+    private Action<PendingCellOutcome>? RetainReturnedMaterialsScalarReader(ScopedCellBurst burst,ScopedMaterialsEditor editor,
+        SqlWritePreparedCommand prepared,Action<PendingCellOutcome>? complete)
+    {
+        var row=editor.Row;var field=editor.Field;
+        if(complete is null || field is not ("qty" or "price") || _doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner ||
+            _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {Query.Length:0,NoCost:false,NoPrice:false,SystemId:null} filter ||
+            burst is not {Running:true,CostTabOwner:{} writer,CostTabReadOwner:null,Arrival:null,GroupLane:null,CompanyRows:null,
+                PurchasePair:null,FinancialRootBasis:null,AddressedPurchaseLane:false,CrossNotesJoined:false,Accepted:[var first]} ||
+            first.Field!=field || first.Id!=row.PositionId || !ReferenceEquals(first.Command,prepared) || !DirectInput(prepared) ||
+            prepared.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} ||
+            row.IsGroup || row.IsSub || row.IsSystemHeader || row.HasChildren || row.HasFact ||
+            row.Source is not {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} source || first.Id!=source.Id ||
+            first.Id is <=0 or >int.MaxValue || _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows) ||
+            index.MountedPosition((int)first.Id) is not {IsVirtual:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} estimateRow ||
+            _scopedMaterialsCells is not {} native || !ReferenceEquals(editor.Originals,native) || _scopedCells is not {} kp ||
+            !SameWarmRootNumbers(kp,native,first.Id,burst.Cursor.ProtocolEpoch) ||
+            estimateRow.Source.SystemId!=source.SystemId || estimateRow.Source.Name!=source.Name || estimateRow.Source.Unit!=source.Unit ||
+            estimateRow.Source.Qty!=source.Qty || estimateRow.Source.Price!=source.Price ||
+            _scopedMaterialsCursor is not {IsPartial:false} cursor || !ReferenceEquals(editor.Cursor,cursor) ||
+            !ReferenceEquals(cursor,_materialsFeedBasis) || !cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
+            _materialsFeedObserved is not {IsPartial:false} observed || !observed.IsSameCompletedCheckpoint(burst.Cursor) ||
+            MaterialsGrid is not {ItemsSource:{} items} grid || _acceptedCellTab is not {Mode:"materials",Row:MaterialsRow origin} tab ||
+            !ReferenceEquals(tab.Burst,burst) || !ReferenceEquals(tab.Grid,grid) || !ReferenceEquals(tab.Rows,items) || !ReferenceEquals(row,origin))return complete;
+        var scalar=field=="price"?(MaterialDisplayCell?)MaterialDisplayCell.Sale:null;
+        if(_materialsSalePreviews.Count!=1 || _materialsSalePreviews.GetValueOrDefault((row,scalar)) is not {} paint ||
+            paint.SettledAfter!=long.MaxValue || paint.Visit!=editor.Visit ||
+            !CurrentMaterialMoneyPair(paint,row,first,out var before,out var after,displayOnly:true) || !ReferenceEquals(before,source))return complete;
+        CostTabIdentityPreview? quantity=null;
+        if(field=="price")
+        {
+            if(!SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,before,after) || !row.OwnsLiteralSaleToken(paint.Token,false))return complete;
+        }
+        else
+        {
+            if(!MaterialMoneyBatch.MatchesLiteralRootNumber(prepared,before,after,"qty") || !row.OwnsQuantityMoneyToken(paint.Token,false) ||
+                !QuantityPreviews.TryGetValue(row,out var slot) || _costTabPreviews.GetValueOrDefault(slot) is not {} qty ||
+                !ReferenceEquals(qty.Row,row) || qty.Settled || !slot.OwnsPaint(qty.Edit,false) || row.PreviewQtyText!=qty.Edit.Text)return complete;
+            quantity=qty;
+        }
+        var session=_scopedSession;var order=_materialsOrderVersion;var load=_materialsLoadVersion;var parent=row.Parent;
+        var estimateSource=estimateRow.Source;var data=editor.Snapshot;
+        bool ReturnedFrame()=>ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.CostTabOwner,writer) && !writer() &&
+            burst.Accepted is [var accepted] && ReferenceEquals(accepted,first) && burst.Next==1 && burst.Pending.Count==0 &&
+            ExactInputReceipt(burst,first) && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && _visibleEstimateMode=="materials" &&
+            MaterialsPanel.IsVisible && _materialsMode=="kp" && _materialsSort=="kp" && filter==ExportFilter() &&
+            !_materialsBusy && !_materialsLoading && !_materialsSearchDirty && !_materialsFilterDeferred &&
+            !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            session==_scopedSession && order==_materialsOrderVersion && load==_materialsLoadVersion &&
+            ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) && ReferenceEquals(data,_materialsData) &&
+            ReferenceEquals(native,_scopedMaterialsCells) && ReferenceEquals(kp,_scopedCells) && ReferenceEquals(cursor,_scopedMaterialsCursor) &&
+            ReferenceEquals(cursor,_materialsFeedBasis) && ReferenceEquals(observed,_materialsFeedObserved) &&
+            ReferenceEquals(estimateSource,estimateRow.Source) && ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            ReferenceEquals(row.Parent,parent) && GridSelectionScope.IsCurrentRow(grid,row) &&
+            ReferenceEquals(tab,NavigableCellTab) && tab.Navigated && tab.MaterialsOriginReturn?.Invoke()==true &&
+            _materialsSalePreviews.Count==1 && ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,scalar))) &&
+            paint.SettledAfter!=long.MaxValue && CurrentMaterialMoneyPair(paint,row,first,out var currentBefore,out var currentAfter,displayOnly:true) &&
+            ReferenceEquals(currentBefore,before) && ReferenceEquals(currentAfter,after) &&
+            (quantity is null ? row.OwnsLiteralSaleToken(paint.Token,true) : quantity.Settled && row.OwnsQuantityMoneyToken(paint.Token,true) &&
+                ReferenceEquals(quantity,_costTabPreviews.GetValueOrDefault(quantity.Display)) && quantity.Display.OwnsPaint(quantity.Edit,true) &&
+                row.PreviewQtyText==quantity.Edit.Text);
+        return outcome=>
+        {
+            complete(outcome);
+            if(outcome!=PendingCellOutcome.Confirmed || burst.CostTabReadOwner is not null || !ReturnedFrame())return;
+            var visit=_materialsFeedVisit;
+            // Exactly this settled paint now belongs to the returned visit so
+            // the existing authoritative reader can retire it. A new editor,
+            // stale receipt, different token or unknown COMMIT cannot retag it.
+            paint.Visit=visit;
+            burst.CostTabReadOwner=()=>!burst.Running && _saveAwaitingReadback && !_scopedWritePending &&
+                visit==_materialsFeedVisit && paint.Visit==visit && ReturnedFrame();
+        };
+    }
+
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
         if (_scopedCellBurst is {CrossNotesJoined:true} joined &&
@@ -1031,6 +1108,7 @@ public partial class EstimateView
         if (!row.IsSub && _scopedCellBurst is { } active && ContainsMaterialComponent(active) &&
             (!MaterialsMixedRootPriceSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentPrice(active.Accepted[0].Command,prepared) ||
              row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
+        var initial = _scopedCellBurst is null;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         var afterFirstSupplier=burst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand);
         if(afterFirstSupplier && !KnownFirstSupplierPriceLane(burst,id,editor.Field,"materials",prepared)) return false;
@@ -1121,10 +1199,15 @@ public partial class EstimateView
         if (!(burst.SupersededOwnRead is not null && (editor.CostTabIdentity is not null ||
                 (ConfirmedRootTextsBeforeNumber(burst,id,editor.Field,"materials") || ConfirmedMixedNoteEditor(burst,id,editor.Field,"materials"))) && ScopedInputLaneAllows(burst,prepared)) &&
             !CostRowPriceIntentReady(burst, id, prepared, () => (pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)) is not null)) return false;
+        Action<PendingCellOutcome>? BeginScalar()
+        {
+            var complete=editor.Field is ("name" or "unit") ? BeginCostTabIdentityPreview(row,editor.Field,(string?)prepared.Intent.Changes[0].Desired.Value??"") :
+                editor.Field=="qty" ? BeginPreparedCostTabQuantityPreview(row,editor.Ids,prepared) :
+                pairPaint is null ? BeginMaterialsPreparedPreview(editor,input,prepared,scalarPair:true) : pairPaint();
+            return initial?RetainReturnedMaterialsScalarReader(burst,editor,prepared,complete):complete;
+        }
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
-            () => editor.Field is ("name" or "unit") ? BeginCostTabIdentityPreview(row, editor.Field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :
-                editor.Field == "qty" ? BeginPreparedCostTabQuantityPreview(row, editor.Ids, prepared) :
-                pairPaint is null ? BeginMaterialsPreparedPreview(editor, input, prepared, scalarPair: true) : pairPaint(), CaptureCostGridIdleRow(grid, row, () =>
+            BeginScalar, CaptureCostGridIdleRow(grid, row, () =>
                     Owns() && ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
                     ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)),onAccepted:onReserved);
     }
@@ -3063,6 +3146,14 @@ public partial class EstimateView
     private void MaterialsGrid_BeginningEditCore(object sender, DataGridBeginningEditEventArgs e)
     {
         _scopedMaterialsEditor = null;
+        // A returned singleton owns only its mandatory reader, not another
+        // writer. An independent B must not retire that reader yet.
+        if(_inputReadback is {Mode:"materials"} ownRead && _doc.CompanyId is null &&
+            _scopedCellBurst is {Running:false,CostTabOwner:{} writer,CostTabReadOwner:not null,Arrival:null,GroupLane:null,
+                CompanyRows:null,PurchasePair:null,FinancialRootBasis:null,AddressedPurchaseLane:false,CrossNotesJoined:false,
+                Accepted:[{Field:"qty" or "price"}]} returned && ReferenceEquals(ownRead.Burst,returned) && !writer() &&
+            NavigableCellTab is {Mode:"materials",Navigated:true,MaterialsOriginReturn:not null} readTab && ReferenceEquals(readTab.Burst,returned))
+        { _addressedMaterialsPurchase=null;e.Cancel=true;return; }
         _addressedMaterialsPurchase = _scopedReadNonce is null ? null : CaptureMaterialsPurchase(e);
         if (_addressedMaterialsPurchase is {} purchase && _scopedCellBurst is not null)
         {
