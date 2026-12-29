@@ -25,7 +25,7 @@ internal static class SummaryEnterChecks
             SummaryGroupedWorkEnterChecks.Run();
             return;
         }
-        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT") is "1" or "escape" or "unknown" or "same" or "peer" or "visit" or "filter" or "conflict" or "receipt" or "stale" or "price" or "price-stale")
+        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT") is "1" or "escape" or "unknown" or "same" or "peer" or "visit" or "filter" or "conflict" or "receipt" or "stale" or "price" or "price-stale" or "price-escape" or "price-unknown" or "price-b-stale" or "price-same")
         {
             Scenario("kp",discardDraft:true,returnedNext:Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT"));
             return;
@@ -149,7 +149,7 @@ internal static class SummaryEnterChecks
         }
         h.Window.Activate();h.Window.UpdateLayout();
         Action? replacingPhysical=null;
-        if(returnedNext=="stale")
+        if(returnedNext is "stale" or "price-b-stale")
         {
             // Same real replacement window as SummaryGroupEditorOwnerChecks:
             // subscribe before WPF, so the collection has the new owner while
@@ -234,7 +234,7 @@ internal static class SummaryEnterChecks
                 var prepared=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
                 _=prepared.ByPositionId;
             }
-            var firstPrice=returnedNext is "price" or "price-stale";
+            var firstPrice=returnedNext is "price" or "price-stale" or "price-escape" or "price-unknown" or "price-b-stale" or "price-same";
             decimal amountA=firstPrice?22m:30m;
             Edit(0,firstPrice?"m_uprice":"qty",firstPrice?"11":"3");
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && (!firstPrice || rows[0].ShownMoney.Value.MSellText==Money.Format(amountA)),
@@ -273,22 +273,15 @@ internal static class SummaryEnterChecks
                             ReferenceEquals(firstReceipt,held.Single().Value.Receipt) && h.Get("_saveAwaitingReadback") is true,
                             "a value-equal replacement sale token acquired A's retained read authority");
                         Console.WriteLine("PASS returned Summary refuses stale settled price token with identical value, retains A receipt/Undo");
+                        return;
                     }
-                    else
-                    {
-                        Check(Begin(rows[1],"m_uprice") is null && h.Submitted.Length==1 && !reader.IsCancellationRequested &&
-                            ReferenceEquals(lease,h.Get("_inputReadback")) && ReferenceEquals(oldWriter,Owner("CostTabOwner")) && oldReader() && !oldWriter(),
-                            "price A read-only resume armed a new writer or lost its native reader");
-                        Console.WriteLine("PASS returned Summary price A exact terminal reader and native own Undo; B separately fenced");
-                    }
-                    return;
                 }
                 var own=held.Single();
                 Check(!oldWriter() && oldReader() && own.Value.Receipt.OperationId==h.Submitted[0].Intent.OperationId &&
                     ReferenceEquals(grid.ItemsSource,source),"expected exact returned own readback, not a revived editor");
                 // Each rejection runs on its own fresh state: a true peer or
                 // conflict is allowed to retire the previous display forever.
-                if(returnedNext is "same" or "peer" or "visit" or "filter" or "conflict" or "receipt")
+                if(returnedNext is "same" or "price-same" or "peer" or "visit" or "filter" or "conflict" or "receipt")
                 {
                     switch(returnedNext)
                     {
@@ -300,19 +293,19 @@ internal static class SummaryEnterChecks
                     }
                     try
                     {
-                        Check(Begin(rows[returnedNext=="same"?0:1],"m_uprice") is null &&
+                        Check(Begin(rows[returnedNext is "same" or "price-same"?0:1],"m_uprice") is null &&
                             ReferenceEquals(oldWriter,Owner("CostTabOwner")) && ReferenceEquals(oldReader,Owner("CostTabReadOwner")) &&
                             !oldWriter() && h.Submitted.Length==1,"returned reader accepted "+returnedNext);
-                        if(returnedNext=="same")Check(!reader.IsCancellationRequested && ReferenceEquals(lease,h.Get("_inputReadback")),"overlap stole exact A reader");
+                        if(returnedNext is "same" or "price-same")Check(!reader.IsCancellationRequested && ReferenceEquals(lease,h.Get("_inputReadback")),"overlap stole exact A reader");
                     }
                     finally{if(returnedNext=="receipt")held.Add(own.Key,own.Value);}
                     Console.WriteLine("PASS returned Summary refuses "+returnedNext+" without B or rebind");
                     return;
                 }
-                var next=Begin(rows[1],"m_uprice")??throw new InvalidOperationException("RED: independent Summary B waits for returned qty A's exact own reader");
+                var next=Begin(rows[1],"m_uprice")??throw new InvalidOperationException("RED: independent Summary B waits for returned "+(firstPrice?"price":"qty")+" A's exact own reader");
                 Check(reader.IsCancellationRequested && ReferenceEquals(burst,h.Get("_scopedCellBurst")) &&
                     !oldWriter() && Owner("CostTabOwner")() && h.Submitted.Length==1,"B did not safely take the same queue and retire only A's reader");
-                if(returnedNext=="stale")
+                if(returnedNext is "stale" or "price-b-stale")
                 {
                     var published=(ObservableCollection<EstimateView.SummaryRow>)source;
                     var physical=rows[1];var replacement=physical with {};
@@ -338,7 +331,7 @@ internal static class SummaryEnterChecks
                     Console.WriteLine("PASS actual stale value-equal B refuses Enter, retains A receipt/Undo and requires reconciliation");
                     return;
                 }
-                if(returnedNext=="escape")
+                if(returnedNext is "escape" or "price-escape")
                 {
                     next.Text="12";
                     Check(grid.CancelEdit(DataGridEditingUnit.Cell) && grid.CancelEdit(DataGridEditingUnit.Row) &&
@@ -365,16 +358,17 @@ internal static class SummaryEnterChecks
                 ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"distinct B on same returned queue");
                 Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                     d.Target.Id==rows[1].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),"wrong native B original");
-                Check(rows[0].ShownMoney.Value.MSellText==Money.Format(30) && rows[1].ShownMoney.Value.MSellText==Money.Format(24),"accepted numbers lost their own display");
+                Check(rows[0].ShownMoney.Value.MSellText==Money.Format(amountA) && rows[1].ShownMoney.Value.MSellText==Money.Format(24),"accepted numbers lost their own display");
                 h.FinishObsoleteRead(reader);
-                h.FinishCrossTab(2,returnedNext=="unknown",false);
-                if(returnedNext!="unknown")
+                var returnUnknown=returnedNext is "unknown" or "price-unknown";
+                h.FinishCrossTab(2,returnUnknown,false);
+                if(!returnUnknown)
                 {
                     // FinishCrossTab checked both actual receipts and own Undo.
                     // Require the final native reader to remain current too.
                     Check(held.Count==2 && !oldWriter(),"A+B receipt ledger or old owner changed");
                     _=h.HoldConfirmedReadback();
-                    Console.WriteLine("PASS returned Summary qty A -> independent B, both actual own receipts, terminal reader and Undo");
+                    Console.WriteLine("PASS returned Summary "+(firstPrice?"price":"qty")+" A -> independent B, both actual own receipts, terminal reader and Undo");
                 }
             }
             return;
