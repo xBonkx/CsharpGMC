@@ -257,7 +257,7 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
             "The original marker and all native values must be checked after the final journal DML.");
         var executor=Source("Db/SqlWriteExecutor.cs","GmcSmeta.Core");
         var dispatch=executor.IndexOf("legalCreate.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
-        var fallback=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(dispatch>=0 && dispatch<fallback,"The owned creation must bypass generic journaling.");
     }
 

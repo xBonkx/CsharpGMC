@@ -134,7 +134,10 @@ public sealed class SqlMaterialComponentUnitTests
         Assert.Contains("_materialsFeedKinds?.Contains(SqlMaterialComponentUnitCommand.FixtureKind)", grid);
         Assert.Contains("field == \"unit\" && row.IsSub", grid);
         Assert.Contains("SqlMaterialComponentUnitCommand.Create(nonce, componentUnit", grid);
-        Assert.Contains("ownerBeforeAdmission: ComponentOwnerCurrent", grid);
+        Assert.Contains("field == \"unit\" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand",grid);
+        Assert.Contains("ownerBeforeAdmission: InlineOwnerCurrent",grid);
+        Assert.Contains("ReferenceEquals(editor, _scopedMaterialsEditor)",grid);
+        Assert.Contains("ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn)",grid);
         var history = Source(Path.Combine(app,"EstimateView.ScopedDiscount.cs"));
         Assert.Contains("unit.ReadReceiptValues(conn, tx, _contractId, ct)", history);
         Assert.Contains("PrepareInverse(unit.CreateInverse(_scopedSession, previous.Result, operation))", history);

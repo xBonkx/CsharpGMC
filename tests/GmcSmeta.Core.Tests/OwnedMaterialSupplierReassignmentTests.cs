@@ -32,11 +32,16 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.Contains("absent.ContractId == _contractId && absent.ProtocolEpoch == cursor.ProtocolEpoch",target);
         // Existing procurement reassign has its own live exact visible group,
         // never the first-group/company-absence permission.
-        var reassign=ui[ui.IndexOf("var command = SqlMaterialSupplierCreateCommand.ReassignByName(",StringComparison.Ordinal)..];
-        Assert.Contains("groupKey, groupKeys, MaterialSupplierFacts(basis, existing)",reassign);
-        Assert.Contains("ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == \"materials\"",reassign);
-        Assert.Contains("GroupsCurrent() && ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey &&",reassign);
-        Assert.Contains("MenuSelectionCurrent()",reassign);
+        var reassign=ui[ui.IndexOf("else if (!resolved && existing is not null)",StringComparison.Ordinal)..
+            ui.IndexOf("private long[]? ScopedInlineMaterialSupplierTargets(",StringComparison.Ordinal)];
+        Assert.Contains("command = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, existing, input",reassign);
+        Assert.Contains("group, groups, MaterialSupplierFacts(basis, existing)",reassign);
+        var admit=ui[ui.IndexOf("if (PrepareSupplierNameOffer(writeNonce",StringComparison.Ordinal)..
+            ui.IndexOf("else await SubmitScopedMaterialsSelectionAsync",StringComparison.Ordinal)];
+        Assert.Contains("bool OwnerCurrent() => contextCurrent() && _visibleEstimateMode==\"materials\" && MenuSelectionCurrent()",admit);
+        Assert.Contains("GroupsCurrent() && (!groupKey.HasValue",admit);
+        Assert.Contains("ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: firstBatch is not null || mixed is not null) == groupKey",admit);
+        Assert.Contains("dialog.Value.Trim(), OwnerCurrent",admit);
     }
     [Fact]
     public void ReassignmentReusesLegacyUpdateAndConfirmsAssignmentsAfterJournal()

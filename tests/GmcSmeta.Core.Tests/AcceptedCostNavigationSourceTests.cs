@@ -102,7 +102,8 @@ public sealed class AcceptedCostNavigationSourceTests
         var start=materials.IndexOf("private void MaterialsGrid_CellEditEnding",StringComparison.Ordinal);
         var end=materials.IndexOf("private void MaterialsFilter_Click",start,StringComparison.Ordinal);
         var handler=materials[start..end];
-        Assert.Contains("DispatcherPriority.Background",handler);
+        Assert.Contains("DispatcherPriority.Loaded",handler);
+        Assert.Contains("if(grid is null || visit!=_materialsFeedVisit || !ReferenceEquals(source,grid.ItemsSource))return;",handler);
         Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid, e",handler);
         Assert.Contains("visit == _materialsFeedVisit && ReferenceEquals(grid, MaterialsGrid)",handler);
         Assert.Contains("_ = MaterialsCommitAsync(column, row, ids, text);",handler);

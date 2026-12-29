@@ -52,7 +52,9 @@ public sealed class SystemUndoRangeIndexTests
             prepare=cli.IndexOf("=> SqlRuntimeObjectCreateUpgrade.PrepareSystemUndoRanges",StringComparison.Ordinal),
             fingerprint=cli.IndexOf("MigrationFingerprint.RequireSame(rangeBefore",StringComparison.Ordinal),commit=cli.IndexOf("try { tx.Commit(); }",StringComparison.Ordinal);
         Assert.True(status>=0&&status<backup&&backup<prepare&&prepare<fingerprint&&fingerprint<commit);
-        Assert.Contains("catch when (operation is \"--prepare-system-undo-ranges\"",cli);
+        var unknown=cli[cli.IndexOf("catch when (prepareAccess || operation is",commit,StringComparison.Ordinal)..];
+        Assert.Contains("or \"--prepare-system-undo-ranges\" or \"--prepare-document-lifecycle-ranges\"",unknown);
+        Assert.Contains("UNKNOWN_COMMIT_REQUIRES_INSPECTION",unknown);
         var writer=Read("src/GmcSmeta.Core/Db/SqlServerSystemCopy.UndoProof.cs");
         Assert.Contains("IsSystemSchemaEligible",writer);Assert.DoesNotContain("SqlGeneratedSystemRanges.Ensure",writer);
     }

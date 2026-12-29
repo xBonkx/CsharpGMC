@@ -53,7 +53,7 @@ public sealed class ScopedSummaryPriceRefusalTests
         var admission=source[source.IndexOf("private bool SummaryCellAllowed",StringComparison.Ordinal)..
             source.IndexOf("internal readonly record struct SummaryEditSelector",StringComparison.Ordinal)];
         Assert.DoesNotContain("SummaryFamilyQuantityRefusalReason",admission);
-        Assert.Contains("ScopedSummaryNumericReady(row, column, estimate)",admission);
+        Assert.Contains("return ScopedSummaryNumericReady(row,column,estimate) || Refused(\"numeric_native_role\");",admission);
         Assert.True(GmcSmeta.Core.Domain.SummaryCommandPolicy.CanEdit("pos","qty",false,false,1,123,false));
         var begin=source[source.IndexOf("internal void SummaryGrid_BeginningEdit",StringComparison.Ordinal)..
             source.IndexOf("internal void SummaryGrid_PreparingCellForEdit",StringComparison.Ordinal)];

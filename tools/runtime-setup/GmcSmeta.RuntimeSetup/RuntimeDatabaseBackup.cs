@@ -24,7 +24,7 @@ internal static class RuntimeDatabaseBackup
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) ||
             requested is null || !Path.IsPathFullyQualified(requested))
             throw new InvalidOperationException("Explicit new office rollback backup path required.");
-        var directory=RuntimeOfficeProtocolSetup.RequireEvidenceDirectory(@"E:\sql\MSSQL14.SQLEXPRESS\MSSQL\Backup");
+        var directory=RequireExistingOfficeDirectory(@"E:\sql\MSSQL14.SQLEXPRESS\MSSQL\Backup");
         var expected=Path.Combine(directory,database+"_before_s01_"+deployment+".bak");
         if(!string.Equals(Path.GetFullPath(requested),expected,StringComparison.OrdinalIgnoreCase) ||
             Directory.EnumerateFileSystemEntries(directory,Path.GetFileName(expected)).Any())
@@ -34,6 +34,20 @@ internal static class RuntimeDatabaseBackup
         try { _=File.GetAttributes(expected); }
         catch(FileNotFoundException) { return expected; }
         throw new InvalidOperationException("Office rollback backup destination already exists; no append or overwrite.");
+    }
+
+    internal static string RequireExistingOfficeDirectory(string? requested)
+    {
+        if(requested is null || !Path.IsPathFullyQualified(requested) || requested.Length<3 ||
+            !char.IsAsciiLetter(requested[0]) || requested[1]!=':' || requested[2] is not ('\\' or '/') || requested.AsSpan(2).Contains(':'))
+            throw new InvalidOperationException("Use an existing absolute local office evidence directory.");
+        var directory=Path.GetFullPath(requested);
+        if(new DriveInfo(Path.GetPathRoot(directory)!).DriveType!=DriveType.Fixed)
+            throw new InvalidOperationException("Use a local fixed drive for native inspection evidence.");
+        for(var parent=new DirectoryInfo(directory);parent is not null;parent=parent.Parent)
+            if((File.GetAttributes(parent.FullName)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=FileAttributes.Directory)
+                throw new InvalidOperationException("Evidence directory must exist and must not be redirected.");
+        return directory;
     }
 
     internal sealed record OfficeBackup(string Path,Guid BackupSetGuid);

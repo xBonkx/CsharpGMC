@@ -78,7 +78,10 @@ public sealed class SharedCostViewPreparationSourceTests
             .Split("private async Task ApplyScopedSummaryTransferAsync()")[0];
         Assert.Contains("ScopedSummaryInputReady(estimate)", transfer);
         Assert.Contains("_summaryFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true", transfer);
-        Assert.Contains("original.ProtocolEpoch == _scopedSummaryCursor?.ProtocolEpoch", transfer);
+        Assert.Contains("original.ContractId==_contractId",transfer);
+        Assert.Contains("original.ProtocolEpoch==_scopedSummaryCursor?.ProtocolEpoch",transfer);
+        Assert.Contains("_scopedSummaryTransfer is null && _scopedSummaryDeferredTransfer is {HasSources:true,Identity:{} identity}",transfer);
+        Assert.Contains("identity.ContractId==_contractId && identity.ProtocolEpoch==_scopedSummaryCursor?.ProtocolEpoch",transfer);
     }
 
     [Fact]

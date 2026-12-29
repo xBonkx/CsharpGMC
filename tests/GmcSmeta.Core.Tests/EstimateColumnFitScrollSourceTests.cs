@@ -36,9 +36,11 @@ public sealed class EstimateColumnFitScrollSourceTests
         foreach (var phase in new[]
         {
             "kp_viewport_layout_updated", "kp_viewport_scroll_changed", "kp_viewport_width_identity",
-            "kp_viewport_width_cache_miss", "kp_viewport_measure_columns", "kp_viewport_fit_columns"
+            "kp_viewport_width_cache_miss", "kp_viewport_fit_columns"
         })
             Assert.Contains($"GridEditInteraction.MeasureInputPhase(EstimateGrid, \"{phase}\")", layout);
+        Assert.Contains("string timingPhase = \"kp_viewport_measure_columns\"", layout);
+        Assert.Contains("GridEditInteraction.MeasureInputPhase(EstimateGrid, timingPhase)", layout);
         var visible = viewport.Split("internal static IEnumerable<object> VisibleItems(DataGrid grid)")[1]
             .Split("internal static void ObserveVisibleRows")[0];
         Assert.Contains("GridEditInteraction.MeasureInputPhase(grid, \"viewport_visible_items\")", visible);
@@ -46,8 +48,8 @@ public sealed class EstimateColumnFitScrollSourceTests
         Assert.DoesNotContain("ScrollIntoView(", visible);
         Assert.DoesNotContain("StartupTrace", visible);
         Assert.DoesNotContain("StartupTrace", layout);
-        Assert.Contains("InputObservation(grid) is {} observation?new InputPhaseTiming(observation,phase):null;",
-            Source("GridEditInteraction.cs"));
+        var observer=Source("GridEditInteraction.cs");
+        Assert.Contains("var observed=InputObservation(grid) is {} observation?new InputPhaseTiming(observation,phase):null;", observer);
     }
 
     [Fact]
@@ -58,7 +60,13 @@ public sealed class EstimateColumnFitScrollSourceTests
             .Split("EstimateGrid.SizeChanged")[0];
         Assert.Contains("e.NewStartingIndex + added.Count == EstimateGrid.Items.Count) return;", changes);
         Assert.Contains("InvalidateEstimateMeasurements();", changes);
-        Assert.Contains("if (e.EditAction == DataGridEditAction.Commit && !e.Cancel) InvalidateEstimateMeasurementsAfterCellCommit();", changes);
+        Assert.Contains("_estimateDirtyWidths = new GridColumnEditWidths(EstimateGrid,", changes);
+        Assert.Contains("fullFit:InvalidateEstimateMeasurementsAfterCellCommit", changes);
+        var dirty = Source("GridColumnFitSchedule.cs");
+        Assert.Contains("e.EditAction!=DataGridEditAction.Commit", dirty);
+        Assert.Contains("foreach(var (row,e,fullFit) in _commits)", dirty);
+        Assert.Contains("if(!e.Cancel)", dirty);
+        Assert.Contains("if(full) { _rows.Clear(); _fullFit!(); return; }", dirty);
         Assert.Contains("if (rows.Length == 0 && EstimateGrid.Items.Count != 0) return null;", code);
         Assert.Contains("if (!manual && measured is null) return;", code);
         Assert.Contains("IsMeasuredIdentity(_estimateMeasuredSource, EstimateGrid.ItemsSource)", code);
@@ -74,13 +82,13 @@ public sealed class EstimateColumnFitScrollSourceTests
     {
         var code = Source("EstimateView.ColumnLayout.cs");
         var normal = code.Split("private void InvalidateEstimateMeasurementsAfterCellCommit()")[1]
-            .Split("private void RequestEstimateColumnFit()")[0];
+            .Split("private void RequestEstimateColumnFit(")[0];
         Assert.Contains("_estimateMinimums = null;", normal); // still refit actual new content
-        Assert.Contains("RequestEstimateColumnFit();", normal);
+        Assert.Contains("RequestEstimateColumnFit(DispatcherPriority.Background);", normal);
         Assert.DoesNotContain("_estimateWidthMeasure = null;", normal);
         var explicitReset = code.Split("private Dictionary<DataGridColumn, double>? _estimateMeasuredMinimums")[1]
             .Split("private long _estimateMeasuredStageVersion")[0];
-        Assert.Contains("if (value is null) _estimateWidthMeasure = null;", explicitReset);
+        Assert.Matches(@"if \(value is null\)\s*\{\s*_estimateWidthMeasure = null;\s*_estimateDirtyWidths\?\.Invalidate\(\);", explicitReset);
         var identity = code.Split("private bool EstimateMeasurementIdentityCurrent()")[1]
             .Split("private IReadOnlyDictionary<DataGridColumn, double>? EstimateMeasuredMinimums()")[0];
         Assert.Contains("IsMeasuredIdentity(_estimateMeasuredSource, EstimateGrid.ItemsSource)", identity);

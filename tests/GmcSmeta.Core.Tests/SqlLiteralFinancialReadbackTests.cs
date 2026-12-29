@@ -860,8 +860,13 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("ReferenceEquals(companyBasis,_scopedSummaryFinancial)",summary);
         Assert.Contains("edit.OriginalText,edit.Field==\"qty\" ? NumberText.QtyText : Money.EditorText,text=>edit.NativeLiteral=text,companyBasis",summary);
         Assert.Contains("CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text)",summary);
-        Assert.Contains("SqlScopedNumericCell.DisplayEvidence(identityRow.Quantity, formula)",App("EstimateView.Formulas.cs"));
-        Assert.Contains("text = SqlScopedNumericCell.DisplayEvidence(native, formula)",App("EstimateView.FinancialGraph.cs"));
+        var formulas=App("EstimateView.Formulas.cs");
+        Assert.Contains("original = new(identity, identityRow.Quantity, formula)",formulas);
+        Assert.Contains("internal string InputText => SqlScopedNumericCell.DisplayEvidence(Value, Formula)",formulas);
+        Assert.Contains("var nativeText=row.IsGroup?(groupFormulaText??repeatedLiteral)!:originals[0].InputText",formulas);
+        var graph=App("EstimateView.FinancialGraph.cs");
+        Assert.Contains("SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, id, field, out var native, out var formula)",graph);
+        Assert.Contains("original = new(basis, native, formula)",graph);
     }
 
     private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4, string field = "note", string? note = "", SqlSectionIdentity? noteOwner = null)

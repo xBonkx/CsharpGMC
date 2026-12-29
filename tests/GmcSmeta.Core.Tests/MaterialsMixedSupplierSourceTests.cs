@@ -29,21 +29,22 @@ public sealed class MaterialsMixedSupplierSourceTests
         Assert.Contains("native.Sale.Identity.CatalogId.Value", snapshot);
         Assert.Contains("CanReassign(previous, wideMaterials: true, allowWork: true)", snapshot);
 
-        var submit = route[route.IndexOf("if (mixed is { } assignment)", StringComparison.Ordinal)..
-            route.IndexOf("if (first is not null && dialog.Value", StringComparison.Ordinal)];
-        Assert.Contains("if (input.Length == 0) return;", submit);
+        var submit = route[route.IndexOf("private SqlWritePreparedCommand? PrepareSupplierNameOffer(",StringComparison.Ordinal)..
+            route.IndexOf("private long[]? ScopedInlineMaterialSupplierTargets(",StringComparison.Ordinal)];
+        Assert.Contains("basis.Locked || string.IsNullOrWhiteSpace(input) || basis.Directory is not {} directory",submit);
         Assert.Contains("можно ввести нового", route[route.IndexOf("mixed is { } batch ?", StringComparison.Ordinal)..
             route.IndexOf("first is not null || firstBatch", StringComparison.Ordinal)]);
-        Assert.Contains("!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice) &&", submit);
-        Assert.Contains("directory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase))", submit);
-        Assert.Contains("var name = choice?.Name ?? input;", submit);
-        Assert.Contains("AssignSummaryMixed(nonce, assignment.Existing,", submit);
-        Assert.Contains("assignment.Missing, choice, name", submit);
+        Assert.Contains("var resolved = SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice)",submit);
+        Assert.Contains("!resolved && directory.Any(s => string.Equals(s.Name.Trim(), input, StringComparison.OrdinalIgnoreCase))",submit);
+        Assert.Contains("AssignSummaryMixed(nonce, m.Existing, m.Missing, choice, choice?.Name ?? input",submit);
         Assert.Contains("wideMaterials: true", submit);
-        Assert.Contains("assignment.Markup is null ? ScopedMaterialsCompanyFirstBatch(basis, selection, ids) :", submit);
-        Assert.Contains("ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup)) && GroupsCurrent()", submit);
-        Assert.Contains("MenuSelectionCurrent();", submit);
-        Assert.Contains("exactFacts: assignment.Markup is null ? assignment.Facts : MaterialSupplierFacts(basis, assignment.Existing)", submit);
+        Assert.Contains("exactFacts: m.Markup is null ? m.Facts : MaterialSupplierFacts(basis, m.Existing)", submit);
+        var admit = route[route.IndexOf("if (PrepareSupplierNameOffer(writeNonce",StringComparison.Ordinal)..
+            route.IndexOf("else await SubmitScopedMaterialsSelectionAsync",StringComparison.Ordinal)];
+        Assert.Contains("m.Markup is null ?",admit);
+        Assert.Contains("ScopedMaterialsCompanyFirstBatch(basis,selection,ids) : ReferenceEquals(m.Markup,_scopedMaterialsMarkup)",admit);
+        Assert.Contains("GroupsCurrent() &&",admit);
+        Assert.Contains("MenuSelectionCurrent()",admit);
         var writer = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlMaterialSupplierCreateCommand.SummaryMixed.cs"));
         Assert.Contains("var companyMaterials = wideMaterials && company is > 0;", writer);
         Assert.Contains("company is not null && !companyMaterials", writer);
@@ -52,9 +53,12 @@ public sealed class MaterialsMixedSupplierSourceTests
         Assert.Contains("row.Original.CompanyCatalog is not { } catalog || !catalog.MatchesNative(row.CatalogId)", writer);
         Assert.Contains("RequireOriginal(nonce, target, companyBatch: companyMaterials, allowWork: wideMaterials)", writer);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(missing, sameGroups, existing)", writer);
-        Assert.Contains("_materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor)", submit);
-        Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", submit);
-        Assert.Contains("ownerBeforeAdmission: OwnerCurrent", submit);
-        Assert.Single(submit.Split("await SubmitMaterialsMenuEditAsync").Skip(1));
+        Assert.Contains("_materialsRevision==_serverRevision && ReferenceEquals(owner,_scopedCursor)", admit);
+        Assert.Contains("ReferenceEquals(basis.Cursor,_scopedMaterialsCursor)", admit);
+        Assert.Contains("await SubmitMaterialsMenuEditAsync(preparedName, ids, \"Поставщик материалов\", \"supplier\", dialog.Value.Trim(), OwnerCurrent)", admit);
+        Assert.Single(admit.Split("await SubmitMaterialsMenuEditAsync").Skip(1));
+        var queue=AppResourceSource.ReadSource("EstimateView.Materials.PricePreview.cs");
+        Assert.Contains("await SubmitScopedCellAsync(prepared, ids, caption, field, input, clearMoney",queue);
+        Assert.Contains("? () => Current() && (ownerBeforeAdmission?.Invoke() ?? true) : ownerBeforeAdmission",queue);
     }
 }

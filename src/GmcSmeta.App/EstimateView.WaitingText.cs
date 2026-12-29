@@ -137,7 +137,7 @@ public partial class EstimateView
         {
             IsHitTestVisible=false;
             preview=new TextBlock { Background=Brushes.White, Foreground=Brushes.RoyalBlue,
-                FontSize=grid.FontSize, Padding=new Thickness(5,4,3,0), TextTrimming=TextTrimming.CharacterEllipsis };
+                FontSize=grid.FontSize, Padding=LayoutSpacing.Get("LayoutWaitingTextPadding"), TextTrimming=TextTrimming.CharacterEllipsis };
             AddVisualChild(preview);
             // A virtualized cell can be reused before the next timer tick.
             var item=cell.DataContext;

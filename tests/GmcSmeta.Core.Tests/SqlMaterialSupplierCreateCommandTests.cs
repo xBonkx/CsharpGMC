@@ -133,16 +133,24 @@ public sealed class SqlMaterialSupplierCreateCommandTests
     public void InlineComponentFirstAssignmentKeepsOriginalEditorAndRowAtAdmission()
     {
         var supplier = Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
-        Assert.Contains("ScopedMaterialsSupplierFirstAssignment(basis, ids) is { ParentId: not null } component", supplier);
-        Assert.Contains("PrepareScopedFirstComponentSupplier(nonce, basis, component, input, Guid.NewGuid())", supplier);
+        Assert.Contains("var first = selection is [{ IsGroup: false }]",supplier);
+        Assert.Contains("? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null",supplier);
+        Assert.Contains("command = first.ParentId.HasValue",supplier);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponentByName(nonce, first, input",supplier);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponent(nonce, first, choice",supplier);
+        Assert.Contains("PrepareSupplierNameOffer(nonce, basis, [inlineRow], ids, MaterialsSupplierNameOffer(basis, [inlineRow], ids), input)",supplier);
         var cells = Source("GmcSmeta.App", "EstimateView.Materials.cs");
-        Assert.Contains("field == \"supplier\" && row.IsSub && prepared.Adapter is SqlMaterialSupplierCreateCommand", cells);
+        Assert.Contains("field == \"supplier\" && prepared.Adapter is SqlMaterialSupplierCreateCommand", cells);
         Assert.Contains("ReferenceEquals(editor, _scopedMaterialsEditor)", cells);
-        Assert.Contains("MaterialsGrid is { } currentGrid", cells);
-        Assert.Contains("ReferenceEquals(currentGrid.CurrentCell.Item, row)", cells);
-        Assert.Contains("ReferenceEquals(currentGrid.CurrentCell.Column, column)", cells);
-        Assert.Contains("ownerBeforeAdmission: ComponentOwnerCurrent", cells);
-        Assert.Contains("return admitted;", cells);
+        Assert.Contains("MaterialsGrid is not { } inlineGrid",cells);
+        Assert.Contains("var handoff = inlineGrid.CurrentCell",cells);
+        Assert.Contains("contextCurrent() && ReferenceEquals(editor, _scopedMaterialsEditor)",cells);
+        Assert.Contains("ReferenceEquals(inlineGrid.CurrentCell.Item, handoff.Item)",cells);
+        Assert.Contains("ReferenceEquals(inlineGrid.CurrentCell.Column, handoff.Column)",cells);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(inlineGrid, row)",cells);
+        Assert.Contains("input, SupplierOwnerCurrent,",cells);
+        Assert.Contains("displayAccepted: Reserved",cells);
+        Assert.Contains("return accepted;",cells);
     }
 
     [Theory]

@@ -61,7 +61,7 @@ public sealed class EstimateEditorPolicyTests
         var code = Source("EstimateView.Cells.cs");
         var start = code.IndexOf("private void EstimateGrid_CellEditEnding", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var admission = code.IndexOf("admitted=CanEditEstimateCell(row,field);", start, StringComparison.Ordinal);
+        var admission = code.IndexOf("admitted=CanEditEstimateCell(row,field,formulaCommit?.GroupFifo);", start, StringComparison.Ordinal);
         var guard = code.IndexOf("if (!admitted)", admission, StringComparison.Ordinal);
         var scoped = code.IndexOf("e.Cancel = !TrySubmitScopedCell", guard, StringComparison.Ordinal);
         Assert.True(admission > start && guard > admission && scoped > guard);
@@ -103,7 +103,7 @@ public sealed class EstimateEditorPolicyTests
         var end=code.IndexOf("private bool ScopedColorReady(",start,StringComparison.Ordinal);
         Assert.True(start>=0&&end>start);
         var route=code[start..end];
-        var owner=route.IndexOf("if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;",StringComparison.Ordinal);
+        var owner=route.IndexOf("if (!CanEditScopedCell(row, field,_scopedFormulaEdit?.GroupFifo) || _scopedReadNonce is not { } nonce) return false;",StringComparison.Ordinal);
         var validation=route.IndexOf("SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _) is {} invalid",StringComparison.Ordinal);
         var next=route.IndexOf("CrossTabNoteEditor(",StringComparison.Ordinal);
         var financial=route.IndexOf("TrySubmitFinancialRoot(",StringComparison.Ordinal);
@@ -112,6 +112,21 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("!row.IsGroup && field is (\"qty\" or \"price\" or \"purchase_price\" or \"work_price\")",route[owner..validation]);
         Assert.Contains("SetStatus(invalid,true);",route[validation..next]);
         Assert.Contains("return false;",route[validation..next]);
+        // Physical rows inside a held group lane are admitted earlier, but
+        // the actual typed reservation must first validate/project the input.
+        var companyScalar=route.IndexOf("TryQueueCompanyEstimateGroupScalar(",StringComparison.Ordinal);
+        var ordinaryScalar=route.IndexOf("TryQueueEstimateGroupScalar(",StringComparison.Ordinal);
+        Assert.True(companyScalar>owner && ordinaryScalar>companyScalar && validation>ordinaryScalar);
+        var grouped=Source("EstimateView.CostSummary.GroupWorkQueue.cs");
+        var scalar=grouped[grouped.IndexOf("private bool TryQueueEstimateGroupScalar(",StringComparison.Ordinal)..];
+        var scalarValidation=scalar.IndexOf("SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out var value) is not null",StringComparison.Ordinal);
+        Assert.True(scalarValidation>=0 && scalarValidation<scalar.IndexOf("new CostGroupReservation",StringComparison.Ordinal));
+        var company=Source("EstimateView.CompanyGroupedScalar.cs");
+        var companyRoute=company[company.IndexOf("private bool? TryQueueCompanyEstimateGroupScalar(",StringComparison.Ordinal)..];
+        var project=companyRoute.IndexOf("series.TryProject(financial.Original,id,field,input,null,out var ticket)",StringComparison.Ordinal);
+        Assert.True(project>=0 && project<companyRoute.IndexOf("new CostGroupReservation",StringComparison.Ordinal));
+        Assert.Contains("SetStatus(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out _)",companyRoute[project..]);
+        Assert.Contains("return false;",companyRoute[project..companyRoute.IndexOf("new CostGroupReservation",StringComparison.Ordinal)]);
         Assert.Contains("EstimateEditorPolicy.IsMixedPricePlaceholder",route);
         Assert.Contains("e.Cancel = !TrySubmitScopedCell(row, field, input,",Source("EstimateView.Cells.cs"));
     }
@@ -144,7 +159,9 @@ public sealed class EstimateEditorPolicyTests
         int fallback=materials.IndexOf("SubmitScopedMaterialsFinancialPriceAsync(",queue,StringComparison.Ordinal);
         Assert.True(begin>=0&&canonical>begin&&originalPolicy>canonical&&queue>originalPolicy&&fallback>queue);
         var guard=materials[begin..canonical];
-        Assert.Contains("CostEditorUnchanged",guard);
+        Assert.Contains("MaterialsEditorUnchanged(editor,input)",guard);
+        Assert.Contains("FinancialRootInputUnchanged(planRoot.Financial,row.PositionId,field,input)",guard);
+        Assert.Contains("CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)",materials);
         Assert.Contains("OrdinaryEstimateMoneyOwner && field is (\"price\" or \"purchase_price\")",guard);
         Assert.Contains("IsGroup:false, IsSub:false, IsWork:false, Source:{ParentId:null,Work:false,IsAreaSummary:false}",guard);
         Assert.Contains("SetStatus(invalid,true);",materials[canonical..originalPolicy]);
@@ -208,7 +225,7 @@ public sealed class EstimateEditorPolicyTests
     public void ScopedGridCellsUseExistingQueueAndNeverFallThroughToLegacy()
     {
         var grid = Source("EstimateView.Cells.cs");
-        Assert.Contains("return CanEditScopedCell(row, field)", grid);
+        Assert.Contains("return CanEditScopedCell(row, field,groupFifo)", grid);
         var scoped = grid.IndexOf("!TrySubmitScopedCell(row, field, input,", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && scoped < grid.IndexOf("QueueGroupSave(row, field, input)", StringComparison.Ordinal));
         var owner = Source("EstimateView.ScopedCells.cs");

@@ -15,7 +15,7 @@ public sealed class SqlActExtraTerminalCloneTests
         var executor=Read("SqlWriteExecutor.cs");
         var dispatch=executor.IndexOf("SqlActExtraCommand { RequiresTerminalClone: true } extraClone",StringComparison.Ordinal);
         var terminal=executor.IndexOf("extraClone.ApplyAndRecordClone(conn, tx, intent)",StringComparison.Ordinal);
-        var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var generic=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(dispatch>=0 && dispatch<terminal && terminal<generic);
         var command=Read("SqlActExtraCommand.cs");
         var apply=command[command.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];

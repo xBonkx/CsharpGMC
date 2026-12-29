@@ -88,9 +88,19 @@ public sealed class ScopedObjectCreateSourceTests
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.Core/Db/SqlRuntimeObjectCreateUpgrade.cs"));
-        Assert.Contains("target.RequireIdentity(conn, tx)", source);
-        Assert.Contains("SqlRuntimeInstaller.RequireIdle(conn, tx)", source);
-        Assert.Contains("SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive", source);
+        Assert.Contains("SqlWriteScopeLocks.AcquireAdministrativeProtocol(conn,tx,target);",source);
+        var locks=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlWriteScopeLocks.cs"));
+        var gate=locks.Split("internal static void AcquireAdministrativeProtocol(")[1]
+            .Split("internal static void AcquireApprovedOfficeAccessProtocol(")[0];
+        var identityGate=gate.IndexOf("target.RequireIdentity(connection,transaction);",StringComparison.Ordinal);
+        var idleGate=gate.IndexOf("SqlRuntimeInstaller.RequireIdle(connection,transaction);",StringComparison.Ordinal);
+        var lockGate=gate.IndexOf("AcquireAdministrativeProtocolCore(connection,transaction);",StringComparison.Ordinal);
+        Assert.True(identityGate>=0&&idleGate>identityGate&&lockGate>idleGate);
+        Assert.Contains("RequireAdministrativeTransaction(connection,transaction)",gate);
+        var exclusive=locks.Split("private static void AcquireAdministrativeProtocolCore(")[1]
+            .Split("internal static void AppendAcquisition(")[0];
+        Assert.Contains("SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive",exclusive);
+        Assert.Contains("BindAcquisition(command,plan,0)",exclusive);
         Assert.Contains("WHERE id=1 AND protocol_version=2 AND epoch=@epoch", source);
         Assert.Contains("SqlRuntimeSecurity.ActiveDeploymentPredicate",source);
         Assert.Contains("SqlRuntimeSecurity.IdentityPredicateFor(version)",source);

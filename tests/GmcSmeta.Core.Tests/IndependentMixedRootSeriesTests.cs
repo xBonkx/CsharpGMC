@@ -261,14 +261,19 @@ public sealed class IndependentMixedRootSeriesTests
         Assert.Contains("SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts",parent);
         Assert.Contains("ConfirmMaterialNoteSeries(materialNoteTail",parent);
         Assert.Contains("supplierBurst.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand) &&",materials);
-        Assert.Contains("(probeReadback || !KnownFirstMaterialPriceLane(supplierBurst,row.PositionId,field))) return false",materials);
-        Assert.Contains("if(afterFirstSupplier && !KnownFirstMaterialPriceLane(burst,id,editor.Field,prepared)) return false",materials);
-        Assert.Contains("burst.Accepted.Count!=(accepted?3:2)",materials);
-        Assert.Contains("id==first.Id || id==supplier.Id || first.Id==supplier.Id",materials);
-        Assert.Contains("!basis.Absent.TryGetValue(supplier.Id,out var absence)",materials);
-        Assert.Contains("!CurrentReceipt(supplier,generated:true)",materials);
-        Assert.Contains("MixedRootNumber(\"materials\",id,field) is not {FormulaEvidence.Value:null}",materials);
-        Assert.Contains("!next.CanPrecedeFirstMaterialSupplier(supplier.Command,absence) || !firstProof.CanPrecede(next)",materials);
+        Assert.Contains("!KnownFirstSupplierPriceLane(supplierBurst,row.PositionId,field,\"materials\",readingOwn:probeReadback)) return false",materials);
+        Assert.Contains("if(afterFirstSupplier && !KnownFirstSupplierPriceLane(burst,id,editor.Field,\"materials\",prepared)) return false",materials);
+        var lane=materials.Split("private bool KnownFirstSupplierPriceLane(")[1].Split("// Only the literal, native root value")[0];
+        Assert.Contains("count<1 || count>=SqlWriteQueueMode.MaxPendingCommands",lane);
+        Assert.Contains("suppliers is not [var supplier] || supplier.Field!=\"supplier\" || supplier.Id==id",lane);
+        Assert.Contains("entry.Id==id || entry.Id==supplier.Id || !DirectInput(entry.Command) || !CurrentReceipt(entry)",lane);
+        Assert.Contains("!basis.Absent.TryGetValue(supplier.Id,out absence)",lane);
+        Assert.Contains("!creation.MatchesFrozenIndependentFirstMaterial(identity,absence)",lane);
+        Assert.Contains("!CurrentReceipt(supplier,generated:true)",lane);
+        Assert.Contains("MixedRootNumber(mode,id,field) is not {FormulaEvidence.Value:null}",lane);
+        Assert.Contains("proof.CanPrecedeFirstMaterialSupplier(supplier.Command,absence)",lane);
+        Assert.Contains("!Compatible(proof) || prefix.Append(proof) is not {} advanced",lane);
+        Assert.Contains("!Compatible(next) || prefix.Append(next) is null",lane);
         Assert.Contains("!generated || own?.GeneratedIdentity is not null",materials);
     }
 

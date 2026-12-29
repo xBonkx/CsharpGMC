@@ -211,7 +211,7 @@ public sealed class SqlActWholeDeleteNativeProofTests
         var executor=Source("SqlWriteExecutor.cs");
         var dispatch=executor.IndexOf("SqlActLifecycleCommand { IsCreation: false } actDeletion",StringComparison.Ordinal);
         var terminal=executor.IndexOf("actDeletion.ApplyAndRecordDeletion(conn, tx, intent)",StringComparison.Ordinal);
-        var fallback=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(dispatch>=0 && terminal>dispatch && fallback>terminal);
     }
     private static string Source(string file)

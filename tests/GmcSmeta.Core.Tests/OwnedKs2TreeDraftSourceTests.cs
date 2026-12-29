@@ -38,7 +38,13 @@ public sealed class OwnedKs2TreeDraftSourceTests
         var start = loading[loading.IndexOf("internal bool TryStartOwnedTreeDraft", StringComparison.Ordinal)
             ..loading.IndexOf("private sealed record OwnedLinkedAct", StringComparison.Ordinal)];
         Assert.Contains("IsLoaded && IsVisible && _scopedEditable", start);
-        Assert.Contains("!OwnsEditor() || !CanNavigateWorkspace", start);
+        Assert.Contains("!OwnsEditor() || !CanOpen()",start);
+        Assert.Contains("CanNavigateWorkspace || supersedeCleanRead && _loadingAct && !_building",start);
+        Assert.Contains("!_actLoadRequired && !ActWritePending && !_exportInProgress && !ScopedActReadBlocked",start);
+        Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(ActGrid)",start);
+        Assert.Contains("!supersedeCleanRead || _scopedHistoryReadback is null",start);
+        Assert.Contains("_ownedLinkedAct is null",start);
+        Assert.Contains("_connectionString == connection && _scopedReadNonce == nonce && _contractId == contractId",start);
         Assert.Contains("_scopedActAgreementId is long existing && existing != agreementId", start);
         Assert.Contains("var generation = _actLoadGeneration + 1;", start);
         Assert.Contains("_actLoadGeneration == generation && SelectedActId == actId", start);
@@ -57,7 +63,9 @@ public sealed class OwnedKs2TreeDraftSourceTests
         var read = loading.IndexOf("ResolveRequestedAct(acts,requestedId,exactRequested)", scope, StringComparison.Ordinal);
         var inputs = loading.IndexOf("ReadScopedActInputs(conn,tx,contractId,id", scope, StringComparison.Ordinal);
         Assert.True(scope >= 0 && legal > scope && reuse > legal && read > reuse && inputs > read);
-        Assert.Contains("editable && sheet is not null && details is { ContractLocked:false }", loading);
+        Assert.Contains("var readModel=editable ? new SqlKsReadModel(conn,tx,contractId,acts) : null",loading);
+        Assert.Contains("readModel is not null && sheet is not null && details is { ContractLocked:false }",loading);
+        Assert.Contains("ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds,readModel,readPhase)",loading);
         Assert.Contains("ScopedCanSubmit => ScopedCommandReady && _scopedInputs is not null && !_signed;",
             Source("ActsEditorView.ScopedWrites.cs"));
         Assert.Contains("ScopedAgreementId:expectedAgreementId", loading[reuse..read]);

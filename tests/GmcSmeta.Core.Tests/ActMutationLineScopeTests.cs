@@ -113,7 +113,7 @@ public sealed class ActMutationLineScopeTests
         var executor = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs"));
         var route = executor.IndexOf("adapter is SqlActChargeCommand { RequiresTerminalGraph: true }", StringComparison.Ordinal);
         Assert.True(route >= 0);
-        Assert.Contains("charge.ApplyAndRecord(conn, tx, intent)", executor[route..executor.IndexOf("var receipt = adapter.Apply", route, StringComparison.Ordinal)]);
+        Assert.Contains("charge.ApplyAndRecord(conn, tx, intent)", executor[route..executor.IndexOf("receipt = adapter.Apply", route, StringComparison.Ordinal)]);
         var terminal = source.Split("internal SqlWriteReceipt ApplyAndRecord(", StringSplitOptions.None)[1]
             .Split("internal static IReadOnlyList", StringSplitOptions.None)[0];
         Assert.Contains("ApplySelectedCore(conn,tx,originals,intent,actual=>", terminal);
@@ -125,7 +125,7 @@ public sealed class ActMutationLineScopeTests
         var verify = core.LastIndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
         Assert.True(close >= 0 && record > close && verify > record && core.LastIndexOf("return actual;", StringComparison.Ordinal) > verify);
         var transaction = executor.IndexOf("tx.Commit()", StringComparison.Ordinal);
-        Assert.True(executor.IndexOf("var outcome = work(", StringComparison.Ordinal) is var work && work >= 0 && transaction > work);
+        Assert.True(executor.IndexOf("outcome = work(conn, tx, prior)", StringComparison.Ordinal) is var work && work >= 0 && transaction > work);
         Assert.Equal(3, core.Split("SqlActLifecycleCommand.ReadNativeDeletionLines", StringSplitOptions.None).Length - 1);
         Assert.False(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, "pos"));
         Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Pnr, "pos"));

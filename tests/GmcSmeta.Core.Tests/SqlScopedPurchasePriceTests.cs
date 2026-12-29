@@ -265,18 +265,25 @@ public sealed class SqlScopedPurchasePriceTests
         // independent Work inputs from cost_price/source. Membership is exact
         // native procurement/supplier id in both directions, not the fact amount.
         var members = ui[ui.IndexOf("private static IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? BuildSummarySupplierWorkMembers(", StringComparison.Ordinal)..ui.IndexOf("private static bool IsScopedSummarySupplierMarkup", StringComparison.Ordinal)];
-        Assert.Contains("witness.ProcurementId <= 0", members);
-        Assert.Contains("witness.SupplierId is not long supplierId", members);
-        Assert.Contains("witness.SystemId != number.Identity.SystemId || witness.ObjectId != number.Identity.ObjectId", members);
-        Assert.Contains("!full.TryAdd(entry.Id, new(witness.ProcurementId, supplierId))", members);
+        Assert.Contains("!entry.ProcurementIdentityKnown || entry.NativeProcurementId is <=0",members);
+        Assert.Contains("entry.NativeCostValues is not {SupplierKnown:true} native",members);
+        Assert.Contains("supplier.Length==0 ? native.SupplierId is not null : entry.NativeProcurementId is not >0 || native.SupplierId is not >0",members);
+        Assert.Contains("number.Identity.ObjectId!=first.Identity.ObjectId",members);
+        Assert.Contains("number.Identity.ProtocolEpoch!=first.Identity.ProtocolEpoch || number.Identity.NumericOwner!=first.Identity.NumericOwner",members);
+        Assert.Contains("number.Identity.SystemId!=entry.SystemId",members);
+        Assert.Contains("!native.MatchesBefore(field,number.Value) || number.FormulaEvidence.Value is not null",members);
+        Assert.Contains("!full.TryAdd(entry.Id,new(entry.NativeProcurementId,native.SupplierId))",members);
+        Assert.Contains("full.Values.Select(member=>member.SupplierId).Distinct().Count()==1",members);
         Assert.Contains("memberIds.All(full.ContainsKey)", members);
         Assert.DoesNotContain("NativeInvoiceFact", members);
         var group = Read("GmcSmeta.Core/Db/SqlCostGroupOriginal.cs");
         Assert.Contains("summary_supplier_work_members_v3:", group);
-        Assert.Contains("writer.Write(member.ProcurementId);", group);
-        Assert.Contains("writer.Write(member.SupplierId);", group);
-        Assert.Contains("reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != member.ProcurementId", group);
-        Assert.Contains("reader.IsDBNull(7) || SqlInteger.ReadInt64(reader, 7) != member.SupplierId", group);
+        Assert.Contains("writer.Write(member.ProcurementId!.Value);",group);
+        Assert.Contains("writer.Write(member.SupplierId!.Value);",group);
+        Assert.Contains("writer.Write(member.ProcurementId.HasValue);",group);
+        Assert.Contains("writer.Write(member.SupplierId.HasValue);",group);
+        Assert.Contains("long? NativeId(int ordinal)=>reader.IsDBNull(ordinal)?null:SqlInteger.ReadInt64(reader,ordinal)",group);
+        Assert.Contains("NativeId(6) != member.ProcurementId || NativeId(7) != member.SupplierId",group);
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
         Assert.Contains("independentWork: true,numericOwner:originals[0].Identity.NumericOwner", writer);
         Assert.Contains("displayGroup?.RequireCurrent(connection, transaction);", writer);

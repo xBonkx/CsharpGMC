@@ -24,8 +24,8 @@ public sealed class ScopedTotalsIdleRowReadbackTests
     {
         var handler = AppResourceSource.ReadSource("EstimateView.CostTotals.cs")
             .Split("private void TotalsGrid_CellEditEnding")[1];
-        Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded", handler);
-        Assert.Contains("ReferenceEquals(grid, TotalsGrid)", handler);
+        Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid,e,DispatcherPriority.Loaded", handler);
+        Assert.Contains("visit==_totalsFeedVisit && ReferenceEquals(grid,TotalsGrid)",handler);
         Assert.Contains("ReferenceEquals(transport, _totalsTransportInput)", handler);
         var shared = AppResourceSource.ReadSource("GridEditInteraction.cs");
         var finish = shared[shared.IndexOf("internal static void FinishRowAfterCellEdit", StringComparison.Ordinal)..

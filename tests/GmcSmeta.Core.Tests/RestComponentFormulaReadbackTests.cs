@@ -49,7 +49,7 @@ public sealed class RestComponentFormulaReadbackTests
             proofAfterCompletion > completion && exit > proofAfterCompletion && legacy > exit);
         var restore = File.ReadAllText(Path.Combine(Path.GetDirectoryName(stagesPath)!, "SqlServerTrashRestore.cs")).ReplaceLineEndings("\n");
         var restoreRefresh = restore.IndexOf("afterRefresh: scoped ? CompleteRestore : null", StringComparison.Ordinal);
-        var verifyRestored = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);", StringComparison.Ordinal);
+        var verifyRestored = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns, procurementRestore);", StringComparison.Ordinal);
         Assert.True(restoreRefresh >= 0 && verifyRestored > restoreRefresh);
         Assert.Contains("if (!scoped || stageParent is null)\n            CompleteRestore();", restore);
         Assert.Contains("void CompleteRestore()", restore);

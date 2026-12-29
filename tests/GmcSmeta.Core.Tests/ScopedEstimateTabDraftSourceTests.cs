@@ -220,7 +220,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("!ReferenceEquals(burst.Accepted[^2].NumericSuccessor,prior)",gate);
         Assert.Contains("prior.Id != id || prior.Field != field",gate);
         Assert.Contains("burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands",src);
-        Assert.Contains("if (predecessor is not null) predecessor.NumericSuccessor = accepted;",src.Split("completion = predecessor?.Command.Adapter")[1]);
+        Assert.Contains("if (predecessor is not null) predecessor.NumericSuccessor = accepted;",src.Split("predecessor?.Command.Adapter is SqlPurchasePriceKeyCommand prior")[1]);
     }
 
     [Fact]
@@ -478,7 +478,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var materials=Read("EstimateView.Materials.Aggregates.cs");
         Assert.Contains("CarriedWarmPair(tab,tab?.Burst.AdoptedPrefix)",materials);
         Assert.Contains("basis.Owns() || Carried()",materials);
-        Assert.Contains("if (!Current() || warm && !Publishable()",materials);
+        Assert.Contains("if (!Current() || !CurrentGroupDrafts() || warm && !Publishable()",materials);
         var summary=Read("EstimateView.CostSummary.Aggregates.cs");
         Assert.Contains("ReferenceEquals(tab.WarmPairReturn?.First,arrival.Image) && CarriedWarmPair(tab,arrival)",summary);
         Assert.Contains("if (!Current() || !SameSummaryProjectionOptions",summary);

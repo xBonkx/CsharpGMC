@@ -172,7 +172,7 @@ public sealed class SqlActExtraTerminalEditMoveTests
         var executor=Read("SqlWriteExecutor.cs");
         var dispatch=executor.IndexOf("SqlActExtraCommand { RequiresTerminalEditMove: true } extraEditMove",StringComparison.Ordinal);
         var terminal=executor.IndexOf("extraEditMove.ApplyAndRecordEditMove(conn, tx, intent)",StringComparison.Ordinal);
-        var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var generic=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(dispatch>=0 && dispatch<terminal && terminal<generic);
         var command=Read("SqlActExtraCommand.cs");
         Assert.Contains("action is Action.Move or Action.UndoClone || action==Action.Edit && !clone",command);
@@ -296,7 +296,14 @@ public sealed class SqlActExtraTerminalEditMoveTests
         var charge=SqlActAdjustedSignatureAdmissionTests.Source("SqlActChargeCommand");
         var extra=SqlActAdjustedSignatureAdmissionTests.Source("SqlActExtraCommand");
         Assert.Contains("bool allowExtraFinancialMetadata=false",charge);
-        Assert.Contains(": allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;",charge);
+        Assert.Contains(": allowSpecialForms ? DirectChargeEligibility : KsDocumentEligibility;",charge);
+        // Only KS readers use the newly reviewed blank historical MAIN number.
+        Assert.Contains("DocumentOwnerEligibility = BuildDocumentOwnerEligibility(allowBlankMain:false)",charge);
+        Assert.Contains("KsDocumentOwnerEligibility = BuildDocumentOwnerEligibility(allowBlankMain:true)",charge);
+        Assert.Contains("DocumentEligibility = DocumentOwnerEligibility",charge);
+        Assert.Contains("KsDocumentEligibility = KsDocumentOwnerEligibility",charge);
+        Assert.Contains("DirectChargeEligibility = KsDocumentOwnerEligibility",charge);
+        Assert.Contains("allowExtraFinancialMetadata || captureSignatureLinkedFinancial",charge);
         Assert.Contains("allowExtraFinancialMetadata:protectedEditTarget.HasValue || allowDeletionFinancialMetadata",extra);
         Assert.Contains("(s.BaseNumber??s.DocumentNumber).Trim(),token,holdLock,includeGroups:false)",charge);
         Assert.Contains("Add(\"@opening\",SqlServerKsContractScope.OpeningKey(objectId,agreementNumber))",charge);

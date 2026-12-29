@@ -146,7 +146,7 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("Anchor() == anchor", capture);
         Assert.Contains("ReferenceEquals(grid.SelectedItem, grid.CurrentItem)", capture);
         Assert.Contains("ScopedInsertEditorMayFocus", capture);
-        Assert.Contains("if (!component) CaptureScopedInsertFocus(command.Intent.OperationId, visit)", route);
+        Assert.Contains("if (!component) CaptureScopedInsertFocus(operation, visit)", route);
         Assert.Contains("if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(prepared.Intent.OperationId, visit)", route);
         var doc = Source("EstimateView.xaml.cs").Split("private bool SetDocument(")[1].Split("private void PublishEstimateMoney(")[0];
         var filter = doc.IndexOf("if (!ApplyFilter(", StringComparison.Ordinal);
@@ -175,11 +175,17 @@ public sealed class StructuralKeyboardScopeSourceTests
         var anchor=route.IndexOf("long? parent=component?source.ParentPositionId??row.Id:null;",capture,StringComparison.Ordinal);
         var commit=route.IndexOf("GridEditInteraction.TryCommitEditor",anchor,StringComparison.Ordinal);
         var guard=route.IndexOf("_scopedSession!=owner || _sqlConnectionString!=cs",commit,StringComparison.Ordinal);
-        var dispatch=route.IndexOf("SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent)",guard,StringComparison.Ordinal);
+        var dispatch=route.IndexOf("SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,operation,owner,after,parent)",guard,StringComparison.Ordinal);
         Assert.True(insert>=0 && capture>insert && anchor>capture && commit>anchor && guard>commit && dispatch>guard);
         Assert.Contains("!ReferenceEquals(originals,_scopedPositionInsertOriginals)",route[guard..dispatch]);
-        Assert.Contains("!ReferenceEquals(EstimateGrid.CurrentItem,row)",route[guard..dispatch]);
+        Assert.Contains("ReferenceEquals(EstimateGrid.CurrentItem,row) && CommandSelectionCurrent([row])",route[guard..dispatch]);
+        Assert.Contains("prepainted ? LocallyReserved()",route[guard..dispatch]);
+        Assert.Contains("burst.Entries[0].Operation==operation",route[guard..dispatch]);
         Assert.Contains("!CanStartScopedPositionInsert(row,component)",route[guard..dispatch]);
+        var afterPreparation=route.IndexOf("!RootOwnerBeforeAdmission() || !ScopedEstimateReady(snapshot)",dispatch,StringComparison.Ordinal);
+        var submitPrepared=route.IndexOf("await SubmitScopedEstimateAsync(prepared,",dispatch,StringComparison.Ordinal);
+        Assert.True(afterPreparation>dispatch && submitPrepared>afterPreparation);
+        Assert.Contains("ownerBeforeAdmission: RootOwnerBeforeAdmission",route[submitPrepared..]);
         Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(cursor)!=true",route[commit..dispatch]);
         var workspace = new DirectoryInfo(AppContext.BaseDirectory);
         while (workspace is not null && !File.Exists(Path.Combine(workspace.FullName, "src", "GmcSmeta.Core", "Db", "SqlRootPositionInsertCommand.cs")))

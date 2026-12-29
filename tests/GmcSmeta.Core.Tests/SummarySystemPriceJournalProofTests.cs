@@ -48,7 +48,8 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("""Add("w_usell",""", material);
         Assert.Contains("ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals)", material);
         Assert.Contains("selection.Length != 1", material);
-        Assert.Contains("""if (!hit.IsFact && supplierSale is null) Add("m_ucost",""", material);
+        Assert.Contains("""if (!hit.IsFact && supplierSale is null && plainMaterialPlanGroup) Add("m_ucost",""",material);
+        Assert.Contains("row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Fact: false, Kids: false }",material);
         Assert.Contains("""Add("m_uprice",""", material);
         Assert.Contains("CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed)", material);
         Assert.Contains("SubmitScopedSummarySinglePriceAsync(edit, string.Empty", material);
@@ -392,7 +393,7 @@ public sealed class SummarySystemPriceJournalProofTests
         var sql = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlPurchasePriceWriteSql.cs"));
         var start = sql.IndexOf("if (preimageOnly)", StringComparison.Ordinal);
         var query = sql[start..sql.IndexOf("cmd.CommandText", start, StringComparison.Ordinal)];
-        Assert.Contains("if (summarySaleGroup && hasFormula || clipboardPrice) sql.AppendLine(\"SELECT id,bp,bf FROM @actual ORDER BY id;\");", query);
+        Assert.Contains("if ((summarySaleGroup || companyEstimateMaterialGroup) && hasFormula || clipboardPrice) sql.AppendLine(\"SELECT id,bp,bf FROM @actual ORDER BY id;\");",query);
         Assert.Contains("else if (summarySaleGroup || independentSummaryMarkup) sql.AppendLine(\"SELECT id,bp FROM @actual ORDER BY id;\");", query);
         Assert.Contains("reader.GetInt64(0) != change.Target.Id", sql);
         Assert.Contains("!witness.Matches(reader, 1, change.Expected)",sql);

@@ -63,7 +63,15 @@ public sealed class EstimateArchitectureCompletionTests
         var cells = Read("EstimateView.Cells.cs");
         Assert.Contains("TryGetConfirmedBurstNumber(id, field, out number)", formulas);
         Assert.Contains("cells.Numbers.TryGetValue((id, field), out number!)", formulas);
-        Assert.Contains("editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText)", formulas);
+        Assert.Contains("var nativeText=row.IsGroup?(groupFormulaText??repeatedLiteral)!:originals[0].InputText;", formulas);
+        Assert.Contains("if(!OpenNativeNumericEditor(e,editor,nativeText,ScopedActivationCurrent))return;", formulas);
+        var preview=Read("EstimateView.PricePreview.cs");
+        var nativeOpen=preview[preview.IndexOf("private static bool OpenNativeNumericEditor(",StringComparison.Ordinal)..
+            preview.IndexOf("private static bool NativeSaleEditorUnchanged(",StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(GridEditInteraction.FindTextEditor(e.EditingElement),box)",nativeOpen);
+        Assert.Contains("if(!Owns())return false;",nativeOpen);
+        Assert.Contains("if(e.EditingEventArgs is System.Windows.Input.TextCompositionEventArgs)return true;",nativeOpen);
+        Assert.Matches(@"box.SetCurrentValue\(TextBox.TextProperty,literal\);\s*if\(!Owns\(\)\)return false;\s*box.SelectAll\(\);\s*return Owns\(\);",nativeOpen);
         Assert.Contains("cursor, ids, originals, financial, editor.Text, displayInput, preserveUntouched", formulas);
         Assert.Contains("pinned.Nonce != _scopedReadNonce", formulas);
         Assert.Contains("pinned.Session != _scopedSession", formulas);

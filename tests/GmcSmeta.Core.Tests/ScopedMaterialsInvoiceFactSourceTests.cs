@@ -10,7 +10,7 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         var feed = Source("App/EstimateView.ScopedMaterialsFeed.cs");
         Assert.Contains("\"Факт по счёту\" => \"cost_price\"", grid);
         var submit = grid[grid.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
-            grid.IndexOf("if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)", StringComparison.Ordinal)];
+            grid.IndexOf("if ((field==\"purchase_price\" && editor.FinancialRoot is {} planRoot", StringComparison.Ordinal)];
         Assert.Contains("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", submit);
         Assert.Contains("editor.Field is \"cost_price\" or \"material_fact_markup\"", submit);
         Assert.Contains("!ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)", submit);
@@ -208,8 +208,8 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
     {
         var grid = Source("App/EstimateView.Materials.cs");
         Assert.Equal(2, grid.Split("inline: true").Length - 1);
-        Assert.Contains("ScopedMaterialsTargets(scopedRow, field, inline: true)",grid);
-        Assert.Contains("ScopedMaterialsTargets(row, editor.Field, inline: true)",grid);
+        Assert.Contains("ScopedMaterialsTargets(scopedRow, field, inline: true,groupPrice:groupPrice)",grid);
+        Assert.Contains("ScopedMaterialsTargets(row, editor.Field, inline: true,groupPrice:groupPrice)",grid);
         Assert.Contains("ScopedMaterialsTargets(row, field, visibleRows: visible,",grid);
         Assert.Contains("supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1,",grid);
         Assert.Contains("companySupplierBatch: companyBatch) is not { } exact) return null;",grid);

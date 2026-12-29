@@ -66,7 +66,9 @@ public sealed class EstimatePurchasePairBurstTests
             dir = dir.Parent ?? throw new DirectoryNotFoundException();
         var source = File.ReadAllText(Path.Combine(dir.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedCells.cs"));
         Assert.Contains("return AcceptEstimatePurchasePair(row, field, input, ids, originals, nonce, ownerBeforeAdmission);", source);
-        Assert.Contains("return EnqueueScopedBurstInput(burst, ids[0], field, input", source);
+        var accept=source.Split("private bool AcceptEstimatePurchasePair(")[1].Split("private static EstimatePurchasePair PreparedEstimatePricePair(")[0];
+        Assert.Contains("var accepted=EnqueueScopedBurstInput(burst, ids[0], field, input", accept);
+        Assert.Contains("return accepted;",accept);
         Assert.Contains("field == \"note\" && !Members.Contains(id)", source);
         Assert.Contains("!pair.AllowsNext(row.Id, field)", source);
         Assert.Contains("_cellRecovery.Begin(pair!.Members, field, input, name)", source);

@@ -52,19 +52,8 @@ internal static class RuntimeOfficeProtocolSetup
         return new(commit,Hash(typeof(RuntimeOfficeProtocolSetup).Assembly),Hash(typeof(SqlRuntimeInstaller).Assembly));
     }
 
-    internal static string RequireEvidenceDirectory(string? requested)
-    {
-        if(requested is null || !Path.IsPathFullyQualified(requested) || requested.Length<3 ||
-            !char.IsAsciiLetter(requested[0]) || requested[1]!=':' || requested[2] is not ('\\' or '/') || requested.AsSpan(2).Contains(':'))
-            throw new InvalidOperationException("Use an existing absolute local office evidence directory.");
-        var directory=Path.GetFullPath(requested);
-        if(new DriveInfo(Path.GetPathRoot(directory)!).DriveType!=DriveType.Fixed)
-            throw new InvalidOperationException("Use a local fixed drive for native inspection evidence.");
-        for(var parent=new DirectoryInfo(directory);parent is not null;parent=parent.Parent)
-            if((File.GetAttributes(parent.FullName)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=FileAttributes.Directory)
-                throw new InvalidOperationException("Evidence directory must exist and must not be redirected.");
-        return directory;
-    }
+    internal static string RequireEvidenceDirectory(string? requested) =>
+        RuntimeDatabaseBackup.RequireExistingOfficeDirectory(requested);
 
     private static int Status(SqlConnection conn,Configuration config)
     {

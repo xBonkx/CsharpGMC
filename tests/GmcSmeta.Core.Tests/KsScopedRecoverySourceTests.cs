@@ -51,9 +51,11 @@ public sealed class KsScopedRecoverySourceTests
             common.IndexOf("private sealed class NativeEditor",StringComparison.Ordinal)];
         Assert.Contains("ConditionalWeakTable<TextBox, Origin>",origins);
         Assert.Contains("_origins.TryGetValue(editor,out var origin)",origins);
-        Assert.Contains("ReferenceEquals(origin.Element,e.EditingElement)",origins);
-        Assert.Contains("ReferenceEquals(origin.Row,e.Row.Item) && ReferenceEquals(origin.Row,editor.DataContext)",origins);
-        Assert.Contains("ReferenceEquals(origin.Column,e.Column) ? origin.Context : null",origins);
+        Assert.Contains("ReferenceEquals(origin.Element,element)",origins);
+        Assert.Contains("ReferenceEquals(origin.Row,row) && ReferenceEquals(origin.Row,editor.DataContext)",origins);
+        Assert.Contains("ReferenceEquals(origin.Column,column) ? origin.Context : null",origins);
+        // The extracted matcher still gets all original edit-event identities.
+        Assert.Contains("Original(e.Row.Item,e.Column,e.EditingElement,editor)",origins);
         Assert.Contains("Contains(TextBox? editor) => editor is not null && _origins.TryGetValue(editor,out _)",origins);
         Assert.Contains("_scopedReadNonce is not null || IsOwnedQuantityOrigin(e)",view);
         Assert.Contains("_scopedReadNonce is not null || draft is not null",charge);

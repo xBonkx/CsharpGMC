@@ -593,7 +593,7 @@ public sealed class SqlActAdjustmentAggregateProofTests
         var executor=File.ReadAllText(Path.Combine(root.FullName,db,"SqlWriteExecutor.cs"));
         var dispatch=executor.IndexOf("if (adapter is SqlContractDiscountCommand discount)",StringComparison.Ordinal);
         var dispatchReturn=executor.IndexOf("Recorded(discount.ApplyAndRecord(conn, tx, intent))",StringComparison.Ordinal);
-        var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var generic=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(dispatch>=0 && dispatchReturn>dispatch && generic>dispatchReturn);
     }
 

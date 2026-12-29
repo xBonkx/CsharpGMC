@@ -136,7 +136,11 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         var schedule = Source("GridColumnFitSchedule.cs");
         Assert.Contains("NeedsFit() => Ready() && !_current() && !GridEditInteraction.HasLayoutBlockingEdit(_grid)", schedule);
         Assert.Contains("if (!NeedsFit()) return;", schedule);
-        Assert.Contains("if (NeedsFit()) _apply();", schedule);
+        var queued = schedule[schedule.IndexOf("_grid.Dispatcher.BeginInvoke(", StringComparison.Ordinal)..];
+        var recheck = queued.IndexOf("if (NeedsFit())", StringComparison.Ordinal);
+        var apply = queued.IndexOf("_apply();", StringComparison.Ordinal);
+        Assert.True(recheck >= 0 && apply > recheck);
+        Assert.Contains("_queued = false;", queued[..recheck]);
         var summary = Source("SummaryColumnFit.cs");
         Assert.Contains("CanFit() => FitOwnerActive() && !GridEditInteraction.HasLayoutBlockingEdit(_grid)", summary);
         Assert.Contains("bool Current() => CanFit() && version == _measurementVersion", summary);
@@ -154,7 +158,11 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("Ready() => _active() && !Suspended && !_queued", schedule);
         Assert.Contains("_queued = false;", schedule);
         Assert.Contains("_active = active ?? (() => true);", schedule);
-        Assert.Contains("if (NeedsFit()) _apply();", schedule);
+        var queued = schedule[schedule.IndexOf("_grid.Dispatcher.BeginInvoke(", StringComparison.Ordinal)..];
+        var recheck = queued.IndexOf("if (NeedsFit())", StringComparison.Ordinal);
+        var apply = queued.IndexOf("_apply();", StringComparison.Ordinal);
+        Assert.True(recheck >= 0 && apply > recheck);
+        Assert.Contains("_queued = false;", queued[..recheck]);
         Assert.Contains("!GridEditInteraction.HasPendingEdit(_grid)", schedule);
     }
 
@@ -196,7 +204,19 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
             Assert.Contains("if (retainViewportFrame?.Invoke()!=true) Invalidate();", lifecycle);
             Assert.Contains("retainViewportFrame: () => key == \"estimate-materials\"", Source("TableColumnMenu.cs"));
         }
-        Assert.Contains("if (e.EditAction == DataGridEditAction.Commit) " + invalidate, lifecycle);
+        // The shared dirty-row scheduler samples the final Cancel flag after
+        // all native edit handlers, instead of invalidating the entire frame.
+        var dirty = Source("GridColumnFitSchedule.cs");
+        Assert.Contains("e.EditAction!=DataGridEditAction.Commit", dirty);
+        Assert.Contains("ReferenceEquals(grid.ItemContainerGenerator.ItemFromContainer(e.Row),row)", dirty);
+        Assert.Contains("_commits.Add((row,e,", dirty);
+        Assert.Contains("foreach(var (row,e,fullFit) in _commits)", dirty);
+        Assert.Contains("if(!e.Cancel)", dirty);
+        Assert.Contains("else _rows.Add(row);", dirty);
+        Assert.Contains("_grid.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(Run))", dirty);
+        Assert.Contains("if(batch.Length!=0)await _measure(batch);", dirty);
+        Assert.Contains(file == "SummaryColumnFit.cs" ? "GrowDirtyMinimums" : "MeasureDirtyRows", code);
+        Assert.Contains("new GridColumnEditWidths(grid,", code);
         Assert.Contains("WeakReference<object>", code);
         Assert.Contains("DispatcherPriority.Loaded", lifecycle);
     }

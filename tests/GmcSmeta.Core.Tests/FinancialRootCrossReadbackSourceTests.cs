@@ -11,7 +11,12 @@ public sealed class FinancialRootCrossReadbackSourceTests
         var admission=source[begin..end];
         Assert.Contains("CompanyEstimateGroupContext(row,field)",admission);
         Assert.Contains("opening.CompanyProjectedOriginals??numbers",admission);
-        Assert.Contains("!desired.Value.Equals(cell.Value) || !desired.Formula.Equals(cell.FormulaEvidence)",admission);
+        Assert.Contains("!SqlPositionNumericPolicy.Unchanged(cell.Field,cell.Value,cell.FormulaEvidence,input)",admission);
+        Assert.Contains("!displayedNumbers.Numbers.TryGetValue((id,field),out var cell) || !cell.GroupMaterialPriceOnly",admission);
+        var policy=File.ReadAllText(Path.Combine(Path.GetDirectoryName(AppResourceSource.AppDirectory())!,"GmcSmeta.Core","Db","SqlPositionNumericPolicy.cs"));
+        var compare=policy.Split("internal static bool Unchanged(")[1].Split("internal static (SqlWriteValue Value, SqlWriteValue Formula) Prepare(")[0];
+        Assert.Contains("var desired=Prepare(field,value,formula,input)",compare);
+        Assert.Contains("desired.Value.Equals(value) && desired.Formula.Equals(formula)",compare);
         Assert.Contains("identity.Group(key.Name).SequenceEqual(ids.Order())",admission);
         Assert.Contains("if(Owner() && NativeNoEffect() && CompanyEstimateGroupOpeningCurrent(opening) && Owner())",admission);
         Assert.Contains("live_ui_estimate_group_exact_no_effect",admission);
@@ -150,14 +155,14 @@ public sealed class FinancialRootCrossReadbackSourceTests
         var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
         var gate=cost.Split("private AddressedCostRead? CaptureConfirmedSelectedHistoryRead(")[1]
             .Split("private AddressedCostRead? CaptureAddressedMaterialsRead(")[0];
-        foreach(var guard in new[]{"HistoryOwnerCurrent:true","writer.OwnFinancialSelectedHistoryValue(own.Receipt,_scopedSession)",
+        foreach(var guard in new[]{"HistoryOwnerCurrent:true","graph is not null && ReferenceEquals(own.Command.Intent,graph.Intent)?graph.OwnFinancialSelectedHistoryValue(own.Receipt,_scopedSession):null",
             "_scopedCellBurst is not null","_scopedCellReadbacks.Count!=0","_scopedStageReadbacks.Count!=0",
             "OrdinaryEstimateMoneyOwner","ReferenceEquals(floor,_scopedCursor)","ReferenceEquals(parent.Cursor,floor)",
             "IsFinancialPlanningField(change.Target.Field)","summary ? _summaryMode!=\"kp\" || _summarySort!=\"kp\"",
             "!ScopedSummaryUnfiltered","!SummaryDisplayOwnerCurrent","work || _visibleEstimateMode!=\"materials\"",
             "_materialsMode!=\"kp\" || _materialsSort!=\"kp\"","ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null}",
             "cursor.IsSameCompletedCheckpoint(floor)","observed?.IsSameCompletedCheckpoint(floor)",
-            "tabKinds?.SetEquals(kinds)","writer.FixtureNonce!=parent.Original.FixtureNonce",
+            "tabKinds?.SetEquals(kinds)","own.Command.FixtureNonce!=parent.Original.FixtureNonce || own.Command.FixtureNonce!=tab.Original.FixtureNonce",
             "CaptureAddressedMaterialsRead(parent,read,session,Owner)",
             "CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:work)"}) Assert.Contains(guard,gate);
         Assert.DoesNotContain("change.Target.Field==\"price\"",gate);
@@ -169,7 +174,7 @@ public sealed class FinancialRootCrossReadbackSourceTests
         Assert.DoesNotContain("change.Target.Field==\"price\" && source.Materials is null",reader);
         foreach(var guard in new[]{"oldSeries!.AdvanceOwnSelectedHistory(source.Parent.Original,advanced.Original",
             "SqlServerCostSummary.PreparedMoneyRows(old.Data,ids,changes,confirmedReadback:ConfirmSummary)",
-            "SqlServerCostSummary.OverlaySummaryMoney(old.Data,[money]", "AdvanceOrdinarySummaryPlanRole(ownPlan,source.Tab,verified.Financial)",
+            "nativeProjected??SqlServerCostSummary.OverlaySummaryMoney(baseline,", "labels is null?[money]:[money,labels.Rows]", "AdvanceOrdinarySummaryPlanRole(ownPlan,source.Tab,verified.Financial)",
             "sameTotals || !sameSmr || !sameRounding || !sameTerms","MatchesRootDisplay(p.Key,p.Value.Qty,p.Value.UPrice,p.Value.Plan,terminal:true)",
             "summary_scoped_financial_root_mixed_sparse"}) Assert.Contains(guard,cost);
         Assert.Contains("page.ProvesCellWrites(floor,[receipt],exactFifo:true)",reader);

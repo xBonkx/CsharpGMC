@@ -24,7 +24,10 @@ public sealed class MaterialsPendingInvoiceFactSourceTests
         var route = App("EstimateView.Materials.cs");
         var fact = route.IndexOf("BeginMaterialsInvoiceFactPreview(editor, prepared)", StringComparison.Ordinal);
         Assert.True(fact >= 0);
-        Assert.Contains("ownerBeforeAdmission: InlineOwnerCurrent, cellOutcome: pricePreview", route[fact..]);
+        Assert.Contains("ownerBeforeAdmission: InlineOwnerCurrent", route[fact..]);
+        Assert.Contains("cellOutcome: acceptedText ? outcome=>pricePreview?.Invoke(outcome) : pricePreview", route[fact..]);
+        Assert.Contains("var acceptedText = field is \"cost_note\" or \"unit\";",route[..fact]);
+        Assert.Contains("field == \"cost_price\" && !row.IsGroup && !row.IsSub",route[..fact]);
         var xaml = App("EstimateMaterialsPanel.xaml");
         Assert.Contains("Text=\"{Binding PendingFactText}\"", xaml);
         Assert.Contains("ClipboardContentBinding=\"{Binding FactText}\"", xaml);

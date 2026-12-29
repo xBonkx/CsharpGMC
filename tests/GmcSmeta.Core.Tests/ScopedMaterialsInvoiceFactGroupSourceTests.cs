@@ -104,7 +104,7 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("Originals=facts??invoice.Originals",src);
         Assert.Contains("Originals=suppliers",src);
         Assert.Contains("newSource.Length>oldSource.Length",src);
-        Assert.Contains("WithFinancialRootSeries(financial,newMarkup?.Originals,token)",src);
+        Assert.Contains("WithFinancialRootSeries(financial,newMarkup?.Originals,token,materialsSale:true)",src);
         Assert.Contains("PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts)",src);
         var route=Source("App/EstimateView.ScopedDiscount.cs");
         Assert.Contains("structural is not null)",route);

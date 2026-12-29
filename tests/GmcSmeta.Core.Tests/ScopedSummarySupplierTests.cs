@@ -320,10 +320,19 @@ public sealed class ScopedSummarySupplierTests
     {
         var route = Source("GmcSmeta.App/EstimateView.ScopedDiscount.cs");
         Assert.Contains("stageReadbacks.Length == 0 && firstSupplierReceipts.Length == 0 &&", route);
-        var eligibility = route[route.IndexOf("FirstSupplierBurstProof: firstSupplierReceipts", StringComparison.Ordinal)..
+        var eligibility = route[route.IndexOf("FirstSupplierBurstProof: companyFirstSupplierPairLane ? companyFirstSupplierProof", StringComparison.Ordinal)..
             route.IndexOf("SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts", StringComparison.Ordinal)];
         Assert.Contains("!enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)", eligibility);
         Assert.Contains("!enabled.Contains(SqlProcurementFieldCommand.FixtureKind)", eligibility);
+        // The company first-supplier + number FIFO has its own full-snapshot
+        // proof of both actual receipts, with the same enabled kind fence.
+        var pair=route[route.IndexOf("if(companySparse is null && financialBasis is {} fullRoot && !checkpoint.HistoryLost",StringComparison.Ordinal)..
+            route.IndexOf("if(!companyFirstSupplierPairLane && identityBurstProof is null",StringComparison.Ordinal)];
+        Assert.Contains("enabled.SetEquals(probeKinds) && enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)",pair);
+        Assert.Contains("enabled.Contains(SqlProcurementFieldCommand.FixtureKind)",pair);
+        Assert.Contains("ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,pairPage",pair);
+        Assert.Contains("allPair.SetEquals([supplierWrite.Receipt.OperationId,numberWrite.Receipt.OperationId])",pair);
+        Assert.Contains("companyFirstSupplierProof=new HashSet<Guid>{supplierWrite.Receipt.OperationId}",pair);
     }
 
     private static string Source(string file)

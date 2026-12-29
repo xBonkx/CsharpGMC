@@ -40,8 +40,10 @@ public sealed class DocumentLifecycleRangeIndexTests
         int status=cli.IndexOf("if(systemRangesStatus || documentRangesStatus || missing.Length==0)",StringComparison.Ordinal),backup=cli.IndexOf("var backupPath = Backup(",StringComparison.Ordinal),
             prepare=cli.IndexOf("=> SqlRuntimeObjectCreateUpgrade.PrepareDocumentLifecycleRanges",StringComparison.Ordinal),fingerprint=cli.IndexOf("MigrationFingerprint.RequireSame(rangeBefore",StringComparison.Ordinal),commit=cli.IndexOf("try { tx.Commit(); }",StringComparison.Ordinal);
         Assert.True(status>=0&&status<backup&&backup<prepare&&prepare<fingerprint&&fingerprint<commit);
-        Assert.Contains("if(systemRangesPrepare || documentRangesPrepare)",cli);
-        Assert.Contains("catch when (operation is \"--prepare-system-undo-ranges\" or \"--prepare-document-lifecycle-ranges\"",cli);
+        Assert.Contains("if(systemRangesPrepare || documentRangesPrepare || emptyObjectRangesPrepare)",cli);
+        var unknown=cli[cli.IndexOf("catch when (prepareAccess || operation is",commit,StringComparison.Ordinal)..];
+        Assert.Contains("or \"--prepare-system-undo-ranges\" or \"--prepare-document-lifecycle-ranges\"",unknown);
+        Assert.Contains("UNKNOWN_COMMIT_REQUIRES_INSPECTION",unknown);
         Assert.Contains("UNKNOWN_COMMIT_REQUIRES_INSPECTION",cli);
         var empty=Read("src/GmcSmeta.Core/Db/SqlServerWorkspace.EmptyKpTrash.cs");
         foreach(var (table,key) in SqlDocumentLifecycleRanges.Ranges)Assert.Contains($"(\"{table}\", \"{key}\")",empty);
