@@ -565,7 +565,8 @@ public partial class EstimateView
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false,
         bool probeReadback = false, bool pendingKnownFirstSupplier = false, bool companySupplierBatch = false,
-        MaterialsGroupPriceProbe? groupPrice = null)
+        MaterialsGroupPriceProbe? groupPrice = null,
+        Func<(string Name, string Unit), string?, IEnumerable<long>>? supplierGroupMembership = null)
     {
         if (_scopedCellBurst is {AdoptedPrefix:not null} adopted && (!inline && !probeReadback || field!="price" &&
             // A warm price→quantity prefix may retain only a proved distinct
@@ -641,7 +642,7 @@ public partial class EstimateView
         if (inline && field is ("price" or "purchase_price") && row.Source?.NativeProcurementId is > 0)
             return ScopedExistingMaterialsPrice(row, field, cursor) is null ? null : [row.PositionId];
         if (field == "supplier") return inline ? ScopedInlineMaterialSupplierTargets(row, cursor)
-            : ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);
+            : ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch, supplierGroupMembership);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
         if (field == "material_fact_markup")
             return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row) ??
@@ -1873,13 +1874,14 @@ public partial class EstimateView
             ? new HashSet<MaterialsRow>(MaterialsGrid.Items.OfType<MaterialsRow>(),
             ReferenceEqualityComparer.Instance) : null;
         var firstGroups = supplierGroupCreation && MultipleMaterialsSupplierGroups(rows, ids);
+        var groupMembership = field == "supplier" ? ScopedMaterialsSupplierGroupMembership(rows) : null;
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {
             if (ScopedMaterialsTargets(row, field, visibleRows: visible,
                     clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows),
                     supplierGroupCreation: firstGroups || supplierGroupCreation && rows.Length == 1,
-                    companySupplierBatch: companyBatch) is not { } exact) return null;
+                    supplierGroupMembership: groupMembership, companySupplierBatch: companyBatch) is not { } exact) return null;
             foreach (var id in exact) targets.Add(id);
         }
         return targets.SetEquals(ids) ? rows : null;

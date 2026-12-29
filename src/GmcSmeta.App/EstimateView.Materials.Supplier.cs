@@ -169,7 +169,21 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { return null; }
     }
 
-    private long[]? ScopedMaterialsSupplierTargets(MaterialsRow row, SqlWriteFeedCursor cursor, bool firstGroup = false, bool companyBatch = false)
+    // One lazy membership lookup for a large synchronous selection proof.
+    // _materialsTop can be refreshed in place; never retain it across phases or a dialog.
+    private Func<(string Name, string Unit), string?, IEnumerable<long>>? ScopedMaterialsSupplierGroupMembership(IReadOnlyCollection<MaterialsRow> rows)
+    {
+        var dependent = _materialsMode is "sup" or "sup_same";
+        if (_materialsMode != "same" && !dependent || rows.Count < 8 ||
+            !rows.Where(row => row.IsGroup && !row.IsSystemHeader && !row.IsSub).Skip(7).Any()) return null;
+        ILookup<((string Name, string Unit), string?), long>? lookup = null;
+        return (key, supplier) => (lookup ??= _materialsTop.ToLookup(
+            p => (MaterialsMerge.IdentityKey(p.Name, p.Unit), dependent ? p.Supplier : null),
+            p => p.Id))[(key, dependent ? supplier : null)];
+    }
+
+    private long[]? ScopedMaterialsSupplierTargets(MaterialsRow row, SqlWriteFeedCursor cursor, bool firstGroup = false, bool companyBatch = false,
+        Func<(string Name, string Unit), string?, IEnumerable<long>>? groupMembership = null)
     {
         if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, cursor))
             return null;
@@ -247,9 +261,10 @@ public partial class EstimateView
         if (!completeWithAbsence && !row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)) return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
-        if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
+        var peers = groupMembership?.Invoke(key, row.Supplier) ?? _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
                 (!dependent || string.Equals(p.Supplier, row.Supplier, StringComparison.Ordinal)))
-            .Select(p => p.Id).Order().SequenceEqual(ids)) return null;
+            .Select(p => p.Id);
+        if (!peers.Order().SequenceEqual(ids)) return null;
         var suppliers = ids.Select(id => _materialsById[id].Supplier).Distinct(StringComparer.Ordinal).ToArray();
         return string.Equals(row.Supplier, suppliers.Length == 1 ? suppliers[0] : "разные", StringComparison.Ordinal)
             ? ids : null;
@@ -329,9 +344,10 @@ public partial class EstimateView
             var groupIds = new HashSet<long>();
             // Every selected merged row still requires its complete displayed
             // group. Explicit independent roots may be a subset of any group.
+            var groupMembership = ScopedMaterialsSupplierGroupMembership(groups);
             foreach (var group in groups)
             {
-                if (ScopedMaterialsSupplierTargets(group, basis.Cursor) is not { } selected ||
+                if (ScopedMaterialsSupplierTargets(group, basis.Cursor, groupMembership: groupMembership) is not { } selected ||
                     !selected.All(targets.Contains))
                     throw new SqlWriteDependencyException("Не подтверждён полный состав выбранной группы поставщика.");
                 groupIds.UnionWith(selected);
@@ -1205,10 +1221,11 @@ public partial class EstimateView
             {
                 if (groupKeys is null) return true;
                 var companyGroup = ScopedMaterialsCompanyFirstBatch(basis, selection, ids);
-                return MultipleMaterialsSupplierGroups(selection, ids) && ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) &&
-                    selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys) &&
-                    selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true,
-                        companyBatch: companyGroup) is not null);
+                if (!MultipleMaterialsSupplierGroups(selection, ids) || !ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) ||
+                    !selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys)) return false;
+                var groupMembership = ScopedMaterialsSupplierGroupMembership(selection);
+                return selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true,
+                    groupMembership: groupMembership, companyBatch: companyGroup) is not null);
             }
             if (ordinaryComponentBatch)
             {

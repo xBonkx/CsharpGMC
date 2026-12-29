@@ -1,10 +1,124 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
 public sealed class MaterialsSupplierActionSourceTests
 {
+    [Fact]
+    public void BulkSameSupplierMembershipUsesOneNativeLookupPerSynchronousProof()
+    {
+        var supplier = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
+        var view = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var start = supplier.IndexOf("ScopedMaterialsSupplierGroupMembership(IReadOnlyCollection<MaterialsRow> rows)", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var helper = supplier[start..supplier.IndexOf("private long[]? ScopedMaterialsSupplierTargets(", start, StringComparison.Ordinal)];
+        Assert.Contains("rows.Count < 8", helper);
+        Assert.Contains("row.IsGroup && !row.IsSystemHeader && !row.IsSub", helper);
+        Assert.Contains(".Skip(7).Any()", helper);
+        Assert.Contains("var dependent = _materialsMode is \"sup\" or \"sup_same\";", helper);
+        Assert.Contains("lookup ??= _materialsTop.ToLookup(", helper);
+        Assert.Contains("MaterialsMerge.IdentityKey(p.Name, p.Unit), dependent ? p.Supplier : null", helper);
+        Assert.Contains("p => p.Id))[(key, dependent ? supplier : null)]", helper);
+        Assert.DoesNotContain("Distinct(", helper);
+        Assert.DoesNotContain("_materialsVisibleRows", helper);
+
+        var target = supplier[supplier.IndexOf("private long[]? ScopedMaterialsSupplierTargets(", StringComparison.Ordinal)..
+            supplier.IndexOf("private SqlProcurementFieldCommand.SummaryFactWitness[]? MaterialSupplierFacts(", StringComparison.Ordinal)];
+        Assert.Contains("groupMembership?.Invoke(key, row.Supplier) ?? _materialsTop.Where", target);
+        Assert.Contains("string.Equals(p.Supplier, row.Supplier, StringComparison.Ordinal)", target);
+        Assert.Contains("if (!peers.Order().SequenceEqual(ids)) return null;", target);
+        Assert.Contains("original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch", target);
+        Assert.Contains("row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)", target);
+
+        var initial = view[view.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection(", StringComparison.Ordinal)..
+            view.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync(", StringComparison.Ordinal)];
+        Assert.Contains("field == \"supplier\" ? ScopedMaterialsSupplierGroupMembership(rows) : null", initial);
+        Assert.Contains("supplierGroupMembership: groupMembership", initial);
+        Assert.Contains("return targets.SetEquals(ids) ? rows : null;", initial);
+        Assert.Contains("ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch, supplierGroupMembership)", view);
+
+        var prepare = supplier[supplier.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialSupplier(", StringComparison.Ordinal)..
+            supplier.IndexOf("private bool MultipleMaterialsSupplierGroups(", StringComparison.Ordinal)];
+        Assert.Contains("var groupMembership = ScopedMaterialsSupplierGroupMembership(groups);", prepare);
+        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor, groupMembership: groupMembership)", prepare);
+        var dialog = supplier[supplier.IndexOf("bool GroupsCurrent()", StringComparison.Ordinal)..];
+        Assert.Contains("if (!MultipleMaterialsSupplierGroups(selection, ids) || !ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids)", dialog);
+        Assert.Contains("!selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys)) return false;", dialog);
+        Assert.Contains("var groupMembership = ScopedMaterialsSupplierGroupMembership(selection);", dialog);
+        Assert.Contains("groupMembership: groupMembership, companyBatch: companyGroup", dialog);
+        Assert.Contains("GroupsCurrent() &&", dialog);
+    }
+
+    [Fact]
+    public void BulkSupplierMembershipLookupMatchesOrdinalNativeScanWithHiddenAndDuplicateRoots()
+    {
+        var regular = Enumerable.Range(1, 10000).Select(i =>
+            (Id: (long)i, Name: (string?)$"item {i % 1000}", Unit: (string?)"ea",
+                Supplier: (string?)(i % 2 == 0 ? "A" : "a"), Parent: (long?)null));
+        (long Id, string? Name, string? Unit, string? Supplier, long? Parent)[] special =
+        [
+            (31001, " Valve ", " EA ", "A", null),
+            (31001, "valve", "ea", "A", null),
+            (31002, "VALVE", "EA", "A", null),
+            (31003, "valve", "ea", "a", null),
+            (31004, "valve", "ea", null, null),
+            (31005, "valve", "ea", "", null),
+            (31006, "valve", "ea", "A", 31002),
+            (31007, " valve  x ", "ea", "A", null),
+            (31008, "valve x", "ea", "A", null),
+            (31009, null, null, null, null)
+        ];
+        var frame = regular.Concat(special).Reverse().ToArray();
+        (string? Name, string? Unit, string? Supplier)[] focused =
+        [
+            ("Valve", "ea", "A"), ("Valve", "ea", "a"), ("Valve", "ea", null),
+            ("Valve", "ea", ""), ("Valve", "ea", " A "), ("Valve  X", "ea", "A"),
+            ("Valve X", "ea", "A"), (" ", "", null), ("missing", "ea", "A")
+        ];
+        var queries = Enumerable.Range(0, 128).Select(i =>
+            (Name: (string?)$" ITEM {i} ", Unit: (string?)" EA ", Supplier: (string?)(i % 2 == 0 ? "A" : "a")))
+            .Concat(focused).ToArray();
+        // Recreate membership after a modal: a previously hidden native peer
+        // now makes the former exact selection incomplete. The child is not a root.
+        var laterFrame = frame.Append((Id: 31010L, Name: (string?)"valve", Unit: (string?)"EA", Supplier: (string?)"A", Parent: (long?)null)).ToArray();
+        foreach (var phase in new[] { frame, laterFrame })
+        foreach (var dependent in new[] { false, true })
+        {
+            var roots = phase.Where(p => p.Parent is null).ToArray();
+            int indexed = 0, scanned = 0;
+            var lookup = roots.ToLookup(p =>
+            {
+                indexed++;
+                return (MaterialsMerge.IdentityKey(p.Name, p.Unit), dependent ? p.Supplier : null);
+            }, p => p.Id);
+            foreach (var query in queries)
+            {
+                var key = MaterialsMerge.IdentityKey(query.Name, query.Unit);
+                var expected = roots.Where(p =>
+                {
+                    scanned++;
+                    return MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
+                        (!dependent || string.Equals(p.Supplier, query.Supplier, StringComparison.Ordinal));
+                }).Select(p => p.Id).Order().ToArray();
+                var actual = lookup[(key, dependent ? query.Supplier : null)].Order().ToArray();
+                Assert.Equal(expected, actual);
+                if (query == focused[0])
+                {
+                    Assert.Equal(2, actual.Count(id => id == 31001));
+                    Assert.DoesNotContain(31006L, actual);
+                    Assert.Equal(ReferenceEquals(phase, laterFrame), actual.Contains(31010L));
+                    if (dependent)
+                        Assert.Equal(ReferenceEquals(phase, laterFrame) ? new long[] { 31001L, 31001L, 31002L, 31010L } :
+                            new long[] { 31001L, 31001L, 31002L }, actual);
+                }
+            }
+            Assert.Equal(roots.Length, indexed);
+            Assert.Equal(roots.Length * queries.Length, scanned);
+        }
+    }
+
     [Fact]
     public void CompanyFirstSupplierUsesExactOrdinaryRootsOrCompleteSameGroups()
     {
@@ -273,7 +387,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("explicitRoots", owned);
         Assert.Contains("NativeParentId: null, LegalOutOfKp: not true", owned);
         Assert.Contains("explicitRootIds.Contains(id)", owned);
-        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor) is not { } selected", owned);
+        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor, groupMembership: groupMembership) is not { } selected", owned);
         Assert.Contains("!selected.All(targets.Contains)", owned);
         Assert.Contains("groupIds.UnionWith(selected)", owned);
         Assert.Contains("sourceGroup.Any(row => !Equals(basis.Originals[row.Id].Value.Value, from.Id))", owned);
@@ -849,10 +963,10 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("rows.Sum(r => r.MemberIds.Length) == ids.Length", owned);
         var groups = owned[owned.IndexOf("bool GroupsCurrent()", StringComparison.Ordinal)..];
         Assert.Contains("var companyGroup = ScopedMaterialsCompanyFirstBatch(basis, selection, ids);", groups);
-        Assert.Contains("MultipleMaterialsSupplierGroups(selection, ids) && ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids)", groups);
-        Assert.Contains("selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys)", groups);
+        Assert.Contains("!MultipleMaterialsSupplierGroups(selection, ids) || !ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids)", groups);
+        Assert.Contains("!selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys)) return false;", groups);
         Assert.Contains("selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true,", groups);
-        Assert.Contains("companyBatch: companyGroup) is not null)", groups);
+        Assert.Contains("groupMembership: groupMembership, companyBatch: companyGroup) is not null)", groups);
         var prepare = owned[owned.IndexOf("private SqlWritePreparedCommand? PrepareSupplierNameOffer(", StringComparison.Ordinal)..
             owned.IndexOf("private long[]? ScopedInlineMaterialSupplierTargets(", StringComparison.Ordinal)];
         Assert.Contains("var resolved = SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice);", prepare);

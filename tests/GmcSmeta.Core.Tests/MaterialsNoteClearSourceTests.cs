@@ -132,7 +132,7 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null", materials);
         Assert.Contains("row.IsWork && field is not (\"cost_note\" or \"supplier\")", materials);
         Assert.Contains("if (field == \"supplier\") return inline ? ScopedInlineMaterialSupplierTargets(row, cursor)", materials);
-        Assert.Contains(": ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch);", materials);
+        Assert.Contains(": ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation, companySupplierBatch, supplierGroupMembership);", materials);
         var supplier = Read("src/GmcSmeta.App/EstimateView.Materials.Supplier.cs");
         Assert.Contains("(!source.Work || source.ParentId is null) && !source.IsAreaSummary", supplier);
         Assert.Contains("original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch", supplier);
