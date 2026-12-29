@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 - **После 1.40, проход 30:** №02.1 ручной ввод первого известного поставщика в обычных Материалах (без организации) переведён на тот же FIFO, что ПКМ. Независимая цена B/итог видны до ACK, exact generated receipt/Undo, отказ/unknown/escape. 8/8 synthetic WPF, Core144/144, App/App.Checks 0 ошибок; код +2/−2, тесты +282/−2. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-30). Actual SQL/скорость отдельно.
+
 - 29.12 - **После 1.40, проход 29:** №02.1 Materials cost_note A→КП note B…J, убран искусственный предел третьего ввода для всей точной same-visit серии (общий лимит FIFO сохранён). 10 actual synthetic native receipts/Undo, отказ/unknown B восстанавливает 8 неотправленных, отказ D оставляет 3. 13/13 WPF, Core119/119, App 0 ошибок; код +11/−7, тесты +73/−31. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-29).
 
 - 29.12 - **После 1.40, проход 28:** №02.1 actual RED→GREEN Materials cost_note A→КП note B→независимая КП note C во время B, общий FIFO, три native квитанции/Undo и точная сверка, отказ/unknown/stale/peer защищены. Код +85/−23, тесты +163/−7, 9/9 synthetic WPF, Core119/119, App/App.Checks 0 ошибок. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-28). Более длинные/смешанные серии и live отдельно.

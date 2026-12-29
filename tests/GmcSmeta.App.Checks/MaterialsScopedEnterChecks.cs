@@ -84,6 +84,266 @@ internal static class MaterialsScopedEnterChecks
         Console.WriteLine("PASS Materials Same labels, group and singleton, with and without company");
     }
 
+    // №02.1: existing supplier directory selection in a vacant physical
+    // ordinary KP Materials row must not pin another row's retail editor.
+    // The real mapper, routed Enter, admission, FIFO and receipt codec run;
+    // only the native opening fixture and held transport are synthetic.
+    private static void InlineKnownFirstSupplierPrice(string mode)
+    {
+        const int contract=41,obj=14,system=7;
+        var rule=new TagRules.RoundRowsDecision(TagRules.RoundRowsRule.Disabled,false);
+        var roots=Enumerable.Range(1,2).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
+            id.ToString(),"Material "+id,"u",2,10,20,null,false,""){SystemId=system}).ToArray();
+        var header=new EstimateRow(RowKind.System,0,0,0,false,"","System","",0,0,40,null,false,""){SystemId=system};
+        var doc=new EstimateDocument(contract,"Test","KP","","","kp",0,false,false,"",1,2,[header,..roots],roots,
+            new(contract,"kp","kp",0,40,0,40,40,0,2)){RoundRows=false,RowRounding=rule,SmrMode="sum",Statistics=new(40,0,0),
+                NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
+                NativeSectionSources=new Dictionary<int,long?>{[system]=null},
+                NativePositionOrders=roots.ToDictionary(r=>r.Id,r=>(system,(int?)null,(int?)(r.Id-1),(long?)null,(bool?)false))};
+        using var h=new ScopedEnterHarness(doc);
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+        object? Call(string method,params object?[] args)=>typeof(EstimateView).GetMethod(method,flags)!.Invoke(h.Page,args);
+        void Need(bool b,string detail){if(!b)throw new InvalidOperationException("INLINE KNOWN FIRST SUPPLIER: "+detail);}
+        static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var identity=new SqlEstimateIdentityOriginal(h.Nonce,owner,roots.Select(r=>new SqlEstimateIdentityOriginal.Row(
+            r.Id,system,null,null,false,V(r.Name),V(r.Unit),V(null),V(2d),V(null),V(null),V(null)))){EstimateCells=true};
+        // Decode the same native nulls and raw FLOATs as the Materials SQL reader.
+        CostMaterialsPosition Native(EstimateRow row)
+        {
+            using var table=new DataTable();for(int i=0;i<15;i++)table.Columns.Add("c"+i,typeof(object));
+            table.Rows.Add((long)row.Id,(long)system,DBNull.Value,row.Name,row.Unit,2d,10d,DBNull.Value,
+                DBNull.Value,"","","","",DBNull.Value,DBNull.Value);
+            using var reader=table.CreateDataReader();Need(reader.Read(),"native fixture row missing");
+            return SqlServerCostSummary.ReadMaterialsPosition(reader,new(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14),true);
+        }
+        var data=new CostMaterialsData([(system,"System",false,null)],roots.Select(Native).ToArray(),0,null,false)
+            {NativeRowRounding=new("kp",rule)};
+        var opening=SqlOrdinarySaleOpening.PrepareRows(contract,h.Cursor,rule,data,data.Positions,
+            r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default,new OrdinarySaleOpeningOwner(contract,obj,"kp",h.Nonce,rule));
+        Need(opening is not null,"native vacant opening proof missing");
+        OrdinarySalePublication<CostMaterialsPosition>.RetainOpening(opening!);
+        // Both independently decoded parent and tab scalar maps own the same
+        // physical rows and canonical NULL catalog/plan/formula values.
+        object Cells()
+        {
+            var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+            foreach(var r in roots)
+            foreach(var(f,v) in new (string,double?)[]{("price",10d),("qty",2d),("purchase_price",null),("work_price",null),("area_manual",null)})
+                numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,v,noCatalog:true,form:"kp"));
+            Need(roots.All(r=>SqlEstimateIdentityCommand.SupportsIndependentRootNumber(identity,numbers[(r.Id,"price")])),"raw independent price witness missing");
+            return typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
+                .GetConstructors(flags).Single(c=>c.GetParameters().Length==3).Invoke([new Dictionary<long,SqlNoteWriteBaseline>(),
+                    numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()]);
+        }
+        object Financial(bool estimate)
+        {
+            var graph=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+            void Put(SqlWriteEntity entity,long id,string field,object? value)=>graph[new(entity,id,field)]=V(value);
+            Put(SqlWriteEntity.Object,obj,"archived",false);
+            Put(SqlWriteEntity.Contract,contract,"name","Test");Put(SqlWriteEntity.Contract,contract,"kind","kp");
+            Put(SqlWriteEntity.Contract,contract,"stage_of",null);Put(SqlWriteEntity.Contract,contract,"form","kp");
+            Put(SqlWriteEntity.Contract,contract,"smr_mode","sum");Put(SqlWriteEntity.Contract,contract,"material_tag_id",null);
+            Put(SqlWriteEntity.System,system,"contract_id",(long)contract);Put(SqlWriteEntity.System,system,"stage_sys_src",null);
+            Put(SqlWriteEntity.System,system,"name","System");
+            foreach(var r in roots)
+            {
+                void P(string field,object? value)=>Put(SqlWriteEntity.Position,r.Id,field,value);
+                P("system_id",(long)system);P("parent_id",null);P("stage_src",null);P("out_of_kp",false);P("name",r.Name);P("unit",r.Unit);
+                P("price",10d);P("qty",2d);P("purchase_price",null);P("formulas",null);P("work_price",null);P("work_cost",null);P("work_sell",null);
+            }
+            var original=new SqlFinancialGraphOriginal(h.Nonce,owner,new(owner.ContractId,graph)){EstimateCells=estimate};
+            return Activator.CreateInstance(typeof(EstimateView).GetNestedType("ScopedFinancialBasis",BindingFlags.NonPublic)!,
+                flags,null,[h.Cursor,original],null)!;
+        }
+        var absences=roots.ToDictionary(r=>(long)r.Id,r=>new SqlMaterialSupplierAbsence(contract,r.Id,h.Cursor.ProtocolEpoch,
+            system,obj,null,r.Name,r.Unit,false,null,null){OrdinaryRootForm="kp"});
+        var choice=new SqlSupplierChoice(88,"Known supplier",h.Cursor.ProtocolEpoch);
+        SqlSupplierChoice[] directory=mode=="ambiguous"?[choice,new(89,choice.Name,h.Cursor.ProtocolEpoch)]:[choice];
+        var supplier=Activator.CreateInstance(typeof(EstimateView).GetNestedType("ScopedMaterialsSupplierBasis",BindingFlags.NonPublic)!,
+            flags,null,[h.Cursor,new Dictionary<long,SqlProcurementFieldOriginal>(),absences,directory,null,false],null)!;
+        supplier.GetType().GetProperty("CanCreateSupplierRow",flags)!.SetValue(supplier,true);
+        var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind,SqlSchema32NoteCommand.CommandKind,
+            SqlMaterialSupplierCreateCommand.FixtureKind,SqlProcurementFieldCommand.FixtureKind};
+        Call("InitializeScopedEstimateFeed");((System.Windows.Threading.DispatcherTimer)h.Get("_scopedEstimatePollTimer")!).Stop();
+        h.Set("_scopedEstimatePollTimer",null);
+        Call("EnsureMaterialsView");h.Set("_estimate",null);((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+        var panel=(EstimateMaterialsPanel)((Border)h.Page.FindName("MaterialsPanel")).Child;
+        var grid=panel.MaterialsGrid;h.WaitMountedCostGrid(grid);h.Set("_estimate",doc);
+        h.Set("_scopedFeedKinds",kinds);h.Set("_materialsFeedKinds",kinds);
+        h.Set("_scopedEstimateIdentity",identity);h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",owner);
+        h.Set("_scopedEstimateFinancial",Financial(true));h.Set("_scopedMaterialsFinancial",Financial(false));
+        h.Set("_scopedCells",Cells());h.Set("_scopedMaterialsCells",Cells());h.Set("_scopedMaterialsSupplier",supplier);
+        h.Set("_scopedMaterialsCursor",h.Cursor);h.Set("_materialsFeedBasis",h.Cursor);h.Set("_materialsFeedObserved",h.Cursor);
+        h.Set("_materialsRevision",h.Get("_serverRevision"));h.Set("_materialsMode","kp");h.Set("_materialsData",data);
+        Call("MaterialsPrepareCache");Call("MaterialsRebuild",false,false);
+        h.Window.Activate();h.Window.UpdateLayout();
+        var rows=grid.Items.OfType<EstimateView.MaterialsRow>().Where(r=>!r.IsSystemHeader).OrderBy(r=>r.PositionId).ToArray();
+        Need(rows.Length==2&&rows.All(r=>!r.IsGroup&&!r.IsSub&&!r.HasChildren&&r.Source is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Supplier.Length:0}),
+            "fixture is not two genuine vacant physical roots");
+        Need(grid.IsVisible&&h.Get("_visibleEstimateMode") is "materials"&&data.MatchesRowRounding(doc)&&
+            rows.All(r=>r.PendingAmountText==Money.Format(20))&&panel.MatTileRevValue.Text==Money.Format(40),"coherent mounted starting publication missing");
+        var a=rows[0];var b=rows[1];
+        var price=grid.Columns.Single(c=>Equals(c.Header,"Цена клиенту"));
+        var supplierColumn=grid.Columns.Single(c=>Equals(c.Header,"Поставщик"));
+        Need(ScopedEnterHarness.Begin(grid,b,price) is not null,"independent B price refused even when idle");
+        ScopedEnterHarness.Enter(grid);Need(h.Submitted.Length==0,"unchanged B issued a write");
+        ScopedEnterHarness.Wait(()=>!GridEditInteraction.HasLayoutBlockingEdit(grid),"retire unchanged B editor");
+        var editor=ScopedEnterHarness.Begin(grid,a,supplierColumn)??throw new InvalidOperationException("Known directory supplier editor refused before the scenario");
+        editor.Text=mode=="by-name"?"New unlisted supplier":choice.Name;ScopedEnterHarness.Enter(grid);
+        if(mode=="ambiguous")
+        {
+            Need(h.Submitted.Length==0&&h.Get("_scopedCellBurst") is null,"ambiguous supplier reached the shared lane");
+            h.FinishLinkedQuantityFixture();Console.WriteLine("PASS ambiguous name: no command or reservation.");return;
+        }
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"actual native A supplier dispatched");
+        var first=h.Submitted.Single();
+        ScopedEnterHarness.Wait(()=>!GridEditInteraction.HasLayoutBlockingEdit(grid),"retire accepted A editor while SQL held");
+        if(mode=="by-name")
+        {
+            Need(first.Adapter is SqlMaterialSupplierCreateCommand {IsKnownFirstMaterialRoot:false}&&
+                first.Intent.Changes is [var named]&&named.Target.Id==a.PositionId&&named.Desired.MatchesNative("New unlisted supplier")&&
+                h.Get("_scopedCellBurst") is null&&ScopedEnterHarness.Begin(grid,b,price) is null,"by-name creation borrowed known supplier lane");
+            h.RejectNext();ScopedEnterHarness.AwaitSettledReceiptFence(h.Page);
+            Need(h.Submitted.Length==1,"by-name refusal replayed or dispatched B");
+            h.FinishLinkedQuantityFixture();Console.WriteLine("PASS new name stays standalone (no new admission).");return;
+        }
+        Need(first.Adapter is SqlMaterialSupplierCreateCommand {IsKnownFirstMaterialRoot:true} creation&&
+            creation.MatchesFrozenIndependentFirstMaterial(identity,absences[a.PositionId])&&
+            first.Intent.Changes is [var change]&&change.Target.Id==a.PositionId&&change.Target.Field=="material_supplier_creation"&&
+            change.Expected.Value is null&&change.Desired.MatchesNative(choice.Id),"A was not exact known-directory native creation");
+        Need(a.PendingSupplier==choice.Name&&b.PendingSupplier==""&&ReferenceEquals(a.Source,data.Positions[0])&&
+            a.Source!.NativeProcurementId is null&&h.Get("_scopedWritePending") is true,"A optimistic paint was not exact or native identity was guessed");
+        Console.WriteLine("PASS idle B and actual known supplier A; exact native vacant owner, submitted=1, generated procurement not guessed.");
+        var burst=h.Get("_scopedCellBurst");
+        if(burst is null)
+        {
+            // Keep the original RED diagnostic exact, including A's genuine
+            // confirmed receipt and history, rather than failing on setup.
+            Need(ScopedEnterHarness.Begin(grid,b,price) is null,"standalone A unexpectedly admitted B");
+            h.AckKnownFirstSupplier(choice,137);ScopedEnterHarness.AwaitSettledReceiptFence(h.Page);
+            OwnHistory(1);h.FinishLinkedQuantityFixture();
+            throw new InvalidOperationException("RED 02.1: independent B blocked before A ACK (standalone A)");
+        }
+        Need(ScopedEnterHarness.Begin(grid,a,price) is null&&h.Submitted.Length==1,"same-RID retail borrowed vacant supplier lane");
+        bool Ready()=>Call("MaterialsBurstScalarReady",b,"price",false) is true;
+        Need(Ready(),"actual independent B scalar admission missing before mutation controls");
+        void Refuse(string field,object? invalid)
+        {
+            var held=h.Get(field);h.Set(field,invalid);
+            try{Need(!Ready(),"stale/wrong evidence allowed B: "+field);}
+            finally{h.Set(field,held);}
+            Need(Ready(),"restoring exact original failed: "+field);
+        }
+        Refuse("_scopedIdentityCursor",null);
+        Refuse("_materialsFeedObserved",new SqlWriteFeedCursor(h.Cursor.ProtocolEpoch,h.Cursor.Version+1,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId));
+        Refuse("_scopedReadNonce",Guid.NewGuid().ToString("N"));
+        Refuse("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,owner,identity.Rows.Values.Select(r=>
+            r.Id==a.PositionId?r with {Catalog=V(99L)}:r)){EstimateCells=true});
+        Refuse("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,owner with {ObjectId=obj+1},identity.Rows.Values){EstimateCells=true});
+        Need(ReferenceEquals(burst,h.Get("_scopedCellBurst"))&&h.Submitted.Length==1,"negative probes changed queue ownership");
+        Console.WriteLine("PASS same root, stale cursor/observed/nonce, different native catalog and owner refused.");
+
+        if(mode=="missing")
+        {
+            // A deliberately incomplete transport ACK: no generated identity.
+            // Never install a replacement receipt or an artificial lease.
+            h.AckNext();ScopedEnterHarness.AwaitSettledReceiptFence(h.Page);
+            Need(Call("ExactSoleKnownFirstSupplier",burst,"materials") is null&&
+                ScopedEnterHarness.Begin(grid,b,price) is null&&h.Submitted.Length==1,"missing generated A receipt admitted B");
+            h.FinishLinkedQuantityFixture();Console.WriteLine("PASS missing generated receipt does not admit B.");return;
+        }
+        CancellationTokenSource? heldRead=null;
+        if(mode is "after" or "escape")
+        {
+            h.AckKnownFirstSupplier(choice,137);heldRead=h.HoldConfirmedReadback(first);
+            var receipts=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
+            var own=receipts.Single();
+            Need(ReferenceEquals(own.Value.Adapter,first.Adapter)&&own.Value.Receipt.GeneratedIdentity is not null&&
+                own.Value.Receipt.OperationId==first.Intent.OperationId,"held reader not based on actual generated A receipt");
+            Need(receipts.Remove(own.Key),"actual A receipt missing");
+            try{Need(ScopedEnterHarness.Begin(grid,b,price) is null&&!heldRead.IsCancellationRequested,"missing ledger receipt retired A reader");}
+            finally{receipts.Add(own.Key,own.Value);}
+            var other=SqlMaterialSupplierCreateCommand.Create(h.Nonce,absences[a.PositionId],choice,Guid.NewGuid(),h.Session);
+            var artifact=other.EncodeProof(other.Intent,new(138,new DateTime(2026,1,1),"test",new SqlServerSuppliers.Identity(choice.Id,choice.Name)));
+            var wrong=new SqlWriteReceipt(other.Intent,other.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))){GeneratedIdentity=artifact};
+            receipts[own.Key]=(own.Value.Adapter,wrong);
+            try{Need(ScopedEnterHarness.Begin(grid,b,price) is null&&!heldRead.IsCancellationRequested,"other operation's generated receipt retired A reader");}
+            finally{receipts[own.Key]=own.Value;}
+            Need(h.Submitted.Length==1&&ReferenceEquals(h.Get("_reloadCancellation"),heldRead)&&ReferenceEquals(h.Get("_scopedCellBurst"),burst),"receipt negative probes changed ownership");
+        }
+        var next=ScopedEnterHarness.Begin(grid,b,price)??throw new InvalidOperationException("Independent B editor refused in "+mode);
+        if(heldRead is not null)
+        {
+            Need(heldRead.IsCancellationRequested&&!ReferenceEquals(h.Get("_reloadCancellation"),heldRead),"valid B failed to retire only the exact A reader");
+            h.FinishObsoleteRead(heldRead);
+        }
+        next.Text="11";
+        if(mode=="escape")
+        {
+            Need(grid.CancelEdit(DataGridEditingUnit.Cell)&&grid.CancelEdit(DataGridEditingUnit.Row)&&!GridEditInteraction.HasLayoutBlockingEdit(grid),"Escape did not discard B draft");
+            ((EstimateRefreshScheduler)h.Get("_reloadTimer")!).Stop();
+            OwnHistory(1);
+            Need(h.Submitted.Length==1&&Call("ExactSoleKnownFirstSupplier",burst,"materials") is not null,"Escape lost A's original receipt or submitted B");
+            _=h.HoldConfirmedReadback(first);
+            h.FinishLinkedQuantityFixture();Console.WriteLine("PASS Escape B retains and rearms real A reader/receipt/Undo.");return;
+        }
+        ScopedEnterHarness.Enter(grid);
+        ScopedEnterHarness.Wait(()=>b.PendingAmountText==Money.Format(22)&&panel.MatTileRevValue.Text==Money.Format(42),"B visible price and sum before its ACK");
+        Need(a.PendingAmountText==Money.Format(20)&&b.PendingSupplier==""&&ReferenceEquals(a.Source,data.Positions[0])&&
+            ReferenceEquals(b.Source,data.Positions[1])&&a.Source!.NativeProcurementId is null,
+            "B changed A or guessed a native procurement identity");
+        Need(ReferenceEquals(burst,h.Get("_scopedCellBurst")),"B created another FIFO");
+        var accepted=(System.Collections.ICollection)burst.GetType().GetProperty("Accepted",flags)!.GetValue(burst)!;
+        Need(accepted.Count==2,"B had no actual admitted FIFO slot");
+        if(heldRead is null)Need(h.Submitted.Length==1,"B dispatched before A generated receipt");
+        if(mode is "reject" or "unknown")
+        {
+            h.RejectNext(mode=="unknown");ScopedEnterHarness.AwaitSettledReceiptFence(h.Page);
+            var ledger=(CellEditRecoveryLedger)h.Get("_cellRecovery")!;
+            var failures=ledger.Snapshot();
+            Need(failures.Count(f=>f.Edit.PositionIds.SequenceEqual([b.PositionId])&&f.Edit.Field=="price"&&f.Edit.Input=="11"&&!f.UnknownCommit)==1&&
+                h.Submitted.Length==1&&h.Get("_serverConflict") is true&&
+                ((List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!).Count==0&&
+                b.PendingAmountText==Money.Format(20)&&panel.MatTileRevValue.Text!=Money.Format(42),"failed A dispatched/replayed B, fabricated Undo or kept guessed B totals");
+            Need(mode=="unknown"?h.Get("_scopedUnresolved") is not null:failures.Any(f=>f.Edit.PositionIds.SequenceEqual([a.PositionId])&&!f.UnknownCommit),
+                "A's terminal outcome was misclassified");
+            h.FinishLinkedQuantityFixture();Console.WriteLine("PASS "+mode+" A: never dispatched B, B retained as known-unsent, no fictitious Undo.");return;
+        }
+        if(heldRead is null)h.AckKnownFirstSupplier(choice,137);
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"B dispatched only after generated A ACK");
+        var second=h.Submitted[1];
+        Need(second.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true}&&
+            !first.DomainScope.ConflictsWith(second.DomainScope)&&second.Intent.ClientSessionId==h.Session&&
+            second.Intent.Changes.Any(c=>c.Target.Id==b.PositionId&&c.Target.Field=="price"&&c.Expected.MatchesNative(10d)&&c.Desired.MatchesNative(11d))&&
+            second.Intent.Changes.All(c=>c.Target.Id==b.PositionId),"B did not retain its exact independent native command/scope");
+        h.AckNext();ScopedEnterHarness.AwaitSettledReceiptFence(h.Page);
+        var terminalHistory=OwnHistory(2);
+        var capture=Call("CaptureCellReadback");
+        Need(capture is not null&&capture.GetType().GetProperty("Writes",flags)!.GetValue(capture) is ValueTuple<ISqlWriteAdapter,SqlWriteReceipt>[] writes&&
+            writes.Length==2&&writes.Zip(terminalHistory).All(p=>ReferenceEquals(p.First.Item1,p.Second.Command.Adapter)&&ReferenceEquals(p.First.Item2,p.Second.Result.Receipt)),
+            "terminal readback did not freeze exact A and B native receipts");
+        Console.WriteLine("PASS "+mode+" A/B: same FIFO, B 22 / total 42 before ACK, disjoint typed scopes, actual receipt readback shape and own Undo.");
+        h.FinishLinkedQuantityFixture();
+
+        List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> OwnHistory(int count)
+        {
+            var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+            Need(history.Count==count&&ReferenceEquals(history[0].Command,first)&&
+                history[0].Result.Receipt is {GeneratedIdentity:{}} receipt&&receipt.OperationId==first.Intent.OperationId&&
+                receipt.ClientSessionId==h.Session&&receipt.RequestFingerprint==first.Intent.RequestFingerprint,"actual generated A receipt/own Undo absent");
+            var typed=(SqlMaterialSupplierCreateCommand)first.Adapter;
+            var nativeProof=typed.DecodeProof(history[0].Result.Receipt!.GeneratedIdentity!,new(first.Intent));
+            Need(nativeProof.Id==137&&nativeProof.Supplier.Id==choice.Id&&nativeProof.Supplier.Name==choice.Name,"native generated supplier proof mismatch");
+            var inverse=typed.CreateInverse(h.Session,history[0].Result,Guid.NewGuid());
+            Need(inverse.Intent.Changes is [var reverse]&&reverse.Target==first.Intent.Changes[0].Target&&
+                reverse.Expected.MatchesNative(choice.Id)&&reverse.Desired.Value is null,"own supplier inverse did not target exact A");
+            if(count==2)Need(ReferenceEquals(history[1].Command,h.Submitted[1])&&
+                history[1].Result.Receipt is {} own&&SqlWriteReceipt.IsConfirmed(h.Session,history[1].Command.Intent,history[1].Result),"B own native receipt missing");
+            return history;
+        }
+    }
+
     internal static void RunWarmMaterialNoteKpSaleReturn()
     {
         Scenario(false,materialNoteKpSale:true);
@@ -117,6 +377,12 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_MATERIALS_INLINE_FIRST_SUPPLIER") is { } supplierMode &&
+            supplierMode is ("1" or "before" or "after" or "escape" or "reject" or "unknown" or "missing" or "by-name" or "ambiguous"))
+        {
+            InlineKnownFirstSupplierPrice(supplierMode=="1"?"before":supplierMode);
+            return;
+        }
         if(Environment.GetEnvironmentVariable("GMC_MATERIALS_KP_THIRD_NOTE") is {} joinedNotes && joinedNotes is
             ("1" or "pair" or "reject-b" or "unknown-b" or "reject-c" or "series" or "series-reject-b" or "series-unknown-b" or "series-reject-d"))
         {

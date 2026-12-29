@@ -1675,7 +1675,7 @@ public partial class EstimateView
                     accepted = true;
                     onGroupReserved?.Invoke();
                 }
-                if (_doc.CompanyId is > 0 && editor.SupplierBasis is { } firstBasis &&
+                if (_doc.CompanyId is (null or > 0) && editor.SupplierBasis is { } firstBasis &&
                     ScopedMaterialsSupplierFirstAssignment(firstBasis, ids) is { } firstAbsence &&
                     SqlSupplierChoice.TryResolveDirectoryName(firstBasis.Directory, input.Trim(), out var known) && known is not null &&
                     TryStartKnownFirstMaterialsSupplier(prepared, row, firstBasis, firstAbsence, known, SupplierOwnerCurrent,

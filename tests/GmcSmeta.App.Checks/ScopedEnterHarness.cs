@@ -315,6 +315,20 @@ internal sealed class ScopedEnterHarness : IDisposable
             intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))){GeneratedIdentity=payload}));
     }
 
+    // Complete the actual held known-directory supplier command using its own
+    // generated native identity codec. Only the transport is synthetic.
+    internal void AckKnownFirstSupplier(SqlSupplierChoice choice,long procurementId)
+    {
+        if(!pending.TryDequeue(out var held) || held.Command.Adapter is not SqlMaterialSupplierCreateCommand {IsKnownFirstMaterialRoot:true} writer ||
+            held.Command.Intent.Changes is not [var delta] || !delta.Desired.MatchesNative(choice.Id))
+            throw new InvalidOperationException("No dispatched known first material supplier.");
+        var intent=held.Command.Intent;
+        var payload=writer.EncodeProof(intent,new(procurementId,new DateTime(2026,1,1),"test",
+            new SqlServerSuppliers.Identity(choice.Id,choice.Name)));
+        held.Done.SetResult(new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,
+            intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))){GeneratedIdentity=payload}));
+    }
+
     internal void AckNext() => Finish(true,false);
     internal void RejectNext(bool unknown=false,bool isolated=false) => Finish(false,unknown,isolated);
     private void Finish(bool ack,bool unknown,bool isolated=false)
@@ -677,10 +691,10 @@ internal sealed class ScopedEnterHarness : IDisposable
         if(!args.Handled) {args.RoutedEvent=Keyboard.KeyDownEvent;box.RaiseEvent(args);Phase("bubble_key");}
     }
 
-    internal static SqlScopedNumericCell Number(SqlWriteFeedCursor c,long contract,long obj,EstimateRow r,string field,double? value,bool noCatalog=false)
+    internal static SqlScopedNumericCell Number(SqlWriteFeedCursor c,long contract,long obj,EstimateRow r,string field,double? value,bool noCatalog=false,string form="")
     {
         using var table=new DataTable();
-        object[] cells=[c.ProtocolEpoch,(long)r.SystemId,obj,r.Name,r.Unit,(long)r.Id+100,"","КП","Раздел",""];
+        object[] cells=[c.ProtocolEpoch,(long)r.SystemId,obj,r.Name,r.Unit,(long)r.Id+100,"","КП","Раздел",form];
         foreach(var cell in cells) table.Columns.Add("c"+table.Columns.Count,cell.GetType());
         if(noCatalog) cells[5]=DBNull.Value;
         table.Rows.Add(cells);

@@ -936,7 +936,7 @@ public partial class EstimateView
             _scopedMaterialsFinancial is not {} financial || !FinancialBasisCurrent(financial,_scopedMaterialsCursor) ||
             parent.Original.Identity!=identity.Owner || financial.Original.Identity!=identity.Owner ||
             _materialsData is not {Locked:false} data || MaterialsGrid is not {} grid ||
-            !selectionCurrent() || (inlineEditor is null ? HasGridEdit(grid) : _doc.CompanyId is not >0 ||
+            !selectionCurrent() || (inlineEditor is null ? HasGridEdit(grid) : _doc.CompanyId is not (null or >0) ||
                 !ReferenceEquals(inlineEditor,_scopedMaterialsEditor) || !ReferenceEquals(inlineEditor.Row,row) || inlineEditor.Field!="supplier" ||
                 inlineEditor.Ids is not [var typed] || typed!=row.PositionId || !ReferenceEquals(inlineEditor.SupplierBasis,basis) ||
                 !ReferenceEquals(inlineEditor.Cursor,basis.Cursor) || !ReferenceEquals(inlineEditor.Snapshot,data)) ||
