@@ -7,6 +7,47 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlKpCopyCommandTests
 {
     [Fact]
+    public void OrdinaryForwardCopyJournalLookupReleasesOnlyTheMissingGuidRangeNotItsOperationLock()
+    {
+        var copy=Sample(doc=>doc with {Locked=false});
+        Assert.True(copy.IsOrdinaryIndependentReceiptCopy);
+        var ordinary=SqlWriteReceiptStore.LookupSql;
+        var exact=SqlWriteReceiptStore.LookupSqlForExactCopy(copy,copy.Intent);
+        Assert.Equal(ordinary,exact.Replace(" WITH (READCOMMITTEDLOCK)","",StringComparison.Ordinal));
+        Assert.Contains("FROM dbo.gmc_write_operations WITH (READCOMMITTEDLOCK) WHERE operation_id=@operation;",exact);
+        Assert.Contains("APPLOCK_MODE(N'public',@journalOperationResource,N'Transaction')",exact);
+        Assert.DoesNotContain("READCOMMITTEDLOCK",ordinary);
+        Assert.DoesNotContain("NOLOCK",exact);
+        var other=Sample(doc=>doc with {Locked=false});
+        Assert.Throws<ArgumentException>(()=>SqlWriteReceiptStore.LookupSqlForExactCopy(copy,other.Intent));
+        var locked=Sample();
+        Assert.Equal(ordinary,SqlWriteReceiptStore.LookupSqlForExactCopy(locked,locked.Intent));
+
+        // Default lookup still binds the exact operation resource and unique key.
+        using var bind=new SqlCommand();
+        SqlWriteReceiptStore.BindLookup(bind,copy.Intent);
+        Assert.Equal(ordinary,bind.CommandText);
+        Assert.Equal(copy.Intent.OperationId,bind.Parameters["@operation"].Value);
+        Assert.Equal(SqlWriteScopeKey.ForOperation(copy.Intent.OperationId).Resource,bind.Parameters["@journalOperationResource"].Value);
+        Assert.Equal(SqlWriteReceiptCodec.MaxPayloadBytes,bind.Parameters["@maxReceiptBytes"].Value);
+        // Every same-ID replay or fence must wait for the exact exclusive
+        // operation resource; independent IDs share only the protocol lock.
+        var prefix=copy.PrepareScope(copy.Intent).WithExecutorPrefix(copy.Intent.OperationId);
+        SqlWriteScopePlan Fence(Guid op)=>new([
+            new(SqlWriteScopeKey.ForOperation(op),SqlWriteLockMode.Exclusive),
+            new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Shared)]);
+        Assert.True(prefix.ConflictsWith(Fence(copy.Intent.OperationId)));
+        Assert.False(prefix.ConflictsWith(Fence(other.Intent.OperationId)));
+
+        var prep=File.ReadAllText(Path.Combine(CoreSources(),"SqlWritePreparation.cs"));
+        Assert.True(prep.IndexOf("SqlWriteScopeLocks.AppendAcquisition(command, plan, prefixCount:",StringComparison.Ordinal) <
+            prep.IndexOf("SqlWriteReceiptStore.AppendLookup(command, intent, kpCopy)",StringComparison.Ordinal));
+        Assert.True(prep.IndexOf("SqlWriteReceiptStore.AppendLookup(command, intent, kpCopy)",StringComparison.Ordinal) <
+            prep.IndexOf("SqlWriteScopeLocks.AppendRemainingAcquisition",StringComparison.Ordinal));
+        var executor=File.ReadAllText(Path.Combine(CoreSources(),"SqlWriteExecutor.cs"));
+        Assert.Contains("kpCopy is null ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable",executor);
+    }
+    [Fact]
     public void TheVariantRoutesThroughTheExistingCopierWithoutLegacyRevisionAndRechecksSourceAfterJournal()
     {
         var path = Path.Combine(CoreSources(), "SqlKpCopyCommand.cs");

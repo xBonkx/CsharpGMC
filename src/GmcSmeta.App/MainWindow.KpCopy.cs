@@ -285,7 +285,7 @@ public partial class MainWindow
                 ReportOwnedKpCopyFailure(ex, showDialog: true);
             else ReportOwnedKpCopyFailure(ex, showDialog: false);
         }
-        finally { _kpCopyBusy = false; }
+        finally { _kpCopyBusy = false; ClearSettledClosedOrdinaryShellCopy(); }
     }
 
     internal bool CanOfferOwnedKpCopyUndo(DocRow doc) =>
@@ -380,16 +380,21 @@ public partial class MainWindow
             submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, submitted))));
         OrderedWriteGate.Ticket? ticket = null;
         ContractCellSaveQueue.Receipt ack;
+        var closed = PrepareClosedOrdinaryShellCopy(pending,prepared);
+        if(closed is not null)_closedOrdinaryShellCopy=closed;
         _kpCopyPending = pending;
         try
         {
             try
             {
-                ticket = _shellTrashOrder.Reserve();
-                ack = await queue.EnqueueScoped(prepared, ticket);
+                ticket = closed is null ? _shellTrashOrder.Reserve() : _shellTrashOrder.Reserve(prepared.DomainScope);
+                var completion = queue.EnqueueScoped(prepared, ticket);
+                if(closed is not null)closed.NativePending=ticket.HasQueueAdmission;
+                ack = await completion;
             }
             finally
             {
+                if(closed is not null)closed.NativePending=false;
                 ticket?.DiscardIfUnused();
                 await queue.SealScopedAndDrainAsync();
             }
@@ -449,7 +454,7 @@ public partial class MainWindow
         _kpCopyBusy = true;
         try { await FinishOwnedKpCopyAsync(pending); }
         catch (Exception ex) { ReportOwnedKpCopyFailure(ex, showDialog: false); }
-        finally { _kpCopyBusy = false; }
+        finally { _kpCopyBusy = false; ClearSettledClosedOrdinaryShellCopy(); }
     }
 
     private async Task FinishOwnedKpCopyAsync(PendingKpCopy pending, bool allowOpen = true)
@@ -478,6 +483,9 @@ public partial class MainWindow
             await FinishOwnedKpCopyUndoAsync(origin);
             return;
         }
+        var overlap = OverlappingClosedCopy(pending.Command);
+        using var publication = await EnterClosedOrdinaryPublicationAsync(overlap);
+        if (!KpCopyShellCurrent(origin)) throw new SqlWriteDependencyException("Изменилось подключение копии КП.");
         var read = await pending.Command.ReadConfirmedAsync(route.Connection, _kpCopySession, result);
         var retained = origin.TreeAdmission?.RetainedOwner is not null ? origin.Page as EstimateView : null;
         // Preserve the exact foreign shell receipt for the mounted price FIFO
@@ -489,7 +497,8 @@ public partial class MainWindow
         _kpCopyUndo = null;
         const string savedElsewhere = "Копия КП создана, но открытая карточка или её данные изменились. Обновите список (F5).";
 
-        if (!allowOpen || !retainedReceipt || !KpCopyViewCurrent(origin, origin.Generation) ||
+        if (!allowOpen || !retainedReceipt ||
+            (overlap is null ? !KpCopyViewCurrent(origin, origin.Generation) : !ClosedOrdinaryPublicationCurrent(overlap,copy:true)) ||
             !DocumentLocallyCurrent(origin.Source) || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
             read.Superseded || read.Id == origin.Source.Id || read.Navigation is not { } fresh ||
             fresh.Object.Archived || fresh.Object.Id != origin.Folder.Id || fresh.RestoredDocumentId != read.Id ||
@@ -498,13 +507,28 @@ public partial class MainWindow
         {
             if (!_startupClosed)
             {
-                if (retained is not null) ShowKpCopyNotice($"Копия КП создана (ID {read.Id}). Обновите список F5.");
+                if (retained is not null || overlap is not null) ShowKpCopyNotice($"Копия КП создана (ID {read.Id}). Обновите список F5.");
                 else StatusText.Text = savedElsewhere;
             }
             return;
         }
         PublishScopedObjectRows(fresh);
         RefreshNavigation();
+        if(overlap is not null)
+        {
+            AdvanceClosedOrdinaryPublication(overlap);
+            if (KpCopyShellCurrent(origin) && _objects.Any(o => ReferenceEquals(o, fresh.Object)) &&
+                _docs.Any(d => ReferenceEquals(d, target)))
+            {
+                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,
+                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection, result, read.Cursor));
+                _kpCopyUndo = own;
+                _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
+                ShowKpCopyNotice($"Копия КП создана (ID {target.Id}). Список обновлён.");
+            }
+            else ShowKpCopyNotice($"Копия КП создана (ID {read.Id}). Обновите список F5.");
+            return; // the other closed shell operation owns its own publication
+        }
         if (retained is not null)
         {
             // Independent mode is sticky: never move away from A, even if

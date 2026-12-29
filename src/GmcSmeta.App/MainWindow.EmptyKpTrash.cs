@@ -38,6 +38,8 @@ public partial class MainWindow
         if(_startupClosed)return "Окно закрывается.";
         if(_emptyKpTrashPending is not null)return "Сначала сверьте предыдущий перенос в корзину через F5; запись не будет повторена.";
         if(_emptyKpTrashBusy)return "Уже выполняется проверка или перенос КП в корзину.";
+        if(HasKpCopyToSettle && !CanJoinClosedOrdinaryShellCopy(doc))
+            return "Дождитесь завершения копирования КП; независимый перенос этого объекта не подтверждён.";
         if(!SqlRuntimeAdmission.Active || !TrashCommand.ClientCanPrepare)return "Перенос КП в корзину не допущен в этой установке S-01.";
         if(ScopedShellNonce is null || _serverConn is null || _sqlConnectionString is null)
             return "Перенос КП в корзину требует активного подключения S-01.";
@@ -212,6 +214,11 @@ public partial class MainWindow
             var review = new EmptyTrashMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command, dop);
             if (probe.IsCancellationRequested || !ReferenceEquals(item.Tag, probe) || !menuCurrent() ||
                 !CanOffer() || !review.Current(this, doc)) return;
+            if(!dop && HasKpCopyToSettle && command.Adapter is not TrashCommand {Kind:TrashCommand.PopulatedFixtureKind})
+            {
+                item.ToolTip="Независимый перенос этого КП не подтверждён.";
+                return;
+            }
             item.Tag = review;
             if (!dop) item.Header = KpTrashCaption(command.Sections > 0);
             item.ToolTip = null;
@@ -301,6 +308,8 @@ public partial class MainWindow
             if(!CanStartDocumentMutation(doc) ||
                 (!CanLeaveScopedEstimate() && (dop || !CanKeepIndependentEstimateForKpTrash(doc))))
                 return "Завершите текущую правку и сверьте запись; затем повторите перенос.";
+            if(!dop && HasKpCopyToSettle && !CanJoinClosedOrdinaryShellCopy(doc))
+                return "Дождитесь завершения копирования КП; независимый перенос этого объекта не подтверждён.";
             if(ArchiveSharesBusyShell() || _kpArchiveBusy || _kpArchivePending is not null ||
                 _objectArchiveBusy || _objectArchivePending is not null || HasKpApplicationToSettle || _objectCardTransitionPending ||
                 HasLegalTransferToSettle)
@@ -407,6 +416,7 @@ public partial class MainWindow
             if (disabled && !_startupClosed) RootLayout.IsEnabled = true;
             _emptyKpTrashBusy = false;
             if(!dop)ClearUnsettledKpTrashNotice();
+            ClearSettledClosedOrdinaryShellCopy();
         }
     }
 
@@ -429,8 +439,12 @@ public partial class MainWindow
             if (!ReviewCurrent()) throw new SqlWriteDependencyException("Документ больше не относится к открытому объекту.");
             _emptyKpTrashPending = pending;
             using var queueTiming=kp?StartupTrace.LiveMeasure("live_ui_kp_trash_queue_admission"):null;
-            ticket = _shellTrashOrder.Reserve();
+            var overlap=PrepareClosedOrdinaryShellTrash(command,prepared);
+            if(HasKpCopyToSettle && command.Adapter is TrashCommand && overlap is null)
+                throw new SqlWriteDependencyException("Независимый перенос КП не подтверждён. Дождитесь копирования.");
+            ticket = overlap is null ? _shellTrashOrder.Reserve() : _shellTrashOrder.Reserve(prepared.DomainScope);
             var completion = queue.EnqueueScoped(prepared, ticket);
+            if(overlap is not null && ticket.HasQueueAdmission)overlap.Trash=prepared;
             queueTiming?.Dispose();
             if (ticket.HasQueueAdmission) onAdmission?.Invoke();
             if (ticket.HasQueueAdmission)
@@ -498,7 +512,7 @@ public partial class MainWindow
         _emptyKpTrashBusy = true;
         try { await FinishEmptyKpTrashAsync(); }
         catch (Exception ex) { ReportEmptyKpTrashFailure(ex,kp); }
-        finally { _emptyKpTrashBusy = false; if(kp)ClearUnsettledKpTrashNotice(); }
+        finally { _emptyKpTrashBusy = false; if(kp)ClearUnsettledKpTrashNotice(); ClearSettledClosedOrdinaryShellCopy(); }
     }
 
     private void ReportEmptyKpTrashFailure(Exception ex,bool kp=false)
@@ -551,6 +565,9 @@ public partial class MainWindow
         var generation = pending.Generation;
         var page = pending.Page;
         var mode = pending.Mode;
+        var overlap=OverlappingClosedTrash(command);
+        using var publication=await EnterClosedOrdinaryPublicationAsync(overlap);
+        if(!SameShell())throw new SqlWriteDependencyException("Подключение изменилось после подтверждения.");
         var shown = RequireScopedShellCursor();
         var basis = command;
         bool folder=command.Adapter is SqlServerWorkspace.SqlEmptyObjectTrashCommand;
@@ -598,8 +615,9 @@ public partial class MainWindow
             StartupTrace.LiveMark(owner.TryRetainIndependentKpTrashReceipt(independent,_emptyKpTrashSession,result,loaded.Cursor,loaded.Entry)
                 ?"live_ui_kp_trash_independent_receipt_retained":"live_ui_kp_trash_independent_receipt_refused");
         if(!folder) InvalidateDeletedDocuments([basis.Id]);
-        if (visit != _estimateOpenGeneration || generation != _navigationDataGeneration || mode != CurrentMode ||
-            !ReferenceEquals(page, PageHost.Content) || !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+        if ((overlap is null ? visit != _estimateOpenGeneration || generation != _navigationDataGeneration || mode != CurrentMode ||
+            !ReferenceEquals(page, PageHost.Content) : !ClosedOrdinaryPublicationCurrent(overlap,copy:false)) ||
+            !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
         {
             var message=$"{command.Caption} перенесено в корзину. Обновите список через F5.";
             if(kp){StartupTrace.LiveMark("live_ui_kp_trash_publication_owner_refused");ShowKpTrashNotice(message);}
@@ -625,10 +643,12 @@ public partial class MainWindow
                     ShowObject(navigation.Object,navigation);
             }
             RefreshNavigation();
+            if(overlap is not null)AdvanceClosedOrdinaryPublication(overlap);
         }
         var success=$"{command.Caption} перенесено в корзину и сверено с SQL Server.";
-        if(kp){StartupTrace.LiveMark("live_ui_kp_trash_published");ShowKpTrashNotice(success);}
+        if(kp){StartupTrace.LiveMark("live_ui_kp_trash_published");ShowKpTrashNotice(overlap is null ? success : $"{success} Запись №{loaded.Entry} в корзине.");}
         else StatusText.Text=success;
+        if(overlap is not null)return; // independent completion never interrupts the other native owner
         MessageBox.Show(this,
             FormattableString.Invariant($"Запись №{loaded.Entry} в корзине: «{basis.Title}», объект «{basis.ObjectName}».\n") +
             "Для восстановления найдите этот номер в столбце «№ записи» в «Корзине» и нажмите «Вернуть».",

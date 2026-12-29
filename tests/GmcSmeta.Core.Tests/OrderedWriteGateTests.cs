@@ -106,4 +106,56 @@ public sealed class OrderedWriteGateTests
         first.Dispose();
         await next.WaitAsync(TimeSpan.FromSeconds(5));
     }
+    private static SqlWriteScopePlan ObjectMembership(long id) => new([
+        new(new(SqlWriteEntity.Object, id, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)]);
+
+    [Fact]
+    public async Task AddressedDisjointReservationBypassesOnlyAnIndependentOlderTicket()
+    {
+        var gate = new OrderedWriteGate();
+        using var a = gate.Reserve(ObjectMembership(1));
+        using var b = gate.Reserve(ObjectMembership(2));
+        using var conflicting = gate.Reserve(ObjectMembership(1));
+        await a.WaitAsync();
+        await b.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        var blocked = conflicting.WaitAsync(); Assert.False(blocked.IsCompleted);
+        b.Dispose();
+        Assert.False(conflicting.Completion.IsCompleted);
+        a.Dispose();
+        await blocked.WaitAsync(TimeSpan.FromSeconds(2));
+        conflicting.Dispose();
+        await conflicting.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task WildcardWaitsForEveryOlderAddressAndBlocksEveryLaterAddress()
+    {
+        var gate = new OrderedWriteGate();
+        using var a = gate.Reserve(ObjectMembership(1));
+        using var b = gate.Reserve(ObjectMembership(2));
+        using var wildcard = gate.Reserve();
+        using var later = gate.Reserve(ObjectMembership(3));
+        await a.WaitAsync(); await b.WaitAsync();
+        var barrier = wildcard.WaitAsync(); var after = later.WaitAsync();
+        Assert.False(barrier.IsCompleted); Assert.False(after.IsCompleted);
+        a.Dispose(); Assert.False(barrier.IsCompleted);
+        b.Dispose(); await barrier.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(after.IsCompleted); wildcard.Dispose();
+        await after.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task DiscardedConflictingAddressPreservesItsPredecessorButNotIndependentAddress()
+    {
+        var gate = new OrderedWriteGate();
+        using var a = gate.Reserve(ObjectMembership(1));
+        using var unused = gate.Reserve(ObjectMembership(1));
+        using var b = gate.Reserve(ObjectMembership(2));
+        using var c = gate.Reserve(ObjectMembership(1));
+        await a.WaitAsync(); unused.DiscardIfUnused();
+        await b.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        var last = c.WaitAsync(); Assert.False(last.IsCompleted);
+        Assert.Throws<InvalidOperationException>(() => { _ = unused.WaitAsync(); });
+        a.Dispose(); await last.WaitAsync(TimeSpan.FromSeconds(2));
+    }
 }
