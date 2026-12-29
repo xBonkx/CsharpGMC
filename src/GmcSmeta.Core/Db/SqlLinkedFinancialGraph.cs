@@ -144,6 +144,30 @@ internal static partial class SqlLinkedFinancialGraph
             OR EXISTS (SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
                 JOIN @owners o ON o.id=s.contract_id WHERE p.id=l.position_id) ORDER BY l.id;
         """;
+    // Estimate opening already has the exact owner closure in this Snapshot.
+    // Build the two membership arms once instead of a correlated OR probe per
+    // act/line. UNION deduplicates overlaps; the final join also excludes any
+    // dangling act reference. Other graph readers and all writer checks retain
+    // their established SQL and the native result columns/order are unchanged.
+    private const string EstimateActsSql = """
+        SELECT a.id,a.contract_id,a.signed,a.smr_amount FROM dbo.acts a
+        JOIN (
+            SELECT direct.id FROM dbo.acts direct JOIN @owners o ON o.id=direct.contract_id
+            UNION
+            SELECT l.act_id FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
+            JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id
+        ) scope ON scope.id=a.id ORDER BY a.id;
+        """;
+    private const string EstimateActLinesSql = """
+        SELECT l.id,l.act_id,l.position_id,l.price,l.qty,l.work_price FROM dbo.act_lines l
+        JOIN (
+            SELECT direct.id FROM dbo.act_lines direct JOIN dbo.acts a ON a.id=direct.act_id
+            JOIN @owners o ON o.id=a.contract_id
+            UNION
+            SELECT linked.id FROM dbo.act_lines linked JOIN dbo.positions p ON p.id=linked.position_id
+            JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id
+        ) scope ON scope.id=l.id ORDER BY l.id;
+        """;
     private const string ObjectsSql = """
         SELECT o.id,o.archived FROM dbo.objects o WHERE o.id IN
             (SELECT c.object_id FROM dbo.contracts c JOIN @owners x ON x.id=c.id) ORDER BY o.id;
@@ -175,11 +199,12 @@ internal static partial class SqlLinkedFinancialGraph
         Enumerable.Range(0,reader.FieldCount).Select(reader.GetName).SequenceEqual(NativeColumns[Array.IndexOf(Entities,entity)]);
 
     // The graph statements around a caller's positions statement. Every parameter is @owner.
-    internal static string BatchSql(string positionsSql, string appended = "", bool materialSystems = false) =>
+    internal static string BatchSql(string positionsSql, string appended = "", bool materialSystems = false, bool estimateActScope = false) =>
         OwnersSql + "\n" + (materialSystems ? ContractColumns + SqlMaterialsSnapshotRead.HeaderColumns +
             ContractFrom + SqlMaterialsSnapshotRead.HeaderJoins + ContractOrder : ContractsSql) + "\n" + SystemGraphColumns +
         (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
-        ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n" + TagsSql) + appended;
+        (estimateActScope ? EstimateActsSql : ActsSql) + "\n" + (estimateActScope ? EstimateActLinesSql : ActLinesSql) + "\n" +
+        (materialSystems ? "" : ObjectsSql + "\n" + TagsSql) + appended;
 
     private const string PositionGraphColumns = "SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost";
     private const string PositionGraphFrom = """
@@ -215,7 +240,7 @@ internal static partial class SqlLinkedFinancialGraph
             {{FullPositionGraph}}
         END;
         """;
-    internal static readonly string EstimateCellSql = BatchSql(EstimatePositionGraph);
+    internal static readonly string EstimateCellSql = BatchSql(EstimatePositionGraph, estimateActScope: true);
 
     internal static Snapshot Read(SqlConnection conn, SqlTransaction tx, long ownerId)
     {
