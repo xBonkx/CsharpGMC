@@ -13,6 +13,13 @@ internal static class ScopedEstimateEnterChecks
 
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_KP_RETURN_SCALAR") is {} returned && returned is
+            ("qty-price" or "qty-qty" or "price-price" or "price-qty" or "price-stale-token" or "price-stale-row" or
+                "price-stale-visit" or "price-stale-session" or "price-stale-receipt" or "price-stale-peer"))
+        {
+            Scenario(false,returned.EndsWith("qty",StringComparison.Ordinal)?"qty":"price",returnedScalar:returned);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
         {
             Scenario(holdRead:false,nextField:"price",discardDraft:true);
@@ -27,7 +34,7 @@ internal static class ScopedEstimateEnterChecks
         Scenario(holdRead:true,nextField:"qty",expiryPending:true);
     }
 
-    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false,bool waitingText=false)
+    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false,bool waitingText=false,string? returnedScalar=null)
     {
         var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,40,null,false,""){SystemId=8};
         EstimateRow Root(int id,int sort) => new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),
@@ -80,13 +87,130 @@ internal static class ScopedEstimateEnterChecks
             timer.Stop(); // this offline check never starts a SQL read
             return;
         }
-        var input=Begin(0,"qty")??throw new Exception("Eligible initial ordinary КП editor is unavailable");
-        input.Text="3";
+        if(returnedScalar is not null)
+        {
+            // Register the exact production visibility observers. This synthetic
+            // test must never start an idle SQL/feed poll; retain only the observers.
+            typeof(EstimateView).GetMethod("InitializeScopedEstimateFeed",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,null);
+            if(h.Get("_scopedEstimatePollTimer") is not System.Windows.Threading.DispatcherTimer poll)throw new Exception("Missing visibility observer timer");
+            poll.Stop();h.Set("_scopedEstimatePollTimer",null);
+        }
+        var firstField=returnedScalar?.StartsWith("price",StringComparison.Ordinal)==true?"price":"qty";
+        var amountA=firstField=="qty"?30m:22m;
+        var input=Begin(0,firstField)??throw new Exception("Eligible initial ordinary КП editor is unavailable");
+        input.Text=firstField=="qty"?"3":"11";
         ScopedEnterHarness.Enter(grid);
         ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Enter A accepted by held ordinary queue");
-        if(rows[0].DisplayAmount!=30m) throw new Exception("A line price should already show 3 × 10");
-        ScopedEnterHarness.Wait(()=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(50m),
+        if(rows[0].DisplayAmount!=amountA) throw new Exception("A line price should already show 3 × 10");
+        ScopedEnterHarness.Wait(()=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(20m+amountA),
             "КП visible materials total before SQL ACK");
+        if(returnedScalar is not null)
+        {
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+            var slot=firstField=="price"?(PendingCellDisplay?)typeof(EditableEstimateRow).GetField("_pricePreview",members)!.GetValue(rows[0]):
+                ((System.Collections.IDictionary?)typeof(EditableEstimateRow).GetField("_numericPreviews",members)!.GetValue(rows[0]))?[firstField] as PendingCellDisplay;
+            var token=slot?.Current??throw new Exception("Missing A exact display token");
+            void Need(bool condition,string detail){if(!condition)throw new InvalidOperationException(detail);}
+            Need(slot!.OwnsPaint(token,false),"A token should be pending before ACK and navigation");
+            var visit=(long)h.Get("_scopedEstimateVisit")!;
+            var burst=h.Get("_scopedCellBurst");var published=grid.ItemsSource;
+            var first=h.Submitted.Single();
+            var targetName=firstField=="qty"?"SummaryModeTab":"MaterialsModeTab";
+            var targetMode=firstField=="qty"?"summary":"materials";
+            bool negative=returnedScalar.StartsWith("price-stale-",StringComparison.Ordinal);
+            bool negativeObserved=false;
+            if(negative)
+            {
+                // The real collector still installs A's valid receipt. During
+                // only the display callback, invalidate one captured witness;
+                // restore it before the ordinary terminal reconciliation.
+                var accepted=(System.Collections.IList)burst!.GetType().GetProperty("Accepted",members|BindingFlags.Public)!.GetValue(burst)!;
+                var item=accepted[0]!;
+                var callback=item.GetType().GetProperty("PricePreview",members|BindingFlags.Public)!;
+                var complete=(Action<PendingCellOutcome>)callback.GetValue(item)!;
+                callback.SetValue(item,(Action<PendingCellOutcome>)(outcome=>
+                {
+                    var owns=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
+                    if(outcome!=PendingCellOutcome.Confirmed||owns.Count!=1||owns.Single().Value.Receipt.OperationId!=first.Intent.OperationId)return;
+                    var originalReceipt=owns.Single();
+                    Action restore=static()=>{};
+                    PendingCellDisplay.Edit? replacementToken=null;
+                    try
+                    {
+                        switch(returnedScalar)
+                        {
+                            case "price-stale-token":
+                                _=rows[0].BeginNumericPreview("price",token.Text,token.Number);
+                                replacementToken=slot.Current;
+                                if(replacementToken is null||ReferenceEquals(replacementToken,token))return;
+                                break;
+                            case "price-stale-row":
+                                var prior=(List<EditableEstimateRow>)h.Get("_rows")!;
+                                var replacement=prior.ToList();
+                                var newRow=new EditableEstimateRow(rows[0].Source);
+                                replacement[replacement.IndexOf(rows[0])]=newRow;
+                                restore=()=>{h.Set("_rows",prior);grid.ItemsSource=(System.Collections.IEnumerable)published;};
+                                h.Set("_rows",replacement);grid.ItemsSource=replacement;
+                                if(ReferenceEquals(newRow,rows[0])||!ReferenceEquals(newRow.Source,rows[0].Source))return;
+                                break;
+                            case "price-stale-visit":
+                                var returnedVisit=(long)h.Get("_scopedEstimateVisit")!;
+                                restore=()=>h.Set("_scopedEstimateVisit",returnedVisit);
+                                h.Set("_scopedEstimateVisit",returnedVisit+1);break;
+                            case "price-stale-session":
+                                var session=h.Session;restore=()=>h.Set("_scopedSession",session);
+                                h.Set("_scopedSession",Guid.NewGuid());break;
+                            case "price-stale-receipt":
+                                restore=()=>owns.Add(originalReceipt.Key,originalReceipt.Value);
+                                owns.Remove(originalReceipt.Key);break;
+                            case "price-stale-peer":
+                                var conflict=h.Get("_serverConflict");restore=()=>h.Set("_serverConflict",conflict);
+                                h.Set("_serverConflict",true);break;
+                        }
+                        complete(outcome);
+                        negativeObserved=replacementToken is not null?slot.OwnsPaint(replacementToken,false):slot.OwnsPaint(token,false);
+                    }
+                    finally { restore(); }
+                }));
+            }
+            var unsubmitted=Begin(1,nextField)??throw new Exception("Independent draft before return unavailable");
+            unsubmitted.Text="13";
+            h.DiscardGridDraftAndSwitch(grid,targetName,targetMode,()=>rows[0].DisplayAmount==amountA&&rows[1].DisplayAmount==20m,preview:true);
+            Need((long)h.Get("_scopedEstimateVisit")!>=visit+2&&ReferenceEquals(published,grid.ItemsSource)&&ReferenceEquals(burst,h.Get("_scopedCellBurst"))&&h.Submitted.Length==1,
+                "Expected observed actual return and only A accepted");
+            var ownedReader=(CancellationTokenSource?)h.Get("_reloadCancellation")??throw new Exception("Returned A mandatory reader absent");
+            var receipts=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
+            Need(h.Get("_inputReadback") is not null&&receipts.Count==1&&receipts.Single().Value.Receipt.OperationId==first.Intent.OperationId,
+                "Returned A exact receipt unavailable");
+            if(negative)
+            {
+                var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+                Need(negativeObserved&&!slot.OwnsPaint(token,true)&&history.Count==1&&
+                    ReferenceEquals(history[0].Result.Receipt,receipts.Single().Value.Receipt)&&h.Submitted.Length==1,
+                    "A receipt settled an obsolete paint, or its real own history was lost");
+                Console.WriteLine($"PASS returned KP {returnedScalar} refused obsolete display yet retained A receipt/Undo and mandatory reader");
+                return;
+            }
+            var aSettled=slot.OwnsPaint(token,true);
+            Console.WriteLine($"KP_RETURN_A {returnedScalar} visit={visit}->{h.Get("_scopedEstimateVisit")} pending={slot.OwnsPaint(token,false)} settled={aSettled}");
+            Need(Begin(0,firstField) is null&&!ownedReader.IsCancellationRequested,"Same target stole A reader");
+            var successor=Begin(1,nextField)??throw new Exception("RED independent returned KP B waits for A reader");
+            Need(ownedReader.IsCancellationRequested&&h.Submitted.Length==1,"B did not retire only A reader");
+            h.FinishObsoleteRead(ownedReader);
+            successor.Text=nextField=="qty"?"4":"12";ScopedEnterHarness.Enter(grid);
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"returned KP B submitted on ordinary FIFO");
+            var desired=nextField=="qty"?4d:12d;
+            Need(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==b.Id&&d.Target.Field==nextField&&d.Expected.Value is double before&&before==(nextField=="qty"?2d:10d)&&
+                d.Desired.Value is double after&&after==desired),"B native original or literal mismatched");
+            var amountB=nextField=="qty"?40m:24m;
+            ScopedEnterHarness.Wait(()=>rows[0].DisplayAmount==amountA&&rows[1].DisplayAmount==amountB&&
+                ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(amountA+amountB),"returned A+B exact provisional row/total before B ACK");
+            h.FinishCrossTab(2,false,false);_=h.HoldConfirmedReadback();
+            Need(receipts.Count==2&&h.Submitted.Length==2,"Returned A+B exact receipts/terminal reader lost");
+            Console.WriteLine($"PASS ordinary returned KP {returnedScalar} B admission, native amounts, two receipts/Undo; A settled={aSettled}");
+            Need(aSettled,"RED returned KP positive receipt did not settle A original display token");
+            return;
+        }
         CancellationTokenSource? read=null;
         if(holdRead)
         {

@@ -127,9 +127,46 @@ public partial class EstimateView
             ordinarySale:AcceptedEstimateOrdinaryForecast(burst,accepted,row)):null;
     }
 
+    // The ordinary KP writer remains document-owned during tab navigation.
+    // Keep only enough of its actual initial frame to settle the same paint
+    // after a verified return and its own positive native receipt.
+    private Func<bool>? CaptureReturnedEstimateScalarPaint(ScopedCellBurst burst,ScopedCellInput input,
+        EditableEstimateRow row,EstimateEditPreview.PreparedNumberMoney native)
+    {
+        if(input.Field is not ("qty" or "price") || input.Id!=row.Id || _doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner ||
+            !SharedSaleLayout || row.IsVirtual || row.IsSystem || row.IsSub || row.IsGroup || row.IsAreaSummary || row.OutOfKp ||
+            burst is not {CostTabOwner:null,Arrival:null,AdoptedPrefix:null,GroupLane:null,CompanyRows:null,PurchasePair:null,
+                FinancialRootBasis:null,LinkedPriceSeries:null,LinkedQuantities:null,AddressedPurchaseLane:false,CrossNotesJoined:false,
+                Accepted:[var initial]} || !ReferenceEquals(initial,input) ||
+            input.Command.Adapter is not SqlPurchasePriceKeyCommand number ||
+            _acceptedCellTab is not {Mode:"estimate",Row:EditableEstimateRow selected} tab || !ReferenceEquals(tab.Burst,burst) ||
+            !ReferenceEquals(selected,row) || !ReferenceEquals(tab.Grid,EstimateGrid) || !ReferenceEquals(tab.Rows,EstimateGrid.ItemsSource) ||
+            _scopedCells is not {} cells || _scopedEstimateIdentity is not {} identity || _rowViewIndex is not {} index)return null;
+        var source=row.Source;var rows=_rows;var seen=_scopedFeedCursor;var visit=_scopedEstimateVisit;var session=_scopedSession;
+        return ()=>_visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && tab.Navigated &&
+            tab.EstimateOriginReturnVisit==_scopedEstimateVisit && _scopedEstimateVisit!=visit && ReferenceEquals(tab,NavigableCellTab) &&
+            burst.Accepted is [var first] && ReferenceEquals(first,input) && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && SharedSaleLayout &&
+            session==_scopedSession && ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+            ReferenceEquals(cells,_scopedCells) && ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+            ReferenceEquals(seen,_scopedFeedCursor) && (seen??burst.Cursor).IsSameCompletedCheckpoint(burst.Cursor) &&
+            ReferenceEquals(tab.Grid,EstimateGrid) && ReferenceEquals(tab.Rows,EstimateGrid.ItemsSource) && ReferenceEquals(row.Source,source) &&
+            ReferenceEquals(rows,_rows) && ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,rows) &&
+            ReferenceEquals(index.MountedPosition(row.Id),row) && GridSelectionScope.IsCurrentRow(EstimateGrid,row) &&
+            HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) && CanProjectIndependentLeaf(source,input.Field,cells) &&
+            number.ProjectLiteralEstimateNumber() is {Value.Value:double raw} post && post.PositionId==row.Id &&
+            SqlPositionNumericPolicy.Column(post.Field)==input.Field && double.IsFinite(raw) && raw>=0 && raw<=(double)NumberText.MaxNumber &&
+            native.Identity is {} original && SqlPlainPositionRead.SameIdentity(post.Identity,original) &&
+            ReferenceEquals(input.Command.Intent,number.Intent) && number.Intent.Changes is [var formula,var change] &&
+            ReferenceEquals(native.Formula,formula) && ReferenceEquals(native.Change,change) &&
+            post.Value.Equals(change.Desired) && post.FormulaEvidence.Equals(formula.Desired) &&
+            ExactInputReceipt(burst,input) && IndependentRootPrefix(burst,"estimate",confirmed:true) is [var proof] &&
+            ReferenceEquals(proof.Command,input.Command) && proof.Position==input.Id;
+    }
+
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
         decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null,
-        Action<PendingCellDisplay.Edit>? capturePriceEdit=null,(IReadOnlyList<long> Members,Func<bool> Current)? groupFifo=null,bool legacyAreaSale=false)
+        Action<PendingCellDisplay.Edit>? capturePriceEdit=null,(IReadOnlyList<long> Members,Func<bool> Current)? groupFifo=null,bool legacyAreaSale=false,
+        Func<bool>? confirmedReturnedOwner=null)
     {
         using var overlayTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_row_overlay");
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : ContainsEstimateRow(row);
@@ -197,7 +234,8 @@ public partial class EstimateView
         return outcome =>
         {
             var retained=RetainedCrossNoteEstimateNumber(row,field,source,document);
-            if (visit != _scopedEstimateVisit && !retained || !ReferenceEquals(document, _estimate)) return;
+            bool confirmedReturn=visit!=_scopedEstimateVisit && outcome==PendingCellOutcome.Confirmed && confirmedReturnedOwner?.Invoke()==true;
+            if (visit != _scopedEstimateVisit && !retained && !confirmedReturn || !ReferenceEquals(document, _estimate)) return;
             var paintOutcome = (row.IsGroup || retained) && outcome == PendingCellOutcome.Uncertain ? PendingCellOutcome.Rejected : outcome;
             if (RowCurrent())
             {

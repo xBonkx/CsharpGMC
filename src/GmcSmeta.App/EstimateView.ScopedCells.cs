@@ -2010,7 +2010,7 @@ public partial class EstimateView
             else if(estimateRow is not null && directNativeCovered)
                 accepted.PricePreview=directEdit?.PreparedNumber is {} directNative ?
                     BeginScopedPricePreview(estimateRow,field,input,nativeChange:directNative.Change,
-                        ordinarySale:ordinarySale):null;
+                        ordinarySale:ordinarySale,confirmedReturnedOwner:CaptureReturnedEstimateScalarPaint(burst,accepted,estimateRow,directNative)):null;
             else if(estimateRow is {IsSub:true} child && field=="qty" && prepared.Adapter is SqlPurchasePriceKeyCommand component)
             {
                 // A Materials readback can retain a physical component's

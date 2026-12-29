@@ -902,6 +902,7 @@ public partial class EstimateView : UserControl
         internal IWarmInput? InputPrefix { get; set; }
         internal CrossNoteOffer? CrossNote { get; set; }
         internal (long Estimate,int Source)? EstimateArrival { get; set; }
+        internal long? EstimateOriginReturnVisit { get; set; }
         internal Func<string,bool>? WarmDiscountTarget;
         internal Func<string,string,Action?>? BeginOwnMove;
         internal CancellationTokenSource? DiscountPreparation;
@@ -1228,6 +1229,7 @@ public partial class EstimateView : UserControl
             ClearFinancialRootPassive();
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab ?? CompanySummaryDisplayFor(mode) : null;
         var arrivingFromCost=mode=="estimate" && accepted?.Mode==_visibleEstimateMode && _visibleEstimateMode is ("materials" or "summary");
+        var returningEstimateOrigin=mode=="estimate" && accepted?.Mode=="estimate" && _visibleEstimateMode is ("materials" or "summary");
         if (mode != _visibleEstimateMode)
         {
             if (_acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group, mode)) return;
@@ -1323,6 +1325,8 @@ public partial class EstimateView : UserControl
             if (mode == "materials") EnsureMaterialsView();
             if (mode == "totals") EnsureTotalsView();
             if(arrivingFromCost) accepted.EstimateArrival=CostToEstimateVisit(accepted.Mode);
+            if(returningEstimateOrigin && EstimateTablePanel.IsVisible && ReferenceEquals(accepted,NavigableCellTab))
+                accepted.EstimateOriginReturnVisit=_scopedEstimateVisit;
             ShowAcceptedMoney(accepted);
             return;
         }
