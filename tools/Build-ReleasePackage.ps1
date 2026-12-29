@@ -72,7 +72,7 @@ try {
         # the same checksummed release. The ordinary updater never runs it.
         $setup = Join-Path $work ('runtime-setup-' + $flavor)
         & dotnet publish tools/runtime-setup/GmcSmeta.RuntimeSetup/GmcSmeta.RuntimeSetup.csproj -c Release -r win-x64 --self-contained $selfContained `
-            -p:PublishSingleFile=false -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o $setup --nologo -v q
+            -p:PublishSingleFile=false -p:Version=$Version -p:S01OfficeRelease=true -p:DebugType=None -p:DebugSymbols=false -o $setup --nologo -v q
         if ($LASTEXITCODE -ne 0) { throw "RuntimeSetup publish failed: $flavor." }
         Merge-PublishedFiles $launcher $app
         Merge-PublishedFiles $setup $app
