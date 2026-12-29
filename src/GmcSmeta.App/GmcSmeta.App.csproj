@@ -41,4 +41,14 @@
     <PackageReference Include="PDFsharp-WPF" Version="6.2.4" />
   </ItemGroup>
 
+  <!-- Only the explicitly built Office release embeds the administrator's
+       exported password-free binding; development/strict/demo builds do not. -->
+  <ItemGroup Condition="'$(S01OfficeRelease)' == 'true' and '$(S01OfficeBindingResource)' != ''">
+    <EmbeddedResource Include="$(S01OfficeBindingResource)" LogicalName="GmcSmeta.OfficeRuntimeBinding.json" />
+  </ItemGroup>
+  <Target Name="RequireApprovedOfficeBinding" BeforeTargets="PrepareForBuild" Condition="'$(S01OfficeRelease)' == 'true'">
+    <Error Condition="'$(S01OfficeBindingResource)' == '' or !Exists('$(S01OfficeBindingResource)')"
+           Text="Explicit administrator-exported Office S-01 binding is required for release." />
+  </Target>
+
 </Project>

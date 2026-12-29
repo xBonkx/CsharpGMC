@@ -1,8 +1,10 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$PackageDirectory)
+param([Parameter(Mandatory=$true)][string]$PackageDirectory,
+      [Parameter(Mandatory=$true)][string]$OfficeRuntimeBinding)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
+$bindingSha = (Get-FileHash -LiteralPath $OfficeRuntimeBinding -Algorithm SHA256).Hash
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('gmc-single-package-' + [guid]::NewGuid().ToString('N') + ' with spaces')
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $bootstrap = Join-Path $package 'GmcSmeta.Launcher.exe'
@@ -126,8 +128,8 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($fullZip.FullName,$managedCheck)
     $managed = Join-Path $managedCheck 'GmcSmeta.Launcher.exe'
-    $process = Start-Process -FilePath $managed -ArgumentList @('--office-runtime-package-check',('"' + $package + '"')) -WindowStyle Hidden -Wait -PassThru
-    Check ($process.ExitCode -eq 0) 'compiled managed host verifies both sealed RuntimeSetup tools and explicit runtime process contracts'
+    $process = Start-Process -FilePath $managed -ArgumentList @('--office-runtime-package-check',('"' + $package + '"'),$bindingSha) -WindowStyle Hidden -Wait -PassThru
+    Check ($process.ExitCode -eq 0) 'compiled managed host verifies both sealed RuntimeSetup tools, exact embedded bindings and explicit runtime process contracts'
     Write-Output 'RESULT both release package variants PASS; no network, SQL or installation performed'
 } finally {
     $absolute = [IO.Path]::GetFullPath($fixture)

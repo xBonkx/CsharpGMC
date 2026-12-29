@@ -352,11 +352,13 @@ try
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
         var originals = MigrationFingerprint.Describe(conn, tx);
         var canonical=config.PrepareLegacyStorage?SqlRuntimeSchemaPreparation.CanonicalStorage:null;
-        var before = MigrationFingerprint.Read(conn, originals, transaction: tx,canonicalStorage:canonical);
+        Func<string,string,MigrationFingerprint.Column,int?>? legacy=canonical is null?null:
+            (key,type,c)=>SqlRuntimeSchemaPreparation.LegacyCanonicalLength(key,type,c.Type,c.MaxLength,c.Precision,c.Scale,c.Nullable);
+        var before = MigrationFingerprint.Read(conn, originals, transaction: tx,canonicalStorage:canonical,canonicalLegacy:legacy);
         result = SqlRuntimeInstaller.Install(conn, tx, target, deployment, epoch,config.PrepareLegacyStorage,contractVersion);
         var allowed = SqlRuntimeInstaller.AddedTables.Select(t => "[dbo].[" + t + "]").ToHashSet(StringComparer.Ordinal);
         MigrationFingerprint.RequireSame(before, MigrationFingerprint.Read(conn, originals, transaction: tx,
-            allowedAddedTables: allowed,canonicalStorage:canonical), "S-01 installation before COMMIT");
+            allowedAddedTables: allowed,canonicalStorage:canonical,canonicalLegacy:legacy), "S-01 installation before COMMIT");
         commitAttempted = true;
         tx.Commit();
     }

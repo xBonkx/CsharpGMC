@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,          # 0.1.0
     [string]$Repository = 'xBonkx/CsharpGMC',
     [string]$Notes,
+    [string]$OfficeRuntimeBinding = $env:GMC_SMETA_OFFICE_RUNTIME_BINDING_PATH,
     [switch]$SkipTests,
     [switch]$Draft,
     [switch]$NewReleaseOnly
@@ -82,6 +83,10 @@ if (-not (Test-Path (Join-Path $repoRoot 'GmcSmeta.slnx'))) {
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     Fail 'Не найден dotnet — нужен .NET 10 SDK.'
 }
+if ([string]::IsNullOrWhiteSpace($OfficeRuntimeBinding) -or !(Test-Path -LiteralPath $OfficeRuntimeBinding -PathType Leaf)) {
+    Fail 'Нужен экспорт утверждённой привязки S-01: -OfficeRuntimeBinding <путь> (один раз для выпуска).'
+}
+$OfficeRuntimeBinding = (Resolve-Path -LiteralPath $OfficeRuntimeBinding).Path
 if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
     Fail "Версия должна быть вида 0.1.0 (тег $tag не подходит)."
 }
@@ -143,7 +148,8 @@ try {
 
     Step "3–5/6  Единый автономный пакет и маленькие запускающие EXE…"
     & (Join-Path $PSScriptRoot 'Build-ReleasePackage.ps1') -Version $Version -SchemaVersion $schemaVersion `
-        -WorkDirectory (Join-Path $work 'build') -OutputDirectory $out
+        -WorkDirectory (Join-Path $work 'build') -OutputDirectory $out -OfficeRuntimeBinding $OfficeRuntimeBinding
+    & (Join-Path $PSScriptRoot 'local-qa/Test-SingleReleasePackage.ps1') -PackageDirectory $out -OfficeRuntimeBinding $OfficeRuntimeBinding
 
 }
 finally {

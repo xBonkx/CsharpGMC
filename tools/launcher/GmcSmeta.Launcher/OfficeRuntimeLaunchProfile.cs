@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 
@@ -9,7 +10,8 @@ namespace GmcSmeta.RuntimeLaunch;
 internal sealed class OfficeRuntimeLaunchProfile
 {
     internal const string ConfigName = "runtime-launch.json";
-    private const int MaxConfigBytes = 16 * 1024;
+    internal const int MaxConfigBytes = 16 * 1024;
+    internal const string ApprovedResource = "GmcSmeta.OfficeRuntimeBinding.json";
     private const string InvalidConfig = "Некорректная настройка S-01 runtime-launch.json. Обратитесь к администратору; обычный режим не запущен.";
     private readonly string _connectionString, _deployment, _epoch;
     private readonly int _contractVersion;
@@ -35,17 +37,59 @@ internal sealed class OfficeRuntimeLaunchProfile
                 // A dangling link or unusual directory entry is not absence.
                 if (Directory.EnumerateFileSystemEntries(installationRoot, ConfigName).Any())
                     throw new InvalidOperationException(InvalidConfig);
-                return null;
+                // Only genuine absence selects the administrator-approved
+                // resource compiled into this exact release. Invalid local
+                // configuration never gets silently replaced by the default.
+                return ReadEmbedded();
             }
             if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                 throw new InvalidOperationException(InvalidConfig);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length is <= 0 or > MaxConfigBytes) throw new InvalidOperationException(InvalidConfig);
-            var bytes = new byte[(int)stream.Length];
-            stream.ReadExactly(bytes);
-            if (stream.ReadByte() != -1 ||
-                (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new InvalidOperationException(InvalidConfig);
+            return ReadFile(path, approvedDefault: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+        {
+            throw new InvalidOperationException(InvalidConfig);
+        }
+    }
+
+    private static OfficeRuntimeLaunchProfile ReadFile(string path, bool approvedDefault)
+    {
+        if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new InvalidOperationException(InvalidConfig);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var profile = ReadStream(stream, approvedDefault);
+        if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new InvalidOperationException(InvalidConfig);
+        return profile;
+    }
+
+    // Used by the release build preflight; no SQL or credential discovery.
+    internal static void RequireApprovedFile(string path) => _ = ReadFile(path, approvedDefault: true);
+
+    private static OfficeRuntimeLaunchProfile? ReadEmbedded()
+    {
+        using var stream = typeof(OfficeRuntimeLaunchProfile).Assembly.GetManifestResourceStream(ApprovedResource);
+        // Ordinary development and isolated test binaries contain no binding.
+        return stream is null ? null : ReadStream(stream, approvedDefault: true);
+    }
+
+    internal static OfficeRuntimeLaunchProfile ReadApprovedBytes(byte[] bytes) => Parse(bytes, approvedDefault: true);
+
+    private static OfficeRuntimeLaunchProfile ReadStream(Stream stream, bool approvedDefault)
+    {
+        if (stream.Length is <= 0 or > MaxConfigBytes) throw new InvalidOperationException(InvalidConfig);
+        var bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1) throw new InvalidOperationException(InvalidConfig);
+        return Parse(bytes, approvedDefault);
+    }
+
+    private static OfficeRuntimeLaunchProfile Parse(byte[] bytes, bool approvedDefault)
+    {
+        try
+        {
+            if (bytes.Length is <= 0 or > MaxConfigBytes) throw new InvalidOperationException(InvalidConfig);
             // Admin files written by Windows PowerShell may contain a UTF-8 BOM.
             ReadOnlyMemory<byte> json = bytes;
             if (bytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf })) json = json[3..];
@@ -64,12 +108,15 @@ internal sealed class OfficeRuntimeLaunchProfile
             var deployment = Text("Deployment");
             var epoch = Text("Epoch");
             var contractVersion = 1;
-            if (properties.TryGetValue("ContractVersion", out var version) &&
-                (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out contractVersion)))
-                throw new InvalidOperationException(InvalidConfig);
+            if (properties.TryGetValue("ContractVersion", out var version))
+            {
+                if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out contractVersion))
+                    throw new InvalidOperationException(InvalidConfig);
+            }
+            else if (approvedDefault) throw new InvalidOperationException(InvalidConfig);
             if (!CanonicalPin(deployment) || !CanonicalPin(epoch) || contractVersion is not (1 or 2))
                 throw new InvalidOperationException(InvalidConfig);
-            RequireExplicitWindowsTls(connection);
+            RequireExplicitWindowsTls(connection, approvedDefault);
             return new OfficeRuntimeLaunchProfile(connection, deployment, epoch, contractVersion);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
@@ -87,7 +134,7 @@ internal sealed class OfficeRuntimeLaunchProfile
     // Explicit Windows/TLS profile only. No SQL login/password in the local file.
     // The application's native SQL client checks the complete transport,
     // protocol, owner, deployment and epoch before opening the workspace.
-    private static void RequireExplicitWindowsTls(string connection)
+    private static void RequireExplicitWindowsTls(string connection, bool approvedDefault)
     {
         var builder = new DbConnectionStringBuilder { ConnectionString = connection };
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -106,6 +153,12 @@ internal sealed class OfficeRuntimeLaunchProfile
         static bool Is(string value, params string[] choices) => choices.Contains(value, StringComparer.OrdinalIgnoreCase);
         var server = Value("Data Source", "Server", "Address", "Addr", "Network Address");
         var database = Value("Initial Catalog", "Database");
+        // The default is only the existing approved Office endpoint/catalog,
+        // never a copied pilot, guessed server or arbitrary package target.
+        if (approvedDefault &&
+            (!string.Equals(server, "tcp:DIMA,1433", StringComparison.OrdinalIgnoreCase) ||
+             !string.Equals(database, "GmcSmetaPilot_Cutover_20261125", StringComparison.Ordinal)))
+            throw new InvalidOperationException(InvalidConfig);
         if (string.IsNullOrWhiteSpace(server) || server.StartsWith("(localdb)", StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(database) || Is(database, "master", "model", "msdb", "tempdb") ||
             database.StartsWith("GmcSmetaPilot_SqlConcur_", StringComparison.OrdinalIgnoreCase) ||
@@ -117,11 +170,14 @@ internal sealed class OfficeRuntimeLaunchProfile
             !Is(Value("ApplicationIntent", "Application Intent"), "", "ReadWrite"))
             throw new InvalidOperationException(InvalidConfig);
         // Existing runtime configuration may disable pooling/enlist and specify timeouts.
-        _ = Value("Pooling"); _ = Value("Enlist");
-        _ = Value("ConnectRetryCount", "Connect Retry Count");
-        _ = Value("ConnectRetryInterval", "Connect Retry Interval");
-        _ = Value("Connect Timeout", "Connection Timeout", "Timeout");
-        _ = Value("Application Name", "App");
+        if (!approvedDefault)
+        {
+            _ = Value("Pooling"); _ = Value("Enlist");
+            _ = Value("ConnectRetryCount", "Connect Retry Count");
+            _ = Value("ConnectRetryInterval", "Connect Retry Interval");
+            _ = Value("Connect Timeout", "Connection Timeout", "Timeout");
+            _ = Value("Application Name", "App");
+        }
         if (used.Count != builder.Count) throw new InvalidOperationException(InvalidConfig);
     }
 
@@ -132,6 +188,23 @@ internal sealed class OfficeRuntimeLaunchProfile
         var attributes = File.GetAttributes(directory);
         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             throw new InvalidOperationException(InvalidConfig);
+    }
+
+    // Strict bridge for the exact envelope emitted by the previous ordinary
+    // updater. Other command lines (including standalone --open) are not an
+    // Office launch binding; the guarded runtime admission still runs first.
+    internal static bool IsOfficeTransitionArguments(string[] args)
+    {
+        if (args.Length == 0) return true;
+        if (args.Length is not (3 or 5) || args[0] != "--restart-after" ||
+            !Int32.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ||
+            pid <= 0 || pid.ToString(CultureInfo.InvariantCulture) != args[1] ||
+            !Int64.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
+            ticks <= 0 || ticks > DateTime.MaxValue.Ticks || ticks.ToString(CultureInfo.InvariantCulture) != args[2])
+            return false;
+        return args.Length == 3 || (args[3] == "--open" &&
+            Int32.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out var id) &&
+            id > 0 && id.ToString(CultureInfo.InvariantCulture) == args[4]);
     }
 
     internal string[] Arguments =>

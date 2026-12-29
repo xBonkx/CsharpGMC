@@ -214,7 +214,10 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     public void OwnedShellPublishesPinnedNonceAndCursorBeforeNavigationWithoutLegacyRetry()
     {
         var app = Source("App.xaml.cs");
-        Assert.Contains("if (!DemoMode.OwnedShellActive || !lease.HasRetainedTransport", app);
+        Assert.Contains("!DemoMode.OwnedShellActive || !lease.HasRetainedTransport", app);
+        AssertOrdered(app, "if ((_officeLaunchArgs is null) != (_officeInvocationArgs is null)",
+            "!OfficeRuntimeLaunchProfile.IsOfficeTransitionArguments(e.Args)", "!e.Args.SequenceEqual(_officeInvocationArgs, StringComparer.Ordinal)",
+            "!DemoMode.OwnedShellActive || !lease.HasRetainedTransport", "SqlRuntimeAdmission.TryParseCurrent(_officeLaunchArgs ?? e.Args", "nonce != lease.Nonce");
         Assert.Contains("nonce != lease.Nonce || epoch != lease.Cursor.ProtocolEpoch || lease.Cursor.IsPartial", app);
         Assert.Contains("if (owned) window = new MainWindow(_ownedStartupLease!);", app);
         Assert.Contains("if (!demo && !owned && !UpdateRestartCoordinator.WaitForPreviousProcess", app);

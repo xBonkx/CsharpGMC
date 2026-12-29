@@ -107,4 +107,46 @@ public sealed class SqlRuntimeInstallerTests
         Assert.Throws<InvalidOperationException>(()=>SqlRuntimeSchemaPreparation.AlterSql(column,"DF_lost",null));
         Assert.DoesNotContain("DROP CONSTRAINT",SqlRuntimeSchemaPreparation.AlterSql(column,null,null));
     }
+
+    [Theory]
+    [InlineData("contracts","form","nvarchar(32)","nvarchar",32,64,0)]
+    [InlineData("contracts","locked","bit","bit",1,1,1)]
+    [InlineData("contracts","locked_by","nvarchar(64)","nvarchar",128,128,0)]
+    [InlineData("contracts","stage_rest","bit","bit",1,1,1)]
+    [InlineData("contracts","discount_percent","float","float",8,8,53)]
+    [InlineData("acts","pnr_amount","float","float",8,8,53)]
+    [InlineData("acts","rows_exact","bit","bit",1,1,1)]
+    [InlineData("acts","gross_adjustment_cents","bigint","bigint",8,8,19)]
+    [InlineData("acts","discount_percent","float","float",8,8,53)]
+    [InlineData("acts","section_amounts_json","nvarchar(max)","nvarchar",-1,-1,0)]
+    [InlineData("acts","discount_override","bit","bit",1,1,1)]
+    [InlineData("acts","manual_total_cents","bigint","bigint",8,8,19)]
+    [InlineData("act_lines","work_price","float","float",8,8,53)]
+    [InlineData("act_lines","qty_formula","nvarchar(max)","nvarchar",-1,-1,0)]
+    [InlineData("objects","form","nvarchar(32)","nvarchar",64,64,0)]
+    [InlineData("attachments","role","nvarchar(32)","nvarchar",64,64,0)]
+    [InlineData("attachments","is_primary","bit","bit",1,1,1)]
+    public void ActualLegacyStorageShapeOnlyPermitsLosslessNonNullPreparation(string table,string name,
+        string sqlType,string nativeType,int sourceLength,int targetLength,int precision)
+    {
+        var key=$"[dbo].[{table}].[{name}]";
+        Assert.Equal(targetLength,SqlRuntimeSchemaPreparation.LegacyCanonicalLength(key,sqlType,nativeType,sourceLength,precision,0,true));
+        Assert.Equal(targetLength,SqlRuntimeSchemaPreparation.LegacyCanonicalLength(key,sqlType,nativeType,targetLength,precision,0,false));
+        Assert.Null(SqlRuntimeSchemaPreparation.LegacyCanonicalLength(key,sqlType,nativeType,sourceLength+1,precision,0,true));
+        Assert.Null(SqlRuntimeSchemaPreparation.LegacyCanonicalLength(key,sqlType,nativeType,sourceLength,precision+1,0,true));
+        Assert.Null(SqlRuntimeSchemaPreparation.LegacyCanonicalLength(key,sqlType,nativeType,sourceLength,precision,1,true));
+        Assert.Null(SqlRuntimeSchemaPreparation.LegacyCanonicalLength(key+"x",sqlType,nativeType,sourceLength,precision,0,true));
+        var collation=nativeType=="nvarchar"?"Latin1_General_100_BIN2":null;
+        var c=new SqlWriteSchemaReview.Column(table,name,nativeType,targetLength,precision,0,false,false,false,collation,true);
+        var sql=SqlRuntimeSchemaPreparation.AlterSql(c,"DF_original","((0))");
+        Assert.True(sql.IndexOf(" IS NULL",StringComparison.Ordinal)<sql.IndexOf("DROP CONSTRAINT",StringComparison.Ordinal));
+        Assert.Contains("THROW 51006",sql);
+        Assert.Contains("NOT NULL;",sql);
+        Assert.Contains("ADD CONSTRAINT [DF_original] DEFAULT ((0))",sql);
+        Assert.DoesNotContain("UPDATE ",sql);
+        if(collation is not null)Assert.Contains(" COLLATE "+collation,sql);
+        Assert.Throws<InvalidOperationException>(()=>SqlRuntimeSchemaPreparation.AlterSql(c with {Nullable=true},"DF_original","((0))"));
+        Assert.Throws<InvalidOperationException>(()=>SqlRuntimeSchemaPreparation.AlterSql(c,null,null));
+    }
+
 }

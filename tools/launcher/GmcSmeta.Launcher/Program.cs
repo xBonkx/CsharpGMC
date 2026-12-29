@@ -6,12 +6,12 @@ using GmcSmeta.Core;
 // Invalid or mixed arguments cannot fall through to a real application launch.
 if (args.Any(a => a.StartsWith(OfficeRuntimePackageCheck.Switch, StringComparison.OrdinalIgnoreCase)))
 {
-    if (args is not [OfficeRuntimePackageCheck.Switch, var packageDirectory])
+    if (args is not [OfficeRuntimePackageCheck.Switch, var packageDirectory, var bindingSha256])
     {
         Environment.ExitCode = 2;
         return;
     }
-    Environment.ExitCode = OfficeRuntimePackageCheck.Run(packageDirectory);
+    Environment.ExitCode = OfficeRuntimePackageCheck.Run(packageDirectory,bindingSha256);
     return;
 }
 // The test executable must never fall through into the ordinary launcher.

@@ -31,6 +31,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Fixture git add failed.' }
     $initial = Fingerprint
     Check ($initial -match '^[0-9a-f]{64}$' -and $initial -eq (Fingerprint)) 'deterministic fingerprint'
+    $bound = & $hashTool -RepositoryRoot $fixtureRoot -OfficeBindingSha256 ('a' * 64)
+    $other = & $hashTool -RepositoryRoot $fixtureRoot -OfficeBindingSha256 ('b' * 64)
+    Check ($bound -ne $initial -and $bound -ne $other) 'changed approved binding changes launcher fingerprint'
     Put 'RELEASE_VERSION' 'v99.0.0'
     Check ($initial -eq (Fingerprint)) 'application version does not force launcher download'
     Put 'tools/launcher/GmcSmeta.Launcher/Program.cs' "class Launcher { }`r`n"

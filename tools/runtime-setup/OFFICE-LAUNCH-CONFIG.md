@@ -33,6 +33,18 @@ integer contract generation (`1` or `2`). The format is the existing
 `ContractVersion` JSON. Provision that file once in each intended ordinary
 installation root using local ACLs; never infer or autodetect a production
 target, silently downgrade to legacy, or distribute administrator credentials.
+For the explicitly approved actual office target, after S-01 has been installed
+and verified, `--office-client-access-status <approved-office.json>` checks the
+exact server, database GUID, deployment, epoch, contract generation and mapped
+Windows principal/SID. `--prepare-office-client-access <approved-office.json>`
+requires the separately approved operation and verified backup; it creates or
+repairs only the existing S-01 access module and the exact approved membership.
+It refuses conflicting objects, extra members, explicit DENY, unknown COMMIT and
+unverified runtime installations. `--export-office-launch-config <approved-office.json> <absolute local runtime-launch.json>`
+then exports a password-free verified binding once, without overwriting.
+The ordinary application can request missing approved role grants at startup;
+it never promotes the employee to administrator or installs the protocol.
+
 A remote rollout and any database changes are a separate authorization and
 acceptance step. Contract version 2 does not by itself prove durable GUID write
 readiness.

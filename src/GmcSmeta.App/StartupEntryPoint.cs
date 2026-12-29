@@ -52,10 +52,18 @@ internal static class StartupEntryPoint
             // Never use inherited legacy connection settings for a released S-01 app.
             if (!demo && TryReadOfficeReleaseProfile(args, localData) is { } profile)
             {
+                // The old application may already have closed for a background
+                // updater restart. Wait for that exact process before any SQL
+                // admission; no inherited legacy connection or retry is used.
+                if (!UpdateRestartCoordinator.WaitForPreviousProcess(args))
+                    throw new InvalidOperationException("Предыдущий процесс не завершился. Откройте программу с ярлыка после его закрытия.");
                 profile.ApplyEnvironment((key, value) => Environment.SetEnvironmentVariable(key, value));
-                if (!SqlRuntimeAdmission.TryParse(profile.Arguments, out var deployment, out var epoch, out var version))
+                var runtimeArgs = profile.Arguments;
+                if (!SqlRuntimeAdmission.TryParse(runtimeArgs, out var deployment, out var epoch, out var version))
                     throw new InvalidOperationException("Некорректная настройка запуска S-01.");
-                return RunRuntimeApplication(deployment!, epoch, version, profile.Arguments);
+                // The owned shell intentionally starts at its admitted home;
+                // the old optional --open ID is not a trusted navigation lease.
+                return RunRuntimeApplication(deployment!, epoch, version, runtimeArgs, args);
             }
             DemoMode.RequireNotOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory);
             DemoMode.RequireExplicitLaunch(args, localData, Environment.ProcessPath);
@@ -110,7 +118,7 @@ internal static class StartupEntryPoint
 #endif
         if (!required) return null;
         const string message = "Для рабочей версии S-01 нужна одобренная настройка runtime-launch.json в рабочем лаунчере. Старый режим не запущен.";
-        if (args.Length != 0 || string.IsNullOrWhiteSpace(localData))
+        if (!OfficeRuntimeLaunchProfile.IsOfficeTransitionArguments(args) || string.IsNullOrWhiteSpace(localData))
             throw new InvalidOperationException(message);
         var office = Path.Combine(Path.GetFullPath(localData), "GMC-Smeta-Office");
         var apps = Path.Combine(office, "apps");
@@ -187,7 +195,8 @@ internal static class StartupEntryPoint
         }
     }
 
-    private static int RunRuntimeApplication(string deployment, Guid epoch,int contractVersion, string[]? officeLaunchArgs = null)
+    private static int RunRuntimeApplication(string deployment, Guid epoch,int contractVersion,
+        string[]? officeLaunchArgs = null, string[]? officeInvocationArgs = null)
     {
         try
         {
@@ -196,7 +205,7 @@ internal static class StartupEntryPoint
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease
                 .ReadForRuntimeAsync(connectionString, deployment, epoch, timeout.Token,contractVersion).GetAwaiter().GetResult();
-            return RunApplication(lease, officeLaunchArgs);
+            return RunApplication(lease, officeLaunchArgs, officeInvocationArgs);
         }
         catch (SqlRuntimeClientAccess.AccessException)
         {
@@ -217,7 +226,8 @@ internal static class StartupEntryPoint
 
     // Do not touch StartupTrace before the isolated profile has removed inherited trace paths.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int RunApplication(SqlWorkspaceStartupAdmission.OwnedStartupLease? lease = null, string[]? officeLaunchArgs = null)
+    private static int RunApplication(SqlWorkspaceStartupAdmission.OwnedStartupLease? lease = null,
+        string[]? officeLaunchArgs = null, string[]? officeInvocationArgs = null)
     {
         using var startupEvidence = WpfStartupEvidence.Begin();
         StartupTrace.Mark("app_process_entry");
@@ -226,7 +236,7 @@ internal static class StartupEntryPoint
         using (StartupTrace.Measure("app_application_ctor"))
         {
             if (lease is null) app = new App();
-            else app = new App(lease, officeLaunchArgs);
+            else app = new App(lease, officeLaunchArgs, officeInvocationArgs);
         }
         StartupTrace.Mark("app_application_ctor_end");
         StartupTrace.Mark("app_application_initialize_begin");
