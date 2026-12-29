@@ -239,6 +239,56 @@ public sealed class SqlMaterialsPlannedPurchaseTests
     }
 
     [Fact]
+    public void LinkedCostPlanRequiresOneExactRestCopyAndNativeEmptyFactAndSupplier()
+    {
+        var (original,row)=Original(71,null,2d);
+        row=row with {Quantity=SqlWriteValue.From(1d)};
+        var cells=original.Graph.Cells.ToDictionary();
+        void Set(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=SqlWriteValue.From(value);
+        const SqlWriteEntity Pn=SqlWriteEntity.Position,S=SqlWriteEntity.System,C=SqlWriteEntity.Contract;
+        Set(Pn,3,"qty",1d);Set(S,2,"stage_sys_src",null);
+        Set(C,1,"smr_mode","sum");Set(C,1,"stage_rest",false);
+        Set(C,4,"object_id",9L);Set(C,4,"kind","kp");Set(C,4,"stage_of",1L);
+        Set(C,4,"stage_rest",true);Set(C,4,"stage_sum",null);Set(C,4,"locked",false);
+        Set(C,5,"object_id",9L);Set(C,5,"kind","kp");Set(C,5,"stage_of",1L);
+        Set(C,5,"stage_rest",false);Set(C,5,"stage_sum",5d);Set(C,5,"locked",true);
+        Set(S,6,"contract_id",4L);Set(S,6,"stage_sys_src",2L);
+        Set(Pn,7,"system_id",6L);Set(Pn,7,"parent_id",null);Set(Pn,7,"stage_src",3L);
+        Set(Pn,7,"out_of_kp",false);Set(Pn,7,"price",9d);
+        Set(SqlWriteEntity.Object,9,"archived",false);
+        var graph=original with {Graph=new(1,cells)};
+        Assert.False(SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(graph,row));
+        Assert.True(SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(graph,row));
+        Assert.True(SqlFinancialGraphCommand.SummaryPlanSelection(graph,1000,default)(row));
+        Assert.False(SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(graph with {EstimateCells=true},row));
+        Assert.False(SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(graph,row with {Fact=SqlWriteValue.From(0d)}));
+        var shown=new CostSummaryRow(3,2,"Example","pcs",1m,"",2m,9m,0m,0m,false,false,false,false,
+            2m,9m,null,null,false,2m,false,false){ProcurementIdentityKnown=true,NativeProcurementId=71};
+        shown.CaptureNativeSaleInputs(1d,9d);shown.CaptureNativeCostInputs(2d,null,null,null,true,null);
+        Assert.True(SqlFinancialGraphCommand.MatchesLinkedPlanNative(row,71,shown.NativeReadValues,shown.NativeCostValues));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPlanNative(row,72,shown.NativeReadValues,shown.NativeCostValues));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPlanNative(row,71,shown.NativeReadValues,
+            NativeCostInputs.Read(2d,null,null,null,true,88)));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPlanNative(row,71,shown.NativeReadValues,
+            NativeCostInputs.Read(2d,null,null,0d,true,null)));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPlanNative(row,71,shown.NativeReadValues,
+            NativeCostInputs.Read(Math.BitIncrement(2d),null,null,null,true,null)));
+        Assert.Same(row,SqlMaterialMarkupOriginal.BindSummaryPlans(graph,[shown],[row],default)![3]);
+        Assert.Empty(SqlMaterialMarkupOriginal.BindSummaryPlans(graph,[shown with {ProcurementIdentityKnown=false}],[row],default)!);
+        SqlFinancialGraphOriginal Changed(SqlWriteTarget target,object? value)
+        {
+            var modified=cells.ToDictionary();modified[target]=SqlWriteValue.From(value);
+            return graph with {Graph=new(1,modified)};
+        }
+        foreach(var changed in new[]{Changed(new(Pn,8,"stage_src"),3L),Changed(new(Pn,8,"parent_id"),7L),
+            Changed(new(SqlWriteEntity.ActLine,1,"position_id"),7L),Changed(new(C,4,"locked"),true),
+            Changed(new(S,6,"stage_sys_src"),100L),Changed(new(Pn,7,"price"),99d)})
+            Assert.False(SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(changed,row));
+        // A selected linked plan cannot fall through to the generic graph writer.
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(graph,row,"3",Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
     public void MissingDifferentOrUnexpectedProcurementOriginalReturnsToWholeKeyedRead()
     {
         var row = Original(null, null, Math.BitIncrement(2d)).Row;

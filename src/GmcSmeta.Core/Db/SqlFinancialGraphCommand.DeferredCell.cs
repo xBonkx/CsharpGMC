@@ -39,19 +39,20 @@ internal sealed partial class SqlFinancialGraphCommand
         internal EstimateDocument Document {get;}
         internal EstimateRow Row {get;}
         internal long PriorRoot {get;}
+        internal string Field {get;}
         internal long? Copy {get;}
         private readonly IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> raw;
         private readonly LinkedLiteralPriceSeries? fixedPrice;
         internal bool FixedRootOnly=>fixedPrice is not null;
 
         private DeferredFullGraphCell(SqlFinancialGraphOriginal original,EstimateDocument document,EstimateRow row,
-            long priorRoot,long? copy,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> raw,LinkedLiteralPriceSeries? fixedPrice=null)
-            =>(Original,Document,Row,PriorRoot,Copy,this.raw,this.fixedPrice)=(original,document,row,priorRoot,copy,raw,fixedPrice);
+            long priorRoot,long? copy,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> raw,LinkedLiteralPriceSeries? fixedPrice=null,string field="price")
+            =>(Original,Document,Row,PriorRoot,Copy,this.raw,this.fixedPrice,Field)=(original,document,row,priorRoot,copy,raw,fixedPrice,field);
 
-        internal static DeferredFullGraphCell? Capture(SqlFinancialGraphOriginal original,EstimateDocument document,EstimateRow row,long priorRoot)
+        internal static DeferredFullGraphCell? Capture(SqlFinancialGraphOriginal original,EstimateDocument document,EstimateRow row,long priorRoot,string field="price")
         {
             var owner=original.Identity;var graph=original.Graph;
-            if(!original.EstimateCells||original.SummaryLink is not null||original.HistoricalSale is not null||
+            if(field is not ("price" or "purchase_price")||!original.EstimateCells||original.SummaryLink is not null||original.HistoricalSale is not null||
                 owner is not {Schema32Fixture:true,Kind:"kp",CompanyId:>0,AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,AnnexNumber:""}||
                 graph.OwnerId!=owner.ContractId||!graph.HasOtherContract||document.ContractId!=owner.ContractId||
                 document is not {MoneyFromStages:true,SmrMode:"sum",Locked:false}||document.Form!=owner.Form||
@@ -62,7 +63,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 topology.Parents.Contains(row.Id)||topology.Parents.Contains(copy)||
                 topology.ActPositions.Contains(row.Id)||topology.ActPositions.Contains(copy)||
                 topology.ProtectedOwners.Contains(owner.ContractId)||
-                !SupportsCell(original,row.Id,"price")||graph.CaptureDeferredPositionPair(row.Id,copy) is not {} raw)return null;
+                !SupportsCell(original,row.Id,field)||graph.CaptureDeferredPositionPair(row.Id,copy) is not {} raw)return null;
             SqlWriteValue? V(SqlWriteEntity e,long id,string f)=>graph.Cells.GetValueOrDefault(new(e,id,f));
             bool Is(SqlWriteEntity e,long id,string f,object? value)=>V(e,id,f)?.MatchesNative(value)==true;
             const SqlWriteEntity P=SqlWriteEntity.Position,S=SqlWriteEntity.System,C=SqlWriteEntity.Contract;
@@ -78,8 +79,9 @@ internal sealed partial class SqlFinancialGraphCommand
                 V(P,copy,"price") is not {Value:double copyPrice}||copyPrice!=old||
                 V(P,row.Id,"qty") is not {} qty||row.NativeReadValues is not {} native||
                 !native.MatchesSaleBefore("price",oldPrice)||!native.MatchesSaleBefore("qty",qty)||
-                Money.FromDouble(old)!=row.Price||row.Amount!=Money.Amount(row.Qty,row.Price))return null;
-            return new(original,document,row,priorRoot,copy,raw);
+                Money.FromDouble(old)!=row.Price||row.Amount!=Money.Amount(row.Qty,row.Price)||
+                field=="purchase_price" && (V(P,row.Id,field) is not {Value:double purchase} || !double.IsFinite(purchase) || Money.FromDouble(purchase)!=row.PurchasePrice))return null;
+            return new(original,document,row,priorRoot,copy,raw,field:field);
         }
 
         // The existing addressed price series owns this root and exact fixed
@@ -108,21 +110,21 @@ internal sealed partial class SqlFinancialGraphCommand
                 NumberText.FormulaText(input) is not null)return null;
             try
             {
-                var target=new SqlWriteTarget(SqlWriteEntity.Position,Row.Id,"price");
+                var target=new SqlWriteTarget(SqlWriteEntity.Position,Row.Id,Field);
                 var map=new SqlWriteTarget(SqlWriteEntity.Position,Row.Id,"formulas");
                 var old=raw[target];var oldMap=raw[map];
-                if(SqlFormulaKeyEvidence.Read(oldMap,"price").Value is not null)return null;
-                var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,oldMap,input,"price");
+                if(SqlFormulaKeyEvidence.Read(oldMap,Field).Value is not null)return null;
+                var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,oldMap,input,Field);
                 if(next.Price.Value is not double price||!double.IsFinite(price)||price<0||
-                    old.Equals(next.Price)||SqlFormulaKeyEvidence.Read(next.Formulas,"price").Value is not null)return null;
-                _=Money.Amount(Row.Qty,Money.FromDouble(price));
+                    old.Equals(next.Price)||SqlFormulaKeyEvidence.Read(next.Formulas,Field).Value is not null)return null;
+                if(Field=="price")_=Money.Amount(Row.Qty,Money.FromDouble(price));
                 var change=new SqlWriteChange(target,old,next.Price);
                 SqlWriteChange? copy=null;
                 if(fixedPrice is not null)
                 {
                     if(!fixedPrice.TryLiteral(Original,Document,Row,input,out var checkedChange) || checkedChange!=change)return null;
                 }
-                else
+                else if(Field=="price")
                 {
                     if(Copy is not long child)return null;
                     var copyTarget=new SqlWriteTarget(SqlWriteEntity.Position,child,"price");
@@ -149,14 +151,23 @@ internal sealed partial class SqlFinancialGraphCommand
             internal bool MatchesRebase(SqlFinancialGraphOriginal current,EstimateDocument document,EstimateRow row,SqlWriteAppliedChange prior)
             {
                 var offer=Offer;
+                return prior.Target==new SqlWriteTarget(SqlWriteEntity.Position,offer.PriorRoot,"qty")&&
+                    SqlLinkedFinancialGraph.IsExactCellChange(offer.Original.Graph,current.Graph,new(prior.Target,prior.Before,prior.After))&&
+                    MatchesUnchangedTarget(current,document,row);
+            }
+
+            // Use only after the caller has proved each predecessor's actual
+            // own receipt and exact authoritative publication. Still pin every
+            // physical root/copy operand and the original displayed identity.
+            internal bool MatchesUnchangedTarget(SqlFinancialGraphOriginal current,EstimateDocument document,EstimateRow row)
+            {
+                var offer=Offer;
                 return current.Identity==offer.Original.Identity&&current.FixtureNonce==offer.Original.FixtureNonce&&
                     current.EstimateCells&&current.SummaryLink is null&&document.ContractId==offer.Document.ContractId&&
                     document is {MoneyFromStages:true,SmrMode:"sum",Locked:false}&&row.Id==offer.Row.Id&&
                     row.SystemId==offer.Row.SystemId&&row.Name==offer.Row.Name&&row.Unit==offer.Row.Unit&&
-                    row.Qty==offer.Row.Qty&&row.Price==offer.Row.Price&&
+                    row.Qty==offer.Row.Qty&&row.Price==offer.Row.Price&&row.PurchasePrice==offer.Row.PurchasePrice&&
                     row.NativeReadValues==offer.Row.NativeReadValues&&
-                    prior.Target==new SqlWriteTarget(SqlWriteEntity.Position,offer.PriorRoot,"qty")&&
-                    SqlLinkedFinancialGraph.IsExactCellChange(offer.Original.Graph,current.Graph,new(prior.Target,prior.Before,prior.After))&&
                     offer.raw.All(p=>current.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value));
             }
 
@@ -174,9 +185,31 @@ internal sealed partial class SqlFinancialGraphCommand
                     ? copy is null && command.addressedLinkedSale is {FixedOnly:true} addressed && addressed.Position==Offer.Row.Id &&
                         command.priceSeries is {IsAddressedOnly:true} && command.priceSeriesRoots is {Count:1} roots &&
                         roots.Contains(Offer.Row.Id) && command.Intent.Changes.Count==2
-                    : command.fullCellSelection is {Field:"price",Positions:[var id]} && id==Offer.Row.Id &&
-                        !command.IsAddressedLinkedSale && command.Intent.Changes.Count==3 && copy is {} linkedCopy &&
-                        command.Intent.Changes.Contains(linkedCopy));
+                    : Offer.Field=="purchase_price" ? copy is null && command.IsAddressedRestCopyPurchase && command.Intent.Changes.Count==2 &&
+                        command.restCopySale is {} purchase && purchase.Root==Offer.Row.Id && purchase.Copy==Offer.Copy
+                    : !command.IsAddressedLinkedSale && command.Intent.Changes.Count==3 && copy is {} linkedCopy &&
+                        command.Intent.Changes.Contains(linkedCopy) &&
+                        (command.restCopySale is {} rest && rest.Root==Offer.Row.Id && rest.Copy==Offer.Copy ||
+                         command.fullCellSelection is {Field:"price",Positions:[var id]} && id==Offer.Row.Id));
+
+            internal SqlFinancialGraphCommand? TryPrepareAddressedRestCopy(Microsoft.Data.SqlClient.SqlConnection conn,
+                Microsoft.Data.SqlClient.SqlTransaction tx,SqlFinancialGraphOriginal current,Guid operation,Guid session,CancellationToken token,bool diagnosticStrict=false)
+            {
+                if(Offer.FixedRootOnly||Offer.Copy is not long child||Offer.Field=="price" && copy is null)return null;
+                // The exact A publication and unchanged B have already been
+                // proved by MatchesRebase. No new editor authority is granted.
+                try
+                {
+                    var proof=AddressedRestCopySale.Capture(conn,tx,current,Offer.Row.Id,child,token,field:Offer.Field);
+                    if(proof is null)return null;
+                    var command=CreateCellsCore(current,Offer.Field,new Dictionary<long,string>{{Offer.Row.Id,Input}},
+                        operation,session,nullActPriceIsZero:true,restCopySale:proof);
+                    return MatchesPrepared(current,command)?command:null;
+                }
+                catch(Exception ex) when(!diagnosticStrict && !token.IsCancellationRequested && ex is SqlWriteDependencyException or
+                    Microsoft.Data.SqlClient.SqlException or InvalidDataException or ArgumentException or OverflowException)
+                {return null;} // Existing full guard remains the fallback.
+            }
         }
     }
 }

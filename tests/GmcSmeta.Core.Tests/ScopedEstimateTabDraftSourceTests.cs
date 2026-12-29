@@ -126,12 +126,76 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ReferenceEquals(grid, SourceGrid())",h);
         Assert.Contains("ReferenceEquals(actEditor, ContractActsControl?.ActiveActTabEditor)",h);
         Assert.Contains("CancelEstimateTabDraft(Owner) : GridEditInteraction.TryCancelTabEditor(grid, Owner)",h);
-        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :",h);
+        Assert.Contains("HasScopedCloseBarrier && !CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)) && (target == ContractActsTab ? PendingContractActsNote is null :",h);
         Assert.Contains("!(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered))",h);
         Assert.Contains("(NavigableCellTab is null && CompanySummaryDisplayFor(CompanySummaryMode(target)) is null &&",h);
         Assert.Contains("|| _coveredContractActs is not null))",h);
         Assert.Contains("!CanNavigateFinancialRootPassive(PassiveFinancialMode(target))",h);
         Assert.Contains("HasDetachedActTabWrite == true",h);
+    }
+
+    [Fact]
+    public void LinkedDeferredWarmMoveKeepsExactOwnerAndOnlyProjectedMoneyAuthority()
+    {
+        var shell=Read("EstimateView.xaml.cs");
+        var route=Read("EstimateView.DeferredLinkedNavigation.cs");
+        var drain=Read("EstimateView.DeferredFinancialCell.cs");
+        Assert.Contains("DeferredFinancialPending && !CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target))",shell);
+        foreach(var fence in new[]{"mode is (\"materials\" or \"summary\")&&_isKp&&_visibleEstimateMode==\"estimate\"", "_deferredFinancialReadback is null&&_deferredFinancialDrain is null",
+            "Running:true,LinkedQuantities:{},DeferredFinancial:{} origin", "ScopedCellBurstCurrent(burst)&&_scopedConfirmedReadback is null",
+            "costCursor.IsSameCompletedCheckpoint(cursor)", "cost.Original.Identity==parent.Original.Identity",
+            "ReferenceEquals(costCursor,_materialsFeedBasis)", "!HasGridEdit(MaterialsGrid)&&_materialsSalePreviews.Count==0",
+            "GridEditInteraction.EditingCellContent(EstimateGrid) is null", "DeferredNavigationOriginCurrent(nav)&&nav.Visits.Current",
+            "!ShowFinancialRootPassiveCover(panel)", "RetainingAcceptedCellTab=true", "_visibleEstimateMode=mode",
+            "!DeferredFinancialPending", "ReferenceEquals(cursor,_scopedCursor)", "MaterialsPreparedCurrent&&_scopedMaterialsCursor?.IsSameCompletedCheckpoint(cursor)==true"})
+            Assert.Contains(fence,route);
+        Assert.Contains("if(!DeferredOriginVisitCurrent(tail))",drain);
+        Assert.Contains("DeferredWriterRowCurrent(entry.Burst,row)",drain);
+        Assert.Contains("reservation.MatchesUnchangedTarget(basis.Original,doc,row.Source)",drain);
+        Assert.Contains("DeferredWriterParentCurrent(entry.Burst)",drain);
+        Assert.DoesNotContain("TryQueueMaterialsFinancialRoot",route); // never a second native writer
+        foreach(var fence in new[]{"DeferredLinkedNavigationCovered(nav.Mode)||nav.Active", "ReferenceEquals(nav.Cost,_scopedMaterialsFinancial)",
+            "ReferenceEquals(nav.Rows,MaterialsGrid?.ItemsSource)", "raw.MatchesSaleBefore(change.Target.Field,change.Expected)",
+            "SupplierKnown:true,SupplierId:null", "ProjectFinancialRootMaterialMoney([change],change.Target.Field,source,row)",
+            "_materialsKpCounts is {ExactDeltaSafe:true}", "exactOnly:true", "prepared.Any(p=>p is null)",
+            "field is not (\"price\" or \"purchase_price\")", "TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)", "!costs.MatchesBefore(field,before)",
+            "ReserveDeferredFinancialCell(draft.Parent,input,Owner", "linkedCost:true,linkedCostPaint:Paint", "ShowFinancialRootPassiveCover(MaterialsPanel)",
+            "paint.Release(PendingCellOutcome.Rejected)", "ResetMaterialsAggregate(restoreTiles:true)"})
+            Assert.Contains(fence,route);
+        Assert.Contains("SealDeferredLinkedMaterials();",shell);
+        var summary=Read("EstimateView.DeferredLinkedSummary.cs");
+        foreach(var fence in new[]{"ReferenceEquals(_scopedSummaryOwner,cursor)","ReferenceEquals(costCursor,_summaryFeedBasis)",
+            "SummaryDisplayOwnerCurrent", "ReferenceEquals(baseline.AmountSnapshot.Data,data)","_summaryMode==\"kp\"&&_summarySort==\"kp\"&&ScopedSummaryUnfiltered",
+            "ReferenceEquals(client.Basis,f.OpeningClient)","ReferenceEquals(f.Baseline,_summaryAggregateBaseline)","SummaryOptionsStillCurrent(f.Options)",
+            "f.Paints.All(p=>GridSelectionScope.IsCurrentRow(SummaryGrid,p.Key)&&p.Key.OwnsCrossFinancialMoney(p.Value))",
+            "f.Scopes.Values.All(s=>CrossSummaryHeaderCurrent(s,SummaryGrid))","native.NativeSaleValues is not {} raw||!raw.MatchesSaleBefore(change.Target.Field,change.Expected)",
+            "SupplierKnown:true,SupplierId:null","!costs.MatchesBefore(change.Target.Field,change.Expected)","client.MatchesRow(opening,displayOnly:true)",
+            "client.TryProjectLiteral(change", "projected.Native is null", "client.TryAdvance", "DocumentTotals=client.Document",
+            "PrepareCrossSummarySparse(f.Image.Projection,next,scope", "PublishCrossSummaryMoney(step.Image.Projection,step.Image.Missing,step.Image.Labels,step.Client.Document,Owner)",
+            "TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)","ReserveDeferredFinancialCell(draft.Parent,input,Owner", "linkedCost:true,linkedCostPaint:Paint",
+            "ShowFinancialRootPassiveCover(SummaryPanel)","p.Key.OwnsCrossFinancialMoney(p.Value)","ClearSummaryAggregateLabels()"})
+            Assert.Contains(fence,summary);
+        Assert.DoesNotContain("TryQueueSummaryFinancialRoot",summary);
+        foreach(var fence in new[]{"CanMoveDeferredLinkedCost(mode)||", "_deferredLinkedNavigation is {Active:true} nav&&nav.Mode!=mode",
+            "ReferenceEquals(origin,nav.Origin)", "DeferredMaterialsActiveCurrent(nav)&&GridEditInteraction.EditingCellContent(MaterialsGrid) is null",
+            "DeferredSummaryActiveCurrent(nav)&&GridEditInteraction.EditingCellContent(SummaryGrid) is null",
+            "nav.Visits.Begin(from,mode,()=>DeferredNavigationOriginCurrent(nav))", "SealDeferredLinkedMaterials();",
+            "ShowFinancialRootPassiveCover(panel)", "nav.Mode=mode;nav.Data=null;nav.Cost=null;nav.Rows=null;nav.Summary=null",
+            "if(mode==\"materials\")TryExposeDeferredMaterials(nav);else TryExposeDeferredSummary(nav);"})
+            Assert.Contains(fence,route);
+        Assert.Contains("(!items.IsEditingItem||DeferredLinkedIdleRow(grid,items.CurrentEditItem))",shell);
+        foreach(var fence in new[]{"CanReturnDeferredLinkedParent(mode)||CanMoveDeferredLinkedCost(mode)",
+            "Mode:\"materials\" or \"summary\",Active:false,ReturnFromVisit:null", "DeferredLinkedNavigationCovered(nav.Mode)",
+            "ReferenceEquals(drain.Origin,nav.Origin)", "DeferredDrainAdmissionCurrent(drain,parent)", "!_estimateReadbackPublicationPending&&!_estimateProjectionPublishing",
+            "nav.Visits.Begin(nav.Mode,\"estimate\",()=>DeferredNavigationOriginCurrent(nav))", "nav.ReturnFromVisit=_scopedEstimateVisit",
+            "DeferredLinkedNavigationCurrent(burst)&&ReferenceEquals(nav.Origin.Burst,burst)", "TotalsFooterPanel.Visibility=Visibility.Collapsed"})
+            Assert.Contains(fence,route);
+        Assert.Contains("DeferredWriterVisitCurrent(tail.Burst,visit)",drain);
+        Assert.Contains("DeferredWriterVisitCurrent(entry.Burst,visit)",drain);
+        var writer=Read("EstimateView.FinancialGraph.cs");
+        Assert.Contains("visit == _scopedEstimateVisit || deferred is not null&&OwnsDeferredFinancialDrain(deferred)",writer);
+        Assert.Contains("_deferredFinancialDrain is {} drain&&DeferredWriterVisitCurrent(drain.Origin.Burst,visit)",writer);
+        Assert.Contains("if (_visibleEstimateMode == \"summary\" && !DeferredLinkedNavigationCovered(\"summary\"))",shell);
     }
 
     [Theory]
@@ -757,7 +821,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "_scopedStageReadbacks.Count == 0", "_scopedConfirmedReadback is null", "_scopedUnresolved is null", "!_serverConflict",
             "_saveError is null", "_scopedQueue is { Blocked: false }", "(burst.Running || _saveAwaitingReadback)" })
             Assert.Contains(fence, proof);
-        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :",src);
+        Assert.Contains("HasScopedCloseBarrier && !CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)) && (target == ContractActsTab ? PendingContractActsNote is null :",src);
         Assert.Contains("!(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered))",src);
         var note=src.Split("private AcceptedCellTab? PendingContractActsNote =>")[1].Split("private bool CoveredContractActsCurrent")[0];
         foreach(var fence in new[]{"_isContract && _visibleEstimateMode==\"estimate\" && _activeContractWorkspace==\"estimate\"",

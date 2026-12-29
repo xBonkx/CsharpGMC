@@ -56,6 +56,79 @@ public sealed class ScopedSummaryNativeOwnershipTests
         Assert.Equal(before,cells.Count); Assert.False(cells.ContainsKey((6,"work_cost"))); Assert.Equal(0,cells.Enumerations);
     }
 
+    private static SqlSectionIdentity Company(Guid epoch)=>new(1,2,epoch,"kp","kp",2,null,null,"",null,null,null,false,true);
+    private static SqlPurchasePriceOriginal CompanyOriginal(SqlSectionIdentity owner,long id,SqlPositionNumericField field,double? number)
+    {
+        var original=Original(owner.ContractId,id,owner.ProtocolEpoch,field,number);
+        return new(original.Identity.WithNumericOwner(owner),original.Price,original.Formulas,field);
+    }
+
+    [Theory]
+    [InlineData(257)]
+    [InlineData(422)]
+    [InlineData(1024)]
+    public void CompanyMissingWorkLargePacketPreservesCompleteNativePairsWithoutWideningSupplierMerge(int count)
+    {
+        var owner=Company(Guid.NewGuid());var cells=new Counted();
+        var targets=Enumerable.Range(1,count).Select(i=>(owner.ContractId,(long)i)).ToArray();
+        var native=targets.SelectMany(t=>new[]{CompanyOriginal(owner,t.Item2,SqlPositionNumericField.WorkCost,Math.BitIncrement(12d)),
+            CompanyOriginal(owner,t.Item2,SqlPositionNumericField.WorkSell,null)}).ToArray();
+        SqlServerCostSummary.AppendCompanyMissingWorkNumbers(cells,native,targets,owner,default);
+        Assert.Equal(0,cells.Enumerations);Assert.Equal(count*2,cells.Count);
+        foreach(var t in targets)
+        {
+            Assert.Equal(owner,cells[(t.Item2,"work_cost")].Identity.NumericOwner);
+            Assert.Equal(Math.BitIncrement(12d),cells[(t.Item2,"work_cost")].Value.Value);
+            Assert.Null(cells[(t.Item2,"work_sell")].Value.Value);
+        }
+        var ordinary=new Counted();
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerCostSummary.AppendSupplierWorkNumbers(ordinary,native,owner.ContractId,owner.ProtocolEpoch,default));
+        Assert.Empty(ordinary);
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("wrong-owner")]
+    [InlineData("foreign-id")]
+    [InlineData("incomplete-pair")]
+    [InlineData("wrong-field")]
+    [InlineData("existing-collision")]
+    [InlineData("duplicate-target")]
+    [InlineData("over-budget")]
+    public void CompanyMissingWorkPacketRejectsWholeInvalidSuffixBeforePublishingAnyPair(string mode)
+    {
+        var owner=Company(Guid.NewGuid());var cells=new Counted();
+        var good=CompanyOriginal(owner,1,SqlPositionNumericField.WorkCost,1d);
+        var sell=CompanyOriginal(owner,1,SqlPositionNumericField.WorkSell,null);
+        var cost2=CompanyOriginal(owner,2,SqlPositionNumericField.WorkCost,2d);
+        var sell2=CompanyOriginal(owner,2,SqlPositionNumericField.WorkSell,null);
+        SqlPurchasePriceOriginal[] rows=[good,sell,cost2,sell2];
+        (long ContractId,long PositionId)[] targets=[(owner.ContractId,1),(owner.ContractId,2)];
+        switch(mode)
+        {
+            case "duplicate":rows[3]=cost2;break;
+            case "wrong-owner":rows[3]=Original(owner.ContractId,2,owner.ProtocolEpoch,SqlPositionNumericField.WorkSell,null);break;
+            case "foreign-id":rows[3]=CompanyOriginal(owner,3,SqlPositionNumericField.WorkSell,null);break;
+            case "incomplete-pair":rows=rows[..3];break;
+            case "wrong-field":rows[3]=CompanyOriginal(owner,2,SqlPositionNumericField.SalePrice,1d);break;
+            case "existing-collision":cells.Add((2,"work_sell"),SqlScopedNumericCell.From(sell2));break;
+            case "duplicate-target":targets=[(owner.ContractId,1),(owner.ContractId,1)];break;
+            case "over-budget":targets=Enumerable.Range(1,1025).Select(i=>(owner.ContractId,(long)i)).ToArray();break;
+        }
+        var before=cells.Count;
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerCostSummary.AppendCompanyMissingWorkNumbers(cells,rows,targets,owner,default));
+        Assert.Equal(before,cells.Count);Assert.False(cells.ContainsKey((1,"work_cost")));
+    }
+
+    [Fact]
+    public void CompanyPacketCanReturnOnlyProvedCompletePairsForEligibleTargets()
+    {
+        var owner=Company(Guid.NewGuid());var cells=new Counted();
+        SqlServerCostSummary.AppendCompanyMissingWorkNumbers(cells,[CompanyOriginal(owner,1,SqlPositionNumericField.WorkCost,null),
+            CompanyOriginal(owner,1,SqlPositionNumericField.WorkSell,0d)],[(owner.ContractId,1),(owner.ContractId,2)],owner,default);
+        Assert.Equal(2,cells.Count);Assert.False(cells.ContainsKey((2,"work_sell")));
+        Assert.Null(cells[(1,"work_cost")].Value.Value);Assert.Equal(0d,cells[(1,"work_sell")].Value.Value);
+    }
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

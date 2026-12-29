@@ -1689,9 +1689,12 @@ public partial class EstimateView
         }, token);
     }
 
-    private bool ScopedEstimateReady(EstimateDocument estimate) =>
+    private bool ScopedEstimateReady(EstimateDocument estimate) => ScopedEstimateReadyForDeferred(estimate,null);
+
+    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
         ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null &&
+        (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&
         _publishedEstimateRevision == _serverRevision &&
@@ -2279,7 +2282,23 @@ public partial class EstimateView
         void Append(List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> history)
         {
             history.Add((prepared, confirmed));
-            if (history.Count > UndoManager.MaxSteps) history.RemoveAt(0);
+            // Ordinary history keeps its existing 30-step limit. An actual
+            // linked literal burst may keep up to 100 *contiguous compact*
+            // steps (the anchor quantity plus 99 addressed sparse edges).
+            // Never extend a generic/full-graph or independent legal history.
+            static bool CompactLinked(ISqlWriteAdapter adapter)=>adapter is
+                SqlFinancialGraphCommand {IsCompactAddressedRestCopyHistory:true} or
+                SqlEstimateIdentityCommand {IsLinkedRestCopyQuantity:true};
+            int limit=UndoManager.MaxSteps;
+            if(history.Count>limit && CompactLinked(prepared.Adapter))
+            {
+                int suffix=0;
+                for(int i=history.Count-1;i>=0&&CompactLinked(history[i].Command.Adapter);i--)suffix++;
+                limit=Math.Max(limit,Math.Min(MaxLinkedLiteralBurstSteps,suffix));
+            }
+            while(history.Count>limit)history.RemoveAt(0);
+            while(history.Count>UndoManager.MaxSteps && history.Sum(step=>(long)step.Command.Intent.EncodedPayloadBytes+
+                256L*step.Command.ExecutionScope.Requests.Count)>SqlWriteBinaryCodec.MaxPayloadBytes)history.RemoveAt(0);
             // A large palette retains many immutable scope/intent objects.
             // Keep at least the latest step and a contiguous suffix, not
             // scattered history. Ordinary small history retains 30 steps.
@@ -2422,11 +2441,14 @@ public partial class EstimateView
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null,
-        Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null)
+        Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null)
     {
         var trace = IdentityQuantityTrace(prepared);
         using var submission = trace?.Phase("identity_qty_submit");
-        if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
+        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner) ||
+            deferredOwner is not null && (!OwnsDeferredFinancialDrain(deferredOwner)||prepared.Adapter is not SqlFinancialGraphCommand deferredGraph||
+                _scopedEstimateFinancial is not {} deferredBasis||!deferredOwner.MatchesPrepared(deferredBasis.Original,deferredGraph)) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
         {

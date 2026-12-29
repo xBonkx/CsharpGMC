@@ -22,7 +22,7 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static Func<SqlMaterialMarkupOriginal, bool> SummaryPlanSelection(SqlFinancialGraphOriginal graph,
         int count, CancellationToken token)
     {
-        if (count < 2) return row => SupportsMaterialsPlannedPurchase(graph, row);
+        if (count < 2) return row => SupportsMaterialsPlannedPurchase(graph, row) || SupportsLinkedMaterialsPlannedPurchase(graph,row,token);
         HashSet<long>? linked = null;
         bool Linked(long position)
         {
@@ -38,7 +38,7 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             return linked.Contains(position);
         }
-        return row => { token.ThrowIfCancellationRequested(); return SupportsMaterialsPlannedPurchase(graph, row, Linked); };
+        return row => { token.ThrowIfCancellationRequested(); return SupportsMaterialsPlannedPurchase(graph, row, Linked) || SupportsLinkedMaterialsPlannedPurchase(graph,row,token); };
     }
 
     private static bool SupportsMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph, SqlMaterialMarkupOriginal row,
@@ -66,6 +66,41 @@ internal sealed partial class SqlFinancialGraphCommand
             Match("system_id",plan.Identity.SystemId) && Match("name",plan.Identity.Name.Value) &&
             Match("unit",plan.Identity.Unit.Value) && Match("formulas",plan.Formulas.Value);
     }
+
+    // This only selects an idle linked literal candidate. The same native pair,
+    // complete incoming ranges and empty fact/supplier still require Capture.
+    internal static bool SupportsLinkedMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph,SqlMaterialMarkupOriginal row,
+        CancellationToken token=default)
+    {
+        if(graph.EstimateCells || !graph.Graph.HasOtherContract || graph is not {SummaryLink:null,HistoricalSale:null} ||
+            !SupportsMaterialsPlannedPurchaseCore(graph,row))return false;
+        var owner=graph.Identity;var id=row.PositionId;var topology=graph.Graph.LinkedTopology(token);
+        if(topology.Incoming(id) is not [var copy] || topology.Incoming(copy).Count!=0 ||
+            topology.Parents.Contains(id) || topology.Parents.Contains(copy) || topology.ActPositions.Contains(id) ||
+            topology.ActPositions.Contains(copy) || topology.ProtectedOwners.Contains(owner.ContractId) ||
+            topology.StageHeaders.Count is <1 or >64)return false;
+        SqlWriteValue? V(SqlWriteEntity e,long position,string field)=>graph.Graph.Cells.GetValueOrDefault(new(e,position,field));
+        bool Is(SqlWriteEntity e,long position,string field,object? value)=>V(e,position,field)?.MatchesNative(value)==true;
+        const SqlWriteEntity P=SqlWriteEntity.Position,S=SqlWriteEntity.System,C=SqlWriteEntity.Contract;
+        return V(P,id,"system_id")?.Value is long sy && V(P,copy,"system_id")?.Value is long cs && sy!=cs &&
+            V(S,cs,"contract_id")?.Value is long rest && rest!=owner.ContractId &&
+            Is(S,sy,"contract_id",owner.ContractId) && Is(S,sy,"stage_sys_src",null) && Is(S,cs,"stage_sys_src",sy) &&
+            Is(P,copy,"parent_id",null) && Is(P,copy,"stage_src",id) && Is(P,copy,"out_of_kp",false) &&
+            V(P,id,"price") is {Value:double amount} sale && amount>=0 && sale.Equals(V(P,copy,"price")) &&
+            Is(C,owner.ContractId,"smr_mode","sum") && Is(C,owner.ContractId,"stage_rest",false) &&
+            Is(C,rest,"object_id",owner.ObjectId) && Is(C,rest,"kind","kp") && Is(C,rest,"stage_of",owner.ContractId) &&
+            Is(C,rest,"stage_rest",true) && Is(C,rest,"stage_sum",null) && Is(C,rest,"locked",false) &&
+            Is(SqlWriteEntity.Object,owner.ObjectId,"archived",false) &&
+            topology.StageHeaders.Any(h=>h.Id==rest) && topology.StageHeaders.Any(h=>Is(C,h.Id,"stage_rest",false) &&
+                V(C,h.Id,"stage_sum")?.Value is double fixedSum && fixedSum>=0 && Is(C,h.Id,"locked",true));
+    }
+
+    internal static bool MatchesLinkedPlanNative(SqlMaterialMarkupOriginal row,long? procurement,
+        GmcSmeta.Core.Domain.Totals.NativeClientValues? sale,NativeCostInputs? costs) =>
+        row.ProcurementId is >0 && row.ProcurementId==procurement && row.Fact.Value is null &&
+        row.Quantity is {} qty && sale is {} raw && raw.MatchesSaleBefore("qty",qty) &&
+        raw.MatchesSaleBefore("price",row.Sale.Price) && costs is {SupplierKnown:true,SupplierId:null} native &&
+        native.MatchesBefore("purchase_price",row.Plan.Price) && native.MatchesBefore("cost_price",row.Fact);
 
     // This witness is only for the existing idle, full graph price writer.
     // It is not a plain scalar/series operand or a new route for child edits.

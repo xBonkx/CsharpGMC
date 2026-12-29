@@ -199,6 +199,7 @@ public partial class EstimateView
         internal SupplierNoteInput? SupplierNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
+        internal LinkedCostQuantityOffer? LinkedQuantity { get; init; }
         internal CostCurrentMaterialsQuantityRole? CostCurrentQuantity { get; init; }
         internal ScopedFinancialBasis? GroupFinancialBasis { get; init; }
         internal ScopedCells? GroupOriginals { get; init; }
@@ -375,7 +376,9 @@ public partial class EstimateView
             row.Plan != source.Plan || row.UnitCost != source.Plan || row.CostRaw != MaterialsPlanInput(source))
             return null;
         if(!source.IsAreaSummary)
-            return SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(financial.Original,original)
+            return SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(financial.Original,original) ||
+                SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(financial.Original,original) &&
+                SqlFinancialGraphCommand.MatchesLinkedPlanNative(original,source.NativeProcurementId,source.NativeReadValues,source.NativeCostValues)
                 ? (financial,snapshot,original,null):null;
         if(_scopedCellBurst is not null || _inputReadback is not null || _scopedWritePending || _scopedConfirmedReadback is not null ||
             _materialsMode!="kp" || !row.HasChildren || _estimate is not {Locked:false,MoneyFromStages:false} document ||
@@ -525,15 +528,29 @@ public partial class EstimateView
             }
             else pricePreview = BeginMaterialsSalePreview(editor, input);
             var position = editor.Ids[0];
-            var prepared = await Task.Run(() =>
+            var prepared = await Task.Run(async () =>
             {
-                var command = selected is {} exact
+                SqlFinancialGraphCommand? rest=null;
+                if(selected is null && plan is null && quantity is null && editor.Field=="price")
+                {
+                    rest=await TryPrepareRestCopyPriceAsync(editor.FinancialSale,editor.Cursor,editor.Nonce,connection,position,input,session);
+                    if(rest is not null)StartupTrace.Mark("materials_addressed_rest_copy_sale");
+                }
+                if(selected is null && quantity is null && plan is {Derived:null} linked &&
+                    SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(linked.Financial.Original,linked.Original))
+                {
+                    rest=await TryPrepareRestCopyPriceAsync(linked.Financial,editor.Cursor,editor.Nonce,connection,position,input,session,
+                        field:"purchase_price",costPlan:linked.Original);
+                    if(rest is null)throw new SqlWriteDependencyException("Linked Materials literal plan proof changed.");
+                    StartupTrace.Mark("materials_addressed_rest_copy_purchase");
+                }
+                var command = rest ?? (selected is {} exact
                     ? exact.Cost.FinancialRoots!.Prepare(exact.Cost.Original,exact.Ticket,Guid.NewGuid(),session)
                     : plan is { } purchase
                         ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(purchase.Financial.Original,
                             purchase.Original, input, Guid.NewGuid(), session, purchase.Derived)
                         : SqlFinancialGraphCommand.CreateCells(editor.FinancialSale!.Original, "price",
-                            new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
+                            new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session));
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             _scopedWritePending = false;
@@ -635,6 +652,7 @@ public partial class EstimateView
         }
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
+        if (inline && CaptureMaterialsLinkedQuantity(row,field,cursor) is not null) return [row.PositionId];
         if (inline && CostCurrentMaterialsQuantity(row,field,cursor) is not null) return [row.PositionId];
         if (inline && ScopedMaterialsCompanyQuantityBasis(row, field, cursor) is not null) return [row.PositionId];
         if (inline && ScopedMaterialsFinancialSale(row, field, cursor) is not null) return [row.PositionId];
@@ -1074,6 +1092,9 @@ public partial class EstimateView
             !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,field,"materials") && !MixedNote(textBurst)) return false;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
             return _scopedMaterialsCursor is { } financialCursor && MaterialsFinancialRootOperand(row,field,financialCursor) is not null;
+        if (_scopedCellBurst?.LinkedQuantities is not null)
+            return !probeReadback && _scopedMaterialsCursor is { } linkedCursor &&
+                CaptureMaterialsLinkedQuantity(row,field,linkedCursor) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)
             return !probeReadback && CompanyQuantityAvailable(row.PositionId, "materials") &&
                 _scopedMaterialsCursor is { } cursorForQuantity && ScopedMaterialsCompanyQuantityBasis(row, field, cursorForQuantity) is not null;
@@ -1499,6 +1520,10 @@ public partial class EstimateView
         // Any separately proved idle formula route remains below.
         if(!row.IsGroup && editor.GroupPriceHandoff && TryQueueMaterialsGroupPrice(editor,input,groupPrice,onGroupReserved) is bool singletonGroup)
             return singletonGroup;
+        if(editor.LinkedQuantity is {} linked)
+            return SubmitLinkedCostQuantity(linked,input,
+                ()=>ReferenceEquals(editor.Row,row)&&ReferenceEquals(editor.Column,column)&&
+                    ReferenceEquals(linked.Grid.CurrentCell.Item,row)&&ReferenceEquals(linked.Grid.CurrentCell.Column,column)&&linked.Owner());
         if (editor.FinancialRoot is not null)
         {
             if(TryQueueMaterialsFinancialRoot(editor,input,onReserved:onGroupReserved) is bool submitted)
@@ -3217,6 +3242,7 @@ public partial class EstimateView
 
     private void MaterialsGrid_BeginningEditCore(object sender, DataGridBeginningEditEventArgs e)
     {
+        if(_deferredLinkedNavigation is {Active:true}){e.Cancel=!TryBeginDeferredMaterialsDraft(e);return;}
         _scopedMaterialsEditor = null;
         // A returned singleton owns only its mandatory reader. Only the exact
         // fresh independent editor may hand off that reader, not other routes.
@@ -3299,7 +3325,8 @@ public partial class EstimateView
                     ScopedMaterialsFinancialSale(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsFinancialPlan(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsCompanyQuantityBasis(scopedRow, field, financialCursor) is not null ||
-                    CostCurrentMaterialsQuantity(scopedRow,field,financialCursor) is not null))) ||
+                    CostCurrentMaterialsQuantity(scopedRow,field,financialCursor) is not null ||
+                    CaptureMaterialsLinkedQuantity(scopedRow,field,financialCursor) is not null))) ||
                 _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = _addressedMaterialsPurchase is null;
@@ -3396,6 +3423,7 @@ public partial class EstimateView
             GroupCompanyPhysicalCell=groupPrice?.CompanyPhysicalCell,GroupStandaloneCompanyPhysical=groupPrice?.StandaloneCompanyPhysical==true,
             GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
             CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
+            LinkedQuantity = CaptureMaterialsLinkedQuantity(scopedRow,field,cursor),
             CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
             FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
             NativeLiteral = priorGroup is not null ? CostGroupMaterialEditorLiteral(field,priorGroup.Input) :
@@ -3462,6 +3490,7 @@ public partial class EstimateView
 
     private void MaterialsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if(PrepareDeferredMaterialsDraft(sender,e))return;
         var captured=_scopedMaterialsEditor;
         if (e.Column.Header?.ToString() == "Поставщик")
         {
@@ -3523,6 +3552,17 @@ public partial class EstimateView
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if(sender is DataGrid accepted && GridEditInteraction.TryFinishAcceptedCellEdit(accepted,e))return;
+        if(EndDeferredMaterialsDraft(sender,e))
+        {
+            if(sender is DataGrid borrowedGrid)
+            {
+                var borrowedVisit=_materialsFeedVisit;var borrowedRows=borrowedGrid.ItemsSource;
+                GridEditInteraction.FinishRowAfterCellEdit(borrowedGrid,e,System.Windows.Threading.DispatcherPriority.Loaded,
+                    ()=>!_detached&&borrowedVisit==_materialsFeedVisit&&ReferenceEquals(borrowedGrid,MaterialsGrid)&&ReferenceEquals(borrowedRows,borrowedGrid.ItemsSource),
+                    FlushMaterialsCellFilter);
+            }
+            return;
+        }
         var endingEditor=GridEditInteraction.FindTextEditor(e.EditingElement);
         var exactOrigin=_materialsEditorOrigins.Original(e,endingEditor);
         if(exactOrigin is null && _materialsEditorOrigins.Contains(endingEditor)){e.Cancel=true;return;}

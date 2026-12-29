@@ -107,6 +107,13 @@ public partial class EstimateView
             void ReadAbsence(IEnumerable<long> targets, SqlFeedProjectionBudget readBudget)
             {
                 var complete=targets.ToArray();
+                var narrowed=SqlPlainPositionRead.CompanyMaterialSupplierAbsenceRootTargets(conn,tx,contract,cursor.ProtocolEpoch,
+                    complete,byId,companyRootExclusion,projectFirstAssignment,projectFirstAssignment&&companyFirstHint);
+                if(narrowed.Count!=complete.Length)
+                {
+                    StartupTrace.Sample("materials_company_supplier_absence_components_skipped",complete.Length-narrowed.Count,narrowed.Count);
+                    complete=narrowed.ToArray();
+                }
                 var items=complete.Length>SqlNoteWriteBaseline.MaxRefreshPositions && projectFirstAssignment &&
                     companyFirstHint && companyRootExclusion is not null
                     ? SqlProcurementFieldOriginal.ReadMaterialSupplierAbsenceOpening(conn,tx,contract,complete,token,readBudget,

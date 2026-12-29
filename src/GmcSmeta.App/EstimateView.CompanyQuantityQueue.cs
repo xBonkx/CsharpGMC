@@ -99,10 +99,16 @@ public partial class EstimateView
         string? financialField=null, Func<bool>? financialEditorCurrent=null, FinancialReservation? financialReservation=null,SqlWritePreparedCommand? financialText=null,
         EstimateEditPreview.LinkedPriceMoney? linkedInput=null,Action? directEditorAccepted=null,
         (SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation Reservation,CellEditRecoveryLedger.Attempt Recovery,
-            PendingCellDisplay.Edit? RetainedEdit)? deferredSale=null)
+            PendingCellDisplay.Edit? RetainedEdit)? deferredSale=null,LinkedCostQuantityOffer? linkedCost=null)
     {
         var linkedQty=linkedInput?.QuantitySeries;
         var mode = _visibleEstimateMode;
+        var quantityRoot=linkedCost?.ParentRow ?? row as EditableEstimateRow;
+        if(linkedCost is not null && (linkedQty is null || mode is not ("materials" or "summary") ||
+            linkedCost.Mode!=mode || linkedCost.Id!=id || !ReferenceEquals(linkedCost.Row,row) ||
+            !ReferenceEquals(linkedCost.Series,linkedQty) || !ReferenceEquals(linkedCost.Parent,basis) ||
+            !ReferenceEquals(linkedCost.Source,linkedInput!.Row) || costOwner is null || costPreview is null ||
+            !linkedCost.Owner() || !costOwner()))return false;
         bool financialColor=financialField=="cost_color";
         bool financialNote=financialField is "note" or "cost_note" || financialColor;
         bool financialLabel=financialField is "name" or "unit";
@@ -148,8 +154,8 @@ public partial class EstimateView
             addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
             addressedNote is not null && (addressed is not null || !financialNote && (mode!="estimate" || row is not EditableEstimateRow) ||
                 basis is null || !(financialNote?basis.FinancialRoots?.MatchesNoteNative(basis.Original,id,addressedNote)==true:AddressedNoteNative(basis,id,addressedNote))) ||
-            linkedInput is not null && (mode!="estimate" || addressedLane || financialRoot || linkedPrice is not null ||
-                row is not EditableEstimateRow qtyRow || basis is null || _scopedEstimateIdentity is not {} qtyOriginal ||
+            linkedInput is not null && (linkedCost is null && mode!="estimate" || addressedLane || financialRoot || linkedPrice is not null ||
+                quantityRoot is not {} qtyRow || basis is null || _scopedEstimateIdentity is not {} qtyOriginal ||
                 linkedQty is null || !ReferenceEquals(linkedQty,basis.LinkedQuantities) || !ReferenceEquals(linkedInput.Original,basis.Original) ||
                 !ReferenceEquals(linkedInput.Row,qtyRow.Source) || linkedInput.Input!=input || qtyRow.Id!=id ||
                 !linkedQty.CanReserve(qtyOriginal,basis.Original,doc,cursor,qtyRow.Source)) ||
@@ -164,8 +170,8 @@ public partial class EstimateView
             financialEditorCurrent?.Invoke()!=true))return false;
         var linkedRow=linkedPrice is not null ? ((EditableEstimateRow)row).Source : null;
         var financialRow=financialRoot && row is EditableEstimateRow estimateRow ? estimateRow.Source : null;
-        var identityRow=mode=="estimate" && !addressedLane && linkedPrice is null && !financialRoot && row is EditableEstimateRow identityKp
-            ? identityKp.Source : null;
+        var identityRow=linkedCost?.Source ?? (mode=="estimate" && !addressedLane && linkedPrice is null && !financialRoot && row is EditableEstimateRow identityKp
+            ? identityKp.Source : null);
         var identityVisit=_scopedEstimateVisit;
         var session = _scopedSession;
         var identity = _scopedEstimateIdentity;
@@ -181,7 +187,8 @@ public partial class EstimateView
                     costOwner?.Invoke()==true) :
              linkedQty is not null ? ReferenceEquals(basis,_scopedEstimateFinancial) && FinancialBasisCurrent(basis,cursor) &&
                 ReferenceEquals(doc,_estimate) && ReferenceEquals(cursor,_scopedIdentityCursor) && identityVisit==_scopedEstimateVisit &&
-                identity is not null && row is EditableEstimateRow qty && ReferenceEquals(identityRow,qty.Source) &&
+                identity is not null && quantityRoot is {} qty && ReferenceEquals(identityRow,qty.Source) &&
+                (linkedCost is null ? ReferenceEquals(row,qty) : linkedCost.Owner() && costOwner?.Invoke()==true) &&
                 RowViewIndex.ByPositionId.TryGetValue(qty.Id,out var shown) && ReferenceEquals(shown,qty) &&
                 linkedQty.CanReserve(identity,basis!.Original,doc,cursor,qty.Source) :
              linkedPrice is not null ? ReferenceEquals(basis,FinancialForEditor([id],"price")) && ReferenceEquals(doc,_estimate) &&
@@ -228,7 +235,7 @@ public partial class EstimateView
                 }
             } : BeginScopedPricePreview(kp,field,input,preparedPrice:(financialReservation?.Change.Desired.Value ?? linkedPriceAmount?.Desired.Value) is double native ?
                 Money.FromDouble(native) : null,nativeChange:deferredSale?.Reservation.Change ?? linkedInput?.Change)
-            : addressed is not null || financialRoot ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
+            : addressed is not null || financialRoot || linkedCost is not null ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
         if((addressedLane || linkedPrice is not null || linkedQty is not null || financialRoot) && preview is null)return false;
         if(linkedQty is not null && (financialEditorCurrent?.Invoke()==false || !ReferenceEquals(heldBurst,_scopedCellBurst) || !Owner() ||
             !CompanyRowAvailable(id,mode,false,linkedQty:linkedQty)))
@@ -513,6 +520,7 @@ public partial class EstimateView
                 if(financialRoot && !HasFinancialRootNotes(burst) && mode=="estimate")TryStartFinancialRootCrossPaint();
                 if (mode!="estimate" && basis is not null && mode == _visibleEstimateMode)
                     try { if(financialRoot) { if(Owner()) preview+=costPreparedPreview?.Invoke(prepared); }
+                        else if(linkedCost is not null) { if(Owner())preview+=costPreparedPreview?.Invoke(prepared); }
                         else if(addressed is null)preview=BeginPreparedCostTabQuantityPreview(row,[id],prepared)??preview;
                         else if(Owner())preview+=costPreparedPreview?.Invoke(prepared); }
                     catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }

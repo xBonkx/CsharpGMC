@@ -51,7 +51,7 @@ public sealed class SparseAndNavigationSourceTests
                         "if (!current()) throw", "await submit(prepared);");
                     break;
                 case "EstimateView.CostSummary.cs":
-                    Preparation("private async Task SubmitScopedSummarySinglePriceAsync(", "await Task.Run(() =>",
+                    Preparation("private async Task SubmitScopedSummarySinglePriceAsync(", "await Task.Run(async () =>",
                         "if (!Current()) throw", "await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,");
                     Preparation("private async Task ApplyScopedSummaryMarkupAsync(", "prepared = await Task.Run(() =>",
                         "if (!Ready())", "await SubmitPreparedSummaryMarkupAsync(prepared, planIds, caption, input, OwnerCurrent,");
@@ -102,6 +102,13 @@ public sealed class SparseAndNavigationSourceTests
         }
         var app = Path.Combine(RepoRoot(), "src", "GmcSmeta.App");
         string Read(string name) => File.ReadAllText(Path.Combine(app, name));
+        var financial = Read("EstimateView.FinancialGraph.cs");
+        var rest = financial[financial.IndexOf("private static async Task<SqlFinancialGraphCommand?> TryPrepareRestCopyPriceAsync(", StringComparison.Ordinal)
+            ..financial.IndexOf("private async Task SubmitFinancialInputAsync(", StringComparison.Ordinal)];
+        AssertOrderedPreparation(rest, "basis.Cursor.IsSameCompletedCheckpoint(cursor)", "SqlFeedSnapshot.RunOwnedSchema32Async",
+            "CaptureOwnedProjectionCheckpoint", "checkpoint.Cursor.IsSameCompletedCheckpoint(cursor)", "TryPrepareAddressedRestCopySale");
+        Assert.DoesNotContain("ExecuteNonQuery(", rest);
+        Assert.DoesNotContain("EnqueueScoped(", rest);
         var submit = Read("EstimateView.ScopedDiscount.cs");
         AssertOrderedPreparation(submit[submit.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..],
             "InvalidateSparseReadback();", "await DispatchScopedEstimateAsync(");

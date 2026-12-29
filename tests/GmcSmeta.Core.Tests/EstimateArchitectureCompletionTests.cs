@@ -82,6 +82,10 @@ public sealed class EstimateArchitectureCompletionTests
         Assert.Contains("(_formulaWasScoped || _scopedReadNonce is not null)", formulas);
         Assert.Contains("if (_formulaWasScoped && !scoped)", formulas);
         Assert.Contains("row.IsPendingInsert || !ContainsEstimateRow(row) || !EstimateGrid.Columns.Contains(cell.Column)", formulas);
+        // Indexed membership is an exact mounted object check, with the old
+        // list membership check as a fallback (not ID-based admission).
+        var membership=Read("EstimateView.CrossTabNotes.cs");
+        Assert.Contains("return (uint)index<(uint)_rows.Count && ReferenceEquals(_rows[index],row) || _rows.Contains(row);",membership);
         Assert.Contains("!EstimateGrid.Columns.Contains(pick.Column)", formulas);
         Assert.Contains("if (!scoped) EndEstimateFormulaEdit();", formulas);
         Assert.Contains("pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput)", formulas);

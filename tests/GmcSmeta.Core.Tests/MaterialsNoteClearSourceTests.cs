@@ -62,8 +62,11 @@ public sealed class MaterialsNoteClearSourceTests
         var commit = source.Split("private bool TrySubmitScopedMaterialsCell", StringSplitOptions.None)[1]
             .Split("if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)", StringSplitOptions.None)[0];
 
-        Assert.Contains("_scopedMaterialsEditor=CaptureMaterialsEdit(scopedRow,e.Column,field,cursor,nonce,ids,groupPrice)", begin);
-        var capture = source.Split("private ScopedMaterialsEditor? CaptureMaterialsEdit(", StringSplitOptions.None)[1];
+        Assert.Contains("_scopedMaterialsEditor=CaptureMaterialsEdit(scopedRow,e.Column,field,cursor,nonce,ids,groupPrice);",begin);
+        Assert.Contains("if(_scopedMaterialsEditor is null){e.Cancel=true;return;}",begin);
+        var capture=source.Split("private ScopedMaterialsEditor? CaptureMaterialsEdit(",StringSplitOptions.None)[1]
+            .Split("private ScopedFormulaOriginal? MaterialRetailEditorOriginal(",StringSplitOptions.None)[0];
+        Assert.Contains("return new(scopedRow, column, field, _scopedMaterialsCells, cursor, nonce, _contractId,",capture);
         Assert.Contains("_materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),", capture);
         Assert.Contains("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", commit);
         Assert.Contains("editor.Cursor != _scopedMaterialsCursor", commit);

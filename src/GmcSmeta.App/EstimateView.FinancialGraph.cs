@@ -132,15 +132,16 @@ public partial class EstimateView
         basis is not null && cursor is { IsPartial: false } && ReferenceEquals(basis.Cursor, cursor) &&
         basis.Original.Identity.ContractId == _contractId && basis.Original.Identity.ProtocolEpoch == cursor.ProtocolEpoch;
 
-    private bool CanEditFinancialCell(EditableEstimateRow row, string? field)
+    private bool CanEditFinancialCell(EditableEstimateRow row, string? field,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null)
     {
         if (FinancialRootEditorReady(row,field,out _)) return true;
         if (_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") || _estimate is not { } estimate ||
             field == "qty" && (row.IsGroup || row.Source.ParentPositionId is not null) ||
-            !FinancialBasisCurrent(FinancialForEditor([row.Id],field), _scopedCursor) || !ScopedEstimateReady(estimate) ||
-            _scopedCellBurst is not null || _inlineStagesOn || _visibleEstimateMode != "estimate" ||
+            !FinancialBasisCurrent(FinancialForEditor([row.Id],field), _scopedCursor) || !ScopedEstimateReadyForDeferred(estimate,deferredOwner) ||
+            _scopedCellBurst is not null || _inlineStagesOn || _visibleEstimateMode != "estimate" &&
+                !(deferredOwner is not null&&OwnsDeferredFinancialDrain(deferredOwner)&&_deferredFinancialDrain is {} drain&&DeferredLinkedNavigationCurrent(drain.Origin.Burst)) ||
             row.IsSystem || row.IsSub && field != "purchase_price" || row.IsAreaSummary && field == "qty" || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && ContainsEstimateRow(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
@@ -213,6 +214,39 @@ public partial class EstimateView
         return SqlFinancialGraphCommand.MatchesEstimateGroupPosition(basis.Original,document,source,change)?change:null;
     }
 
+    // Share only the optional native sale proof, never the tab editor or
+    // group reservation. Capture inside the exact already-published owner
+    // checkpoint; fallback is the old full writer, not a second authority.
+    private static async Task<SqlFinancialGraphCommand?> TryPrepareRestCopyPriceAsync(ScopedFinancialBasis? basis,
+        SqlWriteFeedCursor? cursor,string? nonce,string connection,long position,string input,Guid session,
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? reservation=null,string field="price",SqlMaterialMarkupOriginal? costPlan=null)
+    {
+        if(field is not ("price" or "purchase_price") || reservation is not null && reservation.Offer.Field!=field ||
+            basis is null || cursor is null || nonce is null || !basis.Cursor.IsSameCompletedCheckpoint(cursor) ||
+            !basis.Original.Graph.HasOtherContract || basis.Original.Identity is not {Kind:"kp",CompanyId:>0,StageOf:null,Locked:false} ||
+            basis.Original.SummaryLink is not null || position<=0 || input.Length>32 ||
+            string.IsNullOrWhiteSpace(input) || input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null ||
+            basis.Original.Graph.LinkedTopology().Incoming(position).Count!=1) return null;
+        try
+        {
+            return await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:cursor);
+                if(checkpoint.HistoryLost||!checkpoint.Cursor.IsSameCompletedCheckpoint(cursor)||
+                    !checkpoint.EnabledKinds.Contains(SqlFinancialGraphCommand.FixtureKind))return null;
+                return costPlan is not null
+                    ? reservation is null && field=="purchase_price" && costPlan.PositionId==position
+                        ? SqlFinancialGraphCommand.TryPrepareAddressedRestCopyCostPurchase(conn,tx,basis.Original,costPlan,input,Guid.NewGuid(),session,ct) : null
+                    : reservation is null
+                    ? field=="purchase_price"
+                        ? SqlFinancialGraphCommand.TryPrepareAddressedRestCopyPurchase(conn,tx,basis.Original,position,input,Guid.NewGuid(),session,ct)
+                        : SqlFinancialGraphCommand.TryPrepareAddressedRestCopySale(conn,tx,basis.Original,position,input,Guid.NewGuid(),session,ct)
+                    : reservation.TryPrepareAddressedRestCopy(conn,tx,basis.Original,Guid.NewGuid(),session,ct);
+            },default);
+        }
+        catch(SqlException){return null;} // read-only optional transaction is already disposed
+    }
+
     private async Task SubmitFinancialInputAsync(EditableEstimateRow row, string field, string input,
         IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission, bool ordinaryGroup,
         SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferred=null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
@@ -254,16 +288,18 @@ public partial class EstimateView
         bool SourceCurrent() => ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && session == _scopedSession && nonce == _scopedReadNonce &&
             connection == _sqlConnectionString && !_detached && document is not null &&
-            ReferenceEquals(metadata, _doc) && visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion;
+            ReferenceEquals(metadata, _doc) && (visit == _scopedEstimateVisit || deferred is not null&&OwnsDeferredFinancialDrain(deferred)&&
+            _deferredFinancialDrain is {} drain&&DeferredWriterVisitCurrent(drain.Origin.Burst,visit)) && stageVisit == _inlineStagesVersion;
         bool OwnerCurrent() => SourceCurrent() &&
             ReferenceEquals(basis, ordinaryGroup?_scopedEstimateFinancial:FinancialForEditor(ids,field));
         bool Current() => OwnerCurrent() && (ordinaryGroup
             ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key && ReferenceEquals(row.GroupMemberIds,displayedMembers) &&
                 CanEditScopedCell(row, field)
-            : CanEditFinancialCell(row, field)) && (ownerBeforeAdmission?.Invoke() ?? true);
+            : CanEditFinancialCell(row, field,deferred)) && (ownerBeforeAdmission?.Invoke() ?? true);
         // Dispatch has already counted our write; only the idle editor checks above may require zero pending.
         bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
-            IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
+            IsLoaded && IsVisible && IsEnabled && (EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" ||
+                deferred is not null&&OwnsDeferredFinancialDrain(deferred)&&_deferredFinancialDrain is {} drain&&DeferredLinkedNavigationCurrent(drain.Origin.Burst)) &&
             !_inlineStagesOn && _publishedEstimateRevision == _serverRevision &&
             (ordinaryGroup ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key : FinancialBasisCurrent(basis, cursor)) &&
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
@@ -274,7 +310,7 @@ public partial class EstimateView
         {
             if(deferred is not null)StartupTrace.Mark("deferred_existing_financial_writer_begin");
             if ((ordinaryGroup ? cells is null || nonce is null : basis is null) || !Current()||
-                deferred is not null&&(ordinaryGroup||field!="price"||ids.Count!=1||ids[0]!=deferred.Offer.Row.Id||
+                deferred is not null&&(ordinaryGroup||field!=deferred.Offer.Field||ids.Count!=1||ids[0]!=deferred.Offer.Row.Id||
                     deferred.Input!=input||preparedRecovery is null||preparedRecovery.Field!=field||preparedRecovery.Input!=input||
                     !preparedRecovery.PositionIds.SequenceEqual(ids)))
                 throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
@@ -287,8 +323,8 @@ public partial class EstimateView
                 else SyncTotalsEditAvailability();
                 if (OwnerCurrent())
                 {
-                    if(deferred is not null&&pendingPriceEdit is {} retained&&row.OwnsPendingPriceEdit(retained))
-                        pricePreview=outcome=>row.CompletePendingPriceEdit(retained,outcome);
+                    if(deferred is not null&&pendingPriceEdit is {} retained&&row.OwnsPendingNumericEdit(field,retained))
+                        pricePreview=outcome=>row.CompletePendingNumericEdit(field,retained,outcome);
                     else if(deferred is not null)
                         pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:deferred.Change,capturePriceEdit:edit=>pendingPriceEdit=edit);
                     else if(legacyAreaSale is {} area)
@@ -305,7 +341,7 @@ public partial class EstimateView
                     enteredGroupPreview=BeginEnteredGroupPricePreview(row,field,input);
                 SyncTotalsEditAvailability();
             }
-            var prepared = await Task.Run(() =>
+            var prepared = await Task.Run(async () =>
             {
                 SqlWritePreparedCommand WithFinancialDisplay(SqlWritePreparedCommand command)
                 {
@@ -361,11 +397,22 @@ public partial class EstimateView
                         groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
                     return groupProof is null ? WithFinancialDisplay(groupedCommand) : groupedCommand;
                 }
-                var command = basis!.Original.HistoricalSale is {} historical
+                SqlFinancialGraphCommand? addressedRest=null;
+                if(field=="price" && ids.Count==1 && !groupWork && (deferred is null || !deferred.Offer.FixedRootOnly))
+                {
+                    addressedRest=await TryPrepareRestCopyPriceAsync(basis,cursor,nonce,connection,ids[0],input,session,deferred);
+                    if(addressedRest is not null)StartupTrace.Mark(deferred is null?"estimate_addressed_rest_copy_sale":"deferred_addressed_rest_copy_sale");
+                }
+                else if(field=="purchase_price" && ids.Count==1 && !groupWork && (deferred is null || !deferred.Offer.FixedRootOnly))
+                {
+                    addressedRest=await TryPrepareRestCopyPriceAsync(basis,cursor,nonce,connection,ids[0],input,session,reservation:deferred,field:field);
+                    if(addressedRest is not null)StartupTrace.Mark("estimate_addressed_rest_copy_purchase");
+                }
+                var command = addressedRest ?? (basis!.Original.HistoricalSale is {} historical
                     ? historical.Prepare(basis.Original,ids.Single(),input,Guid.NewGuid(),session)
                     : field == "qty"
                     ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis!.Original, ids.Single(), input, Guid.NewGuid(), session)
-                    : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session);
+                    : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session));
                 if(deferred is not null)
                 {
                     if(!deferred.MatchesPrepared(basis!.Original,command))
@@ -408,7 +455,7 @@ public partial class EstimateView
                         // deferred literal, so keep its existing Edit token.
                         // A different/stale preview still uses normal handling.
                         if((deferred is not null&&native==deferred.Change || legacyAreaSale is not null&&native==legacyAreaSale)&&
-                            pendingPriceEdit is {} token&&pricePreview is not null&&row.OwnsPendingPriceEdit(token))return;
+                            pendingPriceEdit is {} token&&pricePreview is not null&&row.OwnsPendingNumericEdit(field,token))return;
                         NotifyPendingCellOutcome(pricePreview,PendingCellOutcome.Rejected);
                         pricePreview=null;
                         if(OwnerCurrent() && ReferenceEquals(row.Source,source) && source.MatchesNativeNumber(field,native.Expected))
@@ -417,13 +464,13 @@ public partial class EstimateView
                             if(pricePreview is not null && linkedMoney is {} linked && document is {MoneyFromStages:false})
                                 moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,MoneySourceCurrent);
                         }
-                    },preparedRecovery:preparedRecovery);
+                    },preparedRecovery:preparedRecovery,deferredOwner:deferred);
             }
         }
         catch (Exception ex)
         {
             NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected);
-            if(deferred is not null&&pendingPriceEdit is {} token)row.CompletePendingPriceEdit(token,PendingCellOutcome.Rejected);
+            if(deferred is not null&&pendingPriceEdit is {} token)row.CompletePendingNumericEdit(field,token,PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             if(deferred is not null)StartupTrace.Mark("deferred_existing_financial_writer_refused");
             StartupTrace.Sample("rejected_numeric_financial_catch", preparing ? 1 : 0);

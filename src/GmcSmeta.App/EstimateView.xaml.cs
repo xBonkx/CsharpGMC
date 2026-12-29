@@ -452,7 +452,7 @@ public partial class EstimateView : UserControl
 
         // Undo snapshot was captured with the estimate on the background thread
         // and applied by ReloadDocumentAsync, after checking the SQL revision.
-        if (_visibleEstimateMode == "summary")
+        if (_visibleEstimateMode == "summary" && !DeferredLinkedNavigationCovered("summary"))
         {
             if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
             {
@@ -463,7 +463,7 @@ public partial class EstimateView : UserControl
         }
         if (_visibleEstimateMode == "totals" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&
             !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent) && !PassiveFinancialCovered("totals")) _ = LoadCostTotalsAsync();
-        if (_visibleEstimateMode == "materials")
+        if (_visibleEstimateMode == "materials" && !DeferredLinkedNavigationCovered("materials"))
         {
             if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
             {
@@ -1073,6 +1073,14 @@ public partial class EstimateView : UserControl
                 if (!SameAcceptedRow() || !GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)) return source;
             }
             else if(grid is not null && GridEditInteraction.HasPendingEdit(grid) &&
+                CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)))
+            {
+                bool SameDeferredRow()=>Owner()&&CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target))&&
+                    grid.Items is System.ComponentModel.IEditableCollectionView items&&
+                    (!items.IsEditingItem||DeferredLinkedIdleRow(grid,items.CurrentEditItem));
+                if(!SameDeferredRow()||!GridEditInteraction.FinishIdleRowEdit(grid,SameDeferredRow))return source;
+            }
+            else if(grid is not null && GridEditInteraction.HasPendingEdit(grid) &&
                 CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) && _scopedCellBurst is {} financial)
             {
                 bool SameFinancialRow() => Owner() && CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) &&
@@ -1102,7 +1110,7 @@ public partial class EstimateView : UserControl
             target==TotalsModeTab ? "totals" : null;
 
     private bool HasPendingTabWrite(RadioButton target) =>
-        DeferredFinancialPending || HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :
+        DeferredFinancialPending && !CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)) || HasScopedCloseBarrier && !CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)) && (target == ContractActsTab ? PendingContractActsNote is null :
             !(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered)) &&
             (NavigableCellTab is null && CompanySummaryDisplayFor(CompanySummaryMode(target)) is null &&
                 !CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) || _coveredContractActs is not null)) ||
@@ -1215,6 +1223,8 @@ public partial class EstimateView : UserControl
             _costTabAfterSaveMode = mode == "totals" ? null : mode;
             return;
         }
+        if(mode!=_visibleEstimateMode&&TryBeginDeferredLinkedNavigation(mode))return;
+        if(mode!=_visibleEstimateMode&&_deferredLinkedNavigation is not null&&!DeferredFinancialPending)ClearDeferredLinkedNavigation();
         FlushCostTabDocumentReadback(mode);
         if (_summaryDocumentReadbackPending && mode == "estimate")
         {
@@ -1356,7 +1366,7 @@ public partial class EstimateView : UserControl
     };
 
     private bool PassiveFinancialCovered(string mode) =>
-        _financialRootPassiveCover is not null && _financialRootPassive is not null &&
+        DeferredLinkedNavigationCovered(mode)||_financialRootPassiveCover is not null && _financialRootPassive is not null &&
         ReferenceEquals(_financialRootPassiveCoveredPanel,FinancialRootPanel(mode));
 
     private bool ShowFinancialRootPassiveCover(Border panel)
@@ -2549,6 +2559,7 @@ public partial class EstimateView : UserControl
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
                     return;
                 }
+                SealDeferredLinkedMaterials();
                 // Close the borrowed cost display before authoritative parent
                 // publication can replace its immutable native owner.
                 if(_financialRootPassive is {Active:true} cross &&
@@ -2815,6 +2826,7 @@ public partial class EstimateView : UserControl
             }
             if (acquired) _reloadLock.Release();
             FinishDeferredFinancialReadback(request,token);
+            CompleteDeferredLinkedNavigation();
             if (_reloadCancellation is null) _reloadTimer.Wake();
             TraceRequiredReadback("reload_finally",forced:traceMandatoryRead);
         }

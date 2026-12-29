@@ -426,7 +426,8 @@ public partial class EstimateView
             foreach(var chunk in missing.Chunk(packetSize))
             {
                 var native=SqlPlainPositionRead.ReadCompanyMissingWork(conn,tx,chunk,budget,token,owner);
-                SqlServerCostSummary.AppendSupplierWorkNumbers(additional,native,owner.ContractId,owner.ProtocolEpoch,token);
+                SqlServerCostSummary.AppendCompanyMissingWorkNumbers(additional,native,chunk,owner,token);
+                StartupTrace.Sample("company_summary_missing_work_pairs_admitted",native.Count/2,chunk.Length);
             }
             foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);
         }

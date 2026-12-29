@@ -109,6 +109,9 @@ public partial class EstimateView
         SqlWritePreparedCommand prepared)
     {
         if (ids is not [var id] || (prepared.Adapter is not SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.Quantity } &&
+            !(prepared.Adapter is SqlEstimateIdentityCommand {IsLinkedIndependentQuantity:true} linked &&
+                ReferenceEquals(prepared.Intent,linked.Intent) && prepared.Intent.Changes is [var change] &&
+                change.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,"qty") && change.Desired.Value is double) &&
             SqlServerCostSummary.IsolatedGraphMoneyField(prepared, prepared.Intent.Changes, id) != "qty") ||
             (row is MaterialsRow m ? m.PositionId : row is SummaryRow s ? s.PositionId : 0) != id)
             return null;

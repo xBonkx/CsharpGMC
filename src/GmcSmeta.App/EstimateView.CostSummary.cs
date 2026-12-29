@@ -1416,7 +1416,8 @@ public partial class EstimateView
             operand.Fact.Value is not null || operand.Plan.Identity.SystemId != row.SystemId ||
             !string.Equals(operand.Plan.Identity.Name.Value as string ?? "", row.Name, StringComparison.Ordinal) ||
             !string.Equals(operand.Plan.Identity.Unit.Value as string ?? "", row.Unit, StringComparison.Ordinal) ||
-            !SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(basis.Original, operand) ||
+            !(SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(basis.Original, operand) ||
+                SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(basis.Original,operand)) ||
             !string.Equals(row.CostUnitRaw, SummaryMoneyDisplay.Unit(
                 SummaryPlanDisplay(operand.Plan.Price), false, false).Raw, StringComparison.Ordinal))
             return null;
@@ -1571,6 +1572,8 @@ public partial class EstimateView
         if(_scopedCellBurst?.CrossNotesJoined==true)return false;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
             return _estimate is { } financialEstimate && SummaryFinancialRoot(row,column,financialEstimate) is not null;
+        if (_scopedCellBurst?.LinkedQuantities is not null)
+            return !resumingRead && _estimate is {} linkedEstimate && CaptureSummaryLinkedQuantity(row,column,linkedEstimate) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)
             return !resumingRead && _estimate is { } estimate && ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null;
         // A confirmed but unpublished read can be relinquished only for an exact new row
@@ -1886,6 +1889,7 @@ public partial class EstimateView
         if(IsScopedSummarySupplierRateHeader(row,column) && SummaryGroupWorkAvailable(row,column))return true;
         if (SummaryFinancialRoot(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
+        if (CaptureSummaryLinkedQuantity(row,column,estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
         if (CostCurrentSummaryQuantity(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
@@ -2159,6 +2163,7 @@ public partial class EstimateView
         internal bool GroupLanePhysical { get; init; }
         internal bool GroupRateRepeat { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
+        internal LinkedCostQuantityOffer? LinkedQuantity { get; init; }
         internal CostCurrentSummaryQuantityRole? CostCurrentQuantity { get; init; }
         internal SummaryFinancialRootOffer? FinancialRoot { get; init; }
         internal Guid Session { get; init; }
@@ -2258,6 +2263,7 @@ public partial class EstimateView
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
         !SummaryKnownDerivedArea(edit.Row,edit.Field) && (SummaryMountedAt(edit.Row,edit.MountedSlot) || SummaryRowMounted(edit.Row)) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
+        (edit.LinkedQuantity is null || edit.LinkedQuantity.Owner()) &&
         (edit.ScalarSupplier is null || ReferenceEquals(edit.ScalarSupplier, SummarySupplierScalarLeaf(edit.Row, edit.Field))) &&
         (edit.SingleSaleBasis is null || ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)) &&
         (edit.SinglePlanOriginal is null ||
@@ -2371,13 +2377,29 @@ public partial class EstimateView
                 pricePreview=quantityPaint.Begin() ?? throw new SqlWriteDependencyException("Current Summary quantity preview is no longer admitted.");
             else pricePreview = BeginScopedSummarySalePreview(edit, input);
             var lookup = SummaryDisplayLookup(edit.Data!);
-            var (prepared, money, rates, groupDraft, groupMoney) = await Task.Run(() =>
+            var (prepared, money, rates, groupDraft, groupMoney) = await Task.Run(async () =>
             {
+                SqlFinancialGraphCommand? rest=null;
+                if(native is null && selected is null && quantity is null && field=="price" &&
+                    edit.SinglePlanOriginal is null && !edit.IsComplexGroup && ids.Length==1)
+                {
+                    rest=await TryPrepareRestCopyPriceAsync(basis,edit.Cursor,edit.Nonce,edit.Connection,ids.Single(),input,session);
+                    if(rest is not null)StartupTrace.Mark("summary_addressed_rest_copy_sale");
+                }
+                if(native is null && selected is null && quantity is null && field=="purchase_price" && !edit.IsComplexGroup &&
+                    ids.Length==1 && basis is not null && edit.SinglePlanOriginal is {} linked &&
+                    SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(basis.Original,linked))
+                {
+                    rest=await TryPrepareRestCopyPriceAsync(basis,edit.Cursor,edit.Nonce,edit.Connection,ids.Single(),input,session,
+                        field:"purchase_price",costPlan:linked);
+                    if(rest is null)throw new SqlWriteDependencyException("Linked Summary literal plan proof changed.");
+                    StartupTrace.Mark("summary_addressed_rest_copy_purchase");
+                }
                 SqlWritePreparedCommand Prepare()
                 {
                     if (native is not null) return PrepareScopedSummaryRateCommand(native, input, session);
                     var position = ids.Single();
-                    var command = selected is {} exact
+                    var command = rest ?? (selected is {} exact
                         ? basis!.FinancialRoots!.Prepare(basis.Original,exact.Ticket,Guid.NewGuid(),session)
                         : field is "work_cost" or "work_sell"
                             ? SqlFinancialGraphCommand.CreateSummaryWork(basis!.Original, position, field, input, Guid.NewGuid(), session)
@@ -2385,7 +2407,7 @@ public partial class EstimateView
                                 ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(basis!.Original, operand,
                                     input, Guid.NewGuid(), session)
                                 : SqlFinancialGraphCommand.CreateCells(basis!.Original, "price",
-                                    new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
+                                    new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session));
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
@@ -2622,6 +2644,7 @@ public partial class EstimateView
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         using var phase=sender is DataGrid grid?GridEditInteraction.MeasureInputPhase(grid,"summary_beginning_edit"):null;
+        if(_deferredLinkedNavigation is {Mode:"summary",Active:true}){e.Cancel=!TryBeginDeferredSummaryDraft(e);return;}
         if (_mixedSummaryDraft is { Suspended: true, Reopening: false } parked) parked.Interrupted=true;
         _scopedSummaryInlineEdit = null;
         var column = SummaryColumnKey(e.Column);
@@ -2768,6 +2791,7 @@ public partial class EstimateView
                 column!="markup" && ScopedSummaryNumericField(column) is {} rootField
                     ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null),
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
+            LinkedQuantity = _estimate is {} linkedEstimate ? CaptureSummaryLinkedQuantity(row,column,linkedEstimate) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column),
             IsComplexGroup = row.IsMerged || row.IsSystemHeader || _summaryMode=="same" && IsScopedSummaryGroupRate(column),
@@ -2779,6 +2803,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if(PrepareDeferredSummaryDraft(sender,e))return;
         var captured=_scopedSummaryInlineEdit;
         if (SummaryColumnKey(e.Column) == "supplier" && _scopedReadNonce is null)
         {
@@ -2815,6 +2840,12 @@ public partial class EstimateView
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if(sender is DataGrid acceptedGrid && GridEditInteraction.TryFinishAcceptedCellEdit(acceptedGrid,e))return;
+        if(EndDeferredSummaryDraft(sender,e))
+        {
+            if(sender is DataGrid borrowedGrid)
+                GridEditInteraction.FinishRowAfterCellEdit(borrowedGrid,e,DispatcherPriority.Loaded,()=>!_detached&&ReferenceEquals(borrowedGrid,SummaryGrid),FlushDeferredSummaryRows);
+            return;
+        }
         var endingEditor=GridEditInteraction.FindTextEditor(e.EditingElement);
         var exactOrigin=SummaryEditorOriginal(e,endingEditor);
         if (_mixedSummaryDraft is {Reopening:true} resuming && e.EditAction==DataGridEditAction.Commit &&
@@ -3066,6 +3097,14 @@ public partial class EstimateView
                 {
                     if(ResolveUnsubmittedSummaryGroup())return;
                     throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
+                }
+                if(edit.LinkedQuantity is {} linked)
+                {
+                    var submitted=SubmitLinkedCostQuantity(linked,text,()=>ScopedSummaryInlineAdmissionCurrent(edit)&&
+                        ReferenceEquals(linked.Grid.CurrentCell.Item,row)&&ReferenceEquals(linked.Grid.CurrentCell.Column,e.Column));
+                    if(submitted)HandedOff(edit,text);
+                    else RefuseUnsubmittedSummaryInput();
+                    return;
                 }
                 if (edit.FinancialRoot is not null)
                 {

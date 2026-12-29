@@ -295,7 +295,7 @@ public partial class EstimateView
             TryContinueScopedInputReadback("estimate",row.Id);
         // Only a new real editor may interrupt its own read-only ACK snapshot. Never
         // do this in CanExecute or formula/text getters (they also run during layout).
-        if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null, FinancialRootBasis:null } burst &&
+        if (_refreshing && !DeferredFinancialPending && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null, FinancialRootBasis:null } burst &&
             (!burst.Accepted.Any(input=>input.Id==row.Id) || field is "name" or "unit" &&
                 _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(burst,mixed,row.Id,"estimate") ||
                 ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") || ConfirmedMixedNoteEditor(burst,row.Id,field,"estimate")) && _estimate is {Locked:false} &&

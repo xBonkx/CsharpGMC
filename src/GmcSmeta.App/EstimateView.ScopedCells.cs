@@ -683,8 +683,9 @@ public partial class EstimateView
          costMode is not null ? (reserved || _visibleEstimateMode == costMode) &&
             ((readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true ||
                 CrossFinancialRootModeCurrent(burst,costMode) ||
+                costMode=="materials"&&DeferredLinkedNavigationCurrent(burst) ||
                 reserved && CrossFinancialSealedModeCurrent(burst,costMode))
-                              : (reserved || _visibleEstimateMode == "estimate") && burst.CostTabOwner is null) &&
+                              : (reserved || _visibleEstimateMode == "estimate" || DeferredLinkedNavigationCurrent(burst)) && burst.CostTabOwner is null) &&
         ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
@@ -3057,7 +3058,7 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field,GroupFifoEditorOwner? groupFifo=null)
     {
-        if (DeferredFinancialPending) return false;
+        if (DeferredFinancialPending) return field is ("price" or "purchase_price")&&DeferredFinancialEditorReady(row,out _,field);
         // A pinned company editor cannot fall into a different graph route
         // merely because its captured group has lost admission.
         if(groupFifo is {CompanyBasis:not null} && ReferenceEquals(groupFifo.Row,row) && groupFifo.Field==field)
@@ -3080,7 +3081,7 @@ public partial class EstimateView
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
         if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
         if (field=="qty" && LinkedQuantityReady(row,out _,out _)) return true;
-        if (field=="price" && DeferredFinancialEditorReady(row,out _)) return true;
+        if (field is ("price" or "purchase_price") && DeferredFinancialEditorReady(row,out _,field)) return true;
         if (_scopedCellBurst?.LinkedQuantities is not null)return false;
         if (field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
         if (_scopedCellBurst?.AddressedPurchaseLane==true || _scopedCellBurst?.LinkedPriceSeries is not null) return false;
@@ -3247,6 +3248,8 @@ public partial class EstimateView
         if(StartupTrace.LiveInputEnabled && row.IsGroup && field is ("price" or "purchase_price" or "work_price"))
             StartupTrace.LiveMark("live_ui_estimate_group_member_count_"+row.GroupMemberIds.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (!CanEditScopedCell(row, field,_scopedFormulaEdit?.GroupFifo) || _scopedReadNonce is not { } nonce) return false;
+        if(DeferredFinancialPending)
+            return ReserveDeferredFinancialCell(row,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted,field);
         if(row.IsGroup && _doc.CompanyId is >0 && field is ("price" or "purchase_price"))
         {
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
@@ -3312,8 +3315,8 @@ public partial class EstimateView
         if(_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="qty" && TrySubmitLinkedQuantity(row,input,ownerBeforeAdmission,out var qtyAccepted))return qtyAccepted;
         if(_scopedCellBurst?.LinkedQuantities is not null)
-            return field=="price" && ReserveDeferredFinancialCell(row,input,
-                ()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted);
+            return field is ("price" or "purchase_price") && ReserveDeferredFinancialCell(row,input,
+                ()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted,field);
         if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
         if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;
         if(field=="purchase_price" && AddressedPurchaseEditorReady(row,out var basis,out var proof) && proof!.AllowsLiteral(basis!.Original,input))
@@ -3508,7 +3511,7 @@ public partial class EstimateView
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
         Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
-        CellEditRecoveryLedger.Attempt? preparedRecovery=null)
+        CellEditRecoveryLedger.Attempt? preparedRecovery=null,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null)
     {
         var outcomePublished = false;
         void PublishOutcome(PendingCellOutcome outcome)
@@ -3520,7 +3523,7 @@ public partial class EstimateView
         {
             await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids,
                 ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome,
-                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery);
+                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery,deferredOwner:deferredOwner);
         }
         catch (Exception ex)
         {

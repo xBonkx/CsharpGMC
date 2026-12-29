@@ -1596,6 +1596,32 @@ internal static class SqlPlainPositionRead
         ExactPaletteTargets(targets) && company?.ExcludesMaterials(conn,tx,epoch,targets)==true
             ? EstimatePaletteLargePacket : SqlNoteWriteBaseline.MaxRefreshPositions;
 
+    // Native negative evidence only, from this same Materials Snapshot. For
+    // the proved independent company KP, the ordinary SQL-NULL company
+    // branch, linked-stage branch and legal main/dop branches are impossible.
+    // Its separate first-creation owner requires p.parent_id IS NULL. Thus
+    // confirmed ordinary components cannot return an absence original at all.
+    // Scope to the large opening; preserve every original SQL/decoder check
+    // on retained roots, and the original full packet whenever proof differs.
+    internal static IReadOnlyList<long> CompanyMaterialSupplierAbsenceRootTargets(
+        System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,long contract,Guid? epoch,
+        IReadOnlyList<long> positions,IReadOnlyDictionary<long,CostMaterialsPosition> nativeRows,
+        CompanyRootExclusion? company,bool projectFirstAssignment,bool projectFirstCompanyAssignment)
+    {
+        if(!projectFirstAssignment||!projectFirstCompanyAssignment||positions.Count<=SqlNoteWriteBaseline.MaxRefreshPositions||
+            positions.Count>SqlFeedSnapshot.MaxLargeRows||company is null)return positions;
+        var targets=positions.Select(id=>(ContractId:contract,PositionId:id)).ToArray();
+        if(!ExactPaletteTargets(targets)||!company.ExcludesMaterials(conn,tx,epoch,targets))return positions;
+        var rootIds=new List<long>();
+        foreach(var id in positions)
+        {
+            if(!nativeRows.TryGetValue(id,out var row)||row.Id!=id||row.IsAreaSummary||row.NativeProcurementId is not null||row.Supplier.Length!=0)return positions;
+            if(row.ParentId is null){rootIds.Add(id);continue;}
+            if(row.Work||row.ParentId is not >0||!nativeRows.TryGetValue(row.ParentId.Value,out var root)||
+                root.Id!=row.ParentId.Value||root.ParentId is not null||root.SystemId!=row.SystemId)return positions;
+        }
+        return rootIds.Count==positions.Count?positions:rootIds.ToArray();
+    }
     internal static IEnumerable<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsenceOpening(SqlConnection conn,SqlTransaction tx,
         long contractId,IReadOnlyList<long> positions,CancellationToken token,SqlFeedProjectionBudget budget,
         bool projectFirstAssignment,bool projectFirstComponentAssignment,bool projectFirstCompanyAssignment,

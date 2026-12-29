@@ -95,6 +95,41 @@ public sealed class SqlAddressedGraphOverlayTests
     }
 
     [Fact]
+    public void HundredExactRestCopyEdgesShareOneFrozenGraphAndKeepCanonicalOrder()
+    {
+        SqlWriteTarget Sale(long id)=>new(SqlWriteEntity.Position,id,"price");
+        SqlWriteTarget Map(long id)=>new(SqlWriteEntity.Position,id,"formulas");
+        var old=V(3d);var next=V(19d);var map=V("{}");
+        var cells=Enumerable.Range(1,79000).ToDictionary(i=>Price(i),_=>old);
+        for(int i=1;i<=100;i++){cells[Sale(i)]=old;cells[Sale(1000+i)]=old;cells[Map(i)]=map;}
+        var basis=new SqlLinkedFinancialGraph.Snapshot(8,cells);var graph=basis;
+        long start=GC.GetAllocatedBytesForCurrentThread();
+        for(int i=1;i<=100;i++)
+        {
+            var a=new SqlWriteChange(Sale(i),old,next);var b=new SqlWriteChange(Sale(1000+i),old,next);
+            var witness=new SqlWriteChange(Map(i),map,map);
+            SqlWriteChange[] edge=[a,b,witness];
+            var after=graph.ProjectAddressedRestCopyCells(edge);
+            Assert.Same(basis.Cells.Keys,after.Cells.Keys);
+            Assert.True(SqlLinkedFinancialGraph.IsExactCellChanges(graph,after,edge));
+            Assert.True(SqlLinkedFinancialGraph.IsExactCellChanges(after,graph,edge.Select(Inverse).ToArray()));
+            Assert.Equal(new[]{a,b},SqlLinkedFinancialGraph.Changes(graph,after));
+            Assert.Equal(new[]{Inverse(a),Inverse(b)},SqlLinkedFinancialGraph.Changes(after,graph));
+            graph=after;
+        }
+        // Bounded immutable edges, not one full 79k-cell copy per history step.
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread()-start,0L,5_000_000L);
+        Assert.Equal(next,graph.Cells[Sale(1)]);Assert.Equal(next,graph.Cells[Sale(1100)]);
+        Assert.Equal(old,graph.Cells[Price(1)]);Assert.Equal(old,basis.Cells[Sale(1)]);
+        var root=new SqlWriteChange(Sale(1),old,next);var copy=new SqlWriteChange(Sale(1001),old,next);
+        var witness1=new SqlWriteChange(Map(1),map,map);
+        Assert.Throws<SqlWriteDependencyException>(()=>basis.ProjectAddressedRestCopyCells([root,copy with {Desired=V(20d)},witness1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>basis.ProjectAddressedRestCopyCells([root,copy,new(Price(1),old,next)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>basis.ProjectAddressedRestCopyCells([root,copy,witness1,root]));
+        Assert.Throws<SqlWriteDependencyException>(()=>graph.ProjectAddressedRestCopyCells([root,copy,witness1])); // stale
+    }
+
+    [Fact]
     public void NativeQuantityPairHasAnExactFrozenForwardAndInverseEdge()
     {
         var qty=new SqlWriteTarget(SqlWriteEntity.Position,1,"qty");

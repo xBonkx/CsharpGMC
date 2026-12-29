@@ -156,6 +156,48 @@ public static partial class SqlServerCostSummary
         foreach (var (key,cell) in additions) staged.Add(key,cell);
     }
 
+    // The reviewed company missing-work JSON packet carries up to 1024
+    // exact *positions*, each with both scalar originals. The unrelated
+    // supplier opener above retains its 256-position limit. Validate the
+    // whole returned packet before adding any of its pairs to the private
+    // snapshot map; ineligible requested positions may be absent, not half
+    // present, and no new owner/field/selector acquires write authority.
+    internal static void AppendCompanyMissingWorkNumbers(IDictionary<(long,string),SqlScopedNumericCell> staged,
+        IReadOnlyList<SqlPurchasePriceOriginal> native,IReadOnlyList<(long ContractId,long PositionId)> targets,
+        SqlSectionIdentity owner,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!SqlNoteWriteBaseline.IsIndependentNumericOwner(owner)||targets.Count is <1 or >SqlPlainPositionRead.EstimatePaletteLargePacket||
+            native.Count>2*targets.Count||targets.Any(t=>t.ContractId!=owner.ContractId||t.PositionId<=0)||
+            targets.Select(t=>t.PositionId).Distinct().Count()!=targets.Count)
+            throw new SqlWriteDependencyException("Exact company missing-work packet required.");
+        var requested=targets.Select(t=>t.PositionId).ToHashSet();
+        var additions=new Dictionary<(long,string),SqlScopedNumericCell>(native.Count);
+        var identities=new Dictionary<long,(SqlNoteWriteBaseline Identity,int Fields)>();
+        foreach(var row in native)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!requested.Contains(row.PositionId)||row.ContractId!=owner.ContractId||row.ProtocolEpoch!=owner.ProtocolEpoch||
+                row.Identity.NumericOwner!=owner||row.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}||
+                row.Identity.ObjectId!=owner.ObjectId||row.Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)||
+                row.Formulas.Value is not null)
+                throw new SqlWriteDependencyException("Company missing-work packet owner or field changed.");
+            var key=(row.PositionId,SqlPositionNumericPolicy.Column(row.Field));
+            if(staged.ContainsKey(key)||!additions.TryAdd(key,SqlScopedNumericCell.From(row)))
+                throw new SqlWriteDependencyException("Duplicate company missing-work original.");
+            int bit=row.Field==SqlPositionNumericField.WorkCost?1:2;
+            if(identities.TryGetValue(row.PositionId,out var prior))
+            {
+                if((prior.Fields&bit)!=0||!SqlPlainPositionRead.SameIdentity(prior.Identity,row.Identity))
+                    throw new SqlWriteDependencyException("Company missing-work pair identity changed.");
+                identities[row.PositionId]=(prior.Identity,prior.Fields|bit);
+            }
+            else identities.Add(row.PositionId,(row.Identity,bit));
+        }
+        if(identities.Values.Any(p=>p.Fields!=3))throw new SqlWriteDependencyException("Incomplete company missing-work pair.");
+        token.ThrowIfCancellationRequested();
+        foreach(var (key,cell) in additions)staged.Add(key,cell);
+    }
     internal readonly record struct SupplierWorkInput(long ProcurementId,double? Cost,double? Sell,double? Fact=null);
 
     internal sealed class PlainProbeExclusions

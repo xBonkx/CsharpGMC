@@ -93,6 +93,34 @@ public sealed class MaterialsSupplierAbsencePacketTests
     }
 
     [Fact]
+    public void CompanyRootSubsetOmitsOnlyProvenComponentsOfTheExactLargeAbsenceSnapshot()
+    {
+        using var conn=new SqlConnection();using var tx=new Transaction(conn);using var next=new Transaction(conn);
+        var epoch=Guid.NewGuid();var cursor=new SqlWriteFeedCursor(epoch,19,4,43);
+        var owner=new SqlSectionIdentity(13,2,epoch,"","kp",2,null,null,"",null,null,null,false,true);
+        var proof=new SqlPlainPositionRead.CompanyRootExclusion(tx,owner,cursor);
+        CostMaterialsPosition Row(long i,long? parent)=>new(i,11,parent,"item","m",1m,2m,null,null,"","","",false);
+        var rows=Enumerable.Range(1,818).Select(i=>Row(i,i==1?null:1)).ToDictionary(r=>r.Id);
+        var ids=rows.Keys.Reverse().ToArray();
+        IReadOnlyList<long> Select(SqlPlainPositionRead.CompanyRootExclusion? ownerProof= null,DbTransaction? transaction=null,
+            Guid? expected=null,IReadOnlyList<long>? keys=null,bool first=true,bool companyFirst=true) =>
+            SqlPlainPositionRead.CompanyMaterialSupplierAbsenceRootTargets(conn,transaction??tx,13,expected??epoch,keys??ids,rows,ownerProof,
+                first,companyFirst);
+        Assert.Equal(new long[]{1},Select(proof));
+        Assert.Same(ids,Select());
+        Assert.Same(ids,Select(proof,next));
+        Assert.Same(ids,Select(proof,expected:Guid.NewGuid()));
+        Assert.Same(ids,Select(proof,first:false));Assert.Same(ids,Select(proof,companyFirst:false));
+        var small=ids.Take(256).ToArray();Assert.Same(small,Select(proof,keys:small));
+        var duplicate=ids.Append(ids[0]).ToArray();Assert.Same(duplicate,Select(proof,keys:duplicate));
+        foreach(var denied in new[]{owner with {CompanyId=null},owner with {Locked=true},owner with {StageOf=40},owner with {AgreementId=2},owner with {BaseContractId=4},owner with {Kind="main"}})
+            Assert.Same(ids,Select(new(tx,denied,cursor)));
+        var child=rows[2];rows[2]=child with {SystemId=12};Assert.Same(ids,Select(proof));rows[2]=child;
+        rows[2]=child with {NativeProcurementId=9};Assert.Same(ids,Select(proof));rows[2]=child;
+        rows.Remove(2);Assert.Same(ids,Select(proof));rows[2]=child;
+        var onlyChildren=ids.Where(id=>id!=1).ToArray();Assert.Empty(Select(proof,keys:onlyChildren));
+    }
+    [Fact]
     public void OpeningAlonePassesTheNativeExclusionAndBothTransportsUseOneDecoder()
     {
         var feed=AppResourceSource.ReadSource("EstimateView.ScopedMaterialsFeed.cs");
