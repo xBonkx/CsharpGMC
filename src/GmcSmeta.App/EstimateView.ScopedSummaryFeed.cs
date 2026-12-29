@@ -420,10 +420,12 @@ public partial class EstimateView
             var budget=new SqlFeedProjectionBudget();
             // Procurement/fact do not own these cells; only the independent
             // native owner and link/act/root predicates bound the remaining set.
-            foreach(var chunk in missing.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            // The larger JSON parameter is transport only for the complete
+            // uniquely addressed set. Keep the prior <=256 path otherwise.
+            int packetSize=missing.Distinct().Count()==missing.Count ? SqlPlainPositionRead.EstimatePaletteLargePacket : SqlNoteWriteBaseline.MaxRefreshPositions;
+            foreach(var chunk in missing.Chunk(packetSize))
             {
-                var native=SqlPlainPositionRead.ReadSummarySupplierWork(conn,tx,chunk,token,budget,allowIneligible:true,
-                    independentWork:true,numericOwner:owner);
+                var native=SqlPlainPositionRead.ReadCompanyMissingWork(conn,tx,chunk,budget,token,owner);
                 SqlServerCostSummary.AppendSupplierWorkNumbers(additional,native,owner.ContractId,owner.ProtocolEpoch,token);
             }
             foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);

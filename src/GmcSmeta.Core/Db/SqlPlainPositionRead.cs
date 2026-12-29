@@ -1197,6 +1197,42 @@ internal static class SqlPlainPositionRead
         return (prefix?.Complete(rows) ?? rows).SelectMany(row => row).ToArray();
     }
 
+    // Only the fresh company Summary missing-work pair reads may use the
+    // bounded set-based packet. Existing supplier/receipt/locking paths keep
+    // ReadSummarySupplierWork and its original <=256-key transport unchanged.
+    internal static string CompanyMissingWorkPacketSql() =>
+        SplitIndependentIncomingEdges(SupplierWorkSql(null,false,false,false,independentWork:true)
+            .Replace("c.company_id IS NULL",CompanyWorkOwnerPredicate,StringComparison.Ordinal))
+            .Replace(KeyedPositions,"FROM "+EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal);
+
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCompanyMissingWork(
+        SqlConnection conn,SqlTransaction tx,IReadOnlyList<(long ContractId,long PositionId)> targets,
+        SqlFeedProjectionBudget budget,CancellationToken token,SqlSectionIdentity owner)
+    {
+        if(targets.Count<=SqlNoteWriteBaseline.MaxRefreshPositions)
+            return ReadSummarySupplierWork(conn,tx,targets,token,budget,allowIneligible:true,independentWork:true,numericOwner:owner);
+        if(tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(tx.Connection,conn) ||
+            !SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) || !ExactPaletteTargets(targets) ||
+            targets.Any(t=>t.ContractId!=owner.ContractId) || targets.Count>EstimatePaletteLargePacket)
+            throw new SqlWriteDependencyException("Exact company missing-work Snapshot selection required.");
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        token.ThrowIfCancellationRequested();
+        using var cmd=new SqlCommand(CompanyMissingWorkPacketSql(),conn,tx);
+        BindPositionMaskJson(cmd,targets,new int[targets.Count]);
+        BindCompanyWorkOwner(cmd,owner);
+        using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("company_summary_missing_work_json_sql");
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
+        if(reader.FieldCount!=12)throw new InvalidDataException("Unexpected company missing-work projection.");
+        return DecodeEligibleRows(reader,targets,(r,contract,position)=>
+        {
+            budget.ChargeIdentity(r);
+            var identity=new SqlNoteWriteBaseline(r,contract,position,schema32Fixture:true).WithNumericOwner(owner);
+            SqlWriteValue Native(int ordinal)=>SqlWriteValue.From(r.IsDBNull(ordinal)?null:r.GetDouble(ordinal));
+            return SupplierWorkPair(identity,Native(6),Native(11));
+        },token).SelectMany(rows=>rows).ToArray();
+    }
+
     private static string SupplierWorkSql(SqlPositionNumericField? field,bool includeMarkupCost,bool allowProcurementFact,
         bool mixed,bool borrowedOpening=false,bool independentWork=false)
     {

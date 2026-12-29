@@ -6,6 +6,26 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class IndependentMaterialPriceReadTests
 {
+    [Fact]
+    public void CompanyMissingWorkPacketKeepsOwnerRootAndEveryHistoryExclusion()
+    {
+        var sql=SqlPlainPositionRead.CompanyMissingWorkPacketSql();
+        Assert.Contains("OPENJSON(@palette)",sql);
+        Assert.Contains(SqlPlainPositionRead.CompanyWorkOwnerPredicate,sql);
+        Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)",sql);
+        Assert.Contains("p.work_cost,c.name,sy.name,c.form,requested.ordinal,p.work_sell",sql);
+        Assert.DoesNotContain("{{",sql);
+        Assert.DoesNotContain("HOLDLOCK",sql);
+        Assert.EndsWith("ORDER BY requested.ordinal;",sql.TrimEnd());
+    }
+
     [Theory]
     [InlineData(257)]
     [InlineData(1024)]
