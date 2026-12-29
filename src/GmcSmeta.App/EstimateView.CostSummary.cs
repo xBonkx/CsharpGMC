@@ -2617,15 +2617,7 @@ public partial class EstimateView
             ReferenceEquals(beforeA,sourceA.Source) && ReferenceEquals(beforeB,sourceB.Source) && GridSelectionScope.IsCurrentRow(grid,origin) &&
             ReferenceEquals(draft,ConfirmedSummaryNumberDraft(first)) && ExactInputReceipt(burst,first) && firstPaint() &&
             ScopedSummaryInlineAdmissionCurrent(fresh);
-        if(!Owner() || !oldReader() || !TryContinueScopedInputReadback("summary"))return null;
-        if(!Owner() || !ReferenceEquals(lease,burst.SupersededOwnRead) || !ReferenceEquals(oldWriter,burst.CostTabOwner) ||
-            !ReferenceEquals(oldReader,burst.CostTabReadOwner) || _inputReadback is not null || _refreshing)return null;
-        // The exact old reader was retired successfully. Both writer and
-        // reader now follow the same fresh frame, even if B escapes or the
-        // queue grows beyond A. The original delegates remain retired.
-        burst.CostTabOwner=Owner;
-        burst.CostTabReadOwner=Owner;
-        return fresh;
+        return TryRebindReturnedCostScalarReadback(lease,oldWriter,oldReader,Owner)?fresh:null;
     }
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {

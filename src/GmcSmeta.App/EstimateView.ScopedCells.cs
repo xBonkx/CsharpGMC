@@ -1277,6 +1277,21 @@ public partial class EstimateView
         return RetireScopedInputReadback(lease,keepRead);
     }
 
+    // Only the two exact returned scalar editors pass their separately proved
+    // native frame here. Rebind the existing FIFO after retiring its old read;
+    // both writer and reader must keep the new frame even when B escapes.
+    private bool TryRebindReturnedCostScalarReadback(InputReadback lease,Func<bool> oldWriter,Func<bool> oldReader,Func<bool> owner)
+    {
+        if(lease.Mode is not ("materials" or "summary"))return false;
+        var burst=lease.Burst;
+        if(!owner() || !oldReader() || !TryContinueScopedInputReadback(lease.Mode))return false;
+        if(!owner() || !ReferenceEquals(lease,burst.SupersededOwnRead) || !ReferenceEquals(oldWriter,burst.CostTabOwner) ||
+            !ReferenceEquals(oldReader,burst.CostTabReadOwner) || _inputReadback is not null || _refreshing)return false;
+        burst.CostTabOwner=owner;
+        burst.CostTabReadOwner=owner;
+        return true;
+    }
+
     private bool RetireScopedInputReadback(InputReadback lease,bool keepRead=false)
     {
         lease.Burst.SupersededOwnRead=lease;

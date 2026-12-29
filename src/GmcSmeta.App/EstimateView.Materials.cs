@@ -1046,12 +1046,7 @@ public partial class EstimateView
             ReferenceEquals(row.Source,source) && ReferenceEquals(source,_materialsById.GetValueOrDefault(id)) && ReferenceEquals(row.Parent,targetParent) &&
             ReferenceEquals(origin.Parent,originParent) && GridSelectionScope.IsCurrentRow(grid,origin) && GridSelectionScope.IsCurrentRow(grid,row) &&
             ExactInputReceipt(burst,first) && RetainedMaterialsScalarPaintCurrent(origin,first,scalar,paint,before,after,quantity);
-        if(!Owner() || !oldReader() || !TryContinueScopedInputReadback("materials"))return null;
-        if(!Owner() || !ReferenceEquals(lease,burst.SupersededOwnRead) || !ReferenceEquals(oldWriter,burst.CostTabOwner) ||
-            !ReferenceEquals(oldReader,burst.CostTabReadOwner) || _inputReadback is not null || _refreshing)return null;
-        burst.CostTabOwner=Owner;
-        burst.CostTabReadOwner=Owner;
-        return fresh;
+        return TryRebindReturnedCostScalarReadback(lease,oldWriter,oldReader,Owner)?fresh:null;
     }
 
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
