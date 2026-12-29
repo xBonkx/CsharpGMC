@@ -1560,7 +1560,10 @@ public partial class EstimateView
         CurrentCompanyWorkRoot(row,field) is {} before && post.NativeProcurementId==before.NativeProcurementId &&
         post.Supplier==before.Supplier && post.Id==before.Id && post.SystemId==before.SystemId;
 
-    private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
+    private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false) =>
+        SummaryBurstScalarReadyCore(row,column,resumingRead,null);
+
+    private bool SummaryBurstScalarReadyCore(SummaryRow row,string column,bool resumingRead,ScopedCellBurst? returnedQuantity)
     {
         if(_scopedCellBurst?.SummaryGroupLane is not null)return false;
         if(!resumingRead && _scopedCellBurst is {} noteBurst &&
@@ -1574,7 +1577,8 @@ public partial class EstimateView
         // of this same burst. This preflight alone never authorizes editing or enqueue.
         if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||
             previous.Arrival is not null && column is not ("m_uprice" or "qty") ||
-            !(previous.CostTabOwner() || previous.Accepted is [{Command.Adapter:SqlMaterialSupplierCreateCommand {IsKnownFirstSummaryRoot:true}}] &&
+            !(previous.CostTabOwner() || ReferenceEquals(previous,returnedQuantity) &&
+                previous.CostTabReadOwner?.Invoke()==true || previous.Accepted is [{Command.Adapter:SqlMaterialSupplierCreateCommand {IsKnownFirstSummaryRoot:true}}] &&
                 previous.CostTabReadOwner?.Invoke()==true) ||
             previous.Accepted.Any(c => c.Id == row.PositionId) && !ConfirmedSummaryWorkOtherColumn(previous,row,column) &&
             !(column is ("name" or "unit") && _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(previous,mixed,row.PositionId,"summary")) &&
@@ -2485,6 +2489,79 @@ public partial class EstimateView
         return "Ячейка недоступна: проверьте актуальность сводной, тип строки и блокировку сметы.";
     }
 
+    // A real return retired the original editor's visit, not its positive
+    // quantity receipt. The old reader can authorize one fresh independent
+    // price editor on that exact frame, but is never a new writer owner.
+    private ScopedSummaryInlineEdit? ContinueReturnedSummaryQuantityReadback(object sender,DataGridBeginningEditEventArgs e,string column)
+    {
+        if(column!="m_uprice" || _doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner ||
+            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent ||
+            _summaryReadOnlyShape || _summaryConfirmedOrder is not null || !ReferenceEquals(sender,SummaryGrid) ||
+            SummaryGrid is not {IsReadOnly:false,ItemsSource:{} items} grid || GridEditInteraction.EditingCellContent(grid) is not null ||
+            new[]{EstimateGrid,MaterialsGrid,TotalsGrid}.Any(HasGridEdit) ||
+            e.Row.Item is not SummaryRow {Kind:"pos",IsTransport:false,IsFact:false,IsWork:false,HasKids:false,
+                SupplierGroupKey:null,SupplierRaw.Length:0,MemberIds:[var id]} row || id<=0 || id!=row.PositionId ||
+            !ReferenceEquals(grid.ItemContainerGenerator.ItemFromContainer(e.Row),row) || !SummaryRowMounted(row) || SummaryKnownDerivedArea(row,column) ||
+            !SummaryCommandPolicy.CanEdit(row.Kind,column,false,false,1,id,false) ||
+            _inputReadback is not {Mode:"summary",Count:1} lease || !InputVisitCurrent(lease) ||
+            _scopedCellBurst is not {Running:false,GroupLane:null,CompanyRows:null,Arrival:null,PurchasePair:null,FinancialRootBasis:null,
+                LinkedPriceSeries:null,AddressedPurchaseLane:false,CrossNotesJoined:false,SupersededOwnRead:null,
+                CostTabOwner:{} oldWriter,CostTabReadOwner:{} oldReader,Accepted:[var first]} burst ||
+            !ReferenceEquals(lease.Burst,burst) || oldWriter() || !oldReader() || first.Id==id || first.Field!="qty" ||
+            !ExactInputReceipt(burst,first) || first.Command.Adapter is not SqlPurchasePriceKeyCommand quantity ||
+            quantity.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity,PositionId:var position,Value.Value:double raw} ||
+            position!=first.Id || !double.IsFinite(raw) || raw<0 || raw>(double)NumberText.MaxNumber ||
+            NavigableCellTab is not {Mode:"summary",Navigated:true,SummaryOriginReturn:{} returned,Row:SummaryRow origin} tab ||
+            !ReferenceEquals(tab.Burst,burst) || !ReferenceEquals(tab.Grid,grid) || !ReferenceEquals(tab.Rows,items) || !returned() ||
+            origin.Kind!="pos" || origin.MemberIds is not [var a] || a!=first.Id || origin.PositionId!=a || !SummaryRowMounted(origin) ||
+            _scopedReadNonce is not {} nonce || _scopedSummaryCursor is not {IsPartial:false} cursor ||
+            _scopedCursor is not {IsPartial:false} parent || _summaryFeedObserved is not {IsPartial:false} seen ||
+            !cursor.IsSameCompletedCheckpoint(parent) || !seen.IsSameCompletedCheckpoint(parent) ||
+            !ReferenceEquals(cursor,_summaryFeedBasis) || !ReferenceEquals(parent,_scopedSummaryOwner) ||
+            _scopedCells is not {} kp || _scopedSummaryNumbers is not {} native || _costSummaryData is not {} data ||
+            _summaryAggregateBaseline is not {} baseline || !ReferenceEquals(baseline.AmountSnapshot.Data,data) ||
+            _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows) || a is <=0 or >int.MaxValue || id>int.MaxValue ||
+            index.MountedPosition((int)a) is not {IsVirtual:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} sourceA ||
+            index.MountedPosition((int)id) is not {IsVirtual:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} sourceB ||
+            !SameSummarySalePeer(sourceA.Source,burst,native,kp) || !SameSummarySalePeer(sourceB.Source,burst,native,kp) ||
+            !SameWarmRootNumbers(kp,native,a,parent.ProtocolEpoch) || !SameWarmRootNumbers(kp,native,id,parent.ProtocolEpoch) ||
+            !SummarySaleLineMatches(origin,sourceA.Source) || !SummarySaleLineMatches(row,sourceB.Source) ||
+            ConfirmedSummaryNumberDraft(first) is not {RootWriter:{} writer} draft || !ReferenceEquals(writer,first.Command) ||
+            draft.Rows.GetValueOrDefault(a) is not {ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,Fact:false,Kids:false,Work:false} post ||
+            post.Qty!=Money.FromDouble(raw) || post.UPrice!=sourceA.Source.Price ||
+            !QuantityPreviews.TryGetValue(origin,out var slot) || _costTabPreviews.GetValueOrDefault(slot) is not {Settled:true} paint ||
+            !ReferenceEquals(paint.Row,origin) || !slot.OwnsPaint(paint.Edit,true) || origin.PreviewQtyText!=paint.Edit.Text ||
+            !SummaryQuantityMoney.TryGetValue(paint.Edit,out var quantityMoney) || !ReferenceEquals(origin.OwnMoney,quantityMoney.Value) ||
+            !SummaryBurstScalarReadyCore(row,column,resumingRead:true,returnedQuantity:burst) ||
+            CaptureSummaryEdit(row,e.Column,nonce,cursor,parent,seen) is not {IsComplexGroup:false,FinancialRoot:null,
+                SingleSaleBasis:null,ScalarSupplier:null,MemberIds:[var target]} fresh || target!=id)return null;
+
+        var session=_scopedSession;var filter=_summaryTransportFilterVersion;var suppliers=_scopedSummarySuppliers;
+        var beforeA=sourceA.Source;var beforeB=sourceB.Source;
+        // Pin the freshly admitted frame, not the old accepted tab (the real
+        // B ticket will replace that tab). A retains its exact receipt and
+        // paint, B still passes the ordinary native writer admission.
+        bool Owner()=>ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
+            OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && _visibleEstimateMode=="summary" &&
+            _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered && SummaryDisplayOwnerCurrent &&
+            session==_scopedSession && filter==_summaryTransportFilterVersion && ReferenceEquals(grid,SummaryGrid) &&
+            ReferenceEquals(items,grid.ItemsSource) && ReferenceEquals(parent,_scopedCursor) && ReferenceEquals(cursor,_summaryFeedBasis) &&
+            ReferenceEquals(seen,_summaryFeedObserved) && ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(kp,_scopedCells) &&
+            ReferenceEquals(baseline,_summaryAggregateBaseline) && ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            ReferenceEquals(beforeA,sourceA.Source) && ReferenceEquals(beforeB,sourceB.Source) && GridSelectionScope.IsCurrentRow(grid,origin) &&
+            ReferenceEquals(draft,ConfirmedSummaryNumberDraft(first)) && ExactInputReceipt(burst,first) &&
+            ReferenceEquals(paint,_costTabPreviews.GetValueOrDefault(slot)) && slot.OwnsPaint(paint.Edit,true) &&
+            ScopedSummaryInlineAdmissionCurrent(fresh);
+        if(!Owner() || !oldReader() || !TryContinueScopedInputReadback("summary"))return null;
+        if(!Owner() || !ReferenceEquals(lease,burst.SupersededOwnRead) || !ReferenceEquals(oldWriter,burst.CostTabOwner) ||
+            !ReferenceEquals(oldReader,burst.CostTabReadOwner) || _inputReadback is not null || _refreshing)return null;
+        // The exact old reader was retired successfully. Both writer and
+        // reader now follow the same fresh frame, even if B escapes or the
+        // queue grows beyond A. The original delegates remain retired.
+        burst.CostTabOwner=Owner;
+        burst.CostTabReadOwner=Owner;
+        return fresh;
+    }
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         using var phase=sender is DataGrid grid?GridEditInteraction.MeasureInputPhase(grid,"summary_beginning_edit"):null;
@@ -2540,6 +2617,8 @@ public partial class EstimateView
             if (!TryContinueScopedInputReadback("summary",costGroupReadback:true,
                 financialField:ScopedSummaryNumericField(column),companySummaryGroup:candidateGroup)) { e.Cancel=true; return; }
         }
+        var returnedQuantity=_inputReadback is not null && _scopedCellBurst is {Running:false,CostTabReadOwner:not null}
+            ? ContinueReturnedSummaryQuantityReadback(sender,e,column):null;
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&
             ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row), candidate) &&
@@ -2581,7 +2660,7 @@ public partial class EstimateView
             SetStatus("Сводная: не подтверждён исходный снимок S-01.", true);
             return;
         }
-        _scopedSummaryInlineEdit = CaptureSummaryEdit(row, e.Column, nonce, cursor, owner, observed);
+        _scopedSummaryInlineEdit = returnedQuantity ?? CaptureSummaryEdit(row, e.Column, nonce, cursor, owner, observed);
         if (_scopedSummaryInlineEdit is null)
         {
             if(StartupTrace.LiveInputEnabled)StartupTrace.LiveMark("live_ui_summary_admission_capture_refused");

@@ -23,6 +23,11 @@ internal static class SummaryEnterChecks
             SummaryGroupedWorkEnterChecks.Run();
             return;
         }
+        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT") is "1" or "escape" or "unknown" or "same" or "peer" or "visit" or "filter" or "conflict" or "receipt")
+        {
+            Scenario("kp",discardDraft:true,returnedNext:Environment.GetEnvironmentVariable("GMC_SUMMARY_RETURN_NEXT_INPUT"));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TAB_DRAFT_CHECK") == "1")
         {
             Scenario("kp",discardDraft:true);
@@ -67,7 +72,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool waitingText=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool waitingText=false,string? returnedNext=null)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -207,11 +212,96 @@ internal static class SummaryEnterChecks
         }
         if(discardDraft)
         {
+            if(returnedNext is not null)
+            {
+                // The ordinary published view already prepares this shared
+                // position index. The synthetic mount skips its real opener.
+                var prepared=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
+                _=prepared.ByPositionId;
+            }
             Edit(0,"qty","3");
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Summary first accepted before tab draft");
             var draft=Begin(rows[1],"m_uprice")??throw new Exception("No independent Summary draft");
             draft.Text="незавершённое";
             h.DiscardGridDraftAndSwitch(grid,"EstimateModeTab","estimate",()=>rows[0].ShownMoney.Value.MSellText==Money.Format(30m),preview:true);
+            if(returnedNext is not null)
+            {
+                // This is the actual held OWN native reader after a real radio
+                // switch and return; its original editor owner stays retired.
+                var reader=(System.Threading.CancellationTokenSource)h.Get("_reloadCancellation")!;
+                var lease=h.Get("_inputReadback"); var burst=h.Get("_scopedCellBurst")!;
+                const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+                Func<bool> Owner(string key)=>(Func<bool>)burst.GetType().GetProperty(key,members)!.GetValue(burst)!;
+                var oldWriter=Owner("CostTabOwner"); var oldReader=Owner("CostTabReadOwner");
+                var held=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
+                var own=held.Single();
+                Check(!oldWriter() && oldReader() && own.Value.Receipt.OperationId==h.Submitted[0].Intent.OperationId &&
+                    ReferenceEquals(grid.ItemsSource,source),"expected exact returned own readback, not a revived editor");
+                // Each rejection runs on its own fresh state: a true peer or
+                // conflict is allowed to retire the previous display forever.
+                if(returnedNext is "same" or "peer" or "visit" or "filter" or "conflict" or "receipt")
+                {
+                    switch(returnedNext)
+                    {
+                        case "peer": h.Set("_summaryFeedObserved",new SqlWriteFeedCursor(h.Cursor.ProtocolEpoch,h.Cursor.Version+1,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId));break;
+                        case "visit": h.Set("_summaryFeedVisit",(int)h.Get("_summaryFeedVisit")!+1);break;
+                        case "filter": h.Set("_summaryTransportFilterVersion",(long)h.Get("_summaryTransportFilterVersion")!+1);break;
+                        case "conflict": h.Set("_serverConflict",true);break;
+                        case "receipt": held.Remove(own.Key);break;
+                    }
+                    try
+                    {
+                        Check(Begin(rows[returnedNext=="same"?0:1],"m_uprice") is null &&
+                            ReferenceEquals(oldWriter,Owner("CostTabOwner")) && ReferenceEquals(oldReader,Owner("CostTabReadOwner")) &&
+                            !oldWriter() && h.Submitted.Length==1,"returned reader accepted "+returnedNext);
+                        if(returnedNext=="same")Check(!reader.IsCancellationRequested && ReferenceEquals(lease,h.Get("_inputReadback")),"overlap stole exact A reader");
+                    }
+                    finally{if(returnedNext=="receipt")held.Add(own.Key,own.Value);}
+                    Console.WriteLine("PASS returned Summary refuses "+returnedNext+" without B or rebind");
+                    return;
+                }
+                var next=Begin(rows[1],"m_uprice")??throw new InvalidOperationException("RED: independent Summary B waits for returned qty A's exact own reader");
+                Check(reader.IsCancellationRequested && ReferenceEquals(burst,h.Get("_scopedCellBurst")) &&
+                    !oldWriter() && Owner("CostTabOwner")() && h.Submitted.Length==1,"B did not safely take the same queue and retire only A's reader");
+                if(returnedNext=="escape")
+                {
+                    next.Text="12";
+                    Check(grid.CancelEdit(DataGridEditingUnit.Cell) && grid.CancelEdit(DataGridEditingUnit.Row) &&
+                        !GridEditInteraction.HasLayoutBlockingEdit(grid),"Escape left a live or blocked native editor");
+                    // The fixture pauses the actual reader before opening its
+                    // nonexistent pipe. Consume the queued retry before
+                    // pumping the old cancellation, just as HoldConfirmedReadback
+                    // does at an ACK boundary; no production fence is changed.
+                    ((EstimateRefreshScheduler)h.Get("_reloadTimer")!).Stop();
+                    h.FinishObsoleteRead(reader);
+                    Check(h.Submitted.Length==1 && held.Count==1 && ReferenceEquals(own.Value.Receipt,held.Single().Value.Receipt) &&
+                        Owner("CostTabReadOwner")(),"Escape submitted B or lost A");
+                    var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+                    Check(history.Count==1 && ReferenceEquals(history[0].Command,h.Submitted[0]) &&
+                        ReferenceEquals(history[0].Result.Receipt,own.Value.Receipt),"Escape lost the exact A own Undo history");
+                    var inverse=((SqlPurchasePriceKeyCommand)history[0].Command.Adapter).CreateInverse(h.Session,history[0].Result,Guid.NewGuid());
+                    Check(inverse.Intent.Changes.SequenceEqual(own.Value.Receipt.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
+                        "A's Undo after Escape must restore only its own native before-image");
+                    _=h.HoldConfirmedReadback(); // still able to reconcile A alone
+                    Console.WriteLine("PASS escaped B leaves exact A receipt, native Undo and terminal reader");
+                    return;
+                }
+                next.Text="12";ScopedEnterHarness.Enter(grid);
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"distinct B on same returned queue");
+                Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                    d.Target.Id==rows[1].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),"wrong native B original");
+                Check(rows[0].ShownMoney.Value.MSellText==Money.Format(30) && rows[1].ShownMoney.Value.MSellText==Money.Format(24),"accepted numbers lost their own display");
+                h.FinishObsoleteRead(reader);
+                h.FinishCrossTab(2,returnedNext=="unknown",false);
+                if(returnedNext!="unknown")
+                {
+                    // FinishCrossTab checked both actual receipts and own Undo.
+                    // Require the final native reader to remain current too.
+                    Check(held.Count==2 && !oldWriter(),"A+B receipt ledger or old owner changed");
+                    _=h.HoldConfirmedReadback();
+                    Console.WriteLine("PASS returned Summary qty A -> independent B, both actual own receipts, terminal reader and Undo");
+                }
+            }
             return;
         }
         if(reverseUnknown is bool unknown)
