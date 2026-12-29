@@ -1539,7 +1539,7 @@ public partial class EstimateView
         field=="qty" && ExactPreparedGroupPricePrefix(burst) && ScopedCellBurstCurrent(burst,readingOwn:readingOwn) &&
         _temporaryGroupMode==EstimateGroups.Same && EstimateTablePanel.IsVisible && !_estimateProjectionPublishing &&
         !row.IsVirtual && !row.IsGroup && !row.IsSystem && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&
-        ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) && _rows.Contains(row) &&
+        ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) && ContainsEstimateRow(row) &&
         burst.PurchasePair is {Projection.Prepared:{} proof} pair && pair.Contains(row.Id) &&
         _expandedGroupKeys.Contains(pair.Key) && _scopedGroupPricePreview is {} header && pair.Holds(header) && EstimateGrid.Items.Contains(header) &&
         proof.Price is decimal price && row.OwnsRootNumberPreview("price",price) && _scopedCells is {} cells && CanProjectIndependentLeaf(row.Source,"qty",cells) &&
@@ -3062,7 +3062,7 @@ public partial class EstimateView
             _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
             field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual" or "basis" or "qty" or "purchase_price")) ||
             (row.IsAreaSummary && field is not ("note" or "basis")) || row.OutOfKp ||
-            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
+            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && ContainsEstimateRow(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos",
                 estimate.BasisAllowed, _serverConflict,
@@ -3324,7 +3324,7 @@ public partial class EstimateView
                         // WPF commits these two-way bindings immediately. Roll back only our
                         // own displayed value on a definite rejection; never replay an unknown.
                         if (outcome != PendingCellOutcome.Rejected || !ReferenceEquals(document, _estimate) ||
-                            !_rows.Contains(row)) return;
+                            !ContainsEstimateRow(row)) return;
                         var expected = (string?)identity.Intent.Changes[0].Expected.Value ?? "";
                         if (field == "name" && row.Name == input) row.Name = expected;
                         if (field == "unit" && row.Unit == input) row.Unit = expected;

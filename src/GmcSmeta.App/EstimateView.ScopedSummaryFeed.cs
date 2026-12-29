@@ -430,13 +430,13 @@ public partial class EstimateView
     {
         var basis=financial.Original;var owner=basis.Identity;
         var numericOwner=owner.CompanyId.HasValue?owner:null;
-        if(!projectionAdmitted && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.SalePrice|SqlPositionFeedFields.PurchasePrice,token))return;
         var candidates=rows.Where(row=>row.NativeSaleValues is not null &&
             row.NativeCostValues is not null && (!numbers.ContainsKey((row.Id,"price")) ||
                 !row.HasFact && !numbers.ContainsKey((row.Id,"purchase_price"))))
             .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+1).ToArray();
         if(candidates.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions || candidates.Length==0 ||
             candidates.Select(row=>row.Id).Distinct().Count()!=candidates.Length)return;
+        if(!projectionAdmitted && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.SalePrice|SqlPositionFeedFields.PurchasePrice,token))return;
         if(!projectionAdmitted)SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,token);
         var additional=new Dictionary<(long,string),SqlScopedNumericCell>();
         var missing=new List<(long ContractId,long PositionId)>();

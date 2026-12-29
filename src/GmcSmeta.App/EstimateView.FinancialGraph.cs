@@ -142,7 +142,7 @@ public partial class EstimateView
             !FinancialBasisCurrent(FinancialForEditor([row.Id],field), _scopedCursor) || !ScopedEstimateReady(estimate) ||
             _scopedCellBurst is not null || _inlineStagesOn || _visibleEstimateMode != "estimate" ||
             row.IsSystem || row.IsSub && field != "purchase_price" || row.IsAreaSummary && field == "qty" || row.OutOfKp ||
-            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
+            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && ContainsEstimateRow(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos", estimate.BasisAllowed,
                 _serverConflict, Volatile.Read(ref _pendingWrites))) return false;
@@ -268,7 +268,7 @@ public partial class EstimateView
             (ordinaryGroup ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key : FinancialBasisCurrent(basis, cursor)) &&
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
             (row.IsGroup ? EstimateGrid.Items.Contains(row) && ReferenceEquals(row.GroupMemberIds,displayedMembers)
-                : _rows.Contains(row) && ids.Count == 1 && row.Id == ids[0]) &&
+                : ContainsEstimateRow(row) && ids.Count == 1 && row.Id == ids[0]) &&
             (ownerBeforeAdmission?.Invoke() ?? true);
         try
         {

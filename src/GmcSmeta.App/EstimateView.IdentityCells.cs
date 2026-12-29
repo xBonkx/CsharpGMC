@@ -29,7 +29,7 @@ public partial class EstimateView
             !ReferenceEquals(_scopedIdentityCursor, _scopedCursor) ||
             !ScopedInlineNoteReady ||
             !independent && _scopedCellBurst is not null || _visibleEstimateMode != "estimate" ||
-            row.IsSystem || row.OutOfKp || !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
+            row.IsSystem || row.OutOfKp || !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && ContainsEstimateRow(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, document.Locked, document.SmrMode == "pos", document.BasisAllowed,
                 _serverConflict, independent ? 0 : Volatile.Read(ref _pendingWrites))) return false;
@@ -122,7 +122,7 @@ public partial class EstimateView
         var cursor=_scopedCursor;var visit=_scopedEstimateVisit;var session=_scopedSession;
         bool SameRow()=>!_detached && ReferenceEquals(document,_estimate) && ReferenceEquals(source,row.Source) &&
             ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(original,_scopedEstimateIdentity) &&
-            visit==_scopedEstimateVisit && session==_scopedSession && _visibleEstimateMode=="estimate" && _rows.Contains(row);
+            visit==_scopedEstimateVisit && session==_scopedSession && _visibleEstimateMode=="estimate" && ContainsEstimateRow(row);
         void RestoreOwnText()
         {
             // Never replace a different unfinished editor. The recovery ledger
@@ -189,7 +189,7 @@ public partial class EstimateView
         bool Current() => OwnerCurrent() && CanEditIdentityCell(row, field);
         bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
             IsLoaded && IsVisible && IsEnabled && _visibleEstimateMode == "estimate" &&
-            (row.IsGroup ? EstimateGrid.Items.Contains(row) && row.GroupMemberIds.SequenceEqual(ids) : _rows.Contains(row)) &&
+            (row.IsGroup ? EstimateGrid.Items.Contains(row) && row.GroupMemberIds.SequenceEqual(ids) : ContainsEstimateRow(row)) &&
             ReferenceEquals(cursor, _scopedIdentityCursor) && original!.Owner.ContractId == _contractId &&
             _scopedFeedKinds?.Contains(field is "name" or "unit" ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind) == true &&
             (field != "qty" || NeedsIdentityQuantity(row.Id)) && _publishedEstimateRevision == _serverRevision;

@@ -315,7 +315,7 @@ public partial class EstimateView
     {
         if (_scopedReadNonce is not null) return CanEditScopedCell(row, field,groupFifo);
         if (!ActiveEstimateWriter() || _visibleEstimateMode != "estimate" ||
-            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row)) ||
+            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : ContainsEstimateRow(row)) ||
             _cellSaveQueue.Blocked || _saveError is not null)
             return false;
         if (!EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,

@@ -342,7 +342,7 @@ public partial class EstimateView
             return;
         }
         if (row.IsSystem || row.IsVirtual || (_formulaWasScoped &&
-                (row.IsPendingInsert || !_rows.Contains(row) || !EstimateGrid.Columns.Contains(cell.Column))) ||
+                (row.IsPendingInsert || !ContainsEstimateRow(row) || !EstimateGrid.Columns.Contains(cell.Column))) ||
             ReadEstimateFormulaValue(row, cell.Column) is not decimal value)
         {
             SetStatus("Для формулы выберите числовую ячейку позиции.", true);

@@ -132,7 +132,7 @@ public partial class EstimateView
         Action<PendingCellDisplay.Edit>? capturePriceEdit=null,(IReadOnlyList<long> Members,Func<bool> Current)? groupFifo=null,bool legacyAreaSale=false)
     {
         using var overlayTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_row_overlay");
-        bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
+        bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : ContainsEstimateRow(row);
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") ||
             row.IsVirtual && !row.IsGroup || row.IsGroup && !IsScopedGroupPreviewPrice(field) || row.IsSystem ||
             row.IsSub && (field!="qty" || nativeChange is null) ||
