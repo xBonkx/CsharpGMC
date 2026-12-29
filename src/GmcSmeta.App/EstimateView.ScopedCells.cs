@@ -3060,7 +3060,7 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field,GroupFifoEditorOwner? groupFifo=null)
     {
-        if (DeferredFinancialPending) return field is ("price" or "purchase_price")&&DeferredFinancialEditorReady(row,out _,field);
+        if (DeferredFinancialPending) return field=="qty"?DeferredLinkedQuantityEditorReady(row):field is ("price" or "purchase_price")&&DeferredFinancialEditorReady(row,out _,field);
         // A pinned company editor cannot fall into a different graph route
         // merely because its captured group has lost admission.
         if(groupFifo is {CompanyBasis:not null} && ReferenceEquals(groupFifo.Row,row) && groupFifo.Field==field)
@@ -3251,7 +3251,8 @@ public partial class EstimateView
             StartupTrace.LiveMark("live_ui_estimate_group_member_count_"+row.GroupMemberIds.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (!CanEditScopedCell(row, field,_scopedFormulaEdit?.GroupFifo) || _scopedReadNonce is not { } nonce) return false;
         if(DeferredFinancialPending)
-            return ReserveDeferredFinancialCell(row,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted,field);
+            return field=="qty"?ReserveDeferredLinkedQuantity(row,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted):
+                ReserveDeferredFinancialCell(row,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted,field);
         if(row.IsGroup && _doc.CompanyId is >0 && field is ("price" or "purchase_price"))
         {
             if(EstimateEditorPolicy.IsMixedPricePlaceholder(true,field,input))return true;
@@ -3513,7 +3514,8 @@ public partial class EstimateView
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
         Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
-        CellEditRecoveryLedger.Attempt? preparedRecovery=null,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null)
+        CellEditRecoveryLedger.Attempt? preparedRecovery=null,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,
+        DeferredLinkedQuantityReservation? deferredQuantityOwner=null)
     {
         var outcomePublished = false;
         void PublishOutcome(PendingCellOutcome outcome)
@@ -3525,7 +3527,7 @@ public partial class EstimateView
         {
             await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids,
                 ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome,
-                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery,deferredOwner:deferredOwner);
+                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery,deferredOwner:deferredOwner,deferredQuantityOwner:deferredQuantityOwner);
         }
         catch (Exception ex)
         {

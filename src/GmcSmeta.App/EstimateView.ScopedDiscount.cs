@@ -154,6 +154,18 @@ public partial class EstimateView
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) :
                 isolatedFirstSupplier ?? isolatedMaterialsScalar;
         var pending = pendingReadback?.Command;
+        // A retained money graph is an exact own publication, but it does not
+        // carry a new Snapshot seal for positive copied-quantity witnesses.
+        // Only this currently confirmed deferred money predecessor with an
+        // accepted copied-qty follower needs a fresh full native basis.
+        bool deferredQuantityNeedsNativeBasis=possibleRestCopyRead&&
+            _deferredFinancialDrain is {} qtyDrain&&qtyDrain.Active.Quantity is null&&
+            qtyDrain.Remaining.Any(e=>e.Quantity is not null)&&displayedFinancial is {} qtyBefore&&
+            ReferenceEquals(qtyDrain.Before,qtyBefore)&&ReferenceEquals(qtyDrain.BeforeIdentity,displayedIdentity)&&
+            ReferenceEquals(qtyBefore.Cursor,requiredDisplayed)&&pendingReadback is {HistoryOwnerCurrent:true} qtyPredecessor&&
+            qtyDrain.Active.MatchesPrepared(qtyBefore,displayedIdentity,qtyPredecessor.Command)&&_scopedUndo.Count>0&&
+            ReferenceEquals(_scopedUndo[^1].Command,qtyPredecessor.Command)&&ReferenceEquals(_scopedUndo[^1].Result.Receipt,qtyPredecessor.Receipt)&&
+            SqlWriteReceipt.IsConfirmed(literalSession,qtyPredecessor.Command.Intent,_scopedUndo[^1].Result);
         var capturedGroupLabel=CaptureEstimateGroupLabelRead(displayedFinancial,requiredDisplayed,displayedIdentity);
         (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? paletteWrite=null;
         if(pendingReadback is { Command.Adapter:SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} pendingPalette } palettePending)
@@ -1217,6 +1229,11 @@ public partial class EstimateView
                         ? new(cursor,advancedMarkup) : null,
                 () =>
                 {
+                    if(deferredQuantityNeedsNativeBasis)
+                    {
+                        StartupTrace.Mark("deferred_qty_fresh_native_graph");
+                        return null; // existing complete sealed reader, never a re-seal of retained graph
+                    }
                     if(pendingReadback is not {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand fullSale} ownSale ||
                         displayedFinancial is not {} linkedBefore || requiredDisplayed is not {} linkedFloor ||
                         structureIdentity is not {} linkedOwner || checkpoint.HistoryLost ||
@@ -1693,10 +1710,10 @@ public partial class EstimateView
 
     private bool ScopedEstimateReady(EstimateDocument estimate) => ScopedEstimateReadyForDeferred(estimate,null);
 
-    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner) =>
+    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
         ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null &&
-        (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner)) &&
+        (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner) || OwnsDeferredQuantityDrain(deferredQuantityOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&
         _publishedEstimateRevision == _serverRevision &&
@@ -2444,13 +2461,15 @@ public partial class EstimateView
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null,
         Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
-        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null)
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,DeferredLinkedQuantityReservation? deferredQuantityOwner=null)
     {
         var trace = IdentityQuantityTrace(prepared);
         using var submission = trace?.Phase("identity_qty_submit");
-        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner) ||
+        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner,deferredQuantityOwner) ||
             deferredOwner is not null && (!OwnsDeferredFinancialDrain(deferredOwner)||prepared.Adapter is not SqlFinancialGraphCommand deferredGraph||
                 _scopedEstimateFinancial is not {} deferredBasis||!deferredOwner.MatchesPrepared(deferredBasis.Original,deferredGraph)) ||
+            deferredQuantityOwner is not null&&(deferredOwner is not null||!OwnsDeferredQuantityDrain(deferredQuantityOwner)||
+                _scopedEstimateFinancial is not {} qtyBasis||!deferredQuantityOwner.MatchesPrepared(qtyBasis,_scopedEstimateIdentity,prepared)) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
         {

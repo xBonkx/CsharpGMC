@@ -10,12 +10,30 @@ public partial class EstimateView
     // scoped burst. Its recovery attempt exists before any UI callback.
     // The old A-only receipt collector must not count it as a native write.
     private sealed class DeferredFinancialTail(ScopedCellBurst burst,ScopedFinancialBasis basis,
-        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation reservation,EditableEstimateRow row,
-        object? items,long visit,Guid session,CellEditRecoveryLedger.Attempt recovery)
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? reservation,EditableEstimateRow row,
+        object? items,long visit,Guid session,CellEditRecoveryLedger.Attempt recovery,DeferredLinkedQuantityReservation? quantity=null)
     {
         internal ScopedCellBurst Burst {get;}=burst;
         internal ScopedFinancialBasis Basis {get;}=basis;
-        internal SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation Reservation {get;}=reservation;
+        internal SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? Reservation {get;}=reservation;
+        internal DeferredLinkedQuantityReservation? Quantity {get;}=quantity;
+        internal EstimateRow Source=>Quantity?.Source??Reservation!.Offer.Row;
+        internal string Field=>Quantity is not null?"qty":Reservation!.Offer.Field;
+        internal string Input=>Quantity?.Input??Reservation!.Input;
+        internal SqlWriteChange Change=>Quantity?.Change??Reservation!.Change;
+        internal long? Copy=>Quantity is {} q?q.Copy:Reservation!.Offer.Copy;
+        internal bool FixedRootOnly=>Reservation?.Offer.FixedRootOnly==true;
+        internal bool MatchesPrepared(ScopedFinancialBasis before,SqlEstimateIdentityOriginal? identity,SqlWritePreparedCommand command)=>
+            Quantity is {} qty?qty.MatchesPrepared(before,identity,command):
+                command.Adapter is SqlFinancialGraphCommand writer&&Reservation!.MatchesPrepared(before.Original,writer);
+        internal bool MatchesReceipt(ScopedFinancialBasis before,SqlEstimateIdentityOriginal? identity,SqlWritePreparedCommand command,SqlWriteReceipt receipt,Guid session)=>
+            Quantity is {} qty?qty.MatchesReceipt(before,identity,command,receipt,session):MatchesPrepared(before,identity,command);
+        internal bool MatchesReadback(ScopedFinancialBasis before,ScopedFinancialBasis after,SqlWritePreparedCommand command)=>
+            Quantity is {} qty?qty.MatchesReadback(before,after):command.Adapter is SqlFinancialGraphCommand writer&&writer.MatchesReadback(after.Original);
+        internal bool MatchesRebase(ScopedFinancialBasis current,SqlEstimateIdentityOriginal? identity,EstimateDocument document,EstimateRow row,SqlWriteAppliedChange prior)=>
+            Quantity is {} qty?identity is not null&&qty.Rebase(current,identity,document,row,prior):Reservation!.MatchesRebase(current.Original,document,row,prior);
+        internal bool MatchesUnchanged(ScopedFinancialBasis current,SqlEstimateIdentityOriginal? identity,EstimateDocument document,EstimateRow row)=>
+            Quantity is {} qty?identity is not null&&qty.Unchanged(current,identity,document,row):Reservation!.MatchesUnchangedTarget(current.Original,document,row);
         internal EditableEstimateRow Row {get;}=row;
         internal object? Items {get;}=items;
         internal long Visit {get;}=visit;
@@ -54,6 +72,7 @@ public partial class EstimateView
         internal int Next {get;set;}
         internal DeferredFinancialTail Active=>Entries[Next];
         internal ScopedFinancialBasis? Before {get;set;}
+        internal SqlEstimateIdentityOriginal? BeforeIdentity {get;set;}
         internal Guid? PriorOperation {get;set;}
         internal DeferredDrainPublication? Captured {get;set;}
         internal DeferredDrainPublication? Published {get;set;}
@@ -93,8 +112,8 @@ public partial class EstimateView
             !ReferenceEquals(basis.Cursor,_scopedCursor))return false;
         if(!ReferenceEquals(drain.Before,basis))return DeferredDrainPublishedCurrent(drain,basis);
         if(_scopedConfirmedReadback is {} pending)
-            return pending.HistoryOwnerCurrent&&pending.Command.Adapter is SqlFinancialGraphCommand graph&&
-                drain.Active.Reservation.MatchesPrepared(basis.Original,graph)&&
+            return pending.HistoryOwnerCurrent&&drain.Active.Quantity is null&&pending.Command.Adapter is SqlFinancialGraphCommand graph&&
+                drain.Active.Reservation!.MatchesPrepared(basis.Original,graph)&&
                 _scopedUndo.Count>0&&ReferenceEquals(_scopedUndo[^1].Command,pending.Command)&&
                 SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,_scopedUndo[^1].Result);
         if(_saveAwaitingReadback||_refreshing||_reloadCancellation is not null||_publishedEstimateRevision!=_serverRevision)return false;
@@ -115,18 +134,20 @@ public partial class EstimateView
         !_serverConflict&&_saveError is null&&!_scopedWritePending&&Volatile.Read(ref _pendingWrites)==0&&ScopedQueuePending==0&&
         _publishedEstimateRevision==_serverRevision&&_scopedUndo.Count>0&&
         ReferenceEquals(_scopedUndo[^1].Command,proof.Command)&&ReferenceEquals(_scopedUndo[^1].Result.Receipt,proof.Receipt)&&
-        proof.Command.Intent.OperationId!=drain.PriorOperation&&proof.Command.Adapter is SqlFinancialGraphCommand writer&&
-        drain.Active.Reservation.MatchesPrepared(before.Original,writer)&&
+        proof.Command.Intent.OperationId!=drain.PriorOperation&&
+        drain.Active.MatchesReceipt(before,drain.BeforeIdentity,proof.Command,proof.Receipt,_scopedSession)&&
+        drain.Active.MatchesReadback(before,basis,proof.Command)&&
         SqlWriteReceipt.IsConfirmed(_scopedSession,proof.Command.Intent,_scopedUndo[^1].Result);
 
-    private bool DeferredDrainMayShareEditor(DeferredFinancialDrain drain,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation active)
+    private bool DeferredDrainMayShareEditor(DeferredFinancialDrain drain,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? active)
     {
         if(!ReferenceEquals(drain,_deferredFinancialDrain)||!ReferenceEquals(drain.Active.Reservation,active))return false;
         if(!HasActiveEstimateEdit())return true;
         if(GridEditInteraction.HasAcceptedCurrentCellEdit(EstimateGrid)&&
             EstimateGrid.CurrentCell.Item is EditableEstimateRow acceptedRow&&EstimateGrid.CurrentCell.Column is {} acceptedColumn&&
             LinkedPhysicalRootEditor(acceptedRow)&&drain.Entries.Any(e=>ReferenceEquals(e.Row,acceptedRow)&&
-                e.Reservation.Offer.Field==Field(acceptedColumn)))return true;
+                e.Field==Field(acceptedColumn)))return true;
+        if(active is null)return false;
         if(_scopedFormulaEdit is not {GroupFifo:null} edit)return false;
         var field=Field(edit.Column);
         if(edit.Ids is not [var id]||id==active.Offer.Row.Id||
@@ -148,8 +169,8 @@ public partial class EstimateView
         while(ReferenceEquals(drain,_deferredFinancialDrain)&&ReferenceEquals(drain.Active,entry)&&
             !_detached&&!_serverConflict&&_saveError is null&&_scopedUnresolved is null&&
             entry.Session==_scopedSession&&entry.Burst.Nonce==_scopedReadNonce&&entry.Burst.Connection==_sqlConnectionString&&
-            _scopedConfirmedReadback is {HistoryOwnerCurrent:true} pending&&pending.Command.Adapter is SqlFinancialGraphCommand writer&&
-            entry.Reservation.MatchesPrepared(before.Original,writer)&&_scopedUndo.Count>0&&
+            _scopedConfirmedReadback is {HistoryOwnerCurrent:true} pending&&
+            entry.MatchesReceipt(before,drain.BeforeIdentity,pending.Command,pending.Receipt,_scopedSession)&&_scopedUndo.Count>0&&
             ReferenceEquals(_scopedUndo[^1].Command,pending.Command)&&SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,_scopedUndo[^1].Result)&&
             watch.Elapsed<TimeSpan.FromSeconds(30))
         {
@@ -176,8 +197,8 @@ public partial class EstimateView
         {
             // Same original root/copy anchor for the entire sequence. The
             // currently published graph may be newer, but never forecast it.
-            if(!DeferredDrainAdmissionCurrent(active,basis)||active.Entries.Count>=MaxDeferredFinancialLiterals)return false;
-            drain=active;burst=active.Origin.Burst;anchor=active.Origin.Reservation.Offer.PriorRoot;copied=true;
+            if(active.Active.Quantity is not null||!DeferredDrainAdmissionCurrent(active,basis)||active.Entries.Count>=MaxDeferredFinancialLiterals)return false;
+            drain=active;burst=active.Origin.Burst;anchor=active.Origin.Reservation!.Offer.PriorRoot;copied=true;
         }
         else
         {
@@ -220,9 +241,9 @@ public partial class EstimateView
         // new reservation captured from this current graph. Never overlap the
         // active slot or any not-yet-dispatched root/rest copy.
         var existing=drain is not null?drain.Entries.Skip(drain.Next):head is not null?head.Ordered():Array.Empty<DeferredFinancialTail>();
-        if((drain is not null||head is not null)&&(candidate.FixedRootOnly||existing.Any(t=>t.Reservation.Offer.FixedRootOnly||
-            t.Reservation.Offer.Row.Id==candidate.Row.Id||t.Reservation.Offer.Copy==candidate.Copy||
-            t.Reservation.Offer.Copy==candidate.Row.Id||t.Reservation.Offer.Row.Id==candidate.Copy))||
+        if((drain is not null||head is not null)&&(candidate.FixedRootOnly||existing.Any(t=>t.FixedRootOnly||
+            t.Source.Id==candidate.Row.Id||t.Copy==candidate.Copy||
+            t.Copy==candidate.Row.Id||t.Source.Id==candidate.Copy))||
             head is not null&&head.Following.Count+1>=MaxDeferredFinancialLiterals)return false;
         owner=new(burst,basis,head,drain);
         return true;
@@ -245,7 +266,7 @@ public partial class EstimateView
                 burst.DeferredFinancial is {} owned&&owned.Ordered().Contains(tail)&&
                 (burst.Running?ScopedCellBurstCurrent(burst):ScopedCellBurstCurrent(burst,readingOwn:true)&&_saveAwaitingReadback))&&
             ReferenceEquals(tail.Items,EstimateGrid.ItemsSource)&&tail.Visit==_scopedEstimateVisit&&tail.Session==_scopedSession&&
-            ReferenceEquals(tail.Reservation.Offer.Row,row.Source)&&editorCurrent?.Invoke()!=false;
+            ReferenceEquals(tail.Source,row.Source)&&editorCurrent?.Invoke()!=false;
         try
         {
             if(!Current())throw new SqlWriteDependencyException("Исходный контекст отложенной цены изменился.");
@@ -274,7 +295,7 @@ public partial class EstimateView
 
     private void RejectDeferredFinancial(DeferredFinancialTail tail,string error)
     {
-        if(tail.PriceToken is {} token)tail.Row.CompletePendingNumericEdit(tail.Reservation.Offer.Field,token,PendingCellOutcome.Rejected);
+        if(tail.PriceToken is {} token)tail.Row.CompletePendingNumericEdit(tail.Field,token,PendingCellOutcome.Rejected);
         else NotifyPendingCellOutcome(tail.Preview,PendingCellOutcome.Rejected);
         tail.Preview=null;
         tail.PriceToken=null;
@@ -296,7 +317,7 @@ public partial class EstimateView
     private void StageDeferredFinancialReadback(EstimateLoad loaded,bool continuation,long request)
     {
         if(_scopedCellBurst is not {} burst||burst.DeferredFinancial is not {} tail)return;
-        var offer=tail.Reservation.Offer;
+        var offer=tail.Reservation!.Offer;
         var holder=loaded.Financial;
         var doc=loaded.Estimate;
         var oldIdentity=_scopedEstimateIdentity;
@@ -332,7 +353,7 @@ public partial class EstimateView
         if(!cursor.IsCompletedContinuationOf(burst.Cursor)){Refuse("new_continuation");return;}
         if(loaded.IdentityCells?.Owner!=offer.Original.Identity){Refuse("new_identity");return;}
         if(doc is null||(uint)offer.Row.SortKey>=doc.Rows.Count){Refuse("new_row_index");return;}
-        if(!tail.Reservation.MatchesRebase(holder.Original,doc,doc.Rows[offer.Row.SortKey],delta))
+        if(!tail.Reservation!.MatchesRebase(holder.Original,doc,doc.Rows[offer.Row.SortKey],delta))
         {
             if(StartupTrace.Enabled)
             {
@@ -347,9 +368,9 @@ public partial class EstimateView
             }
             Refuse("exact_rebase");return;
         }
-        if(!tail.Reservation.MatchesFixedOnlyRebase(holder.Original,doc,doc.Rows[offer.Row.SortKey],holder.LinkedPriceSeries)||
-            tail.Following.Any(entry=> (uint)entry.Reservation.Offer.Row.SortKey>=doc.Rows.Count||
-                !entry.Reservation.MatchesRebase(holder.Original,doc,doc.Rows[entry.Reservation.Offer.Row.SortKey],delta)))
+        if(!tail.Reservation!.MatchesFixedOnlyRebase(holder.Original,doc,doc.Rows[offer.Row.SortKey],holder.LinkedPriceSeries)||
+            tail.Following.Any(entry=> (uint)entry.Source.SortKey>=doc.Rows.Count||
+                !entry.MatchesRebase(holder,loaded.IdentityCells,doc,doc.Rows[entry.Source.SortKey],delta)))
         {Refuse("fixed_only_rebase");return;}
         StartupTrace.Mark("deferred_stage_verified");
         // The new document must actually publish and verify all native
@@ -374,11 +395,11 @@ public partial class EstimateView
             entries=handoff.Tail.Ordered();first=handoff.Prior;
         }
         else if(_deferredFinancialDrain is {} drain&&drain.Before is {} before&&
-            _scopedConfirmedReadback is {HistoryOwnerCurrent:true} pending&&pending.Command.Adapter is SqlFinancialGraphCommand writer&&
-            drain.Active.Reservation.MatchesPrepared(before.Original,writer)&&
+            _scopedConfirmedReadback is {HistoryOwnerCurrent:true} pending&&
+            drain.Active.MatchesReceipt(before,drain.BeforeIdentity,pending.Command,pending.Receipt,_scopedSession)&&
             _scopedUndo.Count>0&&ReferenceEquals(_scopedUndo[^1].Command,pending.Command)&&
             SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,_scopedUndo[^1].Result)&&
-            writer.MatchesReadback(basis.Original))
+            drain.Active.MatchesReadback(before,basis,pending.Command))
         {
             // Every previous slot has a confirmed exact readback. The current
             // receipt also proves this exact graph before retaining any pending
@@ -390,11 +411,11 @@ public partial class EstimateView
         var retained=new Dictionary<int,EstimateRowViewIndex.RetainedPriceOverlay>();
         foreach(var tail in entries)
         {
-            var offer=tail.Reservation.Offer;var index=offer.Row.SortKey;
+            var index=tail.Source.SortKey;
             if((uint)index>=document.Rows.Count||tail.PriceToken is not {} token||
-                !tail.Row.OwnsPendingNumericEdit(offer.Field,token)||!retained.TryAdd(index,new(tail.Row,document.Rows[index],token,offer.Field))||
-                (first is {} prior?!tail.Reservation.MatchesRebase(basis.Original,document,document.Rows[index],prior):
-                    !tail.Reservation.MatchesUnchangedTarget(basis.Original,document,document.Rows[index])))return null;
+                !tail.Row.OwnsPendingNumericEdit(tail.Field,token)||!retained.TryAdd(index,new(tail.Row,document.Rows[index],token,tail.Field))||
+                (first is {} prior?!tail.MatchesRebase(basis,read.IdentityCells,document,document.Rows[index],prior):
+                    !tail.MatchesUnchanged(basis,read.IdentityCells,document,document.Rows[index])))return null;
         }
         if(captureDrain is not null)captureDrain.Captured=captured;
         return retained;
@@ -427,7 +448,7 @@ public partial class EstimateView
     {
         if(_deferredFinancialReadback is not {} handoff||handoff.Request!=request)return;
         var tail=handoff.Tail;
-        var reservation=tail.Reservation;
+        var reservation=tail.Reservation!;
         var shown=handoff.Loaded;
         var basis=shown.Financial;
         var doc=shown.Estimate;
@@ -512,11 +533,11 @@ public partial class EstimateView
             {
                 drain.Next=i;
                 var entry=drain.Active;var reservation=entry.Reservation;
-                var offer=reservation.Offer;var field=offer.Field;
+                var field=entry.Field;
                 var basis=_scopedEstimateFinancial;var doc=_estimate;var cursor=_scopedCursor;
                 var items=EstimateGrid.ItemsSource;var visit=_scopedEstimateVisit;
-                var row=RowViewIndex.ByPositionId.GetValueOrDefault(offer.Row.Id);
-                drain.Before=basis;drain.Captured=null;drain.Published=null;
+                var row=RowViewIndex.ByPositionId.GetValueOrDefault(entry.Source.Id);
+                drain.Before=basis;drain.BeforeIdentity=_scopedEstimateIdentity;drain.Captured=null;drain.Published=null;
                 drain.PriorOperation=_scopedUndo.Count==0?null:_scopedUndo[^1].Command.Intent.OperationId;
                 bool Current()=>ReferenceEquals(_deferredFinancialDrain,drain)&&ReferenceEquals(drain.Active,entry)&&
                     !_detached&&IsLoaded&&IsVisible&&IsEnabled&&DeferredWriterParentCurrent(entry.Burst)&&
@@ -530,9 +551,11 @@ public partial class EstimateView
                     ReferenceEquals(basis,_scopedEstimateFinancial)&&ReferenceEquals(doc,_estimate)&&
                     ReferenceEquals(cursor,_scopedCursor)&&ReferenceEquals(cursor,_scopedIdentityCursor)&&
                     ReferenceEquals(items,EstimateGrid.ItemsSource)&&DeferredWriterRowCurrent(entry.Burst,row)&&
-                    reservation.MatchesUnchangedTarget(basis.Original,doc,row.Source)&&(i!=0||firstOwner());
+                    (entry.Quantity is {} qty?drain.BeforeIdentity is {} identity&&ReferenceEquals(identity,_scopedEstimateIdentity)&&qty.Unchanged(basis,identity,doc,row.Source):
+                        reservation.MatchesUnchangedTarget(basis.Original,doc,row.Source))&&(i!=0||firstOwner());
                 if(!Current())
                 {
+                    if(entry.Quantity is not null)StartupTrace.Mark("deferred_qty_drain_owner_refused");
                     foreach(var unsent in drain.Entries.Skip(i))RejectDeferredFinancial(unsent,"Отложенная правка потеряла подтверждённый контекст; не отправлена.");
                     return;
                 }
@@ -541,7 +564,9 @@ public partial class EstimateView
                 // The normal writer still performs its editor-owner, prepare,
                 // queue, native journal, exact readback and history checks.
                 dispatched=i;
-                await SubmitFinancialInputAsync(row!,field,reservation.Input,[row!.Id],Current,ordinaryGroup:false,
+                if(entry.Quantity is not null)
+                    await SubmitDeferredLinkedQuantityAsync(entry,row!,basis!,drain.BeforeIdentity!,doc!,Current,token);
+                else await SubmitFinancialInputAsync(row!,field,reservation!.Input,[row!.Id],Current,ordinaryGroup:false,
                     deferred:reservation,preparedRecovery:entry.Recovery,deferredPriceEdit:token);
                 await WaitForDeferredOwnedReadbackAsync(drain,basis,entry);
                 var after=_scopedEstimateFinancial;
@@ -550,10 +575,9 @@ public partial class EstimateView
                     _scopedCursor is not {IsPartial:false} published||!published.IsCompletedContinuationOf(cursor)||
                     !ReferenceEquals(after.Cursor,published)||_publishedEstimateRevision!=_serverRevision||
                     _scopedUndo[^1].Command.Intent.OperationId==drain.PriorOperation||
-                    _scopedUndo[^1].Command.Adapter is not SqlFinancialGraphCommand writer||
-                    !reservation.MatchesPrepared(basis!.Original,writer)||
+                    !entry.MatchesReceipt(basis!,drain.BeforeIdentity,_scopedUndo[^1].Command,_scopedUndo[^1].Result.Receipt!,entry.Session)||
                     !SqlWriteReceipt.IsConfirmed(entry.Session,_scopedUndo[^1].Command.Intent,_scopedUndo[^1].Result)||
-                    !(DeferredDrainPublishedCurrent(drain,after)||writer.MatchesReadback(after.Original)))
+                    !(DeferredDrainPublishedCurrent(drain,after)||entry.MatchesReadback(basis!,after,_scopedUndo[^1].Command)))
                 {
                     // The active writer owns its own recovery/unknown status.
                     // Only the never-dispatched followers are definite unsent.

@@ -84,7 +84,7 @@ public partial class EstimateView
         _deferredLinkedNavigation is null&&_financialRootPassive is null&&_financialRootPassiveCover is null&&
         _deferredFinancialReadback is null&&_deferredFinancialDrain is null&&
         _scopedCellBurst is {Running:true,LinkedQuantities:{},DeferredFinancial:{} origin} burst&&
-        !origin.Reservation.Offer.FixedRootOnly&&ReferenceEquals(origin.Burst,burst)&&
+        !origin.FixedRootOnly&&origin.Ordered().All(e=>e.Quantity is null)&&ReferenceEquals(origin.Burst,burst)&&
         origin.Visit==_scopedEstimateVisit&&ReferenceEquals(origin.Items,EstimateGrid.ItemsSource)&&
         origin.Session==_scopedSession&&ScopedCellBurstCurrent(burst)&&_scopedConfirmedReadback is null&&
         !_refreshing&&_reloadCancellation is null&&!_estimateReadbackPublicationPending&&
@@ -144,7 +144,7 @@ public partial class EstimateView
     private bool DeferredLinkedAcceptedRow(object? current)=>
         current is EditableEstimateRow row&&_scopedCellBurst is {DeferredFinancial:{} tail}&&
         tail.Ordered().Any(entry=>ReferenceEquals(entry.Row,row)&&entry.PriceToken is {} edit&&
-            row.OwnsPendingNumericEdit(entry.Reservation.Offer.Field,edit));
+            row.OwnsPendingNumericEdit(entry.Field,edit));
 
     private bool TryBeginDeferredLinkedNavigation(string mode)
     {
@@ -291,7 +291,7 @@ public partial class EstimateView
             prior.Command.Adapter is not SqlEstimateIdentityCommand {IsLinkedRestCopyQuantity:true}||
             prior.Command.Intent.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,prior.Id,"qty")) is not {} qty)return;
         nav.Data=data;nav.Cost=cost;nav.Rows=rows;nav.CostVisit=_materialsFeedVisit;
-        var changes=new[]{qty}.Concat(nav.Origin.Ordered().Select(t=>t.Reservation.Change)).ToArray();
+        var changes=new[]{qty}.Concat(nav.Origin.Ordered().Select(t=>t.Change)).ToArray();
         var prepared=changes.Select(DeferredMaterialsPaint).ToArray();
         if(prepared.Any(p=>p is null)||DeferredMaterialsAggregate(nav,prepared.Select(p=>p!.Value.Batch)) is not {} aggregate)return;
         nav.Active=true;
