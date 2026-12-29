@@ -2,6 +2,29 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class EstimateDocumentActionsSourceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FullNativeCompanyKpSkipsOnlyImpossiblePlainArticleRead(bool transportNote)
+    {
+        var plain = GmcSmeta.Core.Db.SqlTotalsArticleOriginal.ReadSql(true, transportNote);
+        var extended = GmcSmeta.Core.Db.SqlTotalsArticleOriginal.ReadSql(true, transportNote, stageGroup: true);
+        Assert.Contains("c.company_id IS NULL", plain);
+        Assert.DoesNotContain("c.company_id IS NULL", extended);
+        Assert.Contains("AGR10-expand-1", plain);
+        Assert.Contains("AGR10-expand-1", extended);
+
+        var scoped = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("bool freshCompanyArticleOwner = false;", scoped);
+        var fullRead = scoped.Split("(document, metadata) = EstimateReader.ReadSqlDocumentAsync", 2)[1]
+            .Split("metadata ??= Workspace.ReadDocumentMetadata", 2)[0];
+        Assert.Contains("withMetadata: true", fullRead);
+        Assert.Contains("freshCompanyArticleOwner = metadata is { Kind: \"kp\", CompanyId: > 0 }", fullRead);
+        Assert.Contains("metadata.Id == _contractId && document.ContractId == _contractId;", fullRead);
+        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages || freshCompanyArticleOwner,", scoped);
+        Assert.Contains("smrOwnerHint: document.SmrMode == \"systems\"", scoped);
+    }
+
     [Fact]
     public void PendingDocumentActionsKeepTheirVisitAndRequireExplicitResolution()
     {
@@ -140,8 +163,15 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
         var tree = Source("MainWindow.xaml.cs");
         var delete = tree.IndexOf("DeleteSqlServerContractFlow(doc));", StringComparison.Ordinal);
-        Assert.Contains("ScopedShellNonce is null && activeWrite", tree[(delete - 640)..delete]);
-        Assert.Contains("delete.ToolTip = ScopedDocumentDeleteUnavailable", tree[(delete - 640)..delete]);
+        Assert.True(delete >= 0);
+        var deleteStart = tree.LastIndexOf("var delete = ContextMenuIcons.Create(", delete, StringComparison.Ordinal);
+        var deleteEnd = tree.IndexOf("menu.Items.Add(delete);",delete,StringComparison.Ordinal);
+        Assert.True(deleteStart >= 0 && deleteEnd > delete);
+        var deleteMenu=tree[deleteStart..deleteEnd];
+        Assert.Contains("ScopedShellNonce is null && activeWrite", deleteMenu);
+        Assert.Contains("delete.ToolTip = LocalRefusal() ?? ScopedDocumentDeleteUnavailable", deleteMenu);
+        Assert.Contains("if (menuNonce is null) delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));",deleteMenu);
+        Assert.Contains("BindOwnedEmptyDopTrash(menu, delete, doc, ValidDocumentTarget);",deleteMenu);
 
         var deletion = Source("MainWindow.Deletion.cs");
         var flow = deletion[deletion.IndexOf("private async void DeleteSqlServerContractFlow", StringComparison.Ordinal)..];
@@ -558,7 +588,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("var enabled = checkpoint.EnabledKinds;", scoped);
         Assert.Contains("pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand", scoped);
         Assert.Contains("SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,", scoped);
-        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages", scoped);
+        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages || freshCompanyArticleOwner,", scoped);
         Assert.Contains("!articleCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("change.Target.Field == \"smr_mode\" && modeCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("discountCommand.MatchesReadback(discount, pending.Receipt)", scoped);

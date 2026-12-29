@@ -332,6 +332,7 @@ public partial class EstimateView
             LiteralSeriesNatives? pairNative = null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
+            bool freshCompanyArticleOwner = false;
             ParentTotalsRead? expenseReadback = null;
             SqlServerCostTotals.OwnedTotals? mixedFinancial = null;
             if (checkCells && pending is null && sparse is { MixedTotals: { Original: { } mixedPrior, Opening: { } opening } source } &&
@@ -676,6 +677,10 @@ public partial class EstimateView
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
                     includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,
                     identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult();
+                // This exact Snapshot header rules out the plain NULL-company article reader.
+                // A sparse or previous UI owner cannot choose the extended reader first.
+                freshCompanyArticleOwner = metadata is { Kind: "kp", CompanyId: > 0 } &&
+                    metadata.Id == _contractId && document.ContractId == _contractId;
                 if(metadata is {Kind:"kp",StageRest:false,IsKpArchived:false,Locked:false} && metadata.Id==_contractId)
                     fullParentOrders=new(tx,metadata,document);
             }
@@ -734,7 +739,7 @@ public partial class EstimateView
                 articles = document.SmrMode=="sum" ? mode.OrdinaryDirectArticle ?? mode.Identity : mode.Identity;
             else if (articles is null && !metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
                 try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,
-                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages,
+                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages || freshCompanyArticleOwner,
                     smrOwnerHint: document.SmrMode == "systems"); }
                 catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             Guid? directArticleInverseOperation = null;

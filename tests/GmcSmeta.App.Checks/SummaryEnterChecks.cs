@@ -15,6 +15,11 @@ internal static class SummaryEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_SAME_GROUP_OWN_READ") == "1")
+        {
+            Scenario("same",sameGroupRead:true);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_SUMMARY_FINAL_DISCOUNT_CHECK") == "1")
         {
             SummaryContractPreviewPublicationChecks.RunFinalDiscount();
@@ -74,17 +79,18 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool waitingText=false,string? returnedNext=null)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool waitingText=false,string? returnedNext=null,bool sameGroupRead=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
         var roots=Enumerable.Range(1,n).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Узел "+id,"шт",2,10,20,5,false,""){ SystemId=system }).ToArray();
+        if(sameGroupRead) for(int i=0;i<roots.Length;i++) roots[i]=roots[i] with {Name=i<2?"Group A":"Group B"};
         if(precise=="qty") { roots[0]=roots[0] with {Qty=2.675432m, Amount=26.75m}; start+=6.75m; }
         if(precise=="price") { roots[0]=roots[0] with {Price=2.675m, Amount=5.35m}; start-=14.65m; }
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
             new(contract,"kp","",0,start,0,start,start,0,n)){RoundRows=true,SmrMode="sum",Statistics=new(start,0,0)};
-        if(reverseUnknown.HasValue)
+        if(reverseUnknown.HasValue || sameGroupRead)
         {
             var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,start,null,false,""){SystemId=system};
             doc=doc with { Rows=[head,..roots],NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
@@ -97,16 +103,21 @@ internal static class SummaryEnterChecks
         h.Set("_estimate",null);
         // The offline harness binds its nonce after construction; install the
         // same real scoped visibility/visit observers as the ordinary owner.
-        if(discardDraft)
+        if(discardDraft || sameGroupRead)
             typeof(EstimateView).GetMethod("InitializeScopedEstimateFeed",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(h.Page,null);
-        if(reverseUnknown.HasValue || discardDraft) ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
+        if(sameGroupRead)
+        {
+            ((System.Windows.Threading.DispatcherTimer)h.Get("_scopedEstimatePollTimer")!).Stop();
+            h.Set("_scopedEstimatePollTimer",null);
+        }
+        if(reverseUnknown.HasValue || discardDraft || sameGroupRead) ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
         else h.Page.RetentionCostMode("summary");
-        if(discardDraft) h.WaitMountedCostGrid(panel.SummaryGrid);
+        if(discardDraft || sameGroupRead) h.WaitMountedCostGrid(panel.SummaryGrid);
         h.Set("_estimate",doc);
         var grid=panel.SummaryGrid;
         var records=roots.Select(row=>new CostSummaryRow(row.Id,system,row.Name,row.Unit,row.Qty,"",row.Qty*5,row.Amount,0,0,
             false,false,true,true,5,row.Price,null,null,false,5,false,false){ProcurementIdentityKnown=true}).ToArray();
-        var data=new CostSummaryData([(system,"Раздел",false)],records,[],[],0){RoundClientRows=true,DocumentTotals=reverseUnknown.HasValue ? doc.Totals : null};
+        var data=new CostSummaryData([(system,"Раздел",false)],records,[],[],0){RoundClientRows=true,DocumentTotals=reverseUnknown.HasValue || sameGroupRead ? doc.Totals : null};
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
         foreach(var r in roots)
             foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
@@ -120,13 +131,22 @@ internal static class SummaryEnterChecks
                 numbers.Add((r.Id,"work_sell"),new(identity,SqlPositionNumericField.WorkSell,SqlWriteValue.From(null),SqlWriteValue.From(null)));
             }
         }
-        var suppliers=roots.Take(n-1).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
+        var suppliers=roots.Take(sameGroupRead?n:n-1).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
             0,null,"",null,system,obj,r.Name,r.Unit,"",null));
         var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
             .GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)
             .Single(c=>c.GetParameters().Length==3).Invoke([new Dictionary<long,SqlNoteWriteBaseline>(),numbers,
                 new Dictionary<(long,string),SqlNoteWriteBaseline>()]);
         h.Set("_scopedCells",cells);h.Set("_scopedSummaryNumbers",cells);
+        if(sameGroupRead)
+        {
+            var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+            static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+            var identities=new SqlEstimateIdentityOriginal(h.Nonce,owner,roots.Select(r=>
+                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V(null),V(2d),V(null),V(null),V(null))))
+                {EstimateCells=true};
+            h.Set("_scopedEstimateIdentity",identities);h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",owner);
+        }
         h.Set("_scopedSummarySuppliers",suppliers);h.Set("_summaryMode",mode);h.Set("_costSummaryData",data);
         foreach(var k in new[]{"_scopedSummaryOwner","_scopedSummaryCursor","_summaryFeedObserved","_summaryFeedBasis"})
             h.Set(k,h.Cursor);
@@ -163,6 +183,53 @@ internal static class SummaryEnterChecks
         }
         var source=grid.ItemsSource;
         var rows=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").OrderBy(r=>r.PositionId).ToArray();
+        if(sameGroupRead)
+        {
+            void AssertGroup(bool condition,string message){if(!condition)throw new InvalidOperationException("Summary Same: "+message);}
+            var groupA=rows.Single(r=>r.MemberIds.SequenceEqual([1L,2L]));
+            var groupB=rows.Single(r=>r.MemberIds.SequenceEqual([3L,4L]));
+            var groupTotal=grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow);
+            var groupPriceCol=grid.Columns.Single(c=>c.SortMemberPath=="m_uprice");
+            TextBox? BeginGroup(EstimateView.SummaryRow row)=>ScopedEnterHarness.Begin(grid,row,groupPriceCol);
+            void EditGroup(EstimateView.SummaryRow row,string text)
+            {
+                var box=BeginGroup(row)??throw new InvalidOperationException("Summary Same: genuine group editor refused");
+                box.Text=text; ScopedEnterHarness.Enter(grid);
+            }
+            void ExactCommand(SqlWritePreparedCommand cmd,long[] ids,double after)
+            {
+                AssertGroup(cmd.Intent.AtomicGroupId is not null && cmd.Adapter is SqlPurchasePriceKeyCommand number &&
+                    number.MatchesOwnedGroupComposition(ids) && cmd.Intent.Changes.Where(c=>c.Target.Field=="price").Select(c=>c.Target.Id).SequenceEqual(ids) &&
+                    cmd.Intent.Changes.Where(c=>c.Target.Field=="price").All(c=>c.Expected.Value is double before && before==10d && c.Desired.Value is double value && value==after) &&
+                    cmd.Intent.Changes.All(c=>ids.Contains(c.Target.Id) && (c.Target.Field=="price" || c.Target.Field=="formula_price" && c.Expected.Equals(c.Desired))),"native group ticket not exact");
+            }
+            bool GroupAmount(EstimateView.SummaryRow row,decimal expected)=>row.ShownMoney.Value.MSellText==Money.Format(expected);
+            AssertGroup(groupA.IsMerged&&groupB.IsMerged&&GroupAmount(groupA,40)&&GroupAmount(groupB,40)&&GroupAmount(groupTotal,80),"exact mounted two-group native baseline absent");
+            EditGroup(groupA,"11");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Same A actual native group dispatched");
+            ExactCommand(h.Submitted[0],[1L,2L],11d);
+            ScopedEnterHarness.Wait(()=>GroupAmount(groupA,44)&&GroupAmount(groupB,40)&&GroupAmount(groupTotal,84),"Same A canonical line and total before ACK");
+            h.AckNext();var groupRead=h.HoldConfirmedReadback();
+            var groupReceipts=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+            var groupKey=groupReceipts.Keys.Cast<object>().Single();var groupReceipt=groupReceipts[groupKey];
+            groupReceipts.Remove(groupKey);
+            try{AssertGroup(BeginGroup(groupB) is null&&!groupRead.IsCancellationRequested&&h.Submitted.Length==1,"missing A receipt stole reader");}
+            finally{groupReceipts.Add(groupKey,groupReceipt);}
+            EditGroup(groupB,"12");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"Same B independent native group dispatched");
+            ExactCommand(h.Submitted[1],[3L,4L],12d);
+            AssertGroup(groupRead.IsCancellationRequested&&ReferenceEquals(source,grid.ItemsSource)&&h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId&&
+                !h.Submitted[0].DomainScope.ConflictsWith(h.Submitted[1].DomainScope),"independent group handoff did not retain original frame");
+            ScopedEnterHarness.Wait(()=>GroupAmount(groupA,44)&&GroupAmount(groupB,48)&&GroupAmount(groupTotal,92),"Same A+B canonical group and total before B ACK");
+            h.FinishObsoleteRead(groupRead);h.FinishCrossTab(2,false,false);
+            var groupHistory=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+            var firstGroup=(SqlPurchasePriceKeyCommand)groupHistory[0].Command.Adapter;
+            AssertGroup(firstGroup.CreateInverse(h.Session,groupHistory[0].Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+                groupHistory[0].Result.Receipt!.Changes.Select(c=>new SqlWriteChange(c.Target,c.After,c.Before))),"A own Undo must restore all native members");
+            _=h.HoldConfirmedReadback();
+            Console.WriteLine("PASS Summary Same group A own ACK/read → disjoint group B: exact groups, totals, both native receipts/Undo; missing receipt refused");
+            return;
+        }
         if(waitingText) { h.CheckWaitingInput(grid,rows[1],grid.Columns.Single(c=>c.SortMemberPath=="m_uprice")); return; }
         var group=grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsSystemHeader);
         TextBox? Begin(EstimateView.SummaryRow r,string field)=>
