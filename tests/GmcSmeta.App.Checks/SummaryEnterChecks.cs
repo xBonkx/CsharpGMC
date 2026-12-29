@@ -15,9 +15,10 @@ internal static class SummaryEnterChecks
 
     internal static void Run()
     {
-        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_SAME_GROUP_OWN_READ") is "1" or "suppliers")
+        if (Environment.GetEnvironmentVariable("GMC_SUMMARY_SAME_GROUP_OWN_READ") is "1" or "suppliers" or "markup")
         {
-            Scenario("same",sameGroupRead:true,sameGroupSuppliers:Environment.GetEnvironmentVariable("GMC_SUMMARY_SAME_GROUP_OWN_READ")=="suppliers");
+            var scenario=Environment.GetEnvironmentVariable("GMC_SUMMARY_SAME_GROUP_OWN_READ");
+            Scenario("same",sameGroupRead:true,sameGroupSuppliers:scenario=="suppliers",sameGroupMarkup:scenario=="markup");
             return;
         }
         if (Environment.GetEnvironmentVariable("GMC_SUMMARY_FINAL_DISCOUNT_CHECK") == "1")
@@ -79,7 +80,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool waitingText=false,string? returnedNext=null,bool sameGroupRead=false,bool sameGroupSuppliers=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool waitingText=false,string? returnedNext=null,bool sameGroupRead=false,bool sameGroupSuppliers=false,bool sameGroupMarkup=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -126,17 +127,20 @@ internal static class SummaryEnterChecks
             SqlServerCostSummary.MapNativeSummaryPosition(row.Id,system,row.Name,row.Unit,2d,10d,5d,null,null,null,
                 SupplierName(row.Id),"","",true,Procurement(row.Id),true,Supplier(row.Id)),roundClientRows:true)
             .CaptureNativeComponents(NativeSummaryComponents.Empty)).ToArray();
+        if(sameGroupMarkup) records=roots.Select(row=>SqlServerCostSummary.FinalizeRow(
+            SqlServerCostSummary.MapNativeSummaryPosition(row.Id,system,row.Name,row.Unit,2d,10d,5d,10d,null,null,
+                "","","",true,null),roundClientRows:true).CaptureNativeComponents(NativeSummaryComponents.Empty)).ToArray();
         var data=new CostSummaryData([(system,"Раздел",false)],records,[],[],0){RoundClientRows=true,DocumentTotals=reverseUnknown.HasValue || sameGroupRead ? doc.Totals : null};
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
         foreach(var r in roots)
             foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
                 numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,r.Id==1 && f==precise ? (f=="qty" ? 2.67543249d : 2.67500049d) : v,noCatalog:true));
-        if(workRead is not null)
+        if(workRead is not null || sameGroupMarkup)
         {
             foreach(var r in roots)
             {
                 var identity=numbers[(r.Id,"qty")].Identity;
-                numbers.Add((r.Id,"work_cost"),new(identity,SqlPositionNumericField.WorkCost,SqlWriteValue.From(null),SqlWriteValue.From(null)));
+                numbers.Add((r.Id,"work_cost"),new(identity,SqlPositionNumericField.WorkCost,SqlWriteValue.From(sameGroupMarkup?(double?)10d:null),SqlWriteValue.From(null)));
                 numbers.Add((r.Id,"work_sell"),new(identity,SqlPositionNumericField.WorkSell,SqlWriteValue.From(null),SqlWriteValue.From(null)));
             }
         }
@@ -155,6 +159,10 @@ internal static class SummaryEnterChecks
                 !r.MatchesNativeNumber("purchase_price",numbers[(r.Id,"purchase_price")].Value)))
                 throw new InvalidOperationException("Summary Same: supplier-backed native opening mismatch");
         }
+        if(sameGroupMarkup && records.Any(r=>!r.ProcurementIdentityKnown || r.NativeProcurementId is not null ||
+            !suppliers[r.Id].MatchesPublishedRow(r) || r.WCost!=20m || r.WSell!=0m || r.UWcost!=10m || r.UWsell is not null ||
+            !r.MatchesNativeNumber("work_cost",numbers[(r.Id,"work_cost")].Value) || !r.MatchesNativeNumber("work_sell",numbers[(r.Id,"work_sell")].Value)))
+            throw new InvalidOperationException("Summary Same: work-cost and native NULL sell opening mismatch");
         var cellsFactory=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
             .GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public).Single(c=>c.GetParameters().Length==3);
         object BuildCells(Dictionary<(long,string),SqlScopedNumericCell> native)=>cellsFactory.Invoke([new Dictionary<long,SqlNoteWriteBaseline>(),native,
@@ -213,7 +221,8 @@ internal static class SummaryEnterChecks
             var groupA=rows.Single(r=>r.MemberIds.SequenceEqual([1L,2L]));
             var groupB=rows.Single(r=>r.MemberIds.SequenceEqual([3L,4L]));
             var groupTotal=grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow);
-            var groupPriceCol=grid.Columns.Single(c=>c.SortMemberPath=="m_uprice");
+            var groupPriceCol=grid.Columns.Single(c=>c.SortMemberPath==(sameGroupMarkup?"markup":"m_uprice"));
+            if(sameGroupMarkup) groupPriceCol.Visibility=System.Windows.Visibility.Visible;
             TextBox? BeginGroup(EstimateView.SummaryRow row)=>ScopedEnterHarness.Begin(grid,row,groupPriceCol);
             void EditGroup(EstimateView.SummaryRow row,string text)
             {
@@ -222,12 +231,43 @@ internal static class SummaryEnterChecks
             }
             void ExactCommand(SqlWritePreparedCommand cmd,long[] ids,double after)
             {
+                if(sameGroupMarkup)
+                {
+                    AssertGroup(cmd.Intent.AtomicGroupId is not null && cmd.Adapter is SqlPurchasePriceKeyCommand {HasMarkupCostDependency:true} markup &&
+                        markup.MatchesOwnedGroupComposition(ids) && cmd.Intent.Changes.SequenceEqual(ids.Select(id=>new SqlWriteChange(
+                            new(SqlWriteEntity.Position,id,"work_sell"),SqlWriteValue.From(null),SqlWriteValue.From(after)))) &&
+                        cmd.Intent.Expectations.Where(e=>e.Target.Field=="work_cost").SequenceEqual(ids.Select(id=>new SqlWriteExpectation(
+                            new(SqlWriteEntity.Position,id,"work_cost"),SqlWriteValue.From(10d)))),"exact work markup and cost dependencies differ");
+                    return;
+                }
                 AssertGroup(cmd.Intent.AtomicGroupId is not null && cmd.Adapter is SqlPurchasePriceKeyCommand number &&
                     number.MatchesOwnedGroupComposition(ids) && cmd.Intent.Changes.Where(c=>c.Target.Field=="price").Select(c=>c.Target.Id).SequenceEqual(ids) &&
                     cmd.Intent.Changes.Where(c=>c.Target.Field=="price").All(c=>c.Expected.Value is double before && before==10d && c.Desired.Value is double value && value==after) &&
                     cmd.Intent.Changes.All(c=>ids.Contains(c.Target.Id) && (c.Target.Field=="price" || c.Target.Field=="formula_price" && c.Expected.Equals(c.Desired))),"native group ticket not exact");
             }
-            bool GroupAmount(EstimateView.SummaryRow row,decimal expected)=>row.ShownMoney.Value.MSellText==Money.Format(expected);
+            bool GroupAmount(EstimateView.SummaryRow row,decimal expected)=>sameGroupMarkup?
+                row.ShownMoney.Value.WSellText==(expected==0m?"":Money.Format(expected)):row.ShownMoney.Value.MSellText==Money.Format(expected);
+            bool WorkFrame(decimal a,decimal b,int count)
+            {
+                if(!sameGroupMarkup)return true;
+                if(groupA.ShownMoney.Value.WCostText!=Money.Format(40m)||groupB.ShownMoney.Value.WCostText!=Money.Format(40m)||
+                    groupTotal.ShownMoney.Value.WCostText!=Money.Format(80m)||groupA.PreviewTotalSellText!=Money.Format(40m+a)||
+                    groupB.PreviewTotalSellText!=Money.Format(40m+b)||groupTotal.PreviewTotalSellText!=Money.Format(80m+a+b)||
+                    groupTotal.PreviewTotalCostText!=Money.Format(120m)||groupTotal.ShownMoney.Value.MSellText!=Money.Format(80m)||
+                    a!=0m && SummaryMarkupInput.Parse(groupA.PreviewMarkupText)!=50m || b!=0m && SummaryMarkupInput.Parse(groupB.PreviewMarkupText)!=20m)return false;
+                var tileNames=new[]{"SummaryTileMatValue","SummaryTileWorkValue","SummaryTileCostValue","SummaryTileSellValue","SummaryTileMatMarginValue","SummaryTileWorkMarginValue"};
+                if(!tileNames.Select(n=>((TextBlock)panel.FindName(n)).Text).SequenceEqual(new[]{80m,a+b,120m,80m,40m,-80m}.Select(Money.Format)))return false;
+                var drafts=(System.Collections.IDictionary)h.Get("_summaryMoneyDrafts")!;
+                if(drafts.Count!=count)return false;
+                foreach(var draft in drafts.Values.Cast<object>())
+                {
+                    if(draft.GetType().GetProperty("Rows",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(draft)
+                        is not IReadOnlyDictionary<long,CostSummaryRow> projected || projected.Count!=2 || projected.Values.Any(r=>
+                            r.Supplier!="" || r.NativeProcurementId is not null || !r.ProcurementIdentityKnown || r.Fact || r.FactPrice is not null ||
+                            r.UWcost!=10m || r.WCost!=20m || r.UWsell!=(r.Id<=2?15m:12m) || r.WSell!=(r.Id<=2?30m:24m)))return false;
+                }
+                return true;
+            }
             bool SupplierFrame(int count)
             {
                 if(!sameGroupSuppliers)return true;
@@ -244,23 +284,25 @@ internal static class SummaryEnterChecks
                 }
                 return true;
             }
-            AssertGroup(groupA.IsMerged&&groupB.IsMerged&&GroupAmount(groupA,40)&&GroupAmount(groupB,40)&&GroupAmount(groupTotal,80)&&SupplierFrame(0),"exact mounted two-group native baseline absent");
-            EditGroup(groupA,"11");
+            var opening=sameGroupMarkup?0m:40m;var amountA=sameGroupMarkup?60m:44m;var amountB=48m;
+            bool Frame(decimal a,decimal b,int count)=>GroupAmount(groupA,a)&&GroupAmount(groupB,b)&&GroupAmount(groupTotal,a+b)&&SupplierFrame(count)&&WorkFrame(a,b,count);
+            AssertGroup(groupA.IsMerged&&groupB.IsMerged&&Frame(opening,opening,0),"exact mounted two-group native baseline absent");
+            EditGroup(groupA,sameGroupMarkup?"50":"11");
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Same A actual native group dispatched");
-            ExactCommand(h.Submitted[0],[1L,2L],11d);
-            ScopedEnterHarness.Wait(()=>GroupAmount(groupA,44)&&GroupAmount(groupB,40)&&GroupAmount(groupTotal,84)&&SupplierFrame(1),"Same A canonical line and total before ACK");
+            ExactCommand(h.Submitted[0],[1L,2L],sameGroupMarkup?15d:11d);
+            ScopedEnterHarness.Wait(()=>Frame(amountA,opening,1),"Same A canonical line and total before ACK");
             h.AckNext();var groupRead=h.HoldConfirmedReadback();
             var groupReceipts=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
             var groupKey=groupReceipts.Keys.Cast<object>().Single();var groupReceipt=groupReceipts[groupKey];
             groupReceipts.Remove(groupKey);
             try{AssertGroup(BeginGroup(groupB) is null&&!groupRead.IsCancellationRequested&&h.Submitted.Length==1,"missing A receipt stole reader");}
             finally{groupReceipts.Add(groupKey,groupReceipt);}
-            EditGroup(groupB,"12");
+            EditGroup(groupB,sameGroupMarkup?"20":"12");
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"Same B independent native group dispatched");
             ExactCommand(h.Submitted[1],[3L,4L],12d);
             AssertGroup(groupRead.IsCancellationRequested&&ReferenceEquals(source,grid.ItemsSource)&&h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId&&
                 !h.Submitted[0].DomainScope.ConflictsWith(h.Submitted[1].DomainScope),"independent group handoff did not retain original frame");
-            ScopedEnterHarness.Wait(()=>GroupAmount(groupA,44)&&GroupAmount(groupB,48)&&GroupAmount(groupTotal,92)&&SupplierFrame(2),"Same A+B canonical group and total before B ACK");
+            ScopedEnterHarness.Wait(()=>Frame(amountA,amountB,2),"Same A+B canonical group and total before B ACK");
             h.FinishObsoleteRead(groupRead);h.FinishCrossTab(2,false,false);
             var groupHistory=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
             var firstGroup=(SqlPurchasePriceKeyCommand)groupHistory[0].Command.Adapter;
@@ -269,6 +311,7 @@ internal static class SummaryEnterChecks
             _=h.HoldConfirmedReadback();
             Console.WriteLine("PASS Summary Same group A own ACK/read → disjoint group B: exact groups, totals, both native receipts/Undo; missing receipt refused");
             if(sameGroupSuppliers) Console.WriteLine("PASS native retained supplier IDs, distinct procurement IDs, mixed supplier membership, unchanged plan/fact and exact price-only group changes");
+            if(sameGroupMarkup) Console.WriteLine("PASS Same work markup 50%/20%: raw work_cost10 unchanged, NULL work_sell -> 15/12, group work sell60/48 and sum108 before ACK, own Undo to NULL");
             return;
         }
         if(waitingText) { h.CheckWaitingInput(grid,rows[1],grid.Columns.Single(c=>c.SortMemberPath=="m_uprice")); return; }
