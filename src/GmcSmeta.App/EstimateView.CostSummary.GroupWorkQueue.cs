@@ -543,14 +543,61 @@ public partial class EstimateView
             SqlSummarySameNumericSelection.DisjointRetainedProcurements(suppliers,group.MemberIds,ticket.Position,procurement);
     }
 
-    private bool SummaryGroupWorkAvailable(SummaryRow row,string column,bool readingOwn=false)
+    // One confirmed positive Same group may lend its exact reader to a
+    // disjoint complete retained price selector. No mixed tail, repeat or
+    // third group inherits this role.
+    private (CostGroupReservation First,SummaryGroupNativeSource Next,int Slot)? CaptureRetainedSameGroupContinuation(
+        ScopedCellBurst burst,SummaryRow row,CostGroupKey? key,string field,bool readingOwn)
     {
+        if(field!="price" || key is not {Mode:SqlCostGroupMode.Same} ||
+            burst.SummaryGroupLane is not {CompanyBasis:{} basis,Reservations:[var first]} lane ||
+            first.Prepared is not {Adapter:SqlPurchasePriceKeyCommand writer} prepared ||
+            !CompleteGroupWorkReceipts(burst) || !CostGroupLaneAvailable(burst,"summary",readingOwn) ||
+            burst.Accepted[0].ConfirmedReceipt is not {} receipt ||
+            !writer.IsIndependentSummaryMaterialPriceGroup || !writer.MatchesCompanyMaterialGroupSparseReceipt(receipt,_scopedSession) ||
+            writer.IndependentGroupOwner!=basis.Original.Identity || writer.FixtureNonce!=basis.Original.FixtureNonce ||
+            SqlSummarySamePendingMoney.SaleGroupLiterals(basis.Original,first.MemberIds,prepared.Intent.Changes) is null ||
+            CompanySummaryRetainedMaterialGroup(key,row,field,false) is not {} next ||
+            !SummaryRowMounted(row))return null;
+        var slot=_summaryLastMountedSlot;
+        return RetainedSameGroupPairCurrent(burst,lane,first,next,row,key,row.MemberIds,slot)?(first,next,slot):null;
+    }
+
+    private bool RetainedSameGroupPairCurrent(ScopedCellBurst burst,CostGroupLane lane,CostGroupReservation first,
+        SummaryGroupNativeSource next,SummaryRow row,CostGroupKey key,IReadOnlyList<long> members,int slot)
+    {
+        if(!ReferenceEquals(burst.SummaryGroupLane,lane) || lane.CompanyBasis is not {} basis || !lane.Owner() ||
+            lane.RetainedSameSuppliers is not {} suppliers || !ReferenceEquals(suppliers,next.RetainedSuppliers) ||
+            lane.Reservations.Count is <1 or >2 || !ReferenceEquals(lane.Reservations[0],first) ||
+            first is not {Key.Mode:SqlCostGroupMode.Same,Field:"price",FinancialReservation:null,SummaryMarkup:false,
+                OrderedMaterialRate:true,SummaryMissingMayChange:false,RefusedBeforeTicket:false,FullMembership:{} full,
+                Row:SummaryRow anchorRow,SameNumericSource:{RetainedSuppliers:{} firstSuppliers} anchor} ||
+            !ReferenceEquals(firstSuppliers,suppliers) || !first.MemberIds.SequenceEqual(full) ||
+            key==first.Key || SummaryGroupKey(anchorRow,"same")!=first.Key || SummaryGroupKey(row,"same")!=key ||
+            !SummaryMountedAt(anchorRow,first.SummarySlot) || !SummaryMountedAt(row,slot) ||
+            !first.MemberIds.SequenceEqual(anchorRow.MemberIds) || !members.SequenceEqual(row.MemberIds) ||
+            anchorRow is not {IsMerged:true,IsFact:false,SupplierMixed:false} || row is not {IsMerged:true,IsFact:false,SupplierMixed:false} ||
+            ForwardSameMoneyRows(anchor,basis,first.MemberIds) is not {} a || ForwardSameMoneyRows(next,basis,members) is not {} b ||
+            a.Any(r=>r.Supplier!=anchorRow.SupplierRaw) || b.Any(r=>r.Supplier!=row.SupplierRaw) ||
+            !SqlSummarySameNumericSelection.DisjointForwardSameProcurements(suppliers,a,b))return false;
+        // The second slot, once reserved, is the exact captured source and
+        // physical selector; never recapture from a changed display.
+        return lane.Reservations.Count==1 || lane.Reservations[1] is
+            {Field:"price",FinancialReservation:null,SummaryMarkup:false,SummaryMissingMayChange:false,
+                RefusedBeforeTicket:false} tail && ReferenceEquals(tail.Row,row) && tail.Key==key &&
+            tail.SummarySlot==slot && tail.MemberIds.SequenceEqual(members) && ReferenceEquals(tail.SameNumericSource,next);
+    }
+
+    private bool SummaryGroupWorkAvailable(SummaryRow row,string column,bool readingOwn=false) =>
+        SummaryGroupWorkAvailableCore(row,column,readingOwn,out _);
+
+    private bool SummaryGroupWorkAvailableCore(SummaryRow row,string column,bool readingOwn,
+        out (CostGroupReservation First,SummaryGroupNativeSource Next,int Slot)? retainedContinuation)
+    {
+        retainedContinuation=null;
         if(_scopedCellBurst?.PromotingScalarPreparation is not null)return false;
         if(_scopedCellBurst?.SummaryGroupLane?.CompanyBasis is not null && _estimate is {} root &&
             SummaryFinancialRoot(row,column,root,readingOwn)?.GroupLane is not null)return true;
-        // Beyond the one true retained qty admitted above, preserve the
-        // protected route. No grouped/repeated/third input is inferred here.
-        if(_scopedCellBurst?.SummaryGroupLane?.RetainedSameSuppliers is not null)return false;
         var key=SummaryGroupKey(row,_summaryMode);var markup=column=="markup";
         if(!IsScopedSummaryGroupRate(column) || key?.Mode==SqlCostGroupMode.Supplier && !IsScopedSummarySupplierRateHeader(row,column) ||
             key is null && (markup || _scopedCellBurst?.SummaryGroupLane is null || _summaryMode is not ("kp" or "sup")) ||
@@ -570,6 +617,8 @@ public partial class EstimateView
             _summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data,data) ||
             !SummaryRowMounted(row) || row.MemberIds.Length is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             ScopedSummaryNumericField(column) is not { } field)return false;
+        if(_scopedCellBurst is {SummaryGroupLane.RetainedSameSuppliers:not null} retained &&
+            (retainedContinuation=CaptureRetainedSameGroupContinuation(retained,row,key,field,readingOwn)) is null)return false;
         if(_summaryMissingOn && (key is null || _summarySearchIndex is null || !ReferenceEquals(_summaryIndexedData,data)))return false;
         if(key is null && !SummaryGroupLaneScalarSource(row,field,numbers,_scopedCells,data))return false;
         bool serialMaterial=false;
@@ -1739,7 +1788,7 @@ public partial class EstimateView
 
     private bool? TryQueueSummaryGroupWork(ScopedSummaryInlineEdit edit,string input,Action? onReserved=null)
     {
-        if(!SummaryGroupWorkAvailable(edit.Row,edit.Field))return _scopedCellBurst?.SummaryGroupLane is null?null:false;
+        if(!SummaryGroupWorkAvailableCore(edit.Row,edit.Field,false,out var retainedContinuation))return _scopedCellBurst?.SummaryGroupLane is null?null:false;
         var key=SummaryGroupKey(edit.Row,edit.Mode);
         if(!ScopedSummaryInlineAdmissionCurrent(edit) || _estimate is not { } doc || edit.Data is not { } data ||
             ScopedSummaryNumericField(edit.Field) is not { } field || _scopedCells is not { } kp ||
@@ -1775,12 +1824,14 @@ public partial class EstimateView
             if(!collapsed.Value && (heldChildren=CaptureHeldSummaryChildren(edit.Row,key!,edit.MemberIds,summarySlot)) is null)
                 return _scopedCellBurst?.SummaryGroupLane is null?null:false;
         }
-        // No wider group sequence: positive group-first or exact reverse
-        // one-scalar promotion only, with the same literal sale restriction.
-        var retainedSource=(_scopedCellBurst is null || _scopedCellBurst is {GroupLane:null,FinancialRootBasis:not null}) &&
-            !string.IsNullOrWhiteSpace(input) && NumberText.FormulaText(input) is null &&
-            SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input)
-            ? CompanySummaryRetainedMaterialGroup(key,edit.Row,field,edit.Field=="markup") : null;
+        // Positive group-first, exact reverse promotion, or the separately
+        // proved independent positive pair; all retain literal sale input.
+        bool firstRetained=_scopedCellBurst is null || _scopedCellBurst is {GroupLane:null,FinancialRootBasis:not null};
+        bool literalRetained=(firstRetained || retainedContinuation is not null) && !string.IsNullOrWhiteSpace(input) &&
+            NumberText.FormulaText(input) is null && SqlPurchasePriceKeyCommand.IsOrderedSummaryMaterialInput(field,input);
+        if(retainedContinuation is not null && !literalRetained)return false;
+        var retainedSource=retainedContinuation?.Next ?? (firstRetained && literalRetained
+            ? CompanySummaryRetainedMaterialGroup(key,edit.Row,field,edit.Field=="markup") : null);
         var retainedSuppliers=retainedSource?.RetainedSuppliers;
         bool Owner()=>session==_scopedSession && OrdinaryEstimateMoneyOwner &&
             _visibleEstimateMode=="summary" && SummaryPanel.IsVisible && SummaryDisplayOwnerCurrent &&
@@ -1789,6 +1840,9 @@ public partial class EstimateView
                 ReferenceEquals(retainedSource.Parent,_scopedEstimateFinancial) &&
                 ReferenceEquals(retainedSource.Writer,_scopedSummaryFinancial) &&
                 ReferenceEquals(retainedSource.Display,_summaryPublishedAmounts)) &&
+            (retainedContinuation is not {} continuation || _scopedCellBurst is {SummaryGroupLane:{} retainedLane} retainedBurst &&
+                key is not null && RetainedSameGroupPairCurrent(retainedBurst,retainedLane,continuation.First,
+                    continuation.Next,edit.Row,key,edit.MemberIds,continuation.Slot) && ExactGroupWorkReceiptPrefix(retainedBurst,1)) &&
             _summaryMode==edit.Mode && SummaryGroupOrderScope && SummaryGroupSearchScope(edit.Row,key,edit.Field) && edit.Unfiltered==ScopedSummaryUnfiltered &&
             (openedFilter is null || ReferenceEquals(_summaryIndexedData,data) && ReferenceEquals(_summarySearchIndex,openedFilter.SearchIndex) &&
                 ReferenceEquals(_summaryLabels,openedFilter.Labels)) &&
@@ -1892,7 +1946,7 @@ public partial class EstimateView
         return QueueCostGroup(burst,new(key,edit.MemberIds,originals,field,input,edit.Row,
             _cellRecovery.Begin(edit.MemberIds,markup?"markup":field,input,edit.Row.Name))
             {SummarySlot=summarySlot,SummaryMarkup=markup,OrderedMaterialRate=orderedMaterial,SerialWorkRepeat=workRepeat,WorkOpening=workOpening,
-                 SameNumericSource=lane.Reservations.Count==0 && retainedSource?.RetainedSuppliers is not null &&
+                 SameNumericSource=(lane.Reservations.Count==0 || retainedContinuation is not null) && retainedSource?.RetainedSuppliers is not null &&
                      ReferenceEquals(lane.RetainedSameSuppliers,retainedSource.RetainedSuppliers)?retainedSource:null,
                 SummaryMissingMayChange=mayChange,SummaryMissingChildren=heldChildren},edit.Row.Name,Owner,
             ()=>ScopedSummaryInlineAdmissionCurrent(edit),()=>markup ? BeginEnteredSummaryGroupMarkup(edit,input,
@@ -1921,6 +1975,12 @@ public partial class EstimateView
                 if(cmd.Adapter is not SqlPurchasePriceKeyCommand number || key is null && !number.IsIndependentSummaryLaneScalar ||
                     key is not null && !number.MatchesOwnedSummaryNumericSelection(key.Mode,key.System,key.Name,key.Unit,plan.MemberIds,full,key.Supplier))
                     throw new SqlWriteDependencyException("Complete Summary group membership differs.");
+                if(retainedContinuation is {} retained && (!number.IsIndependentSummaryMaterialPriceGroup ||
+                    !number.IsCompanyMaterialGroupSparseReadback || number.IndependentGroupOwner!=retained.Next.Writer.Original.Identity ||
+                    number.FixtureNonce!=retained.Next.Writer.Original.FixtureNonce ||
+                    !full.SequenceEqual(edit.MemberIds) ||
+                    SqlSummarySamePendingMoney.SaleGroupLiterals(retained.Next.Writer.Original,edit.MemberIds,number.Intent.Changes) is null))
+                    throw new SqlWriteDependencyException("Exact retained Same price selector changed.");
                 var jointWriters=priorWriters.Append(number).ToArray();
                 var serial=workRepeat || CostGroupMaterialField(field) && priorWriters.Any(w=>CostGroupMaterialField(SqlPositionNumericPolicy.Column(w.Field)));
                 // The repeated command's Before is its predecessor's After.

@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 - **После 1.40, проход 24:** устранён воспроизведённый ложный отказ второй независимой Same-группы в Сводной КП с организацией и поставщиками после точной квитанции/сверки A; суммы 80→84→92 до ACK, нативные источники/квитанции/Undo сохранены. 4/4 synthetic WPF, Core 177/177, App/App.Checks 0 ошибок; код +72/−12, тесты +187/−13. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-24). Живая скорость/SQL отдельно.
+
 - 29.12 — **После 1.40, проход 23 (QA ONLY):** Сводная ordinary no-company Same группы СМР 50% → own ACK/read → другая группа 20%; exact work_cost10 unchanged, work_sell NULL→15/12, суммы60+48=108 до ACK, собственные Undo. 3/3 synthetic WPF incl supplier/no-supplier regression, код +0/−0, тест +56/−13, App.Checks 58 предупреждений/0 ошибок. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-23).
 
 - 29.12 — **После 1.40, проход 22 (QA ONLY):** ordinary no-company Same Сводная с exact native supplier: группа A uniform → ACK/read → B mixed suppliers, цена/суммы до ACK, supplier/procurement/plan/fact/cost неизменны, обе квитанции/Undo. 2/2 WPF selectors, код +0/−0, тест +52/−11, App.Checks 58 предупреждений/0 ошибок. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-22). Company retained supplier/Materials graph отдельно.
