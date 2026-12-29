@@ -459,8 +459,7 @@ public static class SqlServerWorkspaceNavigation
         SqlCompanyCreateCommand? creation=null,SqlWriteReceipt? creationReceipt=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
-            var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct);
+            var (cursor, kinds, _) = SqlFeedSnapshot.CaptureSchema32ReadCursorAndKinds(conn, tx, ct, floor);
             var enabled=kinds.Contains(SqlCompanyContactCommand.FixtureKind);
             var create=kinds.Contains(SqlCompanyCreateCommand.FixtureKind);
             var delete=kinds.Contains(SqlCompanyDeleteCommand.FixtureKind);

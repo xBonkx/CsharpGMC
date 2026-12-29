@@ -110,9 +110,10 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("string Revision() => SqlReadCancellation.Revision(conn, token);", sql);
         var scoped = sql[sql.IndexOf("CompareOwnedSchema32(string connectionString", StringComparison.Ordinal)..];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("CaptureSchema32ReadCursorAndKinds(conn, tx, ct, displayed)", scoped);
+        Assert.DoesNotContain("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
         Assert.Contains("return (Pair: pair, Cursor: cursor, Kinds: kinds);", scoped);
-        Assert.Contains("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct)", scoped);
+        Assert.DoesNotContain("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct)", scoped);
         Assert.Contains("return (result, documents.Cursor, documents.Kinds);", scoped);
         Assert.Contains("WHERE object_id=@object AND id IN (@a,@b)", scoped);
         Assert.Contains("LoadSqlAsync(conn, idA, ct, tx, includeDiscount: true)", scoped);

@@ -14,12 +14,21 @@ public sealed class SqlFeedSnapshotAdmissionPacketTests
         var start = source.IndexOf("internal static OwnedProjectionCheckpoint Capture(", StringComparison.Ordinal);
         var end = source.IndexOf("// Reuse the same coherent bootstrap", start, StringComparison.Ordinal);
         var checkpoint = source[start..end];
-        Assert.Equal(2, checkpoint.Split("ReadAdmittedSchema32Kinds(conn, tx, token)", StringSplitOptions.None).Length - 1);
+        Assert.Single(checkpoint.Split("ReadAdmittedSchema32Kinds(conn, tx, token)", StringSplitOptions.None).Skip(1));
         Assert.DoesNotContain("ReadEnabledSchema32Kinds(conn, tx, token)", checkpoint);
         Assert.DoesNotContain("IsSchema32ReadAdmitted(conn, tx, token)", checkpoint);
         Assert.Contains("page.Cursor.IsCompletedContinuationOf(probeCursor)", checkpoint);
         Assert.Contains("ReadAdmittedSchema32Kinds(conn, tx, token) is { } enabled", checkpoint);
-        Assert.Contains("CaptureSchema32Continuation(conn, tx, token, recoveryBasis, out var minimum)", checkpoint);
+        Assert.Contains("CaptureSchema32ReadCursorAndKinds(conn, tx, token, recoveryBasis)", checkpoint);
+        var helperStart = source.IndexOf("CaptureSchema32ReadCursorAndKinds(SqlConnection", StringComparison.Ordinal);
+        var helperEnd = source.IndexOf("private const string Schema32ReadUnavailableMessage", helperStart, StringComparison.Ordinal);
+        var helper = source[helperStart..helperEnd];
+        Assert.Contains("CaptureSchema32Continuation(conn, tx, token, displayed, out var minimum)", helper);
+        Assert.Contains("ReadAdmittedSchema32Kinds(conn, tx, token)", helper);
+        Assert.Contains("throw new InvalidOperationException(Schema32ReadUnavailableMessage)", helper);
+        Assert.True(helper.IndexOf("CaptureSchema32Continuation", StringComparison.Ordinal) <
+            helper.IndexOf("ReadAdmittedSchema32Kinds", StringComparison.Ordinal));
+        Assert.DoesNotContain("RequireRecoveryBasis", helper);
     }
 
     [Fact]

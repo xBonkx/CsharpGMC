@@ -574,7 +574,9 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("ReferenceEquals(template, grid.Template)",scroll);
         Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)",scroll);
         Assert.Contains("!ReferenceEquals(scroll, FindScrollViewer(grid))",scroll);
-        Assert.Contains("GridSelectionScope.IsCurrentRow(grid, anchor.Item)",scroll);
+        Assert.Contains("currentAnchor is { } current && GridSelectionScope.IsCurrentRow(grid, current.Item) ? current :",scroll);
+        Assert.Contains("topAnchor is { } top && GridSelectionScope.IsCurrentRow(grid, top.Item) ? top :",scroll);
+        Assert.Equal(2, scroll.Split("GridSelectionScope.IsCurrentRow(", StringSplitOptions.None).Length - 1);
         Assert.Contains("VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel",scroll);
         Assert.Contains("ReferenceEquals(row.Item, anchor.Item)",scroll);
         Assert.Contains("SummaryViewportAnchor.Offset(scroll.VerticalOffset, y, anchor.Y",scroll);

@@ -61,8 +61,7 @@ public static class SqlServerCompare
         RequirePair(objectId, idA, idB, ordinaryKpOnly, applicationOrigin);
         var documents = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+            var (cursor, kinds, _) = SqlFeedSnapshot.CaptureSchema32ReadCursorAndKinds(conn, tx, ct, displayed);
             var pair = ReadOwnedPair(conn, tx, objectId, idA, idB, ct, ordinaryKpOnly, applicationOrigin);
             return (Pair: pair, Cursor: cursor, Kinds: kinds);
         }, token);

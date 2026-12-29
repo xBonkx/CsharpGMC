@@ -142,9 +142,7 @@ internal static class SqlFeedSnapshot
                         historyLost) { Window = page, MinimumValidVersion = probeMinimum });
                 }
             }
-            var cursor = CaptureSchema32Continuation(conn, tx, token, recoveryBasis, out var minimum);
-            var kinds = ReadAdmittedSchema32Kinds(conn, tx, token) ??
-                throw new InvalidOperationException(Schema32ReadUnavailableMessage);
+            var (cursor, kinds, minimum) = CaptureSchema32ReadCursorAndKinds(conn, tx, token, recoveryBasis);
             historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
                 CannotRetainHistory(cursor, probeCursor, minimum) ||
                 CannotRetainHistory(cursor, retainedDisplayed, minimum);
@@ -257,6 +255,17 @@ internal static class SqlFeedSnapshot
                 IsSchema32ProjectionAdmitted(conn,tx,requiredFields,token)))
             throw new InvalidOperationException(Schema32ReadUnavailableMessage);
         return current;
+    }
+
+    // Strict fresh read, without the recovery/no-change path of the checkpoint.
+    internal static (SqlWriteFeedCursor Cursor, IReadOnlySet<string> Kinds, long Minimum)
+        CaptureSchema32ReadCursorAndKinds(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+            SqlWriteFeedCursor? displayed)
+    {
+        var cursor = CaptureSchema32Continuation(conn, tx, token, displayed, out var minimum);
+        var kinds = ReadAdmittedSchema32Kinds(conn, tx, token) ??
+            throw new InvalidOperationException(Schema32ReadUnavailableMessage);
+        return (cursor, kinds, minimum);
     }
 
     private const string Schema32ReadUnavailableMessage = "S-01: недоступен согласованный снимок. Обновите данные.";

@@ -67,7 +67,9 @@ public sealed class ScopedCompanyReadSourceTests
         var next = source.IndexOf("public static IReadOnlyList<CompanyEntry> ReadCompanies", start, StringComparison.Ordinal);
         var owned = source[start..next];
         Assert.Contains("RunOwnedSchema32Async(connectionString, nonce", owned);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, floor)", owned);
+        Assert.Contains("CaptureSchema32ReadCursorAndKinds(conn, tx, ct, floor)", owned);
+        Assert.DoesNotContain("CaptureSchema32ReadCursor(conn, tx, ct, floor)", owned);
+        Assert.DoesNotContain("ReadEnabledSchema32Kinds(conn,tx,ct)", owned);
         Assert.Contains("ReadCompanies(conn, ct, tx,captureContacts:native)", owned);
         Assert.Contains("SqlCompanyContactCommand.ReviewedShape(conn,tx)",owned);
         Assert.Contains("kinds.Contains(SqlCompanyCreateCommand.FixtureKind)",owned);
