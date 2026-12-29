@@ -1,3 +1,8 @@
+<a id="supplier-handoff-2912"></a>
+### 29.12 · Смена ячейки при вводе поставщика
+
+В EstimateView.Materials.cs, TrySubmitScopedMaterialsCell для нового и известного поставщика источник — редактор из CellEditEnding. CurrentCell к этому времени уже может указывать на соседнюю строку. Фиксировать её при входе и контролировать неизменность до приёма команды вместе с CaptureScopedMaterialsSupplierContext и GridSelectionScope.IsCurrentRow исходной строки. Завершение через Reserved после принятия очередью. Нельзя игнорировать скрытый редактор в HasActiveCostGridEdit. [Проверка с переходом между вкладками](S1_INPUT_BURST.md#tvins-supplier-2912).
+
 ### 23.12.2026 — Приказы об ответственных: локальный CAS и файлы при неизвестном COMMIT
 
 Новый штатный маршрут S-01 выдачи приказов строить поверх существующих `PeopleDocuments`/`OrderSnapshot`, без `RegisterExport`, `meta.rev`, `AppLock` и второго журнала. `SqlOrderIssueCommand` — scoped-адаптер `fixture32_order_issue`: одну запись `order` делает существующий `ExportRegistration`, а четыре локальных ожидания (`order_person`, `order_company`, `order_site`, `order_document`) проверяются под `UPDLOCK,HOLDLOCK` в той же транзакции и входят в Intent/scope. Связанные договор/соглашение входят в digest объекта; чужие строки человека/организации не меняют fingerprint. После `SqlWriteReceiptStore.Record` до COMMIT обязателен terminal `RequireRegisteredExport`; readback проверяет курсор, историю и точное содержимое документа.

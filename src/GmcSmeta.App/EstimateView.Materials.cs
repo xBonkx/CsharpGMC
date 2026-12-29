@@ -1501,40 +1501,36 @@ public partial class EstimateView
             }
             if (field == "supplier" && prepared.Adapter is SqlMaterialSupplierCreateCommand)
             {
-                // The known directory choice and actual inline source use the
-                // very same native first-supplier reservation as the menu.
-                if(_doc.CompanyId is >0 && editor.SupplierBasis is {} firstBasis &&
-                    ScopedMaterialsSupplierFirstAssignment(firstBasis,ids) is {} firstAbsence &&
-                    SqlSupplierChoice.TryResolveDirectoryName(firstBasis.Directory,input.Trim(),out var known) && known is not null &&
-                    MaterialsGrid is {} inlineGrid)
-                {
-                    var firstContext=CaptureScopedMaterialsSupplierContext();var firstMarkup=_scopedMaterialsMarkup;var firstParent=_scopedCursor;
-                    var handoffItem=inlineGrid.CurrentCell.Item;var handoffColumn=inlineGrid.CurrentCell.Column;
-                    bool FirstOwner()=>firstContext() && ReferenceEquals(editor,_scopedMaterialsEditor) &&
-                        ReferenceEquals(editor.Cursor,_scopedMaterialsCursor) && ReferenceEquals(firstParent,_scopedCursor) &&
-                        ReferenceEquals(firstMarkup,_scopedMaterialsMarkup) && ReferenceEquals(inlineGrid,MaterialsGrid) &&
-                        ReferenceEquals(inlineGrid.CurrentCell.Item,handoffItem) && ReferenceEquals(inlineGrid.CurrentCell.Column,handoffColumn) &&
-                        GridSelectionScope.IsCurrentRow(inlineGrid,row);
-                    var accepted=false;
-                    if(TryStartKnownFirstMaterialsSupplier(prepared,row,firstBasis,firstAbsence,known,FirstOwner,inlineEditor:editor,
-                        onReserved:()=>{accepted=true;onGroupReserved?.Invoke();}))return accepted;
-                }
-                // Don't call ScopedMaterialsTargets here: dispatch already
-                // owns one pending write. Recheck the same view and editor
-                // immediately before it is allowed to reserve a FIFO ticket.
+                // WPF can move CurrentCell before committing the old supplier. Pin the
+                // destination during admission and keep the original editor as the writer.
+                if (MaterialsGrid is not { } inlineGrid) return false;
                 var contextCurrent = CaptureScopedMaterialsSupplierContext();
                 var markup = _scopedMaterialsMarkup;
                 var parent = _scopedCursor;
-                var admitted = false;
-                bool SupplierOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
+                var handoff = inlineGrid.CurrentCell;
+                bool SupplierOwnerCurrent() => !_detached && _visibleEstimateMode == "materials" &&
                     contextCurrent() && ReferenceEquals(editor, _scopedMaterialsEditor) &&
                     ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(parent, _scopedCursor) &&
                     ReferenceEquals(markup, _scopedMaterialsMarkup) &&
-                    MaterialsGrid is { } currentGrid && ReferenceEquals(currentGrid.CurrentCell.Item, row) &&
-                    ReferenceEquals(currentGrid.CurrentCell.Column, column);
+                    ReferenceEquals(inlineGrid.CurrentCell.Item, handoff.Item) &&
+                    ReferenceEquals(inlineGrid.CurrentCell.Column, handoff.Column) &&
+                    GridSelectionScope.IsCurrentRow(inlineGrid, row);
+                var accepted = false;
+                void Reserved()
+                {
+                    accepted = true;
+                    onGroupReserved?.Invoke();
+                }
+                if (_doc.CompanyId is > 0 && editor.SupplierBasis is { } firstBasis &&
+                    ScopedMaterialsSupplierFirstAssignment(firstBasis, ids) is { } firstAbsence &&
+                    SqlSupplierChoice.TryResolveDirectoryName(firstBasis.Directory, input.Trim(), out var known) && known is not null &&
+                    TryStartKnownFirstMaterialsSupplier(prepared, row, firstBasis, firstAbsence, known, SupplierOwnerCurrent,
+                        inlineEditor: editor, onReserved: Reserved))
+                    return accepted;
+
                 _ = SubmitMaterialsMenuEditAsync(prepared, ids, "Материалы: " + row.Name, field, input, SupplierOwnerCurrent,
-                    displayAccepted:onGroupReserved);
-                return admitted;
+                    displayAccepted: Reserved);
+                return accepted;
             }
             if (field == "cost_price" && row.IsSub || field == "supplier" && prepared.Adapter is SqlProcurementFieldCommand ||
                 field == "material_fact_markup" && prepared.Adapter is SqlPurchasePriceKeyCommand)
