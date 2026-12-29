@@ -402,6 +402,38 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("original.EstimateScalarOnly == first.EstimateScalarOnly", owner);
     }
 
+    [Fact]
+    public void ExpandedPeerLeafCanResumeOnlyItsExactOwnGroupReadback()
+    {
+        // Integration fencing only: the existing writer/reader must still
+        // prove each native position and the actual preceding receipt.
+        var grid = Source("EstimateView.Cells.cs");
+        var start = grid.IndexOf("private void EstimateGrid_BeginningEdit", StringComparison.Ordinal);
+        var resume = grid.IndexOf("TryContinueEstimateGroupFifoReadback(row,field);", start, StringComparison.Ordinal);
+        var admission = grid.IndexOf("e.Cancel = !CanEditEstimateCell(row, field);", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && resume > start && admission > resume);
+        var dispatch = grid[start..resume];
+        Assert.Contains("if (_refreshing && (row.IsGroup || _scopedCellBurst?.GroupLane is {Mode:\"estimate\"} ||", dispatch);
+        Assert.Contains("row.DisplayIndentLevel==1 && _doc.CompanyId is null &&", dispatch);
+        Assert.Contains("_scopedCellBurst is {PurchasePair:not null,GroupLane:null}", dispatch);
+        Assert.Contains("field is (\"qty\" or \"price\" or \"purchase_price\")", dispatch);
+        // Reuse the same one-position native proof and disjoint group key,
+        // never admit a filtered-out/virtual/source-moved/equal-key row.
+        var group = Source("EstimateView.CostSummary.GroupWorkQueue.cs");
+        Assert.Contains("if(!EstimateGroupPhysicalSource(row,field,cells,identity))return false;", group);
+        Assert.Contains("!EstimateGroupPhysicalMounted(row)", group);
+        Assert.Contains("!GridSelectionScope.IsCurrentRow(EstimateGrid,row)", group);
+        Assert.Contains("first.Pair.Key==key || first.Pair.Contains(row.Id)", group);
+        Assert.Contains("InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst) && ExactEstimateGroupPromotionPrefix(burst)", group);
+        Assert.Contains("EstimateGroupFifoAnchor(burst) is {} anchor && OwnCellReceipt(burst,anchor.Input)", group);
+        Assert.Contains("EstimateGroupFifoEditorReady(row,field,readingOwn:true)", group);
+        // A missing/stale/uncertain receipt still cannot retire the reader.
+        var owner = Source("EstimateView.ScopedCells.cs");
+        Assert.Contains("!CanContinueInputReadback(lease.Request,lease.Read,lease.Burst))return false;", owner);
+        Assert.Contains("lease.Count==lease.Burst.Accepted.Count && (companyEstimatePromotion || ExactEstimateGroupPromotionPrefix(lease.Burst))", owner);
+        Assert.Contains("lease.Burst.PurchasePair is not null && !estimateGroupPromotion", owner);
+    }
+
     private static string Source(string name)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
