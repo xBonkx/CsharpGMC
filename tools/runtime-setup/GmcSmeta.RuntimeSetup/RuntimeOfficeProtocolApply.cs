@@ -12,7 +12,7 @@ internal static class RuntimeOfficeProtocolApply
     internal sealed record Artifact(string Path,string Sha256);
     internal sealed record Configuration(string ConnectionString,string Server,string Database,Guid DatabaseGuid,
         string AdministratorLogin,string ApprovedPrincipal,string ApprovedPrincipalSid,string Deployment,string Epoch,int ContractVersion,
-        string InstallerCommit,string CandidateSourceCommit,string InitialQaSourceCommit,string EvidenceDirectory,string BackupPath,
+        string InstallerCommit,string CandidateSourceCommit,string InitialQaSourceCommit,string EvidenceDirectory,string BackupPath,string RollbackBackupPath,
         Artifact RestoreManifest,Artifact BaseFingerprint,Artifact FinanceParity,Artifact FinalRunPlan,Artifact FinalSummary,
         Artifact FinalSourcePin,Artifact FinalBuildEvidence,Artifact HistoricalEvidence,Artifact FamilyEvidence,
         Artifact QaTargetApproval,Artifact QaInstallation,Artifact InstallPostproof,Artifact OriginalQaBuildEvidence,
@@ -248,6 +248,7 @@ internal static class RuntimeOfficeProtocolApply
         using var approvedBackup=new FileStream(c.BackupPath,FileMode.Open,FileAccess.Read,FileShare.Read);
         Need(Same(Hash(approvedBackup),proof.BackupSha),"Approved original backup bytes changed.");
         var directory=RuntimeOfficeProtocolSetup.RequireEvidenceDirectory(c.EvidenceDirectory);
+        var plannedRollback=RuntimeDatabaseBackup.RequireNewOfficePath(c.RollbackBackupPath,c.Database,c.Deployment);
         var attempt=Path.Combine(directory,"office-protocol-apply-attempt.json");var status=Path.Combine(directory,"office-protocol-apply-status.jsonl");
         Need(!File.Exists(attempt)&&!File.Exists(status),"Previous cutover attempt exists; inspect, never retry.");
         var target=SqlRuntimeInstallTarget.ForApprovedOfficeMaintenance(c.ConnectionString,c.Server,c.Database,c.DatabaseGuid);
@@ -257,7 +258,7 @@ internal static class RuntimeOfficeProtocolApply
         {
             Console.WriteLine(JsonSerializer.Serialize(new{Status="OFFICE_EVIDENCE_FILE_CHECK_PASSED_NO_SQL",c.Server,c.Database,c.DatabaseGuid,c.Deployment,c.Epoch,
                 c.ContractVersion,c.CandidateSourceCommit,c.InitialQaSourceCommit,Build=build,BaseTables=proof.Tables.Count,BaseRows=proof.Originals.Values.Sum(x=>x.Rows),
-                DatabaseConnectionOpened=false,OfficeApprovalRequiredForApply=true,OrdinaryRuntimeVerified=false}));
+                RollbackBackupPath=plannedRollback,DatabaseConnectionOpened=false,OfficeApprovalRequiredForApply=true,OrdinaryRuntimeVerified=false}));
             return 0;
         }
         using var conn=new SqlConnection(target.ConnectionString);conn.Open();
@@ -302,12 +303,14 @@ internal static class RuntimeOfficeProtocolApply
                 c.Deployment,c.Epoch,c.ContractVersion,c.CandidateSourceCommit,c.InitialQaSourceCommit,Build=build,c.PrepareLegacyStorage,c.ApprovedPrincipal,c.ApprovedPrincipalSid,
                 c.BaseFingerprint,c.RestoreManifest,c.FinanceParity,c.FinalRunPlan,c.FinalSummary,c.FinalSourcePin,c.FinalBuildEvidence,c.HistoricalEvidence,
                 c.FamilyEvidence,c.QaTargetApproval,c.QaInstallation,c.InstallPostproof,c.OriginalQaBuildEvidence,c.OriginalQaParity,c.InstalledStoragePrepPatch,
-                c.OriginalHistoricalEvidence,c.CurrentNativeRebind,c.BaseRefreeze,c.HistoricalRebindProof,
+                c.OriginalHistoricalEvidence,c.CurrentNativeRebind,c.BaseRefreeze,c.HistoricalRebindProof,RollbackBackupPath=plannedRollback,
                 c.ConfirmAllLegacyClientsClosedAndWillNotResume,c.ApproveQaRuntimeParityOnly,c.ApproveGuestAcceptancePending,StartedUtc=DateTime.UtcNow});file.Flush(flushToDisk:true);
         }
         using var log=new FileStream(status,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
+        Guid? rollbackBackupSet=null;
         void Record(string stage,string? backup=null)
-        {var bytes=JsonSerializer.SerializeToUtf8Bytes(new{Stage=stage,AtUtc=DateTime.UtcNow,Backup=backup,c.Deployment,c.Epoch});log.Write(bytes);log.WriteByte(10);log.Flush(flushToDisk:true);}
+        {var bytes=JsonSerializer.SerializeToUtf8Bytes(new{Stage=stage,AtUtc=DateTime.UtcNow,Backup=backup,RollbackBackupSetGuid=rollbackBackupSet,
+            RollbackBackupPosition=rollbackBackupSet.HasValue?(int?)1:null,c.Deployment,c.Epoch});log.Write(bytes);log.WriteByte(10);log.Flush(flushToDisk:true);}
         var frozen=false;var installStarted=false;var commitAttempted=false;var committed=false;string? rollbackBackup=null;
         try
         {
@@ -319,7 +322,9 @@ internal static class RuntimeOfficeProtocolApply
                 SqlWriteSchemaReview.RequireRuntimeInstallShape(c.PrepareLegacyStorage?SqlRuntimeSchemaPreparation.PlannedShape(schema):schema,runtimeOptionsReady:false);
                 tx.Commit();
             }
-            rollbackBackup=RuntimeDatabaseBackup.Create(conn,c.Database,()=>target.RequireIdentity(conn),c.Deployment);Record("FROZEN_SOURCE_AND_ROLLBACK_BACKUP_VERIFIED",rollbackBackup);
+            var verifiedBackup=RuntimeDatabaseBackup.CreateOffice(conn,c.Server,c.Database,c.DatabaseGuid,proof.Family,c.Deployment,plannedRollback,()=>target.RequireIdentity(conn));
+            rollbackBackup=verifiedBackup.Path;rollbackBackupSet=verifiedBackup.BackupSetGuid;
+            Record("FROZEN_SOURCE_AND_ROLLBACK_BACKUP_VERIFIED",rollbackBackup);
             SqlRuntimeInstaller.PrepareOptions(conn,target);installStarted=true;
             using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
