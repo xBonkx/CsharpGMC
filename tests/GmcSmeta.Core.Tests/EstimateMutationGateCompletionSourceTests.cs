@@ -53,7 +53,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
             "IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "composed=PrepareSummaryBurstPrice(edit,prepared)", "return EnqueueScopedBurstInput");
         Assert.Contains("number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency", gate);
-        AssertOrdered(gate, "return EnqueueScopedBurstInput", "BeginSummaryBurstPrice(burst, edit, prepared, composed)",
+        AssertOrdered(gate, "BeginPrice()", "BeginSummaryBurstPrice(burst,edit,prepared,composed)", "return EnqueueScopedBurstInput", ": BeginPrice()",
             "burst.SummaryPrices = first", "ReferenceEquals(token, _summarySalePreviewOwner)", "token.Cells.Add(complete)");
         var queue = Source("EstimateView.ScopedCells.cs");
         AssertOrdered(gate, "SingleSummaryWorkSupplier(row, column) is not null", "IsProcurementAbsent: false", "number.RequiresOwnedSummaryWorkJournalProof");
@@ -112,8 +112,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity)", "cell.FormulaEvidence.Equals(reference.FormulaEvidence)",
             """ScopedCellBurstCurrent(burst, "materials")""", "CostRowPriceInputReady(burst,cell)",
             "ReferenceEquals(editor, _scopedMaterialsEditor)", "ScopedQueueIntentCurrent(prepared,", "ReferenceEquals(editor.Snapshot, _materialsData)",
-            "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)", "return EnqueueScopedBurstInput",
-            "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "CaptureCostGridIdleRow(grid, row",
+            "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)", "BeginScalar()",
+            "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "return EnqueueScopedBurstInput", "BeginScalar, CaptureCostGridIdleRow(grid, row",
             "private bool TrySubmitScopedMaterialsCell(", "!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column)",
             "!ReferenceEquals(editor.Originals, _scopedMaterialsCells)", "editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData)",
             "editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce", "editor.Contract != _contractId",

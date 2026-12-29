@@ -51,7 +51,8 @@ public sealed class EstimateLinkedNumericEditorSourceTests
         Assert.DoesNotContain("ScopedEstimateReady", handoff);
         Assert.DoesNotContain("CanEditFinancialCell", handoff);
         Assert.Contains("ReferenceEquals(row.GroupMemberIds,displayedMembers)", handoff);
-        Assert.Contains("_rows.Contains(row) && ids.Count == 1 && row.Id == ids[0]", handoff);
+        Assert.Contains("ReferenceEquals(_rows[index],row) || _rows.Contains(row)", Read("EstimateView.CrossTabNotes.cs"));
+        Assert.Contains("ContainsEstimateRow(row) && ids.Count == 1 && row.Id == ids[0]", handoff);
         Assert.Contains("FinancialBasisCurrent(basis, cursor)", handoff);
         Assert.Contains("visit == _scopedEstimateVisit", route);
         Assert.Contains("await Task.Run", route);

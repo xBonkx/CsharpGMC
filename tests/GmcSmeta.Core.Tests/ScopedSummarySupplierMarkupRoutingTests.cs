@@ -49,7 +49,7 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
     {
         var source = Source("EstimateView.CostSummary.cs");
         var begin = Between(source, "internal void SummaryGrid_BeginningEdit", "internal void SummaryGrid_PreparingCellForEdit");
-        Assert.Contains("_scopedSummaryInlineEdit = CaptureSummaryEdit(row, e.Column, nonce, cursor, owner, observed)",begin);
+        Assert.Contains("_scopedSummaryInlineEdit = returnedScalar ?? CaptureSummaryEdit(row, e.Column, nonce, cursor, owner, observed)",begin);
         Assert.Contains("row.MemberIds.ToArray()",begin);
         Assert.Contains("_costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered",begin);
         Assert.Contains("SingleWorkSupplier = SingleSummaryWorkSupplier(row, column)",begin);
