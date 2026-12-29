@@ -106,6 +106,7 @@ public partial class EstimateView
         SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null,bool ordinaryHint=false,
         (long ObjectId,long CompanyId)? companyMetadataOwner=null)
     {
+        using var nativeTotalTiming=StartupTrace.MeasureElapsed("summary_native_snapshot_total");
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var source = retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint);
@@ -114,6 +115,7 @@ public partial class EstimateView
         var headersRead=false;
         void ReadHeaders(string kind)
         {
+            using var timing=StartupTrace.MeasureElapsed("summary_native_headers");
             headersRead=true;
             var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
             if (!locked && enabledKinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
@@ -190,6 +192,7 @@ public partial class EstimateView
         var openingSales=source?.OrdinarySales ?? OrdinarySalePublication<CostSummaryRow>.OpeningPublicationFor(summary,cursor);
         var raw=openingSales is null?null:new SummaryRawProjection(summary,summary,cursor,openingSales);
         displayReady?.Invoke(summary,borrowedAmounts,raw);
+        using var scalarTiming=StartupTrace.MeasureElapsed("summary_native_scalars_and_supplier_work");
         // Plan the same supplier groups first so a no-fact group can share
         // the ordinary large opening proof's single SQL round trip.
         var (keys,factKeys)=SqlServerCostSummary.SummarySupplierWorkTargets(summary,suppliers,contract,locked,enabledKinds);
@@ -223,7 +226,9 @@ public partial class EstimateView
         }
         ScopedCells? numbers = stagedNumbers is null ? null : new(new Dictionary<long, SqlNoteWriteBaseline>(),
             stagedNumbers, new Dictionary<(long, string), SqlNoteWriteBaseline>());
+        scalarTiming?.Dispose();
         if(!headersRead)ReadHeaders(document.Kind);
+        using var graphTiming=StartupTrace.MeasureElapsed("summary_native_financial_graph");
         var planCandidates=SummaryPlanCandidates(summary,numbers,locked,document.Kind,cursor,enabledKinds);
         var sharedPlans = !checkpoint.HistoryLost && planCandidates.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null or > 0) &&
@@ -294,12 +299,16 @@ public partial class EstimateView
                 LegalAddendumSummaryPlanProven = planBasis.Original.SummaryLink?.BaseAnnex == "" &&
                     SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(planBasis.Original)
             };
+        graphTiming?.Dispose();
+        using var plansTiming=StartupTrace.MeasureElapsed("summary_native_plans_and_series");
         // The markup operands and financial graph were proved in this same
         // Snapshot. The ready literal-root lane uses them without another read.
         var plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, cursor, token);
         // This is a new, complete graph and native operand set; expired
         // *previous* history cannot disable its own fresh ordinary writer.
         financial = WithFinancialRootSeries(financial, plans, token);
+        plansTiming?.Dispose();
+        using var workTiming=StartupTrace.MeasureElapsed("summary_native_missing_work");
         // The missing-work readers have mutually exclusive native owner
         // predicates. Resolve the same Snapshot's actual owner before choosing
         // one; a NULL-company probe cannot return a current company root.
@@ -317,6 +326,8 @@ public partial class EstimateView
         }
         else
             AppendIndependentSummaryWorkNumbers(conn,tx,summary,locked,document.Kind,stagedNumbers,contract,cursor.ProtocolEpoch,token);
+        workTiming?.Dispose();
+        using var groupTiming=StartupTrace.MeasureElapsed("summary_native_group_prices");
         if(!locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             financial is {} materialPrices && ReferenceEquals(materialPrices.Cursor,cursor) &&
             materialPrices.Original.Identity is {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
@@ -326,6 +337,7 @@ public partial class EstimateView
             AppendSummaryGroupMaterialPrices(conn,tx,nonce,summary,materialPrices,stagedNumbers,workProjectionAdmitted,token);
             numbers=new(new Dictionary<long,SqlNoteWriteBaseline>(),stagedNumbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
         }
+        groupTiming?.Dispose();
         // Native ordinary identity (not only the UI hint) and same completed
         // financial owner are mandatory for the first Totals display loan.
         var displayMetadata=totalsMetadata?.Value is {Locked:false,StageOf:null,FromStages:false,Form:"" or "kp"} metadata &&

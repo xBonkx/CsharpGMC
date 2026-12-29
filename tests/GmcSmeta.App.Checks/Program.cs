@@ -28,6 +28,7 @@ internal static class Program
 #else
         if (args is ["--runtime-document-tree-menu-check"]) return RuntimeDocumentTreeMenuChecks.Run();
         if (args is ["--runtime-estimate-act-graph-scope-check"]) return RuntimeEstimateActGraphScopeChecks.Run();
+        if (args is ["--runtime-live-tab-latency-check"]) return RuntimeLiveTabLatencyChecks.Run();
         if (args is ["--performance-diagnostics-restart-check",var profile,var phase,var commit]) { var app=CreateApplication(); try { PerformanceDiagnosticsAboutChecks.RunRestart(profile,phase,commit); } finally { app.Shutdown(); } return 0; }
         if (args is ["--performance-diagnostics-about-check"]) { var app=CreateApplication(); try { PerformanceDiagnosticsAboutChecks.Run(); } finally { app.Shutdown(); } return 0; }
         if (args is ["--final-qa-empty-object-trash-stale-check",var staleFolderManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(staleFolderManifest,stale:true);

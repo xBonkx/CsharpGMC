@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — [Живые 72 переключения вкладок + диагностика cold Сводной](docs/S1_INPUT_WAVE_20261229.md#postrelease-real-tab-latency): missing work до 603 мс, group prices до 276 мс; следующий узкий SQL маршрут. Native J12 неизменён; write/F5 отдельно.
+
 - 29.12 — [Повторная живая проверка компактного меню КП](docs/S1_INPUT_WAVE_20261229.md#postrelease-compact-kp-live): реальный popup 7 скрытых/3 сохранённых пунктов, J12 unchanged; 4/4 source checks, исправлена устаревшая граница теста.
 
 - 29.12 — [Ускорено чтение области актов при открытии сметы](docs/S1_INPUT_WAVE_20261229.md#postrelease-act-graph-scope): 53/53 exact membership, 24 native пары 1408→645 мс, 4/4 actual WPF; общая загрузка не доказана быстрее, ввод/Undo отдельно.
