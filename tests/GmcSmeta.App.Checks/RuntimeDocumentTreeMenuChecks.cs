@@ -89,15 +89,13 @@ internal static class RuntimeDocumentTreeMenuChecks
             Need(((string)Item(unopened,Captions[3]).ToolTip).Contains("не подключён"), "unsupported main trash reason"); unopened.IsOpen = false;
             main.RetentionOpen(31);
             var host = (ContentControl)main.FindName("PageHost");
+            var stableNode = Node(31);
             var loading = Menu(31);
             Console.WriteLine("LOADING=" + string.Join(',',Captions.Select(c=>Item(loading,c).IsEnabled?1:0)));
             Program.PumpUntil(() => host.Content is EstimateView p && p.IsLoaded && p.CanTransferDocument && Field(p,"_estimate") is EstimateDocument d && d.ContractId==31, "actual main settled");
-            if (loading.IsOpen)
-            {
-                Program.PumpUntil(() => Item(loading,Captions[0]).IsEnabled && !Item(loading,Captions[1]).IsEnabled && Item(loading,Captions[2]).IsEnabled, "menu refresh without reopening");
-                State(loading,[true,false,true,false],"LIVE_REFRESH"); loading.IsOpen = false;
-            }
-            else Console.WriteLine("Exact tree row replaced by readback: stale menu closed");
+            Need(loading.IsOpen && ReferenceEquals(stableNode, Node(31)),"stable-row case must keep its exact popup open");
+            Program.PumpUntil(() => Item(loading,Captions[0]).IsEnabled && !Item(loading,Captions[1]).IsEnabled && Item(loading,Captions[2]).IsEnabled, "menu refresh without reopening");
+            State(loading,[true,false,true,false],"LIVE_REFRESH"); loading.IsOpen = false;
             var settled = Menu(31); State(settled,[true,false,true,false],"SETTLED"); settled.IsOpen = false;
             void Invoke(ContextMenu menu, int index)
             {
@@ -138,6 +136,28 @@ internal static class RuntimeDocumentTreeMenuChecks
                 ((string)Item(moveMenu,Captions[1]).ToolTip).Contains("не подключён на этой базе"),"missing transfer capability must be explained, not offered");
             moveMenu.IsOpen = false;
             Console.WriteLine("TRANSFER_NOT_CONNECTED=PASS");
+            // A real navigation mode switch removes the old document container and
+            // recreates it when returning. A stale popup must never act on the replacement.
+            var oldNode = Node(eligible.Id);
+            var stalePopup = Menu(eligible.Id); State(stalePopup,[true,false,true,false],"BEFORE_REPLACEMENT");
+            ((RadioButton)main.FindName("KpMode")).IsChecked = true;
+            ((RadioButton)main.FindName("ContractsMode")).IsChecked = true;
+            var replacement = Node(eligible.Id);
+            Need(!ReferenceEquals(oldNode,replacement),"mode switch did not replace the exact old node");
+            Program.PumpUntil(() => !stalePopup.IsOpen,"stale popup must close");
+            var windows = Application.Current.Windows.Cast<Window>().ToHashSet();
+            foreach(var index in new[]{0,2})
+            {
+                var item = Item(stalePopup,Captions[index]);
+                item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item));
+            }
+            var noActionDeadline = DateTime.UtcNow.AddMilliseconds(350);
+            Program.PumpUntil(() => DateTime.UtcNow >= noActionDeadline,"stale commands no modal");
+            Need(Application.Current.Windows.Cast<Window>().All(w=>windows.Contains(w)) && Field(main,"_emptyDopBusy") is false,"stale command opened a dialog or started a write");
+            var replacementMenu = Menu(eligible.Id);
+            Need(Item(replacementMenu,Captions[0]).IsEnabled && Item(replacementMenu,Captions[2]).IsEnabled,"replacement row lacks eligible actions");
+            replacementMenu.IsOpen = false;
+            Console.WriteLine("STALE_POPUP_CLOSED_REPLACEMENT_UNTOUCHED=PASS");
             Need(Frame().SequenceEqual(before), "native journal or membership changed");
             Console.WriteLine("PASS actual WPF tree menu, signed/unopened/loading/settled, journal and membership unchanged"); return 0;
         }

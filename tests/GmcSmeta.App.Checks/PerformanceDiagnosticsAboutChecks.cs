@@ -73,6 +73,86 @@ internal static class PerformanceDiagnosticsAboutChecks
         }
     }
 
+    // Three separate app-check processes exercise the same isolated local profile.
+    // Never use the ordinary user's settings or a database for this acceptance.
+    internal static void RunRestart(string profile, string phase, string commit)
+    {
+        Need(phase is "enable" or "disable" or "verify-off", "restart phase");
+        Need(PerformanceDiagnostics.SourceCommit("1.40.0+" + commit) == commit &&
+            !string.IsNullOrEmpty(commit), "exact expected commit");
+        Need(new[]{"GMC_SMETA_SQL_CONNECTION","GMC_SMETA_TEST_DIAGNOSTICS_DIR","GMC_SMETA_TEST_DIAGNOSTICS_SHA"}
+            .All(key => string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key))), "no SQL or legacy diagnostics env");
+        profile = Path.GetFullPath(profile);
+        var name = Path.GetFileName(profile);
+        const string prefix = "gmc-about-diagnostics-restart-";
+        Need(string.Equals(Path.GetDirectoryName(profile),Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar),StringComparison.OrdinalIgnoreCase) &&
+            name.StartsWith(prefix,StringComparison.Ordinal) && Guid.TryParseExact(name[prefix.Length..],"N",out _), "private temp profile required");
+        var local = Path.Combine(profile,"PerformanceDiagnostics");
+        var preference = Path.Combine(local,"recording.enabled");
+        Need(phase == "enable" ? !Directory.Exists(profile) : File.Exists(preference), "phase profile state");
+        Directory.CreateDirectory(profile);
+        var oldProfile = EstimateUiSettings.CheckProfileDirectory;
+        MainWindow? main = null; Window? about = null;
+        try
+        {
+            EstimateUiSettings.CheckProfileDirectory = profile;
+            PerformanceDiagnostics.Initialize();
+            Need(PerformanceDiagnostics.IsEnabled == (phase == "disable"), "persisted initial state of new process");
+            main = new MainWindow { WindowState = WindowState.Normal, ShowActivated = false,
+                ShowInTaskbar = false, Left = -10000, Top = -10000, Width = 1200, Height = 820,
+                WindowStartupLocation = WindowStartupLocation.Manual };
+            RuntimeArchivedAttachmentMenuChecks.Set(main, "_navigationSettings", new WpfSettingsStore(Path.Combine(profile,"settings.json")));
+            main.Show();
+            typeof(MainWindow).GetMethod("ShowAbout", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(main,null);
+            about = Application.Current.Windows.Cast<Window>().Single(w=>ReferenceEquals(w.Owner,main) && w.Title=="О программе");
+            var toggle = CostTabToolbarChecks.Walk<CheckBox>(about).Single(c=>c.Name=="PerformanceDiagnosticsToggle");
+            Need(toggle.IsChecked == (phase=="disable"), "actual About state after process restart");
+            if(phase=="enable")
+            {
+                toggle.IsChecked=true;
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,toggle));
+                Need(PerformanceDiagnostics.IsEnabled && File.ReadAllText(preference)=="1","opt-in saved");
+            }
+            var marker = phase=="enable"?"live_ui_process_restart_enable":"live_ui_process_restart_disable";
+            if(phase!="verify-off")
+            {
+                StartupTrace.LiveMark(marker,0,1.0);
+                Program.PumpUntil(()=>Directory.GetFiles(local,"input-performance-*.csv").Any(path=>
+                {
+                    try
+                    {
+                        using var stream = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+                        using var reader = new StreamReader(stream);
+                        while(reader.ReadLine() is { } line)
+                            if(line.Contains(marker,StringComparison.Ordinal) && line.Split(',')[2]==commit) return true;
+                        return false;
+                    }
+                    catch(IOException){ return false; }
+                }), "actual CSV exact candidate SHA");
+            }
+            if(phase=="disable")
+            {
+                toggle.IsChecked=false;
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,toggle));
+                Need(!PerformanceDiagnostics.IsEnabled && File.ReadAllText(preference)=="0","opt-out saved");
+            }
+            if(phase=="verify-off")
+            {
+                Need(!PerformanceDiagnostics.IsEnabled && File.ReadAllText(preference)=="0", "opt-out preserved in third process");
+                var before=Directory.GetFiles(local,"input-performance-*.csv").Length;
+                StartupTrace.LiveMark("live_ui_process_restart_off",0,1.0);
+                Need(before==Directory.GetFiles(local,"input-performance-*.csv").Length &&
+                    !Directory.GetFiles(local,"input-performance-*.csv").Any(path=>File.ReadAllText(path).Contains("live_ui_process_restart_off")),"off must not record");
+            }
+            Console.WriteLine("PASS actual About new process phase="+phase+" exact SHA="+commit);
+        }
+        finally
+        {
+            StartupTrace.DisableLiveInput().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            about?.Close(); main?.Close(); EstimateUiSettings.CheckProfileDirectory=oldProfile;
+        }
+    }
+
     private static void Need(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
