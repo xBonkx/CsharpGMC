@@ -86,7 +86,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         // for untouched rows. Do not recalculate their display amounts or
         // walk their preview slots again when there is nothing to reconcile.
         if (!IsVirtual && ReferenceEquals(Source,row) && retainedPrice is null &&
-            _ordinarySaleDisplay is null && ordinarySale is null && UneditedRootMoney &&
+            ReferenceEquals(_ordinarySaleDisplay, ordinarySale) && UneditedRootMoney &&
             _manualAreaPreview?.Current is null && _colorPreview?.Current is null &&
             _name==row.Name && _unit==row.Unit && _note==row.Note && _basis==row.Basis) return true;
         if (IsVirtual || IsAmountPending || Source != row || !Source.SameNativeSaleInputs(row) ||
