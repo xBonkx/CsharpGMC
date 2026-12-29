@@ -28,7 +28,7 @@ internal static class CompanySameFinancialFixture
     }
 
     internal static void CheckReadback(ScopedEnterHarness h,EstimateRow[] roots,Func<int,long> procurement,
-        List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history,bool materials=false,bool estimate=false)
+        List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history,bool materials=false,bool estimate=false,bool purchase=false)
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
         object? Member(object value,string name)=>value.GetType().GetProperty(name,flags)?.GetValue(value)??value.GetType().GetField(name,flags)?.GetValue(value);
@@ -46,15 +46,18 @@ internal static class CompanySameFinancialFixture
         var events=journal.Select((w,i)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(w.Item2,h.Cursor.ProtocolEpoch),
             w.Item2.OperationId,h.Session,h.Cursor.ProtocolEpoch,w.Item2.RequestFingerprint,h.Cursor.Version+i+1)).ToArray();
         var page=new SqlWriteFeedPage(cursor,events);
-        // Fresh synthetic terminal reader: exact known 11/12 prices, not
-        // values reconstructed from displayed decimal or receipt payload.
+        // Fresh synthetic terminal reader: independent known 11/12 sale or
+        // 6/7 plan rates, not reconstructed from a display or receipt payload.
         Check(roots.Length==4,"two independent pairs required by fixture");
         var firstIds=roots.Take(2).Select(r=>r.Id).ToHashSet();
-        double Price(int id)=>firstIds.Contains(id)?11d:12d;
-        var actual=roots.ToDictionary(r=>(long)r.Id,r=>CompanySameOperand(displayed.Identity,r,procurement(r.Id),Price(r.Id)));
+        var field=purchase?"purchase_price":"price";
+        double Rate(int id)=>firstIds.Contains(id)?(purchase?6d:11d):(purchase?7d:12d);
+        SqlMaterialMarkupOriginal Terminal(EstimateRow row,long procurementId)=>CompanySameOperand(displayed.Identity,
+            purchase?row with {PurchasePrice=(decimal)Rate(row.Id)}:row,procurementId,purchase?10d:Rate(row.Id));
+        var actual=roots.ToDictionary(r=>(long)r.Id,r=>Terminal(r,procurement(r.Id)));
         var identities=opening.Rows.ToDictionary(p=>p.Key,p=>p.Value with {});
         var expected=displayed.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);
-        foreach(var r in roots)expected[new(SqlWriteEntity.Position,r.Id,"price")]=SqlWriteValue.From(Price(r.Id));
+        foreach(var r in roots)expected[new(SqlWriteEntity.Position,r.Id,field)]=SqlWriteValue.From(Rate(r.Id));
         var terminalGraph=new SqlLinkedFinancialGraph.Snapshot(displayed.Identity.ContractId,expected);
         string? refusal=null;int terms=0,ranges=0;
         SqlFinancialGraphCommand.FinancialIdentityLabelsRead? Read(IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> observed,SqlWriteFeedPage feed)=>
@@ -73,9 +76,16 @@ internal static class CompanySameFinancialFixture
         var stale=new Dictionary<long,SqlMaterialMarkupOriginal>(actual)
             {[staleRoot.Id]=CompanySameOperand(displayed.Identity,staleRoot,procurement(staleRoot.Id),10d)};
         var wrongProc=new Dictionary<long,SqlMaterialMarkupOriginal>(actual)
-            {[staleRoot.Id]=CompanySameOperand(displayed.Identity,staleRoot,procurement(roots[0].Id),Price(staleRoot.Id))};
+            {[staleRoot.Id]=Terminal(staleRoot,procurement(roots[0].Id))};
         Check(Read(stale,page) is null && Read(wrongProc,page) is null &&
             Read(actual,new SqlWriteFeedPage(cursor,events.Take(1).ToArray())) is null,"stale rate, overlapping procurement or incomplete feed admitted");
+        if(purchase)
+        {
+            var wrongFact=new Dictionary<long,SqlMaterialMarkupOriginal>(actual)
+                {[staleRoot.Id]=actual[staleRoot.Id] with {Fact=SqlWriteValue.From(1d)}};
+            Check(actual.Values.All(r=>r.Fact.Value is null && r.Sale.Price.MatchesNative(10d)) && Read(wrongFact,page) is null,
+                "plan receipt admitted an actual invoice fact or changed customer price");
+        }
         var capture=typeof(EstimateView).GetMethod("CaptureCellReadback",flags)!.Invoke(h.Page,null);
         Check(capture is not null&&Member(capture,"GroupSource") is {} group && ReferenceEquals(Member(group,"Basis"),tab) &&
             ReferenceEquals(Member(group,"Identity"),opening) && Equals(Member(group,"Mode"),mode),
