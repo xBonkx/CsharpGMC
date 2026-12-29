@@ -6,14 +6,45 @@ namespace GmcSmeta.Core;
 
 public static partial class StartupTrace
 {
-    // Set only by the dedicated isolated test launcher. Regular startup tracing
-    // remains independent; never enable its synchronous disk/GC/SQL probes here.
-    private static readonly string? LiveDir = Environment.GetEnvironmentVariable("GMC_SMETA_TEST_DIAGNOSTICS_DIR");
-    private static readonly string? LiveSha = Environment.GetEnvironmentVariable("GMC_SMETA_TEST_DIAGNOSTICS_SHA");
-    internal static bool LiveInputEnabled { get; } = !string.IsNullOrWhiteSpace(LiveDir) &&
-        Path.IsPathFullyQualified(LiveDir) && LiveSha is { Length: 40 } &&
-        LiveSha.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
-    private static readonly Lazy<LiveWriter> Live = new(() => new(LiveDir!, LiveSha!));
+    // The test launcher remains supported. The ordinary application's explicit
+    // local opt-in can also start/stop this same asynchronous writer at runtime.
+    // Regular startup tracing remains independent (no synchronous probes here).
+    private static LiveWriter? _live = CreateEnvironmentWriter();
+
+    private static bool ValidLiveTarget(string? directory, string? commit) =>
+        !string.IsNullOrWhiteSpace(directory) && Path.IsPathFullyQualified(directory) &&
+        commit is { Length: 40 } && commit.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static LiveWriter? CreateEnvironmentWriter()
+    {
+        var directory = Environment.GetEnvironmentVariable("GMC_SMETA_TEST_DIAGNOSTICS_DIR");
+        var commit = Environment.GetEnvironmentVariable("GMC_SMETA_TEST_DIAGNOSTICS_SHA");
+        return ValidLiveTarget(directory, commit) ? new LiveWriter(directory!, commit!) : null;
+    }
+
+    internal static bool LiveInputEnabled => Volatile.Read(ref _live) is { Failed: false };
+    internal static string? LiveInputDirectory => Volatile.Read(ref _live)?.DirectoryPath;
+    internal static bool LiveInputFailed => Volatile.Read(ref _live) is { Failed: true };
+
+    internal static bool EnableLiveInput(string directory, string commit, bool retainRecentFiles = false)
+    {
+        if (!ValidLiveTarget(directory, commit)) return false;
+        if (Volatile.Read(ref _live) is { Failed: false } existing &&
+            existing.Matches(directory, commit)) return true;
+        var writer = new LiveWriter(directory, commit, retainRecentFiles);
+        Interlocked.Exchange(ref _live, writer)?.Stop();
+        return true;
+    }
+
+    // Completing the channel drains pending records on the background worker.
+    // No disk or wait on the UI/input thread.
+    internal static Task DisableLiveInput()
+    {
+        var writer = Interlocked.Exchange(ref _live, null);
+        if (writer is null) return Task.CompletedTask;
+        writer.Stop();
+        return writer.Completion;
+    }
     internal static long LiveSequence => LiveInputEnabled ? Operation.Value : 0;
     internal static long NewLiveSequence() => LiveInputEnabled ? Interlocked.Increment(ref _operationSequence) : 0;
     internal static IDisposable? BindLiveOperation(long sequence) => LiveInputEnabled ? new OperationScope(sequence) : null;
@@ -21,16 +52,18 @@ public static partial class StartupTrace
 
     internal static void LiveMark(string phase, long? sequence = null, double duration = 0)
     {
-        if (!LiveInputEnabled || !SafeLivePhase(phase) || !double.IsFinite(duration) || duration < 0) return;
+        var writer = Volatile.Read(ref _live);
+        if (writer is null || writer.Failed || !SafeLivePhase(phase) || !double.IsFinite(duration) || duration < 0) return;
         // A diagnostic failure, saturation or disabled mode cannot block input.
-        try { Live.Value.Add(phase, sequence ?? Operation.Value, duration); }
+        try { writer.Add(phase, sequence ?? Operation.Value, duration); }
         catch (Exception) { }
     }
 
     internal static IDisposable? LiveMeasure(string phase) =>
-        LiveInputEnabled && SafeLivePhase(phase) ? new LiveTiming(phase, Operation.Value) : null;
+        Volatile.Read(ref _live) is { Failed: false } writer && SafeLivePhase(phase)
+            ? new LiveTiming(writer, phase, Operation.Value) : null;
 
-    private sealed class LiveTiming(string phase, long sequence) : IDisposable
+    private sealed class LiveTiming(LiveWriter writer, string phase, long sequence) : IDisposable
     {
         private readonly long started = Stopwatch.GetTimestamp();
         private bool done;
@@ -41,7 +74,9 @@ public static partial class StartupTrace
             var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             // High-frequency unchanged layout callbacks would obscure actual input.
             if (phase.EndsWith("_kp_viewport_layout_updated", StringComparison.Ordinal) && elapsed < .2) return;
-            LiveMark(phase, sequence, elapsed);
+            // A timer from a previous opt-in session must not enter the new log.
+            if (ReferenceEquals(Volatile.Read(ref _live), writer))
+                try { writer.Add(phase, sequence, elapsed); } catch (Exception) { }
         }
     }
 
@@ -84,20 +119,64 @@ public static partial class StartupTrace
         });
         private readonly string dir, sha, session = Guid.NewGuid().ToString("N");
         private readonly Task worker;
+        private readonly EventHandler onExit;
+        private readonly bool retainRecentFiles;
         private long sequence, dropped;
-        private int failed;
+        private int failed, stopped;
 
-        internal LiveWriter(string directory, string commit)
+        internal LiveWriter(string directory, string commit, bool retainRecentFiles = false)
         {
             dir = directory;
             sha = commit;
+            this.retainRecentFiles = retainRecentFiles;
             worker = Task.Run(DrainAsync);
-            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            onExit = (_, _) =>
             {
-                queue.Writer.TryComplete();
+                Stop();
                 // Best-effort bounded final flush only on process exit.
                 try { worker.Wait(250); } catch (Exception) { }
             };
+            AppDomain.CurrentDomain.ProcessExit += onExit;
+        }
+
+        internal bool Failed => Volatile.Read(ref failed) != 0;
+        internal string DirectoryPath => dir;
+        internal Task Completion => worker;
+        internal bool Matches(string directory, string commit) =>
+            string.Equals(dir, directory, StringComparison.OrdinalIgnoreCase) && sha == commit;
+        internal void Stop()
+        {
+            if (Interlocked.Exchange(ref stopped, 1) != 0) return;
+            queue.Writer.TryComplete();
+            _ = worker.ContinueWith(_ => AppDomain.CurrentDomain.ProcessExit -= onExit,
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        // Built-in recording keeps at most 60 older generated trace files plus
+        // four current parts. Never prune the external test harness directory.
+        private void TrimOlderFiles()
+        {
+            if (!retainRecentFiles) return;
+            try
+            {
+                var files = new DirectoryInfo(dir).EnumerateFiles("input-performance-*.csv")
+                    .Where(f => (f.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                        IsGeneratedPart(f.Name) && !f.Name.Contains(session, StringComparison.Ordinal))
+                    .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name).Skip(60);
+                foreach (var file in files)
+                    try { file.Delete(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        private static bool IsGeneratedPart(string name)
+        {
+            const string prefix = "input-performance-";
+            return name.Length == prefix.Length + 38 && name.StartsWith(prefix, StringComparison.Ordinal) &&
+                Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _) &&
+                name[prefix.Length + 32] == '-' && name[prefix.Length + 33] is >= '0' and <= '3' &&
+                name.EndsWith(".csv", StringComparison.Ordinal);
         }
 
         internal void Add(string phase, long op, double duration)
@@ -114,6 +193,7 @@ public static partial class StartupTrace
             try
             {
                 Directory.CreateDirectory(dir);
+                TrimOlderFiles();
                 while (await queue.Reader.WaitToReadAsync().ConfigureAwait(false))
                 {
                     while (queue.Reader.TryRead(out var e))

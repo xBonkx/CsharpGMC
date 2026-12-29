@@ -2329,7 +2329,7 @@ public partial class MainWindow : Window
         var window = new Window
         {
             Title = "О программе", Owner = this, ShowInTaskbar = false,
-            Width = 690, Height = 470, MinWidth = 480, MinHeight = 340,
+            Width = 690, Height = 550, MinWidth = 480, MinHeight = 420,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         DynamicFormLayout.Apply(window);
@@ -2345,6 +2345,45 @@ public partial class MainWindow : Window
         var report = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Text = LaunchReport()+"\n\nНажмите «Проверить работоспособность». Данные и права не изменяются." };
+        var diagnostics = new StackPanel();
+        diagnostics.SetResourceReference(MarginProperty, "LayoutFormGroupSeparatorGap");
+        DockPanel.SetDock(diagnostics, Dock.Top); panel.Children.Add(diagnostics);
+        var diagnosisToggle = new CheckBox
+        {
+            Name = "PerformanceDiagnosticsToggle", Content = "Диагностика производительности",
+            IsChecked = PerformanceDiagnostics.IsEnabled, VerticalAlignment = VerticalAlignment.Center
+        };
+        var diagnosisStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Name = "PerformanceDiagnosticsStatus" };
+        var openLogs = new Button { Content = "Открыть журналы", Name = "PerformanceDiagnosticsOpenLogs" };
+        WorkspaceWindowUi.StyleButton(openLogs);
+        openLogs.SetResourceReference(MarginProperty, "LayoutDialogActionGap");
+        var diagnosisActions = new StackPanel { Orientation = Orientation.Horizontal };
+        diagnosisActions.Children.Add(diagnosisToggle); diagnosisActions.Children.Add(openLogs);
+        diagnostics.Children.Add(diagnosisActions); diagnostics.Children.Add(diagnosisStatus);
+        void RefreshDiagnosticsStatus()
+        {
+            diagnosisToggle.IsChecked = PerformanceDiagnostics.IsEnabled;
+            diagnosisStatus.Text = PerformanceDiagnostics.HasWriteError
+                ? "Не удалось записать журнал. Повторите включение или проверьте доступ к папке."
+                : PerformanceDiagnostics.IsEnabled
+                    ? "Запись включена. Локальные журналы ввода, ожиданий и SQL; без содержимого смет."
+                    : "Запись выключена. Настройка сохраняется на этом компьютере.";
+        }
+        RefreshDiagnosticsStatus();
+        diagnosisToggle.Click += (_, _) =>
+        {
+            try { PerformanceDiagnostics.SetEnabled(diagnosisToggle.IsChecked == true); }
+            catch (Exception)
+            {
+                MessageBox.Show(window, "Не удалось сохранить настройку диагностики. Проверьте доступ к локальной папке.", window.Title);
+            }
+            RefreshDiagnosticsStatus();
+        };
+        openLogs.Click += (_, _) =>
+        {
+            try { PerformanceDiagnostics.OpenLogDirectory(); }
+            catch (Exception) { MessageBox.Show(window, "Не удалось открыть папку журналов.", window.Title); }
+        };
         panel.Children.Add(report);
         Button Action(string caption, bool primary = false)
         {

@@ -229,6 +229,7 @@ internal static class StartupEntryPoint
     private static int RunApplication(SqlWorkspaceStartupAdmission.OwnedStartupLease? lease = null,
         string[]? officeLaunchArgs = null, string[]? officeInvocationArgs = null)
     {
+        PerformanceDiagnostics.Initialize();
         using var startupEvidence = WpfStartupEvidence.Begin();
         StartupTrace.Mark("app_process_entry");
         StartupTrace.Mark("app_application_ctor_begin");
