@@ -259,6 +259,18 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
                 ChangeNumeric(ref _work, EstimateVisualPolicy.Money(Source.WorkPrice), DirtyText.Work, true, nameof(WorkText)); break;
         }
     }
+    // Only the actual pending ordinary scalar may withdraw its committed WPF
+    // raw text. A different token or a later dirty value is not ours to reset.
+    internal bool RestoreRejectedOwnedNumericText(string field,string input,PendingCellDisplay.Edit token)
+    {
+        var flag=field=="qty"?DirtyText.Qty:field=="price"?DirtyText.Price:DirtyText.None;
+        var slot=field=="price"?_pricePreview:_numericPreviews?.GetValueOrDefault(field);
+        if(flag==DirtyText.None || slot?.OwnsPaint(token,false)!=true)return false;
+        if((_dirtyText&flag)==0)return true;
+        if((field=="qty"?_qty:_price)!=input)return false;
+        RestoreRejectedNumericText(field,input);
+        return true;
+    }
     private string? _sectionDiscountNote;
     public string DisplayNote => _sectionDiscountNote ?? Note;
     public string Note { get => _note; set { if (Change(ref _note,value)) OnPropertyChanged(nameof(DisplayNote)); } }
@@ -478,6 +490,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         _numericPreviews ??= new();
         if (!_numericPreviews.TryGetValue(field, out var slot)) _numericPreviews[field] = slot = new();
         var token = slot.Begin(text, number, ordinarySale);
+        capturePriceEdit?.Invoke(token); // exact quantity token before WPF notifications too
         try
         {
             using var notify=MeasureEstimateRowInputPhase("estimate_row_numeric_notify");

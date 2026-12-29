@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — **После 1.40, оптимизация, проход 17 (CODE READY):** обычный КП после возврата, exact direct SQL nonapplication/no peer conflict: восстанавливается только matching rejected qty/price raw из последнего native source до readback. Unknown/peer/новый редактор не затронуты, обязательная сверка остаётся. Код +44/−11, тест +91/−1; App.Checks+App 257 предупреждений/0 ошибок, Core 158/158, WPF 21/21. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-17).
+
 - 29.12 — **После 1.40, оптимизация, проход 16 (CODE READY):** обычный КП qty/price A после фактического возврата теперь завершает точный положительный visual token; все 4 A/B сохраняют суммы, квитанции/Undo, шесть stale controls. Код +45/−3, тест +129/−5; App.Checks+App 257 предупреждений/0 ошибок, Core 157/157, WPF 10/10. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-16). Definite reject/unknown display отдельно.
 
 - 29.12 — **После 1.40, оптимизация, проход 15 (CODE READY):** Сводная и Материалы используют один точный общий helper передачи владельца очереди после возврата; отдельные native proof неизменны. 33 synthetic WPF, код +17/−15; App Release 179/0, App.Checks 58/0 предупреждений/ошибок, Core 101/101. КП четыре A/B после возврата работают, выявлены отдельные RED stale positive/reject display. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-15).

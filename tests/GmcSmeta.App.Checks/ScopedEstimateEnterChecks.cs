@@ -15,7 +15,10 @@ internal static class ScopedEstimateEnterChecks
     {
         if(Environment.GetEnvironmentVariable("GMC_KP_RETURN_SCALAR") is {} returned && returned is
             ("qty-price" or "qty-qty" or "price-price" or "price-qty" or "price-stale-token" or "price-stale-row" or
-                "price-stale-visit" or "price-stale-session" or "price-stale-receipt" or "price-stale-peer"))
+                "price-stale-visit" or "price-stale-session" or "price-stale-receipt" or "price-stale-peer" or
+                "qty-reject" or "price-reject" or "price-reject-token" or "price-reject-row" or "price-reject-visit" or
+                "price-reject-session" or "price-reject-native" or "price-reject-raw" or "price-reject-active" or
+                "price-reject-conflict" or "price-reject-unknown"))
         {
             Scenario(false,returned.EndsWith("qty",StringComparison.Ordinal)?"qty":"price",returnedScalar:returned);
             return;
@@ -117,6 +120,93 @@ internal static class ScopedEstimateEnterChecks
             var first=h.Submitted.Single();
             var targetName=firstField=="qty"?"SummaryModeTab":"MaterialsModeTab";
             var targetMode=firstField=="qty"?"summary":"materials";
+            if(returnedScalar.Contains("-reject",StringComparison.Ordinal))
+            {
+                ScopedEnterHarness.Wait(()=>!GridEditInteraction.HasLayoutBlockingEdit(grid),"A editor row completion before failure check");
+                ((RadioButton)h.Page.FindName(targetName)).IsChecked=true;
+                Need(Equals(h.Get("_visibleEstimateMode"),targetMode),"Target radio did not actually open");
+                ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                Need(Equals(h.Get("_visibleEstimateMode"),"estimate")&&ReferenceEquals(published,grid.ItemsSource)&&ReferenceEquals(burst,h.Get("_scopedCellBurst"))&&
+                    (long)h.Get("_scopedEstimateVisit")!>=visit+2&&slot.OwnsPaint(token,false),"Failed actual visit return before A outcome");
+                var expectedRaw=firstField=="qty"?"3":"11";
+                var originalRaw=firstField=="qty"?EstimateVisualPolicy.Quantity(a.Qty):EstimateVisualPolicy.Money(a.Price);
+                string Raw()=>firstField=="qty"?rows[0].QtyText:rows[0].PriceText;
+                Need(Raw()==expectedRaw,"Fixture must retain the actual dirty WPF text");
+                bool definite=returnedScalar is "qty-reject" or "price-reject";
+                bool unknown=returnedScalar=="price-reject-unknown";
+                bool peer=returnedScalar=="price-reject-conflict";
+                TextBox? active=null;
+                if(returnedScalar=="price-reject-active")
+                {
+                    active=Begin(1,"qty")??throw new InvalidOperationException("Independent native editor did not open after return");
+                    active.Text="13";
+                }
+                var acceptedSlots=(System.Collections.IList)burst!.GetType().GetProperty("Accepted",members|BindingFlags.Public)!.GetValue(burst)!;
+                var acceptedItem=acceptedSlots[0]!;
+                var originalCallback=acceptedItem.GetType().GetProperty("PricePreview",members|BindingFlags.Public)!;
+                var finish=(Action<PendingCellOutcome>)originalCallback.GetValue(acceptedItem)!;
+                bool callbackObserved=false,callbackCorrect=false;
+                originalCallback.SetValue(acceptedItem,(Action<PendingCellOutcome>)(outcome=>
+                {
+                    if(outcome!=(unknown?PendingCellOutcome.Uncertain:PendingCellOutcome.Rejected))return;
+                    callbackObserved=true;
+                    var owns=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+                    var originalHistory=(System.Collections.ICollection)h.Get("_scopedUndo")!;
+                    var stillPending=slot.OwnsPaint(token,false);
+                    Action restore=static()=>{};
+                    PendingCellDisplay.Edit? replacementToken=null;
+                    var expectedAfter=expectedRaw;
+                    try
+                    {
+                        switch(returnedScalar)
+                        {
+                            case "price-reject-token":
+                                _=rows[0].BeginNumericPreview("price",token.Text,token.Number);
+                                replacementToken=slot.Current;
+                                if(replacementToken is null||ReferenceEquals(replacementToken,token))return;
+                                break;
+                            case "price-reject-row":
+                                var prior=(List<EditableEstimateRow>)h.Get("_rows")!;
+                                var replacement=prior.ToList();var freshRow=new EditableEstimateRow(rows[0].Source);
+                                replacement[replacement.IndexOf(rows[0])]=freshRow;
+                                restore=()=>{h.Set("_rows",prior);grid.ItemsSource=(System.Collections.IEnumerable)published;};
+                                h.Set("_rows",replacement);grid.ItemsSource=replacement;break;
+                            case "price-reject-visit":
+                                var actualVisit=(long)h.Get("_scopedEstimateVisit")!;
+                                restore=()=>h.Set("_scopedEstimateVisit",actualVisit);
+                                h.Set("_scopedEstimateVisit",actualVisit+1);break;
+                            case "price-reject-session":
+                                var actualSession=h.Session;restore=()=>h.Set("_scopedSession",actualSession);
+                                h.Set("_scopedSession",Guid.NewGuid());break;
+                            case "price-reject-native":
+                                var actualCells=h.Get("_scopedCells")!;
+                                var equalCells=Activator.CreateInstance(type,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public,null,
+                                    [new Dictionary<long,SqlNoteWriteBaseline>(),nums,new Dictionary<(long,string),SqlNoteWriteBaseline>()],null);
+                                restore=()=>h.Set("_scopedCells",actualCells);h.Set("_scopedCells",equalCells);break;
+                            case "price-reject-raw":
+                                rows[0].PriceText="14";expectedAfter="14";break;
+                        }
+                        var editing=active is null||ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)),active)&&active.Text=="13";
+                        finish(outcome);
+                        callbackCorrect=stillPending&&owns.Count==0&&originalHistory.Count==0&&h.Get("_scopedWritePending") is true&&
+                            (definite?Raw()==originalRaw&&slot.Current is null&&rows[0].DisplayAmount==20m:
+                                Raw()==expectedAfter&&(replacementToken is null?slot.OwnsPaint(token,false):slot.OwnsPaint(replacementToken,false))&&editing&&
+                                (active is null||ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)),active)&&active.Text=="13"));
+                        Console.WriteLine($"KP_RETURN_REJECT {returnedScalar} observed={callbackObserved} correct={callbackCorrect} tokenBefore={stillPending} tokenAfter={slot.Current is not null} rawRestored={Raw()==originalRaw} amount={rows[0].DisplayAmount}");
+                    }
+                    finally { restore(); }
+                }));
+                h.RejectNext(unknown:unknown,isolated:peer);
+                ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"returned A terminal failure collected");
+                timer.Stop();
+                Need(callbackObserved&&callbackCorrect,"RED returned rejection did not restore precisely its own original field, or touched an invalid owner");
+                Need(h.Submitted.Length==1&&h.Get("_serverConflict") is true&&h.Get("_saveAwaitingReadback") is true&&
+                    ((System.Collections.ICollection)h.Get("_scopedUndo")!).Count==0,"failure fabricated history, retried or lost mandatory reconciliation");
+                if(definite)Need(Raw()==originalRaw&&rows[0].DisplayAmount==20m&&h.Get("_scopedUnresolved") is null,"Definite rejection did not retain original amount before native reload");
+                if(unknown)Need(h.Get("_scopedUnresolved") is not null,"Unknown result treated as a definite rejection");
+                Console.WriteLine($"PASS returned KP {returnedScalar} exact outcome display/recovery fence, no Undo or retry");
+                return;
+            }
             bool negative=returnedScalar.StartsWith("price-stale-",StringComparison.Ordinal);
             bool negativeObserved=false;
             if(negative)
