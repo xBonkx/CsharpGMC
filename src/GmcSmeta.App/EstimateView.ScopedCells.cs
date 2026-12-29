@@ -130,6 +130,7 @@ public partial class EstimateView
         internal DeferredFinancialTail? DeferredFinancial;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
+        internal IndependentShellReceipt? IndependentShellReceipt;
         internal SqlMaterialSupplierCreateCommand.CompanyFirstMaterial? CompanyFirstMaterial;
         internal object? FinancialRootOriginRows;
         internal long? FinancialRootOriginVisit;
@@ -177,7 +178,7 @@ public partial class EstimateView
         SqlFinancialGraphOriginal? FinancialRootOriginal = null,SqlFinancialGraphCommand.FinancialRootSeries? FinancialNoteSeries=null,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null,SqlEstimateIdentityOriginal? FinancialIdentitySource=null,
         bool SummaryGroupWork=false,bool MaterialsScalarGroupWork=false,MaterialGroupSource? GroupSource=null,
-        (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,SqlFinancialGraphCommand Command)? CompanyFirstMaterialPair=null);
+        (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,SqlFinancialGraphCommand Command)? CompanyFirstMaterialPair=null,IndependentShellReceipt? IndependentShellReceipt=null);
 
     private sealed record MaterialGroupSource(ScopedFinancialBasis Basis,SqlEstimateIdentityOriginal Identity,string Mode);
 
@@ -387,7 +388,8 @@ public partial class EstimateView
                 ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),
                     FinancialRootOriginal:financialBasis.Original,FinancialNoteSeries:HasFinancialRootNotes(burst)?financialBasis.FinancialRoots:null,
                     FinancialNoteOriginals:HasFinancialRootNotes(burst)?FinancialNoteOriginals(burst):null,
-                    FinancialIdentitySource:burst.FinancialTextReservations?.Values.Any(v=>v.Original is null)==true?_scopedEstimateIdentity:null) : null;
+                    FinancialIdentitySource:burst.FinancialTextReservations?.Values.Any(v=>v.Original is null)==true?_scopedEstimateIdentity:null,
+                    IndependentShellReceipt:burst.IndependentShellReceipt) : null;
         if (burst.LinkedPriceSeries is {} linkedSeries)
         {
             // Capture exact FIFO for one complete journal window; native stage

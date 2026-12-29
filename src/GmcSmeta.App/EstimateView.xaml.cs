@@ -73,6 +73,15 @@ public partial class EstimateView : UserControl
     private bool IsSettledForRead(bool allowHiddenMaterialsPrewarm) => !CacheReadOrWriteInProgress &&
         !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm);
     internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;
+    // A native price FIFO need not be drained to capture another ordinary KP
+    // for trash. The mounted owner stays attached, and unknown outcomes,
+    // active cell editors and non-price/structural proposals remain excluded.
+    internal bool CanKeepMountedDuringIndependentKpTrash => !_detached && _scopedReadNonce is not null &&
+        _estimate is not null && !HasCellRecovery && !_serverConflict && _saveError is null &&
+        _scopedUnresolved is null && !HasActiveEstimateEdit() && _scopedQueue is { Blocked: false } &&
+        _scopedCellBurst is { Running: true, Accepted.Count: > 0 } burst &&
+        burst.Accepted.All(input => input.Field == "price" && input.Command.Intent.AtomicGroupId is null) &&
+        ScopedQueuePending > 0;
     // Only the first passive opening (no published document and no accepted
     // input) may be left while its read is running; Unloaded invalidates and
     // cancels that clean request. This is NOT a write/transfer permission.

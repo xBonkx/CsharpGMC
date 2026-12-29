@@ -2,11 +2,99 @@ using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using TrashCommand = GmcSmeta.Core.Db.SqlServerWorkspace.SqlEmptyKpTrashCommand;
 
 namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // One typed shell confirmation per exact price burst. The certificate is
+    // consumed only by the complete native read; never part of the edit FIFO.
+    private abstract record IndependentShellReceipt(SqlFinancialGraphOriginal Opening,
+        SqlWriteFeedCursor Floor,SqlWriteFeedCursor Published,Guid EstimateSession,Guid ShellSession,
+        SqlWriteIntent Intent,SqlWriteExecutionResult Result,long OtherObject)
+    {
+        internal bool Matches(SqlWriteNotification notification) =>
+            notification.OperationId==Intent.OperationId && notification.ClientSessionId==ShellSession &&
+            notification.ProtocolEpoch==Intent.ProtocolEpoch && notification.RequestFingerprint==Intent.RequestFingerprint &&
+            notification.CommitVersion>Floor.Version && notification.CommitVersion<=Published.Version &&
+            Result.Receipt!.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets);
+        internal abstract bool VerifyNative(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor cursor,CancellationToken token);
+    }
+
+    private sealed record IndependentTrashReceipt(SqlFinancialGraphOriginal Opening,
+        SqlWriteFeedCursor Floor,SqlWriteFeedCursor Published,Guid EstimateSession,Guid ShellSession,
+        TrashCommand Command,SqlWriteExecutionResult Result,long Entry)
+        : IndependentShellReceipt(Opening,Floor,Published,EstimateSession,ShellSession,Command.Intent,Result,Command.Basis.ObjectId)
+    {
+        internal override bool VerifyNative(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor cursor,CancellationToken token) =>
+            Command.ReadConfirmedEntry(conn,tx,ShellSession,Result,cursor,token)==Entry;
+    }
+
+    private sealed record IndependentCopyReceipt(SqlFinancialGraphOriginal Opening,
+        SqlWriteFeedCursor Floor,SqlWriteFeedCursor Published,Guid EstimateSession,Guid ShellSession,
+        SqlKpCopyCommand Command,SqlWriteExecutionResult Result,long Created)
+        : IndependentShellReceipt(Opening,Floor,Published,EstimateSession,ShellSession,Command.Intent,Result,Command.IndependentReceiptBasis.ObjectId)
+    {
+        internal override bool VerifyNative(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor cursor,CancellationToken token) =>
+            Command.ReadConfirmedTargetInSnapshot(conn,tx,ShellSession,Result,cursor,token)==Created;
+    }
+
+    private bool CanRetainIndependentShellReceipt(ScopedCellBurst burst) =>
+        burst.FinancialRootBasis is {} basis &&
+        burst.GroupLane is null && burst.CostTabOwner is null && burst.CompanyFirstMaterial is null &&
+        _visibleEstimateMode=="estimate" && basis.Original.Identity is
+            {Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Locked:false} identity &&
+        identity.ContractId==_contractId && identity.ObjectId==_objectId && !basis.Original.Graph.HasOtherContract &&
+        basis.Original.FixtureNonce==burst.Nonce && ReferenceEquals(basis.Cursor,burst.Cursor) &&
+        burst.Accepted.Count>0 && burst.Accepted.All(i=>i.Field=="price" &&
+            i.Command.Intent.ClientSessionId==_scopedSession && i.Command.Intent.AtomicGroupId is null &&
+            i.Command.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} command &&
+            command.Original.Identity==identity && command.FixtureNonce==burst.Nonce);
+
+    internal bool CanStartIndependentShellReceipt => _scopedCellBurst is {IndependentShellReceipt:null} burst &&
+        CanRetainIndependentShellReceipt(burst);
+
+    private bool CanBindIndependentReceipt(ScopedCellBurst burst,SqlWriteFeedCursor prepared,
+        SqlWriteFeedCursor published,string nonce,Guid shellSession,SqlWriteIntent intent,SqlWriteExecutionResult result,long otherObject) =>
+        burst.IndependentShellReceipt is null && CanRetainIndependentShellReceipt(burst) && !_detached && !_serverConflict && _scopedReadNonce==nonce &&
+        burst.Nonce==nonce && otherObject>0 && otherObject!=_objectId &&
+        shellSession!=_scopedSession && SqlWriteReceipt.IsConfirmed(shellSession,intent,result) &&
+        intent.ProtocolEpoch==burst.Cursor.ProtocolEpoch && prepared.IsCompletedContinuationOf(burst.Cursor) &&
+        published.IsCompletedContinuationOf(prepared) && published.Version>burst.Cursor.Version;
+
+    internal bool TryRetainIndependentKpTrashReceipt(TrashCommand command,Guid shellSession,
+        SqlWriteExecutionResult result,SqlWriteFeedCursor published,long entry)
+    {
+        if(_scopedCellBurst is not {} burst)return true;
+        if(command.Kind!=TrashCommand.PopulatedFixtureKind || command.Basis.Id==_contractId || entry<=0 ||
+            !CanBindIndependentReceipt(burst,command.Basis.Cursor,published,command.FixtureNonce,shellSession,
+                command.Intent,result,command.Basis.ObjectId) ||
+            result.Receipt is not {Changes:[var removed]} ||
+            removed.Target!=new SqlWriteTarget(SqlWriteEntity.Contract,command.Basis.Id,"exists") ||
+            !removed.Before.Equals(SqlWriteValue.From(true)) || !removed.After.Equals(SqlWriteValue.From(false)))return false;
+        burst.IndependentShellReceipt=new IndependentTrashReceipt(burst.FinancialRootBasis!.Original,burst.Cursor,published,
+            _scopedSession,shellSession,command,result,entry);
+        return true;
+    }
+
+    internal bool TryRetainIndependentKpCopyReceipt(SqlKpCopyCommand command,Guid shellSession,
+        SqlWriteExecutionResult result,SqlEmptyKpCreateCommand.PublishedResult published)
+    {
+        if(_scopedCellBurst is not {} burst)return true;
+        var basis=command.IndependentReceiptBasis;
+        if(!command.IsOrdinaryIndependentReceiptCopy || published.Superseded || published.Navigation is null ||
+            published.Id<=0 || published.Id==_contractId || basis.SourceId==_contractId ||
+            !CanBindIndependentReceipt(burst,basis.Cursor,published.Cursor,command.FixtureNonce,shellSession,
+                command.Intent,result,basis.ObjectId) ||
+            result.Receipt is not {Changes:[var copied]} ||
+            copied.Target!=new SqlWriteTarget(SqlWriteEntity.Object,basis.ObjectId,"kp_copy") ||
+            !copied.Before.Equals(SqlWriteValue.From(null)) || !copied.After.Equals(SqlWriteValue.From(command.Intent.OperationId.ToString("N"))))return false;
+        burst.IndependentShellReceipt=new IndependentCopyReceipt(burst.FinancialRootBasis!.Original,burst.Cursor,published.Cursor,
+            _scopedSession,shellSession,command,result,published.Id);
+        return true;
+    }
+
     // Every actual receipt remains in FIFO order. Only the derived native
     // display changes are folded by field (including exact zero-net edits).
     // The core verifier still proves the complete ordered command chain.
@@ -85,7 +173,7 @@ public partial class EstimateView
         IReadOnlyList<SqlWriteReceipt>? materialNotes=null,SqlFinancialGraphOriginal? retainedWorkHistoryBasis=null,
         IReadOnlyList<SqlWriteReceipt>? colorReceipts=null,
         (SqlMaterialSupplierCreateCommand.CompanyFirstMaterial Supplier,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Number,
-            SqlFinancialGraphCommand Command)? ownedCompanyFirstMaterial=null,SqlEstimateIdentityOriginal? currentSupplierIdentity=null)
+            SqlFinancialGraphCommand Command)? ownedCompanyFirstMaterial=null,SqlEstimateIdentityOriginal? currentSupplierIdentity=null, IndependentShellReceipt? independentShellReceipt=null)
     {
         var receiptWindow=verifiedWindow??writes.Select(w=>w.Receipt).ToArray();
         if(ownedCompanyFirstMaterial is {} supplierPair && (currentSupplierIdentity is null || forwardBasis is null ||
@@ -116,6 +204,19 @@ public partial class EstimateView
         var values=effects.Values;var operations=receiptWindow.Select(w=>w.OperationId).ToHashSet();var ids=effects.Last.Keys;
         if(operations.Count!=receiptWindow.Count)return null;
         List<SqlWriteNotification>? distinctPeerWork=null;
+        if(independentShellReceipt is {} shell &&
+            (forwardBasis is null || !ReferenceEquals(shell.Opening,forwardBasis) ||
+             shell.EstimateSession!=session || shell.ShellSession==session ||
+             shell.Intent.ProtocolEpoch!=floor.ProtocolEpoch || !shell.Floor.IsSameCompletedCheckpoint(floor) ||
+             !current.Cursor.IsCompletedContinuationOf(shell.Published) ||
+             shell.OtherObject==current.Original.Identity.ObjectId ||
+             verifiedWindow is not null || noteRoots is not null || materialNotes is not null ||
+             retainedWorkHistoryBasis is not null || colorReceipts is not null || ownedCompanyFirstMaterial is not null ||
+             page.Notifications.Count!=receiptWindow.Count+1 || graph is null ||
+             writes.Any(w=>w.Command.Intent.AtomicGroupId is not null ||
+                 w.Command.OwnFinancialRootValue(w.Receipt,session)?.Target.Field!="price") ||
+             !SqlLinkedFinancialGraph.Same(graph,current.Original.Graph)))return null;
+        bool sawShell=false;
 
         // Prefer the existing strict proof. A guarded complete mixed window
         // is allowed only for acknowledgement on the FULL native read. Check
@@ -146,6 +247,12 @@ public partial class EstimateView
                 }
                 else
                 {
+                    if(independentShellReceipt is {} exactShell)
+                    {
+                        if(sawShell || operations.Contains(change.OperationId) || !exactShell.Matches(change))return null;
+                        sawShell=true;
+                        continue;
+                    }
                     // Physical row overlap is still a conflict except for the
                     // two proven independent work columns. The exact own
                     // immutable command must not read or write the opposite.
@@ -178,8 +285,10 @@ public partial class EstimateView
                 distinctPeerWork.Count!=(retainedWorkHistoryBasis is null?1:page.Notifications.Count-1))return null;
         }
 
+        if(independentShellReceipt is not null && !sawShell)return null;
         try
         {
+            if(independentShellReceipt is {} nativeShell && !nativeShell.VerifyNative(conn,tx,current.Cursor,token))return null;
             if(ids.Count==0)return operations; // every note was already verified in this full native Snapshot
             // The full read's optional root candidate capture carried exact
             // native operands in this same Snapshot. Reuse those operands

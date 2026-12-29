@@ -316,7 +316,23 @@ public sealed class EstimateDocumentActionsSourceTests
         var run = flow[flow.IndexOf("private async Task RunOwnedEmptyTrashAsync",StringComparison.Ordinal)..
             flow.IndexOf("private void InstallEmptyKpTrashCloseGuard",StringComparison.Ordinal)];
         Assert.Contains("!(dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc))",run);
-        Assert.Contains("!CanStartDocumentMutation(doc) || !CanLeaveScopedEstimate()",run);
+        Assert.Contains("!CanStartDocumentMutation(doc) ||",run);
+        Assert.Contains("(!CanLeaveScopedEstimate() && (dop || !CanKeepIndependentEstimateForKpTrash(doc)))",run);
+        var independent = flow.Split("private bool CanKeepIndependentEstimateForKpTrash(",2)[1]
+            .Split("private async Task RunOwnedEmptyTrashAsync",2)[0];
+        Assert.Contains("IsKpTrashCandidate(target)",independent);
+        Assert.Contains("open != target.Id",independent);
+        Assert.Contains("current.ObjectId != target.ObjectId",independent);
+        Assert.Contains("owner.MatchesDocumentIdentity(current) && IsCurrentEstimatePage(open, current.ObjectId, owner)",independent);
+        Assert.Contains("owner.ScopedNonce == ScopedShellNonce && owner.CanKeepMountedDuringIndependentKpTrash",independent);
+        var owner=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var allow=owner.Split("internal bool CanKeepMountedDuringIndependentKpTrash",2)[1]
+            .Split("internal bool CanLeaveCleanOpening",2)[0];
+        Assert.Contains("!HasCellRecovery && !_serverConflict && _saveError is null",allow);
+        Assert.Contains("_scopedUnresolved is null && !HasActiveEstimateEdit() && _scopedQueue is { Blocked: false }",allow);
+        Assert.Contains("Accepted.Count: > 0",allow);
+        Assert.Contains("input.Field == \"price\" && input.Command.Intent.AtomicGroupId is null",allow);
+        Assert.Contains("ScopedQueuePending > 0",allow);
         Assert.Contains("bool ReviewCurrent() => Current() && (review is null || review.Current(this, doc))",run);
         var capture=run.IndexOf("command=review?.Command??await CaptureEmptyTrashAsync(connection,nonce,shown,doc,dop);",StringComparison.Ordinal);
         var confirm=run.IndexOf("MessageBoxResult.No",StringComparison.Ordinal);

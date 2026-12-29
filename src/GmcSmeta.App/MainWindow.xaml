@@ -851,6 +851,17 @@
                 <ContentControl x:Name="PeopleWorkspaceHost" Grid.Row="1" Visibility="Collapsed"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
             </Grid>
+            <!-- Non-modal receipt from independent KP copy; overlay avoids resizing the active grid. -->
+            <Border x:Name="KpCopyNotice" Grid.Column="2" Panel.ZIndex="100" Visibility="Collapsed"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="16" MaxWidth="520"
+                    Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="8" Padding="12,8">
+                <DockPanel LastChildFill="True">
+                    <Button DockPanel.Dock="Right" Content="&#x2715;" Style="{StaticResource PythonToolbarButton}"
+                            Margin="12,0,0,0" Click="DismissKpCopyNotice_Click" AutomationProperties.Name="Скрыть уведомление копирования"/>
+                    <TextBlock x:Name="KpCopyNoticeText" Foreground="#1E3A8A" TextWrapping="Wrap"
+                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+            </Border>
         </Grid>
     </DockPanel>
 </Window>

@@ -93,6 +93,36 @@ public sealed class ScopedKpCopyUiSourceTests
     }
 
     [Fact]
+    public void IndependentOrdinaryTreeCopyKeepsTheExactMountedOwnerAndDoesNotNavigateAfterReceipt()
+    {
+        var source = AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
+        Assert.Contains("CanKeepIndependentEstimateForKpTrash(doc)",source);
+        Assert.Contains("DocRow? RetainedOwner",source);
+        var independent = source.Split("private bool IndependentCopyOwnerCurrent(", 2)[1]
+            .Split("private DocumentFileRoute? CaptureKpCopyRoute(",2)[0];
+        Assert.Contains("retained.ObjectId != target.ObjectId && retained.Id != target.Id",independent);
+        Assert.Contains("ReferenceEquals(owner, PageHost.Content)",independent);
+        Assert.Contains("IsCurrentEstimatePage(retained.Id, retained.ObjectId, owner)",independent);
+        Assert.Contains("admission.Selection == _treeSelectionVersion",independent);
+        Assert.Contains("owner.ScopedNonce == nonce",independent);
+        Assert.Contains("owner.CanTransferDocument || owner.CanKeepMountedDuringIndependentKpTrash",independent);
+        Assert.Contains("CaptureKpCopyRoute(connection, doc, nonce, treeAdmission)",source);
+        Assert.Contains("retained.CanAdmitIndependentShellCopy(prepared)",source);
+        var scope = AppResourceSource.ReadSource("EstimateView.IndependentDocumentOps.cs");
+        Assert.Contains("CanRetainIndependentShellReceipt(burst)",scope);
+        Assert.Contains("!input.Command.DomainScope.ConflictsWith(copy.DomainScope)",scope);
+        var settle = source.Split("private async Task FinishOwnedKpCopyAsync(", 2)[1];
+        Assert.True(settle.IndexOf("TryRetainIndependentKpCopyReceipt",StringComparison.Ordinal) <
+            settle.IndexOf("PublishScopedObjectRows(fresh);",StringComparison.Ordinal));
+        var after = settle.Split("PublishScopedObjectRows(fresh);", 2)[1];
+        var retained = after.Split("if (retained is not null)", 2)[1].Split("// Rebuilding the tree", 2)[0];
+        Assert.Contains("ShowKpCopyNotice",retained);
+        Assert.Contains("return;",retained);
+        Assert.DoesNotContain("OpenEstimate(",retained);
+        Assert.DoesNotContain("ShowEmptyPage(",retained);
+    }
+
+    [Fact]
     public void ExactSourceAndVisitSurviveTheFormAndPublicationDoesNotReplayPendingCopy()
     {
         var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
@@ -235,10 +265,14 @@ public sealed class ScopedKpCopyUiSourceTests
         var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
         var settle=source.Split("private async Task FinishOwnedKpCopyAsync(",2)[1]
             .Split("private async Task FinishOwnedKpCopyUndoAsync(",2)[0];
+        var publish=settle.IndexOf("PublishScopedObjectRows(fresh);",StringComparison.Ordinal);
         var open=settle.IndexOf("OpenEstimate(target.Id);",StringComparison.Ordinal);
-        var eligibility=settle.IndexOf("ReadOwnedKpCopyUndoEligibilityAsync(",StringComparison.Ordinal);
-        var history=settle.IndexOf("_kpCopyUndo = own;",StringComparison.Ordinal);
-        Assert.True(open>=0 && eligibility>open && history>eligibility);
+        var independentEligibility=settle.IndexOf("ReadOwnedKpCopyUndoEligibilityAsync(",StringComparison.Ordinal);
+        var independentHistory=settle.IndexOf("_kpCopyUndo = own;",StringComparison.Ordinal);
+        var eligibility=settle.IndexOf("ReadOwnedKpCopyUndoEligibilityAsync(",open,StringComparison.Ordinal);
+        var history=settle.IndexOf("_kpCopyUndo = own;",open,StringComparison.Ordinal);
+        Assert.True(publish>=0 && independentEligibility>publish && independentHistory>independentEligibility && open>independentHistory && eligibility>open && history>eligibility);
+        Assert.Contains("return;",settle[independentHistory..open]);
         Assert.DoesNotContain("await ReadOwnedKpCopyUndoEligibilityAsync",settle);
         Assert.Contains("_ = ObserveOwnedKpCopyUndoEligibilityAsync(own);",settle);
         var observer=source.Split("private async Task ObserveOwnedKpCopyUndoEligibilityAsync(",2)[1]

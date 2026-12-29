@@ -13,12 +13,12 @@ public partial class MainWindow
     private PendingKpCopy? _kpCopyPending;
     private OwnKpCopyUndo? _kpCopyUndo;
     private sealed record KpCopyOrigin(DocumentFileRoute Route, object Server, object? Page, DocRow Source,
-        ObjectRow Folder, long Generation);
+        ObjectRow Folder, long Generation, TreeKpCopyAdmission? TreeAdmission = null);
     // An ordinary source selected in the tree need not mount its own editor.
     // This witness is only the exact current shell/menu; the native capture
     // still proves the source, destination membership and adapter before the form.
     private sealed record TreeKpCopyAdmission(object Server, object? Page, long Visit, long Selection,
-        SqlWriteFeedCursor Floor, Func<bool> TargetCurrent);
+        SqlWriteFeedCursor Floor, Func<bool> TargetCurrent, DocRow? RetainedOwner);
     private sealed record PendingKpCopy(KpCopyOrigin Origin, SqlKpCopyCommand Command,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false);
     private sealed record OwnKpCopyUndo(KpCopyOrigin Origin, int TargetId, SqlKpCopyCommand Command,
@@ -64,7 +64,7 @@ public partial class MainWindow
         CurrentMode == NavigationMode.Kp && _openDocumentId != doc.Id &&
         _sqlConnectionString is not null && ScopedShellNonce is not null &&
         ScopedShellCursor is { IsPartial: false } && (OrdinaryCopyKp(doc) || SqlKpCopyCommand.IsRemainderSource(doc) || SqlKpCopyCommand.IsRegularStageSource(doc)) &&
-        PageHost.Content is not EstimateView { CanTransferDocument: false } &&
+        (PageHost.Content is not EstimateView { CanTransferDocument: false } || CanKeepIndependentEstimateForKpTrash(doc)) &&
         DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
         _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
 
@@ -111,8 +111,10 @@ public partial class MainWindow
                 !(ScopedShellCursor?.IsCompletedContinuationOf(shown) == true)) return;
             if (OrdinaryCopyKp(doc) && _serverConn is { } server)
             {
+                var retained = CanKeepIndependentEstimateForKpTrash(doc) && _openDocumentId is int open
+                    ? _docs.SingleOrDefault(row => row.Id == open) : null;
                 var treeAdmission = new TreeKpCopyAdmission(server, PageHost.Content, originVisit,
-                    originalSelection, shown, targetCurrent);
+                    originalSelection, shown, targetCurrent, retained);
                 _ = RunOwnedKpCopyAsync(doc, nonce, treeAdmission);
                 return;
             }
@@ -142,9 +144,30 @@ public partial class MainWindow
         ReferenceEquals(admission.Server, _serverConn) && ReferenceEquals(admission.Page, PageHost.Content) &&
         admission.Visit == _estimateOpenGeneration && admission.Selection == _treeSelectionVersion &&
         nonce == ScopedShellNonce && ScopedShellCursor?.IsCompletedContinuationOf(admission.Floor) == true &&
-        PageHost.Content is not EstimateView { CanTransferDocument: false } &&
+        (admission.RetainedOwner is null ? PageHost.Content is not EstimateView { CanTransferDocument: false } :
+            IndependentCopyOwnerCurrent(doc, nonce, admission)) &&
         admission.TargetCurrent() && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
         _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
+
+    private bool IndependentCopyOwnerCurrent(DocRow target, string nonce, TreeKpCopyAdmission admission) =>
+        admission.RetainedOwner is { } retained && IsKpTrashCandidate(target) && IsKpTrashCandidate(retained) &&
+        retained.ObjectId != target.ObjectId && retained.Id != target.Id &&
+        ReferenceEquals(admission.Server, _serverConn) && admission.Page is EstimateView owner &&
+        ReferenceEquals(owner, PageHost.Content) && _openDocumentId == retained.Id &&
+        IsCurrentEstimatePage(retained.Id, retained.ObjectId, owner) && owner.MatchesDocumentIdentity(retained) &&
+        DocumentLocallyCurrent(retained) && admission.Visit == _estimateOpenGeneration && admission.Selection == _treeSelectionVersion &&
+        owner.ScopedNonce == nonce && nonce == ScopedShellNonce &&
+        ScopedShellCursor?.IsCompletedContinuationOf(admission.Floor) == true &&
+        (owner.CanTransferDocument || owner.CanKeepMountedDuringIndependentKpTrash);
+
+    private DocumentFileRoute? CaptureKpCopyRoute(string connection, DocRow doc, string nonce, TreeKpCopyAdmission? admission)
+    {
+        if (admission?.RetainedOwner is null) return CaptureDocumentFileRoute(connection);
+        if (connection != _sqlConnectionString || !IndependentCopyOwnerCurrent(doc, nonce, admission) ||
+            admission.Page is not EstimateView owner || ScopedShellCursor is not { IsPartial: false } floor)
+            return null;
+        return new(connection, owner, nonce, admission.Visit, floor);
+    }
 
     private bool KpCopyShellCurrent(KpCopyOrigin origin) =>
         !_startupClosed && ReferenceEquals(origin.Server, _serverConn) &&
@@ -152,7 +175,8 @@ public partial class MainWindow
         ScopedShellCursor?.IsCompletedContinuationOf(origin.Route.Cursor) == true;
 
     private bool KpCopyViewCurrent(KpCopyOrigin origin, long generation) =>
-        KpCopyShellCurrent(origin) && DocumentFileRouteCurrent(origin.Route) && DocumentsWorkspaceSurface.IsVisible &&
+        KpCopyShellCurrent(origin) && (origin.TreeAdmission?.RetainedOwner is null ? DocumentFileRouteCurrent(origin.Route) :
+            IndependentCopyOwnerCurrent(origin.Source, origin.Route.Nonce!, origin.TreeAdmission)) && DocumentsWorkspaceSurface.IsVisible &&
         ReferenceEquals(PageHost.Content, origin.Page) && CurrentMode == NavigationMode.Kp &&
         _navigationDataGeneration == generation && !_objectCardTransitionPending;
 
@@ -178,6 +202,17 @@ public partial class MainWindow
         if (showDialog) MessageBox.Show(this, message, "Создать копию КП", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
+    private void ShowKpCopyNotice(string message)
+    {
+        if (_startupClosed) return;
+        StatusText.Text = message;
+        KpCopyNoticeText.Text = message;
+        KpCopyNotice.Visibility = Visibility.Visible;
+    }
+
+    private void DismissKpCopyNotice_Click(object sender, RoutedEventArgs e) =>
+        KpCopyNotice.Visibility = Visibility.Collapsed;
+
     private async Task RunOwnedKpCopyAsync(DocRow doc, string nonce,
         TreeKpCopyAdmission? treeAdmission = null)
     {
@@ -201,13 +236,13 @@ public partial class MainWindow
                 await FinishOwnedKpCopyAsync(previous, allowOpen: sameSource);
                 return; // A recovery command cannot open a new form or repeat the INSERT.
             }
-            if (!allowed || !CanLeaveScopedEstimate() || _serverConn is not { } server ||
+            if (!allowed || (treeAdmission?.RetainedOwner is null && !CanLeaveScopedEstimate()) || _serverConn is not { } server ||
                 _sqlConnectionString is not { } connection ||
                 _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } folder ||
-                CaptureDocumentFileRoute(connection) is not { Nonce: not null, Cursor: { } floor } route)
+                CaptureKpCopyRoute(connection, doc, nonce, treeAdmission) is not { Nonce: not null, Cursor: { } floor } route)
                 throw new SqlWriteDependencyException("Откройте КП или остаток без незавершённых правок.");
 
-            var origin = new KpCopyOrigin(route, server, PageHost.Content, doc, folder, _navigationDataGeneration);
+            var origin = new KpCopyOrigin(route, server, PageHost.Content, doc, folder, _navigationDataGeneration, treeAdmission);
             bool OriginalCurrent() => KpCopyViewCurrent(origin, origin.Generation) &&
                 SourceCurrent() && _objects.Any(o => ReferenceEquals(o, folder)) && DocumentLocallyCurrent(doc) &&
                 CanStartDocumentMutation(doc) && !ArchiveSharesBusyShell() && !HasKpApplicationToSettle &&
@@ -236,11 +271,17 @@ public partial class MainWindow
 
             var input = new SqlServerWorkspace.NewContractData("kp", value.Number, value.Date, value.Name, value.CompanyId, null);
             var command = new SqlKpCopyCommand(nonce, basis, input, Guid.NewGuid(), _kpCopySession);
+            if (treeAdmission?.RetainedOwner is not null) ShowKpCopyNotice("Создаём копию КП. Текущая смета остаётся открытой.");
             await SubmitOwnedKpCopyAsync(new(origin, command));
         }
         catch (Exception ex)
         {
-            if (DocumentsWorkspaceSurface.IsVisible && visit == _estimateOpenGeneration && ReferenceEquals(page, PageHost.Content))
+            if (treeAdmission?.RetainedOwner is not null)
+            {
+                ReportOwnedKpCopyFailure(ex, showDialog: false);
+                ShowKpCopyNotice(StatusText.Text);
+            }
+            else if (DocumentsWorkspaceSurface.IsVisible && visit == _estimateOpenGeneration && ReferenceEquals(page, PageHost.Content))
                 ReportOwnedKpCopyFailure(ex, showDialog: true);
             else ReportOwnedKpCopyFailure(ex, showDialog: false);
         }
@@ -330,6 +371,11 @@ public partial class MainWindow
         var command = pending.Command;
         var connection = pending.Origin.Route.Connection;
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        if (pending.Origin.TreeAdmission is { RetainedOwner: not null } admission &&
+            (admission.Page is not EstimateView retained ||
+             !IndependentCopyOwnerCurrent(pending.Origin.Source, pending.Origin.Route.Nonce!, admission) ||
+             !retained.CanAdmitIndependentShellCopy(prepared)))
+            throw new SqlWriteDependencyException("Независимость копирования от текущей записи не подтверждена.");
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_kpCopySession, command.Intent.ProtocolEpoch!.Value,
             submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, submitted))));
         OrderedWriteGate.Ticket? ticket = null;
@@ -433,22 +479,48 @@ public partial class MainWindow
             return;
         }
         var read = await pending.Command.ReadConfirmedAsync(route.Connection, _kpCopySession, result);
+        var retained = origin.TreeAdmission?.RetainedOwner is not null ? origin.Page as EstimateView : null;
+        // Preserve the exact foreign shell receipt for the mounted price FIFO
+        // before publication. A real durable copy must not erase A own Undo.
+        var retainedReceipt = retained is null || (!read.Superseded && read.Id != origin.Source.Id &&
+            IndependentCopyOwnerCurrent(origin.Source, route.Nonce!, origin.TreeAdmission!) &&
+            retained.TryRetainIndependentKpCopyReceipt(pending.Command, _kpCopySession, result, read));
         _kpCopyPending = null;
         _kpCopyUndo = null;
         const string savedElsewhere = "Копия КП создана, но открытая карточка или её данные изменились. Обновите список (F5).";
 
-        if (!allowOpen || !KpCopyViewCurrent(origin, origin.Generation) ||
+        if (!allowOpen || !retainedReceipt || !KpCopyViewCurrent(origin, origin.Generation) ||
             !DocumentLocallyCurrent(origin.Source) || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
             read.Superseded || read.Id == origin.Source.Id || read.Navigation is not { } fresh ||
             fresh.Object.Archived || fresh.Object.Id != origin.Folder.Id || fresh.RestoredDocumentId != read.Id ||
             fresh.Documents.SingleOrDefault(d => d.Id == read.Id && d.ObjectId == fresh.Object.Id) is not { } target ||
             !OrdinaryCopyKp(target))
         {
-            if (!_startupClosed) StatusText.Text = savedElsewhere;
+            if (!_startupClosed)
+            {
+                if (retained is not null) ShowKpCopyNotice($"Копия КП создана (ID {read.Id}). Обновите список F5.");
+                else StatusText.Text = savedElsewhere;
+            }
             return;
         }
         PublishScopedObjectRows(fresh);
         RefreshNavigation();
+        if (retained is not null)
+        {
+            // Independent mode is sticky: never move away from A, even if
+            // its FIFO also finished while B was being committed.
+            if (KpCopyShellCurrent(origin) && _objects.Any(o => ReferenceEquals(o, fresh.Object)) &&
+                _docs.Any(d => ReferenceEquals(d, target)))
+            {
+                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,
+                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection, result, read.Cursor));
+                _kpCopyUndo = own;
+                _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
+                ShowKpCopyNotice($"Копия КП создана (ID {target.Id}). Текущая смета остаётся открытой.");
+            }
+            else ShowKpCopyNotice($"Копия КП создана (ID {read.Id}). Обновите список F5.");
+            return;
+        }
         // Rebuilding the tree raises synchronous callbacks. Recheck ownership after them.
         if (KpCopyViewCurrent(origin, origin.Generation + 1) &&
             read.Cursor.IsCompletedContinuationOf(ScopedShellCursor) &&

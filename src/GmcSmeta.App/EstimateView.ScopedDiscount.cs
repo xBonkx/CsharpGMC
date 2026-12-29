@@ -555,7 +555,7 @@ public partial class EstimateView
                     StartupTrace.Mark("estimate_scoped_material_group_sparse");
                 }
             }
-            if(document is null && checkCells && pending is null && sparse is {FinancialRootOriginal:not null} rootRead &&
+            if(document is null && checkCells && pending is null && sparse is {FinancialRootOriginal:not null,IndependentShellReceipt:null} rootRead &&
                 requiredDisplayed is {} rootFloor && displayedFinancial is {} rootBasis &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is {} rootPage)
@@ -1493,7 +1493,8 @@ public partial class EstimateView
                 {
                     if(fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand))
                         identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,
-                            fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot);
+                            fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot,
+                            independentShellReceipt:fullRead.IndependentShellReceipt);
                     else if(fullRead.FinancialIdentitySource is {} identitySource && ReferenceEquals(identitySource,displayedIdentity) &&
                         fullRead.FinancialNoteSeries is {} identitySeries && identityCells is {} currentIdentity &&
                         displayedFinancial is {} textOwner && textOwner.Original.Identity==firstRoot.Identity &&

@@ -127,6 +127,25 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
             ], protocolEpoch: basis.Cursor.ProtocolEpoch);
     }
 
+    internal Basis IndependentReceiptBasis => basis;
+    internal bool IsOrdinaryIndependentReceiptCopy => inverse is null && basis.Destination.Agreement is null &&
+        basis.SourceDocument is { Kind:"kp",StageOf:null,BaseContractId:null,Locked:false,IsKpArchived:false,
+            LegalIdentity:{AgreementId:null,AnnexNumber:""} };
+
+    // Same typed map and target validation as native shell publication, with
+    // no extra navigation projection in the financial owner's full Snapshot.
+    internal long? ReadConfirmedTargetInSnapshot(SqlConnection conn,SqlTransaction tx,Guid owner,
+        SqlWriteExecutionResult result,SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        if (inverse is not null) throw new InvalidOperationException("The own Undo uses its own receipt.");
+        var ack=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        if (!cursor.IsCompletedContinuationOf(basis.Cursor)) throw Changed();
+        var stored=SqlKpCopyReceiptMap.ReadStored(conn,tx,Intent,token);
+        if(ack.GeneratedIdentity is { } known && !known.AsSpan().SequenceEqual(stored))throw Changed();
+        var id=SqlKpCopyReceiptMap.Decode(stored,Intent,FixtureNonce,basis.SourceId).TargetId;
+        return HasExpectedTarget(conn,tx,basis.ObjectId,id,beforeCommit:false,token,desired)?id:null;
+    }
+
     internal bool OwnsIntent(SqlWriteIntent intent) => ReferenceEquals(Intent, intent);
 
     internal bool OwnsExecutionPlan(SqlWriteScopePlan plan) =>

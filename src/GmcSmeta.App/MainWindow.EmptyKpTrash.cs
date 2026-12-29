@@ -266,6 +266,15 @@ public partial class MainWindow
             "КП", command.ReadConfirmedEntry, Sections: basis.Sections, Positions: basis.Positions, ProcurementCount: basis.ProcurementCount, HasLegacyArea: basis.HasLegacyArea);
     }
 
+    private bool CanKeepIndependentEstimateForKpTrash(DocRow target) =>
+        IsKpTrashCandidate(target) && PageHost.Content is EstimateView owner &&
+        _openDocumentId is int open && open != target.Id &&
+        _docs.FirstOrDefault(row => row.Id == open) is { } current &&
+        IsKpTrashCandidate(current) && current.ObjectId != target.ObjectId &&
+        owner.MatchesDocumentIdentity(current) && IsCurrentEstimatePage(open, current.ObjectId, owner) &&
+        owner.ScopedNonce == ScopedShellNonce && owner.CanKeepMountedDuringIndependentKpTrash &&
+        owner.CanStartIndependentShellReceipt;
+
     private async Task RunOwnedEmptyTrashAsync(DocRow doc, bool dop, EmptyTrashMenuReview? review = null)
     {
         if (!(dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc)) ||
@@ -289,7 +298,8 @@ public partial class MainWindow
                 ScopedShellCursor?.IsCompletedContinuationOf(shown)!=true || !DocumentLocallyCurrent(doc) ||
                 CurrentMode!=expectedMode || dop && !EmptyDopParentSettled(doc))
                 return "Документ или открытый список изменились. Откройте меню снова.";
-            if(!CanStartDocumentMutation(doc) || !CanLeaveScopedEstimate())
+            if(!CanStartDocumentMutation(doc) ||
+                (!CanLeaveScopedEstimate() && (dop || !CanKeepIndependentEstimateForKpTrash(doc))))
                 return "Завершите текущую правку и сверьте запись; затем повторите перенос.";
             if(ArchiveSharesBusyShell() || _kpArchiveBusy || _kpArchivePending is not null ||
                 _objectArchiveBusy || _objectArchivePending is not null || HasKpApplicationToSettle || _objectCardTransitionPending ||
@@ -317,6 +327,8 @@ public partial class MainWindow
             using(dop?null:StartupTrace.LiveMeasure("live_ui_kp_trash_capture"))
                 command=review?.Command??await CaptureEmptyTrashAsync(connection,nonce,shown,doc,dop);
             bool ReviewCurrent() => Current() && (review is null || review.Current(this, doc)) &&
+                (CanLeaveScopedEstimate() || !dop && command.Adapter is TrashCommand {Kind:TrashCommand.PopulatedFixtureKind} &&
+                    CanKeepIndependentEstimateForKpTrash(doc)) &&
                 command.Cursor.IsCompletedContinuationOf(ScopedShellCursor);
             if (!ReviewCurrent())
             {
@@ -576,6 +588,15 @@ public partial class MainWindow
         }
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после чтения результата.");
         _emptyKpTrashPending = null;
+        // Exact typed native read above has already proved B. Retain the
+        // certificate on the still-mounted distinct A before any B publication.
+        if(command.Adapter is TrashCommand independent &&
+            page is EstimateView owner && ReferenceEquals(page,PageHost.Content) &&
+            _openDocumentId is int open && _docs.FirstOrDefault(row=>row.Id==open) is {} current &&
+            current.ObjectId!=basis.ObjectId && owner.MatchesDocumentIdentity(current) &&
+            IsCurrentEstimatePage(open,current.ObjectId,owner) && owner.ScopedNonce==pending.Nonce)
+            StartupTrace.LiveMark(owner.TryRetainIndependentKpTrashReceipt(independent,_emptyKpTrashSession,result,loaded.Cursor,loaded.Entry)
+                ?"live_ui_kp_trash_independent_receipt_retained":"live_ui_kp_trash_independent_receipt_refused");
         if(!folder) InvalidateDeletedDocuments([basis.Id]);
         if (visit != _estimateOpenGeneration || generation != _navigationDataGeneration || mode != CurrentMode ||
             !ReferenceEquals(page, PageHost.Content) || !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
