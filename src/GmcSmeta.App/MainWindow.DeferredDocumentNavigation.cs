@@ -52,6 +52,37 @@ public partial class MainWindow
         return editor.TryRetireHiddenMaterialsPrewarmForDocumentDeparture(connection,nonce);
     }
 
+    // UIA/keyboard selection has no left-mouse preview, and direct document
+    // opens have no selection event yet. Reuse the exact typed passive-read
+    // retirement, never a generic relaxation of the transfer fence.
+    private bool PrepareCleanDocumentDeparture(DocRow destination,WorkspaceNavigationPolicy.TreeSelectionOwner owner,
+        TreeViewItem? selectedTarget=null)
+    {
+        if(_startupClosed || !_ready || _syncingNavigation || ReverseCopyOnlyActive || !IsEnabled || !RootLayout.IsEnabled ||
+            !owner.Matches(CaptureTreeSelectionOwner()))return true;
+        if(PageHost.Content is not EstimateView editor || editor.CanTransferDocument ||
+            !DeferredOrdinaryKp(destination) || _openDocumentId is not int sourceId || sourceId==destination.Id ||
+            _docs.FirstOrDefault(d=>d.Id==sourceId) is not {} source || !DeferredOrdinaryKp(source) ||
+            ScopedShellNonce is not {} nonce || _sqlConnectionString is not {} connection || editor.ScopedNonce!=nonce ||
+            editor.ScopedCursor is not {IsPartial:false} cursor || ScopedShellCursor is not {IsPartial:false} shellCursor ||
+            editor.HasDocumentSwitchInput || editor.HasUnsettledCacheWrites || editor.HasCellRecovery ||
+            KpCopyUndoAffects(destination.Id) || EmptyKpTrashAffects(destination.Id) || KpApplicationAffects(destination.Id) ||
+            LegalTransferAffects(destination.Id) || KpArchiveAffects(destination.Id))return true;
+        bool Current()=>!_startupClosed && _ready && !_syncingNavigation && !ReverseCopyOnlyActive && IsEnabled && RootLayout.IsEnabled &&
+            owner.Matches(CaptureTreeSelectionOwner()) && IsCurrentEstimatePage(sourceId,source.ObjectId,editor) &&
+            editor.MatchesDocumentIdentity(source) && DocumentLocallyCurrent(source) && DocumentLocallyCurrent(destination) &&
+            _docs.Any(d=>ReferenceEquals(d,destination)) && !KpCopyUndoAffects(destination.Id) && !EmptyKpTrashAffects(destination.Id) &&
+            !KpApplicationAffects(destination.Id) && !LegalTransferAffects(destination.Id) && !KpArchiveAffects(destination.Id) &&
+            ReferenceEquals(cursor,editor.ScopedCursor) && ReferenceEquals(shellCursor,ScopedShellCursor) &&
+            editor.ScopedNonce==nonce && ScopedShellNonce==nonce && _sqlConnectionString==connection &&
+            (selectedTarget is null || _documentNodes.TryGetValue(destination.Id,out var current) &&
+                ReferenceEquals(current,selectedTarget) && ReferenceEquals(selectedTarget.Tag,destination) &&
+                ReferenceEquals(NavigationTree.SelectedItem,selectedTarget)) &&
+            !Application.Current.Windows.OfType<Window>().Any(w=>w.IsVisible&&ReferenceEquals(w.Owner,this));
+        if(!Current())return true; // no read retired; original transfer gate still decides
+        TryRetireCleanSidebarRead(editor,destination);
+        return Current(); // no departure under a replaced owner, cursor or target
+    }
     private bool TryDeferDocumentSelection(EstimateView editor,DocRow source,DocRow destination,TreeViewItem target)
     {
         if(!DeferredOrdinaryKp(source)||!DeferredOrdinaryKp(destination)||source.Id==destination.Id||

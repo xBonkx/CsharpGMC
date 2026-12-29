@@ -475,6 +475,8 @@ public partial class MainWindow : Window
         if(RefuseReverseCopyOnlySelection(node))return;
         var owner = CaptureTreeSelectionOwner();
         CommandManager.InvalidateRequerySuggested();
+        if (node.Tag is DocRow destination && destination.Id != _openDocumentId &&
+            !PrepareCleanDocumentDeparture(destination, owner, node)) return;
         if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
         {
             QueueBlockedNavigationSelection(owner);
@@ -1990,10 +1992,12 @@ public partial class MainWindow : Window
                 if (focusPosition is int position) current.FocusPositionFromSearch(position);
                 return;
             }
+            var target = _docs.FirstOrDefault(d => d.Id == contractId);
+            if (target is not null && focusPosition is null && !showStages && !showActs &&
+                !PrepareCleanDocumentDeparture(target, CaptureTreeSelectionOwner())) return;
             if (!CanLeaveScopedEstimate()) return;
             try
             {
-                var target = _docs.FirstOrDefault(d => d.Id == contractId);
                 if (target is not null)
                     OpenScopedEstimate(target, _sqlConnectionString, nonce, focusPosition, showStages, showActs);
             }
