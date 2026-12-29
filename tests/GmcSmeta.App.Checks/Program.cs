@@ -26,6 +26,7 @@ internal static class Program
         }
         return OwnedS01TabChecks.Run();
 #else
+        if (args is ["--runtime-document-tree-menu-check"]) return RuntimeDocumentTreeMenuChecks.Run();
         if (args is ["--performance-diagnostics-about-check"]) { var app=CreateApplication(); try { PerformanceDiagnosticsAboutChecks.Run(); } finally { app.Shutdown(); } return 0; }
         if (args is ["--final-qa-empty-object-trash-stale-check",var staleFolderManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(staleFolderManifest,stale:true);
         if (args is ["--final-qa-empty-object-trash-check",var folderTrashManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(folderTrashManifest);

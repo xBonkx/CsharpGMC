@@ -395,7 +395,37 @@ public static partial class SqlServerWorkspace
             using (var reader = SqlReadCancellation.ExecuteReader(cmd, token))
             {
                 if (!reader.Read() || !reader.NextResult() || !reader.Read())
+                {
+                    // Diagnostic only on failed read admission. The original SQL fence and
+                    // all writer/readback checks stay unchanged; do not make a protected
+                    // migration/signed agreement look like a stale application.
+                    if (!write && expectedAgreementId is long protectedAgreement)
+                    {
+                        reader.Close();
+                        using var why = new SqlCommand("""
+                            SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts c JOIN dbo.agreement_migration_links m ON m.document_id=c.id AND m.agreement_id=c.agreement_id
+                              WHERE c.id=@id AND c.object_id=@object AND c.agreement_id=@agreement) THEN 1 ELSE 0 END,
+                              CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts c JOIN dbo.acts a ON a.contract_id=c.id
+                              WHERE c.agreement_id=@agreement AND c.object_id=@object AND (a.signed IS NULL OR a.signed<>0)) THEN 1 ELSE 0 END;
+                            """, conn, tx);
+                        why.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+                        why.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+                        why.Parameters.Add("@agreement", SqlDbType.BigInt).Value = protectedAgreement;
+                        using var whyCancellation = SqlReadCancellation.Register(why, token);
+                        using var reason = SqlReadCancellation.ExecuteReader(why, token);
+                        if (reason.Read())
+                        {
+                            var migrated = reason.GetInt32(0) == 1;
+                            var signed = reason.GetInt32(1) == 1;
+                            if (migrated || signed)
+                                throw new SqlWriteDependencyException(migrated && signed
+                                    ? "Редактирование реквизитов мигрированного приложения с подписанными КС пока не поддерживается."
+                                    : migrated ? "Редактирование реквизитов мигрированного приложения пока не поддерживается."
+                                    : "В юридическом договоре есть подписанные КС. Реквизиты защищены от изменения.");
+                        }
+                    }
                     throw new SqlWriteDependencyException("КП или его юридическая принадлежность изменились.");
+                }
                 string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
                 annex = Text(0);
                 number = Text(1);

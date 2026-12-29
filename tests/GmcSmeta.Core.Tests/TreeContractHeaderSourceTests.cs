@@ -12,7 +12,7 @@ public sealed class TreeContractHeaderSourceTests
         Assert.Contains("_openDocumentId != doc.Id", menu);
         Assert.Contains("parent is { Archived: false }", menu);
         Assert.Contains("EstimateView.IsOwnedContractHeaderDocument(doc)", menu);
-        Assert.Contains("ownedEdit is not null || CanPrepareTreeHeader()", menu);
+        Assert.Contains("CaptureOwnedEdit() is not null || CanPrepareTreeHeader()", menu);
         Assert.Contains("PageHost.Content is not EstimateView { CanTransferDocument: false }", menu);
         Assert.Contains("OpenEstimate(doc.Id);", menu);
         Assert.Contains("ReferenceEquals(NavigationTree.SelectedItem, target)", menu);

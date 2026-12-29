@@ -33,6 +33,12 @@ public partial class MainWindow
         DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
         _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
 
+    internal const string LegalTransferNotConnected = "Перенос приложения не подключён на этой базе S-01.";
+
+    private string? OwnedLegalTransferMenuIssue(DocRow doc) =>
+        PageHost.Content is EstimateView view && IsCurrentEstimatePage(doc.Id, doc.ObjectId, view) &&
+        view.OwnedLegalTransferKnownUnavailable ? LegalTransferNotConnected : null;
+
     internal bool CanOfferOwnedLegalTransfer(DocRow doc) => CanPrepareOwnedLegalTransfer(doc) &&
         _sqlConnectionString is { } connection && ScopedShellNonce is { } nonce &&
         ScopedShellCursor is { IsPartial: false } floor &&
@@ -57,7 +63,11 @@ public partial class MainWindow
                 _sqlConnectionString != connection || ScopedShellNonce != nonce ||
                 ScopedShellCursor?.IsCompletedContinuationOf(displayed) != true) return Task.CompletedTask;
             if (CanOfferOwnedLegalTransfer(doc)) return RunOwnedLegalTransferAsync(doc);
-            StatusText.Text = "Перенос недоступен для текущего снимка приложения.";
+            var reason = OwnedLegalTransferMenuIssue(doc) ?? "Перенос недоступен для текущего снимка приложения. Обновите список и повторите.";
+            StatusText.Text = reason;
+            // The navigation status text is collapsed in the ordinary workspace.
+            // Report the refused command to the user rather than silently returning.
+            MessageBox.Show(this, reason, LegalTransferCaption, MessageBoxButton.OK, MessageBoxImage.Information);
             return Task.CompletedTask;
         }, showEstimateTab: false);
     }

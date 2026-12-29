@@ -9,6 +9,9 @@ namespace GmcSmeta.App;
 /// <summary>Document-wide actions, grouped as Python kp_editor.btn_more.</summary>
 public partial class EstimateView
 {
+    internal bool OwnedLegalTransferKnownUnavailable => _scopedFeedKinds is { } kinds &&
+        !kinds.Contains(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind);
+
     internal bool OffersOwnedLegalTransfer(string connection, string nonce, SqlWriteFeedCursor floor) =>
         CanOpenOwnedFiles(connection, nonce) && !_estimateReadbackPublicationPending &&
         _scopedFeedCursor?.IsCompletedContinuationOf(floor) == true &&
@@ -202,10 +205,14 @@ public partial class EstimateView
             "Оформить как приложение к существующему договору…", MakeContract_Click, "Check",
             () => _scopedReadNonce is null ? Write(false) : Current() && main.CanOfferOwnedKpApplication(document), kp);
         Add("Создать допсоглашение к этому приложению…", CreateDop_Click, "FilePlus",
-            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedEmptyDop(document), annex);
+            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedEmptyDop(document), annex,
+            disabledReason: _scopedReadNonce is null ? null : () => document.Locked
+                ? "Документ подписан или заблокирован. Создание ДС для него пока недоступно."
+                : "Для нового ДС нужно основное приложение с действующим юридическим договором и организацией; дождитесь завершения загрузки.");
         Add("Перенести в другой договор / группу…", MoveContract_Click, null,
             () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedLegalTransfer(document), annex,
             disabledReason: _scopedReadNonce is null ? null : () =>
+                OwnedLegalTransferKnownUnavailable ? MainWindow.LegalTransferNotConnected :
                 "Для переноса нужны неподписанное основное приложение, завершённое сохранение и допуск переноса на этом подключении S-01.");
         Add("Этапы — вычесть приложения из КП (режим вкл / выкл)", ToggleInlineStages_Click, "Layers",
             () => Settled() && !_inlineStageCommandBusy && _inlineStagesOn == stageMode, kp);
