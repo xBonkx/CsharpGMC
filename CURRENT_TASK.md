@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — **После 1.40, оптимизация, проходы 18–19 (CODE READY):** лишняя нормализация одинакового цвета группы убрана (модель 10 000→1); общий stable unique order Сводной и Материалов сокращает восстановление строк после чужой правки, SQL остаётся авторитетным. Код +45/−19, тест +83; App Release 200 предупреждений/0 ошибок, Core 84/84. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-19). Unknown/pre-dispatch аудит без правки.
+
 - 29.12 — **После 1.40, оптимизация, проход 17 (CODE READY):** обычный КП после возврата, exact direct SQL nonapplication/no peer conflict: восстанавливается только matching rejected qty/price raw из последнего native source до readback. Unknown/peer/новый редактор не затронуты, обязательная сверка остаётся. Код +44/−11, тест +91/−1; App.Checks+App 257 предупреждений/0 ошибок, Core 158/158, WPF 21/21. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-17).
 
 - 29.12 — **После 1.40, оптимизация, проход 16 (CODE READY):** обычный КП qty/price A после фактического возврата теперь завершает точный положительный visual token; все 4 A/B сохраняют суммы, квитанции/Undo, шесть stale controls. Код +45/−3, тест +129/−5; App.Checks+App 257 предупреждений/0 ошибок, Core 157/157, WPF 10/10. [Проверка](docs/S1_INPUT_WAVE_20261229.md#postrelease-opt-16). Definite reject/unknown display отдельно.

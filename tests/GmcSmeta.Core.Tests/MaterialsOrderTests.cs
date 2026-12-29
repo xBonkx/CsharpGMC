@@ -16,6 +16,43 @@ public sealed class MaterialsOrderTests
         rows.Select(p => p.Id).ToArray();
 
     [Fact]
+    public void CommonColorsPreserveNormalizedEqualityAndShortCircuit()
+    {
+        static string Previous(IEnumerable<string> colors)
+        {
+            using var e = colors.GetEnumerator();
+            if (!e.MoveNext()) return "";
+            var first = RowColorPalette.Normalize(e.Current);
+            if (first.Length == 0) return "";
+            while (e.MoveNext())
+                if (RowColorPalette.Normalize(e.Current) != first) return "";
+            return first;
+        }
+
+        string[] cases = [null!, "", " ", "　", "#", "#abc", "#abcdef", "#ABCDEF", "#AbCdEf",
+            "#000000", "#FFFFFF", "#123456", "#f0a1b2", "#F0A1B2", "#Gfffff", " #ABCDEF",
+            "#ＡBCDEF", "#ABCDEF ", "abcdef", "#abcde", "#1234567", "#12ä456", "#00000\t"];
+        Assert.Equal("", RowColorPalette.Common([]));
+        foreach (var a in cases)
+            foreach (var b in cases)
+                foreach (var c in cases)
+                {
+                    string[] colors = [a, b, c];
+                    Assert.Equal(Previous(colors), RowColorPalette.Common(colors));
+                }
+        Assert.Equal("#ABCDEF", RowColorPalette.Common(Enumerable.Range(0, 10000)
+            .Select(i => i % 2 == 0 ? "#abcdef" : "#ABCDEF")));
+
+        static IEnumerable<string> StopAfter(params string[] values)
+        {
+            foreach (var value in values) yield return value;
+            throw new InvalidOperationException("Mixed or invalid first color must stop enumeration.");
+        }
+        Assert.Equal("", RowColorPalette.Common(StopAfter((string)null!)));
+        Assert.Equal("", RowColorPalette.Common(StopAfter("#abcdef", "#ABCDEF", "#000000")));
+    }
+
+    [Fact]
     public void EditedPriceDoesNotMoveRowUntilExplicitReset()
     {
         var order = new MaterialsOrder();

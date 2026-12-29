@@ -31,10 +31,16 @@ public static class RowColorPalette
     {
         using var e = colors.GetEnumerator();
         if (!e.MoveNext()) return "";
-        var first = Normalize(e.Current);
+        var raw = e.Current;
+        var first = Normalize(raw);
         if (first.Length == 0) return "";
         while (e.MoveNext())
-            if (Normalize(e.Current) != first) return "";
+        {
+            var color = e.Current;
+            // Both the original and canonical spelling of this valid first
+            // color prove the same result without another normalization.
+            if (color != raw && color != first && Normalize(color) != first) return "";
+        }
         return first;
     }
 
