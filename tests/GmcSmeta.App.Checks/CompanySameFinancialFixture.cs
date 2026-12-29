@@ -6,7 +6,7 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App.Checks;
 
-// The two actual cost-tab group checks share the same native parent/tab
+// KP and the two cost-tab group checks share the native parent/tab
 // fixture and terminal receipt proof, including independent operand decoding.
 internal static class CompanySameFinancialFixture
 {
@@ -28,12 +28,14 @@ internal static class CompanySameFinancialFixture
     }
 
     internal static void CheckReadback(ScopedEnterHarness h,EstimateRow[] roots,Func<int,long> procurement,
-        List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history,bool materials=false)
+        List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> history,bool materials=false,bool estimate=false)
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
         object? Member(object value,string name)=>value.GetType().GetProperty(name,flags)?.GetValue(value)??value.GetType().GetField(name,flags)?.GetValue(value);
         void Check(bool ok,string message){if(!ok)throw new InvalidOperationException("Company Same native "+message);}
-        var tab=h.Get(materials?"_scopedMaterialsFinancial":"_scopedSummaryFinancial")!;var parent=h.Get("_scopedEstimateFinancial")!;
+        var parent=h.Get("_scopedEstimateFinancial")!;
+        var mode=estimate?"estimate":materials?"materials":"summary";
+        var tab=estimate?parent:h.Get(materials?"_scopedMaterialsFinancial":"_scopedSummaryFinancial")!;
         var displayed=(SqlFinancialGraphOriginal)Member(tab,"Original")!;
         var parentOriginal=(SqlFinancialGraphOriginal)Member(parent,"Original")!;
         var series=(SqlFinancialGraphCommand.FinancialRootSeries)Member(tab,"FinancialRoots")!;
@@ -46,10 +48,13 @@ internal static class CompanySameFinancialFixture
         var page=new SqlWriteFeedPage(cursor,events);
         // Fresh synthetic terminal reader: exact known 11/12 prices, not
         // values reconstructed from displayed decimal or receipt payload.
-        var actual=roots.ToDictionary(r=>(long)r.Id,r=>CompanySameOperand(displayed.Identity,r,procurement(r.Id),r.Id<=2?11d:12d));
+        Check(roots.Length==4,"two independent pairs required by fixture");
+        var firstIds=roots.Take(2).Select(r=>r.Id).ToHashSet();
+        double Price(int id)=>firstIds.Contains(id)?11d:12d;
+        var actual=roots.ToDictionary(r=>(long)r.Id,r=>CompanySameOperand(displayed.Identity,r,procurement(r.Id),Price(r.Id)));
         var identities=opening.Rows.ToDictionary(p=>p.Key,p=>p.Value with {});
         var expected=displayed.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);
-        foreach(var r in roots)expected[new(SqlWriteEntity.Position,r.Id,"price")]=SqlWriteValue.From(r.Id<=2?11d:12d);
+        foreach(var r in roots)expected[new(SqlWriteEntity.Position,r.Id,"price")]=SqlWriteValue.From(Price(r.Id));
         var terminalGraph=new SqlLinkedFinancialGraph.Snapshot(displayed.Identity.ContractId,expected);
         string? refusal=null;int terms=0,ranges=0;
         SqlFinancialGraphCommand.FinancialIdentityLabelsRead? Read(IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> observed,SqlWriteFeedPage feed)=>
@@ -64,26 +69,32 @@ internal static class CompanySameFinancialFixture
             actual.All(p=>SqlFinancialGraphCommand.SameFinancialRootOperands(p.Value,proven.Roots.Operands[p.Key])&&
                 SqlFinancialGraphCommand.SameFinancialRootOperands(p.Value,proven.ParentRoots.Operands[p.Key])),
             "joint terminal parent/tab proof refused: "+refusal);
-        var stale=new Dictionary<long,SqlMaterialMarkupOriginal>(actual){[3]=CompanySameOperand(displayed.Identity,roots[2],procurement(3),10d)};
-        var wrongProc=new Dictionary<long,SqlMaterialMarkupOriginal>(actual){[3]=CompanySameOperand(displayed.Identity,roots[2],procurement(1),12d)};
+        var staleRoot=roots[2];
+        var stale=new Dictionary<long,SqlMaterialMarkupOriginal>(actual)
+            {[staleRoot.Id]=CompanySameOperand(displayed.Identity,staleRoot,procurement(staleRoot.Id),10d)};
+        var wrongProc=new Dictionary<long,SqlMaterialMarkupOriginal>(actual)
+            {[staleRoot.Id]=CompanySameOperand(displayed.Identity,staleRoot,procurement(roots[0].Id),Price(staleRoot.Id))};
         Check(Read(stale,page) is null && Read(wrongProc,page) is null &&
             Read(actual,new SqlWriteFeedPage(cursor,events.Take(1).ToArray())) is null,"stale rate, overlapping procurement or incomplete feed admitted");
         var capture=typeof(EstimateView).GetMethod("CaptureCellReadback",flags)!.Invoke(h.Page,null);
-        Check(capture is not null&&Member(capture,"GroupSource") is not null,"actual joint complete group receipt source missing");
-        Check(typeof(EstimateView).GetMethod("CaptureAddressedGroupRead",flags)!.Invoke(h.Page,[capture,parent,h.Cursor]) is not null,
+        Check(capture is not null&&Member(capture,"GroupSource") is {} group && ReferenceEquals(Member(group,"Basis"),tab) &&
+            ReferenceEquals(Member(group,"Identity"),opening) && Equals(Member(group,"Mode"),mode),
+            "actual joint complete group receipt source missing or not the exact native role");
+        if(!estimate)Check(typeof(EstimateView).GetMethod("CaptureAddressedGroupRead",flags)!.Invoke(h.Page,[capture,parent,h.Cursor]) is not null,
             "actual joint addressed reader could not capture both native roots");
-        Console.WriteLine("PASS exact terminal native A/B parent and tab graphs, actual sparse capture, both receipts; stale rate/procurement/feed refused");
+        Console.WriteLine("PASS exact terminal native A/B "+(estimate?"parent graph":"parent and tab graphs")+
+            ", actual sparse capture, both receipts; stale rate/procurement/feed refused");
     }
 
     // Same native operand reader shape as SqlFinancialRootSeriesTests. Each
     // role owns its own immutable graph and independently decoded raw values.
     internal static Dictionary<(long,string),SqlScopedNumericCell> Install(ScopedEnterHarness h,
-        SqlSectionIdentity owner,EstimateRow[] roots,Func<int,long> procurement,CostMaterialsData? materials=null)
+        SqlSectionIdentity owner,EstimateRow[] roots,Func<int,long> procurement,CostMaterialsData? materials=null,bool estimateOnly=false)
     {
         static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
         const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
-        foreach(bool estimate in new[]{true,false})
+        foreach(bool estimate in estimateOnly?new[]{true}:new[]{true,false})
         {
             var graph=new Dictionary<SqlWriteTarget,SqlWriteValue>();
             void Put(SqlWriteEntity entity,long id,string field,object? value)=>graph[new(entity,id,field)]=V(value);

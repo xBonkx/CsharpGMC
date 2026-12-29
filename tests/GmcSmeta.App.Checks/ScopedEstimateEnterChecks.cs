@@ -13,7 +13,8 @@ internal static class ScopedEstimateEnterChecks
 
     internal static void Run()
     {
-        if(Environment.GetEnvironmentVariable("GMC_KP_SAME_GROUP_READ")=="1"){ SameGroupReadback(); return; }
+        if(Environment.GetEnvironmentVariable("GMC_KP_SAME_GROUP_READ") is "1" or "company-procurement")
+        {SameGroupReadback(company:Environment.GetEnvironmentVariable("GMC_KP_SAME_GROUP_READ")=="company-procurement");return;}
         if(Environment.GetEnvironmentVariable("GMC_KP_RETURN_SCALAR") is {} returned && returned is
             ("qty-price" or "qty-qty" or "price-price" or "price-qty" or "price-stale-token" or "price-stale-row" or
                 "price-stale-visit" or "price-stale-session" or "price-stale-receipt" or "price-stale-peer" or
@@ -39,21 +40,27 @@ internal static class ScopedEstimateEnterChecks
     }
 
 
-    private static void SameGroupReadback()
+    private static void SameGroupReadback(bool company=false)
     {
         const int contract=12, obj=14, system=8;
-        EstimateRow Root(int id,int sort,string name)=>new(RowKind.Position,1,sort,id,false,sort.ToString(),name,"шт",2,10,20,5,false,""){SystemId=system};
+        EstimateRow Root(int id,int sort,string name)
+        {
+            var row=new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),name,"шт",2,10,20,5,false,""){SystemId=system};
+            return company?row.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(2d,10d,null)):row;
+        }
         var roots=new[]{Root(31,1,"Group A"),Root(32,2,"Group A"),Root(41,3,"Group B"),Root(42,4,"Group B")};
         var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Section","",0,0,80,null,false,""){SystemId=system};
-        var doc=new EstimateDocument(contract,"КП","КП","","","",0m,true,false,"",1,4,[heading,..roots],roots,
-            new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=true,SmrMode="pos",Statistics=new(80,0,0),
+        var doc=new EstimateDocument(contract,company?"KP":"КП","КП","","","",0m,!company,false,"",1,4,[heading,..roots],roots,
+            new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=!company,RowRounding=company?TagRules.ParseRoundRows(null):null,SmrMode=company?"sum":"pos",Statistics=new(80,0,0),
             NativeSectionOrders=new Dictionary<int,int?>{[system]=0},NativeSectionSources=new Dictionary<int,long?>{[system]=null},
             NativePositionOrders=roots.ToDictionary(r=>r.Id,r=>(system,(int?)null,(int?)(r.SortKey-1),(long?)null,(bool?)false))};
-        using var h=new ScopedEnterHarness(doc);
-        var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+        using var h=new ScopedEnterHarness(doc,company?new DocRow(contract,obj,"kp","KP",doc.Title,"","","",false,80,0,80,4)
+            {CompanyId=2,LegalIdentity=new(null,false,"","",null,"")}:null);
+        long Procurement(int id)=>1000L+id;
+        var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",company?2L:null,null,null,"",null,null,null,false,true);
         static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
         var nums=new Dictionary<(long,string),SqlScopedNumericCell>();
-        foreach(var row in roots)
+        if(!company)foreach(var row in roots)
             foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
                 nums[(row.Id,f)]=ScopedEnterHarness.Number(h.Cursor,contract,obj,row,f,v,noCatalog:true);
         var cellType=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!;
@@ -63,6 +70,7 @@ internal static class ScopedEstimateEnterChecks
             new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V(null),V(2d),V(null),V(null),V(null))))
             {EstimateCells=true};
         h.Set("_scopedEstimateIdentity",identities);h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",owner);
+        if(company)CompanySameFinancialFixture.Install(h,owner,roots,Procurement,estimateOnly:true);
         // Use the real Same projection, not synthetic header objects. It keeps
         // the actual four physical models and the complete published group map.
         h.Set("_temporaryGroupMode",EstimateGroups.Same);
@@ -87,6 +95,7 @@ internal static class ScopedEstimateEnterChecks
         void Exact(SqlWritePreparedCommand cmd,EditableEstimateRow group,long[] ids,double after)
         {
             Need(cmd.Intent.AtomicGroupId is not null && cmd.Adapter is SqlPurchasePriceKeyCommand number &&
+                (!company || number.IsCompanyEstimateMaterialGroup && number.IndependentGroupOwner==owner) &&
                 number.MatchesOwnedEstimateNumericSelection(identities,group.GroupKey,ids,ids) &&
                 cmd.Intent.Changes.Where(c=>c.Target.Field=="price").Select(c=>c.Target.Id).SequenceEqual(ids) &&
                 cmd.Intent.Changes.Where(c=>c.Target.Field=="price").All(c=>c.Expected.Value is double before && before==10d && c.Desired.Value is double v && v==after) &&
@@ -96,6 +105,17 @@ internal static class ScopedEstimateEnterChecks
         bool Amount(EditableEstimateRow group,decimal amount)=>group.DisplayAmountText==EstimateVisualPolicy.AmountText(amount);
         bool Footer(decimal amount)=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(amount);
         Need(groups.Length==2&&groupA.IsCollapsed&&groupB.IsCollapsed&&Amount(groupA,40)&&Amount(groupB,40),"two-group canonical baseline absent");
+        object? Member(object value,string name)=>value.GetType().GetProperty(name,members)?.GetValue(value)??value.GetType().GetField(name,members)?.GetValue(value);
+        bool NativeAvailable(EditableEstimateRow row,bool readingOwn=false)=>typeof(EstimateView).GetMethod("CompanyEstimateGroupNative",members)!
+            .Invoke(h.Page,[row,"price",readingOwn]) is not null;
+        if(company)
+        {
+            var parent=h.Get("_scopedEstimateFinancial")!;
+            Need(Member(parent,"FinancialRoots") is SqlFinancialGraphCommand.FinancialRootSeries series &&
+                roots.All(r=>series.Operands[r.Id].ProcurementId==Procurement(r.Id) && series.Operands[r.Id].Fact.Value is null) &&
+                NativeAvailable(groupA)&&NativeAvailable(groupB),"genuine company native parent group operands missing before first input");
+            Console.WriteLine("PASS both company KP groups own current native parent price and distinct positive procurements");
+        }
         Edit(groupA,"11");
         ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"KP Same A actual native group dispatched");
         Exact(h.Submitted[0],groupA,idsA,11d);
@@ -103,6 +123,16 @@ internal static class ScopedEstimateEnterChecks
         h.AckNext();var read=h.HoldConfirmedReadback();
         var receipts=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
         var key=receipts.Keys.Cast<object>().Single();var receipt=receipts[key];
+        if(company)
+        {
+            var burst=h.Get("_scopedCellBurst")!;var lane=Member(burst,"GroupLane")!;
+            Need(ReferenceEquals(Member(lane,"CompanyBasis"),h.Get("_scopedEstimateFinancial")) &&
+                Member(lane,"Owner") is Func<bool> own && own() &&
+                typeof(EstimateView).GetMethod("CompleteGroupWorkReceipts",members)!.Invoke(h.Page,[burst]) is true &&
+                NativeAvailable(groupB,readingOwn:true)&&!read.IsCancellationRequested,
+                "company KP actual group A receipt or independent group B native source refused");
+            Console.WriteLine("PASS company KP A owns actual receipt/read and disjoint B still owns native selector");
+        }
         receipts.Remove(key);
         try{Need(Begin(groupB) is null&&!read.IsCancellationRequested&&h.Submitted.Length==1,"missing A receipt stole reader");}
         finally{receipts.Add(key,receipt);}
@@ -117,6 +147,7 @@ internal static class ScopedEstimateEnterChecks
         var first=(SqlPurchasePriceKeyCommand)history[0].Command.Adapter;
         Need(first.CreateInverse(h.Session,history[0].Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
             history[0].Result.Receipt!.Changes.Select(c=>new SqlWriteChange(c.Target,c.After,c.Before))),"A own Undo must restore all native members");
+        if(company)CompanySameFinancialFixture.CheckReadback(h,roots,Procurement,history,estimate:true);
         _=h.HoldConfirmedReadback();
         Console.WriteLine("PASS KP Same group A own ACK/read -> disjoint group B: exact members, groups and contract total, both native receipts/Undo; missing receipt refused");
     }
