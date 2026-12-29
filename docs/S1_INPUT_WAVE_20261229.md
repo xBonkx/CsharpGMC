@@ -585,3 +585,8 @@ Actual synthetic Summary company Same group *plan* purchase price A{1,2}→own A
 - Actual WPF на кандидате, 4/4 opening-only: 13 1909.6/2216.9 мс (graph 371.4/455.0), 27 1987.2/1964.5 мс (graph 260.8/302.1). Полная загрузка шумная, ускорение всего окна **не доказано**. Доказано уменьшение времени точного native packet; UI не отказал, rows/clean_ready сохранены. Отдельно нужны реальные быстрые вводы и смена вкладок в текущем main, здесь записи/Undo не запускались. Пользовательская БД, профиль, установленная версия и релиз не изменялись.
 
 - Полный Core: 13 637 PASS / 7 FAIL / 9 skip. Все 7 source-check FAIL точно воспроизведены после чистого checkout исходного `3bdd013be` (7/7 FAIL); это прежний остаток, не новый регресс SQL. Их не закрываем и не маскируем.
+
+<a id="postrelease-compact-kp-live"></a>
+### 29.12, post-release: повторная приёмка компактного меню КП
+
+- Один прежний source-test RED (`OrdinaryKpTreeMenuHidesContractWorkspacesAndEditorDuplicates`) после извлечения `BuildNavigationContextMenu` смотрел между неправильными границами метода. Проверка теперь привязана к фактическому вызову фабрики и её ветке документа; прежние ограничения не удалены. Реальный MainWindow, exact J12 DB280: подписанный 0/4, загрузка 0/4 → тот же popup 1/0/1/0, stale menu closed, свойства/ДС cancel, отсутствующий transfer отказ. Дополнительно `COMPACT_KP_EXACT_MENU=PASS` на doc20066: 7 дублирующих/договорных пунктов отсутствуют, архив/экспорт/ссылка сохранены. Journal/membership unchanged. App.Checks 0 ошибок, Core tree permission 4/4. Product unchanged; осталось 6 прежних source-check RED, не заявлять универсальный PASS без живой проверки.

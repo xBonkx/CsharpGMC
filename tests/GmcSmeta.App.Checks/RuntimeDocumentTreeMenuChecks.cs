@@ -158,6 +158,21 @@ internal static class RuntimeDocumentTreeMenuChecks
             Need(Item(replacementMenu,Captions[0]).IsEnabled && Item(replacementMenu,Captions[2]).IsEnabled,"replacement row lacks eligible actions");
             replacementMenu.IsOpen = false;
             Console.WriteLine("STALE_POPUP_CLOSED_REPLACEMENT_UNTOUCHED=PASS");
+            // Actual ordinary KP tree menu after the factory extraction. Its
+            // editor already exposes these tools; contract-only workspaces
+            // and duplicate actions must remain absent, not merely disabled.
+            var kp = lease.Documents.Single(d=>d.Id==20066);
+            Need(kp is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false},"exact ordinary KP target");
+            ((RadioButton)main.FindName("KpMode")).IsChecked = true;
+            var compact = Menu(kp.Id);
+            var headers = compact.Items.OfType<MenuItem>().Select(item=>item.Header as string).ToArray();
+            foreach(var hidden in new[]{"Закупки (контроль оборудования)…","Выдача на объект…","КС-2 (акты)…",
+                "Сравнить с другим документом…","История изменений…","Этапы (разбивка)…","Свойства документа…"})
+                Need(!headers.Contains(hidden),"ordinary KP duplicate: "+hidden);
+            foreach(var present in new[]{"Перенести КП в архив…","Сохранить в Excel / PDF…","Создать ссылку .gmcs…"})
+                Need(headers.Contains(present),"ordinary KP missing: "+present);
+            compact.IsOpen = false;
+            Console.WriteLine("COMPACT_KP_EXACT_MENU=PASS");
             Need(Frame().SequenceEqual(before), "native journal or membership changed");
             Console.WriteLine("PASS actual WPF tree menu, signed/unopened/loading/settled, journal and membership unchanged"); return 0;
         }

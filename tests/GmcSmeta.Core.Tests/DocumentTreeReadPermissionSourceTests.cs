@@ -30,9 +30,13 @@ public sealed class DocumentTreeReadPermissionSourceTests
     public void OrdinaryKpTreeMenuHidesContractWorkspacesAndEditorDuplicates()
     {
         var code = Source("MainWindow.xaml.cs");
-        var start = code.IndexOf("else if (target is { Tag: DocRow doc })", StringComparison.Ordinal);
-        var end = code.IndexOf("ContextMenuTarget.OpenRowMenu(keyboard ? target! : NavigationTree", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
+        var factory = code.IndexOf("internal ContextMenu BuildNavigationContextMenu(TreeViewItem? target)", StringComparison.Ordinal);
+        Assert.True(factory >= 0);
+        Assert.Contains("var menu = BuildNavigationContextMenu(target);", code[..factory]);
+        Assert.Contains("ContextMenuTarget.OpenRowMenu(keyboard ? target! : NavigationTree, e, menu);", code[..factory]);
+        var start = code.IndexOf("else if (target is { Tag: DocRow doc })", factory, StringComparison.Ordinal);
+        var end = code.IndexOf("private TreeViewItem? NavigationNodeUnderMouse", start, StringComparison.Ordinal);
+        Assert.True(start >= factory && end > start);
         var menu = code[start..end];
         Assert.Contains("var compactKp = doc.Kind == \"kp\" && !doc.IsStage && !doc.StageRest;", menu);
         Assert.Contains("if (contractWorkspace)\n            {", menu.Replace("\r\n", "\n"));
