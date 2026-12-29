@@ -1930,6 +1930,19 @@ public partial class EstimateView
     private async Task ScopedUndoRedoAsync(bool undo)
     {
         if (!ScopedHistoryReady(undo)) return;
+        if (_materialsLoading && _scopedReadNonce is { } prewarmNonce &&
+            CanRetireHiddenMaterialsPrewarm(_sqlConnectionString, prewarmNonce))
+        {
+            var step = (undo ? _scopedUndo : _scopedRedo)[^1].Command;
+            var displayed = _estimate;
+            var cursorBeforeCancel = _scopedCursor;
+            CancelMaterialsRead();
+            if (!CanTransferDocument || _scopedReadNonce != prewarmNonce ||
+                Window.GetWindow(this) is not MainWindow shell || !shell.IsCurrentEstimatePage(_contractId, _objectId, this) ||
+                !ReferenceEquals(displayed, _estimate) ||
+                !ReferenceEquals(cursorBeforeCancel, _scopedCursor) || !ScopedHistoryReady(undo) ||
+                !ReferenceEquals(step, (undo ? _scopedUndo : _scopedRedo)[^1].Command)) return;
+        }
         // The text editor owns local unsent input. Do not commit or cancel it
         // implicitly to make room for a database inverse.
         if (HasActiveEstimateEdit() || HasNestedCacheActivity)

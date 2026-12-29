@@ -270,11 +270,9 @@ public partial class EstimateView
         return true;
     }
 
-    // The exact cold read is disposable when this published owner is about
-    // to leave for another document. Never grant a second write/transfer
-    // permission: only retire the hidden passive read and then require the
-    // original strict admission, with the same owner still current.
-    internal bool TryRetireHiddenMaterialsPrewarmForDocumentDeparture(string connection,string nonce)
+    // Only the unpublished, unborrowed background read may yield. Callers
+    // must recheck their own admission and owner after cancellation.
+    private bool CanRetireHiddenMaterialsPrewarm(string connection,string nonce)
     {
         if(CanTransferDocument || !_isKp || _detached || !IsLoaded || !IsVisible ||
             _doc is not {Kind:"kp",StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null or >0} ||
@@ -295,6 +293,13 @@ public partial class EstimateView
             prewarm.Nonce!=nonce || _scopedReadNonce!=nonce || prewarm.Connection!=connection || _sqlConnectionString!=connection ||
             _scopedFeedKinds is not {} kinds || !prewarm.Kinds.SetEquals(kinds) ||
             Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(_contractId,_objectId,this))return false;
+        return true;
+    }
+
+    internal bool TryRetireHiddenMaterialsPrewarmForDocumentDeparture(string connection,string nonce)
+    {
+        if(!CanRetireHiddenMaterialsPrewarm(connection,nonce) || _estimate is not {} document ||
+            _scopedCursor is not {} owner || Window.GetWindow(this) is not MainWindow main)return false;
         // A company-bearing estimate already owns its native financial and
         // identity proof at this exact publication. Reuse the canonical link/
         // act witness (no graph traversal, new SQL or company-option inference).

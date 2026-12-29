@@ -26,7 +26,10 @@ public partial class EstimateView
         if (_scopedReadNonce is null) return;
         _scopedEstimatePollTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromSeconds(10)
+            // A peer can commit just after a tick. Bound the wait for the next
+            // opportunity on the active tab. Busy readers and live edits still
+            // skip the tick, without queuing a backlog or interrupting input.
+            Interval = TimeSpan.FromSeconds(2)
         };
         _scopedEstimatePollTimer.Tick += PollScopedEstimateAsync;
         Loaded += (_, _) => UpdateScopedEstimatePolling();

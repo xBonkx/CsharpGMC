@@ -3,10 +3,28 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EmptyKpHiddenPrewarmDepartureSourceTests
 {
     [Fact]
+    public void HistoryRechecksItsExactStepAfterRetiringOnlyTheHiddenRead()
+    {
+        var history=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs")
+            .Split("private async Task ScopedUndoRedoAsync(bool undo)",2)[1]
+            .Split("var previous = (undo ? _scopedUndo : _scopedRedo)[^1];",2)[0];
+        var parts=history.Split("CancelMaterialsRead();",2);
+        Assert.Equal(2,parts.Length);
+        Assert.Contains("if (!ScopedHistoryReady(undo)) return;",parts[0]);
+        Assert.Contains("CanRetireHiddenMaterialsPrewarm(_sqlConnectionString, prewarmNonce)",parts[0]);
+        Assert.Contains("!CanTransferDocument",parts[1]);
+        Assert.Contains("!ReferenceEquals(displayed, _estimate)",parts[1]);
+        Assert.Contains("!ReferenceEquals(cursorBeforeCancel, _scopedCursor)",parts[1]);
+        Assert.Contains("!ScopedHistoryReady(undo)",parts[1]);
+        Assert.Contains("!ReferenceEquals(step, (undo ? _scopedUndo : _scopedRedo)[^1].Command)",parts[1]);
+        Assert.Contains("HasActiveEstimateEdit() || HasNestedCacheActivity",parts[1]);
+    }
+
+    [Fact]
     public void EmptyKpRetiresOnlyItsExactUnborrowedPassiveReadAndStillUsesStrictAdmission()
     {
         var materials=AppResourceSource.ReadSource("EstimateView.Materials.Prewarm.cs");
-        var retirement=materials.Split("internal bool TryRetireHiddenMaterialsPrewarmForDocumentDeparture",2)[1]
+        var retirement=materials.Split("private bool CanRetireHiddenMaterialsPrewarm",2)[1]
             .Split("private bool NeedsMaterialsPrewarm",2)[0];
         var guard=retirement.IndexOf("return false;",StringComparison.Ordinal);
         var cancel=retirement.IndexOf("CancelMaterialsRead();",StringComparison.Ordinal);
@@ -29,6 +47,8 @@ public sealed class EmptyKpHiddenPrewarmDepartureSourceTests
         Assert.Contains("bool settled=CanTransferDocument && ReferenceEquals(document,_estimate) && ReferenceEquals(owner,_scopedCursor)",retirement[cancel..]);
         Assert.Contains("return settled;",retirement[cancel..]);
         var companyBoundary=retirement[guard..cancel];
+        Assert.Contains("internal bool TryRetireHiddenMaterialsPrewarmForDocumentDeparture",companyBoundary);
+        Assert.Contains("!CanRetireHiddenMaterialsPrewarm(connection,nonce)",companyBoundary);
         Assert.Contains("CompanyId:null or >0",before);
         Assert.DoesNotContain("_scopedEstimateIdentity is not",before); // prior company-null route unchanged
         Assert.Contains("_doc.CompanyId is long company",companyBoundary);
