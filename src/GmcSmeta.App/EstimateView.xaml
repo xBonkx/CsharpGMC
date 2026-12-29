@@ -108,6 +108,7 @@
                     <Button x:Name="MoreActionsButton" Style="{StaticResource PythonToolbarButton}" Content="Действия" ContentTemplate="{StaticResource IconLabelMore}" Click="MoreActions_Click"
                             ToolTip="Всё, что делается с документом целиком" Margin="{StaticResource LayoutHeaderActionGap}" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
                     <Button x:Name="ExportButton" Style="{StaticResource PythonToolbarPrimary}" Content="Сохранить в Excel / PDF" ContentTemplate="{StaticResource IconLabelDownload}"
+                            local:ResponsiveToolbarPanel.KeepInputColor="True"
                             ToolTip="Выгрузка сметы в Excel и PDF (Ctrl+E)" MinHeight="{StaticResource LayoutHeaderActionMinHeight}" VerticalAlignment="Center"/>
                 </WrapPanel>
         </local:ResponsiveToolbarPanel>

@@ -712,7 +712,7 @@ R44.22 · Для разной длины EstimateView.ExcelReplace → SqlEstima
 <a id="kp-input-2812"></a>
 ### 28.12.2026 · Ввод в смете КП
 В EstimateView.Header.cs метод RenderSmrHint используется и для подтверждённого документа, и из PublishCellMoneyTotals. При предварительном расчёте не обходить все строки для подсчёта пустых цен. Временное ожидание скрывает прежнюю подсказку с сохранением её места. Не включать скрытую строку только ради статуса. FormatEstimateMoneyLabels сохраняет состав подписей и скрывает проверку источника до подтверждения.
-Для экспорта и этапа KeepInputColor меняет только оформление через ResponsiveToolbarPanel.KeepInputColor и два шаблона ActionStyles.xaml. KpExportMenuCurrent и CanOpenKpPhase по-прежнему проверяют доступность. Проверки App.Checks --estimate-money-labels-check и --scoped-smr-mode-footer-check на изолированном рабочем столе прошли, включая высоту при нулевой СМР и фон обеих заблокированных кнопок.
+Для кнопки этапа KeepInputColor сохраняет обычный фон на время ввода. У «Сохранить в Excel / PDF» свойство ResponsiveToolbarPanel.KeepInputColor постоянно включено в EstimateView.xaml по [указанию от 29.12](S1_INPUT_BURST.md#phase-024). Оба варианта меняют только оформление. KpExportMenuCurrent и CanOpenKpPhase по-прежнему проверяют доступность.
 
 <a id="waiting-input-2812"></a>
 ### 28.12.2026 · Печать в соседнем столбце во время сверки

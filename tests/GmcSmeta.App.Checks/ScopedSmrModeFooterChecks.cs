@@ -159,18 +159,22 @@ internal static class ScopedSmrModeFooterChecks
                 Control<TextBlock>(h,"SmrHintText").Visibility==Visibility.Collapsed,
                 "Zero SMR must not add a preview line.");
             h.Set("_pendingWrites",1);
-            foreach(var (name,part) in new[]{("ExportButton","PrimaryChrome"),("PhaseButton","ButtonBorder")})
-            {
-                var button=Control<Button>(h,name);
-                button.ApplyTemplate();
-                button.IsEnabled=false;
-                Call(h,"KeepInputColor",button,false);
-                var border=(Border)button.Template.FindName(part,button);
-                Require(!button.IsEnabled && border.Background==button.Background,
-                    name+" must retain the normal brush while blocked.");
-                Call(h,"KeepInputColor",button,true);
-                Require(border.Background!=button.Background,name+" must restore ordinary disabled styling.");
-            }
+            var export=Control<Button>(h,"ExportButton");
+            export.ApplyTemplate();
+            export.IsEnabled=false;
+            var chrome=(Border)export.Template.FindName("PrimaryChrome",export);
+            Require(!export.IsEnabled && chrome.Background==export.Background,
+                "Blocked export must retain its primary background without a command requery.");
+
+            var phase=Control<Button>(h,"PhaseButton");
+            phase.ApplyTemplate();
+            phase.IsEnabled=false;
+            var border=(Border)phase.Template.FindName("ButtonBorder",phase);
+            Call(h,"KeepInputColor",phase,false);
+            Require(!phase.IsEnabled && border.Background==phase.Background,
+                "Phase must retain its normal brush while input is pending.");
+            Call(h,"KeepInputColor",phase,true);
+            Require(border.Background!=phase.Background,"Phase must restore ordinary disabled styling.");
         }
         finally {h.Set("_pendingWrites",0);h.FinishLinkedQuantityFixture();}
     }
