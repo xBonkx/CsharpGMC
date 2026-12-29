@@ -117,9 +117,10 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
-        if(Environment.GetEnvironmentVariable("GMC_MATERIALS_KP_THIRD_NOTE") is "1" or "pair" or "reject-b" or "unknown-b" or "reject-c")
+        if(Environment.GetEnvironmentVariable("GMC_MATERIALS_KP_THIRD_NOTE") is {} joinedNotes && joinedNotes is
+            ("1" or "pair" or "reject-b" or "unknown-b" or "reject-c" or "series" or "series-reject-b" or "series-unknown-b" or "series-reject-d"))
         {
-            Scenario(false,materialNoteKpSale:true,joinedReverseNotes:true);
+            Scenario(false,count:joinedNotes.StartsWith("series",StringComparison.Ordinal)?10:2,materialNoteKpSale:true,joinedReverseNotes:true);
             return;
         }
         if(Environment.GetEnvironmentVariable("GMC_MATERIALS_SAME_GROUP_OWN_READ") is "1" or "company-suppliers")
@@ -755,9 +756,9 @@ internal static class MaterialsScopedEnterChecks
                     bool Joined()=>burst.GetType().GetProperty("CrossNotesJoined",BindingFlags.NonPublic|BindingFlags.Instance)?.GetValue(burst) is true;
                     SqlEstimateIdentityCommand.IndependentRootInput.Prefix? Prefix(bool confirmed)=>
                         (SqlEstimateIdentityCommand.IndependentRootInput.Prefix?)prefixProof.Invoke(h.Page,[burst,h.Get("_scopedEstimateIdentity"),confirmed]);
-                    bool Candidate(bool confirmed)=>
+                    bool Candidate(bool confirmed,EditableEstimateRow? candidateRow=null)=>
                         (bool)typeof(EstimateView).GetMethod("IndependentRootCandidate",BindingFlags.NonPublic|BindingFlags.Instance)!
-                            .Invoke(h.Page,[burst,(long)c.Id,"note","estimate",confirmed])!;
+                            .Invoke(h.Page,[burst,(long)(candidateRow??c).Id,"note","estimate",confirmed])!;
                     var first=h.Submitted.Single();
                     h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"A/B actual note FIFO");
                     var commands=h.Submitted;
@@ -770,7 +771,8 @@ internal static class MaterialsScopedEnterChecks
                     Check(Joined() && Prefix(false) is {} prior && prior.Inputs.Select(x=>x.Command).SequenceEqual(commands) &&
                         !prior.ContainsPosition(c.Id) && Candidate(false),"expected an actual retained two-note prefix and disjoint C native candidate");
                     var mode=Environment.GetEnvironmentVariable("GMC_MATERIALS_KP_THIRD_NOTE");
-                    bool pairOnly=mode=="pair";
+                    bool pairOnly=mode=="pair",seriesMode=mode?.StartsWith("series",StringComparison.Ordinal)==true;
+                    int wanted=pairOnly?2:seriesMode?10:3;
                     var receipts=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)h.Get("_scopedCellReadbacks")!;
                     var aTarget=first.Intent.Changes[0].Target;var aReceipt=receipts[aTarget];
                     Check(ScopedEnterHarness.Begin(kp,a,column) is null && ScopedEnterHarness.Begin(kp,b,column) is null,
@@ -795,35 +797,75 @@ internal static class MaterialsScopedEnterChecks
                     try{Check(ScopedEnterHarness.Begin(kp,c,column) is null,"C borrowed a detached B note paint");}
                     finally{b.Note=textB;}
                     Check(h.Submitted.Length==2 && c.Note=="" && b.Note==textB,"negative C probes changed the accepted inputs");
-                    var thirdNoteBox=pairOnly?null:ScopedEnterHarness.Begin(kp,c,column);
-                    if(thirdNoteBox is not null)
+                    var tail=new List<(EditableEstimateRow Row,string Text)>();
+                    int? refusedSlot=null;
+                    for(int i=2;i<wanted;i++)
                     {
-                        thirdNoteBox.Text=textC;ScopedEnterHarness.Enter(kp);
-                        ScopedEnterHarness.Wait(()=>c.Note==textC,"third native note accepted into existing FIFO");
-                        var fourth=index.MountedPosition(roots[3].Id)!;
-                        Check(h.Submitted.Length==2 && ScopedEnterHarness.Begin(kp,fourth,column) is null,
-                            "third note escaped held B or opened an unreviewed fourth slot");
-                        if(mode is "reject-b" or "unknown-b")
+                        var nextRoot=index.MountedPosition(roots[i].Id)!;
+                        var desiredText=i==2?textC:"retained note "+(char)('A'+i);
+                        Check(nextRoot.Note=="" && Candidate(false,nextRoot),"distinct native note candidate not retained: "+i);
+                        if(seriesMode && i==3)
                         {
-                            h.FinishCrossTab(2,true,mode=="reject-b");
-                            Check(b.Note=="" && c.Note=="" && h.Submitted.Length==2,
-                                "B rejection/uncertainty left skipped C displayed or replayed");
-                            Console.WriteLine("PASS "+mode+"; skipped C rolled back; only A has local Undo");
-                            return;
+                            var latest=tail[^1];
+                            latest.Row.Note="detached latest paint";
+                            try{Check(ScopedEnterHarness.Begin(kp,nextRoot,column) is null,"next note borrowed stale latest paint");}
+                            finally{latest.Row.Note=latest.Text;}
+                            Check(ScopedEnterHarness.Begin(kp,a,column) is null && ScopedEnterHarness.Begin(kp,b,column) is null &&
+                                ScopedEnterHarness.Begin(kp,latest.Row,column) is null &&
+                                ScopedEnterHarness.Begin(kp,nextRoot,kp.Columns.Single(col=>col.SortMemberPath=="price")) is null,
+                                "joined note suffix admitted overlap or money");
                         }
-                    }
-                    else Check(c.Note=="" && b.Note==textB && h.Submitted.Length==2,"refusal changed B/C or dispatched an extra command");
-                    h.AckNext();
-                    if(thirdNoteBox is not null)
-                    {
-                        ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"third real native dispatch");
-                        Check(h.Submitted[2].Adapter is SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} &&
-                            Exact(h.Submitted[2],c.Id,"note",textC),"third command lost exact native preimage");
-                        if(mode=="reject-c")
+                        var nextNote=ScopedEnterHarness.Begin(kp,nextRoot,column);
+                        if(nextNote is null)
                         {
-                            h.FinishCrossTab(3,true,true);
-                            Check(c.Note=="" && b.Note==textB,"C rejection changed A/B or left rejected C painted");
-                            Console.WriteLine("PASS rejected C restores original; only A/B have local Undo");
+                            Check(nextRoot.Note=="" && b.Note==textB && h.Submitted.Length==2 &&
+                                tail.All(e=>e.Row.Note==e.Text),"refusal changed accepted values or dispatched a command");
+                            refusedSlot=i;break;
+                        }
+                        nextNote.Text=desiredText;ScopedEnterHarness.Enter(kp);
+                        ScopedEnterHarness.Wait(()=>nextRoot.Note==desiredText && Prefix(false)?.Inputs.Count==i+1,"native note accepted into existing FIFO");
+                        tail.Add((nextRoot,desiredText));
+                        Check(h.Submitted.Length==2 && Prefix(false) is {} queued && queued.Inputs.Select(x=>x.Position)
+                            .SequenceEqual(new long[]{a.Id,b.Id}.Concat(tail.Select(e=>(long)e.Row.Id))) &&
+                            Exact(queued.Inputs[^1].Command,nextRoot.Id,"note",desiredText),
+                            "suffix dispatched before B ACK or lost exact native membership");
+                    }
+                    if(seriesMode && refusedSlot is null)
+                    {
+                        foreach(var earlier in tail)
+                            Check(ScopedEnterHarness.Begin(kp,earlier.Row,column) is null,"overlap acquired an earlier suffix root");
+                        var unused=index.MountedPosition(roots[wanted].Id)!;
+                        var latest=tail[^1];
+                        latest.Row.Note="detached final paint";
+                        try{Check(ScopedEnterHarness.Begin(kp,unused,column) is null,"new note borrowed detached final suffix paint");}
+                        finally{latest.Row.Note=latest.Text;}
+                        receipts.Remove(aTarget);
+                        try{Check(ScopedEnterHarness.Begin(kp,unused,column) is null,"long suffix borrowed missing older A receipt");}
+                        finally{receipts.Add(aTarget,aReceipt);}
+                    }
+                    if(mode is "reject-b" or "unknown-b" or "series-reject-b" or "series-unknown-b")
+                    {
+                        Check(refusedSlot is null && tail.Count==wanted-2,"test must own every expected skipped note before rejecting B");
+                        h.FinishCrossTab(2,true,mode is "reject-b" or "series-reject-b");
+                        Check(b.Note=="" && tail.All(e=>e.Row.Note=="") && h.Submitted.Length==2,
+                            "B rejection/uncertainty left skipped notes displayed or replayed");
+                        Console.WriteLine("PASS "+mode+"; all "+tail.Count+" skipped notes rolled back; only A has local Undo");
+                        return;
+                    }
+                    h.AckNext();
+                    for(int i=0;i<tail.Count;i++)
+                    {
+                        var entry=tail[i];int dispatched=i+3;
+                        ScopedEnterHarness.Wait(()=>h.Submitted.Length==dispatched,"actual native suffix dispatch");
+                        Check(h.Submitted[dispatched-1].Adapter is SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} &&
+                            Exact(h.Submitted[dispatched-1],entry.Row.Id,"note",entry.Text),"suffix command lost exact native preimage");
+                        if(mode=="reject-c" && i==0 || mode=="series-reject-d" && i==1)
+                        {
+                            Check(refusedSlot is null && tail.Count==wanted-2,"test must own every expected suffix before rejection");
+                            h.FinishCrossTab(dispatched,true,true);
+                            Check(b.Note==textB && tail.Take(i).All(e=>e.Row.Note==e.Text) &&
+                                tail.Skip(i).All(e=>e.Row.Note==""),"rejected/skipped suffix changed confirmed prefix or left pending text");
+                            Console.WriteLine("PASS "+mode+" restores rejected+skipped originals; "+(dispatched-1)+" own Undo entries");
                             return;
                         }
                         h.AckNext();
@@ -844,7 +886,6 @@ internal static class MaterialsScopedEnterChecks
                         try{writer.CreateInverse(Guid.NewGuid(),step.Result,Guid.NewGuid());}catch(InvalidOperationException){refused=true;}
                         Check(refused,"foreign session acquired local note Undo");
                     }
-                    Check(pairOnly || thirdNoteBox is not null,"RED legitimate distinct KP note C refused by joined reverse note fence");
                     var noteRead=typeof(EstimateView).GetMethod("CaptureCellReadback",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,null);
                     Check(noteRead is not null && noteRead.GetType().GetProperty("Writes",BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance)!
                         .GetValue(noteRead) is (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] writes &&
@@ -871,13 +912,14 @@ internal static class MaterialsScopedEnterChecks
                     foreach(var step in history.Skip(1))
                     {
                         var writer=(SqlSchema32NoteCommand)step.Command.Adapter;var receipt=step.Result.Receipt!;
-                        var id=receipt.Changes[0].Target.Id;var root=roots.Single(r=>r.Id==id);var desired=id==b.Id?textB:textC;
+                        var id=receipt.Changes[0].Target.Id;var root=roots.Single(r=>r.Id==id);var desired=id==b.Id?textB:tail.Single(e=>e.Row.Id==id).Text;
                         Check(writer.MatchesEstimateTextReadback(receipt,Terminal(root,"note",desired)) &&
                             !writer.MatchesEstimateTextReadback(receipt,Terminal(root,"note","wrong")),"native estimate note reader lost exact terminal value");
                     }
                     _=h.HoldConfirmedReadback();
-                    Console.WriteLine("PASS Materials A -> KP B"+(pairOnly?"":" -> independent KP C")+
-                        "; actual FIFO and terminal native proof, own Undo, stale/peer/missing receipt/overlap refusals");
+                    Console.WriteLine("PASS actual "+history.Count+" note tickets, terminal native proof and own Undo; stale/peer/missing receipt/overlap refusals");
+                    Check(refusedSlot is null && history.Count==wanted,"RED legitimate distinct KP note slot "+(refusedSlot+1)+" refused by joined reverse note fence");
+                    Console.WriteLine("PASS "+mode+"; "+wanted+" actual independent native notes");
                     return;
                 }
                 var sale=kp.Columns.Single(c=>c.SortMemberPath=="price");

@@ -612,6 +612,11 @@ public partial class EstimateView
 
     private static CrossNoteSeries? KpMaterialNoteSeries(ScopedCellBurst burst) => JoinedNoteSeries(burst,"estimate");
 
+    private static CrossNoteSeries? MaterialKpNoteSeries(ScopedCellBurst burst) =>
+        JoinedNoteSeries(burst,"materials") is {} pair && burst.Accepted.Skip(1).All(item=>
+            item is {Field:"note",Command.Adapter:SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}} &&
+            item.Command.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"note",Id:var id}}] && id==item.Id) ? pair:null;
+
     private SqlEstimateIdentityCommand.IndependentRootInput.Prefix? CurrentKpMaterialNotePrefix(ScopedCellBurst burst,bool confirmed=false) =>
         KpMaterialNoteSeries(burst) is {} pair?CurrentJoinedNotePrefix(burst,pair,confirmed):null;
 
@@ -622,15 +627,16 @@ public partial class EstimateView
         _saveError is null && _scopedQueue?.Blocked!=true && CurrentAcceptedRootProof(burst,pair.Origin.Identity,confirmed) is {} prefix &&
         ReferenceEquals(prefix.Inputs[0].Command,pair.Origin.Native.Command) && ReferenceEquals(prefix.Inputs[1],pair.Target) ? prefix:null;
 
-    // Materials A -> KP B may append one different native KP note while
-    // that exact destination visit still owns the two actual FIFO tickets.
+    // Materials A -> KP B may append distinct native KP notes while that
+    // exact destination visit still owns the complete actual FIFO prefix.
     // A changed visit, peer checkpoint, overlapping root or retired reader
     // cannot lend this admission to another field, source or editor.
     private SqlNoteWriteBaseline? CrossNoteEstimateEditor(ScopedCellBurst burst,EditableEstimateRow row,string? field)
     {
         if(field!="note" || !burst.Running || burst.SupersededOwnRead is not null ||
-            burst.Accepted is not [_,var last] || JoinedNoteSeries(burst,"materials") is not {} pair ||
-            pair.EstimateNoteVisit!=(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit) ||
+            burst.Accepted.Count>=SqlWriteQueueMode.MaxPendingCommands || MaterialKpNoteSeries(burst) is not {} pair)return null;
+        var last=burst.Accepted[^1];
+        if(pair.EstimateNoteVisit!=(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit) ||
             !OrdinaryMixedRootLane(burst,pair.Origin.Identity,"estimate") || !ScopedCellBurstCurrent(burst) ||
             (_scopedFeedCursor??burst.Cursor).IsSameCompletedCheckpoint(burst.Cursor)!=true ||
             _scopedMaterialsCursor?.IsSameCompletedCheckpoint(burst.Cursor)!=true ||
@@ -673,9 +679,7 @@ public partial class EstimateView
 
     private void WithdrawSkippedCrossNote(ScopedCellBurst burst,ScopedCellInput failed)
     {
-        if(KpMaterialNoteSeries(burst) is not null ||
-            JoinedNoteSeries(burst,"materials") is not null && burst.Accepted is [_,_,
-                {Field:"note",Command.Adapter:SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}}])
+        if(KpMaterialNoteSeries(burst) is not null || burst.Accepted.Count>2 && MaterialKpNoteSeries(burst) is not null)
         {
             // A confirmed isolated rollback may still let a disjoint queued
             // edit drain. Withdraw only an exact already rejected suffix,
