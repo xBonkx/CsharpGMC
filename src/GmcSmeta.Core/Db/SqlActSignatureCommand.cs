@@ -184,7 +184,9 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     private static SqlServerKsContractScope.Scope ReadLinkedSignatureLegal(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal header,CancellationToken token=default,SqlKsReadModel? readModel=null)
     {
-        if(header.ExtraFinancialStorageDigest is null)
+        // A completed three-key read can be empty (null digest). Only a missing
+        // snapshot means we have no evidence about the linked financial keys.
+        if(header.ExtraFinancialStorageValues is null)
             throw new SqlWriteDependencyException("Нет точных связанных финансовых данных КС-3.");
         var scope=SqlServerKsContractScope.Read(conn,header.Identity.ContractId,32,token,tx,requireOverview:true,readModel:readModel);
         if(scope.LegalAgreementId!=header.Identity.AgreementId || scope.Storage is null ||

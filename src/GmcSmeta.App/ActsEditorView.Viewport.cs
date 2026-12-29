@@ -68,8 +68,10 @@ public partial class ActsEditorView
 
     internal static OpeningActView PrepareOpeningActView(IReadOnlyList<KsRowVm> rows,
         SqlServerActs.ActSheetData sheet, string[] words, bool onlyAct, bool rest, bool restOutside,
-        SortDescription[] sort, CultureInfo culture, int budget, RowKey? savedTop, CancellationToken token = default)
+        SortDescription[] sort, CultureInfo? culture, int budget, RowKey? savedTop, CancellationToken token = default)
     {
+        // ActGrid.Items can report null before binding. Both WPF views require a non-null culture.
+        culture ??= CultureInfo.CurrentCulture;
         // The hierarchical membership pass already has the exact matched row
         // and its canonical ordinal. A sorted opening must not scan the full
         // canonical source again to collect or locate those same candidates.

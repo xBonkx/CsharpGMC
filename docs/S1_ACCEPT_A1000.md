@@ -3283,6 +3283,7 @@ See [A2057](S1_COMPLETED.md#s01-accept-a2057) and [A2058](S1_COMPLETED.md#s01-ac
 <a id="s01-accept-a1898"></a>
 
 - [ ] **A1898 КС-2: первое открытие при сохранённой сортировке и фильтре - CODE READY.** Общий BuildActRowFilter сразу сохраняет exact candidate references и canonical ordinals; не обходит весь список снова при сортировке. Controlled WPF 2601 строка: Name 14989→10090, Qty 14751→10405, Price 14932→10090 canonical visits. Exact page, anchor, cancellation, native WPF collection; SQL/физическое время отдельно.
+  - 29.12 · Регрессия 1.40.0 на b31753883. В ActsEditorView.Viewport.cs метод PrepareOpeningActView подставляет текущую культуру только при отсутствии культуры ActGrid. Первые строки и полный список используют одну культуру. В KsActGridOpeningChecks на 2601 строке воспроизведён ArgumentNullException до правки. После правки проверены фильтр с сортировкой и без неё, якорь, выбор строки и явно заданная культура. Release App.Checks без ошибок, 66 адресных тестов Core прошли. Отдельная причина отказа удаления разобрана в [R08.21](S1_ACCEPT_500.md#r08-21-empty-keys).
 
 <a id="s01-accept-a1899"></a>
 
