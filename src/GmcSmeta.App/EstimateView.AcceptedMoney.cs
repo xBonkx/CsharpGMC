@@ -1534,18 +1534,27 @@ public partial class EstimateView
                 var rawCommands=raw is not null && Same(raw.Value.Cursor) ? burst.Accepted.ToLookup(a=>a.Id,a=>a.Command) : null;
                 var prepared = await Task.Run(() =>
                 {
-                    if (delta.Materials(data, token) is not { } next) return null;
+                    var commands=rawCommands?.Where(g=>g.Any(c=>c.Intent.Changes.Any(change=>change.Target.Field is "qty" or "price"))).ToArray();
+                    AcceptedMoneyImage.MaterialRows? selected=null;
+                    if ((commands is {Length:>0} ? delta.Materials(data,token,out selected) : delta.Materials(data,token)) is not { } next) return null;
                     Func<CostMaterialsPosition,OrdinarySaleEvidence?>? originalSales=null;
                     Func<CostMaterialsPosition,OrdinarySaleForecast?>? projectedSales=null;
-                    if(raw is {} held && rawCommands is not null)
+                    if(raw is {} held && commands is not null)
                     {
-                        var commands=rawCommands.Where(g=>g.Any(c=>c.Intent.Changes.Any(change=>change.Target.Field is "qty" or "price"))).ToArray();
                         var forecasts=new Dictionary<CostMaterialsPosition,OrdinarySaleForecast>(ReferenceEqualityComparer.Instance);
                         foreach(var group in commands)
                         {
                             token.ThrowIfCancellationRequested();
-                            if(!CostRowPreview.TryGetUniqueById(data.Positions,group.Key,p=>p.Id,out var original) || original is null ||
-                                !CostRowPreview.TryGetUniqueById(next.Positions,group.Key,p=>p.Id,out var projected) || projected is null)return null;
+                            // Direct projection already proved each unique old/new row. Composed
+                            // images or untouched IDs keep the exact native lookup fallback.
+                            var original=selected?.Before.GetValueOrDefault(group.Key);
+                            var projected=selected?.After.GetValueOrDefault(group.Key);
+                            if(original is null || projected is null)
+                            {
+                                if(!CostRowPreview.TryGetUniqueById(data.Positions,group.Key,MaterialsProjection.PreviewRowId,out original,token) ||
+                                    !CostRowPreview.TryGetUniqueById(next.Positions,group.Key,MaterialsProjection.PreviewRowId,out projected,token))return null;
+                            }
+                            if(original is null || projected is null)return null;
                             if(held.Publication.For(data,held.Cursor,original) is null)continue;
                             if(held.Publication.Forecast(data,held.Cursor,original,group.ToArray()) is not {} forecast ||
                                 projected.SystemId!=original.SystemId || projected.Qty!=Money.FromDouble(forecast.NativeQty) ||

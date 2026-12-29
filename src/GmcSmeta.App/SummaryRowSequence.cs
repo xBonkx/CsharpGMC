@@ -132,8 +132,16 @@ internal static class SummaryRowSequence
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < next.Count; i++)
         {
-            var key = Identity(current[i]);
-            if (key != Identity(next[i]) || !seen.Add(key)) return false;
+            var a = current[i];
+            var b = next[i];
+            var key = Identity(a);
+            // Equal raw identity inputs cannot produce different canonical keys.
+            // Keep canonical comparison for reordered members and other aliases.
+            var sameInputs = ReferenceEquals(a, b) ||
+                a.Kind == b.Kind && a.SystemId == b.SystemId && a.SupplierGroupKey == b.SupplierGroupKey &&
+                b.MemberIds is not null && a.MemberIds.AsSpan().SequenceEqual(b.MemberIds) &&
+                (a.MemberIds.Length != 0 || a.Name == b.Name);
+            if ((!sameInputs && key != Identity(b)) || !seen.Add(key)) return false;
         }
         return true;
     }
