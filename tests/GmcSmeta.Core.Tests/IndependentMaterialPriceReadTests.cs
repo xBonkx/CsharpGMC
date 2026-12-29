@@ -6,6 +6,41 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class IndependentMaterialPriceReadTests
 {
+    [Theory]
+    [InlineData(257)]
+    [InlineData(1024)]
+    public void CompanyPacketChangesOnlyTheKeySourceAndKeepsExactOrdinals(int count)
+    {
+        var sql=SqlPlainPositionRead.CompanyMaterialPricePacketSql();
+        Assert.Contains("OPENJSON(@palette)",sql);
+        Assert.Equal(SqlPlainPositionRead.IndependentMaterialPriceReadSql(true,true),
+            sql.Replace(SqlPlainPositionRead.EstimatePaletteJsonSource,
+                "(VALUES {{targets}}) requested(contract_id,position_id,ordinal)",StringComparison.Ordinal));
+        using var command=new SqlCommand();
+        var ids=Enumerable.Range(0,count).Select(i=>(20066L,long.MaxValue-i)).ToArray();
+        SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,ids);
+        Assert.Equal(20066L,command.Parameters["@contract"].Value);
+        using var json=System.Text.Json.JsonDocument.Parse((string)command.Parameters["@palette"].Value);
+        Assert.Equal(count,json.RootElement.GetArrayLength());
+        for(int i=0;i<count;i++)
+        {
+            Assert.Equal(i,json.RootElement[i].GetProperty("ordinal").GetInt32());
+            Assert.Equal(ids[i].Item2,json.RootElement[i].GetProperty("position_id").GetInt64());
+        }
+    }
+
+    [Fact]
+    public void CompanyPacketRejectsUnboundedMixedOrRepeatedKeysBeforeBinding()
+    {
+        using var command=new SqlCommand();
+        var keys=Enumerable.Range(1,1025).Select(i=>(20066L,(long)i)).ToArray();
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,keys[..256]));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,keys));
+        foreach(var bad in new[]{keys[0],(20067L,257L),(20066L,0L)})
+            Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,keys[..256].Append(bad).ToArray()));
+        Assert.Empty(command.Parameters);
+    }
+
     [Fact]
     public void CompanyMapKeepsExactOriginalOwnerAndNativeColumnOrder()
     {

@@ -458,7 +458,8 @@ public partial class EstimateView
                 else missing.Add((owner.ContractId,row.Id));
             }
             var budget=new SqlFeedProjectionBudget();
-            foreach(var chunk in missing.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            int packetSize=numericOwner is null ? SqlNoteWriteBaseline.MaxRefreshPositions : SqlPlainPositionRead.EstimatePaletteLargePacket;
+            foreach(var chunk in missing.Chunk(packetSize))
                 foreach(var native in SqlPlainPositionRead.ReadIndependentMaterialPrices(conn,tx,chunk,budget,token,numericOwner))
                     Add(byId[native.PositionId],native);
             foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);

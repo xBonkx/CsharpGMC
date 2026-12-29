@@ -214,7 +214,7 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("checkpoint.MatchesDisplayFloor(held.Cursor,held.Kinds)",feed);
         Assert.Contains("articles?.LegalOwner==held.Identity && held.Identity.ContractId==contract",feed);
         Assert.Contains("common.Graph is {HasOtherContract:false} paletteGraph && paletteGraph.OwnerId==contract",feed);
-        Assert.Contains("stageGroupHint.IsPhysicalStage,reusePalette,common.Graph)",feed);
+        Assert.Contains("stageGroupHint.IsPhysicalStage,reusePalette,common.Graph,companyRootExclusion)",feed);
         // Existing poll/readback routes never pass a palette loan; the separate composed-plan operand carries no palette.
         Assert.Contains("companyFirstHint:companyFirstHint,derivedParent:derivedParent) : null",feed);
         Assert.DoesNotContain("MaterialsPaletteLoan",Source("EstimateView.ScopedMaterialsAckReadback.cs"));
@@ -242,7 +242,8 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("ChargeBorrowedPaletteColor(budget,original)",read);
         Assert.Contains("originals.TryAdd(row.Id,original)",read);
         Assert.Contains("else unresolved.Add(row.Id)",read);
-        Assert.Contains("unresolved.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)",read);
+        Assert.Contains("unresolved.Select(id => ((long)contract, id)).ToArray(), missingNotes, budget, token",read);
+        Assert.Contains("company, cursor.ProtocolEpoch, materialsPalette:true",read);
         Assert.Contains("SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,",read);
         Assert.Equal(1,read.Split("ReadSchema32EstimateColors").Length-1);
         Assert.Contains("new(cursor, originals)",read);

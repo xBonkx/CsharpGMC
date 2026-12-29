@@ -16,6 +16,9 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _summaryFeedObserved;
     private IReadOnlySet<string>? _summaryFeedKinds;
     private DispatcherTimer? _scopedEstimatePollTimer;
+    private long _nextIdleFeedCheck;
+    private long _fastFeedChecksUntil;
+    private (string Mode, long? Version)? _lastFeedDisplay;
     private CancellationTokenSource? _scopedEstimatePollCancellation;
     private TaskCompletionSource? _scopedEstimatePollDrained;
     private FrameworkElement? _scopedEstimatePollOwner;
@@ -87,10 +90,15 @@ public partial class EstimateView
     {
         _scopedEstimatePollTimer?.Stop();
         _scopedEstimatePollCancellation?.Cancel();
+        _nextIdleFeedCheck = _fastFeedChecksUntil = 0;
+        _lastFeedDisplay = null;
     }
 
     private void BeginScopedEstimatePoll(FrameworkElement owner, CancellationTokenSource cancellation)
     {
+        // Only a reader that actually started spends the idle interval.
+        // A tick refused by an editor or a pending write stays due.
+        _nextIdleFeedCheck = Environment.TickCount64 + 10_000;
         _scopedEstimatePollOwner = owner;
         _scopedEstimatePollDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _scopedEstimatePollCancellation = cancellation;
@@ -180,6 +188,29 @@ public partial class EstimateView
     private async void PollScopedEstimateAsync(object? sender, EventArgs e)
     {
         if (_scopedEstimatePollCancellation is not null) return;
+        if (Window.GetWindow(this) is not { IsActive: true })
+        {
+            _lastFeedDisplay = null;
+            return;
+        }
+        // Check more often just after opening, returning to a tab or
+        // displaying a new version. Advancing only the journal watermark
+        // must not keep an unchanged page polling every two seconds.
+        var displayedCursor = _visibleEstimateMode switch
+        {
+            "summary" => _scopedSummaryCursor,
+            "materials" => _scopedMaterialsCursor,
+            "totals" => _totalsPublishedCursor,
+            _ => _scopedCursor
+        };
+        var now = Environment.TickCount64;
+        var display = (_visibleEstimateMode, displayedCursor?.Version);
+        if (_lastFeedDisplay != display)
+        {
+            _fastFeedChecksUntil = now + 6_000;
+            _lastFeedDisplay = display;
+        }
+        if (now >= _fastFeedChecksUntil && now < _nextIdleFeedCheck) return;
         if (_visibleEstimateMode == "summary")
         {
             await PollScopedSummaryAsync();

@@ -84,7 +84,7 @@ public partial class EstimateView
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             PlanLeaf = planLeaf,
             CellsRootBudgetExceeded = cells is null && rootBudgetExceeded,
-            Palette = noPaletteCompany ? null : ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage,reusePalette,common.Graph),
+            Palette = noPaletteCompany ? null : ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage,reusePalette,common.Graph,companyRootExclusion),
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)
         };
