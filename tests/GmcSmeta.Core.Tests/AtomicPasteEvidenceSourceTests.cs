@@ -38,6 +38,10 @@ public sealed class AtomicPasteEvidenceSourceTests
         Assert.Contains("!ReferenceEquals(EstimateGrid.CurrentItem, current)", paste);
         Assert.Contains("Field(EstimateGrid.CurrentColumn) != field", paste);
         Assert.Contains(".SequenceEqual(targets, ReferenceEqualityComparer.Instance)", paste);
+        Assert.Contains("IReadOnlyList<EditableEstimateRow> ordered && source is IList<EditableEstimateRow> indexed", paste);
+        Assert.Contains("ReferenceEquals(EstimateGrid.ItemsSource, source) && ordered.Count == count ? planned", paste);
+        Assert.Contains("(source as IEnumerable<EditableEstimateRow>)?.ToList() ?? _rows", paste);
+        Assert.Contains("PlanCurrentTargets().SequenceEqual(targets, ReferenceEqualityComparer.Instance)", paste);
         var confirm = paste.IndexOf("MessageBox.Show", StringComparison.Ordinal);
         var guard = paste.IndexOf("scopedNonce != _scopedReadNonce || !OwnerCurrent()", StringComparison.Ordinal);
         var scopedDispatch = paste.IndexOf("PrepareScopedNumeric(field, inputs, scopedOriginals!, scopedNonce!, session)", StringComparison.Ordinal);

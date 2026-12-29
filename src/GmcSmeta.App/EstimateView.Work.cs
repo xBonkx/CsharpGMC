@@ -100,8 +100,23 @@ public partial class EstimateView
             SetStatus($"За раз можно вставить не более {limit} чисел. Весь пакет отклонён.", true);
             return;
         }
-        var visible = (EstimateGrid.ItemsSource as IEnumerable<EditableEstimateRow>)?.ToList() ?? _rows;
-        var targets = PlanNumericPasteTargets(visible, visible.IndexOf(current), field, values.Count);
+        IReadOnlyList<EditableEstimateRow> PlanCurrentTargets()
+        {
+            var source = EstimateGrid.ItemsSource;
+            // Standard grid lists have pure indexed reads. Capture only the bounded plan,
+            // never hold the mutable ItemsSource across confirmation or SQL preparation.
+            if (source is IReadOnlyList<EditableEstimateRow> ordered && source is IList<EditableEstimateRow> indexed &&
+                (source is EstimateGridRowUpdates.BatchRows<EditableEstimateRow> || source.GetType() == typeof(List<EditableEstimateRow>) ||
+                    source.GetType() == typeof(System.Collections.ObjectModel.ObservableCollection<EditableEstimateRow>)))
+            {
+                int count = ordered.Count;
+                var planned = PlanNumericPasteTargets(ordered, indexed.IndexOf(current), field, values.Count);
+                return ReferenceEquals(EstimateGrid.ItemsSource, source) && ordered.Count == count ? planned : [];
+            }
+            var rows = (source as IEnumerable<EditableEstimateRow>)?.ToList() ?? _rows;
+            return PlanNumericPasteTargets(rows, rows.IndexOf(current), field, values.Count);
+        }
+        var targets = PlanCurrentTargets();
         if (targets.Count != values.Count)
         {
             SetStatus($"В буфере {values.Count} чисел, а от выбранной строки доступно только " +
@@ -120,9 +135,7 @@ public partial class EstimateView
             if (!anchor.IsValid || !EstimateGrid.CurrentCell.Equals(anchor) ||
                 !ReferenceEquals(EstimateGrid.CurrentItem, current) ||
                 Field(EstimateGrid.CurrentColumn) != field) return false;
-            var rows = (EstimateGrid.ItemsSource as IEnumerable<EditableEstimateRow>)?.ToList() ?? _rows;
-            return PlanNumericPasteTargets(rows, rows.IndexOf(current), field, values.Count)
-                .SequenceEqual(targets, ReferenceEqualityComparer.Instance);
+            return PlanCurrentTargets().SequenceEqual(targets, ReferenceEqualityComparer.Instance);
         }
         var edits = targets.Select((row, index) =>
             new NumericPasteEdit(row.Id, values[index])).ToArray();

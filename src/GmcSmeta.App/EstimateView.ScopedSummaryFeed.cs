@@ -199,12 +199,20 @@ public partial class EstimateView
             ? plainProbe?.ForSupplierWork(conn,tx,contract,supplierTargets,suppliers,keys.Length) : null;
         // Only fields actually editable on this tab. The same Snapshot
         // supplies exact native values, including NULL, and the financial view.
+        // Both plain root probes require c.company_id IS NULL. A complete unchanged
+        // native company owner disproves them; keep the supplier path independent.
+        var companyPlainImpossible = !locked && document.Kind=="kp" && supplierTargets.Length==0 &&
+            companyMetadataOwner is {} companyHint && retainedFinancial is {Original:{Identity:var warmPlainOwner,
+                Graph:{HasCompleteNativeSnapshot:true,HasOtherContract:false,HasLinkedWarmTerms:false}}} &&
+            SqlNoteWriteBaseline.IsIndependentNumericOwner(warmPlainOwner) &&
+            companyHint.ObjectId==warmPlainOwner.ObjectId && companyHint.CompanyId==warmPlainOwner.CompanyId &&
+            SqlFinancialGraphOriginal.MatchesWarmNativeSummary(retainedFinancial,nonce,contract,checkpoint);
         var stagedNumbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
             ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
                 summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => borrowedNegatives is null ? row.Id :
                     SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(row, borrowedNegatives)),
                 locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind,
-                supplierTargets, supplierRaw, keys.Length, out openedSupplier)
+                supplierTargets, supplierRaw, keys.Length, out openedSupplier,nativePlainOwnerIneligible:companyPlainImpossible)
             : null;
         var workProjectionAdmitted=stagedNumbers is not null;
         if(supplierTargets.Length!=0)
@@ -514,7 +522,7 @@ public partial class EstimateView
         SqlServerCostSummary.PlainProbeExclusions? plainProbe, string documentKind,
         IReadOnlyList<(long ContractId,long PositionId)> supplierTargets,
         IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,int noFactCount,
-        out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier)
+        out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier,bool nativePlainOwnerIneligible=false)
     {
         openedSupplier=null;
         var ids = candidates.Distinct().Take(EstimateDragPlan.MaxPositions + 1).ToArray();
@@ -529,7 +537,7 @@ public partial class EstimateView
         try
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
-            if (ids.Length == 0) return numbers; // no material-plain roots; independent work may still be present
+            if (ids.Length == 0 || nativePlainOwnerIneligible) return numbers; // no material-plain roots; independent work may still be present
             // Keep the original cap/ID validation, manifest and nonce checks above,
             // even when ALL native candidates were already proved ineligible.
             ids = plainProbe?.Remaining(ids, documentKind) ?? ids;
