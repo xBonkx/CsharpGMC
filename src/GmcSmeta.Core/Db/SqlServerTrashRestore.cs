@@ -151,6 +151,26 @@ public static partial class SqlServerTrash
             return (List(conn, ct, tx, fullId, includeStandalone), cursor);
         }, token);
 
+    // These are display classification flags, not restore authorization.
+    // Parse each retained native payload once for the four top-level marker
+    // existence tests. MAX over the key predicate preserves duplicates and
+    // key/value presence (including JSON null); empty/invalid payloads remain
+    // false via the original checked_data expression and outer CASE tests.
+    // The protected object marker intentionally retains its original
+    // collation-only comparison (no additional DATALENGTH constraint).
+    internal static string ScopedTrashMarkerFlagsSql => $$"""
+        CROSS APPLY (
+            SELECT MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'empty_legal_dop'
+                    AND DATALENGTH(marker.[key])=DATALENGTH(N'empty_legal_dop') THEN 1 ELSE 0 END) AS paired_dop,
+                MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'{{TrashRestoreSafety.ProcurementKpMarker}}'
+                    AND DATALENGTH(marker.[key])=DATALENGTH(N'{{TrashRestoreSafety.ProcurementKpMarker}}') THEN 1 ELSE 0 END) AS procurement_kp,
+                MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'{{TrashRestoreSafety.LegacyAreaKpMarker}}'
+                    AND DATALENGTH(marker.[key])=DATALENGTH(N'{{TrashRestoreSafety.LegacyAreaKpMarker}}') THEN 1 ELSE 0 END) AS legacy_area_kp,
+                MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'{{EmptyObjectMarker}}' THEN 1 ELSE 0 END) AS protected_object
+            FROM OPENJSON(checked_data.payload) marker
+        ) marker_flags
+        """ + " ";
+
     private static IReadOnlyList<TrashEntry> List(SqlConnection conn, CancellationToken token = default,
         SqlTransaction? tx = null, long? fullId = null, bool includeStandalone = false)
     {
@@ -159,10 +179,7 @@ public static partial class SqlServerTrash
         using var cmd = new SqlCommand(
             "SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by" +
             (scoped ? """
-                ,stage.parent_id,CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(
-                    SELECT 1 FROM OPENJSON(checked_data.payload) marker
-                    WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'empty_legal_dop'
-                    AND DATALENGTH(marker.[key])=DATALENGTH(N'empty_legal_dop')) THEN 1 ELSE 0 END)
+                ,stage.parent_id,CONVERT(bit,CASE WHEN kind=N'contract' AND marker_flags.paired_dop=1 THEN 1 ELSE 0 END)
                 ,CONVERT(bit,CASE WHEN kind=N'contract' AND stage.parent_id>0 AND [rows]>=0
                     AND JSON_VALUE(checked_data.payload,'$.contracts[0].form') IN(N'',N'kp')
                     AND JSON_VALUE(checked_data.payload,'$.contracts[0].smr_mode')=N'sum'
@@ -173,17 +190,13 @@ public static partial class SqlServerTrash
                             COLLATE Latin1_General_100_BIN2=N':trash:'+CONVERT(nvarchar(32),t.id)) THEN 1 ELSE 0 END)
                 """ + ",CONVERT(bit,CASE WHEN JSON_VALUE(checked_data.payload,'$." + TrashRestoreSafety.EmptyRestMarker +
                 "') IS NOT NULL THEN 1 ELSE 0 END)" +
-                ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
-                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.ProcurementKpMarker+"' " +
-                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.ProcurementKpMarker+"')) THEN 1 ELSE 0 END)" +
-                ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
-                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.LegacyAreaKpMarker+"' " +
-                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.LegacyAreaKpMarker+"')) THEN 1 ELSE 0 END)" +
-                ",CONVERT(bit,CASE WHEN kind=N'object' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
-                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+EmptyObjectMarker+"') THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
+                ",CONVERT(bit,CASE WHEN kind=N'contract' AND marker_flags.procurement_kp=1 THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'contract' AND marker_flags.legacy_area_kp=1 THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'object' AND marker_flags.protected_object=1 THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
+                """ + " " + ScopedTrashMarkerFlagsSql + """
                 WHERE (kind=N'contract' AND stage.parent_id>0 AND (@full=0 OR stage.parent_id=@full))
                 """ + (includeStandalone ? " OR (kind IN(N'object',N'contract') AND stage.parent_id IS NULL) " : " ") : "") +
             "ORDER BY deleted_at DESC, id DESC", conn, tx);
