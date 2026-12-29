@@ -1025,6 +1025,7 @@ public partial class EstimateView
             {
                 try
                 {
+                    using var restoreNavigationTiming=pending is {Adapter:SqlStandaloneTrashRestoreCommand}?StartupTrace.LiveMeasure("live_ui_trash_restore_navigation_read"):null;
                     trashNavigation = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)restored.ObjectId),
                         restored.DocumentId is long id ? checked((int)id) : null, cursor, ct);
                 }
@@ -2634,6 +2635,8 @@ public partial class EstimateView
                 return;
             }
         }
+        using (prepared.Adapter is SqlStandaloneTrashRestoreCommand restore && !restore.AffectsLiveContract(_contractId)
+            ? StartupTrace.LiveMeasure("live_ui_trash_restore_anchor_reload") : null)
         using (trace?.Phase("identity_qty_readback"))
             await ReloadDocumentAsync();
         trace?.Sample(_scopedConfirmedReadback is null && !_saveAwaitingReadback ? "identity_qty_readback_idle" : "identity_qty_readback_pending");
