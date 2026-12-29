@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 29.12 — [Ускорено чтение больших групповых цен](docs/S1_INPUT_WAVE_20261229.md#postrelease-company-group-price-direct): 21 native пара 3116→468 мс, 72/72 actual WPF; doc27 group phase 303→59 мс, общий UI отдельно.
+
 - 29.12 — [Ускорен cold Summary СМР missing-work](docs/S1_INPUT_WAVE_20261229.md#postrelease-company-missing-work-json): 9 native пар 6101→523 мс, 36/36 live, doc27 ~1.23→0.66 с; group prices и rapid-input/F5 отдельно.
 
 - 29.12 — [Живые 72 переключения вкладок + диагностика cold Сводной](docs/S1_INPUT_WAVE_20261229.md#postrelease-real-tab-latency): missing work до 603 мс, group prices до 276 мс; следующий узкий SQL маршрут. Native J12 неизменён; write/F5 отдельно.

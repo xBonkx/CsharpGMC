@@ -26,6 +26,17 @@ public sealed class IndependentMaterialPriceReadTests
         Assert.EndsWith("ORDER BY requested.ordinal;",sql.TrimEnd());
     }
 
+    [Fact]
+    public void CompanyDirectMaterialPacketChangesOnlyTransportOfTheExactOriginalPredicate()
+    {
+        var sql=SqlPlainPositionRead.CompanyMaterialPriceDirectPacketSql();
+        Assert.Contains("OPENJSON(@palette)",sql);
+        Assert.Equal(SqlPlainPositionRead.IndependentMaterialPriceReadSql(true,false),
+            sql.Replace("FROM "+SqlPlainPositionRead.EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",
+                "FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}}) JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal));
+        Assert.DoesNotContain("{{",sql);
+    }
+
     [Theory]
     [InlineData(257)]
     [InlineData(1024)]

@@ -991,6 +991,11 @@ internal static class SqlPlainPositionRead
         IndependentMaterialPriceReadSql(true,true).Replace(
             "(VALUES {{targets}}) requested(contract_id,position_id,ordinal)",EstimatePaletteJsonSource,StringComparison.Ordinal);
 
+    // Same exact predicates and result columns as the direct <=256-key
+    // original; evaluate JSON key transport independently of the global map.
+    internal static string CompanyMaterialPriceDirectPacketSql() => IndependentMaterialPriceReadSql(true,false)
+        .Replace(KeyedPositions,"FROM "+EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal);
+
     internal static void BindCompanyMaterialPricePacket(SqlCommand command,IReadOnlyList<(long ContractId,long PositionId)> targets)
     {
         if(targets.Count<=SqlNoteWriteBaseline.MaxRefreshPositions || targets.Count>EstimatePaletteLargePacket)
@@ -1015,7 +1020,7 @@ internal static class SqlPlainPositionRead
             if(numericOwner is null)
                 throw new ArgumentException("Expected a bounded set of unique company material prices.",nameof(targets));
             token.ThrowIfCancellationRequested();
-            using var command=new SqlCommand(CompanyMaterialPricePacketSql(),conn,tx);
+            using var command=new SqlCommand(CompanyMaterialPriceDirectPacketSql(),conn,tx);
             BindCompanyMaterialPricePacket(command,targets);
             BindCompanyWorkOwner(command,numericOwner);
             using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("company_material_prices_json_sql");
