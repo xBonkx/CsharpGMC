@@ -1068,7 +1068,16 @@ public partial class EstimateView
                     (pair.Slot.FinancialReservation is {} scalar ? ReferenceEquals(own.RootReservation,scalar) &&
                         ReferenceEquals(pair.Slot.FinancialBasis,mixedBasis) && pair.Input.Command.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} :
                         own.RootReservation is null && pair.Input.Command.Adapter is SqlPurchasePriceKeyCommand {IsCompanyMaterialGroupSparseReadback:true}));
-            if(financialRootDrafts && _scopedCellBurst is {} root && (exactMixedGroupOrder || root.FinancialRootBasis is not null &&
+            bool OwnCompanySupplierPair(ScopedCellBurst root,SummaryMoneyDraft draft) =>
+                root.FinancialReservations is [var number] && root.Accepted is [_,var next] &&
+                CompanyFirstSupplierPairMoneyCurrent(root,number,next) && ScopedCellBurstCurrent(root,"summary") &&
+                draft is {Complete:true,Text:false} && ReferenceEquals(draft.RootReservation,number) &&
+                ReferenceEquals(draft.DisplayWriter,next.Command) && ReferenceEquals(draft.Inputs,next.Command.Intent.Changes) &&
+                ReferenceEquals(_summaryMoneyDrafts.GetValueOrDefault(next.Command.Intent.OperationId),draft);
+            var companySupplierRoot=financialRootDrafts && drafts is [var priceDraft] && _scopedCellBurst is {} pair &&
+                OwnCompanySupplierPair(pair,priceDraft)?pair:null;
+            if(companySupplierRoot is not null)exactFinancialOrder=true;
+            else if(financialRootDrafts && _scopedCellBurst is {} root && (exactMixedGroupOrder || root.FinancialRootBasis is not null &&
                 root.Accepted.Count==drafts.Length && root.Accepted.All(a=>
                     _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) &&
                     own.RootReservation is not null && ReferenceEquals(own.Inputs,a.Command.Intent.Changes))))
@@ -1088,7 +1097,8 @@ public partial class EstimateView
                 group.Accepted.Count!=drafts.Length || group.Accepted.Any(a=>
                     !_summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) ||
                     !ReferenceEquals(own.DisplayWriter,a.Command) || !ReferenceEquals(own.Inputs,a.Command.Intent.Changes)));
-            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival() || incompleteGroup ||
+            var incompleteCompanySupplier=financialRootDrafts && _scopedCellBurst is {CompanyFirstMaterial:not null} && companySupplierRoot is null;
+            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival() || incompleteGroup || incompleteCompanySupplier ||
                 financialRootDrafts && drafts.Any(d=>!d.FixedDocument) && !exactFinancialOrder;
             if (discardPrevious || cannotProject)
             {
@@ -1184,6 +1194,8 @@ public partial class EstimateView
                 // Exact groups already own the complete native FIFO above.
                 // Only other routes need the generic root/formula prefix check.
                 series=PendingRootMoneySeries("summary",contractDrafts.Select(d=>d.Inputs!).ToArray(),out seriesCurrent,out _);
+            if(companySupplierRoot is {} supplierRoot && drafts is [var pairPrice])
+                seriesCurrent=()=>OwnCompanySupplierPair(supplierRoot,pairPrice);
             bool heldMissing=options.MissingOnly && _scopedCellBurst is {SummaryGroupLane:{ } heldLane} &&
                 heldLane.Reservations.Any(r=>r.SummaryMissingMayChange) && groupWorkDrafts.Length!=0 &&
                 groupWorkDrafts.Length==singles.Length && combined.Length==0;
@@ -1345,7 +1357,8 @@ public partial class EstimateView
                     if(Owns())StartupTrace.LiveMark("live_ui_summary_group_collapsed_sparse_projection");
                     return;
                 }
-                if (computed.View is null || arrival is not null && (computed.Contract is null || !ExactArrival()) || computed.Contract is not null && (!SameContractBasis() || !seriesCurrent()))
+                if (computed.View is null || companySupplierRoot is not null && !seriesCurrent() ||
+                    arrival is not null && (computed.Contract is null || !ExactArrival()) || computed.Contract is not null && (!SameContractBasis() || !seriesCurrent()))
                 {
                     RestoreFrame(retryOnIdle: true, afterIdle);
                     return;

@@ -395,3 +395,11 @@ CODE READY: exact confirmed КП copy/payload/nav опубликованы бе�
 ## 29.12 · После 1.40, проход 5
 
 CODE READY: exact company owner >0 + same complete native unlinked Summary checkpoint (no supplier targets) не отправляет SQL с обязательным company_id IS NULL; original cap/IDs/schema/nonce и все действительные company/supplier roles/fallback сохранены. Экономия по маршруту 1 whole-owner либо ceil(IDs/256) пустых пакетов; live RPC отдельно. PasteNumbers использует standard indexed live source only in synchronous bounded plan, exact anchor/count/refs и повторные проверки после confirmation/prepare/admission; fallback ToList сохранён, 384 model cases. DocumentColumnFit stable grow-only uses copy of validated header minima (51 240 model cases), cold/manual/DPI guards unchanged. Код +33/−11, App Release 200 предупреждений, 0 ошибок, Core 92/92. №17 color-specific exclusive routes не изменяли, exact color-only proof для отмены width invalidation отсутствует. Copy/Undo live QA требует отдельного synthetic fixture; existing hard-coded disposable targets не подтверждены на ПК, parity и production не использовать. KPI supplier #21 remains separate. Рабочая БД, лаунчер и релиз 1.40 неизменны.
+
+<a id="postrelease-opt-6"></a>
+
+## 29.12 — после 1.40, проход 6
+
+CODE READY, #21: точный известный поставщик в обычной физической строке Сводной с организацией, затем независимая цена другой строки. Переиспользованы company-first Materials writer, общий FIFO, проверка источника и две собственные квитанции/Undo; отдельной очереди нет. Группы, связанные документы, новое имя, факт и живая SQL-приёмка не закрыты. Код +115/−24, тесты +37/−1; App Release 179 предупреждений, 0 ошибок; адресные Core 39/39, изолированная модель 13/13, source RED/GREEN 12/12.
+
+Дополнительная фактическая read-only проверка прохода 5 на отдельной LocalDB: обычное КП с организацией, 50 физических позиций, точный owner/checkpoint, 83 kind. Plain-root full и keyed запросы по отдельности вернули 0 строк/оригиналов, каждый по 1 TDS; DML0, rollback. Пропуск одного доказанно пустого запроса обоснован, ускорение UI не измерено. Рабочая БД, релиз и установленное приложение без изменений.

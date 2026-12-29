@@ -985,9 +985,9 @@ public partial class EstimateView
     private ScopedCellInput? ExactSoleKnownFirstSupplier(ScopedCellBurst burst,string mode)
     {
         if(burst.CompanyFirstMaterial is {} company)
-            return mode=="materials" && _visibleEstimateMode==mode && ReferenceEquals(burst,_scopedCellBurst) &&
+            return mode is ("materials" or "summary") && _visibleEstimateMode==mode && ReferenceEquals(burst,_scopedCellBurst) &&
                 _saveAwaitingReadback && !_scopedWritePending && System.Threading.Volatile.Read(ref _pendingWrites)==0 && ScopedQueuePending==0 &&
-                _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && _materialsSupplierPublication is null &&
+                _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && (mode!="materials" || _materialsSupplierPublication is null) &&
                 burst is {Running:false,Accepted:[var only],Next:1,Arrival:null,GroupLane:null,ReadbackFailure:null} &&
                 burst.Pending.Count==0 && FinancialRootSlotCount(burst)==1 && ExactFinancialRootPrefix(burst) &&
                 only.Field=="supplier" && ReferenceEquals(only.Command,company.Prepared) && only.Id==company.Absence.PositionId &&

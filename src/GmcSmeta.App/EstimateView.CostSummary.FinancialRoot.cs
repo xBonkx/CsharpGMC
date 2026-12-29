@@ -699,7 +699,8 @@ public partial class EstimateView
             _scopedSummaryFinancial is not {} basis || !FinancialBasisCurrent(basis,cursor) ||
             field is null || (label?SummaryCostTabIdentity(row,field) is not {} identity ||
                 !FinancialRootIdentityAvailable(id,"summary",basis,identity,field):
-                groupLane is null && (_scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && !held.GroupMaterialPriceOnly &&
+                groupLane is null && (_scopedCellBurst?.CompanyFirstMaterial is null &&
+                    _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && !held.GroupMaterialPriceOnly &&
                     (!workRate || held.Identity.NumericOwner is null) ||
                 !FinancialRootAvailable(id,"summary",basis,field))) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||

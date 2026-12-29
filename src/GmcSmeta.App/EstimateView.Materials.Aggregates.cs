@@ -491,17 +491,10 @@ public partial class EstimateView
             {
                 // The actual first supplier changes no monetary operand. Only
                 // the one actual distinct typed graph price owns this batch.
-                if(mixedRoot is not {CompanyFirstMaterial:{} firstMaterial} held)return true;
-                return CompanyFirstMaterialSourceCurrent(held,firstMaterial) && held.FinancialRootBasis is {} finance &&
-                    finance.FinancialRoots is {} roots && held.FinancialReservations is [var number] &&
-                    mixedSlots is [var first,{Command.Adapter:SqlFinancialGraphCommand graph} next] &&
+                if(mixedRoot is not {CompanyFirstMaterial:not null} held)return true;
+                return held.FinancialReservations is [var number] && mixedSlots is [_,var next] &&
                     mixedSlots.SequenceEqual(held.Accepted,ReferenceEqualityComparer.Instance) &&
-                    ReferenceEquals(first.Command,firstMaterial.Prepared) && firstMaterial.CanFollow(number) &&
-                    ReferenceEquals(held.LastFinancialReservation?.GetValueOrDefault(number.Position),number) &&
-                    PendingOrConfirmedPrice(first) && PendingOrConfirmedPrice(next) &&
-                    (!first.Completion.IsCompleted || OwnCompanyFirstMaterialReceipt(held,first,recorded:first.ConfirmedReceipt is not null)) &&
-                    (!next.Completion.IsCompleted || OwnFinancialRootReceipt(held,next,recorded:next.ConfirmedReceipt is not null,out _)) &&
-                    roots.OwnsCommand(graph,finance.Original,number.Position,number.Field,number) &&
+                    CompanyFirstSupplierPairMoneyCurrent(held,number,next) &&
                     batches is [var batch] && ReferenceEquals(batch.RootReservation,number) &&
                     ReferenceEquals(batch.NativeWriter,next.Command) && ReferenceEquals(batch.Inputs,next.Command.Intent.Changes);
             }

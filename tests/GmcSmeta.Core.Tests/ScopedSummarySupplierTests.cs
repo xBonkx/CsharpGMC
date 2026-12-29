@@ -178,7 +178,8 @@ public sealed class ScopedSummarySupplierTests
         var route = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
         Assert.Contains("frozen.IsProcurementAbsent && proposedName.Length == 0", route);
         Assert.Contains("ReadMaterialSupplierAbsence(conn, tx, edit.Contract,", route);
-        Assert.Contains("[position, .. peers.Keys], token, projectFirstAssignment: true)", route);
+        Assert.Contains("[position, .. peers.Keys], token, projectFirstAssignment: true,", route);
+        Assert.Contains("projectFirstCompanyAssignment:companyFirst is not null", route);
         Assert.Contains("peer.SelectedOriginal.MatchesAbsence(candidate, edit.Cursor.ProtocolEpoch, edit.Contract, peer.Id)", route);
         Assert.Contains("frozen.MatchesAbsence(", route);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummary(", route);
@@ -333,6 +334,41 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,pairPage",pair);
         Assert.Contains("allPair.SetEquals([supplierWrite.Receipt.OperationId,numberWrite.Receipt.OperationId])",pair);
         Assert.Contains("companyFirstSupplierProof=new HashSet<Guid>{supplierWrite.Receipt.OperationId}",pair);
+    }
+
+    [Fact]
+    public void CompanyPhysicalFirstSupplierSharesTheExistingTypedPairAndOwnLabelOnly()
+    {
+        // Integration fencing only; the native generated artifact, actual
+        // numeric reservation and both own inverses are exercised separately.
+        var route=Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
+        var start=route.IndexOf("if(companyFirst is {} offer && result.Absence",StringComparison.Ordinal);
+        var stop=route.IndexOf("var prepared = result.Absence is { } absence",StringComparison.Ordinal);
+        Assert.True(start>=0 && stop>start);
+        var company=route[start..stop];
+        Assert.Contains("projectFirstCompanyAssignment:companyFirst is not null",route);
+        Assert.Contains("IsMerged:false,IsTransport:false,IsWork:false,HasKids:false,IsFact:false",route);
+        Assert.Contains("!frozen.MatchesPublishedRow(native) || !SameFinancialRootNativeParent(basis,id,exactAbsentProcurement:true)",route);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.Create(edit.Nonce,vacant,directoryChoice,operation,session)",company);
+        Assert.Contains("CompanyFirstMaterial.Capture(admitted,vacant,offer.Identity",company);
+        Assert.Contains("vacant.CompanyCatalog?.MatchesNative(frozen.CatalogId)!=true",company);
+        Assert.Contains("CompanyFirstMaterial=companyNative,FinancialRootBasis=offer.Basis",company);
+        Assert.Contains("var companyLabelCell=companyLabels.Cells[0]",company);
+        Assert.Contains("()=>CompanyOwner()?companyLabelCell:null",company);
+        Assert.DoesNotContain("WithSummaryDraft",company);
+        Assert.DoesNotContain("CreateSummary(",company);
+        var lane=Source("GmcSmeta.App/EstimateView.FinancialRoots.cs");
+        Assert.Contains("mode==_visibleEstimateMode && mode is (\"materials\" or \"summary\")",lane);
+        Assert.Contains("supplier.CanFollow(reservation)",lane);
+        Assert.Contains("OwnCompanyFirstMaterialReceipt(burst,burst.Accepted[0],recorded:true) || !OwnCellReceipt(burst,burst.Accepted[0])",lane);
+        Assert.Contains("supplier.MatchesPair(number,graph,[first.ConfirmedReceipt!,own!])",lane);
+        var summary=Source("GmcSmeta.App/EstimateView.CostSummary.Aggregates.cs");
+        var materials=Source("GmcSmeta.App/EstimateView.Materials.Aggregates.cs");
+        Assert.Contains("CompanyFirstSupplierPairMoneyCurrent(root,number,next)",summary);
+        Assert.Contains("CompanyFirstSupplierPairMoneyCurrent(held,number,next)",materials);
+        Assert.Contains("companySupplierRoot is not null && !seriesCurrent()",summary);
+        var read=Source("GmcSmeta.App/EstimateView.ScopedDiscount.cs");
+        Assert.Contains("ownedCompanyFirstMaterial:pair,currentSupplierIdentity:nativeIdentity",read);
     }
 
     private static string Source(string file)
