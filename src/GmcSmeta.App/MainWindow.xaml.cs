@@ -624,13 +624,9 @@ public partial class MainWindow : Window
         if (_selectedObject is not { } obj) return;
         if (ScopedShellNonce is { } nonce)
         {
-            if (sender is Button { DataContext: NewContractCardItem { EmptyDopParent: { } parent } dopTile } dopButton)
+            if (sender is Button { DataContext: NewContractCardItem { ContractActions: true, CanCreate: true } tileItem } button)
             {
-                bool TileCurrent() => dopButton.IsLoaded && nonce == ScopedShellNonce &&
-                    CanOpenOwnedObjectLegalCard(obj) && ReferenceEquals(dopTile, _objectCardItems.LastOrDefault()) &&
-                    OnlyOwnedDopCardDocument(obj) is { } current && DocumentMetadata(current) == DocumentMetadata(parent);
-                if (TileCurrent()) _ = RunOwnedEmptyDopAsync(parent, nonce, singleDocumentCardCurrent: TileCurrent);
-                else StatusText.Text = "Папка или основание изменились. Откройте карточку заново.";
+                ShowContractActions(obj, nonce, button, tileItem);
                 return;
             }
             if (CanOpenOwnedObjectLegalCard(obj)) OpenAgreementCard(obj);

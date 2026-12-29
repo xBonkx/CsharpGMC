@@ -165,17 +165,20 @@ public sealed class SqlKpCopyCommandTests
     public void TargetUsesOneNativeIdentityGuardBeforeCommitAndBeforePublication()
     {
         var code = File.ReadAllText(Path.Combine(CoreSources(), "SqlKpCopyCommand.cs"));
-        Assert.Contains("if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: true, default)", code);
-        Assert.Contains("if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: false, token))", code);
+        Assert.Contains("if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: true, default, desired)", code);
+        Assert.Contains("if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: false, token, desired))", code);
         var guard = code.Split("private static bool HasExpectedTarget(")[1].Split("private static bool IsStandalone")[0];
         Assert.Contains("c.stage_no IS NULL", guard);
-        Assert.Contains("c.agreement_id IS NULL AND c.locked=0", guard);
+        Assert.Contains("@agreement IS NULL AND c.kind", guard);
+        Assert.Contains("c.agreement_id IS NULL AND (c.annex_number IS NULL", guard);
+        Assert.Contains("c.base_contract_id IS NULL AND c.locked=0", guard);
         Assert.Contains("FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id", guard);
         Assert.Contains("c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0", guard);
         Assert.Contains("DATALENGTH(c.kp_phase)=DATALENGTH(N'volumes')", guard);
         Assert.Contains("SqlServerWorkspace.KpArchiveExistsInSnapshotSql", guard);
         Assert.DoesNotContain("dbo.positions", guard);
-        Assert.DoesNotContain("dbo.agreements", guard);
+        Assert.Contains("c.kind=N'main' AND c.agreement_id=@agreement AND c.company_id=@company", guard);
+        Assert.Contains("a.id=@agreement AND a.object_id=o.id AND a.company_id=@company AND a.archived=0", guard);
         var reset = guard.Split("(beforeCommit ? \" AND c.declared_material")[1].Split(" : \"\"")[0];
         Assert.Contains("c.declared_total IS NULL AND c.pnr_cost IS NULL", reset);
         Assert.Contains("c.consumables_cost IS NULL AND c.other_cost IS NULL AND c.reserve_cost IS NULL", reset);

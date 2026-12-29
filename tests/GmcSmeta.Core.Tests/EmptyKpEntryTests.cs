@@ -12,20 +12,19 @@ public sealed class EmptyKpEntryTests
     }
 
     [Fact]
-    public void ContractTileUsesTheSingleDisplayedParentAndExistingEmptyDopWriter()
+    public void ContractTileUsesExplicitAgreementAndParentFromCurrentCards()
     {
-        var cards = App("MainWindow.ObjectCards.cs");
-        Assert.Contains("documents.Cards is [var onlyCard]", cards);
-        Assert.Contains("DocumentMetadata(onlyDocument) == DocumentMetadata(onlyCard.Document)", cards);
-        Assert.Contains("Создать допсоглашение…", cards);
         var shell = App("MainWindow.xaml.cs");
-        Assert.Contains("ReferenceEquals(dopTile, _objectCardItems.LastOrDefault())", shell);
-        Assert.Contains("DocumentMetadata(current) == DocumentMetadata(parent)", shell);
-        Assert.Contains("RunOwnedEmptyDopAsync(parent, nonce, singleDocumentCardCurrent: TileCurrent)", shell);
+        Assert.Contains("ShowContractActions(obj, nonce, button, tileItem)", shell);
         var flow = App("MainWindow.EmptyDop.cs");
-        Assert.Contains("Take(2).ToArray() is [var doc]", flow);
-        Assert.Contains("basis.Folder.Members.Count != 1", flow);
-        Assert.Contains("singleDocumentCardCurrent?.Invoke() != false", flow);
+        Assert.Contains("ReferenceEquals(tile, _objectCardItems.LastOrDefault())", flow);
+        Assert.Contains("ReferenceEquals(ObjectTotals.DataContext, documents)", flow);
+        Assert.Contains("foreach (var card in documents.Cards)", flow);
+        Assert.Contains("RunOwnedEmptyKpAsync(folder, nonce, agreementId: legal.AgreementId)", flow);
+        Assert.Contains("RunOwnedEmptyDopAsync(parent, nonce, cardCurrent: ParentCurrent)", flow);
+        Assert.Contains("DocumentLocallyCurrent(parent)", flow);
+        Assert.DoesNotContain("basis.Folder.Members.Count != 1", flow);
+        Assert.Contains("cardCurrent?.Invoke() != false", flow);
         Assert.Contains("!OriginalCurrent() || !basis.Folder.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", flow);
         Assert.Contains("if(dialog.ShowDialog()!=true) return;", flow);
     }
@@ -50,7 +49,7 @@ public sealed class EmptyKpEntryTests
         var excel = write.IndexOf("if (dialog.ImportExcelRequested)", StringComparison.Ordinal);
         var empty = write.IndexOf("var command = new SqlEmptyKpCreateCommand", StringComparison.Ordinal);
         Assert.True(modal >= 0 && recheck > modal && excel > recheck && empty > excel);
-        Assert.Contains("if (!CanStartExcel())", write[excel..empty]);
+        Assert.Contains("if (agreementId.HasValue || !CanStartExcel())", write[excel..empty]);
         Assert.Contains("await ImportExcelForObjectAsync(obj.Id, () => _excelCreatePending is null && Current());", write[excel..empty]);
         Assert.Contains("return; // File/preview cancellation must not fall through", write[excel..empty]);
         Assert.Contains("dialog.KindCombo.IsEnabled = false", write);
@@ -58,7 +57,7 @@ public sealed class EmptyKpEntryTests
         var settle = write.Split("private async Task ResolveEmptyKpAsync(")[1];
         Assert.Contains("ReconcileOwnedSchema32", settle);
         var reconcile = settle.IndexOf("ReconcileOwnedSchema32", StringComparison.Ordinal);
-        var guard = settle.IndexOf("if (!SameShell()) throw new SqlWriteDependencyException(\"Изменилось подключение КП.\")", reconcile, StringComparison.Ordinal);
+        var guard = settle.IndexOf("if (!SameShell()) throw new SqlWriteDependencyException(\"Изменилось подключение.\")", reconcile, StringComparison.Ordinal);
         var settleNonApp = settle.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpSession, intent, result, journalOnly: true)", StringComparison.Ordinal);
         Assert.True(reconcile >= 0 && guard > reconcile && settleNonApp > guard);
         Assert.DoesNotContain("EnqueueScoped", settle);

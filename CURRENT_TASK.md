@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 30.12 · [AGR-05 · Добавить документ в Договорах](docs/AGREEMENT_ANNEX_TODO_20261127.md#agr-05) — CODE READY для приложения, ДС и копии. Приёмка на двух клиентах открыта.
+
 - 30.12 — [P0 linked strict: ускорена exact область больших SQL locks](docs/S1_INPUT_WAVE_20261229.md#postrelease-financial-json-lock): 104795 scopes, live price locks 4.0–4.8→3.2–3.6 с, J4 exact B/C, остаётся 4/114 RED. Следующее: scoped rest-copy sale и общий FIFO.
 
 - 29.12 — [P0 strict live mixed doc13 RED](docs/S1_INPUT_WAVE_20261229.md#postrelease-strict-live13-red): 4/114 planned, 111 attempted, J4 exact (все SQL confirmed), после price блок/долгий settle; separate clean qty отказ Materials/Summary. Не закрывать.

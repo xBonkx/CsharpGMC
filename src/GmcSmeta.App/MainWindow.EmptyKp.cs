@@ -12,7 +12,9 @@ public partial class MainWindow
     private bool _emptyKpBusy, _emptyKpEventsInstalled;
     private long _emptyKpPageVisit;
     private sealed record PendingEmptyKp(ObjectHeaderContext Origin, long Visit,
-        object Server, SqlEmptyKpCreateCommand Command, SqlWriteExecutionResult? Confirmed = null);
+        object Server, SqlWriteIntent Intent,
+        Func<string, Guid, SqlWriteExecutionResult, Task<SqlEmptyKpCreateCommand.PublishedResult>> ReadConfirmedAsync,
+        SqlWriteExecutionResult? Confirmed = null);
 
     private bool CanOfferEmptyKp(ObjectRow obj, NavigationMode mode) =>
         mode == NavigationMode.Kp && !obj.Archived && ScopedShellNonce is not null &&
@@ -67,7 +69,7 @@ public partial class MainWindow
                     visit == _estimateOpenGeneration && !_emptyKpBusy && _emptyKpPending is null;
                 if (!SamePage() || generation != _navigationDataGeneration || !ReferenceEquals(cursor, ScopedShellCursor))
                 {
-                    ReportEmptyKp("Список объектов изменился. Откройте «Новое КП» ещё раз.");
+                    ReportEmptyKp("Список объектов изменился. Откройте команду создания документа ещё раз.");
                     return;
                 }
                 ObjectRow? created = null;
@@ -86,7 +88,7 @@ public partial class MainWindow
             nonce != ScopedShellNonce || !CanOfferEmptyKp(target, CurrentMode) ||
             !_objects.Any(o => ReferenceEquals(o, target)))
         {
-            ReportEmptyKp("Список объектов изменился. Откройте «Новое КП» ещё раз.");
+            ReportEmptyKp("Список объектов изменился. Откройте команду создания документа ещё раз.");
             return;
         }
         await RunOwnedEmptyKpAsync(target, nonce, fromTree: true);
@@ -99,14 +101,14 @@ public partial class MainWindow
         // its exact reader before the normal strict file/transfer guards.
         var route = origin.Route;
         if (!_startupClosed && !origin.Page && _navigationDataGeneration == generation &&
-            ReferenceEquals(server, _serverConn) && CurrentMode == NavigationMode.Kp && !_objectCardTransitionPending &&
+            ReferenceEquals(server, _serverConn) && CurrentMode == origin.Mode && !_objectCardTransitionPending &&
             route.ScopedOwner is { } source && ReferenceEquals(PageHost.Content, source) &&
             route.Connection == _sqlConnectionString && route.Nonce is { } nonce && nonce == ScopedShellNonce &&
             route.NavigationGeneration == _estimateOpenGeneration && ScopedShellCursor?.IsCompletedContinuationOf(route.Cursor) == true &&
             !source.CanTransferDocument)
             source.TryRetireHiddenMaterialsPrewarmForDocumentDeparture(route.Connection, nonce);
         return DocumentFileRouteCurrent(origin.Route) && _navigationDataGeneration == generation &&
-            ReferenceEquals(server, _serverConn) && CurrentMode == NavigationMode.Kp && !_objectCardTransitionPending &&
+            ReferenceEquals(server, _serverConn) && CurrentMode == origin.Mode && !_objectCardTransitionPending &&
             (PageHost.Content is not EstimateView editor || editor.CanTransferDocument) &&
             (!origin.Page || visit == _emptyKpPageVisit && ObjectPage.IsVisible && ReferenceEquals(PageHost.Content, ObjectPage) &&
                 _openDocumentId is null && _selectedObject?.Id == origin.Object.Id && _displayedObjectId == origin.Object.Id);
@@ -115,6 +117,12 @@ public partial class MainWindow
     private void ReportEmptyKp(string message, bool show = true)
     {
         if (_startupClosed) return;
+        if (CurrentMode == NavigationMode.Contracts)
+        {
+            StatusText.Text = message;
+            if (show) MessageBox.Show(this, message, "Добавить документ", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         StatusText.Text = "Новое КП: " + message;
         if (show) MessageBox.Show(this, message, "Новое КП", MessageBoxButton.OK, MessageBoxImage.Information);
     }
@@ -133,7 +141,7 @@ public partial class MainWindow
         _ = RunOwnedEmptyKpAsync(pending.Origin.Object, pending.Origin.Route.Nonce!, closeRecovery: true);
     }
 
-    private async Task RunOwnedEmptyKpAsync(ObjectRow obj, string nonce, bool closeRecovery = false, bool fromTree = false)
+    private async Task RunOwnedEmptyKpAsync(ObjectRow obj, string nonce, bool closeRecovery = false, bool fromTree = false, long? agreementId = null, DocRow? copyFrom = null)
     {
         if (_emptyKpBusy || _startupClosed || _serverConn is not { } server || nonce != ScopedShellNonce) return;
         if (!_emptyKpEventsInstalled)
@@ -163,23 +171,39 @@ public partial class MainWindow
                 editor.TryRetireHiddenMaterialsPrewarmForDocumentDeparture(activeConnection, nonce);
             if (!CanLeaveScopedEstimate())
             {
-                ReportEmptyKp("Завершите текущую правку и сверку, затем повторите создание КП.");
+                ReportEmptyKp("Завершите текущую правку и сверку, затем повторите создание документа.");
                 return;
             }
-            if (!CanOfferEmptyKp(obj, CurrentMode) ||
+            if ((agreementId.HasValue ? fromTree || !CanOpenOwnedObjectLegalCard(obj) : !CanOfferEmptyKp(obj, CurrentMode)) ||
                 CaptureOwnedObjectHeaderContext(obj, nonce, page: !fromTree) is not { } origin ||
                 origin.Route.Cursor is not { } displayed)
             {
-                ReportEmptyKp("Папка или подключение изменились. Обновите список и откройте «Новое КП» заново.");
+                ReportEmptyKp("Папка или подключение изменились. Обновите список и откройте команду создания документа заново.");
                 return;
             }
             var visit = _emptyKpPageVisit;
-            bool Current() => EmptyKpPageCurrent(origin, visit, server, origin.DataGeneration) &&
+            bool Current() => (copyFrom is null || DocumentLocallyCurrent(copyFrom) && !HasKpCopyToSettle && CanStartDocumentMutation(copyFrom)) &&
+                EmptyKpPageCurrent(origin, visit, server, origin.DataGeneration) &&
                 (!origin.Page || ReferenceEquals(_selectedObject, obj)) && _objects.Any(o => ReferenceEquals(o, obj));
-            if (!Current()) throw new SqlWriteDependencyException("Папка изменилась. Откройте «Новое КП» заново.");
+            if (!Current()) throw new SqlWriteDependencyException("Папка изменилась. Откройте команду создания документа заново.");
             var connection = origin.Route.Connection;
             SqlEmptyKpCreateCommand.Basis basis;
-            try { basis = await SqlEmptyKpCreateCommand.CaptureAsync(connection, nonce, obj.Id, displayed); }
+            SqlKpCopyCommand.Basis? copy = null;
+            try
+            {
+                if (copyFrom is not null)
+                {
+                    if (agreementId is null || copyFrom.ObjectId != obj.Id) throw new SqlWriteDependencyException("Проверьте источник копии.");
+                    copy = await SqlKpCopyCommand.CaptureAsync(connection, nonce, obj.Id, copyFrom.Id, displayed, agreementId: agreementId);
+                    if (!Equals(DocumentMetadata(copyFrom), DocumentMetadata(copy.SourceDocument)))
+                        throw new SqlWriteDependencyException("Источник копии изменился. Обновите список (F5).");
+                    basis = copy.Destination;
+                }
+                else
+                    basis = agreementId.HasValue
+                        ? await SqlEmptyKpCreateCommand.CaptureAsync(connection, nonce, obj.Id, displayed, agreementId)
+                        : await SqlEmptyKpCreateCommand.CaptureAsync(connection, nonce, obj.Id, displayed);
+            }
             catch (SqlEmptyKpFolderIndex.CaptureFailure capture)
             {
                 bool SameVisit() => _emptyKpPending is null && Current() && ReferenceEquals(displayed,ScopedShellCursor);
@@ -196,30 +220,52 @@ public partial class MainWindow
             }
             if (!Current() || basis.ObjectId != obj.Id || !StringComparer.Ordinal.Equals(basis.Name, obj.Name) ||
                 !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
-                throw new SqlWriteDependencyException("Изменились папка или данные формы. Откройте «Новое КП» заново.");
+                throw new SqlWriteDependencyException("Изменились папка или данные формы. Откройте команду создания документа заново.");
             bool CanStartExcel() => basis.CanImportExcel && CanOpenExcelImport && !_shellTrashBusy && _excelCreatePending is null;
             // Tag is hidden on the normal New form; the SQL core inherits it from the object.
-            var dialog = new ContractDialog(basis.Name, [], basis.Companies, [new ObjectTag("", "— обычный")],
+            var dialog = basis.Agreement is { } legal
+                ? new ContractDialog(basis.Name, copyFrom is null ? [] : [(copyFrom.Id, copyFrom.Title, copyFrom.Kind)], [legal.Company], [new ObjectTag("", "— обычный")],
+                    kind: "main", copyFromId: copyFrom?.Id, defaultCompany: legal.Company.Id, allowCopy: copyFrom is not null, allowExcelImport: false) { Owner = this }
+                : new ContractDialog(basis.Name, [], basis.Companies, [new ObjectTag("", "— обычный")],
                 defaultCompany: basis.DefaultCompanyId, allowCopy: false, allowExcelImport: CanStartExcel()) { Owner = this };
+            if (copyFrom is not null)
+            {
+                dialog.Title = dialog.CaptionText.Text = "Новое приложение по копии сметы";
+                dialog.EmptyRadio.IsEnabled = dialog.CopyRadio.IsEnabled = dialog.SourceCombo.IsEnabled = false;
+            }
+            if (basis.Agreement is { } selected) dialog.ConfigureAnnex(selected.Target);
             dialog.KindCombo.IsEnabled = false;
             if (dialog.ShowDialog() != true) return;
             if (!Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 throw new SqlWriteDependencyException("Не подтверждена прежняя папка. Откройте команду заново.");
             if (dialog.ImportExcelRequested)
             {
-                if (!CanStartExcel())
+                if (agreementId.HasValue || !CanStartExcel())
                     throw new SqlWriteDependencyException("Завершите текущую запись или сверку импорта Excel.");
                 await ImportExcelForObjectAsync(obj.Id, () => _excelCreatePending is null && Current());
                 return; // File/preview cancellation must not fall through to empty KP creation.
             }
-            if (dialog.Result is not { Kind: "kp", BaseContractId: null, CopyFrom: null, AgreementId: null, AnnexNumber: "" } value)
-                throw new SqlWriteDependencyException("Не подтверждена прежняя папка или форма пустого КП. Откройте команду заново.");
-            var input = new SqlServerWorkspace.NewContractData("kp", value.Number, value.Date, value.Name, value.CompanyId, null);
-            var command = new SqlEmptyKpCreateCommand(nonce, basis, input, Guid.NewGuid(), _emptyKpSession);
-            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            if (dialog.Result is not { BaseContractId: null } value || value.CopyFrom != copyFrom?.Id ||
+                value.Kind != (agreementId.HasValue ? "main" : "kp") || value.AgreementId != agreementId)
+                throw new SqlWriteDependencyException("Изменились тип документа или выбранный договор.");
+            var input = new SqlServerWorkspace.NewContractData(value.Kind, value.Number, value.Date, value.Name, value.CompanyId, null)
+                { AgreementId = value.AgreementId, AnnexNumber = value.AnnexNumber };
+            PendingEmptyKp pending;
+            SqlWritePreparedCommand prepared;
+            if (copy is null)
+            {
+                var command = new SqlEmptyKpCreateCommand(nonce, basis, input, Guid.NewGuid(), _emptyKpSession);
+                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                pending = new(origin, visit, server, command.Intent, command.ReadConfirmedAsync);
+            }
+            else
+            {
+                var command = new SqlKpCopyCommand(nonce, copy, input, Guid.NewGuid(), _emptyKpSession);
+                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                pending = new(origin, visit, server, command.Intent, command.ReadConfirmedAsync);
+            }
             var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_emptyKpSession, basis.Cursor.ProtocolEpoch,
                 submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, submitted))));
-            var pending = new PendingEmptyKp(origin, visit, server, command);
             OrderedWriteGate.Ticket? ticket = null;
             ContractCellSaveQueue.Receipt ack;
             _emptyKpPending = pending;
@@ -235,11 +281,11 @@ public partial class MainWindow
                 throw;
             }
             finally { await queue.SealScopedAndDrainAsync(); }
-            var unknown = ack.RequiresScopedReconciliation(_emptyKpSession, command.Intent);
+            var unknown = ack.RequiresScopedReconciliation(_emptyKpSession, pending.Intent);
             if (!unknown && !ack.Saved)
             {
                 _emptyKpPending = null;
-                throw new SqlWriteDependencyException(ack.Error ?? "Запись КП отклонена.");
+                throw new SqlWriteDependencyException(ack.Error ?? "Запись документа отклонена.");
             }
             if (!unknown) _emptyKpPending = pending with { Confirmed = ack.ScopedResult };
             await ResolveEmptyKpAsync(_emptyKpPending!);
@@ -251,7 +297,7 @@ public partial class MainWindow
                 ? "SQL не смог построить адресный план (8622)."
                 : ex.Message;
             ReportEmptyKp(_emptyKpPending is null ? reason :
-                "Откройте «Новое КП» для сверки прежней операции без повторной записи. " + reason, show: !closeRecovery);
+                "Откройте команду создания документа для сверки прежней операции без повторной записи. " + reason, show: !closeRecovery);
         }
         finally { _emptyKpBusy = false; }
     }
@@ -259,39 +305,40 @@ public partial class MainWindow
     private async Task ResolveEmptyKpAsync(PendingEmptyKp pending, bool allowOpen = true)
     {
         var route = pending.Origin.Route;
-        var intent = pending.Command.Intent;
+        var intent = pending.Intent;
         bool SameShell() => !_startupClosed && route.Connection == _sqlConnectionString &&
             route.Nonce == ScopedShellNonce && ScopedShellCursor?.IsCompletedContinuationOf(route.Cursor) == true;
-        if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение КП.");
+        if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение.");
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(route.Connection, route.Nonce!, intent));
         // Do not settle or publish a recovery result into another shell state.
-        if (!SameShell()) throw new SqlWriteDependencyException("Изменилось подключение КП.");
+        if (!SameShell()) throw new SqlWriteDependencyException("Изменилось подключение.");
         if (SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpSession, intent, result, journalOnly: true))
         {
             _emptyKpPending = null;
-            ReportEmptyKp("КП не создано. Для новой попытки снова откройте «Новое КП».", show: allowOpen);
+            ReportEmptyKp("Документ не создан. Для новой попытки снова откройте команду создания документа.", show: allowOpen);
             return;
         }
         _ = SqlWriteReceipt.RequireConfirmed(_emptyKpSession, intent, result);
         _emptyKpPending = pending with { Confirmed = result };
-        if (!SameShell()) throw new SqlWriteDependencyException("Изменилось подключение КП.");
-        var read = await pending.Command.ReadConfirmedAsync(route.Connection, _emptyKpSession, result);
+        if (!SameShell()) throw new SqlWriteDependencyException("Изменилось подключение.");
+        var read = await pending.ReadConfirmedAsync(route.Connection, _emptyKpSession, result);
         _emptyKpPending = null;
         var origin = pending.Origin;
         bool Current(long generation) => EmptyKpPageCurrent(origin, pending.Visit, pending.Server, generation);
         if (!allowOpen) return;
         if (!Current(origin.DataGeneration) || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
         {
-            ReportEmptyKp("КП создано, но папка или открытая страница изменилась. Обновите список (F5).");
+            ReportEmptyKp("Документ создан, но папка или открытая страница изменилась. Обновите список (F5).");
             return;
         }
         if (read.Superseded || read.Navigation is not { } fresh || fresh.Object.Id != origin.Object.Id ||
             fresh.Object.Archived || fresh.RestoredDocumentId != read.Id ||
             fresh.Documents.SingleOrDefault(d => d.Id == read.Id && d.ObjectId == fresh.Object.Id) is not
-                { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null } target)
+                { IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null } target ||
+            target.Kind != (origin.Mode == NavigationMode.Contracts ? "main" : "kp"))
         {
-            ReportEmptyKp("КП создано, но документ или объект уже изменился. Обновите список (F5).");
+            ReportEmptyKp("Документ создан, но документ или объект уже изменился. Обновите список (F5).");
             return;
         }
         PublishScopedObjectRows(fresh);
@@ -300,6 +347,6 @@ public partial class MainWindow
         if (Current(origin.DataGeneration + 1) && read.Cursor.IsCompletedContinuationOf(ScopedShellCursor) &&
             _objects.Any(o => ReferenceEquals(o, fresh.Object)) && _docs.Any(d => ReferenceEquals(d, target)))
             OpenEstimate(target.Id);
-        else ReportEmptyKp("КП создано, но открытая страница изменилась. Обновите список (F5).");
+        else ReportEmptyKp("Документ создан, но открытая страница изменилась. Обновите список (F5).");
     }
 }

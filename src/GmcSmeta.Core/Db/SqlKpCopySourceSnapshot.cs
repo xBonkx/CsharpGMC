@@ -13,8 +13,9 @@ internal static class SqlKpCopySourceSnapshot
     internal const int MaxPositions = 4096;
     internal const long MaxNativeTextBytes = 16 * 1024 * 1024;
 
+    internal sealed record AnnexSource(long Agreement, long Company, string Number, long? Parent);
     internal sealed record Evidence(string Nonce, long ObjectId, long SourceId,
-        SqlWriteFeedCursor Cursor, string NativeDigest, int? FullId = null, bool RegularStage = false);
+        SqlWriteFeedCursor Cursor, string NativeDigest, int? FullId = null, bool RegularStage = false, AnnexSource? Annex = null);
 
     internal static Task<Evidence> CaptureAsync(string connection, string nonce, long objectId, long sourceId,
         SqlWriteFeedCursor displayed, CancellationToken token = default)
@@ -39,22 +40,22 @@ internal static class SqlKpCopySourceSnapshot
             !StringComparer.Ordinal.Equals(expected.Nonce, nonce) || expected.Cursor.IsPartial ||
             expected.ObjectId <= 0 || expected.SourceId <= 0 ||
             !StringComparer.Ordinal.Equals(expected.NativeDigest,
-                Read(conn, tx, expected.ObjectId, expected.SourceId, token, expected.FullId, expected.RegularStage)))
+                Read(conn, tx, expected.ObjectId, expected.SourceId, token, expected.FullId, expected.RegularStage, expected.Annex)))
             throw Changed();
     }
 
     internal static Evidence CaptureWithinSnapshot(SqlConnection conn, SqlTransaction tx, string nonce,
-        long objectId, long sourceId, SqlWriteFeedCursor cursor, CancellationToken token, int? fullId = null, bool regularStage = false)
+        long objectId, long sourceId, SqlWriteFeedCursor cursor, CancellationToken token, int? fullId = null, bool regularStage = false, AnnexSource? annex = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (objectId <= 0 || sourceId <= 0 || cursor.IsPartial || regularStage && fullId is not > 0) throw Changed();
-        return new(nonce, objectId, sourceId, cursor, Read(conn, tx, objectId, sourceId, token, fullId, regularStage), fullId, regularStage);
+        return new(nonce, objectId, sourceId, cursor, Read(conn, tx, objectId, sourceId, token, fullId, regularStage, annex), fullId, regularStage, annex);
     }
 
-    private static string Read(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId, CancellationToken token, int? fullId, bool regularStage)
+    private static string Read(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId, CancellationToken token, int? fullId, bool regularStage, AnnexSource? annex)
     {
-        if(regularStage && fullId is not >0) throw Changed();
-        var native = ReadNative(conn, tx, objectId, sourceId, token, fullId, regularStage);
+        if(regularStage && fullId is not >0 || annex is not null && fullId.HasValue) throw Changed();
+        var native = ReadNative(conn, tx, objectId, sourceId, token, fullId, regularStage, annex);
         if (fullId is not int full) return native;
         var allocation = regularStage ? ReadRegularStageProof(conn,tx,objectId,sourceId,full,token) :
             SqlServerStages.RestCopyDigest(conn, tx, full, sourceId, token);
@@ -112,7 +113,7 @@ internal static class SqlKpCopySourceSnapshot
     }
 
     private static string ReadNative(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId,
-        CancellationToken token, int? fullId,bool regularStage)
+        CancellationToken token, int? fullId,bool regularStage, AnnexSource? annex)
     {
         // TOP is inside each range read, before the presentation order. FORCESEEK
         // rejects a missing usable range access path instead of broadening the writer.
@@ -128,15 +129,18 @@ internal static class SqlKpCopySourceSnapshot
             FROM dbo.contracts c WITH (FORCESEEK)
             JOIN dbo.objects o WITH (FORCESEEK) ON o.id=c.object_id
             WHERE c.id=@source AND o.id=@object AND o.archived=0
-                AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')
-                AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
+                AND ((@agreement IS NULL AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')
+                    AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
+                    AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
+                    AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id))
+                  OR (c.agreement_id=@agreement AND c.company_id=@company AND @parent IS NULL
+                    AND ((@base IS NULL AND c.kind=N'main' AND c.base_contract_id IS NULL)
+                      OR (@base IS NOT NULL AND c.kind=N'dop' AND c.base_contract_id=@base))
+                    AND CONVERT(varbinary(max),ISNULL(c.annex_number,N''))=CONVERT(varbinary(max),@annex)))
                 AND ((@parent IS NULL AND c.stage_of IS NULL AND c.stage_rest=0 AND (c.stage_no IS NULL OR c.stage_no=0))
                     OR (c.stage_of=@parent AND c.stage_no>0 AND
                         ((@regularStage=0 AND c.stage_rest=1 AND c.locked=1 AND c.stage_sum IS NULL) OR
                          (@regularStage=1 AND c.stage_rest=0 AND c.locked IN (0,1)))))
-                AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
-                -- A migration-era agreement edge still makes the KP non-standalone.
-                AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id)
                 AND NOT
             """ + "\n" + SqlServerWorkspace.KpArchiveExistsInSnapshotSql + """
             ;
@@ -159,6 +163,10 @@ internal static class SqlKpCopySourceSnapshot
                 JOIN dbo.positions p WITH (FORCESEEK) ON p.system_id=sy.id
             ) bounded ORDER BY bounded.id OPTION (FORCE ORDER, LOOP JOIN);
             """, conn, tx);
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)annex?.Agreement ?? DBNull.Value;
+        cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = (object?)annex?.Company ?? DBNull.Value;
+        cmd.Parameters.Add("@base", SqlDbType.BigInt).Value = (object?)annex?.Parent ?? DBNull.Value;
+        cmd.Parameters.Add("@annex", SqlDbType.NVarChar, -1).Value = (object?)annex?.Number ?? DBNull.Value;
         cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)fullId ?? DBNull.Value;
         cmd.Parameters.Add("@regularStage",SqlDbType.Bit).Value=regularStage;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;

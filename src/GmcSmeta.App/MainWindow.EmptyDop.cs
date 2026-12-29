@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -19,10 +20,68 @@ public partial class MainWindow
         (_emptyDopPending is not null || SqlEmptyDopCreateCommand.SupportsParent(doc) &&
             _objects.Any(o=>o.Id==doc.ObjectId && !o.Archived) && CanStartDocumentMutation(doc));
 
-    private DocRow? OnlyOwnedDopCardDocument(ObjectRow obj) =>
-        !obj.Archived && _docs.Where(d => d.ObjectId == obj.Id).Take(2).ToArray() is [var doc] &&
-        SqlEmptyDopCreateCommand.SupportsParent(doc) && CanOfferOwnedEmptyDop(doc) &&
-        (_emptyDopPending is null || _emptyDopPending.Parent.Id == doc.Id) ? doc : null;
+    private void ShowContractActions(ObjectRow folder, string nonce, Button button, NewContractCardItem tile)
+    {
+        if (ObjectTotals.DataContext is not ObjectDocuments documents) return;
+        bool Current() => button.IsLoaded && nonce == ScopedShellNonce && CanOpenOwnedObjectLegalCard(folder) &&
+            ReferenceEquals(button.DataContext, tile) && ReferenceEquals(tile, _objectCardItems.LastOrDefault()) &&
+            ReferenceEquals(ObjectTotals.DataContext, documents);
+        if (!Current()) return;
+
+        var menu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var agreements = documents.Cards.Select(c => c.Document.LegalIdentity)
+            .OfType<DocumentLegalIdentity>().Where(c => c is { ActiveCard: true, AgreementId: > 0, CompanyId: > 0 })
+            .DistinctBy(c => c.AgreementId).ToArray();
+        foreach (var legal in agreements)
+        {
+            var annex = new MenuItem { Header = agreements.Length == 1 ? "Новое приложение…" :
+                $"Новое приложение к договору № {legal.Number} от {legal.Date} (#{legal.AgreementId})…" };
+            annex.Click += (_, _) =>
+            {
+                if (Current()) _ = RunOwnedEmptyKpAsync(folder, nonce, agreementId: legal.AgreementId);
+            };
+            menu.Items.Add(annex);
+        }
+        var copies = new MenuItem { Header = "Создать копию сметы…" };
+        foreach (var source in documents.Cards.Select(c => c.Document))
+        {
+            if (SqlKpCopyCommand.AnnexIdentity(source) is not { } identity) continue;
+            var option = new MenuItem { Header = source.Title + " · " + source.Name + " (#" + source.Id + ")" };
+            option.Click += (_, _) =>
+            {
+                if (Current() && DocumentLocallyCurrent(source))
+                    _ = RunOwnedEmptyKpAsync(folder, nonce, agreementId: identity.Agreement, copyFrom: source);
+                else StatusText.Text = "Источник изменился. Обновите карточку (F5).";
+            };
+            copies.Items.Add(option);
+        }
+        if (copies.Items.Count > 0) menu.Items.Add(copies);
+        var dop = ContextMenuIcons.Create("Создать допсоглашение…", "FilePlus", true);
+        foreach (var card in documents.Cards)
+        {
+            var parent = card.Document;
+            bool ParentCurrent() => Current() && SqlEmptyDopCreateCommand.SupportsParent(parent) &&
+                CanOfferOwnedEmptyDop(parent) && DocumentLocallyCurrent(parent);
+            if (!ParentCurrent()) continue;
+            var option = new MenuItem { Header = AgreementPresentation.FullAnnexTitle(parent) + " · " + parent.Name + " (#" + parent.Id + ")" };
+            option.Click += (_, _) =>
+            {
+                if (ParentCurrent()) _ = RunOwnedEmptyDopAsync(parent, nonce, cardCurrent: ParentCurrent);
+                else StatusText.Text = "Основание изменилось. Обновите карточку (F5).";
+            };
+            dop.Items.Add(option);
+        }
+        dop.IsEnabled = dop.Items.Count > 0;
+        if (!dop.IsEnabled) dop.Header = "Нет доступных оснований для ДС";
+        menu.Items.Add(dop);
+        var excel = new MenuItem { Header = "Добавить из Excel…", IsEnabled = CanOpenExcelImport };
+        excel.Click += async (_, _) =>
+        {
+            if (Current() && CanOpenExcelImport) await ImportExcelForObjectAsync(folder.Id, Current);
+        };
+        menu.Items.Add(excel);
+        menu.IsOpen = true;
+    }
 
     private void ReportEmptyDop(string message,bool show=true)
     {
@@ -57,7 +116,7 @@ public partial class MainWindow
         (PageHost.Content is not EstimateView editor || editor.CanTransferDocument);
 
     private async Task RunOwnedEmptyDopAsync(DocRow doc,string nonce,bool closeRecovery=false,
-        Func<bool>? singleDocumentCardCurrent=null)
+        Func<bool>? cardCurrent=null)
     {
         if(_startupClosed || _emptyDopBusy || _serverConn is not { } server ||
             _sqlConnectionString is not { } connection || nonce!=ScopedShellNonce) return;
@@ -85,11 +144,10 @@ public partial class MainWindow
             var generation=_navigationDataGeneration;
             bool OriginalCurrent()=>EmptyDopViewCurrent(route,generation,server) &&
                 _objects.Any(o=>ReferenceEquals(o,folder)) && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
-                singleDocumentCardCurrent?.Invoke() != false;
+                cardCurrent?.Invoke() != false;
             if(!OriginalCurrent()) throw new SqlWriteDependencyException("Основание изменилось. Обновите список.");
             var basis=await SqlEmptyDopCreateCommand.CaptureAsync(connection,nonce,doc,displayed);
             if(!OriginalCurrent() || !basis.Folder.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
-                (singleDocumentCardCurrent is not null && basis.Folder.Members.Count != 1) ||
                 basis.Folder.ObjectId!=folder.Id || basis.Folder.Name!=folder.Name ||
                 !Equals(DocumentMetadata(doc),DocumentMetadata(basis.Main.Document)))
                 throw new SqlWriteDependencyException("Основание ДС изменилось. Откройте создание заново.");
