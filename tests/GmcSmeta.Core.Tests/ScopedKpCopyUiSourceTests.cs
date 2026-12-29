@@ -49,7 +49,7 @@ public sealed class ScopedKpCopyUiSourceTests
     }
 
     [Fact]
-    public void UnopenedTreeCopyWaitsForAdmissionAndTheSelectedEstimateRead()
+    public void UnopenedTreeCopyDirectlyUsesAdmittedOrdinarySourceAndRetainsStageRead()
     {
         var shell = AppResourceSource.ReadSource("MainWindow.xaml.cs");
         var menu = shell.Split("var copy = ContextMenuIcons.Create", 2)[1]
@@ -70,6 +70,23 @@ public sealed class ScopedKpCopyUiSourceTests
         var completed = prepare.IndexOf("view.RunAfterOwnedEstimateRead", StringComparison.Ordinal);
         var run = prepare.IndexOf("RunOwnedKpCopyAsync(doc, nonce)", StringComparison.Ordinal);
         Assert.True(probe >= 0 && probe < enable && enable < open && open < completed && completed < run);
+        var direct = prepare.IndexOf("RunOwnedKpCopyAsync(doc, nonce, treeAdmission)", StringComparison.Ordinal);
+        Assert.True(enable < direct && direct < open);
+        Assert.Contains("if (OrdinaryCopyKp(doc) && _serverConn is { } server)", prepare[enable..open]);
+        Assert.Contains("return;", prepare[direct..open]);
+        var witness = prepare.Split("private bool TreeKpCopyCurrent(", 2)[1];
+        Assert.Contains("_kpCopyPending is null", witness);
+        Assert.Contains("OrdinaryCopyKp(doc) && _openDocumentId != doc.Id", witness);
+        Assert.Contains("ReferenceEquals(admission.Server, _serverConn) && ReferenceEquals(admission.Page, PageHost.Content)", witness);
+        Assert.Contains("admission.Visit == _estimateOpenGeneration && admission.Selection == _treeSelectionVersion", witness);
+        Assert.Contains("ScopedShellCursor?.IsCompletedContinuationOf(admission.Floor) == true", witness);
+        Assert.Contains("admission.TargetCurrent() && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc)", witness);
+        var actual = source.Split("private async Task RunOwnedKpCopyAsync(", 2)[1].Split("internal bool CanOfferOwnedKpCopyUndo(", 2)[0];
+        Assert.Contains("treeAdmission is null ? KpCopyCapabilityCurrent(doc)", actual);
+        Assert.Contains("TreeKpCopyCurrent(doc, nonce, treeAdmission)", actual);
+        Assert.Contains("SourceCurrent() && _objects.Any(o => ReferenceEquals(o, folder))", actual);
+        Assert.Contains("SqlKpCopyCommand.CaptureAsync(connection, nonce, doc.ObjectId, doc.Id, floor", actual);
+        Assert.Contains("!OriginalCurrent() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", actual);
         Assert.Contains("ReferenceEquals(NavigationTree.SelectedItem, node)", prepare);
         Assert.Contains("CanOfferOwnedKpCopy(doc)", prepare[completed..run]);
         Assert.DoesNotContain("ExecutePrepared", prepare);

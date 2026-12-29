@@ -14,6 +14,11 @@ public partial class MainWindow
     private OwnKpCopyUndo? _kpCopyUndo;
     private sealed record KpCopyOrigin(DocumentFileRoute Route, object Server, object? Page, DocRow Source,
         ObjectRow Folder, long Generation);
+    // An ordinary source selected in the tree need not mount its own editor.
+    // This witness is only the exact current shell/menu; the native capture
+    // still proves the source, destination membership and adapter before the form.
+    private sealed record TreeKpCopyAdmission(object Server, object? Page, long Visit, long Selection,
+        SqlWriteFeedCursor Floor, Func<bool> TargetCurrent);
     private sealed record PendingKpCopy(KpCopyOrigin Origin, SqlKpCopyCommand Command,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false);
     private sealed record OwnKpCopyUndo(KpCopyOrigin Origin, int TargetId, SqlKpCopyCommand Command,
@@ -104,6 +109,14 @@ public partial class MainWindow
         {
             if (admission is not { } shown || !OriginalCurrent() || _sqlConnectionString is not { } connection ||
                 !(ScopedShellCursor?.IsCompletedContinuationOf(shown) == true)) return;
+            if (OrdinaryCopyKp(doc) && _serverConn is { } server)
+            {
+                var treeAdmission = new TreeKpCopyAdmission(server, PageHost.Content, originVisit,
+                    originalSelection, shown, targetCurrent);
+                _ = RunOwnedKpCopyAsync(doc, nonce, treeAdmission);
+                return;
+            }
+            // The existing specialised stage/remainder route retains its full editor proof.
             OpenEstimate(doc.Id);
             if (!targetCurrent() || PageHost.Content is not EstimateView view ||
                 !_documentNodes.TryGetValue(doc.Id, out var node) ||
@@ -121,6 +134,17 @@ public partial class MainWindow
             }, showEstimateTab: false);
         };
     }
+
+    private bool TreeKpCopyCurrent(DocRow doc, string nonce, TreeKpCopyAdmission admission) =>
+        !_startupClosed && !_objectCardTransitionPending && _kpCopyPending is null &&
+        CurrentMode == NavigationMode.Kp && DocumentsWorkspaceSurface.IsVisible &&
+        OrdinaryCopyKp(doc) && _openDocumentId != doc.Id &&
+        ReferenceEquals(admission.Server, _serverConn) && ReferenceEquals(admission.Page, PageHost.Content) &&
+        admission.Visit == _estimateOpenGeneration && admission.Selection == _treeSelectionVersion &&
+        nonce == ScopedShellNonce && ScopedShellCursor?.IsCompletedContinuationOf(admission.Floor) == true &&
+        PageHost.Content is not EstimateView { CanTransferDocument: false } &&
+        admission.TargetCurrent() && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
+        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
 
     private bool KpCopyShellCurrent(KpCopyOrigin origin) =>
         !_startupClosed && ReferenceEquals(origin.Server, _serverConn) &&
@@ -154,7 +178,8 @@ public partial class MainWindow
         if (showDialog) MessageBox.Show(this, message, "Создать копию КП", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    private async Task RunOwnedKpCopyAsync(DocRow doc, string nonce)
+    private async Task RunOwnedKpCopyAsync(DocRow doc, string nonce,
+        TreeKpCopyAdmission? treeAdmission = null)
     {
         if (_kpCopyBusy || _startupClosed || nonce != ScopedShellNonce) return;
         if (!_kpCopyCloseGuard)
@@ -162,7 +187,9 @@ public partial class MainWindow
             Closing += GuardOwnedKpCopyClose;
             _kpCopyCloseGuard = true;
         }
-        var allowed = CanOfferOwnedKpCopy(doc);
+        bool SourceCurrent() => treeAdmission is null ? KpCopyCapabilityCurrent(doc) :
+            TreeKpCopyCurrent(doc, nonce, treeAdmission);
+        var allowed = treeAdmission is null ? CanOfferOwnedKpCopy(doc) : SourceCurrent();
         var visit = _estimateOpenGeneration;
         var page = PageHost.Content;
         _kpCopyBusy = true;
@@ -182,7 +209,7 @@ public partial class MainWindow
 
             var origin = new KpCopyOrigin(route, server, PageHost.Content, doc, folder, _navigationDataGeneration);
             bool OriginalCurrent() => KpCopyViewCurrent(origin, origin.Generation) &&
-                KpCopyCapabilityCurrent(doc) && _objects.Any(o => ReferenceEquals(o, folder)) && DocumentLocallyCurrent(doc) &&
+                SourceCurrent() && _objects.Any(o => ReferenceEquals(o, folder)) && DocumentLocallyCurrent(doc) &&
                 CanStartDocumentMutation(doc) && !ArchiveSharesBusyShell() && !HasKpApplicationToSettle &&
                 !_kpArchiveBusy && _kpArchivePending is null && !_objectArchiveBusy && _objectArchivePending is null;
             if (!OriginalCurrent()) throw new SqlWriteDependencyException("Сначала завершите текущую команду или обновите список.");
