@@ -959,12 +959,7 @@ public partial class EstimateView
             ReferenceEquals(estimateSource,estimateRow.Source) && ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
             ReferenceEquals(row.Parent,parent) && GridSelectionScope.IsCurrentRow(grid,row) &&
             ReferenceEquals(tab,NavigableCellTab) && tab.Navigated && tab.MaterialsOriginReturn?.Invoke()==true &&
-            _materialsSalePreviews.Count==1 && ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,scalar))) &&
-            paint.SettledAfter!=long.MaxValue && CurrentMaterialMoneyPair(paint,row,first,out var currentBefore,out var currentAfter,displayOnly:true) &&
-            ReferenceEquals(currentBefore,before) && ReferenceEquals(currentAfter,after) &&
-            (quantity is null ? row.OwnsLiteralSaleToken(paint.Token,true) : quantity.Settled && row.OwnsQuantityMoneyToken(paint.Token,true) &&
-                ReferenceEquals(quantity,_costTabPreviews.GetValueOrDefault(quantity.Display)) && quantity.Display.OwnsPaint(quantity.Edit,true) &&
-                row.PreviewQtyText==quantity.Edit.Text);
+            _materialsSalePreviews.Count==1 && RetainedMaterialsScalarPaintCurrent(row,first,scalar,paint,before,after,quantity);
         return outcome=>
         {
             complete(outcome);
@@ -977,6 +972,86 @@ public partial class EstimateView
             burst.CostTabReadOwner=()=>!burst.Running && _saveAwaitingReadback && !_scopedWritePending &&
                 visit==_materialsFeedVisit && paint.Visit==visit && ReturnedFrame();
         };
+    }
+
+    private bool RetainedMaterialsScalarPaintCurrent(MaterialsRow row,ScopedCellInput first,MaterialDisplayCell? scalar,
+        MaterialsSalePreview paint,CostMaterialsPosition before,CostMaterialsPosition after,CostTabIdentityPreview? quantity) =>
+        ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,scalar))) && paint.SettledAfter!=long.MaxValue &&
+        CurrentMaterialMoneyPair(paint,row,first,out var currentBefore,out var currentAfter,displayOnly:true) &&
+        ReferenceEquals(currentBefore,before) && ReferenceEquals(currentAfter,after) &&
+        (quantity is null ? row.OwnsLiteralSaleToken(paint.Token,true) : quantity.Settled && row.OwnsQuantityMoneyToken(paint.Token,true) &&
+            ReferenceEquals(quantity,_costTabPreviews.GetValueOrDefault(quantity.Display)) && quantity.Display.OwnsPaint(quantity.Edit,true) &&
+            row.PreviewQtyText==quantity.Edit.Text);
+
+    // Only the exact returned A reader can lend its unpublished reconciliation
+    // to B's ordinary native editor. The original writer remains retired.
+    private ScopedMaterialsEditor? ContinueReturnedMaterialsScalarReadback(object sender,DataGridBeginningEditEventArgs e,
+        ScopedCellBurst burst,InputReadback lease)
+    {
+        if(_doc.CompanyId is not null || !OrdinaryEstimateMoneyOwner || _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible ||
+            _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {Query.Length:0,NoCost:false,NoPrice:false,SystemId:null} filter ||
+            !ReferenceEquals(sender,MaterialsGrid) || MaterialsGrid is not {IsReadOnly:false,ItemsSource:{} items} grid ||
+            GridEditInteraction.EditingCellContent(grid) is not null || new[]{EstimateGrid,SummaryGrid,TotalsGrid}.Any(HasGridEdit) ||
+            ScopedMaterialsField(e.Column.Header?.ToString()??"") is not {} field || field is not ("qty" or "price") ||
+            e.Row.Item is not MaterialsRow {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
+                Source:{ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} source} row ||
+            row.PositionId!=source.Id || !ReferenceEquals(grid.ItemContainerGenerator.ItemFromContainer(e.Row),row) ||
+            !GridSelectionScope.IsCurrentRow(grid,row) || !ReferenceEquals(source,_materialsById.GetValueOrDefault(source.Id)) ||
+            lease.Count!=1 || !InputVisitCurrent(lease) || burst is not {Running:false,CostTabOwner:{} oldWriter,CostTabReadOwner:{} oldReader,
+                SupersededOwnRead:null,GroupLane:null,CompanyRows:null,Arrival:null,AdoptedPrefix:null,PurchasePair:null,FinancialRootBasis:null,
+                LinkedPriceSeries:null,AddressedPurchaseLane:false,CrossNotesJoined:false,Accepted:[var first]} ||
+            !ReferenceEquals(lease.Burst,burst) || oldWriter() || !oldReader() || first.Id==source.Id || first.Field is not ("qty" or "price") ||
+            !ExactInputReceipt(burst,first) || NavigableCellTab is not {Mode:"materials",Navigated:true,MaterialsOriginReturn:{} returning,Row:MaterialsRow origin} tab ||
+            !ReferenceEquals(tab.Burst,burst) || !ReferenceEquals(tab.Grid,grid) || !ReferenceEquals(tab.Rows,items) || !returning() ||
+            origin.PositionId!=first.Id || !GridSelectionScope.IsCurrentRow(grid,origin) ||
+            _scopedReadNonce is not {} nonce || _scopedMaterialsCursor is not {IsPartial:false} cursor ||
+            _scopedCursor is not {IsPartial:false} parent || _materialsFeedObserved is not {IsPartial:false} seen ||
+            !cursor.IsSameCompletedCheckpoint(parent) || !seen.IsSameCompletedCheckpoint(parent) || !ReferenceEquals(cursor,_materialsFeedBasis) ||
+            _scopedMaterialsCells is not {} native || _scopedCells is not {} kp || _materialsData is not {} data ||
+            !SameWarmRootNumbers(kp,native,source.Id,parent.ProtocolEpoch) || !IndependentRootCandidate(burst,source.Id,field,"materials",confirmed:true) ||
+            native.Numbers.GetValueOrDefault((source.Id,field)) is not {FormulaEvidence.Value:null} ||
+            _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows) || first.Id is <=0 or >int.MaxValue || source.Id is <=0 or >int.MaxValue ||
+            index.MountedPosition((int)first.Id) is not {IsVirtual:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} estimateA ||
+            index.MountedPosition((int)source.Id) is not {IsVirtual:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} estimateB ||
+            estimateB.Source.SystemId!=source.SystemId || estimateB.Source.Name!=source.Name || estimateB.Source.Unit!=source.Unit ||
+            estimateB.Source.Qty!=source.Qty || estimateB.Source.Price!=source.Price ||
+            ScopedMaterialsTargets(row,field,probeReadback:true) is not [var id] || id!=source.Id ||
+            CaptureMaterialsEdit(row,e.Column,field,cursor,nonce,[id],null) is not {IsComplexGroup:false,GroupPriceHandoff:false,
+                FinancialRoot:null,FinancialSale:null,FinancialPlan:null,CompanyQuantityBasis:null,CostCurrentQuantity:null,
+                CostTabIdentity:null,RepeatQuantity:null,DiscountNote:null} fresh)return null;
+        var scalar=first.Field=="price"?(MaterialDisplayCell?)MaterialDisplayCell.Sale:null;
+        var visit=_materialsFeedVisit;
+        if(_materialsSalePreviews.Count!=1 || _materialsSalePreviews.GetValueOrDefault((origin,scalar)) is not {} paint || paint.Visit!=visit ||
+            !CurrentMaterialMoneyPair(paint,origin,first,out var before,out var after,displayOnly:true))return null;
+        CostTabIdentityPreview? quantity=null;
+        if(first.Field=="qty")
+        {
+            if(!QuantityPreviews.TryGetValue(origin,out var slot) || _costTabPreviews.GetValueOrDefault(slot) is not {} qty ||
+                !ReferenceEquals(qty.Row,origin))return null;
+            quantity=qty;
+        }
+        var order=_materialsOrderVersion;var load=_materialsLoadVersion;var originParent=origin.Parent;var targetParent=row.Parent;
+        var built=_materialsBuilt;
+        var sourceA=estimateA.Source;var sourceB=estimateB.Source;
+        bool Owner()=>ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
+            OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible &&
+            _materialsMode=="kp" && _materialsSort=="kp" && filter==ExportFilter() && !_materialsBusy && !_materialsLoading &&
+            !_materialsSearchDirty && !_materialsFilterDeferred && !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            MaterialsEditorRecoveryOwner(fresh) && visit==_materialsFeedVisit && paint.Visit==visit && order==_materialsOrderVersion && load==_materialsLoadVersion &&
+            ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) && ReferenceEquals(data,_materialsData) &&
+            ReferenceEquals(built,_materialsBuilt) && _materialsRevision==_serverRevision &&
+            ReferenceEquals(native,_scopedMaterialsCells) && ReferenceEquals(kp,_scopedCells) && ReferenceEquals(parent,_scopedCursor) &&
+            ReferenceEquals(cursor,_scopedMaterialsCursor) && ReferenceEquals(cursor,_materialsFeedBasis) && ReferenceEquals(seen,_materialsFeedObserved) &&
+            ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) && ReferenceEquals(sourceA,estimateA.Source) && ReferenceEquals(sourceB,estimateB.Source) &&
+            ReferenceEquals(row.Source,source) && ReferenceEquals(source,_materialsById.GetValueOrDefault(id)) && ReferenceEquals(row.Parent,targetParent) &&
+            ReferenceEquals(origin.Parent,originParent) && GridSelectionScope.IsCurrentRow(grid,origin) && GridSelectionScope.IsCurrentRow(grid,row) &&
+            ExactInputReceipt(burst,first) && RetainedMaterialsScalarPaintCurrent(origin,first,scalar,paint,before,after,quantity);
+        if(!Owner() || !oldReader() || !TryContinueScopedInputReadback("materials"))return null;
+        if(!Owner() || !ReferenceEquals(lease,burst.SupersededOwnRead) || !ReferenceEquals(oldWriter,burst.CostTabOwner) ||
+            !ReferenceEquals(oldReader,burst.CostTabReadOwner) || _inputReadback is not null || _refreshing)return null;
+        burst.CostTabOwner=Owner;
+        burst.CostTabReadOwner=Owner;
+        return fresh;
     }
 
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
@@ -3146,14 +3221,19 @@ public partial class EstimateView
     private void MaterialsGrid_BeginningEditCore(object sender, DataGridBeginningEditEventArgs e)
     {
         _scopedMaterialsEditor = null;
-        // A returned singleton owns only its mandatory reader, not another
-        // writer. An independent B must not retire that reader yet.
+        // A returned singleton owns only its mandatory reader. Only the exact
+        // fresh independent editor may hand off that reader, not other routes.
         if(_inputReadback is {Mode:"materials"} ownRead && _doc.CompanyId is null &&
             _scopedCellBurst is {Running:false,CostTabOwner:{} writer,CostTabReadOwner:not null,Arrival:null,GroupLane:null,
                 CompanyRows:null,PurchasePair:null,FinancialRootBasis:null,AddressedPurchaseLane:false,CrossNotesJoined:false,
                 Accepted:[{Field:"qty" or "price"}]} returned && ReferenceEquals(ownRead.Burst,returned) && !writer() &&
             NavigableCellTab is {Mode:"materials",Navigated:true,MaterialsOriginReturn:not null} readTab && ReferenceEquals(readTab.Burst,returned))
-        { _addressedMaterialsPurchase=null;e.Cancel=true;return; }
+        {
+            _addressedMaterialsPurchase=null;
+            _scopedMaterialsEditor=ContinueReturnedMaterialsScalarReadback(sender,e,returned,ownRead);
+            e.Cancel=_scopedMaterialsEditor is null;
+            return;
+        }
         _addressedMaterialsPurchase = _scopedReadNonce is null ? null : CaptureMaterialsPurchase(e);
         if (_addressedMaterialsPurchase is {} purchase && _scopedCellBurst is not null)
         {
@@ -3228,46 +3308,8 @@ public partial class EstimateView
                 e.Cancel = _addressedMaterialsPurchase is null;
                 return;
             }
-            var financialRootOffer=MaterialsFinancialRootOperand(scopedRow,field,cursor);
-            var repeatQuantity=_scopedCellBurst is {} pending ? RepeatMaterialQuantity(pending,scopedRow,field) : null;
-            if(groupPrice?.UsesPrivateOperands==true && groupPrice.Originals is null ||
-                groupPrice?.Key?.Mode==SqlCostGroupMode.SupplierSame && groupPrice.SupplierMembers is null){e.Cancel=true;return;}
-            // Company and an existing group lane already passed the strict
-            // group availability check in ScopedMaterialsTargets. The first
-            // ordinary group must prove the same typed route explicitly.
-            var groupHandoff=field is ("price" or "purchase_price") &&
-                (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field)) ||
-                field=="qty" && groupPrice is {Available:true,CompanyPhysicalCell:not null,StandaloneCompanyPhysical:false} &&
-                CompanyMaterialsGroupQuantityCandidate(scopedRow,field);
-            var priorGroup=groupHandoff && groupPrice?.Key is {} groupKey && _scopedCellBurst?.GroupLane is {Mode:"materials"} groupLane
-                ? groupLane.Reservations.LastOrDefault(r=>r.Key==groupKey && ReferenceEquals(r.Row,scopedRow) &&
-                    r.Field==field && r.MemberIds.SequenceEqual(ids) && r.OrderedMaterialRate) : null;
-            _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
-                ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
-                _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
-                field=="purchase_price" && financialRootOffer is not null ? null : ScopedMaterialsFinancialPlan(scopedRow, field, cursor),
-                MaterialsCostTabIdentity(scopedRow, field, cursor) ?? MaterialsEstimateLabel(scopedRow,field,cursor))
-            { IsComplexGroup = scopedRow.IsGroup || groupHandoff, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
-                Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
-                GroupPriceHandoff=groupHandoff,GroupDisplayOrder=groupHandoff?scopedRow.MemberIds.ToArray():null,
-                GroupSingletonSource=groupHandoff && !scopedRow.IsGroup?scopedRow.Source:null,
-                GroupSelector=groupPrice?.Key,GroupSupplierMembers=groupPrice?.SupplierMembers,
-                GroupPhysicalScalar=groupPrice?.PhysicalCell is not null,GroupPhysicalFact=groupPrice?.PhysicalFact,
-                GroupCompanyPhysicalCell=groupPrice?.CompanyPhysicalCell,GroupStandaloneCompanyPhysical=groupPrice?.StandaloneCompanyPhysical==true,
-                GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
-                CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
-                CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
-                FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
-                NativeLiteral = priorGroup is not null ? CostGroupMaterialEditorLiteral(field,priorGroup.Input) :
-                    groupHandoff && groupPrice?.FormulaEditorText is {} groupFormula ? groupFormula :
-                    repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input ??
-                    (financialRootOffer is {} rootRate ? field switch
-                    {
-                        "price"=>SqlScopedNumericCell.DisplayEvidence(rootRate.Original.Sale.Price,rootRate.Original.Sale.FormulaEvidence),
-                        "purchase_price"=>SqlScopedNumericCell.DisplayEvidence(rootRate.Original.Plan.Price,rootRate.Original.Plan.FormulaEvidence),
-                        _=>null
-                    } : null),
-                DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
+            _scopedMaterialsEditor=CaptureMaterialsEdit(scopedRow,e.Column,field,cursor,nonce,ids,groupPrice);
+            if(_scopedMaterialsEditor is null){e.Cancel=true;return;}
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;
@@ -3324,6 +3366,51 @@ public partial class EstimateView
                 }
                 return;
         }
+    }
+
+    private ScopedMaterialsEditor? CaptureMaterialsEdit(MaterialsRow scopedRow,DataGridColumn column,string field,SqlWriteFeedCursor cursor,
+        string nonce,long[] ids,MaterialsGroupPriceProbe? groupPrice)
+    {
+        var financialRootOffer=MaterialsFinancialRootOperand(scopedRow,field,cursor);
+        var repeatQuantity=_scopedCellBurst is {} pending ? RepeatMaterialQuantity(pending,scopedRow,field) : null;
+        if(groupPrice?.UsesPrivateOperands==true && groupPrice.Originals is null ||
+            groupPrice?.Key?.Mode==SqlCostGroupMode.SupplierSame && groupPrice.SupplierMembers is null)return null;
+        // Company and an existing group lane already passed the strict
+        // group availability check in ScopedMaterialsTargets. The first
+        // ordinary group must prove the same typed route explicitly.
+        var groupHandoff=field is ("price" or "purchase_price") &&
+            (groupPrice?.Available==true || scopedRow.IsGroup && MaterialsGroupPriceAvailable(scopedRow,field)) ||
+            field=="qty" && groupPrice is {Available:true,CompanyPhysicalCell:not null,StandaloneCompanyPhysical:false} &&
+            CompanyMaterialsGroupQuantityCandidate(scopedRow,field);
+        var priorGroup=groupHandoff && groupPrice?.Key is {} groupKey && _scopedCellBurst?.GroupLane is {Mode:"materials"} groupLane
+            ? groupLane.Reservations.LastOrDefault(r=>r.Key==groupKey && ReferenceEquals(r.Row,scopedRow) &&
+                r.Field==field && r.MemberIds.SequenceEqual(ids) && r.OrderedMaterialRate) : null;
+        return new(scopedRow, column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
+            ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
+            _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
+            field=="purchase_price" && financialRootOffer is not null ? null : ScopedMaterialsFinancialPlan(scopedRow, field, cursor),
+            MaterialsCostTabIdentity(scopedRow, field, cursor) ?? MaterialsEstimateLabel(scopedRow,field,cursor))
+        { IsComplexGroup = scopedRow.IsGroup || groupHandoff, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
+            Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
+            GroupPriceHandoff=groupHandoff,GroupDisplayOrder=groupHandoff?scopedRow.MemberIds.ToArray():null,
+            GroupSingletonSource=groupHandoff && !scopedRow.IsGroup?scopedRow.Source:null,
+            GroupSelector=groupPrice?.Key,GroupSupplierMembers=groupPrice?.SupplierMembers,
+            GroupPhysicalScalar=groupPrice?.PhysicalCell is not null,GroupPhysicalFact=groupPrice?.PhysicalFact,
+            GroupCompanyPhysicalCell=groupPrice?.CompanyPhysicalCell,GroupStandaloneCompanyPhysical=groupPrice?.StandaloneCompanyPhysical==true,
+            GroupFinancialBasis=groupPrice?.Financial,GroupOriginals=groupPrice?.Originals,
+            CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
+            CostCurrentQuantity = CostCurrentMaterialsQuantity(scopedRow,field,cursor),
+            FinancialRoot = financialRootOffer, RepeatQuantity=repeatQuantity,
+            NativeLiteral = priorGroup is not null ? CostGroupMaterialEditorLiteral(field,priorGroup.Input) :
+                groupHandoff && groupPrice?.FormulaEditorText is {} groupFormula ? groupFormula :
+                repeatQuantity?.ProjectedNumber?.InputText ?? PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input ??
+                (financialRootOffer is {} rootRate ? field switch
+                {
+                    "price"=>SqlScopedNumericCell.DisplayEvidence(rootRate.Original.Sale.Price,rootRate.Original.Sale.FormulaEvidence),
+                    "purchase_price"=>SqlScopedNumericCell.DisplayEvidence(rootRate.Original.Plan.Price,rootRate.Original.Plan.FormulaEvidence),
+                    _=>null
+                } : null),
+            DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
     }
 
     // Read only the original from the route that has already admitted this

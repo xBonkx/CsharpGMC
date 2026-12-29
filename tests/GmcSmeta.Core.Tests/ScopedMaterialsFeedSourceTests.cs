@@ -301,9 +301,13 @@ public sealed class ScopedMaterialsFeedSourceTests
     public void AllScopedMaterialsEditorsRequireOriginalVisitAndSnapshot()
     {
         var route = Source("EstimateView.Materials.cs");
-        var begin = route[route.IndexOf("_scopedMaterialsEditor = new(", StringComparison.Ordinal)..
-            route.IndexOf("if (!MaterialsCellReady", StringComparison.Ordinal)];
-        Assert.Contains("_materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor)", begin);
+        var start=route.IndexOf("private ScopedMaterialsEditor? CaptureMaterialsEdit(",StringComparison.Ordinal);
+        var end=route.IndexOf("// Read only the original from the route",start,StringComparison.Ordinal);
+        Assert.True(start>=0 && end>start);
+        var capture=route[start..end];
+        Assert.Contains("_materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor)",capture);
+        Assert.Contains("_scopedMaterialsEditor=CaptureMaterialsEdit(scopedRow,e.Column,field,cursor,nonce,ids,groupPrice);",route);
+        Assert.Contains("CaptureMaterialsEdit(row,e.Column,field,cursor,nonce,[id],null)",route);
         var submit = route[route.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
             route.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", StringComparison.Ordinal)];
         var guard = submit.IndexOf("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", StringComparison.Ordinal);

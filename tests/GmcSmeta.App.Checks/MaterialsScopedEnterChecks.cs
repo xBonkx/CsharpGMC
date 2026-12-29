@@ -117,7 +117,8 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
-        if (Environment.GetEnvironmentVariable("GMC_MATERIALS_RETURN_SCALAR") is { } scalar && scalar is ("qty" or "price" or "pending-qty" or "pending-price" or "unknown-price"))
+        if (Environment.GetEnvironmentVariable("GMC_MATERIALS_RETURN_SCALAR") is { } scalar && scalar is ("qty" or "price" or "pending-qty" or "pending-price" or "unknown-price" or
+            "next-price" or "next-qty" or "next-qty-price" or "next-qty-qty" or "escape-price" or "escape-qty" or "unknown-next-price" or "next-stale-price"))
         {
             Scenario(null,discardDraft:true,returnedScalar:scalar);
             return;
@@ -271,7 +272,7 @@ internal static class MaterialsScopedEnterChecks
         if(planWork)roots=roots.Select(r=>r with {WorkPrice=2m}).ToArray();
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
             new(contract,"kp","",0,start,smrStart,start+smrStart,start+smrStart,0,n)){RoundRows=true,SmrMode=planWork?"pos":"sum",Statistics=new(start,smrStart,0)};
-        if(siblingUnknown.HasValue)
+        if(siblingUnknown.HasValue || returnedScalar is not null)
         {
             var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,start,null,false,""){SystemId=system};
             doc=doc with { Rows=[head,..roots],NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
@@ -330,6 +331,17 @@ internal static class MaterialsScopedEnterChecks
             Call("SummaryRebuild",false,null);
         }
         h.Window.UpdateLayout();
+        Action? replacingPhysical=null;
+        if(returnedScalar=="next-stale-price")
+        {
+            // Observe a real collection replacement before WPF ends its old editor.
+            var published=new System.Collections.ObjectModel.ObservableCollection<EstimateView.MaterialsRow>(grid.Items.OfType<EstimateView.MaterialsRow>());
+            published.CollectionChanged+=(_,args)=>
+            {
+                if(args.Action==System.Collections.Specialized.NotifyCollectionChangedAction.Replace)replacingPhysical?.Invoke();
+            };
+            grid.ItemsSource=published;h.Window.UpdateLayout();
+        }
         var rows=grid.Items.OfType<EstimateView.MaterialsRow>().Where(r=>!r.IsSystemHeader).OrderBy(r=>r.PositionId).ToArray();
         DataGridColumn Column(string text)=>grid.Columns.Single(c=>Equals(c.Header,text));
         if(waitingText) { h.CheckWaitingInput(grid,rows[1],Column("Цена клиенту")); return; }
@@ -372,7 +384,9 @@ internal static class MaterialsScopedEnterChecks
             DataGridColumn NativeColumn(string field)=>grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")==field);
             var scalarField=returnedScalar.EndsWith("qty",StringComparison.Ordinal)?"qty":"price";
             var column=NativeColumn(scalarField);
-            var nextColumn=NativeColumn("price");
+            var nextQuantity=returnedScalar.StartsWith("next-qty-",StringComparison.Ordinal);
+            var nextField=nextQuantity?"qty":"price";
+            var nextColumn=NativeColumn(nextField);
             bool PendingPaint()=>scalarField=="qty"?rows[0].PreviewQtyText==NumberText.QtyText(3):rows[0].PendingSaleText==Money.Format(11);
             h.Window.Activate();
             var firstBox=ScopedEnterHarness.Begin(grid,rows[0],column)??throw new InvalidOperationException("Materials scalar A did not open");
@@ -459,9 +473,75 @@ internal static class MaterialsScopedEnterChecks
             Refuse("_serverConflict",true);
             receipts.Remove(own.Key);
             try{Check(!readOwner(),"A reader accepted a missing receipt");}finally{receipts.Add(own.Key,own.Value);}
-            Check(readOwner() && !oldWriter() && ScopedEnterHarness.Begin(grid,rows[1],nextColumn) is null &&
+            Check(readOwner() && !oldWriter() && ScopedEnterHarness.Begin(grid,rows[0],column) is null &&
                 h.Submitted.Length==1 && !reader!.IsCancellationRequested && ReferenceEquals(lease,h.Get("_inputReadback")),
-                "A-only returned Materials reader admitted B or lost its lease");
+                "Returned Materials reader allowed overlapping A or lost its lease");
+            if(returnedScalar.StartsWith("next-",StringComparison.Ordinal) || returnedScalar.StartsWith("escape-",StringComparison.Ordinal) || returnedScalar=="unknown-next-price")
+            {
+                var next=ScopedEnterHarness.Begin(grid,rows[1],nextColumn)??throw new InvalidOperationException("RED: independent Materials "+nextField+" B waits for returned "+scalarField+" A's exact own reader");
+                Check(reader!.IsCancellationRequested && ReferenceEquals(burst,h.Get("_scopedCellBurst")) &&
+                    !oldWriter() && Owner("CostTabOwner")?.Invoke()==true && h.Submitted.Length==1,
+                    "B did not safely take the same queue and retire only A's reader");
+                next.Text=nextQuantity?"4":"12";
+                if(returnedScalar=="next-stale-price")
+                {
+                    var published=(System.Collections.ObjectModel.ObservableCollection<EstimateView.MaterialsRow>)source;
+                    var physical=rows[1];
+                    var replacement=(EstimateView.MaterialsRow)typeof(object).GetMethod("MemberwiseClone",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(physical,null)!;
+                    var slot=published.IndexOf(physical);bool notified=false;
+                    replacingPhysical=()=>
+                    {
+                        notified=true;
+                        Check(ReferenceEquals(grid.CurrentCell.Item,physical) && ReferenceEquals(published[slot],replacement) &&
+                            ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)),next),"old B editor must remain mounted during replacement");
+                        ScopedEnterHarness.Enter(grid);
+                        Check(h.Submitted.Length==1 && Owner("CostTabOwner")?.Invoke()==false,"retired B borrowed replacement authority");
+                    };
+                    Check(!ReferenceEquals(physical,replacement) && ReferenceEquals(physical.Source,replacement.Source),"expected equivalent B replacement");
+                    published[slot]=replacement;replacingPhysical=null;
+                    ((EstimateRefreshScheduler)h.Get("_reloadTimer")!).Stop();
+                    h.FinishObsoleteRead(reader);
+                    Check(notified && h.Submitted.Length==1 && receipts.Count==1 && ReferenceEquals(own.Value.Receipt,receipts.Single().Value.Receipt) &&
+                        history.Count==1 && ReferenceEquals(own.Value.Receipt,history[0].Result.Receipt) && h.Get("_saveAwaitingReadback") is true &&
+                        Owner("CostTabReadOwner")?.Invoke()==false,"stale B lost A receipt/Undo or reused obsolete reader");
+                    Console.WriteLine("PASS stale B replacement refused Enter and retained A receipt/Undo for reconciliation");
+                    return;
+                }
+                if(returnedScalar.StartsWith("escape-",StringComparison.Ordinal))
+                {
+                    Check(grid.CancelEdit(DataGridEditingUnit.Cell) && grid.CancelEdit(DataGridEditingUnit.Row) && !GridEditInteraction.HasLayoutBlockingEdit(grid),"Escape left active editor");
+                    ((EstimateRefreshScheduler)h.Get("_reloadTimer")!).Stop();
+                    h.FinishObsoleteRead(reader);
+                    Check(h.Submitted.Length==1 && receipts.Count==1 && ReferenceEquals(own.Value.Receipt,receipts.Single().Value.Receipt) &&
+                        Owner("CostTabReadOwner")?.Invoke()==true && history.Count==1 && ReferenceEquals(own.Value.Receipt,history[0].Result.Receipt),"Escape lost A's exact reader/receipt/Undo or submitted B");
+                    _=h.HoldConfirmedReadback();
+                    Console.WriteLine("PASS escaped Materials B leaves actual A receipt and terminal reader");
+                    return;
+                }
+                ScopedEnterHarness.Enter(grid);
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"distinct B on same returned Materials queue");
+                Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                    d.Target.Id==rows[1].PositionId && d.Target.Field==nextField && d.Expected.Value is double prior && prior==(nextQuantity?2d:10d) &&
+                    d.Desired.Value is double desired && desired==(nextQuantity?4d:12d)),"wrong native B original");
+                Check(PendingPaint() && (nextQuantity?rows[1].PreviewQtyText==NumberText.QtyText(4):rows[1].PendingSaleText==Money.Format(12)),
+                    "accepted A+B values lost their exact visible display");
+                var amountA=scalarField=="qty"?30m:22m;
+                var amountB=nextQuantity?40m:24m;
+                var total=start-40m+amountA+amountB;
+                ScopedEnterHarness.Wait(()=>rows[0].PendingAmountText==Money.Format(amountA) && rows[1].PendingAmountText==Money.Format(amountB) &&
+                    panel.MatTileRevValue.Text==Money.Format(total) && panel.MatContractPreview.Visibility==Visibility.Visible &&
+                    panel.MatContractPreview.Text.Contains(Money.Format(total)),"settled A and pending B exact row and contract amounts before B ACK");
+                h.FinishObsoleteRead(reader);
+                var unknownB=returnedScalar=="unknown-next-price";
+                h.FinishCrossTab(2,unknownB,false);
+                if(!unknownB)
+                {
+                    Check(receipts.Count==2 && !oldWriter(),"A+B receipt ledger or old owner changed");
+                    _=h.HoldConfirmedReadback();
+                    Console.WriteLine("PASS returned Materials "+scalarField+" A -> independent "+nextField+" B, both native receipts/Undo and terminal reader");
+                }
+                return;
+            }
             // Value-equal replacement of the actual display token is not A's
             // receipt, even when it happens to contain the same confirmed text.
             if(scalarField=="price")
@@ -479,7 +559,7 @@ internal static class MaterialsScopedEnterChecks
             Check(!readOwner() && !oldWriter() && h.Submitted.Length==1 && receipts.Count==1 &&
                 ReferenceEquals(receipts.Single().Value.Receipt,own.Value.Receipt) && !reader!.IsCancellationRequested,
                 "A reader borrowed value-equal replacement paint or lost positive receipt");
-            Console.WriteLine("PASS returned Materials "+scalarField+" A reader, receipt/Undo, disjoint B still fenced, stale/peer/visit/native/receipt refusals");
+            Console.WriteLine("PASS returned Materials "+scalarField+" A reader, receipt/Undo, overlapping A fenced, stale/peer/visit/native/receipt refusals");
             return;
         }
         if(discardDraft)
