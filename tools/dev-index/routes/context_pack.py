@@ -1,0 +1,264 @@
+"""Compact task card on top of the existing pinned Roslyn navigation (read-only)."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+from routes import DOCS, Repo, bounded_int, clean_query, fit, task_context
+
+RULES = ("AGENTS.md", "docs/PROJECT_RULES.md")
+FORGE = "docs/DEVTOOLS_TODO.md"
+TODOS = (FORGE,) + DOCS
+PRIORITY = re.compile(r"(?<![\w-])P[0123](?!\w)", re.I)
+TASK_ID = re.compile(r"(?:(?:[A-Z]+(?:-[A-Z]+)*-?[0-9]+|[0-9]+)(?:\.[0-9]+)*)", re.I)
+LINK = re.compile(r"\[([^\]\n]{1,140})\]\(([^)\n]{1,500})\)")
+STATUS_HEADERS = {"статус", "status", "статус исходного списка"}
+CRITERION_HEADERS = {"задача", "задача и критерий", "конкретный пакет", "критерий окончания", "критерий"}
+EVIDENCE_HEADERS = {"доказательство", "evidence", "evidence / агент"}
+DEPENDENCY_HEADERS = {"зависимости", "dependencies"}
+REMAINDER_HEADERS = {"остаток", "остаток / приёмка", "блокер"}
+
+
+def norm_id(value):
+    return value.strip(" \t*#\x60").upper()
+
+
+def cell_list(line):
+    if not line.startswith("|"):
+        return []
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+
+
+def excerpt(value, max_chars=500):
+    return {"text":value[:max_chars], "partial":len(value)>max_chars}
+
+
+def locate(path, line, section):
+    return {"file":path,"line":line,"section":section}
+
+
+def fields_for(headers, cells, choices):
+    return [cells[i] for i,h in enumerate(headers) if h in choices and i < len(cells) and cells[i] not in ("","—","-")]
+
+
+def evidence_links(values, source, role):
+    # Return labels and literal destinations only; never visit them or infer successful acceptance.
+    found = []
+    for value in values:
+        for m in LINK.finditer(value):
+            if len(found)>=5:
+                return found
+            found.append(dict(source, role=role, label=m.group(1), destination=m.group(2),
+                              verified=False))
+    return found
+
+
+def primary_records(root, task, cap):
+    key = norm_id(task)
+    records, links, notes, details = [], [], [], []
+    for path, data in root.blobs(TODOS, (".md",), len(TODOS)):
+        section, headers, heading_stack = "", [], {}
+        for n,line in enumerate(data.decode("utf-8-sig","strict").splitlines(),1):
+            heading = re.match(r"^(#{1,6})\s+(.+)$",line)
+            if heading:
+                level = len(heading.group(1))
+                heading_stack = {i:s for i,s in heading_stack.items() if i<level}
+                heading_stack[level] = heading.group(2)
+                section = " / ".join(heading_stack.values())[-220:]
+                headers = []
+            in_task_section = any(re.match(r"^\**"+re.escape(key)+r"(?![\w.-])", h, re.I)
+                                  for h in heading_stack.values())
+            # Exact task heading anchors adjacent explicit residual/criterion and its numbered children.
+            if in_task_section and not heading:
+                detail = re.match(r"^\s*(?:[-*]\s+)?\**(Остаток|Критерий(?: окончания| приёмки)?|Блокер|Зависимости|Доказательства|Evidence)\s*\**:\**\s*(.+)",line,re.I)
+                child = re.match(r"^\s*[-*]\s+\[([ xX])\]\s+\**("+re.escape(key)+r"\.\d+(?:\.\d+)*)(?![\w.-])",line,re.I)
+                if detail:
+                    source = locate(path,n,section)
+                    details.append(dict(source,kind=detail.group(1),evidence="explicit exact-ID section",**excerpt(line,500)))
+                    role="declared evidence" if detail.group(1).casefold() in ("доказательства","evidence") else "task reference"
+                    links.extend(evidence_links([detail.group(2)],source,role))
+                if child:
+                    details.append(dict(locate(path,n,section),kind="child checklist",id=child.group(2).upper(),
+                                        evidence="explicit child task",checkbox="checked" if child.group(1).lower()=="x" else "unchecked",
+                                        **excerpt(line,260)))
+            cells = cell_list(line)
+            if cells:
+                canon = [c.strip(" *").casefold() for c in cells]
+                if "id" in canon and any(h in STATUS_HEADERS for h in canon):
+                    headers = canon
+                    continue
+                if not headers or headers.index("id")>=len(cells) or norm_id(cells[headers.index("id")])!=key:
+                    continue
+                source = locate(path,n,section)
+                status = fields_for(headers,cells,STATUS_HEADERS)
+                priority = fields_for(headers,cells,{"p","приоритет","priority"})
+                criteria = fields_for(headers,cells,CRITERION_HEADERS)
+                proof = fields_for(headers,cells,EVIDENCE_HEADERS)
+                dependencies = fields_for(headers,cells,DEPENDENCY_HEADERS)
+                remainder = fields_for(headers,cells,REMAINDER_HEADERS)
+                rec = dict(source, kind="exact table ID", evidence="tracked TODO",
+                           **excerpt(line,1100))
+                for label, vals, max_len in (("reportedStatus",status,140),("reportedPriority",priority,30),
+                         ("criterion",criteria,650),("reportedEvidence",proof,250),
+                         ("reportedDependencies",dependencies,220),("reportedRemainder",remainder,350)):
+                    if vals:
+                        rec[label] = excerpt(" | ".join(vals),max_len)
+                records.append(rec)
+                links.extend(evidence_links(proof,source,"declared evidence"))
+                links.extend(evidence_links(dependencies,source,"declared dependency"))
+                links.extend(evidence_links(criteria+remainder,source,"task reference"))
+                continue
+            headers=[]
+            # An unchecked/checked line describes checklist state, NOT proven Code Done/acceptance.
+            check = re.match(r"^\s*[-*]\s+\[([ xX])\]\s+\**(?:№\s*|#)?("+re.escape(key)+r")(?![\w.-])\**[.:)]?\s*(.*)$",
+                             line, re.I)
+            if check:
+                source=locate(path,n,section)
+                rest = check.group(3)
+                rec=dict(source,kind="exact checklist ID",evidence="tracked TODO",
+                         checkbox="checked" if check.group(1).lower()=="x" else "unchecked",
+                         criterion=excerpt(rest,650),**excerpt(line,1100))
+                explicit = re.findall(r"—\s*\*\*(P[0123])\*\*(?!\w)",rest,re.I)
+                pm=PRIORITY.search(rest)
+                if len(explicit)==1:
+                    # In S1 cards the current bold P precedes an optional "(originally P...)" history.
+                    rec["reportedPriority"]=excerpt(explicit[0])
+                elif pm and len(PRIORITY.findall(rest))==1:
+                    rec["reportedPriority"]=excerpt(pm.group())
+                records.append(rec)
+                links.extend(evidence_links([rest],source,"task reference"))
+    if len(records)>cap:
+        notes.append("exact task records capped")
+    if len(links)>cap:
+        notes.append("task references capped")
+    details.sort(key=lambda d: d["kind"]=="child checklist")
+    if len(details)>min(cap,8):
+        notes.append("exact section details capped")
+    return records[:cap], links[:cap], details[:min(cap,8)], notes
+
+
+def summary(task, records, clipped=False):
+    """Report source-literal status. Do not equate absence, checkboxes, or hyperlinks with accepted."""
+    status = {r["reportedStatus"]["text"] for r in records if "reportedStatus" in r}
+    prio = {r["reportedPriority"]["text"] for r in records if "reportedPriority" in r}
+    out = {"id":task,"exactRecords":len(records), "statusSource":"tracked TODO only, not live verification"}
+    if clipped:
+        out["resolution"]="records truncated; inspect source before determining status"
+    elif not records:
+        out["resolution"]="no exact active TODO record found; not evidence of completion"
+    elif len(status)>1 or len(prio)>1:
+        out["resolution"]="conflicting reported status or priority; reconcile source"
+    elif not status:
+        out["resolution"]="no explicit table status; checklist state is not acceptance"
+    else:
+        out["resolution"]="reported source status only"
+        out["reportedStatus"]=next(iter(status))
+        out["statusLocations"]=[{k:r[k] for k in ("file","line")} for r in records if "reportedStatus" in r][:3]
+    if len(prio)==1 and not clipped:
+        out["reportedPriority"]=next(iter(prio))
+    if len(status)>1 or len(prio)>1:
+        out["conflictingStatus"]=sorted(status)[:4]
+        out["conflictingPriority"]=sorted(prio)[:4]
+    if records:
+        out["checkboxStates"]=sorted({r["checkbox"] for r in records if "checkbox" in r})
+    out["acceptanceVerified"]=False
+    return out
+
+
+def rule_pack(root, task, records, limit):
+    """Scope exact rule excerpts using explicit work categories; never reprint a complete rule file."""
+    key=norm_id(task)
+    is_forge=key.startswith("DEV-")
+    is_s1=((key.startswith("R") and key[1:2].isdigit()) or key.startswith(("S-01","S01","S-1","SQL-CONCUR"))
+           or any(Path(r["file"]).name.startswith("S1_") for r in records))
+    corpus=" ".join(r.get("criterion",{}).get("text","") for r in records).casefold()
+    use_input=not is_forge and any(t in corpus for t in ("ввод","блокиров","ячейк","fifo","задержк"))
+    items=[]
+    for path,data in root.blobs(RULES,(".md",),len(RULES)):
+        section=""
+        for n,line in enumerate(data.decode("utf-8-sig","strict").splitlines(),1):
+            s=line.lstrip()
+            h=re.match(r"^(#{1,6})\s+(.+)",s)
+            if h:
+                section=h.group(2)
+                continue
+            lower=s.casefold()
+            category=None
+            if path=="AGENTS.md":
+                for prefix,kind in (
+                    ("- сверить свежий main","fresh scope"),
+                    ("- читать один раз","bounded reading"),
+                    ("- унификация обязательна","reuse"),
+                    ("- рабочую бд не","database isolation"),
+                    ("2. проверить diff","git safety"),
+                    ("- полный прогон только","release boundary")):
+                    if lower.startswith(prefix):
+                        category=kind
+                        break
+                if is_forge and lower.startswith("- **gmc forge**"):
+                    category="Forge scope"
+                if use_input and lower.startswith("- быстрый ввод"):
+                    category="input responsiveness"
+                if is_s1 and ("постоянный регламент" in section.casefold() and s.startswith("Для S01")):
+                    category="S-01 scope"
+            elif path=="docs/PROJECT_RULES.md" and is_s1:
+                if section=="Реализация" and lower.startswith(("- перед кодом","- переиспользовать прежние","- проверить штатный")):
+                    category="S-01 implementation"
+                elif section=="Передача" and lower.startswith("перед сменой статуса"):
+                    category="S-01 handoff"
+            if category:
+                items.append(dict(locate(path,n,section),evidence="rule text",category=category,
+                                  **excerpt(line,340)))
+    # Prioritize the applicable task category over generic instructions; retain exact file/line.
+    items.sort(key=lambda i:(0 if i["category"].startswith(("Forge","S-01")) else 1,
+                             i["file"],i["line"]))
+    cap=min(limit,10)
+    return items[:cap], len(items)>cap
+
+
+def context_pack(repo, index, task_id, limit=20):
+    """Read the exact task source plus selected rules and the same route evidence as task_context."""
+    query=clean_query(task_id)
+    if not TASK_ID.fullmatch(norm_id(query)):
+        raise ValueError("context expects one task ID; use route search for free-form keywords")
+    limit=bounded_int(limit,30)
+    route=task_context(repo,index,norm_id(query),limit=limit)
+    root=Repo(repo,index)
+    records, links, details, warnings=primary_records(root,query,limit)
+    rules,rules_clipped=rule_pack(root,query,records,limit)
+    coords={(r["file"],r["line"]) for r in records}
+    route["mentions"]=[v for v in route.pop("todo",[]) if (v["file"],v["line"]) not in coords]
+    route["task"]=summary(query,records,clipped="exact task records capped" in warnings)
+    route["records"]=records
+    route["rules"]=rules
+    route["linkedReferences"]=links
+    route["sectionDetails"]=details
+    for note in warnings+root.notes:
+        if note not in route["notes"] and len(route["notes"])<12:
+            route["notes"].append(note)
+    route["truncated"] |= bool(warnings) or rules_clipped or bool(root.notes)
+    route["proofBoundary"]="Only source literals and semantic route candidates; no test/SQL/acceptance run. The Roslyn engine does not index test projects."
+    route["missingEvidence"]={
+        "actualAcceptance":"not verified by this helper",
+        "tests":"no resolved test edges in Core/App index; only declared references if present",
+        "route":"see candidate sites/symbols/calls; empty or partial means not established"
+    }
+    return fit(route,("mentions","records","rules","linkedReferences","sectionDetails","sites","calls","symbols"))
+
+
+if __name__=="__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    cli=argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("task_id")
+    cli.add_argument("--repo",required=True,type=Path)
+    cli.add_argument("--index",required=True,type=Path)
+    cli.add_argument("--limit",type=int,default=20)
+    args=cli.parse_args()
+    try:
+        index=json.loads(args.index.read_text(encoding="utf-8-sig"))
+        print(json.dumps(context_pack(args.repo,index,args.task_id,args.limit),ensure_ascii=False,separators=(",",":")))
+    except (ValueError,KeyError,OSError) as exc:
+        cli.exit(1,str(exc)+"\n")

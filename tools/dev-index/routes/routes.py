@@ -13,6 +13,7 @@ from xml.parsers import expat
 APP = "src/GmcSmeta.App/"
 DOCS = ("docs/MASTER_TODO.md", "docs/S1_START.md", "docs/S1_REMAINING_STEPS_20261214.md",
         "docs/EXECUTION_TODO_20261128.md")
+CONTEXT_DOCS = ("AGENTS.md", "docs/PROJECT_RULES.md", "docs/DEVTOOLS_TODO.md")
 XNS = "http://schemas.microsoft.com/winfx/2006/xaml|"
 EVENTS = frozenset(("Click SelectionChanged Checked Unchecked Loaded Unloaded Closed Closing "
                     "PreviewKeyDown PreviewKeyUp KeyDown KeyUp MouseDown MouseUp MouseDoubleClick "
@@ -87,7 +88,7 @@ class Repo:
             name = name.decode("utf-8", "replace")
             if mode not in (b"100644", b"100755") or kind != b"blob" or not name.endswith(suffixes):
                 continue
-            if name not in DOCS and not name.startswith(APP):
+            if name not in DOCS and name not in CONTEXT_DOCS and not name.startswith(APP):
                 continue
             n = int(nbytes)
             if n > MAX_BLOB or size + n > MAX_BATCH or len(chosen) >= max_files:

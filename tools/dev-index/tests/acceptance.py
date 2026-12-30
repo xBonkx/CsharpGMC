@@ -11,7 +11,18 @@ import sys
 import tempfile
 import time
 
-from mcp_probe import Probe
+from mcp_probe import Probe as StdioProbe
+
+
+class Probe(StdioProbe):
+    """The calling agent supplies its independently known worktree, never one fetched from status."""
+    def __init__(self, repo, index, script):
+        self.workspace = Path(repo).resolve()
+        super().__init__(repo,index,script)
+
+    def call(self, tool, expect_error=False, **args):
+        return super().call(tool, expect_error=expect_error,
+                            **{"workspace":str(self.workspace),**args})
 
 
 APP = "src/GmcSmeta.App/"
@@ -25,7 +36,7 @@ CASES = (
      r"\bclass\s+RetainedObjectIssue\b"),
 )
 READ_TOOLS = {"status", "search_symbols", "definition", "references", "callers", "callees",
-              "xaml_routes", "task_context", "implementations", "impact"}
+              "xaml_routes", "task_context", "implementations", "impact", "context_pack", "find_mechanism"}
 
 
 def rows(res):
@@ -64,6 +75,58 @@ def run(*args, cwd):
     if call.returncode:
         raise AssertionError((args[:2], call.returncode, call.stderr[:250]))
     return call.stdout
+
+
+def new_tools(repo,m):
+    """Actual Forge contexts and mechanism evidence (no acceptance inferred from TODO)."""
+    docs="docs/DEVTOOLS_TODO.md"
+    sha=run("git","rev-parse","HEAD",cwd=repo).decode().strip()
+    lines=(repo/docs).read_text(encoding="utf-8-sig").splitlines()
+    for task in ("DEV-CONTEXT-06","DEV-MECHANISMS-07"):
+        row=next((i,line) for i,line in enumerate(lines,1) if line.startswith("| "+task+" |"))
+        expected=row[1].split("|")[-2].strip()
+        start=time.perf_counter()
+        result=m.call("context_pack",task_id=task,limit=12)
+        top=result["task"]
+        assert top["id"]==task and top["reportedPriority"]=="P0",top
+        assert top["reportedStatus"]==expected and top["acceptanceVerified"] is False,top
+        assert any(rec["file"]==docs and rec["line"]==row[0] and rec.get("criterion",{}).get("text")
+                   for rec in result["records"]),result
+        assert Path(result["workspace"]).resolve()==repo and result["repoSha"]==sha
+        # Re-query not needed: record compact JSON content bytes, not tool overhead or tokenizer estimates.
+        print("PACK",task,top["reportedStatus"],top["exactRecords"],
+              len(m.last_text),
+              round((time.perf_counter()-start)*1000,1),flush=True)
+    s1=m.call("context_pack",task_id="R33",limit=12)
+    assert s1["task"]["exactRecords"]>0 and s1["task"]["acceptanceVerified"] is False,s1
+    assert any(r["file"].startswith("docs/S1_") and
+               r["line"]>0 for r in s1["records"]),s1
+    assert s1.get("sectionDetails"),s1
+    print("PACK R33",len(m.last_text),"records",s1["task"]["exactRecords"],
+          "section details",len(s1["sectionDetails"]),flush=True)
+    absent=m.call("context_pack",task_id="DEV-MISSING-9876543",limit=5)
+    assert absent["task"]["exactRecords"]==0 and absent["task"]["acceptanceVerified"] is False,absent
+    assert "reportedStatus" not in absent["task"],absent
+    print("PASS context exact task, explicit source status, and absent-not-done",flush=True)
+    for category in ("preview","queue","owner","writer","recovery","undo","sync"):
+        start=time.perf_counter()
+        result=m.call("find_mechanism",query=category,limit=6)
+        assert result["category"]==category and result["status"] in ("found","not_indexed"),result
+        assert result["confidence"]=={"membership":"curated_candidate","evidence":"direct_roslyn_only"},result
+        assert len(result["candidates"])<=6 and result["relationsIndexed"],result
+        for group,bucket in result["evidence"].items():
+            assert len(bucket["rows"])<=6 and bucket["omitted"]==bucket["total"]-len(bucket["rows"]),(category,group,bucket)
+        if category=="queue":
+            c=next(r for r in result["candidates"] if r["name"]=="EnqueueScoped" and
+                   r["file"]==CORE+"ContractCellSaveQueue.cs")
+            assert "Task<Receipt> EnqueueScoped(" in verify_line(repo,c,"EnqueueScoped"),c
+            assert result["evidence"]["callers"]["total"]>0 and any(
+                r["calleeId"]==c["id"] for r in result["evidence"]["callers"]["rows"]),result
+        print("MECHANISM",category,result["status"],len(result["candidates"]),len(m.last_text),
+              round((time.perf_counter()-start)*1000,1),flush=True)
+    unknown=m.call("find_mechanism",query="not a real Forge category")
+    assert unknown["status"]=="unknown_category" and "queue" in unknown["categories"],unknown
+    print("PASS mechanism candidate/exact evidence bounds and unknown category",flush=True)
 
 
 def semantic_relations(repo, m, rg):
@@ -192,12 +255,34 @@ def synthetic(script, scratch):
             for t in ("implementations","impact"):
                 error=old.call(t,symbol=declaration["id"],expect_error=True)
                 assert "index" in str(error).lower(), error
+        # Distinct controlled checkout B, same commit, then an independent source edit.
+        # Passing B to a server configured for A must refuse even before indexing state.
+        other = base / "second"
+        run(*git, "clone", "-q", "--no-hardlinks", "--", str(repo), str(other), cwd=base)
+        assert run(*git,"rev-parse","HEAD",cwd=other).decode().strip()==sha
+        (other / rel).write_bytes(data.replace(b"Tick",b"Tock"))
         content["relations"]=[relation]
         idx.write_text(json.dumps(content),encoding="utf-8")
         with Probe(repo, idx, script) as m:
+            missing_scope = StdioProbe.call(m,"status",expect_error=True)
+            assert "workspace" in str(missing_scope).lower() or "arguments" in str(missing_scope).lower(),missing_scope
+            for tool,args in (("status",{}),("definition",{"symbol":"Tick"}),
+                              ("context_pack",{"task_id":"DEV-CONTEXT-06"}),
+                              ("find_mechanism",{"query":"sql"})):
+                wrong_scope=m.call(tool,workspace=str(other),expect_error=True,**args)
+                assert "workspace" in str(wrong_scope).lower(),wrong_scope
+            with Probe(other,idx,script) as b:
+                stale=m.call("status")
+                assert stale["workspace"]==str(repo.resolve())
+                wrong=b.call("status",expect_error=True)
+                assert "stale" in str(wrong).lower(),wrong
             ambiguity = m.call("definition", symbol="Tick")
             assert ambiguity.get("ambiguous") and len(rows(ambiguity)) == 2, ambiguity
             assert len(rows(m.call("definition", symbol=mk("")["id"]))) == 1
+            cli_args=json.dumps({"symbol":mk("")["id"]})
+            cli_res=json.loads(run(sys.executable,"-B",str(script),"--repo",str(repo),"--index",str(idx),
+                                   "query","definition",cli_args,cwd=repo))
+            assert cli_res==m.call("definition",symbol=mk("")["id"]),cli_res
             limited = m.call("search_symbols", query="Tick", limit=1)
             assert len(rows(limited)) == 1 and limited["truncated"], limited
             missing = m.call("definition", symbol="NoSuchXYZ")
@@ -220,6 +305,8 @@ def synthetic(script, scratch):
                 error=m.call(tool,symbol=declaration["id"],expect_error=True)
                 assert "stale" in str(error).lower(),error
             rejected = m.call("definition", symbol="Tick", expect_error=True)
+            unknown_stale=m.call("find_mechanism",query="not a real Forge category",expect_error=True)
+            assert "stale" in str(unknown_stale).lower(),unknown_stale
             assert "stale" in str(rejected).lower(), rejected
             path.write_bytes(data)
             with Probe(repo, idx, script) as m2:
@@ -332,6 +419,7 @@ def main():
         assert any(caller["id"] in ids(r) for r in incoming), incoming
         assert any(supplier["id"] in ids(r) for r in outgoing), outgoing
         semantic_relations(repo,m,a.rg)
+        new_tools(repo,m)
         print("PASS actual C# call in both directions: MaterialsSupplier_Click -> AssignScopedMaterialsSupplierAsync",
               flush=True)
         assert not rows(m.call("search_symbols", query="SuchASymbolIsNotPresent9a88"))

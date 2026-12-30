@@ -65,6 +65,21 @@ class IndexStore:
         self.identity = None
         self.data = self.by_id = self.by_name = None
 
+    def verify_workspace(self, workspace):
+        # The request is a checkout assertion, not a way to select another repo.
+        # Reject different/remote paths lexically before any filesystem lookup
+        # on a caller-supplied path. The configured repo is already canonical.
+        if not isinstance(workspace, str) or not workspace or "\x00" in workspace:
+            raise IndexErrorDetail("Workspace is required: use the actual checkout root of the calling agent.")
+        path = Path(workspace)
+        if not path.is_absolute() or ".." in path.parts or path != self.repo:
+            raise IndexErrorDetail("Workspace mismatch: this MCP connection serves a different checkout. Use the correct local index/connection.")
+        try:
+            if path.resolve(strict=True) != self.repo:
+                raise IndexErrorDetail("Workspace moved or changed; reconnect to the correct checkout.")
+        except OSError as exc:
+            raise IndexErrorDetail("Workspace unavailable; reconnect to the correct checkout.") from exc
+
     def _load(self):
         try:
             st = self.index.stat()
@@ -139,6 +154,10 @@ class IndexStore:
             self.by_id, self.by_name = ids, names
 
     def query(self, tool, args, check=lambda: None):
+        if tool == "find_mechanism":
+            # The shared registry verifies the same store once; do not hash twice.
+            from route_bridge import invoke_mechanism
+            return invoke_mechanism(self, args, check)
         data = self.fresh(check)
         diag = data.get("diagnostics", {})
         completeness = bound(str(diag.get("completeness", "unspecified")), 80)
@@ -150,7 +169,7 @@ class IndexStore:
                     "relationsIndexed": "relations" in data,
                     "diagnostics": diagnostic_summary(diag)}
         limit = args.get("limit", 20)
-        if tool in {"xaml_routes", "task_context"}:
+        if tool in {"xaml_routes", "task_context", "context_pack"}:
             # Import only the sibling module installed with this server, not arbitrary checkout code.
             from route_bridge import invoke
             return invoke(tool, self.repo, data, args)

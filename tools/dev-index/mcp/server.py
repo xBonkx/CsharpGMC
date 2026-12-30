@@ -22,10 +22,17 @@ DESCRIPTIONS = {
     "impact": "Summarize directly dependent source files and projects via exact incoming references, calls and declared relations. Partial; not full test selection.",
     "xaml_routes": "Find current tracked XAML bindings and their source routes with explicit evidence.",
     "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
+    "context_pack": "Read an exact project task ID with selected current repository rules and existing semantic route evidence.",
+    "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
 }
 LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
 QUERY = {"type": "string", "minLength": 1, "maxLength": 256}
 SYMBOL = {"type": "string", "minLength": 1, "maxLength": 8192}
+WORKSPACE = {"type": "string", "minLength": 1, "maxLength": 4096,
+             "description": "Absolute root of the calling agent's actual Git checkout (git rev-parse --show-toplevel). "
+                            "Never copy another checkout path or select a workspace via this parameter."}
+MECHANISM_LIMIT = {"type": "integer", "minimum": 1, "maximum": 12, "default": 6}
+TASK_LIMIT = {"type": "integer", "minimum": 1, "maximum": 30, "default": 20}
 
 
 def tool_spec(name):
@@ -35,20 +42,29 @@ def tool_spec(name):
         props, req = {"query": QUERY, "limit": LIMIT}, ["query"]
         if name == "xaml_routes":
             props["depth"] = {"type": "integer", "minimum": 1, "maximum": 3, "default": 3}
+    elif name == "context_pack":
+        props, req = {"task_id": QUERY, "limit": TASK_LIMIT}, ["task_id"]
+    elif name == "find_mechanism":
+        props, req = {"query": {"type": "string", "minLength": 1, "maxLength": 100}, "limit": MECHANISM_LIMIT}, ["query"]
     else:
         props, req = {"symbol": SYMBOL, "limit": LIMIT}, ["symbol"]
+    props["workspace"] = WORKSPACE
+    req.append("workspace")
     return {"name": name, "description": DESCRIPTIONS[name],
             "inputSchema": {"type": "object", "properties": props, "required": req, "additionalProperties": False}}
 
 
 def tools():
-    return [tool_spec(n) for n in DESCRIPTIONS if n not in ("xaml_routes", "task_context") or route_bridge.available()]
+    return [tool_spec(n) for n in DESCRIPTIONS
+            if n not in ("xaml_routes", "task_context", "context_pack", "find_mechanism") or route_bridge.available(n)]
 
 
 def execute(store, name, args, check=lambda: None):
     if not isinstance(name, str) or name not in {x["name"] for x in tools()}:
         raise RpcError(-32602, "Unknown tool")
     schema = tool_spec(name)["inputSchema"]
+    if isinstance(args, dict) and "workspace" not in args:
+        raise ValueError("Workspace is required: supply the calling agent's actual checkout root.")
     if not isinstance(args, dict) or set(args) - schema["properties"].keys() or set(schema["required"]) - args.keys():
         raise ValueError("Invalid tool arguments; inspect tools/list for the exact schema.")
     for key, value in args.items():
@@ -57,7 +73,10 @@ def execute(store, name, args, check=lambda: None):
             raise ValueError("Invalid string argument: " + key)
         if field["type"] == "integer" and (type(value) is not int or not field["minimum"] <= value <= field["maximum"]):
             raise ValueError("Integer argument outside the supported range: " + key)
-    result = store.query(name, args, check)
+    # Verify the explicit workspace before reading any cache bytes, even status.
+    store.verify_workspace(args["workspace"])
+    result = store.query(name, {k: v for k, v in args.items() if k != "workspace"}, check)
+    result = dict(result, workspace=str(store.repo), repoSha=store.data["repoSha"])
     if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:
         # Preserve evidence rather than silently cutting nested JSON mid-row.
         raise ValueError("Result exceeds the local context budget; narrow the query or lower the limit.")
@@ -203,7 +222,11 @@ def main(argv=None):
         if opt.mode in (None, "stdio"):
             serve(store)
         else:
-            result = execute(store, opt.tool, json.loads(opt.arguments))
+            arguments = json.loads(opt.arguments)
+            if isinstance(arguments, dict):
+                # --repo is the CLI caller's explicit pinned checkout, not a global default.
+                arguments.setdefault("workspace", str(store.repo))
+            result = execute(store, opt.tool, arguments)
             sys.stdout.buffer.write((compact(result) + "\n").encode("utf-8"))
     except (ValueError, OSError, RpcError) as exc:
         # Normal stdio traffic stays protocol-only; CLI consumers receive machine-readable errors.

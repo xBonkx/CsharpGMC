@@ -1,18 +1,21 @@
-"""Narrow bridge to the locally installed routes module (not the checkout being queried)."""
+"""Bridge to exact installed Forge modules, not modules in an arbitrary queried checkout."""
 import importlib.util
 import sys
 from pathlib import Path
 
+INSTALLED = Path(__file__).resolve().parents[1]
+ROUTES = INSTALLED / "routes" / "routes.py"
+CONTEXT = INSTALLED / "routes" / "context_pack.py"
+MECHANISMS = INSTALLED.parent / "gmc-forge" / "mechanisms" / "registry.py"
 
-def available():
-    return (Path(__file__).resolve().parents[1] / "routes" / "routes.py").is_file()
+
+def available(tool="xaml_routes"):
+    if tool == "find_mechanism":
+        return MECHANISMS.is_file()
+    return ROUTES.is_file() and (tool != "context_pack" or CONTEXT.is_file())
 
 
-def invoke(tool, repo, data, args):
-    path = Path(__file__).resolve().parents[1] / "routes" / "routes.py"
-    if not available():
-        raise ValueError("The optional local routes module is not installed.")
-    name = "_gmc_devindex_routes"
+def _load(name, path):
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(name, path)
         mod = importlib.util.module_from_spec(spec)
@@ -22,5 +25,23 @@ def invoke(tool, repo, data, args):
         except Exception:
             sys.modules.pop(name, None)
             raise
-    fn = getattr(sys.modules[name], tool)
-    return fn(repo, data, **args)
+    mod = sys.modules[name]
+    if Path(mod.__file__).resolve() != path.resolve():
+        raise ValueError("Unexpected local Forge module origin.")
+    return mod
+
+
+def invoke(tool, repo, data, args):
+    if not available(tool):
+        raise ValueError("The optional local routes module is not installed.")
+    routes = _load("routes", ROUTES)
+    if tool == "context_pack":
+        # context_pack imports the already loaded trusted installed routes module.
+        return _load("_gmc_context_pack", CONTEXT).context_pack(repo, data, **args)
+    return getattr(routes, tool)(repo, data, **args)
+
+
+def invoke_mechanism(store, args, check):
+    if not available("find_mechanism"):
+        raise ValueError("The optional local mechanism registry is not installed.")
+    return _load("_gmc_forge_mechanisms", MECHANISMS).find_mechanism(store, **args, check=check)

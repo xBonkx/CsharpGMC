@@ -25,9 +25,21 @@ python -B tools/dev-index/mcp/server.py --repo $repo --index $index query task_c
 
 ## MCP на этой рабочей копии
 
-Тот же Python-процесс умеет JSON-RPC MCP по локальному stdio. Клиенту передают абсолютный путь к файлу `mcp/server.py`, аргументы `--repo <root> --index <outside.json> stdio`. Для поддерживаемого локального Codex штатная форма регистрации: `codex mcp add gmc-forge -- python -B <absolute-server.py> --repo <root> --index <absolute-index> stdio`. Не указывать произвольные чужие каталоги и не запускать внешний сервер. Для другой рабочей копии запускать с её root/index; статические аргументы MCP не следует переносить на другой checkout вслепую. Разовый CLI доступен и без регистрации.
+Тот же Python-процесс умеет JSON-RPC MCP по локальному stdio. Клиенту передают абсолютный путь к файлу `mcp/server.py`, аргументы `--repo <root> --index <outside.json> stdio`. Для поддерживаемого локального Codex штатная форма регистрации: `codex mcp add gmc-forge -- python -B <absolute-server.py> --repo <root> --index <absolute-index> stdio`. Не указывать произвольные чужие каталоги и не запускать внешний сервер. Для другой рабочей копии запускать с её root/index; статические аргументы MCP не следует переносить на другой checkout вслепую. Разовый CLI доступен и без регистрации. Каждый MCP-вызов обязан передать `workspace` — абсолютный текущий корень, полученный в собственной рабочей копии через `git rev-parse --show-toplevel`; сервер сверяет его до чтения индекса. Другой checkout (даже тот же SHA) или отсутствие workspace отклоняются. Не копировать путь из результата status. Для разового CLI достаточно явного `--repo`; переключение сервером на произвольный путь запрещено.
 
 Вызовы возвращают краткие файлы/строки, стабильные symbol ID, точные входящие/исходящие вызовы, `implementations` (реализации/переопределения/наследование), `impact` (консервативные прямые зависимости) и XAML/route/task evidence. При неоднозначном имени использовать ID; при неизвестной связи не трактовать отсутствие результата как отсутствие функциональности. Точный текстовый поиск `rg`/`git grep` по известному имени часто дешевле и быстрее. Forge применяют для проверяемых отношений и контекста, а не для замены простого поиска.
+
+## Единый CLI Forge
+
+```powershell
+python -B tools/gmc-forge/gmc.py --repo $repo --index $index context R33
+python -B tools/gmc-forge/gmc.py --repo $repo --index $index find --mechanism queue
+python -B tools/gmc-forge/gmc.py --repo $repo --index $index route MaterialsSupplier_Click
+python -B tools/gmc-forge/gmc.py --repo $repo --index $index refs AssignScopedMaterialsSupplierAsync
+python -B tools/gmc-forge/gmc.py build --log D:\build.log --exit-code 0
+```
+
+Контекст по ID, поиск механизма, route и refs используют один уже построенный индекс, не подменяют доказательство принятого сценария. `build/test/perf/audit` без команды только читают указанный лог; значение `--exit-code` передавать лишь при наблюдаемом завершении. Для явного запуска добавить `-- <executable> <arguments>` и новый путь лога. Generic perf/audit возвращает COMPLETED, а не неподтверждённый PASS. Логи не перезаписываются.
 
 ## Границы
 
@@ -40,6 +52,10 @@ python -B tools/dev-index/mcp/server.py --repo $repo --index $index query task_c
 ```powershell
 python -B tools/dev-index/mcp/test_server.py
 python -B tools/dev-index/routes/test_routes.py
+python -B tools/dev-index/routes/test_context_pack.py
+python -B tools/gmc-forge/mechanisms/test_registry.py
+python -B tools/gmc-forge/output/test_compact_output.py
+python -B tools/gmc-forge/test_gmc.py
 # Реальный интеграционный тест, использует уже собранный index и временный scratch вне репозитория:
 New-Item -ItemType Directory -Force -Path (Join-Path $cache 'qa-scratch') | Out-Null
 python -B tools/dev-index/tests/acceptance.py --repo $repo --index $index --scratch (Join-Path $cache 'qa-scratch')

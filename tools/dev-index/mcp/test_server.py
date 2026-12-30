@@ -19,6 +19,7 @@ class LocalMcp(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="gmc-devindex-test-")
         self.addCleanup(self.tmp.cleanup)
         home = Path(self.tmp.name)
+        self.home = home
         self.repo = home / "repo"
         self.repo.mkdir()
         self.index = home / "index.json"
@@ -142,6 +143,36 @@ class LocalMcp(unittest.TestCase):
         self.save()
         self.assertIn("Malformed index array", self.query("status", fail=True)["error"])
 
+    def test_two_worktrees_fail_closed(self):
+        # Both real worktrees begin at identical HEAD and source bytes, then diverge.
+        other = self.home / "other"
+        git = ["git", "-C", str(self.repo)]
+        subprocess.run(git + ["worktree", "add", "--detach", str(other), self.data["repoSha"]],
+                       stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=20)
+        self.assertEqual((other / SOURCE).read_bytes(), self.file.read_bytes())
+        self.assertEqual(subprocess.check_output(["git", "-C", str(other), "rev-parse", "HEAD"]).decode().strip(),
+                         self.data["repoSha"])
+        original = self.query("status")
+        self.assertEqual(Path(original["workspace"]), self.repo.resolve())
+        self.assertEqual(original["repoSha"], self.data["repoSha"])
+        self.assertIn("Workspace mismatch", self.query("status", {"workspace": str(other)}, True)["error"])
+        self.assertIn("Workspace mismatch", self.query("status", {"workspace":
+                      str(self.repo.parent / "other" / ".." / self.repo.name)}, True)["error"])
+        self.assertIn("Workspace mismatch", self.query("status", {"workspace": "."}, True)["error"])
+
+        # A wrong workspace is refused even when the pinned cache cannot be parsed.
+        self.index.write_bytes(b"not valid JSON")
+        self.assertIn("Workspace mismatch", self.query("status", {"workspace": str(other)}, True)["error"])
+        self.assertIn("unreadable", self.query("status", fail=True)["error"])
+        self.save()
+        (other / SOURCE).write_bytes(b"dirty second worktree")
+        self.assertTrue(self.query("status")["fresh"])
+        wrong = subprocess.run([sys.executable, "-B", str(SERVER), "--repo", str(other),
+                                "--index", str(self.index), "query", "status"],
+                               capture_output=True, timeout=20)
+        self.assertEqual(wrong.returncode, 2)
+        self.assertIn("Stale", json.loads(wrong.stdout)["error"])
+
     def test_external_source_pointer_refused(self):
         self.data["definitions"][0]["file"] = "../outside.cs"
         self.save()
@@ -162,7 +193,12 @@ class LocalMcp(unittest.TestCase):
                 replies.put(line)
         threading.Thread(target=reader, daemon=True).start()
         try:
-            def send(method, params=None, rid=None):
+            def send(method, params=None, rid=None, add_workspace=True):
+                if method == "tools/call" and add_workspace:
+                    params = dict(params)
+                    args = dict(params.get("arguments", {}))
+                    args.setdefault("workspace", str(self.repo.resolve()))
+                    params["arguments"] = args
                 m = {"jsonrpc": "2.0", "method": method}
                 if params is not None: m["params"] = params
                 if rid is not None: m["id"] = rid
@@ -181,18 +217,42 @@ class LocalMcp(unittest.TestCase):
             self.assertEqual(read(1)["result"]["protocolVersion"], "2025-11-25")
             send("notifications/initialized")
             send("tools/list", {}, 2)
-            names = {t["name"] for t in read(2)["result"]["tools"]}
-            self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols", "implementations", "impact"}, names)
+            listed = read(2)["result"]["tools"]
+            names = {t["name"] for t in listed}
+            self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
+                                  "implementations", "impact", "context_pack", "find_mechanism"}, names)
+            self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
+            send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)
+            self.assertTrue(read(21)["result"]["isError"])
+            send("tools/call", {"name": "status", "arguments": {"workspace": str(self.home)}}, 22)
+            self.assertIn("Workspace mismatch", read(22)["result"]["content"][0]["text"])
             send("notifications/cancelled", {"requestId": "nonexistent"})
             send("ping", {}, 3)
             self.assertEqual(read(3)["result"], {})
             send("tools/call", {"name": "callers", "arguments": {"symbol": "One"}}, 4)
-            self.assertEqual(json.loads(read(4)["result"]["content"][0]["text"])["total"], 1)
+            caller_result = json.loads(read(4)["result"]["content"][0]["text"])
+            self.assertEqual(caller_result["total"], 1)
+            self.assertEqual(Path(caller_result["workspace"]), self.repo.resolve())
+            self.assertEqual(caller_result["repoSha"], self.data["repoSha"])
             send("tools/call", {"name": "implementations", "arguments": {"symbol": "One"}}, 41)
             self.assertEqual(json.loads(read(41)["result"]["content"][0]["text"])["total"], 2)
             send("tools/call", {"name": "impact", "arguments": {"symbol": "One"}}, 42)
             self.assertEqual(json.loads(read(42)["result"]["content"][0]["text"])["total"], 2)
+            send("tools/call", {"name": "context_pack", "arguments": {"task_id": "DEV-CONTEXT-06"}}, 43)
+            ctx = json.loads(read(43)["result"]["content"][0]["text"])
+            self.assertIn("proofBoundary", ctx)
+            self.assertEqual(ctx["repoSha"], self.data["repoSha"])
+            send("tools/call", {"name": "find_mechanism", "arguments": {"query": "queue"}}, 44)
+            mech = json.loads(read(44)["result"]["content"][0]["text"])
+            self.assertEqual(mech["status"], "not_indexed")
+            self.assertEqual(Path(mech["workspace"]), self.repo.resolve())
+            send("tools/call", {"name": "find_mechanism", "arguments": {"query": "unknown fixture mechanism"}}, 45)
+            unknown = json.loads(read(45)["result"]["content"][0]["text"])
+            self.assertEqual(unknown["status"], "unknown_category")
+            self.assertEqual(unknown["repoSha"], self.data["repoSha"])
             self.file.write_bytes(b"stale source")
+            send("tools/call", {"name": "find_mechanism", "arguments": {"query": "unknown fixture mechanism"}}, 46)
+            self.assertIn("Stale", read(46)["result"]["content"][0]["text"])
             send("tools/call", {"name": "status", "arguments": {}}, 5)
             self.assertTrue(read(5)["result"]["isError"])
             send("tools/call", {"name": "made_up", "arguments": {}}, 6)
