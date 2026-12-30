@@ -58,7 +58,10 @@ public sealed class ShipmentToolbarVisualSourceTests
             Assert.Equal("{StaticResource " + glyph + "}", (string?)Named(name).Attribute("ContentTemplate"));
             Assert.Equal(handler, (string?)Named(name).Attribute("Click"));
         }
+        Assert.Equal("Весь остаток", (string?)Named("AddRowsButton").Attribute("Content"));
+        Assert.Equal("Отметить всё, что на складе", (string?)Named("StockRowsButton").Attribute("Content"));
         var code = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs"));
+        Assert.DoesNotContain("AddRowsButton.Content=", code);
         Assert.Contains("GridSearchDebounce.ClearAndFocus(RowSearch);", code);
         Assert.Contains("GridSearchDebounce.ClearAndFocus(RowSearch);", code);
         Assert.Contains("var filter = EffectiveShipmentFilter;", code);

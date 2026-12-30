@@ -4,7 +4,8 @@
 SET NOCOUNT ON;
 DECLARE @expected uniqueidentifier=TRY_CONVERT(uniqueidentifier,N'$(FixtureGuid)');
 IF CONVERT(nvarchar(128),SERVERPROPERTY('ServerName'))<>N'WIN-03810OJ4GLM'
- OR DB_NAME() NOT IN(N'GmcSmetaPilot_Test_Dot_ShipmentStockFiltered_20261230A',N'GmcSmetaPilot_Test_Dot_ShipmentAllFiltered_20261230B')
+ OR DB_NAME() NOT IN(N'GmcSmetaPilot_Test_Dot_ShipmentStockFiltered_20261230A',N'GmcSmetaPilot_Test_Dot_ShipmentAllFiltered_20261230B',N'GmcSmetaPilot_Test_Dot_ShipmentAllFiltered_20261230C')
+ OR (DB_NAME()=N'GmcSmetaPilot_Test_Dot_ShipmentAllFiltered_20261230C' AND @expected<>'2cf72f6e-c19c-4ce0-a1fe-2b4bb76cb526')
  OR @expected IS NULL
  OR NOT EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@expected)
  THROW 51100,'Wrong / non-isolated native proof database.',1;
