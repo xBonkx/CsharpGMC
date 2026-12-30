@@ -50,7 +50,7 @@ public sealed class SqlSupplierDirectoryCreateTests
             SqlWriteGeneratedIds.Encode(command.Intent,Guid.NewGuid().ToString("N"),[42L]),null));
         Assert.Throws<InvalidDataException>(()=>command.DecodeConfirmedId(null,payload));
         using var required=new SqlCommand(SqlWriteGeneratedIds.ReadRequiredPayloadSql);
-        SqlWriteGeneratedIds.BindPayloadRead(required,new(command.Intent),SqlWriteGeneratedIds.PayloadBytes(1));
+        SqlWriteGeneratedIds.BindPayloadRead(required,new SqlWriteGeneratedIds.RequestIdentity(command.Intent),SqlWriteGeneratedIds.PayloadBytes(1));
         SqlStrictMetaRevGuard.RequireAllowed(required);
     }
 

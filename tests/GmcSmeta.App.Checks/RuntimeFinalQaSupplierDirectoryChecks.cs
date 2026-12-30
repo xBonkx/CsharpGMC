@@ -51,7 +51,7 @@ internal static class RuntimeFinalQaSupplierDirectoryChecks
     private sealed record Frame(SqlWriteFeedCursor Cursor,Supplier[] Suppliers,Cell[][] Procurement,
         NativeJournal[] Journal,NativeAudit[] SupplierAudit,long AuditCount,long NewNameCount,long CancelNameCount);
 
-    private static Cell[] Row(SqlDataReader reader)
+    private static Cell[] Row(System.Data.Common.DbDataReader reader)
     {
         var row=new Cell[reader.FieldCount];
         for(var i=0;i<row.Length;i++)
