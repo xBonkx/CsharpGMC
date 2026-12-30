@@ -308,6 +308,146 @@
         "passMarker": "**A2083 / P2.1 R33 stale third receipt** - PASS"
       },
       "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2065.supplier-directory-create",
+      "aliases": [
+        "A2065"
+      ],
+      "contextId": "R43.01",
+      "feature": "Supplier directory: standalone create, cancel and duplicate refusal (historical R43.20)",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "R43.01 — Действующие операции справочника поставщиков и защита ссылок."
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/MainWindow.SupplierDirectory.cs",
+          "signature": "private void OpenScopedSupplierDirectory()"
+        },
+        {
+          "path": "src/GmcSmeta.App/SupplierDirectoryWindow.cs",
+          "signature": "private async Task SaveAsync()"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlSupplierDirectoryCreateCommand.cs",
+          "signature": "public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeFinalQaSupplierDirectoryChecks.cs",
+        "signature": "internal static int Run(string manifestPath)"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--final-qa-supplier-directory-check\", var supplierDirectoryManifest]) return RuntimeFinalQaSupplierDirectoryChecks.Run(supplierDirectoryManifest);",
+        "flag": "--final-qa-supplier-directory-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2065\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2065",
+        "passMarker": "**A2065 / R43.20** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2062.shipment-filtered-stock",
+      "aliases": [
+        "A2062"
+      ],
+      "contextId": "R34.01",
+      "feature": "Shipment: current filtered stock only",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "witnessed filtered stock [A2062]"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ShipmentsPane.xaml.cs",
+          "signature": "private async void StockRows_Click(object sender, RoutedEventArgs e)"
+        },
+        {
+          "path": "src/GmcSmeta.App/ShipmentsPane.xaml.cs",
+          "signature": "private async Task AddVisibleRows(bool onlyStock)"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerShipments.OwnedAddRows.cs",
+          "signature": "public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>"
+        },
+        {
+          "path": "tests/GmcSmeta.App.Checks/RuntimeOwnedShipmentRemovalChecks.StockFiltered.cs",
+          "signature": "private static int RunFilteredAddition(ShipmentsWindow first,SqlWorkspaceStartupAdmission.OwnedStartupLease lease,"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeOwnedShipmentRemovalChecks.cs",
+        "signature": "internal static int Run(string manifest,bool addition=false)"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-owned-shipment-add-check\",var shipmentAddManifest]) return RuntimeOwnedShipmentRemovalChecks.Run(shipmentAddManifest,addition:true);",
+        "flag": "--runtime-owned-shipment-add-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2062\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2062",
+        "passMarker": "**A2062 / P2.6 R34.01** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2075.shipment-filtered-remainder",
+      "aliases": [
+        "A2075"
+      ],
+      "contextId": "R34.01",
+      "feature": "Shipment: current filtered whole remainder",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "exact all-filtered whole remainder [A2075]"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ShipmentsPane.xaml.cs",
+          "signature": "private async void AddRows_Click(object sender, RoutedEventArgs e)"
+        },
+        {
+          "path": "src/GmcSmeta.App/ShipmentsPane.xaml.cs",
+          "signature": "private async Task AddVisibleRows(bool onlyStock)"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerShipments.OwnedAddRows.cs",
+          "signature": "public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>"
+        },
+        {
+          "path": "tests/GmcSmeta.App.Checks/RuntimeOwnedShipmentRemovalChecks.StockFiltered.cs",
+          "signature": "private static int RunFilteredAddition(ShipmentsWindow first,SqlWorkspaceStartupAdmission.OwnedStartupLease lease,"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeOwnedShipmentRemovalChecks.cs",
+        "signature": "internal static int Run(string manifest,bool addition=false)"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-owned-shipment-add-check\",var shipmentAddManifest]) return RuntimeOwnedShipmentRemovalChecks.Run(shipmentAddManifest,addition:true);",
+        "flag": "--runtime-owned-shipment-add-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2075\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2075",
+        "passMarker": "**A2075 / P2.6 R34.01** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
     }
   ]
 }

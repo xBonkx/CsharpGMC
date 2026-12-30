@@ -16,6 +16,7 @@ DESCRIPTIONS = {
     "status": "Verify source bytes against the index; report SHA, totals and semantic limitations.",
     "search_symbols": "Find source symbols by name (case-insensitive); exact names rank first. Returns stable IDs.",
     "definition": "Get exact source declarations by symbol ID or exact unambiguous name.",
+    "source_excerpt": "Read bounded verified C# lines around an exact indexed declaration. No arbitrary path or unverified source.",
     "references": "Semantic source references only, including source coordinates; use exact symbol ID for overloads.",
     "callers": "Incoming resolved call sites of an exact source symbol, not inferred usages.",
     "callees": "Outgoing resolved call sites of an exact source symbol.",
@@ -89,6 +90,10 @@ def tool_spec(name):
         props, req = {"task_id": QUERY, "limit": TASK_LIMIT,
                       "brief": {"type": "boolean", "default": False,
                                 "description": "Omit duplicated raw rows and extra mentions; keep status, criteria and exact pointers."}}, ["task_id"]
+    elif name == "source_excerpt":
+        props, req = {"symbol":SYMBOL,"before":{"type":"integer","minimum":0,"maximum":20,"default":3},
+                      "after":{"type":"integer","minimum":0,"maximum":40,"default":20},
+                      "limit":{"type":"integer","minimum":1,"maximum":3,"default":1}}, ["symbol"]
     elif name == "find_mechanism":
         props, req = {"query": {"type": "string", "minLength": 1, "maxLength": 100}, "limit": MECHANISM_LIMIT}, ["query"]
     else:
