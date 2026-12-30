@@ -1,5 +1,6 @@
 """Synthetic TLS localhost and real private client ACL; no actual LAN claims."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import secrets
 import shutil
@@ -41,6 +42,7 @@ class ClaimsMcp(unittest.TestCase):
                         "-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE",
                         "-out",str(cert),"-keyout",str(key)],capture_output=True,check=True,timeout=30)
         server=self.protocol.make_server(self.registry,port=0,cert=cert,key=key,enrollment_ca=cert)
+        self.server=server
         worker=threading.Thread(target=server.serve_forever,daemon=True); worker.start()
         self.addCleanup(lambda:(server.shutdown(),server.server_close(),worker.join(3)))
         self.url=f"https://127.0.0.1:{server.server_port}"
@@ -170,6 +172,149 @@ class ClaimsMcp(unittest.TestCase):
             return result
         with patch.object(self.protocol,"remote",side_effect=changed):
             self.assertEqual(self.call("claims_status")["reason"],"CLAIMS_LOCAL_PIN_CHANGED_RECONCILE_LIST")
+
+    def rollover_fixture(self):
+        # Same TLS endpoint/leaf and durable synthetic registry, changed exact Git
+        # pin. No actual product/LAN claims or live config touches.
+        self.git("commit","--allow-empty","--no-verify","-qm","next")
+        new=self.git("rev-parse","HEAD")
+        registry=self.protocol.Claims(self.repo,new,self.home/"claims.sqlite",self.index,
+            self.protocol.grants({"owners":{"alice":{"token":self.token,"domains":["functional"]},
+                                             "bob":{"token":self.other,"domains":["functional"]}}}),
+            verify=lambda *_:True,index_verify=lambda *_:True)
+        self.assertEqual(registry.rollover(self.sha)["status"],"ROLLED_OVER")
+        self.server.claims=registry
+        self.registry=registry
+        return new
+
+    def assert_rebind_only_sha(self,old,new,auth,ca):
+        config=json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertEqual(config,dict(old,repoSha=new))
+        self.assertTrue((self.folder/"auth.json").read_bytes()==auth)
+        self.assertTrue((self.folder/"ca.pem").read_bytes()==ca)
+        verified,_,_=bridge.verify_private(self.config,self.repo,self.protocol,self.pairing)
+        self.assertEqual(verified,config)
+        self.assertFalse((self.folder/".client-pin.rebind.lock").exists())
+        self.assertEqual(list(self.folder.glob(".client-pin.rebind-*.tmp")),[])
+        self.assertEqual(self.call("claims_status",repo_sha=new)["status"],"CLAIMS_COMPLETE")
+
+    def test_rebind_cli_actual_tls_exact_config_and_acl(self):
+        previous=json.loads(self.config.read_text(encoding="utf-8"));auth=(self.folder/"auth.json").read_bytes();ca=(self.folder/"ca.pem").read_bytes()
+        new=self.rollover_fixture()
+        self.assertEqual(self.call("claims_status",repo_sha=new)["status"],"HOLD")
+        cli=bridge.DISPATCH.parent/"gmc.py"
+        args=[sys.executable,"-B",str(cli),"claims","rebind","--repo",str(self.repo),"--old-sha",self.sha,"--sha",new,"--claims-config",str(self.config)]
+        proc=subprocess.run(args,capture_output=True,timeout=30)
+        self.assertEqual(proc.returncode,0);result=json.loads(proc.stdout)
+        self.assertEqual(result,{"status":"REBOUND","previousRepoSha":self.sha,"repoSha":new,"owner":"alice"})
+        self.assertNotIn(self.token,proc.stdout.decode());self.assertNotIn(self.token,proc.stderr.decode())
+        self.assert_rebind_only_sha(previous,new,auth,ca)
+        again=subprocess.run(args,capture_output=True,timeout=30)
+        self.assertEqual(json.loads(again.stdout)["status"],"HOLD")
+        self.assert_rebind_only_sha(previous,new,auth,ca)
+
+    def test_rebind_concurrent_exactly_one_and_lock_not_removed(self):
+        previous=json.loads(self.config.read_text(encoding="utf-8"));auth=(self.folder/"auth.json").read_bytes();ca=(self.folder/"ca.pem").read_bytes()
+        new=self.rollover_fixture();lock=self.folder/".client-pin.rebind.lock";lock.write_bytes(b"other writer")
+        self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["reason"],"CLAIMS_REBIND_LOCKED")
+        self.assertEqual(lock.read_bytes(),b"other writer");lock.unlink()
+        barrier=threading.Barrier(2)
+        def attempt():
+            barrier.wait(timeout=10);return bridge.rebind(self.repo,self.sha,new,self.config)["status"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fs=[pool.submit(attempt) for _ in range(2)]
+            self.assertEqual(sorted(f.result(timeout=30) for f in fs),["HOLD","REBOUND"])
+        self.assert_rebind_only_sha(previous,new,auth,ca)
+
+    def test_rebind_wrong_leaf_owner_and_stale_server_leave_config(self):
+        # Local HEAD moves while server registry remains at old pin.
+        self.git("commit","--allow-empty","--no-verify","-qm","next")
+        new=self.git("rev-parse","HEAD");original=self.config.read_bytes()
+        self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["status"],"HOLD")
+        self.assertEqual(self.config.read_bytes(),original)
+        self.config_change(leafSha256="0"*64);wrong=self.config.read_bytes()
+        self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["status"],"HOLD")
+        self.assertEqual(self.config.read_bytes(),wrong)
+        self.config_change(owner="bob");wrong=self.config.read_bytes()
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
+            self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["reason"],"CLAIMS_CONFIG_OWNER_MISMATCH")
+            self.assertEqual(bridge.rebind(self.repo,"0"*40,new,self.config)["reason"],"CLAIMS_REBIND_OLD_PIN_MISMATCH")
+        self.assertEqual(self.config.read_bytes(),wrong)
+        self.assertFalse((self.folder/".client-pin.rebind.lock").exists())
+
+    def test_rebind_config_bytes_changed_during_request_no_replacement(self):
+        new=self.rollover_fixture();original=self.config.read_bytes();remote=self.protocol.remote
+        def changed(*args,**kw):
+            result=remote(*args,**kw)
+            self.config.write_bytes(original+b"\n")
+            return result
+        with patch.object(self.protocol,"remote",side_effect=changed):
+            result=bridge.rebind(self.repo,self.sha,new,self.config)
+        self.assertEqual(result["reason"],"CLAIMS_REBIND_CONFIG_CHANGED")
+        self.assertEqual(self.config.read_bytes(),original+b"\n")
+        self.assertFalse((self.folder/".client-pin.rebind.lock").exists())
+        self.assertEqual(list(self.folder.glob(".client-pin.rebind-*.tmp")),[])
+
+    def test_rebind_local_head_changed_during_request_no_replacement(self):
+        new=self.rollover_fixture();original=self.config.read_bytes();remote=self.protocol.remote
+        def changed(*args,**kw):
+            result=remote(*args,**kw);self.git("commit","--allow-empty","--no-verify","-qm","moved again");return result
+        with patch.object(self.protocol,"remote",side_effect=changed):
+            self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["status"],"HOLD")
+        self.assertEqual(self.config.read_bytes(),original)
+        self.assertFalse((self.folder/".client-pin.rebind.lock").exists())
+
+    def test_rebind_second_remote_check_and_credential_change_hold(self):
+        new=self.rollover_fixture();original=self.config.read_bytes();remote=self.protocol.remote;calls=[]
+        def host_changed(*args,**kw):
+            calls.append(1)
+            return remote(*args,**kw) if len(calls)==1 else {"status":"HOLD","reason":"STALE_OR_FOREIGN_REPOSITORY"}
+        with patch.object(self.protocol,"remote",side_effect=host_changed):
+            self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["reason"],"CLAIMS_REBIND_AUTHENTICATED_NEW_PIN_UNVERIFIED")
+        self.assertEqual(len(calls),2);self.assertEqual(self.config.read_bytes(),original)
+        auth=self.folder/"auth.json"
+        def auth_changed(*args,**kw):
+            result=remote(*args,**kw)
+            auth.write_text(json.dumps({"owner":"alice","token":self.other}),encoding="utf-8")
+            return result
+        with patch.object(self.protocol,"remote",side_effect=auth_changed):
+            self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["reason"],"CLAIMS_REBIND_CREDENTIAL_FILES_CHANGED")
+        self.assertEqual(self.config.read_bytes(),original)
+        self.assertFalse((self.folder/".client-pin.rebind.lock").exists())
+
+    def test_rebind_cli_interrupt_and_endpoint_override_fail_closed(self):
+        from contextlib import redirect_stdout
+        import io
+        class Capture(io.StringIO):
+            def reconfigure(self, **kw): pass
+        original=self.config.read_bytes();new=self.rollover_fixture()
+        args=["rebind","--repo",str(self.repo),"--old-sha",self.sha,"--sha",new,"--claims-config",str(self.config)]
+        with patch.object(bridge,"rebind",side_effect=KeyboardInterrupt):
+            out=Capture()
+            with redirect_stdout(out): code=self.protocol.main(args)
+            self.assertEqual(code,2);self.assertEqual(json.loads(out.getvalue())["reason"],"CLAIMS_REBIND_INTERRUPTED_CHECK_CONFIG")
+        out=Capture()
+        with redirect_stdout(out): code=self.protocol.main(args+["--endpoint",self.url])
+        self.assertEqual(code,2);self.assertEqual(json.loads(out.getvalue())["status"],"HOLD")
+        self.assertEqual(self.config.read_bytes(),original)
+
+    def test_rebind_foreign_basename_and_linked_config_denied(self):
+        import os
+        original=self.config.read_bytes();new=self.rollover_fixture()
+        foreign=self.folder/"other.json";foreign.write_bytes(original)
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
+            self.assertEqual(bridge.rebind(self.repo,self.sha,new,foreign)["reason"],"CLAIMS_PRIVATE_CONFIG_REQUIRED")
+        target=self.folder/"linked-target.json";self.config.rename(target)
+        try:
+            try: os.symlink(target,self.config)
+            except OSError:
+                self.skipTest("symlink creation unavailable; foreign basename refusal passed")
+            with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
+                self.assertEqual(bridge.rebind(self.repo,self.sha,new,self.config)["reason"],"CLAIMS_LINKED_OR_REPO_CONFIG_DENIED")
+            self.assertEqual(target.read_bytes(),original)
+        finally:
+            if self.config.is_symlink():self.config.unlink()
+            target.rename(self.config)
 
     def test_real_cli_status_and_private_file_acl(self):
         server=Path(__file__).with_name("server.py")

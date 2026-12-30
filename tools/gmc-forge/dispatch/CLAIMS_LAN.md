@@ -170,10 +170,17 @@ ACL-private каталоге, не в Git, не на общем диске, бе
 
 После согласованного empty-only host rollover **старый enrolled repoSha намеренно HOLD**.
 Не принимать новый remote pin автоматически. Координатор сверяет новую опубликованную
-точную SHA и обновлённый checkout, проверяет новый live pin существующими CA/leaf/owner
-через CLI `claims list --sha NEW_SHA --leaf-sha256 EXISTING_PUBLIC_LEAF_HASH`
-(с теми же `--repo`, `--endpoint`, `--auth-file`, `--ca`), затем в том же private `client-pin.json` обновляет
-только согласованный `repoSha` (если сертификат изменён, отдельное доверенное повторное
-провижинирование). Нового токена не требуется. Автоматический authenticated rebind —
-отдельный остаток DEV-DISPATCH-15; не считать pairing или MCP готовой межмашинной
-приёмкой без второго реального ПК.
+точную SHA и обновлённый локальный checkout. Затем одна явная команда:
+
+```powershell
+python -B tools/gmc-forge/gmc.py claims rebind --repo ROOT --old-sha OLD_SHA --sha NEW_SHA --claims-config PRIVATE/client-pin.json
+```
+
+`REBOUND` только после authenticated `CLAIMS_COMPLETE` от точного NEW_SHA с уже
+доверенными endpoint/CA/leaf/owner; локальный HEAD и старые байты config повторно
+проверены, под exclusive local lock атомарно заменяется только `repoSha` в том же
+ACL-private каталоге. Endpoint, owner, CA, leaf и auth не меняются, новый токен не
+нужен. Затем обычный `claims_status` на новом SHA. Любой race/lock/HOLD — не
+запускать работу; проверить текущий config/registry (не удалять чужой или stale lock
+автоматически). Если сертификат/owner изменены, нужно отдельное доверенное
+провижинирование; не `rebind`. Второй физический ПК всё ещё требует реальной приёмки.

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 
@@ -76,12 +77,7 @@ def private_file_sddl(value, sid):
     return principals == {sid, "S-1-5-18"}
 
 
-def verify_private(config, repo, protocol, pairing):
-    config = Path(config)
-    require(config.is_absolute() and config.name == "client-pin.json" and not str(config).startswith(("\\\\", "//")),
-            "CLAIMS_PRIVATE_CONFIG_REQUIRED")
-    folder = config.parent
-    ca = folder / "ca.pem"
+def private_verifier(folder, repo, pairing):
     sid = None
     if os.name == "nt":
         require(ctypes.windll.kernel32.GetDriveTypeW(str(folder.anchor)) == 3, "CLAIMS_LOCAL_FIXED_DISK_REQUIRED")
@@ -107,6 +103,16 @@ def verify_private(config, repo, protocol, pairing):
             require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) & 0o077 == 0,
                     "CLAIMS_PRIVATE_ACL_UNVERIFIED")
 
+    return verify
+
+
+def verify_private(config, repo, protocol, pairing):
+    config = Path(config)
+    require(config.is_absolute() and config.name == "client-pin.json" and not str(config).startswith(("\\\\", "//")),
+            "CLAIMS_PRIVATE_CONFIG_REQUIRED")
+    folder = config.parent
+    ca = folder / "ca.pem"
+    verify = private_verifier(folder, repo, pairing)
     verify(folder, directory=True); verify(config); verify(ca)
     pin = protocol.file_json(config, repo)  # Only after ACL validation.
     require(set(pin) == CONFIG_FIELDS and pin["caFile"] == "ca.pem", "CLAIMS_CONFIG_PIN_OR_SCHEMA_MISMATCH")
@@ -120,6 +126,103 @@ def verify_private(config, repo, protocol, pairing):
     auth = folder / pin["authFile"]
     verify(auth)
     return pin, auth, ca
+
+
+def rebind(repo, old_sha, new_sha, config):
+    """Explicit authenticated new base; atomically change only the private repoSha."""
+    lock = temporary = None
+    lock_identity = temp_identity = None
+    replaced = False
+    try:
+        protocol, pairing = installed()
+        require(isinstance(old_sha, str) and protocol.plan.SHA.fullmatch(old_sha) and old_sha != new_sha,
+                "CLAIMS_REBIND_EXACT_DISTINCT_OLD_SHA_REQUIRED")
+        root = protocol.identity(repo, new_sha)
+        pin, _, _ = verify_private(config, root, protocol, pairing)
+        require(pin["repoSha"] == old_sha, "CLAIMS_REBIND_OLD_PIN_MISMATCH")
+        config = Path(config)
+        verify = private_verifier(config.parent, root, pairing)
+        lock = config.parent / ".client-pin.rebind.lock"
+        mode = 0o666 if os.name == "nt" else 0o600
+        # All cooperating writers serialize on the same local-only file. An
+        # abandoned lock is HOLD, never automatically deleted by another writer.
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+        except FileExistsError:
+            return {"status":"HOLD", "reason":"CLAIMS_REBIND_LOCKED"}
+        try:
+            lock_identity = os.fstat(fd)
+        finally:
+            os.close(fd)
+        verify(lock)
+        pin, auth_file, ca = verify_private(config, root, protocol, pairing)
+        require(pin["repoSha"] == old_sha, "CLAIMS_REBIND_OLD_PIN_MISMATCH")
+        with config.open("rb") as f:
+            original = f.read(protocol.REQUEST_LIMIT + 1)
+        require(protocol.read_json(original) == pin, "CLAIMS_REBIND_CONFIG_CHANGED")
+        pairing.endpoint(pin["endpoint"])
+        require(isinstance(pin["leafSha256"], str) and pairing.HEX64.fullmatch(pin["leafSha256"]),
+                "CLAIMS_TLS_PIN_REQUIRED")
+        ca_content = pairing.public_ca(ca)
+        owner = protocol.owner_key(pin["owner"])
+        auth = protocol.file_json(auth_file, root)
+        require(set(auth) == {"owner", "token"} and auth["owner"] == owner, "CLAIMS_CONFIG_OWNER_MISMATCH")
+        secret = protocol.token(auth["token"])
+        payload = {"schemaVersion":1, "repository":protocol.REPO_ID, "repoSha":new_sha, "action":"list"}
+        def verify_remote_pin():
+            result = protocol.remote(pin["endpoint"].rstrip("/"), owner, secret, payload, ca,
+                                     leaf_sha256=pin["leafSha256"])
+            require(result.get("status") == "CLAIMS_COMPLETE" and result.get("repoSha") == new_sha and
+                    result.get("repository") == protocol.REPO_ID and result.get("claimsComplete") is True,
+                    "CLAIMS_REBIND_AUTHENTICATED_NEW_PIN_UNVERIFIED")
+            protocol.identity(root, new_sha)
+        verify_remote_pin()
+        desired = dict(pin, repoSha=new_sha)
+        temporary = config.parent / (".client-pin.rebind-" + secrets.token_hex(8) + ".tmp")
+        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+        try:
+            temp_identity = os.fstat(fd)
+            with os.fdopen(fd, "wb", closefd=False) as f:
+                f.write(json.dumps(desired, ensure_ascii=True, separators=(",", ":")).encode("utf-8"))
+                f.flush(); os.fsync(f.fileno())
+        finally:
+            os.close(fd)
+        verify(temporary)
+        def verify_unchanged():
+            latest, latest_auth, latest_ca = verify_private(config, root, protocol, pairing)
+            with config.open("rb") as f:
+                unchanged = f.read(protocol.REQUEST_LIMIT + 1) == original
+            require(latest == pin and unchanged and latest_auth == auth_file and latest_ca == ca,
+                    "CLAIMS_REBIND_CONFIG_CHANGED")
+            require(protocol.file_json(auth_file, root) == auth and pairing.public_ca(ca) == ca_content,
+                    "CLAIMS_REBIND_CREDENTIAL_FILES_CHANGED")
+        verify_unchanged()
+        verify_remote_pin()  # Reconfirm the exact authenticated host immediately before replacement.
+        verify_unchanged()
+        protocol.identity(root, new_sha)
+        require(os.path.samestat(lock_identity, lock.stat(follow_symlinks=False)) and
+                os.path.samestat(temp_identity, temporary.stat(follow_symlinks=False)), "CLAIMS_REBIND_STAGING_CHANGED")
+        os.replace(temporary, config)  # Atomic, same local private folder.
+        replaced = True
+        updated, final_auth, final_ca = verify_private(config, root, protocol, pairing)
+        require(updated == desired and final_auth == auth_file and final_ca == ca,
+                "CLAIMS_REBIND_POSTFLIGHT_UNVERIFIED")
+        protocol.identity(root, new_sha)
+        return {"status":"REBOUND", "previousRepoSha":old_sha, "repoSha":new_sha, "owner":owner}
+    except ClientRefusal as exc:
+        return {"status":"HOLD", "reason":"CLAIMS_REBIND_OUTCOME_UNKNOWN_CHECK_CONFIG" if replaced else str(exc)}
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError):
+        return {"status":"HOLD", "reason":"CLAIMS_REBIND_OUTCOME_UNKNOWN_CHECK_CONFIG" if replaced else "CLAIMS_REBIND_CONFIG_OR_PIN_UNVERIFIED"}
+    finally:
+        # Never delete another writer's lock/staging file, including after a
+        # failed exclusive create; the auth/CA are never opened for writing.
+        for path, identity in ((temporary, temp_identity), (lock, lock_identity)):
+            if path is not None and identity is not None:
+                try:
+                    if not path.is_symlink() and os.path.samestat(identity, path.stat(follow_symlinks=False)):
+                        path.unlink()
+                except OSError:
+                    pass
 
 
 def request(store, tool, args, check, *, result_limit):

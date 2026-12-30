@@ -435,13 +435,14 @@ class SafeParser(argparse.ArgumentParser):
 
 def main(argv=None):
     p=SafeParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release","dashboard","pair-code","enroll"])
+    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release","dashboard","pair-code","enroll","rebind"])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
     p.add_argument("--bind",default="127.0.0.1"); p.add_argument("--port",type=int,default=8765)
     p.add_argument("--cert"); p.add_argument("--key"); p.add_argument("--enrollment-ca",help="explicit public CA enables TLS one-time enrollment on host")
     p.add_argument("--owner"); p.add_argument("--ttl",type=int,default=180); p.add_argument("--enroll-dir")
     p.add_argument("--endpoint"); p.add_argument("--auth-file"); p.add_argument("--ca")
+    p.add_argument("--claims-config",help="existing ACL-private client-pin.json, only for explicit rebind")
     p.add_argument("--leaf-sha256",help="optional public exact TLS certificate SHA-256 pin; requires explicit CA")
     p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
     args=p.parse_args(argv); sys.stdout.reconfigure(encoding="utf-8")
@@ -453,7 +454,12 @@ def main(argv=None):
         refuse_unless(args.action in ("pair-code","serve") or not args.enrollment_ca,"ENROLLMENT_CA_ONLY_FOR_HOST")
         refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
         refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard") and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
-        if args.action=="enroll":
+        refuse_unless(args.action=="rebind" or not args.claims_config,"CLAIMS_CONFIG_ONLY_FOR_REBIND")
+        if args.action=="rebind":
+            refuse_unless(args.claims_config and args.old_sha and not (args.endpoint or args.auth_file or args.ca or args.db or args.index or args.grants or args.cert or args.key or args.bind!="127.0.0.1" or args.port!=8765),"REBIND_CONFIG_AND_EXACT_SHAS_ONLY")
+            from claims_client import rebind
+            result=rebind(root,args.old_sha,args.sha,args.claims_config)
+        elif args.action=="enroll":
             refuse_unless(args.enroll_dir and not (args.endpoint or args.auth_file or args.ca or args.db or args.index or args.grants or args.cert or args.key or args.old_sha),"ENROLL_CLIENT_ARGUMENTS_REQUIRED")
             refuse_unless(sys.stdin.isatty(),"INTERACTIVE_NO_ECHO_REQUIRED")
             import pairing
@@ -509,7 +515,9 @@ def main(argv=None):
     except (ValueError,TypeError,OSError,sqlite3.Error,RecursionError,subprocess.SubprocessError):
         result=hold("INVALID_CONFIGURATION_OR_SERVICE_UNAVAILABLE")
     except KeyboardInterrupt:
-        return 0
+        if args.action!="rebind":
+            return 0
+        result=hold("CLAIMS_REBIND_INTERRUPTED_CHECK_CONFIG")
     print(json.dumps(result,ensure_ascii=True,separators=(",",":")))
     return 2 if result["status"]=="HOLD" else 0
 
