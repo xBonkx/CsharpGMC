@@ -83,6 +83,76 @@ public sealed class MetalWarehouseReadPerformanceTests
     }
 
     [Fact]
+    public void LotSnapshotJoinsOnlyKindsUsedByItsUnchangedAggregates()
+    {
+        var sql = Source("GmcSmeta.Core/Db/SqlServerMetalWarehouse.Reads.cs").Replace("\r\n", "\n");
+        var start = sql.IndexOf("SELECT l.id,l.material_id,m.material", StringComparison.Ordinal);
+        var end = sql.IndexOf("ORDER BY l.created_utc DESC,l.id DESC", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var lotQuery = sql[start..end];
+        Assert.Contains("MAX(CASE WHEN e.kind=N'Оплата партии' THEN 1 ELSE 0 END) AS paid", lotQuery);
+        Assert.Contains("COALESCE(SUM(CASE WHEN e.kind=N'Получение партии' THEN e.area_milli ELSE CONVERT(BIGINT,0) END),0)", lotQuery);
+        Assert.Contains("COALESCE(SUM(CASE WHEN e.kind=N'Получение партии' THEN CONVERT(BIGINT,e.pieces) ELSE CONVERT(BIGINT,0) END),0)", lotQuery);
+        Assert.Contains("LEFT JOIN dbo.gmc_metal_movements e ON e.lot_id=l.id AND e.kind IN (N'Оплата партии',N'Получение партии')\nGROUP BY", lotQuery);
+        Assert.DoesNotContain("WHERE", lotQuery);
+        Assert.Contains("GROUP BY l.id,l.material_id,m.material,l.supplier,l.invoice,l.area_milli,l.pieces,l.created_utc", lotQuery);
+        // Every ordinary creation writes a linked movement which cannot affect these metrics.
+        Assert.Contains("Append(conn, tx, materialId, \"Партия\", milli, count, lotId: lotId,",
+            Source("GmcSmeta.Core/Db/SqlServerMetalWarehouse.Writes.cs"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LotJoinPrefilterPreservesUnpaidEmptyAndReceivedRows(bool ignoreCase)
+    {
+        // In both modeled collation cases the same equality is used by CASE and IN.
+        // The left join supplies a NULL movement for a lot with no matching rows.
+        var kindComparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        bool IsKind(string? value, string kind) => string.Equals(value?.TrimEnd(' '), kind, kindComparison);
+        (long? Lot, string? Kind, long Area, int Pieces)[] movements =
+        [
+            (2, "Партия", 100, 2),
+            (3, "Партия", 200, 4), (3, "Оплата партии", 200, 4), (3, "irrelevant", 500, 7),
+            (4, "Партия", 300, 6), (4, "Оплата партии", 300, 6),
+            (4, "Получение партии", 50, 1), (4, "Получение партии ", 100, 2), (4, "irrelevant", 900, 9),
+            (5, null, 300, 6), (5, "irrelevant", 100, 3),
+            (6, "получение партии", 42, 1),
+            (999, "Получение партии", 800, 8), (null, "Оплата партии", 1000, 10)
+        ];
+        var lotIds = Enumerable.Range(1, 6).Select(i => (long)i).ToArray();
+        int beforeMatches = 0, afterMatches = 0;
+        var oldRows = new List<(long Lot, bool Paid, long Received, long ReceivedPieces)>();
+        var newRows = new List<(long Lot, bool Paid, long Received, long ReceivedPieces)>();
+        foreach (var id in lotIds)
+        {
+            var oldJoin = movements.Where(row => row.Lot == id).ToArray();
+            var newJoin = oldJoin.Where(row => IsKind(row.Kind, "Оплата партии") || IsKind(row.Kind, "Получение партии")).ToArray();
+            beforeMatches += oldJoin.Length;
+            afterMatches += newJoin.Length;
+            (long, bool, long, long) Metrics(IEnumerable<(long? Lot, string? Kind, long Area, int Pieces)> rows)
+            {
+                // DefaultIfEmpty represents LEFT JOIN's null-extension; every CASE then returns zero.
+                var joined = rows.DefaultIfEmpty().ToArray();
+                return (id, joined.Max(row => IsKind(row.Kind, "Оплата партии") ? 1 : 0) == 1,
+                    joined.Sum(row => IsKind(row.Kind, "Получение партии") ? row.Area : 0L),
+                    joined.Sum(row => IsKind(row.Kind, "Получение партии") ? (long)row.Pieces : 0L));
+            }
+            oldRows.Add(Metrics(oldJoin));
+            newRows.Add(Metrics(newJoin));
+        }
+        Assert.Equal(oldRows.ToArray(), newRows.ToArray());
+        Assert.Equal(new (long, bool, long, long)[]
+        {
+            (1, false, 0, 0), (2, false, 0, 0), (3, true, 0, 0),
+            (4, true, 150, 3), (5, false, 0, 0),
+            (6, false, ignoreCase ? 42 : 0, ignoreCase ? 1 : 0)
+        }, newRows.ToArray());
+        Assert.Equal(12, beforeMatches);
+        Assert.Equal(ignoreCase ? 5 : 4, afterMatches);
+    }
+
+    [Fact]
     public void EmptyRevisionCannotPublishWritableWarehouseSnapshot()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerMetalWarehouse.Reads.cs");
