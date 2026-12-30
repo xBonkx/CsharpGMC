@@ -19,6 +19,8 @@ STATES = CLOSED | {
     "CODE READY", "PARTIAL", "BLOCKED", "NOT STARTED", "IN PROGRESS", "UNVERIFIED",
 }
 PRIORITY = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+MODES = {"acceptance": {"CODE READY"},
+         "development": {"PARTIAL", "NOT STARTED", "IN PROGRESS", "UNVERIFIED"}}
 ID = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+"
 MASTER_ROW = re.compile(r"^\|\s*\[(" + ID + r")\]\(")
 PACK_ID = re.compile(r"\[(" + ID + r")\]\([^\n)]*MASTER_TODO\.md(?:#L\d+)?\)")
@@ -38,7 +40,7 @@ def read_master(source):
         if not match:
             continue
         task = match[1]
-        fields = line.strip("|").split(" | ")
+        fields = [field.strip() for field in line.strip("|").split(" | ")]
         if len(fields) >= 4 and re.fullmatch(r"DONE \d{2}\.\d{2}\.\d{4}", fields[3]):
             fields[3] = "DONE"
         if len(fields) < 4 or fields[3] not in STATES or fields[1] not in PRIORITY:
@@ -84,32 +86,132 @@ def family(task):
     return re.sub(r"-?(?:\d+|[A-Z]\d+)$", "", task)
 
 
-def summarize(rows, groups, requested_family=None):
+def summarize(rows, groups, requested_family=None, *, mode="acceptance"):
+    if mode not in MODES:
+        raise ValueError("mode must be acceptance or development")
     active = {task: data for task, data in rows.items() if data[1] not in CLOSED}
     mapped = {task for _, ids in groups.values() for task in ids}
     details = []
     for number, (name, ids) in groups.items():
         current = [task for task in ids if task in active]
         ready = sorted(
-            (task for task in current if active[task][1] == "CODE READY"),
+            (task for task in current if active[task][1] in MODES[mode]),
             key=lambda task: PRIORITY[active[task][0]],
         )
+        eligible_families=dict(sorted(Counter(family(task) for task in ready).items()))
         prefix = requested_family or (family(ready[0]) if ready else None)
         ready = [task for task in ready if family(task) == prefix]
         details.append({
             "number": number, "name": name, "open": len(current),
             "counts": dict(Counter(active[task][1] for task in current)),
+            "candidateFamily": prefix,
+            "eligibleFamilies": eligible_families,
+            "candidateCount": len(ready),
             "candidates": [
-                {"id": task, "priority": active[task][0], "title": active[task][2],
-                 "remaining": active[task][3]}
+                {"id": task, "priority": active[task][0], "status": active[task][1],
+                 "title": active[task][2], "remaining": active[task][3]}
                 for task in ready[:3]
             ],
         })
     return {
-        "open": len(active), "counts": dict(Counter(data[1] for data in active.values())),
+        "mode":mode, "open": len(active), "counts": dict(Counter(data[1] for data in active.values())),
         "groups": details, "unmapped": sorted(active.keys() - mapped),
         "unknown": sorted(mapped - rows.keys()),
     }
+
+
+def audit_master_totals(source):
+    """Compare only explicit, uniquely identified aggregate mirrors with canonical rows."""
+    rows=read_master(source)
+    active={task:data for task,data in rows.items() if data[1] not in CLOSED}
+    states=Counter(data[1] for data in rows.values())
+    priorities=Counter(data[0] for data in active.values())
+    lines=source.splitlines()
+    result={"checked":0,"absent":0,"unverified":0,"issues":[]}
+    def compare(line,field,declared,observed):
+        result["checked"]+=1
+        if declared!=observed:
+            result["issues"].append({"line":line,"field":field,"declared":declared,"observed":observed})
+    prose=re.compile(r"^\*\*Открыто (\d+), из них (\d+) CODE READY и (\d+) в других статусах\.\*\*")
+    matches=[(i,m) for i,l in enumerate(lines,1) if (m:=prose.match(l))]
+    if len(matches)==1:
+        line,m=matches[0]
+        for field,reported,expected in zip(("open","code_ready","other_open"),map(int,m.groups()),
+                (len(active),states["CODE READY"],len(active)-states["CODE READY"])):
+            compare(line,"open_summary."+field,reported,expected)
+    else:
+        result["absent" if not matches else "unverified"]+=1
+    def cells(line):
+        return [v.strip() for v in line.strip("|").split("|")] if line.startswith("|") and line.endswith("|") else []
+    def aggregate(header,expected,name):
+        starts=[i for i,l in enumerate(lines) if cells(l)==header]
+        if len(starts)!=1:
+            result["absent" if not starts else "unverified"]+=1
+            return
+        total=[]
+        for i in range(starts[0]+1,len(lines)):
+            row=cells(lines[i])
+            if not row:
+                break
+            if row[0]=="**Всего**":
+                total.append((i+1,row))
+        if (len(total)!=1 or len(total[0][1])!=len(header) or
+                not all(re.fullmatch(r"\d+",v) for v in total[0][1][1:])):
+            result["unverified"]+=1
+            return
+        line,row=total[0]
+        for field,reported,observed in zip(header[1:],map(int,row[1:]),expected):
+            compare(line,name+"."+field,reported,observed)
+    states_order=["UNVERIFIED","PARTIAL","CODE READY","DONE","NOT STARTED","BLOCKED","IN PROGRESS","DUPLICATE","N/A"]
+    aggregate(["Источник","Всего",*states_order],[len(rows),*(states[s] for s in states_order)],"status_total")
+    aggregate(["Раздел","P0 открыто","P1 открыто","P2 открыто","Осталось"],
+              [priorities["P0"],priorities["P1"],priorities["P2"],len(active)],"priority_total")
+    return result
+
+
+def pinned_summary(root, mode="development", group=None, requested_family=None):
+    """Same parser on exact committed Git docs; overview or one bounded group."""
+    if mode not in MODES:
+        raise ValueError("mode must be acceptance or development")
+    if group is not None and (type(group) is not int or group<1 or group>99):
+        raise ValueError("group must be 1..99")
+    if requested_family is not None:
+        if not isinstance(requested_family,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,31}",requested_family):
+            raise ValueError("one exact task family required")
+        requested_family=requested_family.upper()
+    paths=("docs/MASTER_TODO.md","docs/EXECUTION_TODO_20261128.md")
+    blobs=[root.blob(root.sha,path) for path in paths]
+    if any(blob is None for blob in blobs):
+        raise ValueError("required committed TODO source missing or unsupported")
+    rows=read_master("\n".join(blobs[0]))
+    groups=read_groups("\n".join(blobs[1]))
+    if group is not None and group not in groups:
+        raise ValueError("unknown TODO group")
+    result=summarize(rows,groups,requested_family,mode=mode)
+    if group is not None:
+        result["groups"]=[g for g in result["groups"] if g["number"]==group]
+    for g in result["groups"]:
+        for candidate in g["candidates"]:
+            if group is None:
+                # The exact ID is enough to request the full context later.
+                candidate.pop("title")
+                candidate.pop("remaining")
+            else:
+                clipped=[]
+                for field in ("title","remaining"):
+                    if len(candidate[field])>400:
+                        candidate[field]=candidate[field][:400]
+                        clipped.append(field)
+                if clipped:
+                    candidate["truncatedFields"]=clipped
+    result.update(repoSha=root.sha,scope="four committed product TODO sections, not Forge or S-01 queue",
+                  workingTreeAudited=False,dirtyDocs=sorted(root.dirty(paths)),
+                  detailsIncluded=group is not None,
+                  selectionBoundary="Declared statuses are review candidates, not authorization or current acceptance. Confirm scope/claims and exact criteria.",
+                  executionAllowed=False,currentPass=False)
+    if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
+        raise ValueError("HEAD changed while reading TODO queue; retry")
+    return result
 
 
 def main():
@@ -117,6 +219,7 @@ def main():
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--group", type=int, help="Детали одной группы вместо сводки")
     parser.add_argument("--family", help="Связанная серия, например NAV, CTX или PERF")
+    parser.add_argument("--mode", choices=sorted(MODES), default="acceptance", help="Кандидаты приёмки или разработки")
     parser.add_argument("--json", action="store_true", help="Машиночитаемый результат")
     args = parser.parse_args()
     docs = args.root / "docs"
@@ -124,7 +227,7 @@ def main():
         source = (docs / "MASTER_TODO.md").read_text(encoding="utf-8-sig")
         rows = read_master(source)
         groups = read_groups((docs / "EXECUTION_TODO_20261128.md").read_text(encoding="utf-8-sig"))
-        result = summarize(rows, groups, args.family.upper() if args.family else None)
+        result = summarize(rows, groups, args.family.upper() if args.family else None, mode=args.mode)
         if args.group is not None and args.group not in groups:
             raise ValueError(f"Неизвестная группа {args.group}")
     except (ValueError, OSError) as exc:
@@ -138,12 +241,12 @@ def main():
     print(f"Открыто: {result['open']}. " + ", ".join(
         f"{status}: {count}" for status, count in sorted(result["counts"].items())
     ))
-    print("Кандидаты CODE READY. Перед работой сверить критерии и текущий проход.")
+    print(("Кандидаты CODE READY." if args.mode=="acceptance" else "Кандидаты разработки, статус не означает допуск.") + " Перед работой сверить критерии и текущий проход.")
     for group in result["groups"]:
         if not group["open"] and args.group is None:
             continue
         choices = ", ".join(f"{row['id']} ({row['priority']})" for row in group["candidates"])
-        print(f"{group['number']:>2}. {group['name']} — {group['open']}: {choices or 'нет CODE READY'}")
+        print(f"{group['number']:>2}. {group['name']} — {group['open']}: {choices or ('нет CODE READY' if args.mode=='acceptance' else 'нет кандидатов')}")
         if args.group is not None:
             for row in group["candidates"]:
                 print(f"    {row['id']}: {row['title']}")

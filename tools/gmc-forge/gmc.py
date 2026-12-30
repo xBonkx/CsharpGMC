@@ -101,6 +101,8 @@ def _output(command: str, args: Sequence[str]) -> int:
             cli.add_argument("--index", required=True)
             cli.add_argument("--base", required=True)
             cli.add_argument("--verify-cache", action="store_true")
+        else:
+            cli.add_argument("--scenarios",action="store_true")
         opt = cli.parse_args(args)
         delegated = ["--repo", opt.repo]
         if mode == "--arch":
@@ -109,6 +111,8 @@ def _output(command: str, args: Sequence[str]) -> int:
                 delegated.append("--verify-cache")
         if opt.limit is not None:
             delegated += ["--limit", str(opt.limit)]
+        if mode=="--docs" and opt.scenarios:
+            delegated.append("--scenarios")
         return _launch(ARCH_AUDIT_CLI if mode == "--arch" else DOC_AUDIT_CLI, delegated)
     if command == "perf" and any(arg.split("=", 1)[0] in {"--trace", "--expected-sha"} for arg in options):
         if "--" in args:

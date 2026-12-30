@@ -1,6 +1,7 @@
 """Synthetic Git/semantic graph checks. No product build, SQL or index generation."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -130,6 +131,20 @@ class AffectedTests(unittest.TestCase):
         self.assertIn(A, seen)
         self.assertNotIn(O, seen)  # same name alone is not a dependency
         self.assertFalse(cap)
+
+    def test_existing_store_parity_and_local_git_scope(self):
+        self.changed_core()
+        baseline=self.analyze()
+        store=IndexStore(self.root,self.index)
+        original={key:os.environ.get(key) for key in ("GIT_NO_LAZY_FETCH","GIT_TERMINAL_PROMPT")}
+        with patch.object(store,"fresh",wraps=store.fresh) as fresh:
+            actual=module.affected_with_store(store,self.base,catalog=self.catalog)
+            self.assertEqual(fresh.call_count,1)
+        self.assertEqual(actual,baseline)
+        self.assertEqual({key:os.environ.get(key) for key in original},original)
+        with self.assertRaises(ValueError):
+            module.affected_with_store(store,"HEAD",catalog=self.catalog)
+        self.assertEqual({key:os.environ.get(key) for key in original},original)
 
     def test_deleted_rename_broadens(self):
         moved = "src/GmcSmeta.Core/Moved.cs"

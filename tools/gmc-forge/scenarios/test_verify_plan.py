@@ -105,6 +105,18 @@ class PlanTests(unittest.TestCase):
             finally:
                 (self.repo/"src/GmcSmeta.App/Entry.cs").write_bytes(before)
 
+    def test_audit_current_stale_and_historical_unknown_separate(self):
+        from reference_catalog import audit_references
+        old=self.row
+        stale=dict(old,variantId="fixture.stale",entryReferences=[dict(old["entryReferences"][0],signature="private void Missing()")])
+        history=dict(old,variantId="fixture.history",historicalReference=dict(old["historicalReference"],commit="0"*40))
+        result=audit_references(self.repo,catalog=self.catalog(old,stale,history))
+        self.assertEqual(result["counts"]["resolvedVariants"],1)
+        self.assertEqual(result["counts"]["staleCurrentPointers"],1)
+        self.assertEqual(result["counts"]["unverifiedHistoricalVariants"],1)
+        self.assertEqual(result["stalePointers"][0]["variantId"],"fixture.stale")
+        self.assertFalse(result["executionAllowed"] or result["currentPass"])
+
     def test_historical_anchor_not_pass_without_exact_id(self):
         ref=dict(self.row["historicalReference"],acceptanceId="A2064",passMarker="**A2064** — PASS")
         with patch.object(v,"query_context",return_value={"resolution":"resolved","records":[{}]}):
