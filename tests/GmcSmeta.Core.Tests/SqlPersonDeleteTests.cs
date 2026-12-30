@@ -41,6 +41,19 @@ public sealed class SqlPersonDeleteTests
     }
 
     [Fact]
+    public void PersonFingerprintRemainsByteForByteCompatibleWithPreviouslyAdmittedReceipt()
+    {
+        var row=SqlDirectoryReorderCommand.Project(Person(1));
+        var prior=SqlWriteFingerprint.ComputeEvidence(writer=>
+        {
+            writer.Write(row.Id);writer.Write(row.Rank);writer.Write(row.Active);
+            SqlWriteBinaryCodec.Text(writer,row.Identity);writer.Write(Created.ToBinary());
+        });
+        Assert.Equal(prior,SqlPersonDeleteCommand.NativeIdentity(Person(1),Created));
+        Assert.Equal(prior,Make().Intent.Changes.Single().Expected.Value);
+    }
+
+    [Fact]
     public void ExactTypedDeletionUsesExistingPersonReceiptReaderAndRejectsForgedPreparedCommand()
     {
         var adapter=Make();var intent=adapter.Intent;var change=intent.Changes.Single();
@@ -217,35 +230,36 @@ public sealed class SqlPersonDeleteTests
         var legacy=File.ReadAllText(Path.Combine(db,"SqlServerPeopleAccess.cs"));
         Assert.Contains("var used = HasDirectoryReferences(conn, tx, person, [id]);",legacy);
         Assert.Contains("ApplyDirectoryDeleteOrDeactivateCore(conn,tx,person,id,used);",legacy);
-        Assert.Contains("ApplyDirectoryDeleteOrDeactivateCore(conn,tx,person:true,id,used:false);",legacy);
+        Assert.Contains("ApplyDirectoryDeleteOrDeactivateCore(conn,tx,person,id,used:false);",legacy);
         var adapter=File.ReadAllText(Path.Combine(db,"SqlPersonDeleteCommand.cs"));
-        var scope=adapter.IndexOf("ReadPeopleActiveForUpdate(conn,tx,[PersonId])",StringComparison.Ordinal);
-        var check=adapter.IndexOf("LockPersonDeleteHistory(conn,tx)",StringComparison.Ordinal);
-        var delete=adapter.IndexOf("DeleteUnreferencedPersonCore(conn,tx,PersonId)",StringComparison.Ordinal);
+        var scope=adapter.IndexOf("ReadDirectoryDeleteOriginalForUpdate(conn,tx,IsPerson,TargetId)",StringComparison.Ordinal);
+        var check=adapter.IndexOf("LockDirectoryDeleteHistory(conn,tx,IsPerson)",StringComparison.Ordinal);
+        var delete=adapter.IndexOf("DeleteUnreferencedDirectoryCore(conn,tx,IsPerson,TargetId)",StringComparison.Ordinal);
         var journal=adapter.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
-        var terminal=adapter.LastIndexOf("LockPersonDeleteHistory(conn,tx)",StringComparison.Ordinal);
+        var terminal=adapter.LastIndexOf("LockDirectoryDeleteHistory(conn,tx,IsPerson)",StringComparison.Ordinal);
         Assert.True(scope>=0&&check>scope&&delete>check&&journal>delete&&terminal>journal);
-        Assert.Contains("VerifyDirectoryMutation(conn,tx,person:true,[PersonId],removed:",adapter);
+        Assert.Contains("VerifyDirectoryMutation(conn,tx,IsPerson,[TargetId],removed:",adapter);
         Assert.Contains("terminal.Digest!=history.Digest",adapter);
-        Assert.Contains("ReadPersonDeleteTimeForUpdate",adapter);
+        Assert.Contains("RequireNativeOriginal(native.Row,native.Created)",adapter);
         Assert.DoesNotContain("AppLock(",adapter);Assert.DoesNotContain("Bump(",adapter);Assert.DoesNotContain(".Commit(",adapter);
         var proof=File.ReadAllText(Path.Combine(db,"SqlServerPeopleAccess.PersonDelete.cs"));
         Assert.Contains("activeShapeProven:false,\"DELETE\",generated:false",proof);
         Assert.Contains("activeShapeProven:false,\"SELECT\",generated:false",proof);
         Assert.Contains("N'person_id',N'personid',N'employee_id'",proof);
+        Assert.Contains("SELECT {fields},created_at FROM dbo.{table} WITH(UPDLOCK,HOLDLOCK) WHERE id=@id;",proof);
         var view=File.ReadAllText(Path.Combine(app,"PeopleWindow.Scoped.cs"));
-        Assert.Contains("PersonDeleteButton.IsEnabled=CanDeleteScopedPerson()",view);
-        Assert.Contains("PeopleGrid.SelectedItems.Count==1",view);
-        Assert.Contains("deletion.Eligible.ContainsKey(person.Id)",view);
+        Assert.Contains("PersonDeleteButton.IsEnabled=CanDeleteScopedDirectory(true)",view);
+        Assert.Contains("(person?PeopleGrid:CarsGrid).SelectedItems.Count==1",view);
+        Assert.Contains("deletion.Eligible.ContainsKey(id)",view);
         Assert.Contains("MessageBoxResult.No)!=MessageBoxResult.Yes",view);
         Assert.Contains("SubmitScopedDirectoryAsync(new(null,basis.Cursor,Deletion:command),basis)",view);
         Assert.Contains("ReconcileOwnedSchema32(",view);
-        var noUndo=view[view.IndexOf("else if(pending.Deletion is not null)",StringComparison.Ordinal)..
-            view.IndexOf("else if (matches)",view.IndexOf("else if(pending.Deletion is not null)",StringComparison.Ordinal),StringComparison.Ordinal)];
+        var noUndo=view[view.IndexOf("else if(pending.Deletion is { } deleted)",StringComparison.Ordinal)..
+            view.IndexOf("else if (matches)",view.IndexOf("else if(pending.Deletion is { } deleted)",StringComparison.Ordinal),StringComparison.Ordinal)];
         Assert.DoesNotContain("_scopedUndo.Add",noUndo);
         var click=File.ReadAllText(Path.Combine(app,"PeopleWindow.xaml.cs"));
-        Assert.Contains("if(IsScoped) { if(person)await DeleteScopedPersonAsync(entries,revision); return; }",click);
+        Assert.Contains("if(IsScoped) { await DeleteScopedDirectoryAsync(person,entries,revision); return; }",click);
         var ready=File.ReadAllText(Path.Combine(db,"SqlCarActiveCommand.cs"));
-        Assert.Contains("SqlWriteProtocolAdmission.IsFixture32Kind(deleteKind)&&kinds.Contains(deleteKind)",ready);
+        Assert.Contains("if(!SqlWriteProtocolAdmission.IsFixture32Kind(deleteKind)||!kinds.Contains(deleteKind))return null;",ready);
     }
 }
