@@ -35,16 +35,30 @@ TRIPLE_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3_NATURAL"
 FIVE_CASE = "natural-five-two-docs"
 FIVE_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_FIVE_NATURAL"
 NATURAL_CASES = (TWIN_CASE, TRIPLE_CASE, FIVE_CASE)
-FIVE_DB = "GmcSmetaPilot_Test_Dot_ForgeFive_20261231D"
-FIVE_GUID = "e52480f5-adcf-4888-8b28-a3ee32cd471a"
+FIVE_DB = "GmcSmetaPilot_Test_Dot_ForgeFive_20261231E"
+FIVE_GUID = "70425361-98d5-4087-a4ae-e48ed9182816"
 FIVE_DOCUMENTS = [{"documentId": 20066, "positions": [57957, 57973, 58123]},
                   {"documentId": 37, "positions": [15866, 15867]}]
 FIVE_ROLES = (("a", 20066, 10016, 57957, "qty"), ("b", 20066, 10016, 57973, "price"),
               ("c", 20066, 10016, 58123, "purchase_price"), ("d", 37, 12, 15866, "work_cost"),
               ("e", 37, 12, 15867, "work_sell"))
-# Exact independent installed J0 and two-owner witnesses, reviewed on D.
-# Any change to these proof artifacts requires a new reviewed pin, not replay.
+# Exact D J0 evidence is historical only; D reached J1 and failed.
+# Fresh E must have its own final reviewed installation/J0 and source pin.
 FIVE_REVIEWED = {
+    "deployment": "98f24ca999b546fe8157e5bc70b44a0e",
+    "epoch": "c228eb68-9efe-4fbb-a9ee-b67665a435f4",
+    "evidence": {
+        "approvedTarget": ("approved-target.json", "92ce39f0f1175e1a3015e2848af404a14575a00b0e99fe6dde3908261b91bb44"),
+        "restore": ("restore-proof.json", "1abec4254e73224dbafe890ded0ecb956f596993384ccc71e555d303cc5be0a6"),
+        "nativeJ0": ("native-five-installed-j0-proof.log", "ab34253d16bc9d3553d82c52a03b2a05be2ea8eac53c592156440b62e1630948"),
+        "officialStatus": ("runtime-evidence/installation-status.json", "cb99d46c1904610e6344eac7a361c135a3b8ee302b647de206b8c1b4c7902d55"),
+        "naturalBinding": ("natural-five-j0-binding.json", "d6e4bbe820eb8cea4886bfd69d5cdef22bc0e096de0386ccaeee61007b5cf484"),
+    },
+    "proof": ("native-five-installed-j0-proof.sql", "9085577275d9e96a37698ea7c39efb8c924bd2387e045a4697223da8e4619608"),
+    "bindingStatus": "INSTALLED_FIVE_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED",
+    "nativeMarker": "FORGE_NATURAL_FIVE_INSTALLED_J0_PASS|1248|616|5|39|0|1|1",
+}
+FIVE_D_HISTORICAL = {
     "deployment": "434469f6470f4415839c2e16c46d9368",
     "epoch": "d3375fcd-e1ec-4c6d-aaf6-d41828436267",
     "evidence": {
@@ -59,6 +73,7 @@ FIVE_REVIEWED = {
     "nativeMarker": "FORGE_NATURAL_FIVE_INSTALLED_J0_PASS|1248|616|5|39|0|1|1",
 }
 FIVE_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeFiveWpfClientsChecks.cs")
+COMPANY_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeCompanySummaryTwoWpfClientsChecks.cs")
 TRIPLE_DB = "GmcSmetaPilot_Test_Dot_ForgeTwinTriple_20261230C"
 TRIPLE_GUID = "30e55c4d-636c-4eb4-b611-ccb00539c5bb"
 TRIPLE_REVIEWED = {
@@ -116,6 +131,18 @@ CONSUMED_BC = (
 # independent of any surviving attempt markers, directories or database files.
 CONSUMED_D = ("GmcSmetaPilot_Test_Dot_ForgeFive_20261231D", "e52480f5-adcf-4888-8b28-a3ee32cd471a",
               "434469f6470f4415839c2e16c46d9368", "d3375fcd-e1ec-4c6d-aaf6-d41828436267")
+CONSUMED_D_TERMINAL = {
+    "Status": "CONSUMED_FAILED_J1_NOT_ACCEPTED", "Database": CONSUMED_D[0], "DatabaseGuid": CONSUMED_D[1],
+    "DeploymentId": CONSUMED_D[2], "Epoch": CONSUMED_D[3],
+    "OuterAttemptSha256": "41B35402341127A7116086FE470FBB2E37B8EEDFF4A1AE1B1BEE5366E017EB3D",
+    "RunAttemptSha256": "C08102099EA6C2E102ABED67E20FA1B792C158DA8DB3540A1171F28D21BF0A9C",
+    "ProcessResultsSha256": "3ACC1C762EDAF957003FF54A744F5036E7D5DC251ADFB962AF84363FA8641E48",
+    "NarrowReadOnlyDiagnosisSqlSha256": "AFA96F85183269F934485896ECBA0DC48EBAD581B1CC31F35DC9E81330DFCF6C",
+    "NarrowReadOnlyDiagnosisLogSha256": "5812F0B43DF0FB96582A27A5023F23B0DC0F80C555C54E2F454926FA2E780CB7",
+    "JournalRows": 1, "AppliedRows": 1, "NewAuditRows": 1, "ChangedPosition": 15866,
+    "ChangedField": "work_cost", "Before": None, "After": 7, "MetaRevUnchanged": True,
+    "OtherFourOriginal": True, "Accepted": False, "ReplayAllowed": False,
+}
 MAX_METADATA = 64 * 1024
 MAX_EVIDENCE = 16 * 1024 * 1024
 MAX_BINARY = 256 * 1024 * 1024
@@ -349,10 +376,10 @@ def _triple_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str,
 
 
 def _five_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str,
-                     twin_hash: str, triple_hash: str, five_hash: str, approved_hash: str) -> None:
+                     twin_hash: str, triple_hash: str, five_hash: str, company_hash: str, approved_hash: str) -> None:
     bodies = {}
     for path, digest in ((RUNNER, main_hash), (TWIN_RUNNER, twin_hash),
-                         (TRIPLE_RUNNER, triple_hash), (FIVE_RUNNER, five_hash)):
+                         (TRIPLE_RUNNER, triple_hash), (FIVE_RUNNER, five_hash), (COMPANY_RUNNER, company_hash)):
         content = _read_metadata(repo / path, MAX_EVIDENCE, "RUNNER_SOURCE_MISSING")
         need(hashlib.sha256(content).hexdigest() == digest, "RUNNER_SOURCE_SHA_MISMATCH")
         _git(repo, "ls-files", "--error-unmatch", "--", path.as_posix())
@@ -465,6 +492,9 @@ def _twin_binding(root: Path, top: dict, refs: dict, case: str) -> None:
     if case == FIVE_CASE:
         need(bound.get("PreviousIndependentAConsumed") is True and bound.get("PreviousIndependentCConsumed") is True,
              "FIVE_PRIOR_AC_REQUIRED")
+        need(bound.get("PreviousIndependentDConsumed") is True and
+             bound.get("PreviousIndependentDTerminal") == CONSUMED_D_TERMINAL,
+             "FIVE_PRIOR_D_FAILED_TERMINAL_REQUIRED")
         need(bound.get("AuthoredCompanySourcePath") == RUNNER.as_posix() and
              bound.get("AuthoredCompanyFreshSqlExactMatch") is True, "FIVE_AUTHORED_COMPANY_PROOF_REQUIRED")
         # These two roots deliberately retain NULL SQL amounts and empty
@@ -647,7 +677,7 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     if case in (TRIPLE_CASE, FIVE_CASE):
         keys.add("tripleRunnerSha256")
     if case == FIVE_CASE:
-        keys.add("fiveRunnerSha256")
+        keys.update({"fiveRunnerSha256", "companyRunnerSha256"})
     build = fields(top["build"], keys, "BUILD_PROOF_REQUIRED")
     refs = _artifacts(root, top["evidence"], case)
     commit = sha(build["repoSha"], SHA1, "BUILD_SOURCE_SHA_REQUIRED")
@@ -660,7 +690,8 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
         if case == FIVE_CASE:
             _five_source_pin(repo, root, identity, main_hash, twin_hash,
                              sha(build["tripleRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"),
-                             sha(build["fiveRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"), approved_hash)
+                             sha(build["fiveRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"),
+                             sha(build["companyRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"), approved_hash)
         elif case == TRIPLE_CASE:
             _triple_source_pin(repo, root, identity, main_hash, twin_hash,
                                sha(build["tripleRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"), approved_hash)

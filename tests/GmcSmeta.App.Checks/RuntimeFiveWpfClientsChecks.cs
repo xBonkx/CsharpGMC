@@ -13,12 +13,12 @@ namespace GmcSmeta.App.Checks;
 internal sealed class RuntimeFiveWpfClientsChecks
 {
     internal const string Positions="57957,57973,58123,15866,15867";
-    internal const string NaturalDb="GmcSmetaPilot_Test_Dot_ForgeFive_20261231D";
-    internal static readonly Guid NaturalGuid=Guid.Parse("E52480F5-ADCF-4888-8B28-A3EE32CD471A");
-    internal const string NaturalDeployment="434469f6470f4415839c2e16c46d9368";
-    internal static readonly Guid NaturalEpoch=Guid.Parse("d3375fcd-e1ec-4c6d-aaf6-d41828436267");
-    internal const string NaturalManifest=@"D:\GMC-S01-Dot-Cache-20261226\forge-five-fixture-3112d\approved-target.json";
-    internal const string NaturalManifestSha="63B0DB029EE451B686E224A0A13D6E3371A4AC325785B1EFC5F482AE234C907E";
+    internal const string NaturalDb="GmcSmetaPilot_Test_Dot_ForgeFive_20261231E";
+    internal static readonly Guid NaturalGuid=Guid.Parse("70425361-98D5-4087-A4AE-E48ED9182816");
+    internal const string NaturalDeployment="98f24ca999b546fe8157e5bc70b44a0e";
+    internal static readonly Guid NaturalEpoch=Guid.Parse("c228eb68-9efe-4fbb-a9ee-b67665a435f4");
+    internal const string NaturalManifest=@"D:\GMC-S01-Dot-Cache-20261226\forge-five-fixture-3112e\approved-target.json";
+    internal const string NaturalManifestSha="92CE39F0F1175E1A3015E2848AF404A14575A00B0E99FE6DDE3908261B91BB44";
     internal static void RequireNaturalManifest()
     {
         using var stream=File.OpenRead(NaturalManifest);

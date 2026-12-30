@@ -414,10 +414,17 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 ReferenceEquals(State("_scopedSummaryOwner"),parent)&&ReferenceEquals(State("_summaryFeedBasis"),summary)&&
                 summary.IsCompletedContinuationOf(parent)&&summary.IsSameCompletedCheckpoint(observed)&&
                 parent.ProtocolEpoch==epoch&&summary.ProtocolEpoch==epoch&&summary.Version==expectedVersion;
-            bool Exact(decimal? a,decimal? b,bool pending=false,long groupedVersion=0,decimal? c=null)=>twin?TwinExact(a,b,pending,c):groupView is {} groups?
+            bool CompanyExact(RuntimeCompanySummaryTwoWpfClientsChecks view,decimal? a,decimal? b,bool pending,Action<string,bool>? observe)
+            {
+                if(!view.Exact(a,b,pending,first?aId:bId,observe))return false;
+                bool parentTotal=State("_estimate") is EstimateDocument parent&&parent.Totals==source.Totals;
+                observe?.Invoke("parent_total",parentTotal);
+                return parentTotal;
+            }
+            bool Exact(decimal? a,decimal? b,bool pending=false,long groupedVersion=0,decimal? c=null,Action<string,bool>? observe=null)=>twin?TwinExact(a,b,pending,c):groupView is {} groups?
                 groups.Exact(a,b,pending,State("_costSummaryData") as CostSummaryData)&&(pending||GroupCheckpoint(groupedVersion)):
                 summaryView is {} view?
-                view.Exact(a,b,pending,first?aId:bId)&&State("_estimate") is EstimateDocument parent&&parent.Totals==source.Totals:
+                CompanyExact(view,a,b,pending,observe):
                 linked?LinkedExact(a,b,pending):
                 a is decimal qty&&b is decimal price&&grid.IsVisible&&Row(A).PreviewQtyText==EstimateVisualPolicy.Quantity(qty)&&
                 Row(B).PreviewPriceText==EstimateVisualPolicy.Money(price)&&Row(A).DisplayAmount==Money.Amount(qty,1183m)&&
@@ -546,6 +553,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 {
                     Need(fiveInputPermit is null,"one actual foreground input at a time");
                     fiveInputPermit=five.Foreground();
+                    Need(!five.Failed(),"five input refused after acquiring foreground on failed campaign");
                 }
                 window.Activate();object row=groupView is {} group?group.Header(id):summaryView is {} costView?costView.Row(id):Row(id);
                 var key=company||grouped?RuntimeCompanySummaryTwoWpfClientsChecks.Column(field):three&&field=="purchase_price"?"purchase":field;
@@ -629,6 +637,15 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     work(conn,tx);
                     if(five is {Plan.GlobalRole:"a" or "d"})five.BeforeHolderRelease();
                 }
+                catch
+                {
+                    // Publish the campaign failure before another global role can
+                    // obtain the foreground permit or the held SQL row is released.
+                    // Marker failure must not replace the original exception.
+                    if(five is not null)
+                        try{five.MarkFailed();}catch(Exception markerError){Console.WriteLine("FIVE_WPF_FAILURE_MARKER_ERROR "+markerError.GetType().Name);}
+                    throw;
+                }
                 finally
                 {
                     fiveInputPermit?.Dispose();fiveInputPermit=null;
@@ -639,8 +656,58 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             {
                 using var inspect=new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID()",conn,tx){CommandTimeout=2};
                 bool blocked=false;
-                WaitFor(()=>{if(!blocked)blocked=Convert.ToInt32(inspect.ExecuteScalar())>0;return blocked&&Exact(a,b,pending:true,c:c)||!Pending(command);},"actual held local canonical UI",5);
-                Need(blocked&&Pending(command)&&Exact(a,b,pending:true,c:c),"pending SQL lock and exact visible own amount/total not simultaneously proved");
+                if(five is null)
+                {
+                    WaitFor(()=>{if(!blocked)blocked=Convert.ToInt32(inspect.ExecuteScalar())>0;return blocked&&Exact(a,b,pending:true,c:c)||!Pending(command);},"actual held local canonical UI",5);
+                    Need(blocked&&Pending(command)&&Exact(a,b,pending:true,c:c),"pending SQL lock and exact visible own amount/total not simultaneously proved");
+                }
+                else
+                {
+                    // Preserve the original short-circuit predicates and five-second
+                    // deadline. Record only the booleans actually observed while the
+                    // same native row lock is held, not a second query after release.
+                    var elapsed=Stopwatch.StartNew();
+                    var parts=new Dictionary<string,bool>(StringComparer.Ordinal);
+                    bool? pendingObserved=null,exactObserved=null,queueBlocked=null,queueFailed=null,unsafeObserved=null,globalFailed=null;
+                    int? queuePending=null;
+                    void ResetObservation(){parts.Clear();pendingObserved=null;exactObserved=null;}
+                    bool ObservePending(){pendingObserved=Pending(command);return pendingObserved.Value;}
+                    bool ObserveExact(){exactObserved=Exact(a,b,pending:true,c:c,observe:(name,equal)=>parts[name]=equal);return exactObserved.Value;}
+                    void QueueState()
+                    {
+                        var queue=State("_scopedQueue") as ContractCellSaveQueue;
+                        queueBlocked=queue?.Blocked;queuePending=queue?.PendingCount;
+                        queueFailed=queue is null?null:queue.FirstFailure is not null;
+                        unsafeObserved=Unsafe();globalFailed=five.Failed();
+                    }
+                    bool ObserveWait()
+                    {
+                        ResetObservation();
+                        if(!blocked)blocked=Convert.ToInt32(inspect.ExecuteScalar())>0;
+                        bool result=blocked&&ObserveExact()||!ObservePending();
+                        QueueState();
+                        return result;
+                    }
+                    bool ObserveFinal()
+                    {
+                        ResetObservation();
+                        bool result=blocked&&ObservePending()&&ObserveExact();
+                        QueueState();
+                        return result;
+                    }
+                    static string Flag(bool? value)=>value is null?"UNKNOWN":value.Value?"true":"false";
+                    try
+                    {
+                        WaitFor(ObserveWait,"actual held local canonical UI",5);
+                        Need(ObserveFinal(),"pending SQL lock and exact visible own amount/total not simultaneously proved");
+                    }
+                    catch
+                    {
+                        string detail=string.Join(",",parts.OrderBy(p=>p.Key).Select(p=>$"{p.Key}:{Flag(p.Value)}"));
+                        Console.WriteLine(FormattableString.Invariant($"FORGE_FIVE_HELD_FAILURE role={five.Plan.GlobalRole} observed_blocked={Flag(blocked)} observed_pending={Flag(pendingObserved)} observed_exact={Flag(exactObserved)} queue_pending={queuePending?.ToString(CultureInfo.InvariantCulture)??"UNKNOWN"} queue_blocked={Flag(queueBlocked)} queue_failed={Flag(queueFailed)} unsafe={Flag(unsafeObserved)} global_failed={Flag(globalFailed)} elapsed_ms={elapsed.Elapsed.TotalMilliseconds:F3} observed_components={detail} unobserved_components=UNKNOWN native_hold_release_pending=true"));
+                        throw;
+                    }
+                }
                 Console.WriteLine($"WPF_PEER_HELD role={role} native_blocked=True own_visible=True ack=False");
                 if(five is not null)
                 {

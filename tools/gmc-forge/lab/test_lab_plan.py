@@ -566,7 +566,8 @@ class NaturalFivePlanTests(unittest.TestCase):
         owner = self.binding_data.pop("Owner")
         status = "INSTALLED_FIVE_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED"
         self.binding_data.update(Status=status, Case=lab.FIVE_CASE, PreviousIndependentAConsumed=True,
-                                 PreviousIndependentCConsumed=True, AuthoredCompanySourcePath=lab.RUNNER.as_posix(),
+                                 PreviousIndependentCConsumed=True, PreviousIndependentDConsumed=True,
+                                 PreviousIndependentDTerminal=dict(lab.CONSUMED_D_TERMINAL), AuthoredCompanySourcePath=lab.RUNNER.as_posix(),
                                  AuthoredCompanyFreshSqlExactMatch=True,
                                  Owners={"20066":owner,"37":dict(owner,ObjectId=12,Status="kp",SmrAmount=0,Vat=22,Linked=0,Migration=0)},
                                  OfficialStatusSha256=evidence["officialStatus"]["sha256"],
@@ -619,11 +620,13 @@ class NaturalFivePlanTests(unittest.TestCase):
                  'if(five is not null)EstimateUiSettings.CheckProfileDirectory=five.ProfileDirectory;\n'
                  'Console.WriteLine($"FORGE_NATURAL_FIVE role={globalRole} session={session:N} exact_native_roots=True both_owners=True own2_each=True J10=True independent_full_native_postflight_required=True");\n')
         self.runner.write_text(body,encoding="utf-8")
-        self.git("add","--",lab.RUNNER.as_posix(),lab.TWIN_RUNNER.as_posix(),lab.TRIPLE_RUNNER.as_posix(),lab.FIVE_RUNNER.as_posix())
+        self.company_runner = self.repo / lab.COMPANY_RUNNER
+        self.company_runner.write_text("// synthetic company oracle identity only\n", encoding="utf-8")
+        self.git("add","--",lab.RUNNER.as_posix(),lab.TWIN_RUNNER.as_posix(),lab.TRIPLE_RUNNER.as_posix(),lab.FIVE_RUNNER.as_posix(),lab.COMPANY_RUNNER.as_posix())
         self.git("-c","user.name=Forge Synthetic","-c","user.email=synthetic@example.invalid","commit","-qm","synthetic five pin only")
         self.data["build"].update(repoSha=self.git("rev-parse","HEAD").strip(),runnerSha256=digest(self.runner),
                                   twinRunnerSha256=digest(self.twin_runner),tripleRunnerSha256=digest(self.triple_runner),
-                                  fiveRunnerSha256=digest(self.five_runner),exitCode=0)
+                                  fiveRunnerSha256=digest(self.five_runner),companyRunnerSha256=digest(self.company_runner),exitCode=0)
 
     def result(self, *, case=lab.FIVE_CASE, run=None):
         self.manifest.write_text(json.dumps(self.data),encoding="utf-8")
@@ -641,6 +644,20 @@ class NaturalFivePlanTests(unittest.TestCase):
                          [tuple(r[k] for k in ("role","documentId","ownerId","positionId","field")) for r in result["roles"]])
         self.assertFalse(result["executionAllowed"])
         self.assertEqual(0,result["wpfProcessesStarted"])
+
+    def test_company_oracle_hash_required_and_matches(self):
+        old = self.data["build"].pop("companyRunnerSha256")
+        self.blocked("BUILD_PROOF_REQUIRED")
+        self.data["build"]["companyRunnerSha256"] = "f"*64
+        self.blocked("RUNNER_SOURCE_SHA_MISMATCH")
+        self.data["build"]["companyRunnerSha256"] = old
+
+    def test_d_terminal_cannot_be_accepted_even_with_reapproved_hash(self):
+        self.binding_data["PreviousIndependentDTerminal"]["Accepted"] = True
+        self.binding_file.write_text(json.dumps(self.binding_data),encoding="utf-8")
+        self.five_pins["evidence"]["naturalBinding"]=(self.binding_file.name,digest(self.binding_file))
+        self.data["evidence"]["naturalBinding"]["sha256"]=digest(self.binding_file)
+        self.blocked("FIVE_PRIOR_D_FAILED_TERMINAL_REQUIRED")
 
     def test_consumed_d_any_identity_pin_never_replay_five_mode(self):
         for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_D):

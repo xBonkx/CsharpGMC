@@ -67,27 +67,30 @@ internal sealed class RuntimeCompanySummaryTwoWpfClientsChecks
         [row.ShownMoney.Value.MCostText,row.ShownMoney.Value.MSellText,row.ShownMoney.Value.WCostText,
          row.ShownMoney.Value.WSellText,row.PreviewTotalCostText,row.PreviewTotalSellText];
 
-    internal bool Exact(decimal? a,decimal? b,bool pending,long own)
+    internal bool Exact(decimal? a,decimal? b,bool pending,long own,Action<string,bool>? observe=null)
     {
-        if(!Grid.IsVisible||!frames.TryGetValue((a,b),out var expected))return false;
+        bool Check(string category,bool equal){observe?.Invoke(category,equal);return equal;}
+        if(!Check("grid_visible",Grid.IsVisible))return false;
+        if(!frames.TryGetValue((a,b),out var expected)){observe?.Invoke("frame_available",false);return false;}
+        observe?.Invoke("frame_available",true);
         foreach(var id in new[]{A,B})
         {
             var native=expected.Rows.Single(r=>r.Id==id);var row=Row(id);
             var held=pending&&own==id;
             var cost=SummaryMoneyDisplay.Unit(native.UWcost,false,false,markMissing:held&&marks.Contains("nowcost")&&native.NowCost).Text;
             var sell=SummaryMoneyDisplay.Unit(native.UWsell,false,false,markMissing:held&&marks.Contains("nowsell")&&native.NowSell).Text;
-            if(row.PreviewWorkCostText!=cost||row.PreviewWorkSellText!=sell||
-                !Paint(row).SequenceEqual(Values(native.MCost,native.MSell,native.WCost,native.WSell)))return false;
+            if(!Check(id==A?"row_a_unit":"row_b_unit",row.PreviewWorkCostText==cost&&row.PreviewWorkSellText==sell)||
+                !Check(id==A?"row_a_amount":"row_b_amount",Paint(row).SequenceEqual(Values(native.MCost,native.MSell,native.WCost,native.WSell))))return false;
         }
         var group=Grid.Items.OfType<EstimateView.SummaryRow>().SingleOrDefault(r=>r.IsSystemHeader&&r.SystemId==1640);
         var rows=expected.Rows.Where(r=>members.Contains(r.Id)).ToArray();
-        if(group is null||!Paint(group).SequenceEqual(Values(rows.Sum(r=>r.MCost),rows.Sum(r=>r.MSell),rows.Sum(r=>r.WCost),rows.Sum(r=>r.WSell))))return false;
+        if(!Check("system_amount",group is not null&&Paint(group).SequenceEqual(Values(rows.Sum(r=>r.MCost),rows.Sum(r=>r.MSell),rows.Sum(r=>r.WCost),rows.Sum(r=>r.WSell)))))return false;
         var amounts=CostSummaryAmounts.Calculate(expected);
         var total=Grid.Items.OfType<EstimateView.SummaryRow>().SingleOrDefault(r=>r.IsTotalRow);
         (string,decimal)[] tiles=[("SummaryTileMatValue",amounts.DocumentMaterialSell),("SummaryTileWorkValue",amounts.WorkSell),
             ("SummaryTileCostValue",amounts.TotalCost),("SummaryTileSellValue",amounts.DocumentSell),
             ("SummaryTileMatMarginValue",amounts.MaterialMargin),("SummaryTileWorkMarginValue",amounts.WorkMargin)];
-        return total is not null&&Paint(total).SequenceEqual(Values(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,amounts.OtherCost,amounts.OtherSell))&&
-            tiles.All(v=>panel.FindName(v.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(v.Item2));
+        return Check("total_amount",total is not null&&Paint(total).SequenceEqual(Values(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,amounts.OtherCost,amounts.OtherSell)))&&
+            Check("tiles",tiles.All(v=>Check(v.Item1,panel.FindName(v.Item1) is TextBlock value&&value.IsVisible&&value.Text==Money.Format(v.Item2))));
     }
 }
