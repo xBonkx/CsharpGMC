@@ -2,7 +2,7 @@
 
 ## Начать работу
 
-Для S‑01 открыть [команды и указатель](S1_START.md), затем раздел своего R-ID в едином указателе и нужный пункт [SQL](SQL_CONCURRENCY_TODO_20261213.md). Пример поиска по карточке — `rg -n --max-columns 180 --max-columns-preview 'R27[.]02\b' S1_REMAINING_STEPS_20261214.md` из docs. В карточке заменить сводку. Подробности добавлять только по ссылке «История» у ID. Для переданных задач искать в [приёмке](S1_ACCEPTANCE.md), для завершённых — в [доказательствах](S1_COMPLETED.md).
+Для S‑01 открыть [команды и указатель](S1_START.md), затем раздел своего R-ID в едином указателе и нужный пункт [SQL](SQL_CONCURRENCY_TODO_20261213.md). Пример поиска по карточке — `rg -n --max-columns 180 --max-columns-preview 'R27[.]02\b' S1_REMAINING_STEPS_20261214.md` из docs. В карточке заменить сводку. Подробности добавлять только по ссылке «История» у ID. Для переданных задач искать в [приёмке](S1_ACCEPTANCE.md), для завершённых — в [доказательствах](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md).
 
 1. [Рабочие задачи](EXECUTION_TODO_20261128.md) — конкретные пакеты незавершённой реализации, тестов и приёмки.
 2. [Приёмка старых CODE READY](ACCEPTANCE_TODO.md) — список практических проверок; не дублировать родительские ID и доказательства.
@@ -36,7 +36,7 @@
 
 ## Архивы
 
-[Завершённые задачи MASTER](MASTER_DONE.md) · [Приёмка](ACCEPTANCE_DONE.md) · [Пакеты](EXECUTION_DONE.md) · [S‑01 по номеру](S1_COMPLETED.md). Открывать по ID; [правила переноса](PROJECT_WORKFLOW.md#todo).
+Завершённые задачи больше не хранятся отдельно в рабочем дереве. История до очистки: [MASTER](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/MASTER_DONE.md) · [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) · [Пакеты](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/EXECUTION_DONE.md) · [S‑01 по номеру](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md). Открывать по ID; [правила удаления](PROJECT_WORKFLOW.md#todo).
 [S‑01: единый план](S1_START.md) · [Изолированный стенд и доказательства](../tools/f61-lab/README.md).
 [PERF-015/016 — правка, Undo, серия правок и закрытие сметы во время записи](PERF_015_016_ESTIMATE_WRITE_LIVE_ACCEPTANCE_20261213.md) (015 DONE, 016 PARTIAL).
 

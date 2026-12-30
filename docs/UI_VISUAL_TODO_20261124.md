@@ -1,6 +1,6 @@
 # Визуальный паритет: профильный чек-лист
 
-Открытые ID сверять с [реестром](MASTER_TODO.md) и [приёмкой](ACCEPTANCE_TODO.md). 234 карточки, отмеченные DONE и в [архиве реестра](MASTER_DONE.md), и в [архиве приёмки](ACCEPTANCE_DONE.md), не дублируются. [Исходные карточки с полными критериями](https://github.com/xBonkx/CsharpGMC/blob/9f6c42a7bf01c681d89356ab0051455335cb86e5/docs/UI_VISUAL_TODO_20261124.md#L357-L1005). N/A не означает DONE. [Журнал 24–28 ноября](#ноябрьский-журнал-проходов-исторические-статусы) содержит результаты на дату записи, а не текущую очередь.
+Открытые ID сверять с [реестром](MASTER_TODO.md) и [приёмкой](ACCEPTANCE_TODO.md). 234 карточки, отмеченные DONE и в [архиве реестра](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/MASTER_DONE.md), и в [архиве приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md), не дублируются. [Исходные карточки с полными критериями](https://github.com/xBonkx/CsharpGMC/blob/9f6c42a7bf01c681d89356ab0051455335cb86e5/docs/UI_VISUAL_TODO_20261124.md#L357-L1005). N/A не означает DONE. [Журнал 24–28 ноября](#ноябрьский-журнал-проходов-исторические-статусы) содержит результаты на дату записи, а не текущую очередь.
 
 Быстрый переход: [сводная](#дополнительный-профильный-аудит-25112026), [выделение ячеек](#таблица-сметы--grid), [заголовок главной](#главная--договоры-и-объекты--home), [визуальная приёмка](#автоматизация-и-приёмка--qa), [матрица модулей](#матрица-охвата-всех-модулей).
 
@@ -20,7 +20,7 @@
 
 ## Первоначальная диагностика геометрии логотипа и дерева
 
-Это описание дефектов на 24.11, а не новые задачи. Статусы NAV-01/18–21 и ICON-16 зафиксированы в [архиве приёмки](ACCEPTANCE_DONE.md).
+Это описание дефектов на 24.11, а не новые задачи. Статусы NAV-01/18–21 и ICON-16 зафиксированы в [архиве приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md).
 - MainWindow.xaml: ~418 логотип и ~330–340 триггер родительского документа: `M12 3 3 8l9 5 9-5z m3 13 9 5 9-5`. В Python theme.py:318 два самостоятельных SVG path: `M12 3 3 8l9 5 9-5z` и `m3 13 9 5 9-5`. После объединения относительный m отсчитывается от предыдущего контура; нижний слой уезжает вправо/вниз. Исправить отдельными Path в одном Canvas или абсолютным `M3 13 l9 5 9 -5`. Проверить также все другие копии layers.
 - MainWindow.xaml: триггер IsStage: `M6 4v8a3 3 0 0 0 3 3h10 m15 11 4 4-4 4`: второй m относительный к (19,15), уводит стрелку к (34,26) за 24×24. Проверить эталон stage-иконки, нормализовать второй контур (например `M15 11 l4 4 -4 4`, если соответствует оригиналу). Это объясняет разорванный/обрезанный вид; проверить в Windows. Ветви остатка должны сохранять предусмотренный серый цвет, не терять геометрию.
 - Самостоятельный Path Stretch=Uniform подгоняет границы фактически нарисованной фигуры, а не исходный viewBox; вследствие этого одинаковые nominal DIP дают разный видимый размер. Использовать Canvas 24×24 + Viewbox, раздельные контуры и нормализованные координаты. Проверить bounds с учётом stroke, clipping, alignment, DPI; не маскировать дефект уменьшением Width.
@@ -266,7 +266,7 @@ KsRequisitesWindow: 22+16+10=48 до текста поля; LetterEditorWindow �
 ## Ноябрьский журнал проходов (исторические статусы)
 
 [Прежние отчёты](https://github.com/xBonkx/CsharpGMC/blob/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs/UI_VISUAL_TODO_20261124.md#L1-L98). Обновлять соответствующую задачу, без журнала перед заголовком.
-[13 исходниковых отчётов от 28.11](https://github.com/xBonkx/CsharpGMC/blob/bcac7c11a233058aec022638347744511b55841b/docs/UI_VISUAL_TODO_20261124.md#L279-L341) относятся только к ID, закрытым и в [реестре](MASTER_DONE.md), и в [приёмке](ACCEPTANCE_DONE.md). Для смешанных проходов с открытыми задачами подробности оставлены ниже.
+[13 исходниковых отчётов от 28.11](https://github.com/xBonkx/CsharpGMC/blob/bcac7c11a233058aec022638347744511b55841b/docs/UI_VISUAL_TODO_20261124.md#L279-L341) относятся только к ID, закрытым и в [реестре](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/MASTER_DONE.md), и в [приёмке](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md). Для смешанных проходов с открытыми задачами подробности оставлены ниже.
 
 28.11.2026 ChatGPT/main — проход 12 remaining visual IDs: FONT-08 and QA-08 (maintained replacement implementation) CODE READY; 10 PARTIAL. Three detached procurement previews now support validated rectangular TSV paste; four forms use adaptive shared layout; live summary header sizing; Qt semantic weights and shared H1; nested-frame/override inventory, hash-bound physical capture raster diff/crop. Main structural grids retain FullRow. No build, xUnit, App.Checks, Python unittest, PowerShell audit, actual Windows/Pilot evidence; no DB, finance, schema or release changes. [Отчёт](DESIGN_PASS_20261128_REMAINING_12.md).
 

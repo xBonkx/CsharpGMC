@@ -5,7 +5,7 @@
 
 ## Итоги по ID
 
-Десять завершённых ID перечислены в сводке ниже. [Исходные доказательства по строкам](https://github.com/xBonkx/CsharpGMC/blob/37be08b96c4fe87891df0c852e642022a9f9803d/docs/ACCEPTANCE_BUGF29_F58_20261129.md#L10-L20) · [Реестр](MASTER_DONE.md) · [Приёмка](ACCEPTANCE_DONE.md).
+Десять завершённых ID перечислены в сводке ниже. [Исходные доказательства по строкам](https://github.com/xBonkx/CsharpGMC/blob/37be08b96c4fe87891df0c852e642022a9f9803d/docs/ACCEPTANCE_BUGF29_F58_20261129.md#L10-L20) · [Реестр](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/MASTER_DONE.md) · [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md).
 
 | ID | Статус | Доказательство |
 |---|---|---|
