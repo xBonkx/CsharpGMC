@@ -40,14 +40,14 @@ python -B tools/dev-index/mcp/server.py --repo $repo --index $index query task_c
 ## Единый CLI Forge
 
 ```powershell
-python -B tools/gmc-forge/gmc.py --repo $repo --index $index context R33
+python -B tools/gmc-forge/gmc.py --repo $repo --index $index context R33 --brief
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index find --mechanism queue
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index route MaterialsSupplier_Click
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index refs AssignScopedMaterialsSupplierAsync
 python -B tools/gmc-forge/gmc.py build --log D:\build.log --exit-code 0
 ```
 
-Контекст по ID, поиск механизма, route и refs используют один уже построенный индекс, не подменяют доказательство принятого сценария. `build/test/perf/audit` без команды только читают указанный лог; значение `--exit-code` передавать лишь при наблюдаемом завершении. Для явного запуска добавить `-- <executable> <arguments>` и новый путь лога. Generic perf/audit возвращает COMPLETED, а не неподтверждённый PASS. Логи не перезаписываются.
+Контекст по ID, поиск механизма, route и refs используют один уже построенный индекс, не подменяют доказательство принятого сценария. `context --brief` / MCP `context_pack` с `brief=true` убирает повтор текста строки и лишние упоминания, сохраняет статус, явный остаток и доказательства с координатами; полный вывод доступен без флага. `build/test/perf/audit` без команды только читают указанный лог; значение `--exit-code` передавать лишь при наблюдаемом завершении. Для явного запуска добавить `-- <executable> <arguments>` и новый путь лога. Generic perf/audit возвращает COMPLETED, а не неподтверждённый PASS. Логи не перезаписываются.
 
 Для планирования сценария: `gmc verify ID --repo ROOT --index CACHE --verify-cache`. `READY_PLAN_ONLY` не является запуском или приёмкой. Для стенда — `gmc lab --plan`; точные обязательные поля metadata-only manifest и границы текущего runner описаны в [контракте lab](../gmc-forge/lab/README.md). До fresh fixture/native допуска реальный запуск запрещён.
 

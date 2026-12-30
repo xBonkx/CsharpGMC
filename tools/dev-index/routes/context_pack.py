@@ -21,6 +21,7 @@ CRITERION_HEADERS = {"задача", "задача и критерий", "кон
 EVIDENCE_HEADERS = {"доказательство", "evidence", "evidence / агент"}
 DEPENDENCY_HEADERS = {"зависимости", "dependencies"}
 REMAINDER_HEADERS = {"остаток", "остаток / приёмка", "блокер"}
+FORGE_REMAINDER = re.compile(r"(?:^|[.!?;]\s+)(?P<value>Остаток\s*:|Остались\b|Осталось\b|Остаются\b)", re.I)
 
 
 def norm_id(value):
@@ -100,6 +101,15 @@ def primary_records(root, task, cap):
                 proof = fields_for(headers,cells,EVIDENCE_HEADERS)
                 dependencies = fields_for(headers,cells,DEPENDENCY_HEADERS)
                 remainder = fields_for(headers,cells,REMAINDER_HEADERS)
+                inline_remainder = False
+                # Long Forge history often puts the explicit residual at the end of
+                # the criterion; preserve it before clipping the criterion/raw row.
+                if path == FORGE and not remainder:
+                    for value in criteria:
+                        matches = list(FORGE_REMAINDER.finditer(value))
+                        if matches:
+                            remainder.append(value[matches[-1].start("value"):])
+                    inline_remainder = bool(remainder)
                 rec = dict(source, kind="exact table ID", evidence="tracked TODO",
                            **excerpt(line,1100))
                 for label, vals, max_len in (("reportedStatus",status,140),("reportedPriority",priority,30),
@@ -107,6 +117,8 @@ def primary_records(root, task, cap):
                          ("reportedDependencies",dependencies,220),("reportedRemainder",remainder,350)):
                     if vals:
                         rec[label] = excerpt(" | ".join(vals),max_len)
+                if inline_remainder:
+                    rec["remainderSource"] = "explicit literal in Forge criterion"
                 records.append(rec)
                 links.extend(evidence_links(proof,source,"declared evidence"))
                 links.extend(evidence_links(dependencies,source,"declared dependency"))
@@ -237,8 +249,10 @@ def installed_reference_catalog():
     return _REFERENCE_MODULE
 
 
-def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None):
+def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=False):
     """Read the exact task source plus selected rules and the same route evidence as task_context."""
+    if type(brief) is not bool:
+        raise ValueError("brief must be boolean")
     requested=clean_query(task_id)
     query=requested
     module=None
@@ -297,6 +311,21 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None):
         "tests":"no Roslyn test-project edges; exact registered test/runner pointers if matched, no test execution",
         "route":"see candidate sites/symbols/calls; empty or partial means not established"
     }
+    if brief:
+        # Do not change declared status, primary evidence, semantic coverage or scenario pointers.
+        # Drop only the repeated raw row when the parsed criterion is available; keep its
+        # exact file/line and parsed residual, and explicitly indicate omissions.
+        raw_rows = 0
+        for record in route["records"]:
+            if "criterion" in record:
+                record.pop("text", None)
+                record.pop("partial", None)
+                raw_rows += 1
+        mentions = len(route["mentions"])
+        route["mentions"] = route["mentions"][:3]
+        route["presentation"] = {"mode":"brief","rawRecordsOmitted":raw_rows,
+                                 "additionalMentionsOmitted":max(0, mentions-3),
+                                 "fullAvailable":True}
     root.ensure_current_head()
     return fit(route,("mentions","records","rules","linkedReferences","sectionDetails","sites","calls","symbols"))
 
@@ -308,9 +337,10 @@ if __name__=="__main__":
     cli.add_argument("--repo",required=True,type=Path)
     cli.add_argument("--index",required=True,type=Path)
     cli.add_argument("--limit",type=int,default=20)
+    cli.add_argument("--brief",action="store_true")
     args=cli.parse_args()
     try:
         index=json.loads(args.index.read_text(encoding="utf-8-sig"))
-        print(json.dumps(context_pack(args.repo,index,args.task_id,args.limit),ensure_ascii=False,separators=(",",":")))
+        print(json.dumps(context_pack(args.repo,index,args.task_id,args.limit,brief=args.brief),ensure_ascii=False,separators=(",",":")))
     except (ValueError,KeyError,OSError) as exc:
         cli.exit(1,str(exc)+"\n")

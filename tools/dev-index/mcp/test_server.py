@@ -79,6 +79,9 @@ class LocalMcp(unittest.TestCase):
         self.assertFalse(self.query("definition", {"symbol": "Unknown"})["found"])
         self.assertIn("error", self.query("search_symbols", {"query": "a", "limit": 51}, True))
         self.assertIn("error", self.query("status", {"path": "outside"}, True))
+        self.assertIn("error", self.query("context_pack", {"task_id": "DEV-CONTEXT-06", "brief": "true"}, True))
+        brief=self.query("context_pack", {"task_id": "DEV-CONTEXT-06", "brief": True})
+        self.assertEqual(brief["presentation"]["mode"], "brief")
 
     def test_dirty_and_scope(self):
         self.file.write_bytes(b"class B { void Two() {} }")

@@ -31,7 +31,8 @@ class PackTest(unittest.TestCase):
         (docs/"DEVTOOLS_TODO.md").write_text(
             "## Активно\n| ID | P | Задача и критерий | Статус |\n|---|---|---|---|\n"
             "| DEV-CONTEXT-06 | P0 | indexed context | IN PROGRESS |\n"
-            "| DEV-CONTEXT-060 | P2 | not same ID | DONE |\n",encoding="utf-8")
+            "| DEV-CONTEXT-060 | P2 | not same ID | DONE |\n"
+            "| DEV-LONG-01 | P1 | " + ("previous evidence " * 120) + ". Остаток: exact missing route. | IN PROGRESS |\n",encoding="utf-8")
         (docs/"MASTER_TODO.md").write_text(
             "## Active\n| ID | P | Задача | Статус | Доказательство | Остаток | Зависимости |\n|---|---|---|---|---|---|---|\n"
             "| DEV-TEST-02 | P1 | exact acceptance criterion | CODE READY | [previous run](evidence/old.md) | live pending | [DEV-CONTEXT-06](DEVTOOLS_TODO.md) |\n"
@@ -150,6 +151,37 @@ class PackTest(unittest.TestCase):
         self.assertTrue(any(x["category"]=="Forge scope" for x in r["rules"]))
         self.assertFalse(any(x["file"]=="docs/PROJECT_RULES.md" for x in r["rules"]))
         self.assertNotIn("uncommitted rules",json.dumps(r,ensure_ascii=False))
+
+    def test_brief_preserves_primary_fields_and_tail(self):
+        full=self.pack("DEV-LONG-01")
+        brief=context_pack(self.repo,self.index,"DEV-LONG-01",brief=True)
+        a,b=full["records"][0],brief["records"][0]
+        self.assertTrue(a["criterion"]["partial"])
+        self.assertEqual(a["reportedRemainder"]["text"],"Остаток: exact missing route.")
+        self.assertEqual(a["remainderSource"],"explicit literal in Forge criterion")
+        self.assertNotIn("text",b)
+        self.assertEqual(b["reportedRemainder"],a["reportedRemainder"])
+        self.assertEqual(b["criterion"],a["criterion"])
+        self.assertEqual(brief["task"],full["task"])
+        self.assertEqual(brief["rules"],full["rules"])
+        self.assertEqual(brief["linkedReferences"],full["linkedReferences"])
+        self.assertEqual(brief["presentation"]["rawRecordsOmitted"],1)
+        self.assertLess(len(json.dumps(brief)),len(json.dumps(full)))
+        with self.assertRaises(ValueError):
+            context_pack(self.repo,self.index,"DEV-LONG-01",brief="yes")
+
+    def test_brief_keeps_conflicts_scenario_and_route_evidence(self):
+        module,catalog=self.reference_fixture()
+        with patch.object(module,"load_catalog",return_value=catalog):
+            full=self.pack("R33.variant")
+            brief=context_pack(self.repo,self.index,"R33.variant",brief=True)
+        self.assertEqual(brief["task"],full["task"])
+        self.assertEqual(brief["scenarioReferences"],full["scenarioReferences"])
+        for field in ("sites","symbols","calls","sectionDetails","missingEvidence","proofBoundary"):
+            self.assertEqual(full[field],brief[field])
+        conflict=context_pack(self.repo,self.index,"R34",brief=True)
+        self.assertIn("conflicting",conflict["task"]["resolution"])
+        self.assertFalse(conflict["task"]["acceptanceVerified"])
 
     def test_primary_task_gets_criterion_and_references_not_acceptance(self):
         r=self.pack("DEV-TEST-02")

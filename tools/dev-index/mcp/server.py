@@ -23,7 +23,7 @@ DESCRIPTIONS = {
     "impact": "Summarize directly dependent source files and projects via exact incoming references, calls and declared relations. Partial; not full test selection.",
     "xaml_routes": "Find current tracked XAML bindings and their source routes with explicit evidence.",
     "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
-    "context_pack": "Read an exact project task ID with selected current repository rules and existing semantic route evidence.",
+    "context_pack": "Read an exact task ID, status, residual, selected rules and semantic evidence; brief=true omits repeated raw records.",
     "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
     "audit_docs": "Audit committed active documentation for exact broken paths and duplicate IDs; bounded evidence, no index rebuild or file edits.",
     "query_batch": "Run up to six read-only Forge graph queries on one validated graph, with actual preflight and postflight freshness checks.",
@@ -63,7 +63,9 @@ def tool_spec(name):
         props, req = {"evidence_id": {"type": "string", "minLength": 1, "maxLength": 42,
                                     "description": "Exact registered forge-run ID (basename only)."}}, ["evidence_id"]
     elif name == "context_pack":
-        props, req = {"task_id": QUERY, "limit": TASK_LIMIT}, ["task_id"]
+        props, req = {"task_id": QUERY, "limit": TASK_LIMIT,
+                      "brief": {"type": "boolean", "default": False,
+                                "description": "Omit duplicated raw rows and extra mentions; keep status, criteria and exact pointers."}}, ["task_id"]
     elif name == "find_mechanism":
         props, req = {"query": {"type": "string", "minLength": 1, "maxLength": 100}, "limit": MECHANISM_LIMIT}, ["query"]
     else:
@@ -100,6 +102,8 @@ def validate_arguments(name, args, store=None):
             raise ValueError("Invalid string argument: " + key)
         if field["type"] == "integer" and (type(value) is not int or not field["minimum"] <= value <= field["maximum"]):
             raise ValueError("Integer argument outside the supported range: " + key)
+        if field["type"] == "boolean" and type(value) is not bool:
+            raise ValueError("Boolean argument required: " + key)
         if field["type"] == "array" and (not isinstance(value, list) or not field["minItems"] <= len(value) <= field["maxItems"]):
             raise ValueError("Array argument outside the supported range: " + key)
 
