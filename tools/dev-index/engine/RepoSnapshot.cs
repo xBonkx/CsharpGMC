@@ -48,6 +48,8 @@ internal sealed class RepoSnapshot
         var paths = Git(root, "ls-files", "-z", "--", "src/GmcSmeta.Core", "src/GmcSmeta.App", Targets, Link).Split('\0', StringSplitOptions.RemoveEmptyEntries)
             .Where(Included).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         if (new[] { Core, App, Targets, Link }.Except(paths, StringComparer.Ordinal).Any()) throw new IOException("Incomplete tracked GMC project inputs.");
+        var untracked = Git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", "src/GmcSmeta.Core", "src/GmcSmeta.App", Targets, Link).Split('\0',StringSplitOptions.RemoveEmptyEntries);
+        if (untracked.Any(Included)) throw new IOException("Untracked indexed source present; include intended sources in Git before indexing.");
         var snapshot = new RepoSnapshot { Root = root, Sha = sha, Files = [] };
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var path in paths)
@@ -58,7 +60,7 @@ internal sealed class RepoSnapshot
             var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
             snapshot.Files.Add(new(path, hash));
             hasher.AppendData(Encoding.UTF8.GetBytes(path + "\0" + hash + "\n"));
-            if (readSources)
+            if (readSources || path.EndsWith(".csproj",StringComparison.Ordinal))
             {
                 using var stream = new MemoryStream(bytes, false);
                 if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) snapshot.Sources.Add(path, SourceText.From(stream, encoding: Encoding.UTF8, canBeEmbedded: false));

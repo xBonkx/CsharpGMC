@@ -10,6 +10,20 @@ internal static class Program
         try
         {
             if (args.SequenceEqual(new[]{"self-test-relations"})) { RelationsTests.Run(); return 0; }
+            if (args.SequenceEqual(new[]{"self-test-cache"})) { CacheProofTests.Run(); return 0; }
+            if (args.Length==5 && args[0]=="verify-cache" && args[1]=="--repo" && args[3]=="--index")
+            {
+                CacheProof.Verify(args[2],args[4]);return 0;
+            }
+            if(args.Length==3 && args[0]=="cache-key" && args[1]=="--repo")
+            {
+                var snapshot=RepoSnapshot.Capture(args[2],false);
+                var m=CacheProof.Capture(snapshot,Projects.Plan(snapshot));
+                var current=RepoSnapshot.Capture(snapshot.Root,false);
+                CacheProof.RequireMatch(m,CacheProof.Capture(current,Projects.Plan(current)),sameHead:true);
+                Console.WriteLine(JsonSerializer.Serialize(new{m.GraphKey,m.WorktreeId,m.SourceFingerprint,m.IndexedAtSha,inputs=m.Inputs.Length},Json));
+                return 0;
+            }
             if (args.Length != 5 || args[0] != "build" || !args.Contains("--repo") || !args.Contains("--out"))
                 throw new ArgumentException("Usage: GmcSmeta.DevIndex.dll build --repo <checkoutRoot> --out <indexJson>");
             var output = Path.GetFullPath(args[Array.IndexOf(args,"--out")+1]);
@@ -32,12 +46,33 @@ internal static class Program
             }
             Console.Error.WriteLine($"Indexing {repo.Sources.Count} tracked C# files: {repo.Sha}");
             var result = new SemanticIndex();
-            var projects = Projects.Load(repo);
+            var plan=Projects.Plan(repo);
+            GraphManifest? manifest=null;
+            string? cacheBlocked=null;
+            try {manifest=CacheProof.Capture(repo,plan);}
+            catch(NotSupportedException e) {cacheBlocked=e.Message; Console.Error.WriteLine("Cache reuse unavailable: "+cacheBlocked);}
+            var proofPath=CacheProof.ProofPath(output);
+            if(manifest is not null)
+            {
+                PathSafety.RequireLocalPath(proofPath,allowMissing:true);
+                var proofRelative=Path.GetRelativePath(repo.Root,proofPath).Replace(Path.DirectorySeparatorChar,'/');
+                if(!Path.IsPathRooted(proofRelative)&&!proofRelative.StartsWith("../",StringComparison.Ordinal)&&
+                    RepoSnapshot.Git(repo.Root,"--literal-pathspecs","ls-files","-z","--",proofRelative).Length!=0)
+                    throw new IOException("Refusing to overwrite a tracked proof file.");
+                if(File.Exists(proofPath))
+                {
+                    using var priorProof=File.OpenRead(proofPath);
+                    CacheProof.ReadProof(priorProof);
+                }
+            }
+            var projects = Projects.Load(repo,plan);
             result.Run(projects);
             var data = new{
                 schemaVersion=1, repoSha=repo.Sha, sourceFingerprint=repo.Fingerprint, generatedAt=DateTimeOffset.UtcNow.ToString("O"),
+                provenance=manifest is null?null:new{schemaVersion=1,indexedAtSha=manifest.IndexedAtSha,graphKey=manifest.GraphKey,worktreeId=manifest.WorktreeId},
                 diagnostics=new{
                     completeness="partial",
+                    cacheProofBlocked=cacheBlocked,
                     configuration="Release/default with no S01StrictTest or S01OfficeRelease",
                     scope="Tracked Core and App C#; exact in-project named symbols, explicit invocation and construction calls. No WPF-generated members, dynamic dispatch, external targets, implicit operator calls, complete transitive package resolution or local/anonymous function caller attribution.",
                     relationScope="Direct tracked base/interface types, declared method/property/event overrides, and exact implementing members from Roslyn FindImplementationForInterfaceMember on tracked classes/structs. Inherited member implementations can be discovered on a derived class; IDs normalize generic constructions to their declarations. No default-interface bodies, generated members or runtime dispatch. Location is the first tracked source declaration; absence does not prove a lack of implementation.",
@@ -53,6 +88,7 @@ internal static class Program
             Directory.CreateDirectory(directory);
             PathSafety.RequireLocalPath(directory);
             var staging = Path.Combine(directory,".dev-index-" + Guid.NewGuid().ToString("N") + ".tmp");
+            var proofStaging=staging+".proof";
             try
             {
                 using (var stream = new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None))
@@ -60,14 +96,28 @@ internal static class Program
                     JsonSerializer.Serialize(stream,data,Json);
                     stream.Flush(true);
                 }
-                var now = RepoSnapshot.Capture(repo.Root,false);
-                if (now.Sha != repo.Sha || now.Fingerprint != repo.Fingerprint) throw new IOException("Source changed during indexing: previous index retained. Retry on a stable checkout.");
+                if(manifest is not null)CacheProof.WriteStaging(staging,proofStaging,manifest);
+                var now=RepoSnapshot.Capture(repo.Root,false);
+                if(now.Sha!=repo.Sha||now.Fingerprint!=repo.Fingerprint)throw new IOException("Source changed during indexing: previous index retained.");
+                if(manifest is not null)
+                {
+                    CacheProof.RequireMatch(manifest,CacheProof.Capture(now,Projects.Plan(now)),sameHead:true);
+                    PathSafety.RequireLocalPath(proofStaging);
+                    PathSafety.RequireLocalPath(proofPath,allowMissing:true);
+                }
                 PathSafety.RequireLocalPath(staging);
                 PathSafety.RequireLocalPath(output,allowMissing:true);
                 File.Move(staging,output,true);
+                // Interrupted publication or unsupported cache scope is a cache miss: an old/missing
+                // sidecar cannot verify the newly published graph bytes.
+                if(manifest is not null)File.Move(proofStaging,proofPath,true);
             }
-            finally { if (File.Exists(staging)) File.Delete(staging); }
-            Console.WriteLine(JsonSerializer.Serialize(new{repoSha=repo.Sha,sourceFingerprint=repo.Fingerprint,definitions=result.Definitions.Count,references=result.References.Count,calls=result.Calls.Count,relations=result.Relations.Count,completeness="partial"},Json));
+            finally
+            {
+                if(File.Exists(staging))File.Delete(staging);
+                if(File.Exists(proofStaging))File.Delete(proofStaging);
+            }
+            Console.WriteLine(JsonSerializer.Serialize(new{repoSha=repo.Sha,sourceFingerprint=repo.Fingerprint,definitions=result.Definitions.Count,references=result.References.Count,calls=result.Calls.Count,relations=result.Relations.Count,graphKey=manifest?.GraphKey,cacheProofBlocked=cacheBlocked,completeness="partial"},Json));
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("dev-index: " + e.Message); return 1; }
