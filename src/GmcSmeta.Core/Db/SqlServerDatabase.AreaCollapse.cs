@@ -663,7 +663,7 @@ public static partial class SqlServerDatabase
         return SqlFlag.Require(cmd.ExecuteScalar());
     }
 
-    private static void AreaLog(SqlConnection conn, SqlTransaction tx, long contractId,
+    internal static void AreaLog(SqlConnection conn, SqlTransaction tx, long contractId,
         long objectId, string details)
     {
         using var log = new SqlCommand(

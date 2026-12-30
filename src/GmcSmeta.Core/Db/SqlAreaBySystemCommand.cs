@@ -123,12 +123,14 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
 
     internal bool HasOwnUnexpandedGroups(SqlWriteExecutionResult result, Guid owner)
     {
+        if (removal is not null) return false;
         _ = HistoryIds(result,owner);
         return inverse is null || onlyGroup.HasValue && previouslyExpanded.Length + 1 < original.Groups.Count;
     }
 
     internal bool HasOwnSummary(SqlWriteExecutionResult result, Guid owner, long summaryId)
     {
+        if (removal is not null) return false;
         if (inverse is not null && onlyGroup is null) return false;
         var ids = HistoryIds(result,owner).Ids;
         var index = Array.IndexOf(ids, summaryId,0,original.Groups.Count);
@@ -139,7 +141,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     internal SqlAreaBySystemCommand PrepareOwnExpand(SqlWriteExecutionResult result, Guid operation, Guid owner,
         long? summaryId = null)
     {
-        if (inverse is not null && (onlyGroup is null ||
+        if (removal is not null || inverse is not null && (onlyGroup is null ||
             (summaryId is null && previouslyExpanded.Length + 1 == original.Groups.Count)))
             throw new InvalidOperationException("Нет оставшихся сводных строк из собственной подтверждённой свёртки.");
         if (operation == Intent.OperationId || operation == inverse?.Source.OperationId)
@@ -229,6 +231,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         RequireIntent(intent);
         protectedOriginal.RequireNativeRows(original);
         RequireCurrent(conn, tx, before);
+        if (removal is not null) return ApplyRemoval(conn,tx,removal);
         byte[]? created = null;
         long[] logicalIds;
         long? ownedSystem = null;
@@ -371,6 +374,13 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
 
     private void VerifyPostEdges(SqlConnection conn, SqlTransaction tx, long[] ids, CancellationToken token)
     {
+        if (removal is not null)
+        {
+            if(!HasRemovalModule(conn,tx,token) || ids[0]!=removal.Summary || ids[1]!=removal.Section)
+                throw new SqlWriteDependencyException("Не подтверждено восстановление собственной группы м².");
+            CheckRemovalEdges(conn,tx,removal,deleted:!restoring,token);
+            return;
+        }
         var expanded = IsExpansion ? ExpansionResult() : previouslyExpanded;
         if (renewalSource is null)
         {
@@ -404,6 +414,9 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     {
         if (observed.Identity != original.Identity || original.Principal is { } principal && observed.Principal!=principal ||
             !SqlWriteReceipt.IsConfirmed(Intent.ClientSessionId, Intent, confirmed)) return false;
+        if (removal is not null)
+            return HistoryIds(confirmed,Intent.ClientSessionId).Ids.SequenceEqual(new[]{removal.Summary,removal.Section}) &&
+                Original.MatchesImage(RemovalImage(removal,deleted:!restoring),observed.Image);
         if (CreatesWhole && inverse is not null &&
             !ReadOwnIds(confirmed.Receipt!.GeneratedIdentity,new(Intent)).SequenceEqual(inverse.Ids)) return false;
         if (inverse is not null) return Original.MatchesImage(

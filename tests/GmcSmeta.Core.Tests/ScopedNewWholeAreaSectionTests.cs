@@ -34,9 +34,63 @@ public sealed class ScopedNewWholeAreaSectionTests
             ["systems"]=[a,b],
             ["positions"]=[
                 Position(31,3,7,"Воздуховод 200x100 b=0.5"), Position(32,4,8,"Воздуховод 200x100 b=0.5"),
-                Position(33,4,6,"Воздуховод 200x100 b=0.7"), Position(34,3,2,"Решётка")]
+                Position(33,4,6,problem=="single"?"Клапан":"Воздуховод 200x100 b=0.7"), Position(34,3,2,"Решётка")]
         });
         return new(identity,new(image,"observed"),()=>schema,principal);
+    }
+
+    [Theory]
+    [InlineData("single",true)]
+    [InlineData("single",false)]
+    [InlineData("existing",false)]
+    [InlineData(null,false)]
+    public void RemovalRequiresOneOwnCommittedGroupInItsGeneratedSection(string? shape,bool rectangular)
+    {
+        const string sid="0105000001";
+        var seed=Basis(problem:shape,principal:sid);
+        var basis=(rectangular?seed.WholeRectangularVariant:seed.WholeVariant)!;
+        var session=Guid.NewGuid();
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),session);
+        var section=rectangular?89L:90L;
+        long[] wire=shape switch { "single"=>[section,90],"existing"=>[90],_=>[90,90,91] };
+        var bytes=Ack(collapse,wire).Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
+        var image=basis.WithMarker(key.ToString()).ProjectCollapsed(shape=="existing"?wire:[..wire.Skip(1),wire[0]]);
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,image,sid);
+        byte[]? Read(SqlWriteGeneratedIds.RequestIdentity id,int size)=>
+            id==new SqlWriteGeneratedIds.RequestIdentity(collapse.Intent) && size==bytes.Length?bytes:null;
+        var plan=SqlAreaBySystemCommand.ReopenedSource.ResolveRemoval(Nonce,observed,session,90,Read);
+        if(shape!="single") { Assert.Null(plan); return; }
+        Assert.NotNull(plan);
+        Assert.Equal(section,plan.Section);
+        Assert.Equal(90L,plan.Summary);
+        Assert.Equal(new long[]{31,32},plan.Children.Order());
+        Assert.Equal(new long[]{33,34},plan.Deleted.Snapshot.Rows("positions").Select(r=>(long)r["id"]!));
+        Assert.Equal("",plan.Deleted.Snapshot.Rows("contract").Single()["m2_mode"]);
+        Assert.Equal(2,plan.Deleted.Snapshot.Rows("systems").Count);
+        var deletion=SqlAreaBySystemCommand.PrepareRemoval(Nonce,plan,Guid.NewGuid(),session);
+        var deleted=Ack(deletion,wire);
+        var absent=observed with {Image=plan.Deleted};
+        Assert.True(deletion.MatchesReadback(absent,deleted));
+        Assert.False(deletion.MatchesReadback(observed,deleted));
+        Assert.False(deletion.HasOwnSummary(deleted,session,90));
+        Assert.Throws<InvalidOperationException>(()=>deletion.ReverseRemoval(deleted,Guid.NewGuid(),Guid.NewGuid()));
+        var undo=deletion.ReverseRemoval(deleted,Guid.NewGuid(),session);
+        var restored=Ack(undo,wire);
+        Assert.True(undo.RestoresRemoval);
+        Assert.True(undo.MatchesReadback(observed,restored));
+        Assert.False(undo.MatchesReadback(absent,restored));
+        var redo=undo.ReverseRemoval(restored,Guid.NewGuid(),session);
+        Assert.False(redo.RestoresRemoval);
+        Assert.True(redo.MatchesReadback(absent,Ack(redo,wire)));
+        Assert.False(redo.MatchesReadback(absent,Ack(redo,91,90)));
+        Assert.NotEqual(deletion.Intent.RequestFingerprint,redo.Intent.RequestFingerprint);
+        Assert.Null(SqlAreaBySystemCommand.ReopenedSource.ResolveRemoval(Nonce,observed,session,31,Read));
+        Assert.Null(SqlAreaBySystemCommand.ReopenedSource.ResolveRemoval(Nonce,observed,session,90,(_,_)=>null));
+        Assert.Null(SqlAreaBySystemCommand.ReopenedSource.ResolveRemoval(Nonce,observed,Guid.NewGuid(),90,(_,_)=>bytes));
+        Assert.Null(SqlAreaBySystemCommand.ReopenedSource.ResolveRemoval(Nonce,observed with {Principal="0105000002"},session,90,Read));
+        image.Snapshot.Rows("positions").Single(r=>Equals(r["id"],31L))["price"]=99d;
+        Assert.Null(SqlAreaBySystemCommand.ReopenedSource.ResolveRemoval(Nonce,observed,session,90,Read));
     }
 
     private static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, params long[] wire)
