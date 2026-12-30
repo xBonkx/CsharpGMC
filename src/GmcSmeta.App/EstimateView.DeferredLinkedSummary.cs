@@ -183,16 +183,62 @@ public partial class EstimateView
         }
     }
 
+    // Only an untouched physical singleton from the original warm cost
+    // publication. Formatted equality and a projected total are not native
+    // admission; retain the exact parent/rest-copy witness and native cells.
+    private CostSummaryRow? DeferredSummaryQuantityRoot(DeferredLinkedNavigation nav,SummaryRow row,EditableEstimateRow parent)
+    {
+        CostSummaryRow? Refuse(string reason){StartupTrace.Mark("borrowed_summary_qty_refused_"+reason);return null;}
+        if(!DeferredSummaryActiveCurrent(nav)||SummaryGrid is not {IsReadOnly:false}||!SummaryRowMounted(row)||
+            row is not {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,SupplierMixed:false,
+                SupplierGroupKey:null,SupplierRaw.Length:0,MemberIds:[var id]}||id!=row.PositionId||id!=parent.Id||
+            SummaryKnownDerivedArea(row,"qty")||!SummaryCommandPolicy.CanEdit(row.Kind,"qty",false,false,1,id,false)||
+            _scopedSummaryNumbers?.Numbers.ContainsKey((id,"qty"))==true)return Refuse("summary_role_or_owner");
+        if(!TryDeferredLinkedQuantity(parent,out _,out var basis,out _,out var copy,nav)||basis is null||nav.Cost is not {} cost)return Refuse("parent_offer");
+        if(basis.Original.Graph.CaptureDeferredPositionPair(id,copy) is not {} rawPair||
+            !rawPair.All(p=>cost.Original.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value)))return Refuse("cost_pair_raw");
+        var target=new SqlWriteTarget(SqlWriteEntity.Position,id,"qty");
+        if(!rawPair.TryGetValue(target,out var before)||
+            DeferredSummaryRoot(nav,new(target,before,before)) is not {} source||!ReferenceEquals(source.Row,row)||!ReferenceEquals(source.Parent,parent))return Refuse("root_projection");
+        if(source.Native is not {ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,Fact:false,Kids:false,Work:false,Supplier.Length:0,
+                NativeReadValues:{}} native||native.NativeReadValues is not {} nativeRead||parent.Source.NativeReadValues is not {} parentRead||
+            !rawPair.TryGetValue(new(SqlWriteEntity.Position,id,"price"),out var price)||
+            !nativeRead.MatchesSaleBefore("qty",before)||!nativeRead.MatchesSaleBefore("price",price)||
+            !parentRead.MatchesSaleBefore("qty",before)||!parentRead.MatchesSaleBefore("price",price))return Refuse("native_sale_or_role");
+        if(!rawPair.TryGetValue(new(SqlWriteEntity.Position,id,"purchase_price"),out var plan)||
+            !rawPair.TryGetValue(new(SqlWriteEntity.Position,id,"work_cost"),out var workCost)||
+            !rawPair.TryGetValue(new(SqlWriteEntity.Position,id,"work_sell"),out var workSell)||
+            native.NativeCostValues is not {SupplierKnown:true,SupplierId:null} costs||!costs.MatchesBefore("purchase_price",plan)||
+            !costs.MatchesBefore("work_cost",workCost)||!costs.MatchesBefore("work_sell",workSell)||
+            !costs.MatchesBefore("cost_price",SqlWriteValue.From(null))||native.NativeComponents!=NativeSummaryComponents.Empty||native.ComponentCost!=0m||
+            !Displayed(plan,native.Plan)||!Displayed(workCost,native.UWcost)||!Displayed(workSell,native.UWsell)||
+            native.UCost!=SqlServerCostSummary.EffectiveUnitCost(native.FactPrice,native.Plan))return Refuse("native_cost_or_component");
+        static bool Displayed(SqlWriteValue raw,decimal? value)=>raw.Value switch
+        {null=>value is null,double x when double.IsFinite(x)&&Math.Abs(x)<(double)decimal.MaxValue=>Money.FromDouble(x)==value,_=>false};
+        StartupTrace.Mark("borrowed_summary_qty_offer_exact");
+        return native;
+    }
+
     private bool TryBeginDeferredSummaryDraft(DataGridBeginningEditEventArgs e)
     {
-        var column=SummaryColumnKey(e.Column);var field=column switch {"m_uprice"=>"price","m_ucost"=>"purchase_price",_=>null};
+        var column=SummaryColumnKey(e.Column);var field=column switch {"qty"=>"qty","m_uprice"=>"price","m_ucost"=>"purchase_price",_=>null};
         if(_deferredLinkedNavigation is not {Mode:"summary",Active:true} nav||!DeferredSummaryActiveCurrent(nav)||field is null||
             e.Row.Item is not SummaryRow row||row.PositionId is <=0 or >int.MaxValue||!RowViewIndex.ByPositionId.TryGetValue((int)row.PositionId,out var parent)||
-            !TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)||offer is null||
-            !offer.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.PositionId,field),out var before)||
-            DeferredSummaryRoot(nav,new(new(SqlWriteEntity.Position,row.PositionId,field),before,before)) is not {} native||!ReferenceEquals(native.Row,row)||
             SummaryInlineText(row,column) is not {} original)return false;
-        nav.SummaryDraft=new(row,e.Column,parent,field,native.Native,original);
+        CostSummaryRow native;
+        if(field=="qty")
+        {
+            if(DeferredSummaryQuantityRoot(nav,row,parent) is not {} quantity)return false;
+            native=quantity;
+        }
+        else
+        {
+            if(!TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)||offer is null||
+                !offer.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.PositionId,field),out var before)||
+                DeferredSummaryRoot(nav,new(new(SqlWriteEntity.Position,row.PositionId,field),before,before)) is not {} money||!ReferenceEquals(money.Row,row))return false;
+            native=money.Native;
+        }
+        nav.SummaryDraft=new(row,e.Column,parent,field,native,original);
         return true;
     }
     private bool PrepareDeferredSummaryDraft(object? sender,DataGridPreparingCellForEditEventArgs e)
@@ -220,8 +266,17 @@ public partial class EstimateView
         if(input==draft.Original){nav.SummaryDraft=null;return true;}
         bool Paint(SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation reservation)=>
             Owner()&&PrepareDeferredSummaryStep(nav,reservation.Change) is {} step&&ReferenceEquals(step.Row,draft.Row)&&PaintDeferredSummaryStep(nav,step);
-        bool accepted=ReserveDeferredFinancialCell(draft.Parent,input,Owner,()=>
-        {if(sender is DataGrid grid)GridEditInteraction.MarkAcceptedCellEdit(grid,e);},draft.Field,linkedCost:true,linkedCostPaint:Paint);
+        void Accepted(){if(sender is DataGrid grid)GridEditInteraction.MarkAcceptedCellEdit(grid,e);}
+        bool accepted;
+        if(draft.Field=="qty")
+        {
+            bool PaintQuantity(SqlWriteChange change)=>Owner()&&PrepareDeferredSummaryStep(nav,change) is {} step&&
+                ReferenceEquals(step.Row,draft.Row)&&PaintDeferredSummaryStep(nav,step);
+            accepted=ReferenceEquals(DeferredSummaryQuantityRoot(nav,draft.Row,draft.Parent),draft.Native)&&
+                ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,PaintQuantity);
+            StartupTrace.Mark(accepted?"borrowed_summary_qty_commit_exact":"borrowed_summary_qty_commit_refused");
+        }
+        else accepted=ReserveDeferredFinancialCell(draft.Parent,input,Owner,Accepted,draft.Field,linkedCost:true,linkedCostPaint:Paint);
         e.Cancel=!accepted;if(accepted)nav.SummaryDraft=null;
         return true;
     }

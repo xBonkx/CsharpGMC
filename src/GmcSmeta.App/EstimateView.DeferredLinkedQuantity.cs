@@ -55,41 +55,55 @@ public partial class EstimateView
     }
 
     private bool TryDeferredLinkedQuantity(EditableEstimateRow row,out DeferredFinancialTail? head,out ScopedFinancialBasis? basis,
-        out SqlEstimateIdentityOriginal? identity,out long copy)
+        out SqlEstimateIdentityOriginal? identity,out long copy,DeferredLinkedNavigation? summaryNavigation=null)
     {
         head=null;basis=null;identity=null;copy=0;
-        // Only the original copied anchor plus an existing financial tail.
-        // A borrowed cost tab or a currently draining writer is not another
-        // authority to start a quantity reservation.
-        if(_deferredLinkedNavigation is not null||_deferredFinancialReadback is not null||_deferredFinancialDrain is not null||
-            _scopedCellBurst is not {Running:true,CompanyRows:{Count:1} roots,LinkedQuantities:{} series,DeferredFinancial:{} origin,
+        bool Refuse(string reason){if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_parent_refused_"+reason);return false;}
+        // Borrow only the exact active Summary projection of this existing
+        // copied anchor and financial tail. No additional native writer.
+        if((summaryNavigation is null?_deferredLinkedNavigation is not null:
+                !ReferenceEquals(_deferredLinkedNavigation,summaryNavigation)||!DeferredSummaryActiveCurrent(summaryNavigation))||
+            _deferredFinancialReadback is not null||_deferredFinancialDrain is not null)return Refuse("navigation_or_drain");
+        if(_scopedCellBurst is not {Running:true,CompanyRows:{Count:1} roots,LinkedQuantities:{} series,DeferredFinancial:{} origin,
                 CostTabOwner:null,StageSnapshot:null,Arrival:null,GroupLane:null,PurchasePair:null,FinancialRootBasis:null,
                 CrossNotesJoined:false,LinkedPriceSeries:null,AddressedPurchaseLane:false,ReadbackFailure:null} burst||
+            summaryNavigation is not null&&!ReferenceEquals(summaryNavigation.Origin,origin)||
             origin.Reservation is not {Offer.FixedRootOnly:false} money||
             _scopedEstimateFinancial is not {} parent||_estimate is not {} document||_scopedEstimateIdentity is not {} original||
             !ReferenceEquals(parent.LinkedQuantities,series)||!ReferenceEquals(origin.Basis,parent)||
-            !ReferenceEquals(burst.Document,document)||!ReferenceEquals(burst.Cursor,parent.Cursor)||
-            !ReferenceEquals(origin.Items,EstimateGrid.ItemsSource)||origin.Visit!=_scopedEstimateVisit||origin.Session!=_scopedSession||
-            !ScopedCellBurstCurrent(burst)||!DeferredFinancialViewCurrent(row,"qty",parent,document)||!NeedsIdentityQuantity(row.Id)||
-            !series.HasRestCopy(row.Id)||!series.CanReserve(original,parent.Original,document,parent.Cursor,row.Source)||
+            !ReferenceEquals(burst.Document,document)||!ReferenceEquals(burst.Cursor,parent.Cursor))return Refuse("burst_parent_original");
+        if(!ReferenceEquals(origin.Items,EstimateGrid.ItemsSource)||origin.Session!=_scopedSession)return Refuse("items_session");
+        // The observed Summary navigation advances the parent's hidden visit
+        // exactly once. Only its original retained tail may name that old
+        // visit. An ordinary KP edit still requires the live parent visit.
+        if(summaryNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin))
+            return Refuse("parent_visit");
+        if(!ScopedCellBurstCurrent(burst)||!DeferredFinancialViewCurrent(row,"qty",parent,document,linkedCost:summaryNavigation is not null)||!NeedsIdentityQuantity(row.Id))return Refuse("burst_or_view_or_identity");
+        if(!series.HasRestCopy(row.Id)||!series.CanReserve(original,parent.Original,document,parent.Cursor,row.Source)||
             parent.Original.Graph.CachedLinkedTopology is not {} topology||
             roots.Single()!=money.Offer.PriorRoot||!series.HasRestCopy(money.Offer.PriorRoot)||
             topology.Incoming(money.Offer.PriorRoot) is not [var anchorCopy]||topology.Incoming(row.Id) is not [var child]||
             row.Id==child||row.Id==money.Offer.PriorRoot||row.Id==anchorCopy||child==money.Offer.PriorRoot||child==anchorCopy||
             origin.Following.Count+1>=MaxDeferredFinancialLiterals||origin.Ordered().Any(t=>t.FixedRootOnly||
-                t.Source.Id==row.Id||t.Source.Id==child||t.Copy==row.Id||t.Copy==child))return false;
+                t.Source.Id==row.Id||t.Source.Id==child||t.Copy==row.Id||t.Copy==child))return Refuse("native_pair_disjoint");
         head=origin;basis=parent;identity=original;copy=child;
+        if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_parent_exact");
         return true;
     }
 
     private bool DeferredLinkedQuantityEditorReady(EditableEstimateRow row)=>TryDeferredLinkedQuantity(row,out _,out _,out _,out _);
 
-    private bool ReserveDeferredLinkedQuantity(EditableEstimateRow row,string input,Func<bool>? editorCurrent,Action? editorAccepted)
+    private bool ReserveDeferredLinkedQuantity(EditableEstimateRow row,string input,Func<bool>? editorCurrent,Action? editorAccepted,
+        DeferredLinkedNavigation? summaryNavigation=null,Func<SqlWriteChange,bool>? summaryPaint=null)
     {
-        if(!TryDeferredLinkedQuantity(row,out var head,out var basis,out var identity,out var copy)||editorCurrent?.Invoke()==false||
-            _estimate is not {} document||basis!.LinkedQuantities is not {} series||
+        bool Refuse(string reason){if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_reserve_refused_"+reason);return false;}
+        if((summaryNavigation is null)!=(summaryPaint is null)||
+            !TryDeferredLinkedQuantity(row,out var head,out var basis,out var identity,out var copy,summaryNavigation)||editorCurrent?.Invoke()==false)
+            return Refuse("owner");
+        if(_estimate is not {} document||basis!.LinkedQuantities is not {} series||
             !series.TryLiteral(identity!,basis.Original,document,basis.Cursor,row.Source,input,out var change)||
-            !series.HasDisplayOperands(row.Source,change)||basis.Original.Graph.CaptureDeferredPositionPair(row.Id,copy) is not {} raw)return false;
+            !series.HasDisplayOperands(row.Source,change)||basis.Original.Graph.CaptureDeferredPositionPair(row.Id,copy) is not {} raw)
+            return Refuse("literal_or_native_pair");
         var burst=head!.Burst;
         var reservation=new DeferredLinkedQuantityReservation(basis,identity!,row.Source,copy,head.Reservation!.Offer.PriorRoot,input,change,raw);
         var tail=new DeferredFinancialTail(burst,basis,null,row,EstimateGrid.ItemsSource,_scopedEstimateVisit,_scopedSession,
@@ -97,21 +111,37 @@ public partial class EstimateView
         head.Following.Add(tail);
         bool Current()=>ReferenceEquals(burst,_scopedCellBurst)&&ReferenceEquals(head,burst.DeferredFinancial)&&head.Following.Contains(tail)&&
             burst.Running&&ScopedCellBurstCurrent(burst)&&ReferenceEquals(basis,_scopedEstimateFinancial)&&ReferenceEquals(identity,_scopedEstimateIdentity)&&
-            ReferenceEquals(document,_estimate)&&DeferredFinancialViewCurrent(row,"qty",basis,document)&&
+            ReferenceEquals(document,_estimate)&&DeferredFinancialViewCurrent(row,"qty",basis,document,linkedCost:summaryNavigation is not null)&&
+            (summaryNavigation is null||ReferenceEquals(_deferredLinkedNavigation,summaryNavigation)&&DeferredSummaryActiveCurrent(summaryNavigation))&&
             ReferenceEquals(tail.Items,EstimateGrid.ItemsSource)&&tail.Visit==_scopedEstimateVisit&&tail.Session==_scopedSession&&
             ReferenceEquals(reservation.Source,row.Source)&&editorCurrent?.Invoke()!=false;
         try
         {
             if(!Current())throw new SqlWriteDependencyException("Deferred linked quantity owner changed.");
-            tail.Preview=BeginScopedPricePreview(row,"qty",input,nativeChange:change,capturePriceEdit:edit=>tail.PriceToken=edit);
+            if(summaryNavigation is not null)
+            {
+                // The exact parent is hidden but its retained token still owns
+                // recovery/dispatch. The borrowed view has a separate paint.
+                if(change.Desired.Value is not double amount)throw new SqlWriteDependencyException("Exact borrowed quantity required.");
+                var value=Money.FromDouble(amount);
+                tail.Preview=row.BeginNumericPreview("qty",EstimateVisualPolicy.Quantity(value),value,capturePriceEdit:edit=>tail.PriceToken=edit);
+            }
+            else tail.Preview=BeginScopedPricePreview(row,"qty",input,nativeChange:change,capturePriceEdit:edit=>tail.PriceToken=edit);
             if(tail.Preview is null||tail.PriceToken is not {} token||!row.OwnsPendingNumericEdit("qty",token)||!Current())
                 throw new SqlWriteDependencyException("Deferred linked quantity preview changed.");
+            if(summaryNavigation is not null&&(!Current()||summaryPaint?.Invoke(change)!=true))
+            {
+                StartupTrace.Mark("borrowed_summary_qty_reserve_projection_refused");
+                throw new SqlWriteDependencyException("Borrowed native quantity projection changed.");
+            }
+            if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_reserve_exact");
             try{editorAccepted?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
             StartupTrace.Mark("ui_input_deferred_linked_quantity");
             return true;
         }
         catch(Exception ex)
         {
+            if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_reserve_rollback");
             head.Following.Remove(tail);RejectDeferredFinancial(tail,ex.Message);return false;
         }
     }
