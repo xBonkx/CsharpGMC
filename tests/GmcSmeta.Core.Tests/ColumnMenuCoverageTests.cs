@@ -282,6 +282,29 @@ public sealed class ColumnMenuCoverageTests
     }
 
     [Fact]
+    public void WidthResetRetiresPendingResizeOfTheSameProfileWithoutInvalidatingOtherSettings()
+    {
+        var common=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"TableColumnMenu.cs"));
+        var reset=common[common.IndexOf("AddLayoutCommand(menu, LayoutCommand.ResetWidths, Current",StringComparison.Ordinal)..
+            common.IndexOf("// Restore only the flexible KS name column",StringComparison.Ordinal)];
+        var retire=reset.IndexOf("++_widthResetGeneration;",StringComparison.Ordinal);
+        var setters=reset.IndexOf("entry.Column.Width = entry.Width;",StringComparison.Ordinal);
+        var save=reset.IndexOf("prefs.Widths.Clear(); prefs.SummaryWidthPriority = null;",StringComparison.Ordinal);
+        Assert.True(retire>=0 && retire<setters && setters<save);
+        Assert.Contains("_resizeStart = null;",reset);
+        Assert.Contains("_summaryFit.Suspended = false;",reset);
+        Assert.Contains("_documentFit.Suspended = false;",reset);
+        Assert.DoesNotContain("++_profileGeneration",reset);
+        Assert.DoesNotContain("prefs.Hidden",reset);
+        Assert.DoesNotContain("prefs.Order",reset);
+        var complete=common[common.IndexOf("private void CompleteResize(ResizeStart? before)",StringComparison.Ordinal)..];
+        Assert.Contains("var widthResetGeneration = _widthResetGeneration;",complete);
+        Assert.Contains("widthResetGeneration != _widthResetGeneration) return;",complete);
+        Assert.Contains("SaveWidths(before, widthResetGeneration)",complete);
+        Assert.Contains("if (!ProfileStillBound(entries, generation) || widthResetGeneration != _widthResetGeneration) return;",complete);
+    }
+
+    [Fact]
     public void ApplyingPersistedProfileCannotContinueAfterAProfileRebind()
     {
         var common = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "TableColumnMenu.cs"));
