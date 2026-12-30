@@ -726,10 +726,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1193 · №10 · Единица измерения строки с собственной чистой плановой закупкой · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Previously grey Work leaf or root+family unit with canonical root procurement, company/no company both forms. Legacy root unit+catalog only, no buy_unit/extra procurement write. Shared full native q.* supplier/touch digest + exact one root procurement ID, strict other dependencies; own receipt/Undo. Old material leaf eligibility unchanged. Name/kind root with own procurement, dirty/fact separately.
 
-<a id="s01-accept-a1194"></a>
-
-- [ ] **№A1194 · №13 · Переместить подраздел в другую систему через штатное меню · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing explicit menu move, chooses target system and exact beginning/after sibling; single child too. Same EstimateDragPlan.PlaceSubsection, owned ApplyScopedOrder/CreateSubsectionMove, legal absence/membership before-after journal, own Undo/Redo. Prior sibling/legacy picker preserved, changed owner/snapshot refused, old totals not published as new. No new writer; deep clipboard still blocked.
-
 <a id="s01-accept-a1195"></a>
 
 - [ ] **№A1195 · №15.4 · Количество Материалов/Сводной КП компании: одна строка вместо полной таблицы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1189 own single literal quantity with unchanged raw formula; same ReadSparseSqlAsync/ReadDisplayRow captures one row incl stage_src/catalog native metadata, exact previous order/system/parent/owner/immutable fields and canonical totals. Existing A1189 graph/range/terms proof before sparse publish, preserves other rows and identity/cell state. Full parent display N-row SELECT removed in proven case; fallback all mismatches. Required totals/SQL remain.

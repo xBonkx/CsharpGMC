@@ -60,9 +60,9 @@ internal static partial class RuntimeExcelQuantityReviewChecks
         using var watch=new System.Threading.Timer(_=>{Console.Error.WriteLine("R45_PRESERVED TIMEOUT phase="+phase+"; inspect exact native journal; never replay");Console.Error.Flush();Environment.Exit(1);},null,TimeSpan.FromSeconds(180),Timeout.InfiniteTimeSpan);
         try
         {
-            string root=peerDelete?@"D:\GMC-S01-Dot-Cache-20261226\excel-peer-delete-fixture-3012a":PreservedRoot;
-            string database=peerDelete?"GmcSmetaPilot_Test_Dot_ExcelPeerDelete_20261230A":PreservedDatabase;
-            Guid databaseGuid=peerDelete?Guid.Parse("3D8EB840-7272-4495-9B11-C1650F20419E"):PreservedGuid;
+            string root=peerDelete?@"D:\GMC-S01-Dot-Cache-20261226\excel-peer-delete-fixture-3012b":PreservedRoot;
+            string database=peerDelete?"GmcSmetaPilot_Test_Dot_ExcelPeerDelete_20261230B":PreservedDatabase;
+            Guid databaseGuid=peerDelete?Guid.Parse("6D8443FF-416C-400C-8B42-5BC25D7C9460"):PreservedGuid;
             string scenario=peerDelete?"EXCEL_PEER_DELETE":"EXCEL_PRESERVED";
             var guidPin=Env("GMC_FINALQA_"+scenario+"_GUID");var depPin=Env("GMC_FINALQA_"+scenario+"_DEPLOYMENT");var epochPin=Env("GMC_FINALQA_"+scenario+"_EPOCH");
             Need(Env("GMC_INPUT_FINAL_QA_"+scenario)=="1"&&Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Environment.MachineName==PreservedServer&&
@@ -105,21 +105,29 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             // The independent writer prepares the same existing typed Del command
             // against the complete displayed snapshot, not an injected SQL DELETE.
             SqlWritePreparedCommand? peerPrepared=null;SqlWriteExecutionResult? peerReceipt=null;
+            SqlEstimateIdentityOriginal? peerIdentity=null;SqlFinancialGraphOriginal? peerFinancial=null;
             Guid peerSession=Guid.NewGuid();var held=Field<EstimateDocument>(page,"_estimate");var heldCursor=Field<SqlWriteFeedCursor>(page,"_scopedCursor");
+            bool ActualComparisonReady()=>typeof(EstimateView).GetMethod("CanOpenSpecificationUpdate",Members)!.Invoke(page,[false]) is true;
+            string CommandState()=>"transfer="+page.CanTransferDocument+" idle="+Idle()+" compare="+ActualComparisonReady()+
+                " structure="+(Member(page,"_scopedStructureIdentity") is not null)+" identity="+(Member(page,"_scopedEstimateIdentity") is not null)+
+                " mode="+Member(page,"_visibleEstimateMode")+" estimateVisible="+Named<FrameworkElement>(page,"EstimateTablePanel").IsVisible+
+                " enabled="+page.IsEnabled+" visible="+page.IsVisible+" refresh="+Member(page,"_refreshing")+" cache="+Member(page,"CacheReadOrWriteInProgress")+
+                " nested="+Member(page,"NestedCacheAsyncInProgress")+" sameHeld="+ReferenceEquals(held,Member(page,"_estimate"))+" sameCursor="+ReferenceEquals(heldCursor,Member(page,"_scopedCursor"));
             if(peerDelete)
             {
-                phase="independent typed deletion readiness";
-                Program.PumpUntil(()=>Idle()&&Member(page,"_scopedEstimateIdentity") is SqlEstimateIdentityOriginal&&
-                    Member(Member(page,"_scopedEstimateFinancial"),"Original") is SqlFinancialGraphOriginal,"exact native peer deletion basis");
+                phase="actual specification and independent typed deletion readiness";
+                // The native Del projection does not prove that the real Excel
+                // action has admitted its separate structure/settlement gate.
+                // Observe that actual gate before freezing the owner image.
+                try{Program.PumpUntil(()=>Idle()&&ActualComparisonReady()&&Member(page,"_scopedEstimateIdentity") is SqlEstimateIdentityOriginal&&
+                    Member(Member(page,"_scopedEstimateFinancial"),"Original") is SqlFinancialGraphOriginal,"exact actual comparison and native peer deletion basis");}
+                catch(Exception ex){throw new InvalidOperationException("Actual comparison readiness did not settle: "+CommandState(),ex);}
                 held=Field<EstimateDocument>(page,"_estimate");heldCursor=Field<SqlWriteFeedCursor>(page,"_scopedCursor");
-                var identity=Field<SqlEstimateIdentityOriginal>(page,"_scopedEstimateIdentity");
-                var financial=Field<SqlFinancialGraphOriginal>(Member(page,"_scopedEstimateFinancial")!,"Original");
+                peerIdentity=Field<SqlEstimateIdentityOriginal>(page,"_scopedEstimateIdentity");
+                peerFinancial=Field<SqlFinancialGraphOriginal>(Member(page,"_scopedEstimateFinancial")!,"Original");
                 Need(peerSession!=session&&Visible(false)&&!heldCursor.IsPartial&&Field<IReadOnlySet<string>>(page,"_scopedFeedKinds").Contains(SqlSchema32NoteCommand.CommandKind)&&
-                    SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,[PreservedB],held),"existing typed Del lacks exact independent synthetic B proof; no peer write");
-                var row=held.PositionsInOrder.Single(p=>p.Id==PreservedB);
-                peerPrepared=Wait(SqlEstimateIdentityCommand.PreparePositionRemovalAsync(cs,identity,financial,held,[row],heldCursor,peerSession),"prepare independent existing typed Del only");
-                Need(peerPrepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true}&&peerPrepared.Intent.ClientSessionId==peerSession&&peerPrepared.Intent.Changes is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"position_deletion")&&change.Desired.MatchesNative("absent")&&JournalCount(cs,nonce)==0,"prepared peer deletion scope differs; no submission");
-                Need(ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor")),"owner changed while preparing independent peer; no submission");
+                    SqlEstimateIdentityCommand.SupportsPositionRemoval(peerIdentity,peerFinancial,[PreservedB],held),"existing typed Del lacks exact independent synthetic B proof; no peer write");
+                Console.WriteLine("R45_PEER_DELETE actual menu readiness "+CommandState());
             }
             // Peer-only after-image: native Del compacts the touched section;
             // C's precise physical rank 2->1 is not an Excel operation.
@@ -151,10 +159,16 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             void CommitPeerBeforeYes()
             {
                 phase="held actual comparison independent peer commit";
-                Need(peerPrepared is not null&&peerReceipt is null&&heldComparison is not null&&heldGate is not null&&heldGate.Current(heldComparison.Cursor)&&ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&
+                Need(peerPrepared is null&&peerReceipt is null&&peerIdentity is not null&&peerFinancial is not null&&heldComparison is not null&&heldGate is not null&&heldGate.Current(heldComparison.Cursor)&&ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&
                     heldComparison.Cursor.IsSameCompletedCheckpoint(heldCursor)&&JournalCount(cs,nonce)==0,"actual stale confirmation not frozen at exact peer preimage; no peer submission");
-                // No UI dispatcher pump during peer commit. ApproveText then
-                // clicks the real already-visible Yes after exact J1 proof.
+                // Prepare the actual independent typed Del only after the real
+                // confirmation is held. No dispatcher pumping during either
+                // independent preparation or execution; no synthetic SQL peer.
+                var row=held.PositionsInOrder.Single(p=>p.Id==PreservedB);
+                peerPrepared=Task.Run(()=>SqlEstimateIdentityCommand.PreparePositionRemovalAsync(cs,peerIdentity!,peerFinancial!,held,[row],heldCursor,peerSession)).GetAwaiter().GetResult();
+                Need(peerPrepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true}&&peerPrepared.Intent.ClientSessionId==peerSession&&peerPrepared.Intent.Changes is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"position_deletion")&&change.Desired.MatchesNative("absent")&&JournalCount(cs,nonce)==0&&
+                    ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&heldGate.Current(heldComparison.Cursor),"prepared peer deletion scope or held display differs; no submission");
+                // ApproveText clicks the real already-visible Yes only after exact J1 proof.
                 peerReceipt=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,peerPrepared!)).GetAwaiter().GetResult();
                 VerifyPeerDeleteOnly();
                 Need(ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&heldGate.Current(heldComparison.Cursor),"owner display was not held while peer committed");
@@ -169,7 +183,14 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 Console.WriteLine($"R45.06_PEER_DELETE_PASS peer-only J1 own={session:N} peer={peerSession:N} B_deleted=true C_rank_only=true original_yes_submitted=true refusal=<{reason}> owner_no_partial=true no_meta_rev=true");Console.Out.Flush();Environment.Exit(0);
             }
             Click(Named<Button>(page,"MoreActionsButton"));var menu=Field<ContextMenu>(page,"_documentActionsMenu");var entry=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"\u0421\u0440\u0430\u0432\u043d\u0438\u0442\u044c \u041a\u041f \u0441\u043e \u0441\u043f\u0435\u0446\u0438\u0444\u0438\u043a\u0430\u0446\u0438\u0435\u0439 Excel\u2026"));
-            Need(menu.IsOpen&&entry.IsEnabled,"actual specification command unavailable");phase="actual file picker and preview";
+            if(peerDelete)
+            {
+                phase="actual menu enabled at retained checkpoint";
+                try{Program.PumpUntil(()=>!menu.IsOpen||!ReferenceEquals(held,Member(page,"_estimate"))||!ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))||entry.IsEnabled,"actual specification menu command readiness");}
+                catch(Exception ex){throw new InvalidOperationException("Menu readiness did not settle: "+CommandState()+" menuOpen="+menu.IsOpen+" enabled="+entry.IsEnabled+" reason="+entry.ToolTip,ex);}
+                Need(ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor")),"actual menu owner/checkpoint changed before the click; no write: "+CommandState());
+            }
+            Need(menu.IsOpen&&entry.IsEnabled,"actual specification command unavailable: "+CommandState()+" menuOpen="+menu.IsOpen+" enabled="+entry.IsEnabled+" reason="+entry.ToolTip);phase="actual file picker and preview";
             int stage=0;Exception? failure=null;ExcelExistingUpdatePreviewWindow? preview=null;var reported=new HashSet<string>();bool menuReturned=false;
             int staleException=0;
             const string SnapshotChanged="\u0421\u043d\u0438\u043c\u043e\u043a \u0438\u043b\u0438 \u0434\u043e\u043f\u0443\u0441\u043a S-01 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f \u043f\u043e\u0441\u043b\u0435 \u0441\u0440\u0430\u0432\u043d\u0435\u043d\u0438\u044f. \u0421\u0440\u0430\u0432\u043d\u0438\u0442\u0435 \u0437\u0430\u043d\u043e\u0432\u043e.";

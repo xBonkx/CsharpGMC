@@ -120,7 +120,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             Need(dopBasis.Folder.Members.Count==1&&dopBasis.Folder.Members[0].Id==main&&dopBasis.LegalMembers.SequenceEqual(new long[]{main})&&
                 dopBasis.Card.Target.Id==legal&&dopBasis.Card.Company.Id==Company,"first DS parent/legal members differ");
             var firstDop=new SqlEmptyDopCreateCommand(pin.Deployment,dopBasis,
-                new SqlServerWorkspace.NewContractData("dop","S01-QA-TRANSFER-DOP-C8181F5092AF",Day,DopName,Company,main),Guid.NewGuid(),own);
+                new SqlServerWorkspace.NewContractData("dop","S01-QA-TRANSFER-DOP-67DF41AB899C",Day,DopName,Company,main),Guid.NewGuid(),own);
             var dopResult=Submit(4,firstDop,firstDop.Intent);
             var dopPublished=Await(firstDop.ReadConfirmedAsync(pin.Connection,own,dopResult));var dop=checked((int)dopPublished.Id);
             Need(!dopPublished.Superseded&&dop>0&&dop!=main&&SqlWriteGeneratedIds.Decode(journal.Single(j=>j.Operation==firstDop.Intent.OperationId).Generated!,

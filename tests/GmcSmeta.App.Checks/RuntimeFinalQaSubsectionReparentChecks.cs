@@ -188,9 +188,11 @@ internal static partial class RuntimeFinalQaPositionTransferChecks
                     Need(choices.SequenceEqual(wanted)&&dialog.SelectedSectionId is null&&!go.IsEnabled&&cancel.IsEnabled,"wrong actual native cross-parent picker exact choices/default");
                     if(AfterSiblingRequested&&state==1)
                     {
-                        string NativeName(long section)=>old[section]["name"] is string name&&!string.IsNullOrWhiteSpace(name)?name:"без названия";
+                        string VisibleName(long section)=>Display().Rows.Single(r=>r.IsSystem&&r.SystemId==section).Name is { } name&&!string.IsNullOrWhiteSpace(name)?name:"Без названия";
                         var afterChoice=box.Items.Cast<object>().Single(o=>(long)F(o,"Id")! ==42949);
-                        Need(Equals(F(afterChoice,"Label"),$"В «{NativeName(42952)}» (система № 2) - после «{NativeName(42949)}» (№ 1)"),"exact after-sibling picker caption differs");
+                        var captionExact=Equals(F(afterChoice,"Label"),$"В «{VisibleName(42952)}» (система № 2) — после «{VisibleName(42949)}» (№ 1)");
+                        Console.WriteLine($"AFTER_SIBLING_PICKER exact_anchor=42949 parent=42952 caption_exact={captionExact}");
+                        Need(captionExact,"exact after-sibling picker caption differs");
                     }
                     if(accept){var target=anchor??ReparentNewParent;box.SelectedItem=box.Items.Cast<object>().Single(o=>(long)F(o,"Id")! ==target);Need(dialog.SelectedSectionId==target&&go.IsEnabled,"wrong exact chosen new parent/anchor");}
                     Console.WriteLine($"SUBSECTION_REPARENT_PICKER accept={accept} exact_choices={choices.Length} selected={dialog.SelectedSectionId}");
