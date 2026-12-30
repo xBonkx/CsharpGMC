@@ -831,11 +831,12 @@ public partial class MainWindow
     /// window remains the sole owner of navigation and document selection.
     /// </summary>
     private long _stageNavigationRequest;
+    private CancellationTokenSource? _stageNavigationCancellation;
 
     internal async void NavigateToStageEstimate(EstimateView source, int stageId, int objectId,
         int fullId, bool isRest, string expectedRevision, SqlWriteFeedCursor? stageCursor, Func<bool> sourceCurrent)
     {
-        if (_serverConn is null || _sqlConnectionString is not { } connection ||
+        if (_startupClosed || !_ready || _serverConn is null || _sqlConnectionString is not { } connection ||
             string.IsNullOrWhiteSpace(expectedRevision) || !sourceCurrent() ||
             !ReferenceEquals(PageHost.Content, source)) return;
         var nonce = source.ScopedNonce;
@@ -846,12 +847,19 @@ public partial class MainWindow
         var request = ++_stageNavigationRequest;
         var navigation = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
-        bool Current() => !_startupClosed && _ready && request == _stageNavigationRequest &&
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        var previous = _stageNavigationCancellation;
+        _stageNavigationCancellation = cancellation;
+        bool Current() => !token.IsCancellationRequested && !_startupClosed && _ready && request == _stageNavigationRequest &&
             navigation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
             connection == _sqlConnectionString && ReferenceEquals(PageHost.Content, source) &&
             nonce == ScopedShellNonce && source.ScopedNonce == nonce && source.ScopedCursor == sourceCursor && sourceCurrent();
         try
         {
+            // Only a new admitted stage request supersedes this route's read.
+            previous?.Cancel();
+            if (!Current()) return;
             if (nonce is not null)
             {
                 // Inherit only the active editor's owned binding. The same
@@ -863,7 +871,7 @@ public partial class MainWindow
                         throw new SqlWriteDependencyException("Нет согласованного снимка этапов S-01.");
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, stageCursor);
                     return Workspace.ReadScopedObjectNavigation(conn, tx, objectId, stageId, cursor, ct);
-                }, default);
+                }, token);
                 if (!Current()) return;
                 var target = owned.Documents.SingleOrDefault(d => d.Id == stageId &&
                     d.ObjectId == objectId && d.Kind == "kp" && d.StageOf == fullId &&
@@ -883,16 +891,16 @@ public partial class MainWindow
             // Do not call async-void ReloadAndSelect: its late completion used to
             // replace the opened stage with the object page. Fence the metadata
             // against the same revision as the clicked distribution snapshot.
-            var loaded = await Task.Run(() =>
+            var loaded = await Task.Run(async () =>
             {
-                using var conn = SqlServerDatabase.Open(connection);
-                if (SqlServerDatabase.Revision(conn) != expectedRevision)
+                using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
+                if (await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false) != expectedRevision)
                     throw new InvalidOperationException("Распределение изменилось. Обновите смету.");
-                var data = Workspace.ReadConsistentNavigation(conn);
-                if (SqlServerDatabase.Revision(conn) != expectedRevision)
+                var data = Workspace.ReadConsistentNavigation(conn, token);
+                if (await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false) != expectedRevision)
                     throw new InvalidOperationException("Распределение изменилось. Обновите смету.");
                 return data;
-            });
+            }, token);
             if (!Current()) return;
             var doc = loaded.Documents.FirstOrDefault(d => d.Id == stageId &&
                 d.ObjectId == objectId && d.Kind == "kp" && d.StageOf == fullId &&
@@ -907,11 +915,16 @@ public partial class MainWindow
             SynchronizeNavigation(doc, rebuildTree: true);
             OpenEstimate(stageId);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (!Current()) return;
             LogError(ex);
             StatusText.Text = "Не удалось открыть КП этапа: " + ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_stageNavigationCancellation, cancellation)) _stageNavigationCancellation = null;
         }
     }
 
