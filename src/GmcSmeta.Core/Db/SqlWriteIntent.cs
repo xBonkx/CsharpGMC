@@ -93,7 +93,7 @@ public sealed record SqlWriteExpectation(SqlWriteTarget Target, SqlWriteValue Ex
 /// Immutable submitted intent: originals survive later readback and cannot be replaced by a global revision.
 /// This object alone grants no permission, lock, retry or database access.
 /// </summary>
-public sealed class SqlWriteIntent
+public sealed partial class SqlWriteIntent
 {
     public Guid OperationId { get; }
     public Guid ClientSessionId { get; }

@@ -82,19 +82,33 @@ public sealed partial class SqlServerLetters
     }
 
     internal static Task<(List<ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)> ObjectHeadersAsync(
-        string connection, string nonce, SqlWriteFeedCursor displayed, long objectId, CancellationToken token, long? documentId = null)
+        string connection, string nonce, SqlWriteFeedCursor displayed, long objectId, CancellationToken token, long? documentId = null,
+        Action<DraftCreateOwner?>? offer = null)
     {
         if (objectId <= 0) throw new ArgumentOutOfRangeException(nameof(objectId));
         if (documentId is <= 0) throw new ArgumentOutOfRangeException(nameof(documentId));
-        return ReadHeadersAsync(connection, nonce, displayed, objectId, accessible: null, token: token, documentId: documentId);
+        return ReadHeadersAsync(connection, nonce, displayed, objectId, accessible: null, token: token, documentId: documentId, offer: offer);
     }
 
     private static Task<(List<ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)> ReadHeadersAsync(
         string connection, string nonce, SqlWriteFeedCursor displayed, long? objectId, int[]? accessible,
-        CancellationToken token, long? documentId = null) =>
+        CancellationToken token, long? documentId = null, Action<DraftCreateOwner?>? offer = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            // Only a bound document can offer first-draft creation. Other lists remain read-only.
+            offer?.Invoke(null);
+            if (offer is not null && objectId is long obj && documentId is long doc && SqlRuntimeAdmission.GuidReaderReady)
+            {
+                var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct);
+                if (kinds.Contains(DraftCreateCommand.FixtureKind) && kinds.Contains(DraftCommand.FixtureKind))
+                {
+                    try { offer(ReadCreateOwner(conn,tx,obj,doc,false,ct)); }
+                    // Optional creation must not hide an otherwise readable header list on an older native fixture.
+                    catch (SqlWriteDependencyException) { }
+                    catch (SqlException ex) when (ex.Number is 207 or 208 or 229 or 8622) { }
+                }
+            }
             var rows = new List<ObjectLetterHeader>();
             if (accessible is { Length: 0 }) return (rows, false, cursor);
             using var cmd = new SqlCommand(objectId.HasValue ? ObjectHeaderSql : AccessibleObjectHeaderSql, conn, tx);

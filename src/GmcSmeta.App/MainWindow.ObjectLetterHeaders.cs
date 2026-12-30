@@ -20,8 +20,10 @@ public partial class MainWindow
         var generation = _navigationDataGeneration;
         bool Current() => !_objectCardTransitionPending && mode == CurrentMode && generation == _navigationDataGeneration &&
             DocumentFileRouteCurrent(route) && IsScopedLetterDocument(doc);
+        SqlServerLetters.DraftCreateOwner? offered=null;
         ShowScopedLetterHeaders("Письма документа · " + doc.Title, showObject: false, current: Current,
-            read: token => SqlServerLetters.ObjectHeadersAsync(connection, nonce, displayed, doc.ObjectId, token, doc.Id));
+            read: token => SqlServerLetters.ObjectHeadersAsync(connection, nonce, displayed, doc.ObjectId, token, doc.Id, value=>offered=value),
+            creation:new(doc.ObjectId,doc.Id,()=>offered));
     }
 
     private void OpenScopedObjectLetterHeaders(string nonce)
@@ -42,7 +44,7 @@ public partial class MainWindow
             read: token => SqlServerLetters.ObjectHeadersAsync(connection, nonce, displayed, obj.Id, token));
 
     private void ShowScopedLetterHeaders(string title, bool showObject, Func<bool> current,
-        Func<CancellationToken, Task<(List<SqlServerLetters.ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)>> read)
+        Func<CancellationToken, Task<(List<SqlServerLetters.ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)>> read, LetterCreationOffer? creation = null)
     {
         if (!current() || _sqlConnectionString is not { } connection || ScopedShellNonce is not { } nonce) return;
         var window = new Window { Owner = this, Title = title, Width = showObject ? 1030 : 850, Height = 470,
@@ -63,14 +65,57 @@ public partial class MainWindow
         WorkspaceWindowUi.StyleButton(open);
         DockPanel.SetDock(open, Dock.Bottom);
         panel.Children.Add(open);
+        var create = new Button { Content = "Новое письмо", Visibility = Visibility.Collapsed, IsEnabled = false };
+        if (creation is not null)
+        {
+            WorkspaceWindowUi.StyleButton(create);
+            DockPanel.SetDock(create,Dock.Bottom);
+            panel.Children.Add(create);
+        }
         panel.Children.Add(grid);
         window.Content = panel;
         var cancellation = new CancellationTokenSource();
         var ended = false;
         var loading = false;
         SqlWriteFeedCursor? listCursor = null;
-        void EnableOpen() => open.IsEnabled = !ended && !loading && listCursor is not null && current() &&
-            grid.SelectedItem is SqlServerLetters.ObjectLetterHeader { Key: not null };
+        void EnableOpen()
+        {
+            var ready=!ended && !loading && listCursor is not null && current();
+            open.IsEnabled=ready && grid.SelectedItem is SqlServerLetters.ObjectLetterHeader { Key: not null };
+            if(creation is null)return;
+            bool pending=IsPendingLetterCreation(connection,nonce,creation);
+            bool available=pending || creation.Owner() is not null && _pendingLetterCreation is null;
+            create.Visibility=available?Visibility.Visible:Visibility.Collapsed;
+            create.Content=pending?"Сверить создание":"Новое письмо";
+            create.IsEnabled=ready && available && !_readingOrSavingLetterCreation;
+        }
+        create.Click+=async (_,_) =>
+        {
+            if(ended || loading || _readingOrSavingLetterCreation || creation is null || !current() || listCursor is not {} floor)return;
+            _readingOrSavingLetterCreation=true;loading=true;EnableOpen();
+            try
+            {
+                bool OwnerCurrent()=>!ended && current();
+                var outcome=await CreateScopedLetterAsync(window,connection,nonce,floor,creation,OwnerCurrent,cancellation.Token);
+                if(!OwnerCurrent())return;
+                status.Text=outcome.Message;
+                if(outcome.Draft is not {} basis || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))return;
+                var editor=LetterEditorWindow.EditScopedDraft(basis,"",connection,_shellTrashOrder,OwnerCurrent);
+                editor.Owner=window;editor.ShowDialog();
+                if(!OwnerCurrent())return;
+                var refreshed=await read(cancellation.Token);
+                if(!OwnerCurrent() || !refreshed.Cursor.IsCompletedContinuationOf(ScopedShellCursor))return;
+                listCursor=refreshed.Cursor;grid.ItemsSource=refreshed.Headers;
+                grid.SelectedItem=refreshed.Headers.FirstOrDefault(h=>h.Key?.LetterId==basis.Key.LetterId);
+            }
+            catch(OperationCanceledException) when(ended){}
+            catch(Exception)
+            {
+                if(!ended)status.Text=_pendingLetterCreation is null?"Не удалось подтвердить создание. Откройте список заново.":
+                    "Не удалось сверить исход. Сверьте создание без повторной записи.";
+            }
+            finally { _readingOrSavingLetterCreation=false;loading=false;if(ended)cancellation.Dispose();else EnableOpen(); }
+        };
         grid.SelectionChanged += (_, _) => EnableOpen();
         open.Click += async (_, _) => await OpenCard();
         async Task OpenCard()
