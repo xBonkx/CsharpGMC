@@ -908,7 +908,7 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,retainedRootPlan:true));
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,summaryOperands:true,exactPosition:true,retainedRootPlan:true));
         var guard=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
-        Assert.Contains("IsIndependentRootText => !IsLinkedRetainedCatalogText && !IsLinkedExistingKeyText && !IsCostTabFamilyText",guard);
+        Assert.Contains("IsIndependentRootText => !IsLinkedRetainedCatalogText && !IsLinkedExistingKeyText && !IsCostTabFamilyText && !IsLinkedNewKeyText",guard);
         var app=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
         Assert.Contains("RequiresCostTabFamilyProof(original,data,id,field,input)",app);
         var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");

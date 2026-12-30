@@ -23,10 +23,13 @@ public partial class EstimateView
     private bool DeferredLinkedLabelPreparedCurrent(DeferredLinkedLabelHandoff h,SqlWritePreparedCommand prepared)=>
         OwnsDeferredLinkedLabelDispatch(h)&&ReferenceEquals(h.Prepared,prepared)&&prepared.Adapter is SqlEstimateIdentityCommand {IsCostTabRootText:false} writer&&
         ReferenceEquals(prepared.Intent,writer.Intent)&&
-        (h.Tail.ExistingOtherKey?writer.IsLinkedExistingKeyText&&!writer.IsLinkedRetainedCatalogText&&writer.RetainedCatalogId is null&&
-            writer.ExistingKeyCatalogBefore==(h.Tail.Native.Catalog.Value as long?)&&writer.ExistingKeyCatalogAfter is >0&&
-            writer.ExistingKeyCatalogAfter!=writer.ExistingKeyCatalogBefore:
-            writer.IsLinkedRetainedCatalogText&&!writer.IsLinkedExistingKeyText&&writer.RetainedCatalogId==(h.Tail.Native.Catalog.Value as long?))&&
+        (h.Tail.ExistingOtherKey?
+            (writer.IsLinkedExistingKeyText&&!writer.IsLinkedRetainedCatalogText&&writer.RetainedCatalogId is null&&!writer.IsLinkedNewKeyText&&
+                writer.ExistingKeyCatalogBefore==(h.Tail.Native.Catalog.Value as long?)&&writer.ExistingKeyCatalogAfter is >0&&
+                writer.ExistingKeyCatalogAfter!=writer.ExistingKeyCatalogBefore)||
+            (writer.IsLinkedNewKeyText&&!writer.IsLinkedRetainedCatalogText&&!writer.IsLinkedExistingKeyText&&writer.RetainedCatalogId is null&&
+                writer.NewKeyCreatedCatalogId is null&&writer.NewKeyCatalogBefore==(h.Tail.Native.Catalog.Value as long?)&&writer.NewKeyCatalogAfter is null):
+            writer.IsLinkedRetainedCatalogText&&!writer.IsLinkedExistingKeyText&&!writer.IsLinkedNewKeyText&&writer.RetainedCatalogId==(h.Tail.Native.Catalog.Value as long?))&&
         prepared.Intent.AtomicGroupId is null&&prepared.Intent.ClientSessionId==h.Tail.Session&&prepared.Intent.Changes.SequenceEqual([h.Tail.Change]);
 
     private bool TryDeferredLinkedLabel(EditableEstimateRow row,string field,out ScopedCellBurst? burst,out ScopedFinancialBasis? basis,
@@ -68,7 +71,7 @@ public partial class EstimateView
         var tail=new DeferredLinkedLabelTail(burst,parent,identity!,anchor!,row,row.Source,copy,native!,raw,field,input,change,!retained,
             EstimateGrid.ItemsSource,_scopedEstimateVisit,_scopedSession,_scopedFeedKinds!.ToHashSet(),_cellRecovery.Begin([row.Id],field,input,row.Source.Name));
         burst.DeferredLinkedLabel=tail;
-        if(retained)StartupTrace.Mark("ui_input_deferred_linked_label");else StartupTrace.Mark("ui_input_deferred_linked_existing_key_label");
+        if(retained)StartupTrace.Mark("ui_input_deferred_linked_label");else StartupTrace.Mark("ui_input_deferred_linked_other_key_label");
         return true;
     }
     private static void RestoreDeferredLinkedLabel(DeferredLinkedLabelTail tail,EditableEstimateRow row)
@@ -200,14 +203,14 @@ public partial class EstimateView
                 var fresh=SqlFinancialGraphOriginal.Capture(conn,tx,basis.Original.Identity.ContractId,tail.Burst.Nonce,estimateCells:true,token:ct,sealLinkedRead:true);
                 if(fresh.Identity!=basis.Original.Identity||!SqlLinkedFinancialGraph.Same(fresh.Graph,basis.Original.Graph))return null;
                 var writer=tail.ExistingOtherKey?
-                    SqlEstimateIdentityCommand.TryCreateLinkedExistingKeyLabel(conn,tx,identity,fresh,checkpoint,tail.Source.Id,tail.Copy,
+                    SqlEstimateIdentityCommand.TryCreateLinkedOtherKeyLabel(conn,tx,identity,fresh,checkpoint,tail.Source.Id,tail.Copy,
                         tail.Field,tail.Input,tail.Change,Guid.NewGuid(),tail.Session,ct):
                     SqlEstimateIdentityCommand.TryCreateLinkedRetainedLabel(conn,tx,identity,fresh,checkpoint,tail.Source.Id,tail.Copy,
                         tail.Field,tail.Input,tail.Change,Guid.NewGuid(),tail.Session,ct);
                 return writer is null?null:new DeferredLinkedLabelPrepared(SqlWriteExecutor.Prepare(writer.Intent,writer),fresh);
             },token);
             if(nativePrepared is null||!Current())throw new SqlWriteDependencyException(tail.ExistingOtherKey?
-                "Deferred name not sent: existing catalog key or native owner could not be verified (no catalog created).":
+                "Deferred name not sent: catalog key or native owner could not be verified (no catalog created).":
                 "Deferred spelling native pair/catalog proof changed.");
             var prepared=nativePrepared.Command;
             h.Prepared=prepared;

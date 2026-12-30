@@ -66,13 +66,17 @@ public sealed class LinkedExistingKeyLabelSourceTests
     {
         var app=Source("GmcSmeta.App","EstimateView.DeferredLinkedLabel.cs");
         foreach(var guard in new[]{"bool ExistingOtherKey","TryLinkedRetainedText(native!,field,input,out var change)",
-            "!retained&&!SqlEstimateIdentityCommand.TryLinkedExistingKeyText(native!,field,input,out change)","ui_input_deferred_linked_existing_key_label",
+            "!retained&&!SqlEstimateIdentityCommand.TryLinkedExistingKeyText(native!,field,input,out change)","ui_input_deferred_linked_other_key_label",
             "writer.IsLinkedExistingKeyText&&!writer.IsLinkedRetainedCatalogText&&writer.RetainedCatalogId is null",
             "writer.ExistingKeyCatalogBefore==(h.Tail.Native.Catalog.Value as long?)","writer.ExistingKeyCatalogAfter is >0",
-            "writer.ExistingKeyCatalogAfter!=writer.ExistingKeyCatalogBefore","TryCreateLinkedExistingKeyLabel(conn,tx,identity,fresh,checkpoint",
+            "writer.ExistingKeyCatalogAfter!=writer.ExistingKeyCatalogBefore","TryCreateLinkedOtherKeyLabel(conn,tx,identity,fresh,checkpoint",
             "TryCreateLinkedRetainedLabel(conn,tx,identity,fresh,checkpoint","prepared.Intent.Changes.SequenceEqual([h.Tail.Change])",
             "preparedRecovery:tail.Recovery,linkedLabelDispatch:h","no catalog created","LinkedCompanyTextTerminal(terminal,prepared,_scopedUndo[^1].Result,tail.Session)"})
             Assert.Contains(guard,app);
+        var classifier=Source("GmcSmeta.Core","Db/SqlEstimateIdentityCommand.LinkedNewKeyLabel.cs");
+        Assert.Contains("if(probe.State==LinkedCatalogKeyState.Present)",classifier);
+        Assert.Contains("TryCreateLinkedExistingKeyLabel(conn,tx,opening,fresh,checkpoint",classifier);
+        Assert.Contains("deferred_linked_existing_key_selected",classifier);
         Assert.DoesNotContain("SqlWriteExecutor.Execute",app);
     }
 }

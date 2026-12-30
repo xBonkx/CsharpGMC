@@ -225,7 +225,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         // for multiple protected write kinds, not only Excel quantity batches.
         Assert.Contains("RequireReviewedExcelFamily(conn,tx,token)", readReceipt);
         Assert.Matches(@"catch \(SqlWriteDependencyException\) when \([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\)\s*\{[^}]*return null;\s*\}", readReceipt);
-        Assert.Matches(@"catch \(SqlException error\) when \(\([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\) && error.Number is 51007 or 8622\)\s*\{[^}]*return null;\s*\}", readReceipt);
+        Assert.Matches(@"catch \(SqlException error\) when \(\(\([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\|\| IsLinkedNewKeyText\) && error.Number is 51007 or 8622\) \|\| IsLinkedNewKeyText && error.Number==51006\)\s*\{[^}]*return null;\s*\}", readReceipt);
     }
 
     [Fact]

@@ -60,11 +60,12 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         LinkedQuantitySeries? linkedQuantity = null, (string Name, string Unit)? summaryGroupKey = null,
         bool summaryGroupText = false,ExcelReplacementTerms? excelReplacementTerms=null,
         IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null,
-        bool retainCatalog=false,bool companyAbsentProcurement=false,LinkedRetainedLabelWitness? linkedRetainedLabel=null,LinkedExistingKeyLabelWitness? linkedExistingKeyLabel=null)
+        bool retainCatalog=false,bool companyAbsentProcurement=false,LinkedRetainedLabelWitness? linkedRetainedLabel=null,LinkedExistingKeyLabelWitness? linkedExistingKeyLabel=null,LinkedNewKeyLabelWitness? linkedNewKeyLabel=null)
     {
         this.linkedQuantity=linkedQuantity;
         this.linkedRetainedLabel=linkedRetainedLabel;
         this.linkedExistingKeyLabel=linkedExistingKeyLabel;
+        this.linkedNewKeyLabel=linkedNewKeyLabel;
         this.original = original; this.field = field; this.selected = selected;
         this.before = before; this.after = after; this.groupKey = groupKey; this.previous = previous;
         this.summaryGroupKey = summaryGroupKey; IsSummaryGroupText = summaryGroupText;
@@ -131,6 +132,20 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             dependencies=dependencies.Append(new(Target(id,"estimate_linked_existing_old_catalog"),SqlWriteValue.From(existingKey.OldId)))
                 .Append(new(Target(id,"estimate_linked_existing_new_catalog"),SqlWriteValue.From(existingKey.NewId)))
                 .Append(new(Target(id,"estimate_linked_existing_pair"),SqlWriteValue.From(existingKey.Digest())));
+        }
+        if(linkedNewKeyLabel is {} newKey)
+        {
+            if(retainCatalog||linkedRetainedLabel is not null||linkedExistingKeyLabel is not null||costTabRootText||companyAbsentProcurement||
+                selected is not [var id]||before.Count!=1||after.Count!=1||groupKey is not null||summaryGroupText||summaryGroupKey is not null||
+                summaryGroupFamilies is not null||summaryGroupDraft is not null||excelQuantity is not null||excelReplacementSections is not null||
+                excelReplacementFamily is not null||excelReplacementTerms is not null||linkedQuantity is not null||field!="name"||
+                !newKey.Matches(original,field,before[id],after[id],history:previous is not null))
+                throw new SqlWriteDependencyException("Exact linked new-key name required.");
+            dependencies=dependencies.Append(new(Target(id,"estimate_linked_new_key_old_catalog"),SqlWriteValue.From(newKey.OldId)))
+                .Append(new(Target(id,"estimate_linked_new_key_name"),SqlWriteValue.From(newKey.NewKey)))
+                .Append(new(Target(id,"estimate_linked_new_key_pair"),SqlWriteValue.From(newKey.Digest())))
+                .Append(new(Target(id,newKey.CreatedId is not null?"estimate_linked_new_key_created_catalog":"estimate_linked_new_key_absent"),
+                    newKey.CreatedId is long created?SqlWriteValue.From(created):SqlWriteValue.From(true)));
         }
         if (RequiresCompanyCostTabLeaf)
             dependencies = dependencies.Append(new(Target(selected[0],"cost_tab_company_independent_leaf"),SqlWriteValue.From(true)));
@@ -330,7 +345,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
         ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null,
         (string Name, string Unit)? summaryGroupKey = null,IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null,
-        bool retainCatalog=false,bool companyAbsentProcurement=false,LinkedRetainedLabelWitness? linkedRetainedLabel=null,LinkedExistingKeyLabelWitness? linkedExistingKeyLabel=null)
+        bool retainCatalog=false,bool companyAbsentProcurement=false,LinkedRetainedLabelWitness? linkedRetainedLabel=null,LinkedExistingKeyLabelWitness? linkedExistingKeyLabel=null,LinkedNewKeyLabelWitness? linkedNewKeyLabel=null)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -402,7 +417,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText,
             excelReplacementFamily: family,linkedQuantity:linkedQuantity,summaryGroupKey:summaryGroupKey,
             summaryGroupText:summaryGroupKey is not null,summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft,
-            retainCatalog:retainCatalog,companyAbsentProcurement:companyAbsentProcurement,linkedRetainedLabel:linkedRetainedLabel,linkedExistingKeyLabel:linkedExistingKeyLabel)
+            retainCatalog:retainCatalog,companyAbsentProcurement:companyAbsentProcurement,linkedRetainedLabel:linkedRetainedLabel,linkedExistingKeyLabel:linkedExistingKeyLabel,linkedNewKeyLabel:linkedNewKeyLabel)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 
@@ -420,7 +435,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
             excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText,
-            excelReplacementTerms:excelReplacementTerms?.Reverse(),summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft,companyAbsentProcurement:RequiresCompanyAbsentProcurement,linkedRetainedLabel:linkedRetainedLabel,linkedExistingKeyLabel:linkedExistingKeyLabel);
+            excelReplacementTerms:excelReplacementTerms?.Reverse(),summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft,companyAbsentProcurement:RequiresCompanyAbsentProcurement,linkedRetainedLabel:linkedRetainedLabel,linkedExistingKeyLabel:linkedExistingKeyLabel,linkedNewKeyLabel:NewKeyInverseWitness(result));
     }
 
     private void Require(SqlWriteIntent intent)
@@ -448,6 +463,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             .Concat(linkedQuantity?.Scopes(selected[0]) ?? [])
             .Concat(linkedRetainedLabel?.Scopes() ?? [])
             .Concat(linkedExistingKeyLabel?.Scopes() ?? [])
+            .Concat(linkedNewKeyLabel?.Scopes() ?? [])
             .Concat(summaryGroupDraft?.Acts.SelectMany(act=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
                 .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Act,act,role),SqlWriteLockMode.Shared)))??[])
             .Concat(summaryGroupDraft?.Links.Select(link=>link.PeerOwner).Distinct().SelectMany(peer=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}

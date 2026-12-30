@@ -351,9 +351,12 @@ public static partial class SqlServerDatabase
         bool numeric, string trimmed, decimal? value, string currentRev, out bool changed,
         ICollection<long>? linkedPriceSources = null, IDictionary<long, long?>? assignedCatalogs = null,
         (SqlWriteValue Value, SqlWriteValue Formula)? scopedQuantity = null,
-        IDictionary<long, SqlWriteValue>? assignedCatalogKeys = null, long? requiredCatalogId = null)
+        IDictionary<long, SqlWriteValue>? assignedCatalogKeys = null, long? requiredCatalogId = null,bool requireNewCatalog=false)
     {
         changed = false;
+        if(requireNewCatalog&&(field!="name"||numeric||expectedContractId is null||assignedCatalogs is null||assignedCatalogKeys is null||
+            requiredCatalogId is not null||tx.IsolationLevel!=IsolationLevel.ReadCommitted))
+            throw new ArgumentException("Exact owned new catalog name required.",nameof(requireNewCatalog));
         if (scopedQuantity is not null && field != "qty") throw new ArgumentException("Quantity override requires qty.");
         using var read = new SqlCommand(
             "SELECT p.qty, p.price, p.purchase_price, p.formulas, c.locked, c.id, c.object_id, " +
@@ -436,7 +439,7 @@ public static partial class SqlServerDatabase
                 if (key.Length > 600)
                     return SaveResult.Fail("Слишком длинное название для справочника.", currentRev);
                 catalogId = ResolveCellCatalog(conn, tx, key, newName, newUnit, owned: assignedCatalogs is not null,
-                    resolvedKeys: assignedCatalogKeys, requiredId: requiredCatalogId);
+                    resolvedKeys: assignedCatalogKeys, requiredId: requiredCatalogId,requireNew:requireNewCatalog);
             }
         }
 
@@ -534,10 +537,12 @@ public static partial class SqlServerDatabase
     // lookup-or-insert; scoped requires an exact unique leading key and uses
     // OUTPUT INTO, which remains valid for a guarded business table.
     internal static long ResolveCellCatalog(SqlConnection conn, SqlTransaction tx, string key, string name, string unit,
-        bool owned = false, IDictionary<long, SqlWriteValue>? resolvedKeys = null, long? requiredId = null)
+        bool owned = false, IDictionary<long, SqlWriteValue>? resolvedKeys = null, long? requiredId = null,bool requireNew=false)
     {
         if (requiredId.HasValue && (!owned || requiredId<=0))
             throw new ArgumentException("Expected an owned catalog binding.",nameof(requiredId));
+        if(requireNew&&(!owned||requiredId.HasValue||resolvedKeys is null||tx.IsolationLevel!=IsolationLevel.ReadCommitted))
+            throw new ArgumentException("Exact owned absent catalog key required.",nameof(requireNew));
         const string RequireUniqueKeySql = """
             IF NOT EXISTS(SELECT 1 FROM sys.indexes i
                JOIN sys.index_columns ix ON ix.object_id=i.object_id AND ix.index_id=i.index_id AND ix.key_ordinal=1
@@ -562,6 +567,10 @@ public static partial class SqlServerDatabase
                 var nativeKey = found.HasValue && resolvedKeys is not null ? SqlWriteValue.From(reader.GetString(1)) : null;
                 if (found is <= 0 || found.HasValue && reader.Read() || reader.NextResult())
                     throw new InvalidDataException("Ambiguous native catalog key.");
+                // The new-key writer already holds the named absent range. Recheck
+                // here as well: finding any row is never permission to reuse it.
+                if(requireNew&&found.HasValue)
+                    throw new SqlWriteDependencyException("New catalog key is no longer absent.");
                 // A spelling-only handoff may neither create a catalog item nor relink the position.
                 // Compare under the same unique-key lock used by normal name/unit saves.
                 if (requiredId.HasValue && found!=requiredId)
