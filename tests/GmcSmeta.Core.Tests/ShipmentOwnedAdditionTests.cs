@@ -69,6 +69,21 @@ public sealed class ShipmentOwnedAdditionTests
         Assert.Single(Shipment.SelectOwnedDraftAdditions(Draft with{Lines=0},[],[E(A)]));
     }
 
+    [Fact]
+    public void WholeFilteredRequestMustFitBothBoundsWithoutDroppingRows()
+    {
+        var limit=Shipment.MaxOwnedDraftAdditionSelection;
+        var selected=Enumerable.Range(0,limit+1).Select(i=>E(A with { PositionId=1000+i })).ToArray();
+        var empty=Draft with { Lines=0 };
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftAdditions(empty,[],selected));
+        Assert.Equal(limit,Shipment.SelectOwnedDraftAdditions(empty,[],selected.Take(limit).ToArray()).Length);
+        var originals=Enumerable.Range(0,Shipment.MaxOwnedDraftAdditionLines-1)
+            .Select(i=>Old with { LineId=1000+i,PositionId=2000+i }).ToArray();
+        var almostFull=Draft with { Lines=originals.Length };
+        Assert.Single(Shipment.SelectOwnedDraftAdditions(almostFull,originals,[E(A)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftAdditions(almostFull,originals,[E(A),E(B)]));
+    }
+
     [Theory]
     [InlineData("fixed")][InlineData("already-present")][InlineData("duplicate")][InlineData("no-remaining")]
     [InlineData("line-evidence")][InlineData("empty")][InlineData("large")][InlineData("foreign-original")]

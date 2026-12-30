@@ -17,9 +17,9 @@ public static partial class SqlServerShipments
         internal double NativeQuantity => (double)Quantity;
     }
 
-    // Only the explicit selected, absent ordinary materials. No implicit
-    // all-filtered selection, no fixed shipments, no partial write, no new
-    // quantity rule: the legacy AddVisibleRows uses this same suggestion.
+    // Only explicitly frozen, absent ordinary materials (selected rows or a
+    // confirmed displayed filter). No SQL-side implicit selection, fixed shipment,
+    // partial write or new quantity rule: legacy AddVisibleRows uses this suggestion.
     internal static DraftAddition[] SelectOwnedDraftAdditions(ShipmentInfo displayed,
         IReadOnlyList<ShipmentLineSnapshot> originals, IReadOnlyList<RowWriteEvidence> selected)
     {

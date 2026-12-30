@@ -370,9 +370,12 @@ internal static class ShipmentDesignChecks
         Require(documentFilter.Visibility == Visibility.Visible,
             "SHIP-VIS-04: the document filter must show for two documents.");
 
-        Require(pane.DisplayedStockAdditions(bundle.View,2).Select(row=>row.PositionId).Order()
-            .SequenceEqual(new long[]{2,6}) && pane.DisplayedStockAdditions(bundle.View,1).Length==0,
+        Require(pane.DisplayedDraftAdditions(bundle.View,2,onlyStock:true).Select(row=>row.PositionId).Order()
+            .SequenceEqual(new long[]{2,6}) && pane.DisplayedDraftAdditions(bundle.View,1,onlyStock:true).Length==0,
             "Stock marking: eligible displayed rows only; an oversized scope must not be truncated.");
+        Require(pane.DisplayedDraftAdditions(bundle.View,3,onlyStock:false).Select(row=>row.PositionId).Order()
+            .SequenceEqual(new long[]{2,3,6}) && pane.DisplayedDraftAdditions(bundle.View,2,onlyStock:false).Length==0,
+            "Whole remainder: includes zero-stock positive remainder, excludes recorded/fully issued rows, refuses overflow.");
         Click(radios[1], fixture);
         Require(radios[1].IsChecked == true && radios[0].IsChecked == false && radios[2].IsChecked == false,
             "SHIP-VIS-04: the three segments must stay mutually exclusive.");
@@ -385,7 +388,8 @@ internal static class ShipmentDesignChecks
         Require(bundle.Visible.Select(row => row.PositionId).OrderBy(id => id).SequenceEqual(new long[] { 1, 5 }),
             $"SHIP-VIS-04: shipment filter shows [{string.Join(',', bundle.Visible.Select(row => row.PositionId))}].");
 
-        Require(pane.DisplayedStockAdditions(bundle.View,64).Length==0,
+        Require(pane.DisplayedDraftAdditions(bundle.View,64,onlyStock:true).Length==0 &&
+            pane.DisplayedDraftAdditions(bundle.View,64,onlyStock:false).Length==0,
             "Stock marking: list-only rows are already present and cannot be added again.");
 
         // Search and document selection survive every segment change.
@@ -402,7 +406,8 @@ internal static class ShipmentDesignChecks
             "SHIP-VIS-04: a segment change reset the document selection.");
         Require(bundle.Visible.Select(row => row.PositionId).OrderBy(id => id).SequenceEqual(new long[] { 1, 2, 5 }),
             "SHIP-VIS-04: search/document/filter must intersect, not replace each other.");
-        Require(pane.DisplayedStockAdditions(bundle.View,1) is [{PositionId:2}],
+        Require(pane.DisplayedDraftAdditions(bundle.View,1,onlyStock:true) is [{PositionId:2}] &&
+            pane.DisplayedDraftAdditions(bundle.View,1,onlyStock:false) is [{PositionId:2}],
             "Stock marking: search/document/segment must narrow the stock scope to the one displayed absent row.");
         search.Clear();
         documentFilter.SelectedIndex = 0;

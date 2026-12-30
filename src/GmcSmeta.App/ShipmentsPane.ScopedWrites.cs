@@ -75,11 +75,11 @@ public partial class ShipmentsPane
         }
         else
         {
-            // Only the stock button can offer ALL currently displayed matching rows.
+            // Both buttons can offer ALL currently displayed matching rows.
             // Keep at most one extra candidate: an over-limit scope is never truncated.
-            if(!onlyStock || HasShipmentGridEdit() || LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem:false } view)
+            if(HasShipmentGridEdit() || LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem:false } view)
                 return false;
-            selected=DisplayedStockAdditions(view,maximum);
+            selected=DisplayedDraftAdditions(view,maximum,onlyStock);
             if(selected.Length==0)return false;
         }
         return selected.Select(row=>row.PositionId).Distinct().Count()==selected.Length &&
@@ -92,10 +92,10 @@ public partial class ShipmentsPane
 
     // Display projection only; not write permission. Selection, owner, receipt and source
     // evidence are admitted separately by the shared draft-add route.
-    internal ShipmentPreviewRow[] DisplayedStockAdditions(ListCollectionView view,int maximum)
+    internal ShipmentPreviewRow[] DisplayedDraftAdditions(ListCollectionView view,int maximum,bool onlyStock)
     {
         var rows=view.OfType<ShipmentPreviewRow>().Where(row=>RowVisible(row) && !row.InShipment &&
-            ShipmentQuantityPolicy.FromAvailableStock(row.Stock,row.Remaining)>0.000001m)
+            (onlyStock ? ShipmentQuantityPolicy.FromAvailableStock(row.Stock,row.Remaining) : row.Suggested)>0.000001m)
             .Take(maximum+1).ToArray();
         return rows.Length<=maximum ? rows : [];
     }
@@ -113,7 +113,11 @@ public partial class ShipmentsPane
             AddRowsButton.IsEnabled=TryCaptureScopedDraftAddition(current,obj,out var selected);
             StockRowsButton.IsEnabled=AddRowsButton.IsEnabled && selected.All(MatchesStockQuantity);
         }
-        else StockRowsButton.IsEnabled=TryCaptureScopedDraftAddition(current,obj,out _,onlyStock:true);
+        else
+        {
+            AddRowsButton.IsEnabled=TryCaptureScopedDraftAddition(current,obj,out _);
+            StockRowsButton.IsEnabled=TryCaptureScopedDraftAddition(current,obj,out _,onlyStock:true);
+        }
     }
 
     private void ApplyScopedShipmentPermissions(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj)
@@ -128,7 +132,7 @@ public partial class ShipmentsPane
         FinishFixedButton.Visibility = IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
         DeleteShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind) &&
             !current.Fixed;
-        // Selected draft additions are admitted only after the current native snapshot
+        // Draft additions are admitted only after the current native snapshot
         // and exact row scope are published. Inline quantity and Fix remain disabled.
         AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;
         RemoveRowsButton.IsEnabled = ScopedCanRemoveDraftRows(current, obj);
@@ -256,7 +260,7 @@ public partial class ShipmentsPane
             _scopedNonce is not { } nonce || _objectSnapshot is not { Cursor:{IsPartial:false} cursor } basis ||
             !ScopedCanAddDraftRows(current,basis) || _scopedPublishedPrintLines is not { } visibleLines ||
             !TryCaptureScopedDraftAddition(current,basis,out var selected,onlyStock))return;
-        var fromFilter=onlyStock && !GridSelectionScope.HasSelection(LinesGrid);
+        var fromFilter=!GridSelectionScope.HasSelection(LinesGrid);
         var view=LinesGrid.ItemsSource;
         var filter=(EffectiveShipmentFilter,DocumentFilter.SelectedItem,RowSearch.Text);
         var evidence=selected.Select(row=>row.WriteEvidence!).ToArray();
@@ -264,9 +268,11 @@ public partial class ShipmentsPane
             ReferenceEquals(visibleLines,_scopedPublishedPrintLines) && ReferenceEquals(cursor,_scopedShipmentCursor) &&
             !HeaderDirty() && (fromFilter ? !GridSelectionScope.HasSelection(LinesGrid) &&
                 ReferenceEquals(view,LinesGrid.ItemsSource) && filter==(EffectiveShipmentFilter,DocumentFilter.SelectedItem,RowSearch.Text) &&
-                TryCaptureScopedDraftAddition(current,basis,out var visible,onlyStock:true) && visible.SequenceEqual(selected)
+                TryCaptureScopedDraftAddition(current,basis,out var visible,onlyStock) && visible.SequenceEqual(selected)
                 : CurrentShipmentSelection(selected));
-        if(fromFilter && !Ask("Добавление со склада", $"Добавить в черновик позиции со складским остатком из текущего фильтра: {selected.Length}?"))return;
+        if(fromFilter && !Ask(onlyStock ? "Добавление со склада" : "Добавление в ведомость", onlyStock
+            ? $"Добавить в черновик позиции со складским остатком из текущего фильтра: {selected.Length}?"
+            : $"Добавить {selected.Length} позиций из всех отфильтрованных строк?"))return;
         if(!CanStartScopedWrite || !CurrentTarget())return;
         var operation=Guid.NewGuid();
         // The native writer receives only the frozen, individually witnessed positions.
