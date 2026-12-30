@@ -82,6 +82,8 @@ internal static class RuntimeOfficeProtocolApply
     // A2061 list issue, A2039 first independent receipt, A2060 selected-only
     // draft composition. This is the explicit approved office cutover only:
     // neither the default runtime installer nor the ordinary launcher adds them.
+    // A2064 new draft belongs only to a freshly installed, explicitly approved
+    // GUID reader generation; this is not an upgrade of an installed v1 journal.
     private static readonly string[] ReviewedAvailabilityKinds=[
         SqlAccessListIssueCommand.FixtureKind,SqlServerProcurement.OwnedFirstReceipt.FixtureKind,
         SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind,SqlServerShipments.OwnedShipmentAddRows.FixtureKind];
@@ -90,7 +92,7 @@ internal static class RuntimeOfficeProtocolApply
     // Keep an exact, small set of expected preflight refusals. An unexpected
     // exception, timeout, lost connection or uncommittable transaction must
     // leave the normal outer rollback/unknown-outcome handling in charge.
-    private static string? ReviewedAvailabilityRefusal(Exception error)
+    private static string? ReviewedAvailabilityRefusal(string kind,Exception error)
     {
         if(error.GetType()==typeof(InvalidOperationException))
             return error.Message switch
@@ -102,18 +104,35 @@ internal static class RuntimeOfficeProtocolApply
         if(error is SqlException {Number:51006} &&
             error.Message is "Cannot prepare the exact first receipt position index" or "Cannot prepare the exact catalog range index")
             return "NATIVE_RANGE_NOT_PREPARABLE";
+        if(kind==SqlServerLetters.DraftCreateCommand.FixtureKind)
+        {
+            if(error is SqlWriteDependencyException {Message:"Состав или владелец письма изменился. Откройте список заново."})
+                return "LETTER_NATIVE_OWNER_RANGES_NOT_VERIFIED";
+            if(error is SqlException {Number:51006,Message:"Cannot prepare the exact letter creation legal file range"})
+                return "LETTER_LEGAL_FILE_RANGE_NOT_PREPARABLE";
+        }
         return null;
     }
 
-    private static SqlRuntimeOptionalAdapterStatus.Capability[] ReviewedAvailabilityCapabilities() =>
-        ReviewedAvailabilityKinds.Select(kind=>SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==kind)).ToArray();
+    private static string[] AvailabilityKindsForContractVersion(int contractVersion) => contractVersion switch
+    {
+        SqlRuntimeSecurity.LegacyContractVersion=>ReviewedAvailabilityKinds,
+        SqlRuntimeSecurity.GuidContractVersion=>[..ReviewedAvailabilityKinds,SqlServerLetters.DraftCreateCommand.FixtureKind],
+        _=>throw new ArgumentOutOfRangeException(nameof(contractVersion))
+    };
+
+    private static SqlRuntimeOptionalAdapterStatus.Capability[] ReviewedAvailabilityCapabilities(int contractVersion) =>
+        AvailabilityKindsForContractVersion(contractVersion).Select(kind=>
+            SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==kind)).ToArray();
 
     private static void RequireReviewedAvailability(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
-        string deployment,Guid epoch,IReadOnlyList<AvailabilityDecision> decisions)
+        string deployment,Guid epoch,int contractVersion,IReadOnlyList<AvailabilityDecision> decisions)
     {
-        Need(decisions.Select(d=>d.Kind).SequenceEqual(ReviewedAvailabilityKinds),
+        Need(SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,deployment,epoch,contractVersion),
+            "Explicit approved office reader generation was not verified.");
+        Need(decisions.Select(d=>d.Kind).SequenceEqual(AvailabilityKindsForContractVersion(contractVersion)),
             "Exact reviewed additional capability set changed.");
-        var status=SqlRuntimeOptionalAdapterStatus.Inspect(conn,tx,target,deployment,epoch,ReviewedAvailabilityCapabilities());
+        var status=SqlRuntimeOptionalAdapterStatus.Inspect(conn,tx,target,deployment,epoch,ReviewedAvailabilityCapabilities(contractVersion));
         foreach(var decision in decisions)
         {
             var entry=status.Single(r=>r.Kind==decision.Kind);
@@ -125,9 +144,11 @@ internal static class RuntimeOfficeProtocolApply
     }
 
     private static AvailabilityDecision[] PrepareReviewedAvailability(SqlConnection conn,SqlTransaction tx,
-        SqlRuntimeInstallTarget target,string deployment,Guid epoch)
+        SqlRuntimeInstallTarget target,string deployment,Guid epoch,int contractVersion)
     {
-        var capabilities=ReviewedAvailabilityCapabilities();
+        Need(SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,deployment,epoch,contractVersion),
+            "Explicit approved fresh office reader generation was not verified.");
+        var capabilities=ReviewedAvailabilityCapabilities(contractVersion);
         var original=SqlRuntimeOptionalAdapterStatus.Inspect(conn,tx,target,deployment,epoch,capabilities);
         Need(original.All(e=>e.TypedAdapterRegistered && e is {Status:"MISSING",Reason:"ADAPTER_ROW_MISSING"}),
             "Unexpected initial metadata for additional reviewed office capabilities.");
@@ -157,12 +178,14 @@ internal static class RuntimeOfficeProtocolApply
                     SqlServerProcurement.OwnedFirstReceipt.FixtureKind=>SqlRuntimeObjectCreateUpgrade.EnableFirstReceipt(conn,tx,target,deployment,epoch),
                     SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind=>SqlRuntimeObjectCreateUpgrade.EnableShipmentDraftRemoval(conn,tx,target,deployment,epoch),
                     SqlServerShipments.OwnedShipmentAddRows.FixtureKind=>SqlRuntimeObjectCreateUpgrade.EnableShipmentDraftAddition(conn,tx,target,deployment,epoch),
+                    SqlServerLetters.DraftCreateCommand.FixtureKind when contractVersion==SqlRuntimeSecurity.GuidContractVersion=>
+                        SqlRuntimeObjectCreateUpgrade.EnableLetterDraftCreation(conn,tx,target,deployment,epoch),
                     _=>throw new InvalidOperationException("Unknown reviewed availability capability.")
                 };
                 Need(added,"Reviewed availability activation did not insert its one expected row.");
                 decisions.Add(new(kind,true,"METADATA_ONLY"));
             }
-            catch(Exception error) when(ReviewedAvailabilityRefusal(error) is not null)
+            catch(Exception error) when(ReviewedAvailabilityRefusal(kind,error) is not null)
             {
                 // Both prepared indexes and any adapter row must roll back
                 // together. Savepoint rollback is legal only for a known
@@ -173,12 +196,12 @@ internal static class RuntimeOfficeProtocolApply
                 var restored=SqlRuntimeOptionalAdapterStatus.Inspect(conn,tx,target,deployment,epoch,[capability]).Single();
                 Need(restored is {Status:"MISSING",Reason:"ADAPTER_ROW_MISSING",TypedAdapterRegistered:true},
                     "Optional capability rollback or exact office deployment was not verified.");
-                decisions.Add(new(kind,false,ReviewedAvailabilityRefusal(error)!));
+                decisions.Add(new(kind,false,ReviewedAvailabilityRefusal(kind,error)!));
             }
         }
         // The same native status reader will repeat these exact proofs after
         // COMMIT. The outer fingerprint still covers all original values.
-        RequireReviewedAvailability(conn,tx,target,deployment,epoch,decisions);
+        RequireReviewedAvailability(conn,tx,target,deployment,epoch,contractVersion,decisions);
         return decisions.ToArray();
     }
 
@@ -450,7 +473,7 @@ internal static class RuntimeOfficeProtocolApply
                 var copyUndoSchema=PrepareReviewedOldKinds(conn,tx,target,c.Deployment,epoch);
                 Record(copyUndoSchema?"PRECOMMIT_11_REVIEWED_OLD_ADAPTER_ROWS_COPY_UNDO_SCHEMA_VERIFIED":
                     "PRECOMMIT_11_REVIEWED_OLD_ADAPTER_ROWS_COPY_UNDO_SCHEMA_NOT_VERIFIED",rollbackBackup);
-                availability=PrepareReviewedAvailability(conn,tx,target,c.Deployment,epoch);
+                availability=PrepareReviewedAvailability(conn,tx,target,c.Deployment,epoch,c.ContractVersion);
                 RequireReviewedOldKinds(conn,tx);
                 foreach(var decision in availability)Record("PRECOMMIT_OPTIONAL_CAPABILITY",rollbackBackup,decision);
                 RuntimeOfficeAccessSetup.ProvisionApproved(conn,tx,role);
@@ -466,7 +489,7 @@ internal static class RuntimeOfficeProtocolApply
                 Need(SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,c.Deployment,Guid.ParseExact(c.Epoch,"N"),c.ContractVersion)&&
                     RuntimeOfficeAccessSetup.VerifyProvisioned(conn,tx,role),"Post-COMMIT exact office installation or access role not verified.");
                 RequireReviewedOldKinds(conn,tx);
-                RequireReviewedAvailability(conn,tx,target,c.Deployment,Guid.ParseExact(c.Epoch,"N"),availability);
+                RequireReviewedAvailability(conn,tx,target,c.Deployment,Guid.ParseExact(c.Epoch,"N"),c.ContractVersion,availability);
                 tx.Commit();
             }
             foreach(var decision in availability)Record("COMMITTED_OPTIONAL_CAPABILITY",rollbackBackup,decision);

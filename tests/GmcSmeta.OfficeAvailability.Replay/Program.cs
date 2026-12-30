@@ -181,9 +181,9 @@ internal static class Program
                 Identity(tx);PinnedNative(conn,tx,false);
                 Call(installer,"Install",conn,tx,target,deployment,epoch,true,ContractVersion);
                 undoSchema=(bool)Call(office,"PrepareReviewedOldKinds",conn,tx,target,deployment,epoch)!;
-                decisions=Call(office,"PrepareReviewedAvailability",conn,tx,target,deployment,epoch)!;
+                decisions=Call(office,"PrepareReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion)!;
                 Call(office,"RequireReviewedOldKinds",conn,tx);
-                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,decisions);
+                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion,decisions);
                 // The exact reviewed generic client-access module (no server
                 // account, no production principal). A fixture-only WITHOUT
                 // LOGIN principal permits an effective-role probe later.
@@ -200,7 +200,7 @@ internal static class Program
             {
                 Identity(tx);PinnedNative(conn,tx,true);
                 Call(office,"RequireReviewedOldKinds",conn,tx);
-                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,decisions);
+                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion,decisions);
                 Call(fingerprint,"RequireSame",before,Call(fingerprint,"Read",conn,originals,false,tx,allowed,canonical,legacy),
                     "fixture original values after office metadata COMMIT");
                 tx.Commit();
@@ -216,7 +216,7 @@ internal static class Program
             using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
             {
                 Identity(tx);PinnedNative(conn,tx,true);
-                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,decisions);
+                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion,decisions);
                 Call(fingerprint,"RequireSame",before,Call(fingerprint,"Read",conn,originals,false,tx,allowed,canonical,legacy),
                     "fixture original values after ordinary launch binding export");
                 tx.Commit();
@@ -252,7 +252,7 @@ internal static class Program
                 finally{Execute(conn,tx,"REVERT;");}
                 Need(role.SetEquals(actual),"effective non-admin capability inventory differs");
                 Call(office,"RequireReviewedOldKinds",conn,tx);
-                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,decisions);
+                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion,decisions);
                 Call(fingerprint,"RequireSame",before,Call(fingerprint,"Read",conn,originals,false,tx,allowed,canonical,legacy),
                     "fixture original values after launch export and client-role metadata read");
                 tx.Commit();

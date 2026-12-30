@@ -62,6 +62,7 @@ internal static class RuntimeOfficeProtocolSetup
         using var footprint=new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql,conn,tx){CommandTimeout=10};
         var state=footprint.ExecuteScalar();
         bool exact=false;
+        bool? hasDurableReceipts=null;
         string status;
         if(Equals(state,0))
         {
@@ -75,12 +76,29 @@ internal static class RuntimeOfficeProtocolSetup
             status=exact?"INSTALLED_EXACT_METADATA_ONLY":"PARTIAL_OR_UNVERIFIED_REQUIRES_INSPECTION";
         }
         else status=Equals(state,1)?"PROTOCOL_FOOTPRINT_EXPLICIT_BINDING_REQUIRED":"UNKNOWN_FOOTPRINT_REQUIRES_INSPECTION";
+        if(exact)
+        {
+            // Existence only, not a journal scan or any mutation. Even an
+            // empty installed v1 is not a pristine fresh GUID deployment.
+            using var receipts=new SqlCommand("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_operations) THEN 1 ELSE 0 END;",conn,tx)
+                {CommandTimeout=10};
+            if(receipts.ExecuteScalar() is not int prior || prior is not (0 or 1))
+                throw new InvalidOperationException("Durable receipt existence was not verified.");
+            hasDurableReceipts=prior==1;
+        }
+        var guidRollout=exact ? config.ContractVersion==SqlRuntimeSecurity.GuidContractVersion
+            ? "INSTALLED_V2_EXACT_GUID_FENCE_METADATA_ONLY"
+            : hasDurableReceipts==true ? "INSTALLED_V1_WITH_DURABLE_RECEIPTS_FRESH_V2_ONLY" : "INSTALLED_V1_FRESH_V2_ONLY"
+            : status=="PRISTINE_FOOTPRINT_ONLY" ? "FRESH_V2_REQUIRES_APPROVED_CUTOVER" : "NOT_ASSESSED";
         SqlRuntimeInstallTarget.RequireExactAdministrator(conn,tx,config.Server,config.Database,config.DatabaseGuid);
         using var access=new SqlCommand("SELECT user_access_desc FROM sys.databases WHERE database_id=DB_ID();",conn,tx){CommandTimeout=10};
         var accessMode=access.ExecuteScalar() as string;
         tx.Commit();
         Console.WriteLine(JsonSerializer.Serialize(new{Status=status,AccessMode=accessMode,config.Server,config.Database,config.DatabaseGuid,
-            ExactManifest=exact,RuntimeStartupVerified=false,ApplyExecuted=false,ProductionApplyRequiresExplicitApproval=true}));
+            ExactManifest=exact,ExactContractVersion=exact?config.ContractVersion:null,HasDurableReceipts=hasDurableReceipts,
+            GuidReaderFenceInstalled=exact?(bool?)(config.ContractVersion==SqlRuntimeSecurity.GuidContractVersion):null,
+            GuidRollout=guidRollout,InPlaceGuidUpgradeSupported=false,
+            RuntimeStartupVerified=false,ApplyExecuted=false,ProductionApplyRequiresExplicitApproval=true}));
         return exact?0:1;
     }
 }

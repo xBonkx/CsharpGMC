@@ -56,21 +56,48 @@ public sealed class OfficeReviewedAvailabilitySourceTests
             source.IndexOf("private static void Need",StringComparison.Ordinal)];
         Ordered(method,"Inspect(conn,tx,target,deployment,epoch,capabilities)",
             "Status:\"MISSING\",Reason:\"ADAPTER_ROW_MISSING\"",
-            "tx.Save(savepoint)","catch(Exception error) when(ReviewedAvailabilityRefusal(error) is not null)",
+            "tx.Save(savepoint)","catch(Exception error) when(ReviewedAvailabilityRefusal(kind,error) is not null)",
             "XACT_STATE()=1 AND @@TRANCOUNT=1","if(!Equals(state.ExecuteScalar(),1))throw;",
             "tx.Rollback(savepoint)","Inspect(conn,tx,target,deployment,epoch,[capability]).Single()",
             "Status:\"MISSING\",Reason:\"ADAPTER_ROW_MISSING\",TypedAdapterRegistered:true",
-            "RequireReviewedAvailability(conn,tx,target,deployment,epoch,decisions)");
+            "RequireReviewedAvailability(conn,tx,target,deployment,epoch,contractVersion,decisions)");
         Assert.DoesNotContain("SET XACT_ABORT OFF",method);
         Assert.DoesNotContain("tx.Commit(",method);
         Assert.DoesNotContain("Task.Run",method);
 
         var refusal=source[source.IndexOf("private static string? ReviewedAvailabilityRefusal",StringComparison.Ordinal)..
-            source.IndexOf("private static SqlRuntimeOptionalAdapterStatus.Capability[]",StringComparison.Ordinal)];
+            source.IndexOf("private static string[] AvailabilityKindsForContractVersion",StringComparison.Ordinal)];
         Assert.Contains("error.GetType()==typeof(InvalidOperationException)",refusal);
         Assert.Contains("error is SqlException {Number:51006}",refusal);
         Assert.Contains("return null;",refusal);
         Assert.DoesNotContain("SqlWriteConflictException",refusal);
+    }
+
+    [Fact]
+    public void NewLetterIsOnlyAReviewedOptionalFreshGuidGenerationCapability()
+    {
+        var source=Source(Office);
+        Ordered(source,"AvailabilityKindsForContractVersion(int contractVersion)",
+            "SqlRuntimeSecurity.LegacyContractVersion=>ReviewedAvailabilityKinds",
+            "SqlRuntimeSecurity.GuidContractVersion=>[..ReviewedAvailabilityKinds,SqlServerLetters.DraftCreateCommand.FixtureKind]",
+            "HasExactInstallation(conn,tx,deployment,epoch,contractVersion)",
+            "AvailabilityKindsForContractVersion(contractVersion)",
+            "Explicit approved fresh office reader generation was not verified.",
+            "SqlServerLetters.DraftCreateCommand.FixtureKind when contractVersion==SqlRuntimeSecurity.GuidContractVersion",
+            "EnableLetterDraftCreation(conn,tx,target,deployment,epoch)");
+        Assert.Contains("LETTER_NATIVE_OWNER_RANGES_NOT_VERIFIED",source);
+        Assert.Contains("LETTER_LEGAL_FILE_RANGE_NOT_PREPARABLE",source);
+        Assert.Contains("PrepareReviewedAvailability(conn,tx,target,c.Deployment,epoch,c.ContractVersion)",source);
+        Assert.Contains("RequireReviewedAvailability(conn,tx,target,c.Deployment,Guid.ParseExact(c.Epoch,\"N\"),c.ContractVersion,availability)",source);
+        Assert.DoesNotContain("EnableLetterDraftCreation",Source("src/GmcSmeta.Core/Db/SqlRuntimeInstaller.cs"));
+        Assert.DoesNotContain("EnableLetterDraftCreation",Source("tools/runtime-setup/Launch-S01Application.ps1"));
+
+        var inspection=Source("tools/runtime-setup/GmcSmeta.RuntimeSetup/RuntimeOfficeProtocolSetup.cs");
+        Assert.Contains("EXISTS(SELECT 1 FROM dbo.gmc_write_operations)",inspection);
+        Assert.Contains("INSTALLED_V1_WITH_DURABLE_RECEIPTS_FRESH_V2_ONLY",inspection);
+        Assert.Contains("INSTALLED_V1_FRESH_V2_ONLY",inspection);
+        Assert.Contains("InPlaceGuidUpgradeSupported=false",inspection);
+        Assert.Contains("RuntimeStartupVerified=false,ApplyExecuted=false",inspection);
     }
 
     [Fact]
