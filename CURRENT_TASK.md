@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 30.12 — [Третий приход stale A2083](docs/S1_COMPLETED.md#s01-accept-a2083), [перенос договора и обе карточки A2084](docs/S1_COMPLETED.md#s01-accept-a2084), [удаление одной несвязанной машины A2085](docs/S1_COMPLETED.md#s01-accept-a2085): actual WPF/SQL PASS; 604/604. Main 1a4119c85. Импорт людей/машин отменён владельцем, экспорт Excel сохранён; оставшиеся функции в рабочей очереди S-01.
+- 30.12 — [Третий приход stale A2083](docs/S1_COMPLETED.md#s01-accept-a2083), [перенос договора и обе карточки A2084](docs/S1_COMPLETED.md#s01-accept-a2084), [удаление одной несвязанной машины A2085](docs/S1_COMPLETED.md#s01-accept-a2085): actual WPF/SQL PASS; 604/604. Main 1a4119c85. Проверена новая [stale-подмена каталога A2086](docs/S1_COMPLETED.md#s01-accept-a2086). Импорт людей/машин удалён по решению владельца, экспорт Excel сохранён; общая сборка 0 ошибок, 635/635. №965: actual Cancel J0, диалог проверки до Yes остаётся. Остаток в рабочей очереди S-01.
 
 - 30.12 - [Поставщик A2065](docs/S1_COMPLETED.md#s01-accept-a2065) actual PASS; [доступность A2066](docs/S1_COMPLETED.md#s01-accept-a2066) 15/15 READY + isolated client role PASS, production CLI/real Windows guest отдельно; [старый V1 отказ A2067](docs/S1_COMPLETED.md#s01-accept-a2067) actual PASS, held stale B Yes открыт. 155/155 targeted.
 
