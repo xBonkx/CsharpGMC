@@ -20,7 +20,7 @@
   gmc check-main --repo ROOT [--verified-base SHA] [--no-ci]
   gmc mutation FORGE-EXIT-01 --repo ROOT --sha FULL_CURRENT_SHA
   gmc dispatch-plan --repo ROOT [--index CACHE] [--verify-cache]  < scope.json
-  gmc claims init|serve|rollover|list|acquire|release --help
+  gmc claims init|serve|rollover|list|acquire|release|dashboard --help
   gmc inventory --repo ROOT [--summary] [--output ABS_NEW_FILE_OUTSIDE_REPO]
   gmc index status|ensure --repo ROOT [--cache-home PATH] [--candidate-index PATH] [--mcp-snippet]
   gmc index ensure --repo ROOT --cache-home PATH --reuse-core ABS_PRIOR_INDEX

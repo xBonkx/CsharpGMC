@@ -151,6 +151,34 @@ class ClaimsTests(unittest.TestCase):
         self.stop(); self.stop=lambda:None
         result=self.request("alice","list")
         self.assertEqual(result["reason"],"SERVICE_UNAVAILABLE_OR_OUTCOME_UNKNOWN_RECONCILE_LIST")
+    def test_authenticated_dashboard_reads_current_claims_and_private_cli_view(self):
+        import dashboard
+        rows=[{"key":"project:BUG-1","id":"BUG-1","parentKey":None,"state":"ACTIVE_REPORTED","priorities":["P1"],"reportedStatuses":["PARTIAL"],"roles":["master"],"source":{"file":"docs/MASTER_TODO.md","line":1},"criterionPreview":"fixture","criterionClipped":False}]
+        self.registry.dashboard_loader=lambda *_:{"repoSha":self.sha,"coverage":"REVIEW_REQUIRED","dirtyDocs":[],"coverageIssues":[],"masterFour":{"open":1},"sourceCount":1,"countBoundary":"separate","rows":rows}
+        a=self.candidate("BUG-1","alice","src/A.cs")
+        r=self.request("alice","acquire",candidate=a)
+        before=self.request("bob","list")
+        view=self.request("bob","dashboard")
+        self.assertEqual(view["status"],"DASHBOARD_COMPLETE")
+        self.assertEqual(view["rows"][0]["claimState"],"HELD_EXACT")
+        self.assertEqual(view["claims"],before["claims"])
+        self.assertEqual(self.request("bob","list"),before)
+        raw={"schemaVersion":1,"repository":c.REPO_ID,"repoSha":self.sha,"action":"dashboard"}
+        self.assertEqual(c.remote(self.endpoint,"bob",self.tokens["alice"],raw)["reason"],"AUTHENTICATION_REQUIRED")
+        auth=self.home/"bob-auth.json";auth.write_text(json.dumps({"owner":"bob","token":self.tokens["bob"]}),encoding="utf-8")
+        forge=Path(c.__file__).resolve().parents[1]/"gmc.py"
+        args=[sys.executable,"-B",str(forge),"claims","dashboard","--repo",str(self.repo),"--sha",self.sha,"--endpoint",self.endpoint,"--auth-file",str(auth),"--once"]
+        proc=subprocess.run(args,capture_output=True,text=True,timeout=30)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        file=self.home/"forge-dashboard.html"; html=file.read_text(encoding="utf-8")
+        self.assertIn("BUG-1",html);self.assertIn("alice",html);self.assertNotIn(self.tokens["bob"],html+proc.stdout+proc.stderr)
+        self.assertEqual(self.release(r)["status"],"RELEASED")
+        view=self.request("bob","dashboard")
+        self.assertEqual(view["rows"][0]["claimState"],"UNCLAIMED_ID_ONLY")
+        self.assertEqual(view["claimsCount"],0)
+        self.assertEqual(subprocess.run(args,capture_output=True,text=True,timeout=30).returncode,0)
+        self.assertNotIn("alice",file.read_text(encoding="utf-8"))
+
     def test_rollover_same_db_requires_verified_new_pin_and_zero_active_claims(self):
         newer=self.home/"newer"
         subprocess.run(["git","clone","-q","--no-hardlinks",str(self.repo),str(newer)],capture_output=True,check=True)
