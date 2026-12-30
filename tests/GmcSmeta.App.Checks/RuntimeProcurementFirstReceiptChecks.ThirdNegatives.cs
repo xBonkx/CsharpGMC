@@ -17,11 +17,19 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
     private const string ThirdRedoDatabase="GmcSmetaPilot_Test_Dot_ProcurementThirdRedo_20261230P48";
     private static readonly Guid ThirdRedoDatabaseId=Guid.Parse("384734A4-A18B-4E34-8CC4-C379D6891ACF");
 
+    private const string ThirdStaleRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-third-stale-fixture-3012-p50";
+    private const string ThirdStaleDatabase="GmcSmetaPilot_Test_Dot_ProcurementThirdStale_20261230P50";
+    private static readonly Guid ThirdStaleDatabaseId=Guid.Parse("2A5E9170-C2C5-4E6D-876C-A28AC7B0DFD7");
+
     private static Fixture ReadThirdNegativeBinding(string manifest,Scenario variant)
     {
-        var redo=variant==Scenario.ThirdRedoRefusal;
-        var (root,database,expected)=redo?(ThirdRedoRoot,ThirdRedoDatabase,ThirdRedoDatabaseId):
-            (ThirdOldRoot,ThirdOldDatabase,ThirdOldDatabaseId);
+        var (root,database,expected)=variant switch
+        {
+            Scenario.ThirdRedoRefusal=>(ThirdRedoRoot,ThirdRedoDatabase,ThirdRedoDatabaseId),
+            Scenario.ThirdStale=>(ThirdStaleRoot,ThirdStaleDatabase,ThirdStaleDatabaseId),
+            Scenario.ThirdOldSetup or Scenario.ThirdOldRefusal=>(ThirdOldRoot,ThirdOldDatabase,ThirdOldDatabaseId),
+            _=>throw new InvalidOperationException("Explicit third negative fixture variant required")
+        };
         var third=variant!=Scenario.ThirdOldSetup;
         Need(Path.GetFullPath(manifest)==Path.Combine(root,"approved-target.json"),"third negative fixture exact path required");
         using var target=JsonDocument.Parse(File.ReadAllText(manifest));

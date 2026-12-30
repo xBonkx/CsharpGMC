@@ -18,7 +18,7 @@ namespace GmcSmeta.App.Checks;
 // cancellation. Exact installed test copy, no retry after the attempt marker.
 internal static partial class RuntimeProcurementFirstReceiptChecks
 {
-    private enum Scenario { FirstOnly, Positive, Stale, LegacyFirst, LegacyRefusal, Manufactured, ThirdPositive, ThirdOldSetup, ThirdOldRefusal, ThirdRedoRefusal }
+    private enum Scenario { FirstOnly, Positive, Stale, LegacyFirst, LegacyRefusal, Manufactured, ThirdPositive, ThirdOldSetup, ThirdOldRefusal, ThirdRedoRefusal, ThirdStale }
     private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool Partial,
         bool Next=false,Scenario Variant=Scenario.FirstOnly,bool Third=false);
     private static readonly Fixture Full=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q","2359e7b407d544e3b281d1bc13f54307",Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353"),Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57"),false);
@@ -310,7 +310,9 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
 
     private const string ExactNextRefusal="Приход не отправлен: Не подтверждён первый приход без выдач и правок или точный остаток поставки. Обновите список.";
     private const string ChangedOfferRefusal="Выбор или данные изменились. Приход не отправлен.";
-    private static void ExpectRefusal(ProcurementPane pane,Action activate,bool allowChangedOffer)
+    private const string ExactThirdPreparationRefusal="Приход не отправлен: "+ExactThirdMenuRefusal;
+    private const string ExactThirdWriteRefusal="Операция прихода не выполнена. Строка или её движения не прошли проверку SQL; обновите закупки.";
+    private static void ExpectRefusal(ProcurementPane pane,Action activate,bool allowChangedOffer,bool third=false)
     {
         // A later peer refresh can replace the footer. Observe the actual
         // typed terminal refusal without accepting a generic failure or
@@ -322,18 +324,20 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
         EventHandler changed=(_,_) =>
         {
             var text=footer.Text;
-            if(text==ExactNextRefusal||allowChangedOffer&&text==ChangedOfferRefusal)refusal=text;
+            if((third ? text==ExactThirdPreparationRefusal||text==ExactThirdWriteRefusal : text==ExactNextRefusal) ||
+                allowChangedOffer&&text==ChangedOfferRefusal)refusal=text;
         };
         descriptor.AddValueChanged(footer,changed);
         try
         {
             activate();
             Program.PumpUntil(()=>!Member<bool>(pane,"_openingScopedReceipt")&&!pane.HasPendingScopedBuyOutcome&&refusal is not null,
-                "actual terminal next receipt refusal");
+                third?"actual terminal third receipt refusal":"actual terminal next receipt refusal");
         }
         finally { descriptor.RemoveValueChanged(footer,changed); }
         Need(refusal is not null,"missing exact terminal refusal");
-        Console.WriteLine($"OWNED_NEXT_RECEIPT_REFUSAL {(refusal==ExactNextRefusal?"typed source/remainder rejected":"stale UI selection rejected")}");
+        if(third)Console.WriteLine($"OWNED_THIRD_HELD_REFUSAL {(refusal==ExactThirdWriteRefusal?"protected SQL rejection":refusal==ExactThirdPreparationRefusal?"typed pair/remainder rejected":"stale UI selection rejected")}");
+        else Console.WriteLine($"OWNED_NEXT_RECEIPT_REFUSAL {(refusal==ExactNextRefusal?"typed source/remainder rejected":"stale UI selection rejected")}");
     }
 
     private static SqlServerProcurement.OwnedFirstReceipt.Acknowledgement VerifyReceipt(string cs,string nonce,Guid session,
@@ -425,7 +429,8 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                         held.PositionId==Position&&held.Planned==15m&&held.Received==received&&held.Issued==0m&&
                         held.Quantity==quantity&&dialog.MovementDate?.Date==day&&!dialog.DirectToSite&&
                         dialog.Document==documentText&&dialog.Note==noteText,"held B grid input changed during peer commit");
-                    Console.WriteLine("OWNED_NEXT_RECEIPT actual held B grid values preserved; invoking Conduct once");
+                    Console.WriteLine(received==10.25m?"OWNED_THIRD_RECEIPT actual held C grid values preserved; invoking Conduct once":
+                        "OWNED_NEXT_RECEIPT actual held B grid values preserved; invoking Conduct once");
                 }
                 var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Провести"));
                 timer.Stop();confirmed=true;Click(button);
@@ -484,6 +489,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
     internal static int RunThirdOldSetup(string manifest)=>RunCore(manifest,Scenario.ThirdOldSetup);
     internal static int RunThirdOldRefusal(string manifest)=>RunCore(manifest,Scenario.ThirdOldRefusal);
     internal static int RunThirdRedoRefusal(string manifest)=>RunCore(manifest,Scenario.ThirdRedoRefusal);
+    internal static int RunThirdStale(string manifest)=>RunCore(manifest,Scenario.ThirdStale);
 
     private static int RunCore(string manifest,Scenario variant)
     {
@@ -492,7 +498,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
         try
         {
             FixtureForRun=variant==Scenario.ThirdPositive?ReadThirdBinding(manifest):
-                variant is Scenario.ThirdOldSetup or Scenario.ThirdOldRefusal or Scenario.ThirdRedoRefusal?ReadThirdNegativeBinding(manifest,variant):
+                variant is Scenario.ThirdOldSetup or Scenario.ThirdOldRefusal or Scenario.ThirdRedoRefusal or Scenario.ThirdStale?ReadThirdNegativeBinding(manifest,variant):
                 variant!=Scenario.FirstOnly?ReadNextBinding(manifest,variant):new[]{Full,Partial}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
             var cs=ExactConnection(manifest);
             using var lease=Wait(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default),"exact admitted runtime");
@@ -787,7 +793,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                     Console.WriteLine($"PASS P2.1 old B152 setup actual A J1 move={proof.MovementId}, B J2 move={ownProof.MovementId}; closed, await separate official third activation; no replay");
                     return 0;
                 }
-                if(variant==Scenario.ThirdPositive)
+                if(variant is Scenario.ThirdPositive or Scenario.ThirdStale)
                 {
                     var ownerB=session;
                     var retainedA=secondState.Movements.Single(x=>x[0].Equals(SqlWriteValue.From(proof.MovementId)));
@@ -833,6 +839,85 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                     Need(SnapshotDigest(Read(cs,Deployment))==SnapshotDigest(secondState)&&History(true).Count==0&&History(false).Count==0,
                         "C Cancel must preserve J2");
                     item=VerifiedThirdMenu();
+                    if(variant==Scenario.ThirdStale)
+                    {
+                        var heldThirdBasis=Basis();
+                        var heldThirdObserved=Member<SqlWriteFeedCursor>(pane,"_scopedBuyHistoryCursor");
+                        var thirdPeerSession=Guid.NewGuid();
+                        Native? thirdPeerState=null;
+                        SqlServerProcurement.OwnedFirstReceipt.Acknowledgement? thirdPeerAck=null;
+                        const decimal thirdPeerQuantity=1.5m; // stale C 2 still fits the new remainder 3.25
+                        const string thirdPeerDocument="QA stale third independent peer";
+                        const string thirdPeerNote="QA stale third peer only";
+                        try
+                        {
+                            ExpectRefusal(pane,()=>FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),
+                                day,10.25m,2m,documentOverride:thirdDoc,noteOverride:thirdNote,whileHeld:()=>
+                                {
+                                    Need(ReferenceEquals(heldThirdBasis,Basis())&&ReferenceEquals(heldThirdObserved,
+                                        Member<SqlWriteFeedCursor>(pane,"_scopedBuyHistoryCursor"))&&
+                                        thirdPeerSession!=session&&thirdPeerSession!=ownerA&&thirdPeerSession!=ownerB,
+                                        "C held exact offer must be current until independent third peer begins");
+                                    // A genuinely new independent typed offer, opened on its own
+                                    // snapshot/session through the same product writer as the menu.
+                                    // No peer DML/test shortcut and no replay after any result.
+                                    var thirdPeer=Wait(SqlServerProcurement.PrepareThirdReceiptAsync(cs,Deployment,heldThirdBasis,heldThirdObserved,
+                                        new(Position,thirdPeerQuantity),day,thirdPeerDocument,thirdPeerNote,thirdPeerSession),
+                                        "independent held-third peer typed prepare");
+                                    Need(thirdPeer.Kind==SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind&&thirdPeer.PositionId==Position,
+                                        "wrong independent third peer route");
+                                    var thirdPeerResult=Wait(Task.Run(()=>SqlWriteExecutor.Execute(cs,thirdPeer.Intent,thirdPeer)),
+                                        "independent peer third arrival; never replay");
+                                    var thirdPeerReceipt=SqlWriteReceipt.RequireConfirmed(thirdPeerSession,thirdPeer.Intent,thirdPeerResult);
+                                    thirdPeerAck=Wait(thirdPeer.ConfirmAsync(cs,thirdPeerResult,heldThirdObserved),"durable independent third peer receipt");
+                                    thirdPeerState=Read(cs,Deployment);
+                                    Need(thirdPeerAck.MatchesCurrent&&thirdPeerState.Graph==baseline.Graph&&thirdPeerState.Movements.Length==3&&
+                                        thirdPeerState.Audit.Length==3&&thirdPeerState.Journal.Length==3&&
+                                        secondState.Movements.All(old=>thirdPeerState.Movements.Any(now=>now.SequenceEqual(old)))&&
+                                        secondState.Audit.Zip(thirdPeerState.Audit).All(p=>p.First.SequenceEqual(p.Second))&&
+                                        secondState.Journal.All(old=>thirdPeerState.Journal.Any(now=>SameJournal(old,now)))&&
+                                        thirdPeerState.Journal.Count(j=>j.Session==ownerA)==1&&thirdPeerState.Journal.Count(j=>j.Session==ownerB)==1&&
+                                        thirdPeerState.Journal.Count(j=>j.Session==thirdPeerSession)==1&&
+                                        thirdPeerReceipt.Changes.Count==1&&thirdPeerReceipt.Changes[0].Target==
+                                            new SqlWriteTarget(SqlWriteEntity.Position,Position,"procurement_third_receipt"),
+                                        "peer did not produce exactly one durable third receipt while preserving A/B");
+                                    var peerJournal=thirdPeerState.Journal.Single(j=>j.Operation==thirdPeer.Intent.OperationId);
+                                    Need(peerJournal.Session==thirdPeerSession&&peerJournal.Hash.SequenceEqual(Convert.FromHexString(thirdPeer.Intent.RequestFingerprint))&&
+                                        SqlWriteReceiptCodec.Encode(thirdPeerReceipt).SequenceEqual(peerJournal.Payload)&&
+                                        SqlWriteNotificationCodec.Encode(thirdPeerReceipt,thirdPeer.Intent.ProtocolEpoch).SequenceEqual(peerJournal.Notification)&&
+                                        peerJournal.Generated.Length==152&&thirdPeer.VerifyGeneratedProof(peerJournal.Generated,new(thirdPeer.Intent))==thirdPeerAck.Proof,
+                                        "independent third peer exact journal/ack mismatch");
+                                    var thirdPeerStock=thirdPeerState.Movements.Single(x=>x[0].Equals(SqlWriteValue.From(thirdPeerAck.MovementId)));
+                                    Need(thirdPeerAck.MovementId!=proof.MovementId&&thirdPeerAck.MovementId!=ownProof.MovementId&&
+                                        thirdPeerStock[1].Equals(SqlWriteValue.From(Position))&&thirdPeerStock[2].Equals(SqlWriteValue.From("in"))&&
+                                        thirdPeerStock[3].Equals(retainedA[3])&&thirdPeerStock[4].Equals(SqlWriteValue.From((double)thirdPeerQuantity))&&
+                                        thirdPeerStock[5].Equals(SqlWriteValue.From(thirdPeerDocument))&&thirdPeerStock[6].Value is null&&
+                                        thirdPeerStock[7].Equals(SqlWriteValue.From(thirdPeerNote))&&thirdPeerStock[8].Value is string&&thirdPeerStock[9].Value is DateTime&&
+                                        thirdPeerState.Audit[^1][0].Equals(SqlWriteValue.From(thirdPeerAck.Proof.AuditId))&&
+                                        thirdPeerState.Audit[^1][4].Equals(SqlWriteValue.From(Position))&&thirdPeerState.Audit[^1][5].Equals(SqlWriteValue.From("in")),
+                                        "independent third peer exact native stock/audit mismatch");
+                                    Console.WriteLine($"OWNED_THIRD peer confirmed while C modal held J2->3 movement={thirdPeerAck.MovementId} operation={thirdPeerAck.OperationId}");
+                                }),allowChangedOffer:true,third:true);
+                        }
+                        finally{opened!.IsOpen=false;}
+                        var savedThirdPeer=thirdPeerState??throw new InvalidOperationException("No confirmed third peer while held");
+                        var savedThirdAck=thirdPeerAck??throw new InvalidOperationException("No confirmed independent third receipt");
+                        Need(SnapshotDigest(Read(cs,Deployment))==SnapshotDigest(savedThirdPeer)&&History(true).Count==0&&History(false).Count==0&&
+                            !File.Exists(guard.ReportPath),"stale held C created a receipt/history or changed A/B/peer");
+                        CloseForReopen(window,pane,Ready,"stale held C rejected");
+                        window=Open(savedThirdAck.Cursor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
+                        Program.PumpUntil(Ready,"stale C authoritative reopen after peer");
+                        Need(SnapshotDigest(Read(cs,Deployment))==SnapshotDigest(savedThirdPeer)&&
+                            Row(Position).Received==11.75m&&Shown(Position).ReceivedValue==11.75m&&Row(Position).Status=="part_stock"&&
+                            Row(Peer).Stage=="paid"&&Row(Peer).Received==0m&&!SqlServerProcurement.CanSelectThirdReceipt(Basis(),Position)&&
+                            History(true).Count==0&&History(false).Count==0&&!File.Exists(guard.ReportPath),
+                            "stale C reopen did not preserve truthful exact A/B/peer state");
+                        CloseForReopen(window,pane,Ready,"stale C exact J3 after reopen");
+                        Need(SnapshotDigest(Read(cs,Deployment))==SnapshotDigest(savedThirdPeer)&&!File.Exists(guard.ReportPath),
+                            "stale C final close changed J3");
+                        Console.WriteLine("PASS P2.1 stale held C actual Conduct once while still within new remainder, independent typed peer third J3 only, exact terminal refusal, A+B+peer unchanged, no owner receipt/history/meta.rev");
+                        return 0;
+                    }
                     try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),
                         day,10.25m,2m,documentOverride:thirdDoc,noteOverride:thirdNote);}
                     finally{opened!.IsOpen=false;}
