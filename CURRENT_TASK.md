@@ -1,7 +1,7 @@
 # Текущая работа S‑01
 
 - 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
-- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): действующие LAN/MCP, actual authenticated rebind без нового токена, полный direct scope 39 файлов (+3 явных) при cap50, omissions/conflicts/oversize HOLD, 128/128 MCP+dispatcher+CLI; PC2/paged complete snapshot отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
+- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN MCP/rebind без нового токена, complete direct scope cap50 + read-only claims_plan на полном verified paged snapshot, six×50 scope тест, stale/partial/overlap HOLD; 132/132 MCP+dispatcher+CLI. Физический PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
 
 - 31.12 — [Девятая параллельная волна](docs/EXECUTION_TODO_20261128.md): PERF-062.01 (formula allocation −31…99% Core), PERF-063.01 (owned selection set), CTX-008.01, CTX-045.01, GRAND-KS-01.04; integrated Core228/228, App.Checks 0 ошибок, actual contract7/7, supplier5/5, full offline WPF PASS без SQL; native acceptance отдельно. Предыдущие волны 7/8: [история a29bdcb](https://github.com/xBonkx/CsharpGMC/commit/a29bdcbaf265ad1ecb83e50093b0e993076dfcb1) и [daadb3e](https://github.com/xBonkx/CsharpGMC/commit/daadb3e5631ec79fb6bbc9b5a2ceb841d5584177), подробности в EXECUTION_TODO.
 
