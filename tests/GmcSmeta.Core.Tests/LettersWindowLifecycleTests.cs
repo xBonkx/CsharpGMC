@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -11,6 +12,72 @@ public sealed class LettersWindowLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+    }
+
+    [Theory]
+    [InlineData(true, -1)]
+    [InlineData(true, 1)]
+    [InlineData(false, -1)]
+    [InlineData(false, 1)]
+    public void AttachmentMoveFindsNativeSelectedRowInSortedOrNativeDisplay(bool sorted, int offset)
+    {
+        var a = new LetterAttachment { Title = "A" };
+        var b = new LetterAttachment { Title = "B" };
+        var c = new LetterAttachment { Title = "C" };
+        LetterAttachment[] native = [b, a, c];
+        var display = sorted ? native.OrderBy(f => f.Title).ToArray() : native.ToArray();
+        var selected = display[sorted ? 0 : 1];
+        Assert.Same(a, selected);
+        var move = LettersRules.FindAttachmentMove(native, selected, offset);
+        Assert.Equal((1, 1 + offset), move!.Value);
+        if (sorted) Assert.NotEqual(Array.IndexOf(display, selected), move.Value.From);
+        var (from, to) = move.Value;
+        var first = native[from];
+        var neighbor = native[to];
+        (native[from], native[to]) = (neighbor, first);
+        Assert.Equal(offset < 0 ? new[] { a, b, c } : new[] { b, c, a }, native);
+        Assert.Same(selected, native[to]);
+        // Refused commit restores these same two source references, not the view ordinals.
+        (native[from], native[to]) = (first, neighbor);
+        Assert.Equal(new[] { b, a, c }, native);
+        Assert.Same(selected, native[from]);
+    }
+
+    [Fact]
+    public void AttachmentMoveRefusesStaleEqualIdAmbiguousAndOutOfBoundsTargets()
+    {
+        var a = new LetterAttachment { Title = "A" };
+        var b = new LetterAttachment { Title = "B" };
+        LetterAttachment[] native = [a, b];
+        var stale = new LetterAttachment { Id = a.Id, Title = a.Title };
+        Assert.Null(LettersRules.FindAttachmentMove(native, stale, 1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, null, 1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, a, -1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, b, 1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, a, 0));
+        Assert.Null(LettersRules.FindAttachmentMove(native, a, 2));
+        Assert.Null(LettersRules.FindAttachmentMove(new[] { a, a, b }, a, 1));
+        Assert.Equal(new[] { a, b }, native);
+    }
+
+    [Fact]
+    public void LegacyAttachmentMoveUsesExactSourcePairAndRestoresSelectionByReference()
+    {
+        var source = Source("LetterEditorWindow.xaml.cs");
+        var move = source.IndexOf("private Task MoveAsync(int offset)", StringComparison.Ordinal);
+        var legacy = source.IndexOf("var letter = _letter;", move, StringComparison.Ordinal);
+        var end = source.IndexOf("private async void Releases_DoubleClick", legacy, StringComparison.Ordinal);
+        Assert.True(move >= 0 && legacy > move && end > legacy);
+        var body = source[legacy..end];
+        Assert.Contains("var legacyFile = SelectedFile;", body);
+        Assert.Contains("letter.Sent is not null || !LegacyAdmissionCurrent", body);
+        Assert.Contains("LettersRules.FindAttachmentMove(letter.Files, legacyFile, offset)", body);
+        Assert.Contains("(letter.Files[i], letter.Files[j]) = (adjacent, first);", body);
+        Assert.Contains("var saved = await TrySaveAsync();", body);
+        Assert.Contains("if (!saved) (letter.Files[i], letter.Files[j]) = (first, adjacent);", body);
+        Assert.Contains("if (_closed || !ReferenceEquals(letter, _letter)) return;", body);
+        Assert.Contains("FilesGrid.SelectedItem = first;", body);
+        Assert.DoesNotContain("SelectedIndex", body);
     }
 
     [Theory]
@@ -194,14 +261,22 @@ public sealed class LettersWindowLifecycleTests
         AssertBefore(sql, "private void SaveOnce(", "original.AcceptSaved(document);", "markCommitStarted();");
 
         var archive = Source("LettersArchive.cs");
-        AssertBefore(archive, "public LetterAttachment AddFile(", "File.Move(temporary, dest);",
-            "try { Sql.Save(letter); }");
-        AssertBefore(archive, "public LetterAttachment AddFile(", "catch (LetterCommitUncertainException ex)",
-            "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(dest));");
-        AssertBefore(archive, "public string Build(", "Directory.Move(staging, destination);", "Sql.Save(letter, new LetterRelease(");
-        AssertBefore(archive, "public string Build(", "using (var ms = File.OpenRead(Path.Combine(destination,", "Sql.Save(letter, new LetterRelease(");
-        AssertBefore(archive, "public string Build(", "catch (LetterCommitUncertainException ex)",
-            "DeleteProfileTree(destination);");
+        // Publication is now shared with the scoped append. Prove the move and
+        // returned receipt inside that helper, not a later unrelated method.
+        var publish = ArchiveSection(archive, "private static ArchivePublication PublishOriginal(", "public LetterAttachment AddFile(");
+        AssertBefore(publish, "private static ArchivePublication PublishOriginal(", "File.Move(temporary,dest);", "return new(file,dest);");
+        Assert.DoesNotContain("Sql.Save(", publish);
+        var add = ArchiveSection(archive, "public LetterAttachment AddFile(", "internal sealed class ScopedPublishedAppend");
+        AssertBefore(add, "public LetterAttachment AddFile(", "var publication=PublishOriginal(Root,letter,input,kind,false);", "var item=publication.File;");
+        AssertBefore(add, "public LetterAttachment AddFile(", "var item=publication.File;", "letter.Files.Add(item);");
+        AssertBefore(add, "public LetterAttachment AddFile(", "letter.Files.Add(item);", "try { Sql.Save(letter); }");
+        // The inner uncertain catch must rethrow without removing membership.
+        AssertBefore(add, "try { Sql.Save(letter);", "catch(LetterCommitUncertainException){throw;}", "catch {letter.Files.Remove(item);throw;}");
+        AssertUnknownArchiveAttemptBeforeCleanup(add, "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));");
+        var build = ArchiveSection(archive, "public string Build(", "public string ReleasePath(");
+        AssertBefore(build, "public string Build(", "Directory.Move(staging, destination);", "Sql.Save(letter, new LetterRelease(");
+        AssertBefore(build, "public string Build(", "using (var ms = File.OpenRead(Path.Combine(destination,", "Sql.Save(letter, new LetterRelease(");
+        AssertUnknownArchiveAttemptBeforeCleanup(build, "DeleteProfileTree(destination);");
     }
 
     [Fact]
@@ -222,7 +297,11 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("WITH (READCOMMITTEDLOCK)", sql);
         Assert.Contains("ReadHistory(id, null).Versions", sql);
         Assert.Contains("return (list, matched);", sql);
-        Assert.Equal(2, Source("LettersArchive.cs").Split("SaveAttempt = ex.SaveAttempt").Length - 1);
+        var archive = Source("LettersArchive.cs");
+        var attachment = ArchiveSection(archive, "public LetterAttachment AddFile(", "internal sealed class ScopedPublishedAppend");
+        var release = ArchiveSection(archive, "public string Build(", "public string ReleasePath(");
+        AssertUnknownArchiveAttemptBeforeCleanup(attachment, "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));");
+        AssertUnknownArchiveAttemptBeforeCleanup(release, "DeleteProfileTree(destination);");
         Assert.DoesNotContain("Sql.Save(", history);
         Assert.DoesNotContain("TrySaveAsync()", history);
         Assert.DoesNotContain("_commitUncertain = false", history);
@@ -291,6 +370,28 @@ public sealed class LettersWindowLifecycleTests
         AssertBefore(scoped, "private async Task<bool> ResolveDraftAsync()", "SqlWriteReceipt.IsConfirmed(draft.Session,pending.Command.Intent,result)",
             "pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default)");
         AssertBefore(scoped, "pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default)", "if(!EditorWriteAdmissionCurrent)", "_letter=confirmed.Basis.Document();");
+    }
+
+    private static string ArchiveSection(string archive, string start, string end)
+    {
+        var first = archive.IndexOf(start, StringComparison.Ordinal);
+        Assert.True(first >= 0, $"Missing archive section {start}.");
+        var last = archive.IndexOf(end, first + start.Length, StringComparison.Ordinal);
+        Assert.True(last > first, $"Missing archive section end {end}.");
+        return archive[first..last];
+    }
+
+    private static void AssertUnknownArchiveAttemptBeforeCleanup(string route, string cleanup)
+    {
+        // The unknown handler may only wrap/rethrow with the very same attempt;
+        // the adjacent generic failure handler owns cleanup instead. Whitespace
+        // in either initializer is not a change to the recovery contract.
+        var uncertain = System.Text.RegularExpressions.Regex.Match(route,
+            @"catch\s*\(\s*LetterCommitUncertainException\s+ex\s*\)\s*\{\s*throw\s+new\s+LetterCommitUncertainException\([^;]*,\s*ex\s*\)\s*\{\s*SaveAttempt\s*=\s*ex\.SaveAttempt\s*\}\s*;\s*\}\s*catch\s*\{");
+        Assert.True(uncertain.Success, "Unknown archive result must preserve the exact attempt and not clean up published files.");
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(route, @"SaveAttempt\s*=\s*ex\.SaveAttempt").Cast<System.Text.RegularExpressions.Match>());
+        var cleanupAt = route.IndexOf(cleanup, uncertain.Index + uncertain.Length, StringComparison.Ordinal);
+        Assert.True(cleanupAt >= uncertain.Index + uncertain.Length, "Only the adjacent generic failure handler may clean up the publication.");
     }
 
     private static void AssertBefore(string source, string anchor, string first, string second)

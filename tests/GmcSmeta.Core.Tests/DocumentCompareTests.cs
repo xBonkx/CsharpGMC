@@ -161,6 +161,64 @@ public sealed class DocumentCompareTests
         Assert.Throws<OperationCanceledException>(() => CompareDisplayProjection.Build(result, cancellation.Token));
     }
 
+    private static CompareResult ProjectionFixture(params string[] kinds)
+    {
+        var rows = kinds.Select((kind, i) => new CompareRow(kind, kind == "changed" ? ["qty"] : [],
+            "П1", "П1", $"Row {i}", "шт", kind == "added" ? null : 1m,
+            kind == "removed" ? null : kind == "same" ? 1m : 2m, kind == "added" ? null : 10m,
+            kind == "removed" ? null : 10m, kind == "added" ? 0m : 10m,
+            kind == "removed" ? 0m : kind == "same" ? 10m : 20m,
+            kind == "added" ? 20m : kind == "removed" ? -10m : kind == "same" ? 0m : 10m, i)).ToArray();
+        return new CompareResult(rows, kinds.Count(k => k == "added"), kinds.Count(k => k == "removed"),
+            kinds.Count(k => k == "changed"), kinds.Count(k => k == "same"),
+            rows.Sum(r => r.SumA), rows.Sum(r => r.SumB), 0m, 0m,
+            rows.Sum(r => r.SumA), rows.Sum(r => r.SumB), "A", "B");
+    }
+
+    [Theory]
+    [InlineData(2500)]
+    [InlineData(10000)]
+    public void DisplayProjectionReusesExactAllChangedView(int count)
+    {
+        var kinds = Enumerable.Range(0, count).Select(i => (i % 3) switch
+        { 0 => "changed", 1 => "added", _ => "removed" }).ToArray();
+        var result = ProjectionFixture(kinds);
+        var display = CompareDisplayProjection.Build(result);
+        Assert.Equal(count, display.AllRows.Count);
+        Assert.Equal(result.Rows.Select(r => r.Name), display.AllRows.Select(r => r.Name));
+        Assert.Same(display.AllRows, display.ChangedRows);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void DisplayProjectionKeepsDistinctMixedViewWithExactOrder(int sameIndex)
+    {
+        var kinds = new[] { "changed", "added", "removed", "changed", "added", "removed" };
+        kinds[sameIndex] = "same";
+        var display = CompareDisplayProjection.Build(ProjectionFixture(kinds));
+        Assert.NotSame(display.AllRows, display.ChangedRows);
+        Assert.Equal(6, display.AllRows.Count);
+        Assert.Equal(display.AllRows.Where((_, i) => i != sameIndex), display.ChangedRows);
+    }
+
+    [Fact]
+    public void DisplayProjectionSharesEmptyPlaceholderButNotActualSameRows()
+    {
+        var empty = CompareDisplayProjection.Build(ProjectionFixture());
+        Assert.StartsWith("Отличий нет", Assert.Single(empty.AllRows).Name);
+        Assert.Same(empty.AllRows, empty.ChangedRows);
+
+        var same = CompareDisplayProjection.Build(ProjectionFixture("same"));
+        Assert.NotSame(same.AllRows, same.ChangedRows);
+        Assert.Equal("Row 0", Assert.Single(same.AllRows).Name);
+        Assert.StartsWith("Отличий нет", Assert.Single(same.ChangedRows).Name);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => CompareDisplayProjection.Build(ProjectionFixture(), cancellation.Token));
+    }
+
     [Fact]
     public void NormalizedSystemNamesKeepOriginalGroupingAndMoveSemantics()
     {

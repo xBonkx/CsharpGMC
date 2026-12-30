@@ -558,6 +558,11 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         }
         accept.Click+=(_,_)=>{if(Pairs() is not null)dialog.DialogResult=true;};
         cancel.Click+=(_,_)=>dialog.DialogResult=false;
+        // Footer is docked before the scrolling fields. Explicit keyboard
+        // order keeps the first unresolved physical source row as the anchor.
+        Control initial=selectors.Count>0 ? selectors[0].Selector : cancel;
+        ModalFormKeyboard.Configure(dialog,initial,cancel,
+            selectors.Select(row=>(Control)row.Selector).Append(accept).Append(cancel).ToArray());
         return dialog.ShowDialog()==true ? Pairs():null;
     }
 

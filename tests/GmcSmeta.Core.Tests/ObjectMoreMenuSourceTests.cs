@@ -32,6 +32,47 @@ public sealed class ObjectMoreMenuSourceTests
     }
 
     [Fact]
+    public void ScopedObjectArchiveChecksPendingRenameAndTransientBusyAtInvocationWithoutStaleGrayOffer()
+    {
+        var source = AppResourceSource.ReadSource("MainWindow.ObjectArchive.cs").ReplaceLineEndings("\n");
+        var offer = source.IndexOf("private bool CanOfferOwnedObjectArchive(", StringComparison.Ordinal);
+        var ready = source.IndexOf("private bool ObjectArchiveMutationReady(", StringComparison.Ordinal);
+        var begin = source.IndexOf("private bool CanBeginOwnedObjectArchive(", StringComparison.Ordinal);
+        var report = source.IndexOf("private void ReportObjectArchiveAdmissionRefusal()", StringComparison.Ordinal);
+        var run = source.IndexOf("private async Task RunOwnedObjectArchiveAsync(", StringComparison.Ordinal);
+        var recover = source.IndexOf("private async Task RecoverOwnedObjectArchiveAsync(", StringComparison.Ordinal);
+        Assert.True(offer >= 0 && ready > offer && begin > ready && report > begin && run > report && recover > run);
+        // Card advertisement stays unchanged: transient gates live in invocation only.
+        var advertised = source[offer..source.IndexOf("private bool ArchiveObjectHasPendingEditors", offer, StringComparison.Ordinal)];
+        Assert.Contains("!_objectArchiveBusy && _objectArchivePending is null && (CurrentMode != NavigationMode.Archive || obj.Archived)", advertised);
+        Assert.DoesNotContain("_ownedPageRenameDraft", advertised);
+        Assert.DoesNotContain("ObjectArchiveMutationReady", advertised);
+        // The idle, exact, editor-clean path is still admitted; each actual busy
+        // or transition flag rejects. In-flight Current does not reject its own busy.
+        var transient = source[ready..begin];
+        Assert.Contains("!_objectCardTransitionPending && _objects.Any(o => Equals(o, obj)) &&\n" +
+            "        _ownedPageRenameDraft is null && !_objectHeaderBusy && _objectHeaderPending is null &&\n" +
+            "        !ArchiveSharesBusyShell() && !_kpArchiveBusy && _kpArchivePending is null &&\n" +
+            "        !ArchiveObjectHasPendingEditors(obj.Id)", transient);
+        Assert.DoesNotContain("_objectArchiveBusy", transient);
+        Assert.DoesNotContain("_objectArchivePending", transient);
+        Assert.Contains("CanOfferOwnedObjectArchive(obj) &&\n        _sqlConnectionString is not null && ScopedShellCursor is not null && ObjectArchiveMutationReady(obj)", source[begin..report]);
+        Assert.Contains("if (_startupClosed) return;", source[report..run]);
+        Assert.Contains("StatusText.Text = _ownedPageRenameDraft is not null", source[report..run]);
+        var invoke = source[run..recover];
+        var entry = invoke.IndexOf("if (!CanBeginOwnedObjectArchive(shown)", StringComparison.Ordinal);
+        var refusal = invoke.IndexOf("ReportObjectArchiveAdmissionRefusal();", StringComparison.Ordinal);
+        var ownBusy = invoke.IndexOf("_objectArchiveBusy = true;", StringComparison.Ordinal);
+        var capture = invoke.IndexOf("await ArchiveCommand.CaptureAsync", StringComparison.Ordinal);
+        Assert.True(entry >= 0 && refusal > entry && ownBusy > refusal && capture > ownBusy);
+        Assert.Contains("changeYear && !shown.Archived", invoke[..ownBusy]);
+        Assert.Contains("mode == CurrentMode && ObjectArchiveMutationReady(shown)", invoke[..ownBusy]);
+        Assert.Contains("!Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", invoke[capture..]);
+        Assert.Contains("ticket = _shellTrashOrder.Reserve();", invoke);
+        Assert.Contains("ack = await queue.EnqueueScoped(prepared, ticket);", invoke);
+    }
+
+    [Fact]
     public void ObjectArchiveRecoveryCapturesOwnerBeforeReconciliation()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

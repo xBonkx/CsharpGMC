@@ -92,13 +92,52 @@ public static class SqlServerAgreements
         return result;
     }
 
-    internal static IReadOnlyList<Company> Companies(SqlConnection conn, SqlTransaction? tx = null,
-        CancellationToken token = default, long? lockCompany = null,bool sortByName=false)
+    private const int CompanyScopeLimit = 512;
+
+    // Legal print reads only companies referenced by the complete active card
+    // map already obtained in the same revision-fenced or owned Snapshot.
+    // Above the bound keep the existing single full-directory command.
+    internal static long[]? LegalCompanyScope(IEnumerable<Values> cards)
+    {
+        var ids = cards.Select(card => card.CompanyId).OfType<long>().Distinct()
+            .Take(CompanyScopeLimit + 1).ToArray();
+        return ids.Length > CompanyScopeLimit ? null : ids;
+    }
+
+    internal static IReadOnlyList<Company> CompaniesForLegalCards(SqlConnection conn, SqlTransaction? tx,
+        IEnumerable<Values> cards, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand("SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies " +
-            (lockCompany.HasValue ? "WITH(HOLDLOCK) WHERE id=@company" : sortByName?"ORDER BY name,id":"ORDER BY [order],id"), conn, tx);
+        var ids = LegalCompanyScope(cards);
+        token.ThrowIfCancellationRequested();
+        return ids is { Length: 0 } ? Array.Empty<Company>() : Companies(conn, tx, token, companyIds: ids);
+    }
+
+    internal static SqlCommand CreateCompanyReadCommand(SqlConnection conn, SqlTransaction? tx,
+        long? lockCompany = null, bool sortByName = false, IReadOnlyList<long>? companyIds = null)
+    {
+        if (companyIds is not null && (lockCompany.HasValue || companyIds.Count is < 1 or > CompanyScopeLimit ||
+            companyIds.Distinct().Count() != companyIds.Count))
+            throw new ArgumentException("Invalid company read scope.", nameof(companyIds));
+        var names = companyIds is null ? Array.Empty<string>() : Enumerable.Range(0, companyIds.Count)
+            .Select(i => "@company" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
+        var cmd = new SqlCommand("SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies " +
+            (lockCompany.HasValue ? "WITH(HOLDLOCK) WHERE id=@company" :
+                (companyIds is null ? "" : "WHERE id IN (" + string.Join(",", names) + ") ") +
+                (sortByName ? "ORDER BY name,id" : "ORDER BY [order],id")), conn, tx);
         if (lockCompany is long id) cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = id;
+        if (companyIds is not null)
+            for (var i = 0; i < names.Length; i++)
+                cmd.Parameters.Add(names[i], SqlDbType.BigInt).Value = companyIds[i];
+        return cmd;
+    }
+
+    internal static IReadOnlyList<Company> Companies(SqlConnection conn, SqlTransaction? tx = null,
+        CancellationToken token = default, long? lockCompany = null, bool sortByName = false,
+        IReadOnlyList<long>? companyIds = null)
+    {
+        token.ThrowIfCancellationRequested();
+        using var cmd = CreateCompanyReadCommand(conn, tx, lockCompany, sortByName, companyIds);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<Company>();

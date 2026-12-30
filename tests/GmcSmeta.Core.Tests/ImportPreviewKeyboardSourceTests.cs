@@ -27,6 +27,26 @@ public sealed class ImportPreviewKeyboardSourceTests
     }
 
     [Fact]
+    public void ComponentMappingStartsWithTheFirstUnresolvedSelectorBeforeExplicitActions()
+    {
+        var code=Source("ExcelExistingUpdatePreviewWindow.cs");
+        var review=code[code.IndexOf("private static IReadOnlyList<ExcelExistingUpdatePlan.ScopedFamilyMatch>? ReviewFamilyMembers(",StringComparison.Ordinal)..
+            code.IndexOf("private void ShowMappingDialog(",StringComparison.Ordinal)];
+        Assert.Contains("SelectedIndex=-1",review);
+        Assert.Contains("IsEnabled=false",review);
+        Assert.Contains("IsCancel=true",review);
+        Assert.Contains("selector.SelectionChanged+=(_,_)=>accept.IsEnabled=Pairs() is not null",review);
+        Assert.Contains("Control initial=selectors.Count>0 ? selectors[0].Selector : cancel;",review);
+        var keyboard=review.IndexOf("ModalFormKeyboard.Configure(dialog,initial,cancel,",StringComparison.Ordinal);
+        var show=review.IndexOf("dialog.ShowDialog()==true",StringComparison.Ordinal);
+        Assert.True(keyboard>=0 && keyboard<show);
+        Assert.Contains("selectors.Select(row=>(Control)row.Selector).Append(accept).Append(cancel).ToArray()",review[keyboard..show]);
+        Assert.Contains("accept.Click+=(_,_)=>{if(Pairs() is not null)dialog.DialogResult=true;}",review);
+        Assert.DoesNotContain("IsDefault=true",review);
+        Assert.DoesNotContain("IsDefault = true",review);
+    }
+
+    [Fact]
     public void ExplicitMappingStartsUnselectedAndDisablesConfirm()
     {
         var code = Source("ExcelExistingUpdatePreviewWindow.cs");

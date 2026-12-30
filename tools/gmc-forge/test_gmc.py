@@ -240,6 +240,10 @@ class TranslationTests(unittest.TestCase):
             run.assert_called_once_with([sys.executable, "-B", str(gmc.DISPATCH_CLI), "--repo", "R"],
                                         shell=False, check=False)
 
+    def test_inventory_delegates_read_only_cli(self):
+        opts=["--repo","R path","--summary","--limit","4"]
+        self.assert_launch(["inventory",*opts],gmc.INVENTORY_CLI,opts)
+
     def test_claims_delegation_requires_explicit_child_parser(self):
         opts=["acquire","--repo","R path","--sha","a"*40,"--auth-file","outside.json","--endpoint","https://forge.invalid"]
         self.assert_launch(["claims",*opts],gmc.CLAIMS_CLI,opts)

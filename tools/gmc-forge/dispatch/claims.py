@@ -126,7 +126,7 @@ def verified_index_pin(root,index,sha):
 
 
 class Claims:
-    def __init__(self,repo,sha,db,index,authorized,*,verify=canonical,index_verify=verified_index_pin):
+    def __init__(self,repo,sha,db,index,authorized,*,verify=canonical,index_verify=verified_index_pin,dashboard_loader=None):
         self.sha=sha
         self.root=identity(repo,sha)
         self.db=local_db(db,self.root)
@@ -134,6 +134,9 @@ class Claims:
         self.authorized=authorized
         self.verify=verify
         self.index_verify=index_verify
+        self.dashboard_loader=dashboard_loader
+        self.dashboard_cache=None
+        self.dashboard_cache_lock=threading.Lock()
 
     def connect(self):
         # Do not silently create/reset a registry during an ordinary request.
@@ -205,11 +208,22 @@ class Claims:
             refuse_unless(raw.get("repository")==REPO_ID and raw.get("repoSha")==self.sha,"STALE_OR_FOREIGN_REPOSITORY")
             action=raw.get("action")
             common={"schemaVersion","repository","repoSha","action"}
-            fields={"acquire":{"candidate"},"list":set(),"release":{"claimId","id"}}
+            fields={"acquire":{"candidate"},"list":set(),"dashboard":set(),"release":{"claimId","id"}}
             refuse_unless(isinstance(action,str) and action in fields and set(raw)==common|fields[action],"INVALID_CLAIMS_REQUEST")
             identity(self.root,self.sha)
             candidate=None
             payload=None
+            snapshot=None
+            if action=="dashboard":
+                # No graph or writes; immutable inventory loaded once per exact pin.
+                import dashboard
+                if self.dashboard_loader is not None: snapshot=self.dashboard_loader(self.root,self.sha)
+                else:
+                    with self.dashboard_cache_lock:
+                        if self.dashboard_cache is None: self.dashboard_cache=dashboard.Cache()
+                        cache=self.dashboard_cache
+                    snapshot=cache.load(self.root,self.sha)
+                refuse_unless(snapshot.get("repoSha")==self.sha,"DASHBOARD_INVENTORY_PIN_MISMATCH")
             if action=="acquire":
                 row=raw["candidate"]
                 refuse_unless(isinstance(row,dict) and set(row)==FIELDS,"INVALID_CLAIM_SCOPE_FIELDS")
@@ -225,11 +239,14 @@ class Claims:
                 task_id=plan.exact_id(raw["id"])
             db=self.connect()
             try:
-                db.execute("BEGIN IMMEDIATE")
+                db.execute("BEGIN" if action=="dashboard" else "BEGIN IMMEDIATE")
                 # The durable registry is the sole authority: even identical
                 # independently generated plans are serialized and rechecked.
                 identity(self.root,self.sha)
                 active=self._active(db)
+                if action=="dashboard":
+                    db.commit()  # release read snapshot before rendering/projection
+                    return dashboard.join(snapshot,active,self.sha,REPO_ID)
                 if action=="list":
                     result={"status":"CLAIMS_COMPLETE","claims":active,"claimsComplete":True,"repoSha":self.sha,"repository":REPO_ID}
                 elif action=="release":
@@ -267,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*_):
         pass  # no body, credential, URI or client IP logs
     def _send(self,result,code=200):
-        body=json.dumps(result,ensure_ascii=True,separators=(",",":")).encode()
+        body=json.dumps(result,ensure_ascii=False,separators=(",",":")).encode("utf-8")
         if len(body)>RESPONSE_LIMIT:
             body=b'{"status":"HOLD","reason":"COMPLETE_LIST_OUTPUT_BOUND"}'
         self.send_response(code)
@@ -361,11 +378,13 @@ def remote(url,owner,secret,request,ca=None):
             connection.request("POST",ROUTE,body=body,headers={"Content-Type":"application/json","Authorization":"Bearer "+secret,"X-Forge-Owner":owner})
             response=connection.getresponse(); result=read_json(response.read(RESPONSE_LIMIT+1),RESPONSE_LIMIT)
             refuse_unless(response.status in (200,400,401,404,405),"UNEXPECTED_CLAIMS_RESPONSE")
-            refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE"),"INVALID_CLAIMS_RESPONSE")
+            refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE"),"INVALID_CLAIMS_RESPONSE")
             if result["status"]!="HOLD":
                 refuse_unless(result.get("repoSha")==request.get("repoSha"),"SERVER_BASE_SHA_MISMATCH")
                 action=request.get("action")
-                if action=="list":
+                if action=="dashboard":
+                    refuse_unless(result["status"]=="DASHBOARD_COMPLETE" and result.get("claimsComplete") is True and result.get("repository")==REPO_ID and isinstance(result.get("rows"),list) and len(result["rows"])<=5000 and result.get("executionAllowed") is False,"INCOMPLETE_DASHBOARD_RESPONSE")
+                elif action=="list":
                     refuse_unless(result["status"]=="CLAIMS_COMPLETE" and result.get("claimsComplete") is True and result.get("repository")==REPO_ID and isinstance(result.get("claims"),list) and len(result["claims"])<=plan.MAX_CLAIMS,"INCOMPLETE_REGISTRY_RESPONSE")
                 else:
                     expected="ACQUIRED" if action=="acquire" else "RELEASED"
@@ -385,16 +404,18 @@ def remote(url,owner,secret,request,ca=None):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release"])
+    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release","dashboard"])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
     p.add_argument("--bind",default="127.0.0.1"); p.add_argument("--port",type=int,default=8765)
     p.add_argument("--cert"); p.add_argument("--key")
     p.add_argument("--endpoint"); p.add_argument("--auth-file"); p.add_argument("--ca")
+    p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
     args=p.parse_args(argv); sys.stdout.reconfigure(encoding="utf-8")
     if args.action in ("status","check"): args.action="list"
     try:
         root=identity(args.repo,args.sha)
+        refuse_unless(args.action=="dashboard" or not (args.output or args.once or args.open or args.refresh!=15),"DASHBOARD_OPTIONS_ONLY")
         if args.action in ("init","serve","rollover"):
             refuse_unless(args.db and args.index and args.grants and not (args.endpoint or args.auth_file or args.ca),"HOST_ARGUMENTS_REQUIRED")
             registry=Claims(root,args.sha,args.db,args.index,grants(file_json(args.grants,root)))
@@ -416,11 +437,19 @@ def main(argv=None):
             refuse_unless(args.endpoint and args.auth_file and not (args.db or args.index or args.grants or args.cert or args.key or args.old_sha),"CLIENT_ARGUMENTS_REQUIRED")
             auth=file_json(args.auth_file,root); refuse_unless(set(auth)=={"owner","token"},"INVALID_CLIENT_AUTH_FILE")
             request={"schemaVersion":1,"repository":REPO_ID,"repoSha":args.sha,"action":args.action}
-            if args.action!="list":
+            if args.action not in ("list","dashboard"):
                 raw=read_json(sys.stdin.buffer.read(REQUEST_LIMIT+1))
                 refuse_unless(set(raw)==({"candidate"} if args.action=="acquire" else {"id","claimId"}),"INVALID_CLIENT_REQUEST")
                 request.update(raw)
-            result=remote(args.endpoint,owner_key(auth["owner"]),token(auth["token"]),request,outside_repo(args.ca,root,secret=True) if args.ca else None)
+            owner=owner_key(auth["owner"]); secret=token(auth["token"])
+            ca=outside_repo(args.ca,root,secret=True) if args.ca else None
+            if args.action=="dashboard":
+                import dashboard
+                auth_path=outside_repo(args.auth_file,root,secret=True)
+                output=outside_repo(args.output or str(auth_path.parent/"forge-dashboard.html"),root)
+                refuse_unless(output.parent==auth_path.parent,"DASHBOARD_OUTPUT_REQUIRES_PRIVATE_AUTH_DIRECTORY")
+                result=dashboard.view_loop(lambda:remote(args.endpoint,owner,secret,request,ca),output,refresh=args.refresh,once=args.once,open_browser=args.open)
+            else: result=remote(args.endpoint,owner,secret,request,ca)
     except plan.Refusal as exc:
         result=hold(str(exc))
     except (ValueError,TypeError,OSError,sqlite3.Error,RecursionError):

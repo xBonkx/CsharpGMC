@@ -434,7 +434,7 @@ public static class TableColumnMenu
             Initialize(retained);
         }
         private bool _initialized, _applying;
-        private long _profileGeneration;
+        private long _profileGeneration, _widthResetGeneration;
         private Preferences _prefs = new();
         private sealed record ResizeStart(Entry Entry, DataGridLength Width);
         private ResizeStart? _resizeStart;
@@ -715,6 +715,12 @@ public static class TableColumnMenu
             });
             AddLayoutCommand(menu, LayoutCommand.ResetWidths, Current, () =>
             {
+                // A DragCompleted callback is still queued until WPF lays out
+                // the new width. The newer reset must not be re-pinned by it.
+                ++_widthResetGeneration;
+                _resizeStart = null;
+                if (_summaryFit is not null) _summaryFit.Suspended = false;
+                if (_documentFit is not null) _documentFit.Suspended = false;
                 foreach (var entry in snapshot.Where(x => !x.Excluded))
                 {
                     if (!Current()) return;
@@ -837,12 +843,14 @@ public static class TableColumnMenu
         {
             var entries = _entries;
             var generation = _profileGeneration;
+            var widthResetGeneration = _widthResetGeneration;
             // Width and ActualWidth can differ until WPF finishes layout.
             grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
             {
                 // Cached grids keep their column instances across visits.
-                if (!ReferenceEquals(entries, _entries) || generation != _profileGeneration) return;
-                try { if (before is not null) SaveWidths(before); }
+                if (!ReferenceEquals(entries, _entries) || generation != _profileGeneration ||
+                    widthResetGeneration != _widthResetGeneration) return;
+                try { if (before is not null) SaveWidths(before, widthResetGeneration); }
                 finally
                 {
                     if (_resizeStart is null && _summaryFit is not null) _summaryFit.Suspended = false;
@@ -852,7 +860,7 @@ public static class TableColumnMenu
             }));
         }
 
-        private void SaveWidths(ResizeStart before)
+        private void SaveWidths(ResizeStart before, long widthResetGeneration)
         {
             var target = before.Entry.Column;
             if (!Ready() || target.Visibility != Visibility.Visible || before.Width.Equals(target.Width) ||
@@ -866,7 +874,7 @@ public static class TableColumnMenu
             if (!OwnsSummaryFit())
             {
                 ApplySavedWidth(target, width);
-                if (!ProfileStillBound(entries, generation)) return;
+                if (!ProfileStillBound(entries, generation) || widthResetGeneration != _widthResetGeneration) return;
             }
             Save(prefs =>
             {

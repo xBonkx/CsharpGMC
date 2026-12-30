@@ -5,6 +5,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
@@ -103,7 +104,7 @@ internal static class ExcelExplicitReviewUiChecks
             preview.Window.ApprovedScopedRows is null&&Field<ExcelExistingUpdatePlan.ScopedMappingChoice[]>(preview.Window,"_mappingChoices").Length==count&&
             !Field<Button>(preview.Window,"_confirm").IsEnabled&&preview.Result.Differences.All(d=>!d.Apply),"review mutated preview, triggered a write path or changed checked rows");
     }
-    private static void Review(Preview preview,Fixture fixture,ExcelExistingUpdatePlan.ScopedMappingRow row,bool yes,bool remainingOnly=false)
+    private static void Review(Preview preview,Fixture fixture,ExcelExistingUpdatePlan.ScopedMappingRow row,bool yes,bool remainingOnly=false,bool cancelFamily=false)
     {
         Window? root=null,child=null;Exception? failure=null;int stage=0,completed=0;
         uint thread=GetCurrentThreadId();
@@ -145,6 +146,12 @@ internal static class ExcelExplicitReviewUiChecks
                     if(child is null)return;
                     var selectors=Visuals<ComboBox>(child).ToArray();var accept=ButtonNamed(child,"Подтвердить комплектующие");
                     Need(selectors.Length==2&&selectors.All(c=>c.SelectedIndex==-1)&&!accept.IsEnabled,"nested review preselected child or accepted incomplete family");
+                    var cancel=ButtonNamed(child,"Отмена");
+                    Need(selectors.Select(c=>c.TabIndex).SequenceEqual([0,1])&&accept.TabIndex==2&&cancel.TabIndex==3,
+                        "component review keyboard order must follow the physical source rows, then explicit actions");
+                    Need(selectors[0].IsKeyboardFocusWithin||ReferenceEquals(FocusManager.GetFocusedElement(child),selectors[0]),
+                        "first unresolved component selector must receive initial focus");
+                    Need(cancel.IsCancel&&!cancel.IsDefault&&!accept.IsDefault,"component review must cancel on Escape and never default to mapping");
                     for(int i=0;i<2;i++)
                     {
                         Need(Text(child).Contains(SqlServerExcelExistingUpdate.ReviewSourceText(fixture.Block,family!.Rows[i].Source),StringComparison.Ordinal),"missing exact child physical source");
@@ -153,6 +160,8 @@ internal static class ExcelExplicitReviewUiChecks
                         selectors[i].SelectedIndex=choices.Single(o=>o.Text.StartsWith($"SQL ID {(i==0?23:22)} ",StringComparison.Ordinal)).Index;
                         Need(accept.IsEnabled==(i==1),"incomplete child mapping accepted or complete family refused");
                     }
+                    Need(!accept.IsDefault,"complete mapping must still require an explicit action");
+                    if(cancelFamily){stage=3;Later(()=>Click(cancel));return;}
                     stage=2;Later(()=>Click(accept));return;
                 }
                 if(stage==2 && root is not null)
@@ -230,6 +239,7 @@ internal static class ExcelExplicitReviewUiChecks
             Need(offer.Rows.Select(r=>r.Source.SourceRow).SequenceEqual([4,7])&&offer.Rows.All(r=>r.Candidates.Select(c=>c.Id).Order().SequenceEqual([11L,21L])),"unexpected detached parent candidate set");
             var nativeBefore=fixture.Native.ToArray();var sourceBefore=fixture.Source.ToArray();
             preview=Open(owner,fixture);var first=offer.Rows[0];var other=offer.Rows[1];
+            SelectRoot(preview,first.Source);Review(preview,fixture,first,yes:false,cancelFamily:true);InspectState(preview,0);
             SelectRoot(preview,first.Source);Review(preview,fixture,first,yes:false);InspectState(preview,0);
             SelectRoot(preview,first.Source);Review(preview,fixture,first,yes:true);InspectState(preview,1);
             var choice=Field<ExcelExistingUpdatePlan.ScopedMappingChoice[]>(preview.Window,"_mappingChoices").Single();
@@ -240,7 +250,7 @@ internal static class ExcelExplicitReviewUiChecks
                 fixture.Plan.Differences.All(r=>!r.Apply)&&fixture.Native.SequenceEqual(nativeBefore)&&
                 ExcelExistingUpdatePlan.Flatten([fixture.Block]).SequenceEqual(sourceBefore),"declined remaining explicit pair changed original choice, source or native image or selected write");
             preview.Window.Close();preview=null;
-            Console.WriteLine("EXCEL_EXPLICIT_REVIEW_UI_RESULT duplicate_sections_refused=true actual_root_and_nested_dialogs=true default_no=true decline_no_write=true partial_explicit_parent=21 children=23,22 other_still_explicit=true apply_disabled=true sql_connections=0");
+            Console.WriteLine("EXCEL_EXPLICIT_REVIEW_UI_RESULT duplicate_sections_refused=true actual_root_and_nested_dialogs=true component_keyboard_order=true component_cancel_no_write=true default_no=true decline_no_write=true partial_explicit_parent=21 children=23,22 other_still_explicit=true apply_disabled=true sql_connections=0");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

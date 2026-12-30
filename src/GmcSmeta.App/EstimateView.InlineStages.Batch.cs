@@ -15,10 +15,22 @@ namespace GmcSmeta.App;
 /// </summary>
 public partial class EstimateView
 {
+    private bool? _inlineStagePilotTarget;
+
+    private bool IsInlineStagePilotTarget()
+    {
+        // The EstimateView connection string is readonly. Cache only this
+        // local classification, never the mutable document's write authority.
+        if (_inlineStagePilotTarget is bool known) return known;
+        var result = new SqlConnectionStringBuilder(_sqlConnectionString).InitialCatalog
+            .StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase);
+        _inlineStagePilotTarget = result;
+        return result;
+    }
+
     private bool InlineStageParentEditable(InlineStagesSnapshot snapshot) =>
         snapshot.FullMutationProblem is null && _estimate is { Locked: false } && !_doc.StageRest &&
-        new SqlConnectionStringBuilder(_sqlConnectionString).InitialCatalog
-            .StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase);
+        IsInlineStagePilotTarget();
 
     // The writer gate is entered after dispatch has reserved its own pending
     // write. Recheck the same context without rejecting that reservation.
@@ -113,8 +125,7 @@ public partial class EstimateView
 
         var ids = SelectedStageSourceSet();
         var editable = BulkStageAllowed;
-        InlineStagesSelectionInfo.Text = !new SqlConnectionStringBuilder(_sqlConnectionString)
-            .InitialCatalog.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase)
+        InlineStagesSelectionInfo.Text = !IsInlineStagePilotTarget()
             ? "Массовое распределение пока доступно только на тестовой БД."
             : ids.Count > 0 ? $"Выделено: {ids.Count} позиций →"
                             : "Выдели позиции, группу или систему →";

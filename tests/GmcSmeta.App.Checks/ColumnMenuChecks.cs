@@ -1,6 +1,9 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
 using GmcSmeta.App;
 
 /// <summary>Exercises the production layout/menu callbacks without SQL or
@@ -231,6 +234,7 @@ internal static class ColumnMenuChecks
             Item(adapterMenu, "Вернуть ширину столбцов по умолчанию").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Require(applied == 2, "Current reset command was not executed.");
 
+            CheckPendingResizeReset(directory);
             CheckProgressPriceProfileMigration(directory);
             Console.WriteLine("Column menu profile/visibility/width/order checks passed (no SQL).");
         }
@@ -239,6 +243,85 @@ internal static class ColumnMenuChecks
             TableColumnMenu.TestProfileDirectory = null;
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
+    }
+
+    private static void CheckPendingResizeReset(string directory)
+    {
+        const string key="pending-width-reset";
+        var path=Path.Combine(directory,key+".json");
+        string[] order=["name#0","note#0","cost#0"];
+        File.WriteAllText(path,System.Text.Json.JsonSerializer.Serialize(new
+            {Widths=new Dictionary<string,double>{["cost#0"]=160},Order=order,Hidden=new[]{"note#0"}}));
+        var grid=new DataGrid {AutoGenerateColumns=false,CanUserAddRows=false,CanUserResizeColumns=true,
+            ItemsSource=new[]{new { Name="A", Cost="10", Note="B" }}};
+        var name=new DataGridTextColumn {Header="Name",SortMemberPath="name",Width=130,Binding=new System.Windows.Data.Binding("Name")};
+        var cost=new DataGridTextColumn {Header="Cost",SortMemberPath="cost",Width=100,Binding=new System.Windows.Data.Binding("Cost")};
+        var note=new DataGridTextColumn {Header="Note",SortMemberPath="note",Width=100,Binding=new System.Windows.Data.Binding("Note")};
+        grid.Columns.Add(name);grid.Columns.Add(cost);grid.Columns.Add(note);
+        TableColumnMenu.RefreshDynamic(grid,key,ownHeaderMenu:true);
+        var host=new Window {Content=grid,Width=480,Height=240,ShowInTaskbar=false,ShowActivated=false};
+        void Drain()
+        {
+            host.UpdateLayout();
+            grid.Dispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+            host.UpdateLayout();
+        }
+        IEnumerable<T> Descendants<T>(DependencyObject root) where T:DependencyObject
+        {
+            if(root is T match)yield return match;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                foreach(var child in Descendants<T>(VisualTreeHelper.GetChild(root,i)))yield return child;
+        }
+        (Dictionary<string,double> Widths,string[] Order,string[] Hidden) Read()
+        {
+            using var json=System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            var root=json.RootElement;
+            return (root.GetProperty("Widths").EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value.GetDouble()),
+                root.GetProperty("Order").EnumerateArray().Select(p=>p.GetString()!).ToArray(),
+                root.GetProperty("Hidden").EnumerateArray().Select(p=>p.GetString()!).ToArray());
+        }
+        void AssertIndependentFields()
+        {
+            var saved=Read();
+            Require(saved.Order.SequenceEqual(order)&&saved.Hidden.SequenceEqual(new[]{"note#0"})&&
+                note.Visibility==Visibility.Collapsed&&cost.DisplayIndex==2,
+                "Width reset or resize unexpectedly changed the independent order/visibility profile.");
+        }
+        double CompleteDragWithoutDraining(double delta)
+        {
+            var header=Descendants<DataGridColumnHeader>(grid).Single(h=>ReferenceEquals(h.Column,cost));
+            header.ApplyTemplate();
+            var thumb=Descendants<Thumb>(header).Single(t=>t.Name=="PART_RightHeaderGripper");
+            var before=cost.ActualWidth;
+            thumb.RaiseEvent(new DragStartedEventArgs(0,0){RoutedEvent=Thumb.DragStartedEvent});
+            thumb.RaiseEvent(new DragDeltaEventArgs(delta,0){RoutedEvent=Thumb.DragDeltaEvent});
+            host.UpdateLayout();
+            var gripped=cost.ActualWidth;
+            Require(gripped>before+2,"Real Cost header drag did not change width before reset.");
+            thumb.RaiseEvent(new DragCompletedEventArgs(delta,0,false){RoutedEvent=Thumb.DragCompletedEvent});
+            return gripped;
+        }
+        try
+        {
+            host.Show();Drain();
+            Require(cost.Width.Value==160&&Read().Widths["cost#0"]==160,"Prior manual width was not restored.");
+            CompleteDragWithoutDraining(30);
+            Require(Read().Widths["cost#0"]==160,"Delayed resize saved before its dispatcher layout callback.");
+            var reset=Menu(grid).Items.OfType<MenuItem>().Single(i=>i.Header?.ToString()=="Вернуть ширину столбцов по умолчанию");
+            reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Require(Read().Widths.Count==0,"Reset did not clear the manual profile before queued resize.");
+            Drain();
+            Require(Read().Widths.Count==0,"Pre-reset queued resize re-pinned a cleared manual width.");
+            AssertIndependentFields();
+            var current=CompleteDragWithoutDraining(35);
+            Drain();
+            var widths=Read().Widths;
+            Require(widths.Count==1&&widths.TryGetValue("cost#0",out var saved)&&Math.Abs(saved-current)<=1,
+                "A fresh resize after reset did not persist its exact gripper width.");
+            AssertIndependentFields();
+            Console.WriteLine("PASS routed real column resize/reset: old queued save suppressed, fresh resize persists, order/visibility intact (no SQL).");
+        }
+        finally { host.Close(); }
     }
 
     private static void CheckProgressPriceProfileMigration(string directory)

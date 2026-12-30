@@ -19,23 +19,42 @@ public partial class MainWindow
     private bool ArchiveObjectHasPendingEditors(int objectId) =>
         _docs.Any(d => d.ObjectId == objectId && !CanStartDocumentMutation(d));
 
+    // Stable menu advertisement is independent of transient activity. Check
+    // the precise current object at invocation and through pre-queue
+    // awaits/modals. These checks must not reject their own _objectArchiveBusy flag.
+    private bool ObjectArchiveMutationReady(ObjectRow obj) =>
+        !_objectCardTransitionPending && _objects.Any(o => Equals(o, obj)) &&
+        _ownedPageRenameDraft is null && !_objectHeaderBusy && _objectHeaderPending is null &&
+        !ArchiveSharesBusyShell() && !_kpArchiveBusy && _kpArchivePending is null &&
+        !ArchiveObjectHasPendingEditors(obj.Id);
+
+    private bool CanBeginOwnedObjectArchive(ObjectRow obj) => CanOfferOwnedObjectArchive(obj) &&
+        _sqlConnectionString is not null && ScopedShellCursor is not null && ObjectArchiveMutationReady(obj);
+
+    private void ReportObjectArchiveAdmissionRefusal()
+    {
+        if (_startupClosed) return;
+        StatusText.Text = _ownedPageRenameDraft is not null
+            ? "Завершите или отмените переименование объекта перед изменением архива."
+            : "Объект изменился или выполняется другая операция. Повторите после её завершения.";
+    }
+
     private async Task RunOwnedObjectArchiveAsync(ObjectRow shown, bool changeYear)
     {
-        if (!CanOfferOwnedObjectArchive(shown) || ScopedShellNonce is not { } nonce ||
-            _sqlConnectionString is not { } connection || _objectHeaderBusy || _objectHeaderPending is not null ||
-            ArchiveSharesBusyShell() || _kpArchiveBusy || _kpArchivePending is not null ||
-            ArchiveObjectHasPendingEditors(shown.Id)) return;
+        if (!CanBeginOwnedObjectArchive(shown) || ScopedShellNonce is not { } nonce ||
+            _sqlConnectionString is not { } connection || changeYear && !shown.Archived)
+        {
+            ReportObjectArchiveAdmissionRefusal();
+            return;
+        }
         var generation = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
         var page = PageHost.Content;
         var mode = CurrentMode;
         bool Current() => !_startupClosed && nonce == ScopedShellNonce && connection == _sqlConnectionString &&
             generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
-            ReferenceEquals(PageHost.Content, page) && mode == CurrentMode && !_objectCardTransitionPending &&
-            _objects.Any(o => Equals(o, shown)) && !_objectHeaderBusy && _objectHeaderPending is null &&
-            !ArchiveSharesBusyShell() && !_kpArchiveBusy && _kpArchivePending is null &&
-            !ArchiveObjectHasPendingEditors(shown.Id);
-        if (!Current()) return;
+            ReferenceEquals(PageHost.Content, page) && mode == CurrentMode && ObjectArchiveMutationReady(shown);
+        if (!Current()) { ReportObjectArchiveAdmissionRefusal(); return; }
 
         if (!_objectArchiveCloseGuard)
         {
@@ -54,7 +73,11 @@ public partial class MainWindow
         try
         {
             var basis = await ArchiveCommand.CaptureAsync(connection, nonce, RequireScopedShellCursor(), shown);
-            if (!Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
+            if (!Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+            {
+                ReportObjectArchiveAdmissionRefusal();
+                return;
+            }
             var action = shown.Archived ? ArchiveCommand.Action.Restore : ArchiveCommand.Action.Archive;
             int? year = null;
             if (changeYear)

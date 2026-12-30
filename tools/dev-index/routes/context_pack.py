@@ -36,9 +36,26 @@ def cell_id(value):
 
 
 def cell_list(line):
-    if not line.startswith("|"):
+    """Split tracked table cells, preserving escaped and balanced inline-code pipes."""
+    if not (line.startswith("|") and line.endswith("|")):
         return []
-    return [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+    cells=[]; start=1; i=1
+    while i<len(line):
+        if line[i]=="`":
+            end=i+1
+            while end<len(line) and line[end]=="`": end+=1
+            delimiter=line[i:end]
+            close=re.search(r"(?<!`)"+re.escape(delimiter)+r"(?!`)",line[end:])
+            if close:
+                i=end+close.end(); continue
+            i=end; continue  # unmatched code marker is ordinary text
+        if line[i]=="|":
+            previous=i-1
+            while previous>=0 and line[previous]=="\\": previous-=1
+            if (i-1-previous)%2==0:
+                cells.append(line[start:i].strip());start=i+1
+        i+=1
+    return cells
 
 
 def excerpt(value, max_chars=500):

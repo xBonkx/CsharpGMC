@@ -30,6 +30,7 @@ DESCRIPTIONS = {
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
     "audit_arch": "Review resolved contacts of changed files to shared queue, writer, receipt and Undo safeguards using the existing graph. Review candidates, not architectural acceptance.",
+    "todo_inventory":"Summarize pinned project TODO inventory by source/role, exact identity and unresolved coverage; no total across parent/child, no graph, claims, execution or file writes. Full JSON via gmc inventory CLI.",
     "todo_queue": "Discover committed product TODO development/acceptance candidates (including ungrouped review candidates), or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
     "todo_card": "Read exact committed TODO status, criterion, residual and evidence pointers without Roslyn. Supply one task_id or 1–5 distinct task_ids (shared pinned read); scenarios=true adds registered pointers and resolves exact scenario aliases to their canonical TODO. Use context_pack for semantic routes.",
     "query_batch": "Run up to six read-only graph queries with actual preflight/postflight; compact=true returns shared identity once.",
@@ -46,7 +47,7 @@ TASK_LIMIT = {"type": "integer", "minimum": 1, "maximum": 30, "default": 20}
 MAX_BATCH_ITEMS = 6
 MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
-GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card"}
+GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card", "todo_inventory"}
 STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected","audit_arch"}
 BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence"} | STANDALONE_TOOLS)
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
@@ -70,6 +71,8 @@ def tool_spec(name):
                                   "items":{"type":"string","minLength":1,"maxLength":160}},
                       "scenarios":{"type":"boolean","default":False},
                       "limit": {"type":"integer","minimum":1,"maximum":30,"default":8}}, []
+    elif name == "todo_inventory":
+        props, req = {"limit":{"type":"integer","minimum":1,"maximum":30,"default":12}}, []
     elif name == "todo_queue":
         props, req = {"scope":{"type":"string","minLength":1,"maxLength":7,"enum":["product","forge"],"default":"product"},
                       "mode":{"type":"string","minLength":1,"maxLength":11,
@@ -320,6 +323,8 @@ def execute(store, name, args, check=lambda: None):
             result = route_bridge.invoke_doc_audit(store.repo, args.get("limit", 20),args.get("scenarios",False))
         elif name == "scenario_refs":
             result = route_bridge.invoke_scenario_refs(store.repo, args["task_id"], args.get("limit", 8))
+        elif name == "todo_inventory":
+            result = route_bridge.invoke_todo_inventory(store.repo,args.get("limit",12))
         elif name == "todo_queue":
             result = route_bridge.invoke_todo_queue(store.repo,{k:v for k,v in args.items() if k!="workspace"})
         elif name == "todo_card":

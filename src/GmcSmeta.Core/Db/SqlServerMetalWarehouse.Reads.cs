@@ -207,7 +207,7 @@ SELECT l.id,l.material_id,m.material,l.supplier,l.invoice,l.area_milli,l.pieces,
   l.created_utc
 FROM dbo.gmc_metal_lots l
 JOIN dbo.gmc_metal_materials m ON m.id=l.material_id
-LEFT JOIN dbo.gmc_metal_movements e ON e.lot_id=l.id
+LEFT JOIN dbo.gmc_metal_movements e ON e.lot_id=l.id AND e.kind IN (N'Оплата партии',N'Получение партии')
 GROUP BY l.id,l.material_id,m.material,l.supplier,l.invoice,l.area_milli,l.pieces,l.created_utc
 ORDER BY l.created_utc DESC,l.id DESC
 """, conn, tx))

@@ -44,7 +44,7 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         var method = code[start..end];
         Assert.Contains("var loaded = await Task.Run", method);
         var scoped = method.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
-        Assert.True(scoped >= 0 && scoped < method.IndexOf("SqlServerDatabase.Open(connection)", StringComparison.Ordinal));
+        Assert.True(scoped >= 0 && scoped < method.IndexOf("SqlServerDatabase.OpenAsync(connection, token)", StringComparison.Ordinal));
         Assert.Contains("Workspace.ReadScopedObjectNavigation", method);
         var cursorGuard = method.IndexOf("SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, stageCursor)", StringComparison.Ordinal);
         Assert.True(cursorGuard > scoped && cursorGuard < method.IndexOf("Workspace.ReadScopedObjectNavigation", StringComparison.Ordinal));
@@ -54,7 +54,7 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.Contains("PublishScopedObjectRows(owned)", method);
         Assert.Contains("OpenScopedEstimate(target, connection, nonce, rebuildTree: true)", method);
         Assert.Contains("source.ScopedNonce == nonce", method);
-        Assert.Contains("SqlServerDatabase.Revision(conn) != expectedRevision", method);
+        Assert.Contains("await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false) != expectedRevision", method);
         Assert.Contains("if (!Current()) return;", method);
         Assert.Contains("d.StageOf == fullId", method);
         Assert.Contains("d.StageRest == isRest", method);
@@ -63,6 +63,33 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.DoesNotContain("ReloadAndSelect(objectId);", method);
         Assert.True(method.IndexOf("ApplyNavigationData", StringComparison.Ordinal) <
             method.IndexOf("OpenEstimate(stageId);", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SupersededStageNavigationCancelsOnlyItsOwnReadAndKeepsTheNewestPublicationFence()
+    {
+        var code = Read("GmcSmeta.App", "MainWindow.SqlServer.cs");
+        var route = code.Split("internal async void NavigateToStageEstimate(")[1]
+            .Split("private void EditSqlServerContractProperties(")[0];
+        Assert.Contains("if (_startupClosed || !_ready || _serverConn is null", route);
+        var preflight = route.IndexOf("!source.CanOpenOwnedFiles(connection, nonce))) return;", StringComparison.Ordinal);
+        var request = route.IndexOf("var request = ++_stageNavigationRequest;", StringComparison.Ordinal);
+        var register = route.IndexOf("_stageNavigationCancellation = cancellation;", StringComparison.Ordinal);
+        var cancel = route.IndexOf("previous?.Cancel();", StringComparison.Ordinal);
+        var owned = route.IndexOf("await SqlFeedSnapshot.RunOwnedSchema32Async", StringComparison.Ordinal);
+        Assert.True(preflight >= 0 && request > preflight && register > request && cancel > register && owned > cancel);
+        Assert.Contains("using var cancellation = new CancellationTokenSource();", route);
+        Assert.Contains("var token = cancellation.Token;", route);
+        Assert.Contains("bool Current() => !token.IsCancellationRequested", route);
+        Assert.Contains("request == _stageNavigationRequest", route);
+        Assert.Contains("navigation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration", route);
+        Assert.Matches(@"Workspace\.ReadScopedObjectNavigation\(conn, tx, objectId, stageId, cursor, ct\);\s*\}, token\);\s*if \(!Current\(\)\) return;", route);
+        Assert.Contains("await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false)", route);
+        Assert.Contains("Workspace.ReadConsistentNavigation(conn, token)", route);
+        Assert.Matches(@"return data;\s*\}, token\);\s*if \(!Current\(\)\) return;", route);
+        Assert.Contains("catch (OperationCanceledException) when (token.IsCancellationRequested)", route);
+        Assert.Matches(@"catch \(Exception ex\)\s*\{\s*if \(!Current\(\)\) return;\s*LogError\(ex\);", route);
+        Assert.Contains("if (ReferenceEquals(_stageNavigationCancellation, cancellation)) _stageNavigationCancellation = null;", route);
     }
 
     [Fact]
@@ -92,9 +119,9 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.True(end > start);
         var route = code[start..end];
         var legacy = route[route.IndexOf("var loaded = await Task.Run", StringComparison.Ordinal)..];
-        var revisionCheck = "SqlServerDatabase.Revision(conn) != expectedRevision";
+        var revisionCheck = "await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false) != expectedRevision";
         var first = legacy.IndexOf(revisionCheck, StringComparison.Ordinal);
-        var read = legacy.IndexOf("Workspace.ReadConsistentNavigation(conn)", StringComparison.Ordinal);
+        var read = legacy.IndexOf("Workspace.ReadConsistentNavigation(conn, token)", StringComparison.Ordinal);
         var last = legacy.LastIndexOf(revisionCheck, StringComparison.Ordinal);
         Assert.True(first >= 0 && read > first && last > read);
         Assert.Contains("if (!Current()) return;", legacy);
