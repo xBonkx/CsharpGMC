@@ -41,14 +41,11 @@ public static class SqlServerHistory
         {
             token.ThrowIfCancellationRequested();
             var before = Revision();
-            var scope = ContractScope(conn, id, token);
-            var entries = scope is null
-                ? Array.Empty<HistoryEntry>()
-                : List(conn, id, limit, token);
+            var snapshot = ReadDocumentProjection(conn, null, id, null, limit, token);
             var after = Revision();
             token.ThrowIfCancellationRequested();
             if (!string.IsNullOrWhiteSpace(before) && before == after)
-                return new HistorySnapshot(scope, entries);
+                return snapshot;
         }
         throw new InvalidOperationException("Документ изменился при чтении истории. Откройте её повторно.");
     }
@@ -90,19 +87,27 @@ public static class SqlServerHistory
         "SELECT c.kind,c.number,c.[date],c.name,o.name FROM dbo.contracts c " +
         "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@contractId";
 
-    private static HistorySnapshot ReadDocumentProjection(SqlConnection conn, SqlTransaction tx,
-        long contractId, long expectedObjectId, int limit, CancellationToken token)
+    private static HistorySnapshot ReadDocumentProjection(SqlConnection conn, SqlTransaction? tx,
+        long contractId, long? expectedObjectId, int limit, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        // The heading and log belong to the same Snapshot. Skip the log for
-        // a missing document, as in the original two-command route, or
-        // a moved document whose new parent does not match the modal owner.
-        using var cmd = new SqlCommand(ScopeSql + " AND c.object_id=@expectedObjectId; IF @@ROWCOUNT = 0 RETURN; " + ListSql,
+        // The owned route keeps its Snapshot transaction; the legacy route
+        // still checks the revision before/after this batch. Both skip the
+        // journal for a missing heading (or a mismatched owned modal parent).
+        var ownerFilter = expectedObjectId.HasValue ? " AND c.object_id=@expectedObjectId" : "";
+        using var cmd = new SqlCommand(ScopeSql + ownerFilter + "; IF @@ROWCOUNT = 0 RETURN; " + ListSql,
             conn, tx) { CommandTimeout = 20 };
         AddListParameters(cmd, contractId, limit);
-        cmd.Parameters.Add("@expectedObjectId", SqlDbType.BigInt).Value = expectedObjectId;
+        if (expectedObjectId is long ownerId)
+            cmd.Parameters.Add("@expectedObjectId", SqlDbType.BigInt).Value = ownerId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadDocumentProjectionRows(reader, token);
+    }
+
+    internal static HistorySnapshot ReadDocumentProjectionRows(DbDataReader reader, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var scope = reader.Read() ? ReadScope(reader) : null;
         token.ThrowIfCancellationRequested();
         IReadOnlyList<HistoryEntry> entries = Array.Empty<HistoryEntry>();
