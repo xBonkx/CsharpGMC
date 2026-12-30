@@ -134,7 +134,7 @@ public partial class EstimateView
         using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"root_sale_section_paint"))
         {
             var updates=new List<(EditableEstimateRow Row,decimal Amount)>();
-            foreach(var id in projection.AffectedSections(_rootSalePublished).Distinct())
+            foreach(var id in projection.DistinctAffectedSections(_rootSalePublished))
             {
                 if(!projection.TrySection(id,out var original,out var next)||
                     index.FindSection(id) is not {} row||!ReferenceEquals(row.Source,original)) return false;

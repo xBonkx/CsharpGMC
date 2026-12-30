@@ -5,8 +5,71 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class EstimateRootSalePreviewTests
+public sealed class EstimateRootSalePreviewTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Fact]
+    public void DistinctPublicationMatchesEverySuffixIncludingDuplicatesParentsAndEmpty()
+    {
+        var projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(
+            EstimateDeletePreview.RootSaleProjection.Capture(Source(true,"sum"),default));
+
+        void CheckSuffixes()
+        {
+            for(int after=0;after<=projection.Applied+1;after++)
+                Assert.Equal(projection.AffectedSections(after).Distinct().ToArray(),
+                    projection.DistinctAffectedSections(after).ToArray());
+            Assert.Throws<ArgumentOutOfRangeException>(()=>projection.AffectedSections(-1).Distinct().ToArray());
+            Assert.Throws<ArgumentOutOfRangeException>(()=>projection.DistinctAffectedSections(-1).ToArray());
+        }
+
+        CheckSuffixes(); // empty immutable history
+        projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(projection.Append(new(2,"price","7.255")));
+        CheckSuffixes();
+        Assert.Equal(new[]{8,7},projection.DistinctAffectedSections(0));
+
+        projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(projection.Append(new(1,"price","3.005")));
+        CheckSuffixes();
+        Assert.Equal(new[]{7},projection.DistinctAffectedSections(1)); // no parent
+
+        projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(projection.Append(new(2,"qty","4.125")));
+        CheckSuffixes();
+        projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(projection.Append(new(4,"price","6.125")));
+        CheckSuffixes();
+        Assert.Equal(new[]{8,7,9},projection.DistinctAffectedSections(0));
+        Assert.Equal(new[]{7,8,9},projection.DistinctAffectedSections(1)); // first occurrence order
+        Assert.Equal(new[]{9},projection.DistinctAffectedSections(3));
+        Assert.Empty(projection.DistinctAffectedSections(4));
+    }
+
+    [Theory]
+    [InlineData(1,7)]
+    [InlineData(2,15)]
+    public void SingleSuffixPublicationAllocatesLessThanDistinct(int id,int expectedSum)
+    {
+        var initial=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(
+            EstimateDeletePreview.RootSaleProjection.Capture(Source(true,"sum"),default));
+        var projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(initial.Append(new(id,"price","7.255")));
+        const int repeats=2000;
+        static (long Bytes,int Sum) Measure(EstimateDeletePreview.RootSaleProjection p,bool baseline,int count)
+        {
+            int sum=0;
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            for(int i=0;i<count;i++)
+                foreach(var section in baseline?p.AffectedSections(0).Distinct():p.DistinctAffectedSections(0))
+                    sum+=section;
+            return (GC.GetAllocatedBytesForCurrentThread()-start,sum);
+        }
+        // Warm both exact enumeration paths before the synchronous allocation measurement.
+        _=Measure(projection,true,1000);
+        _=Measure(projection,false,1000);
+        var before=Measure(projection,true,repeats);
+        var after=Measure(projection,false,repeats);
+        Assert.Equal(expectedSum*repeats,before.Sum);
+        Assert.Equal(before.Sum,after.Sum);
+        output.WriteLine($"section IDs per publication: {(id==1?1:2)}, {repeats} repetitions, allocation {before.Bytes} -> {after.Bytes} bytes");
+        Assert.True(after.Bytes<before.Bytes,$"Expected less allocation: {before.Bytes} -> {after.Bytes} bytes.");
+    }
+
     private static EstimateDocument Source(bool roundRows,string mode,decimal tiny=0m)
     {
         using var table=new DataTable();

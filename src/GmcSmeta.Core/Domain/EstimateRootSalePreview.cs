@@ -192,6 +192,12 @@ public static partial class EstimateDeletePreview
             }
         }
 
+        // CaptureCore certifies a known, non-self section parent. A single
+        // new edit therefore has at most two already-distinct affected IDs.
+        // Keep the original lazy deduplication for every other suffix.
+        internal IEnumerable<int> DistinctAffectedSections(int after) =>
+            after>=0&&after==affected.Count-1?AffectedSections(after):AffectedSections(after).Distinct();
+
         internal bool TryPosition(int id,out EstimateRow original,out EstimateRow current)
         {
             original=current=null!;
