@@ -20,8 +20,8 @@ internal static class RuntimeProcurementFirstReceiptChecks
     private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool Partial,bool Next=false);
     private static readonly Fixture Full=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q","2359e7b407d544e3b281d1bc13f54307",Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353"),Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57"),false);
     private static readonly Fixture Partial=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812ac","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228AC","173516d4b0ee45749c6eb63e52cd9843",Guid.Parse("4b6fa724-39f3-406c-b3cc-313eada4b236"),Guid.Parse("336972d9-e4fb-4b5b-a41b-ee08e6d523eb"),true);
-    private const string NextRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2";
-    private const string NextDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V2";
+    private const string NextRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2d";
+    private const string NextDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V2D";
     private static Fixture ReadNextBinding(string manifest)
     {
         Need(Path.GetFullPath(manifest)==Path.Combine(NextRoot,"approved-target.json"),"next receipt fixture path mismatch");
@@ -56,6 +56,33 @@ internal static class RuntimeProcurementFirstReceiptChecks
     {Program.PumpUntil(()=>task.IsCompleted,label);return task.GetAwaiter().GetResult();}
     private static void Click(Button b)
     {Need(b.IsEnabled&&b.IsVisible&&b.IsLoaded,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));}
+
+    private static void CloseForReopen(ProcurementWindow window,ProcurementPane pane,Func<bool> ready,string label)
+    {
+        // IsLoaded can remain true on a closed FrameworkElement until the
+        // deferred unload. Require the actual Closed event and removal from
+        // the live application, not an unloading implementation detail.
+        Program.PumpUntil(()=>ready()&&!pane.HasCacheActivity&&!Member<bool>(pane,"_openingScopedReceipt"),label+" settled UI");
+        var closed=false;
+        EventHandler onClosed=(_,_)=>closed=true;
+        window.Closed+=onClosed;
+        try
+        {
+            window.Close();
+            try
+            {
+                Program.PumpUntil(()=>closed&&!window.IsVisible&&
+                    !Application.Current.Windows.Cast<Window>().Any(w=>ReferenceEquals(w,window)),label+" actual Closed");
+            }
+            catch(TimeoutException)
+            {
+                Console.Error.WriteLine($"OWNED_FIRST_RECEIPT close refused: closed={closed} visible={window.IsVisible} loaded={window.IsLoaded}"+
+                    $" pending={pane.HasPendingScopedBuyOutcome} cache={pane.HasCacheActivity}; no close or write retry.");
+                throw;
+            }
+        }
+        finally { window.Closed-=onClosed; }
+    }
 
     private static string ExactConnection(string manifest)
     {
@@ -361,7 +388,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
             if(FixtureForRun.Next)
             {
                 var nextFloor=Basis().Cursor;var ownerA=session;
-                window.Close();Need(!window.IsLoaded,"original window failed to close");
+                CloseForReopen(window,pane,Ready,"A after durable first receipt");
                 window=Open(nextFloor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
                 Program.PumpUntil(Ready,"reopened independent second procurement session");
                 session=Member<Guid>(pane,"_scopedBuySession");status=Named<Button>(pane,"ProcurementStatusButton");
@@ -440,7 +467,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 var final=VerifyState(5,6.25m,redone);
                 var finalUndo=VerifyReceipt(cs,Deployment,session,History(false)[0]!,final,true,next:true);
                 Need(finalUndo.MovementId==ownRedo.MovementId,"B final Undo targeted the wrong movement");
-                nextFloor=Basis().Cursor;window.Close();Need(!window.IsLoaded,"B window failed to close");
+                nextFloor=Basis().Cursor;CloseForReopen(window,pane,Ready,"B after own final undo");
                 window=Open(nextFloor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
                 Program.PumpUntil(Ready,"reopen exact preserved A after all B writes");
                 VerifyState(5,6.25m,final);
