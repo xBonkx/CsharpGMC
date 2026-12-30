@@ -118,6 +118,27 @@ class PackTest(unittest.TestCase):
             self.assertEqual(alias["task"]["id"],"R33")
             self.assertNotIn("scenarioReferences",self.pack("R3"))
 
+    def test_canonical_task_discovers_variants_without_choosing_runner(self):
+        module,catalog=self.reference_fixture()
+        first=dict(catalog["scenarios"][0],aliases=["A777"])
+        second=dict(first,variantId="R33.alternative",aliases=["A778"],feature="Alternative")
+        choices=module.validate_catalog({"schemaVersion":1,"scenarios":[first,second]})
+        with patch.object(module,"load_catalog",return_value=choices),patch.object(module,"resolve_references",wraps=module.resolve_references) as resolver:
+            result=self.pack("R33")
+            limited=self.pack("R33",1)
+            self.assertEqual(resolver.call_count,0)
+        refs=result["scenarioReferences"]
+        self.assertEqual(refs["status"],"VARIANTS_AVAILABLE")
+        self.assertEqual(refs["candidateCount"],2)
+        self.assertEqual([x["variantId"] for x in refs["variants"]],["R33.variant","R33.alternative"])
+        self.assertFalse(refs["currentPass"])
+        self.assertFalse(refs["executionAllowed"])
+        self.assertNotIn("runnerFlag",refs)
+        self.assertTrue(limited["scenarioReferences"]["variantCandidatesTruncated"])
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(len(limited["scenarioReferences"]["variants"]),1)
+        self.assertEqual(module.select(choices,"R33"),[])
+
     def test_removed_active_task_historical_pointer_not_current_status(self):
         module,catalog=self.reference_fixture()
         with patch.object(module,"load_catalog",return_value=catalog):

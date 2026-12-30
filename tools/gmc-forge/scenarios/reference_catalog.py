@@ -119,6 +119,12 @@ def select(catalog, value):
     return [r for r in catalog["scenarios"] if query in {key(r["variantId"]),*(key(a) for a in r["aliases"])}]
 
 
+def for_context(catalog, value):
+    """Exact canonical task lookup; discovery only, never pick a runner by parent ID."""
+    query=key(value)
+    return [r for r in catalog["scenarios"] if key(r["contextId"])==query]
+
+
 class Pinned:
     def __init__(self, path):
         self.root=Path(path).resolve(strict=True)
