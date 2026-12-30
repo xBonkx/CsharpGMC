@@ -227,6 +227,14 @@ class TranslationTests(unittest.TestCase):
             run.assert_called_once_with([sys.executable, "-B", str(gmc.DISPATCH_CLI), "--repo", "R"],
                                         shell=False, check=False)
 
+    def test_claims_delegation_requires_explicit_child_parser(self):
+        opts=["acquire","--repo","R path","--sha","a"*40,"--auth-file","outside.json","--endpoint","https://forge.invalid"]
+        self.assert_launch(["claims",*opts],gmc.CLAIMS_CLI,opts)
+        with patch.object(gmc,"_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                gmc.main(["--repo","R","claims"])
+            launch.assert_not_called()
+
     def test_index_manager_explicit_action_and_reviewed_args_only(self):
         opts = ["--repo", "R path", "--cache-home", "C path", "--candidate-index", "I path", "--mcp-snippet"]
         for action in ("status", "ensure"):

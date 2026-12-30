@@ -1,0 +1,106 @@
+# Forge: один реестр claims для двух ПК в LAN
+
+`gmc claims` — резервирование задачи, не запуск агента, не приёмка и не SQL ГМЦ-Сметы. Два координатора могут строить планы параллельно, но начинать изменение исходников только после `ACQUIRED` от одного сервера. `PROPOSALS_ONLY` от dispatch-plan недостаточно.
+
+## 1. Один выделенный host (Windows)
+
+- Выберите один ПК, доступный обоим координаторам. На нём отдельный checkout `xBonkx/CsharpGMC` в точном согласованном SHA и существующий проверенный Roslyn index этого checkout. У каждого ПК свой checkout того же SHA. Не менять HEAD серверного checkout, пока реестр активен.
+- `https://192.168.1.50:8765` ниже — условный адрес: подставьте IP выбранного ПК (или доверенное DNS-имя). Для LAN нужен HTTPS с сертификатом, в SAN которого указан этот IP/имя, и доверенный CA на обоих ПК. Не отключать проверку сертификата. Закрытый ключ только на host; CA-сертификат можно передать второму ПК. Привязка по умолчанию `127.0.0.1`; внешний bind только с TLS.
+- SQLite храните на локальном фиксированном диске host, вне checkout, не SMB/сетевой шаре. Каталог DB, credentials и TLS ключа должен быть закрыт ACL для посторонних. Не храните/не пересылайте секреты через Git, чат, логи или параметры команд. Разрешите входящий порт только для адресов своих двух ПК/частной сети в Windows Firewall; не делайте интернет port-forward. Эти настройки администратор делает осознанно; Forge их не меняет.
+
+PowerShell на host (подставьте пути к checkout и существующему индексу):
+
+```powershell
+$repo = 'C:\work\GMCForgeHost'
+$index = 'C:\ForgeCache\host\index.json'
+$sha = (git -C $repo rev-parse HEAD).Trim()
+$claimsHome = Join-Path $env:LOCALAPPDATA 'GMCForgeClaims'
+# Создайте закрытый локальный каталог заранее, с ACL только для владельца host.
+$forge = Join-Path $repo 'tools\gmc-forge\gmc.py'
+$db = Join-Path $claimsHome 'claims.sqlite'
+$grants = Join-Path $claimsHome 'grants.json'
+```
+
+Сгенерируйте отдельные owner-credentials на host **один раз**, без вывода токенов. Пример двух координаторов (берутся только согласованные domains из `functional`, `legacy`, `optimization`, `forge`, `acceptance`; можно разделить их иначе):
+
+```powershell
+@'
+import json,secrets,sys
+from pathlib import Path
+home=Path(sys.argv[1])
+owners={"pc1":["functional","legacy","optimization","forge","acceptance"],
+        "pc2":["functional","legacy","optimization","forge","acceptance"]}
+rows={k:{"token":secrets.token_urlsafe(32),"domains":v} for k,v in owners.items()}
+with (home/"grants.json").open("x",encoding="utf-8") as f:
+    json.dump({"owners":rows},f)
+for k,v in rows.items():
+    with (home/f"{k}-auth.json").open("x",encoding="utf-8") as f:
+        json.dump({"owner":k,"token":v["token"]},f)
+'@ | python -B - $claimsHome
+```
+
+Передайте каждому координатору **только его** `pcN-auth.json` защищённым способом и закройте ACL на его ПК. `grants.json` (все токены) не передавать. Если файлы уже созданы, не запускать генерацию повторно и не перезаписывать их.
+
+```powershell
+python -B $forge claims init --repo $repo --sha $sha --db $db --index $index --grants $grants
+# Только после подготовки TLS, ACL и ограниченного firewall:
+python -B $forge claims serve --repo $repo --sha $sha --db $db --index $index --grants $grants --bind 192.168.1.50 --port 8765 --cert "$claimsHome\server-cert.pem" --key "$claimsHome\server-key.pem"
+```
+
+Для локального испытания вместо LAN bind/сертификатов используйте только `--bind 127.0.0.1 --port 8765`; endpoint тогда `http://127.0.0.1:8765`. Не запускайте второй сервер с отдельной копией реестра. Долгоживущий процесс — явное внешнее развёртывание (например, администратор запускает службой); CLI не ставит службу сам.
+
+## 2. Оба координатора (каждый на своём ПК)
+
+SHA **точно** SHA host, origin идентифицирует `xBonkx/CsharpGMC`. Сначала check/status/list (одна операция, не меняет claims):
+
+```powershell
+$repo = 'C:\work\CsharpGMC-PC2'
+$sha = 'FULL_SHA_FROM_HOST'
+$forge = Join-Path $repo 'tools\gmc-forge\gmc.py'
+$endpoint = 'https://192.168.1.50:8765'
+$auth = Join-Path $env:LOCALAPPDATA 'GMCForgeClaims\pc2-auth.json'
+$ca = Join-Path $env:LOCALAPPDATA 'GMCForgeClaims\ca.pem'
+$common = @('--repo',$repo,'--sha',$sha,'--endpoint',$endpoint,'--auth-file',$auth,'--ca',$ca)
+python -B $forge claims check @common
+```
+
+Нужен ответ `CLAIMS_COMPLETE`, `claimsComplete=true`, правильные `repository` и `repoSha`. Для локального HTTP без TLS уберите `--ca` и используйте только loopback endpoint. `list` — авторитетный текущий набор; его `claims` можно использовать в существующем `dispatch-plan` snapshot с `source`, `createdAt/expiresAt` (UTC, до 30 минут), `claimsComplete=true` и корректным `optimizationState`. Не подменять отсутствие сервера пустым списком. `dispatch-plan` не закрепляет задачу.
+
+До начала работы: найдите TODO и его точные критерий/файлы/символы, идентифицируйте всех известных прямых потребителей; подготовьте одну полную candidate-карточку **из исходного scope к предложению**, не обрезанный `proposed` ответ. `owner` = владелец auth-file, `authorization=confirmed` только в пределах согласованной работы. Пример формы (ID/файлы/символы иллюстративные, действительные должен доказать Forge):
+
+```json
+{"candidate":{"id":"BUG-123","domain":"functional","owner":"pc2","scopeConfirmed":true,
+"priority":"P1","authorization":"confirmed","continuationConfirmed":false,"dependencies":[],
+"writePaths":["src/Example.cs"],"readPaths":["src/Consumer.cs"],"writeMechanisms":["example"],"readMechanisms":[],
+"writeSymbols":["App:M:Example.Run"],"readSymbols":[]}}
+```
+
+```powershell
+Get-Content 'C:\private\claim.json' -Raw | python -B $forge claims acquire @common
+```
+
+Только `ACQUIRED` с точным `claimId`,`id`,`owner`,`repoSha` даёт резервирование. Сервер повторно сверяет Git-карточку и собственный подтверждённый индекс (exact definitions/direct consumers), затем атомарно recheck в `BEGIN IMMEDIATE` на едином реестре. Одинаковый ID, parent/child ID, write↔write/read по файлам (регистр не важен), общим механизмам/символам дают HOLD, read/read не конфликтует. Непересекающиеся работы могут идти вместе. Указывайте полный scope: индекс не доказывает все возможные runtime-зависимости. Пока claim активен, не расширяйте scope без нового согласованного claim. Все координаторы должны работать через этот сервер; сторонние незарегистрированные изменения он не может остановить.
+
+После проверки и интеграции своей работы (или осознанной отмены) освобождайте **только свой точный** claim; release не закрывает TODO:
+
+```powershell
+'{"id":"BUG-123","claimId":"EXACT_32_HEX_FROM_ACQUIRED"}' | python -B $forge claims release @common
+python -B $forge claims status @common
+```
+
+Никаких авто-истечений, steal, force release. При `HOLD` (нет сервера, неверный SHA/identity, stale semantic index, статус задачи неизвестен, конфликт, превышен лимит, ошибочная авторизация) — не начинать работу и не использовать локальный реестр. Если запрос прерван/таймаут, исход неизвестен: после восстановления сервиса `list` и сверка точного claim+owner+scope перед повтором; не отправлять acquire повторно вслепую. Если потерян auth-file, владельцу нужно восстановить доступ на host, не сбрасывать DB.
+
+Для смены SHA: сначала дождитесь освобождения **всех** claims, проверьте `CLAIMS_COMPLETE` с пустым массивом, остановите старый сервер, согласованно обновите host checkout и проверенный index. На host выполните **rollover того же claims.sqlite** (старый SHA из действовавшего pin; новый SHA точный HEAD), затем запускайте `serve` с новым SHA:
+
+```powershell
+$oldSha = $sha
+$sha = (git -C $repo rev-parse HEAD).Trim()
+# $index должен быть актуален для нового HEAD (Forge index ensure/verify по README).
+python -B $forge claims rollover --repo $repo --old-sha $oldSha --sha $sha --db $db --index $index --grants $grants
+```
+
+Только `ROLLED_OVER` после собственной проверки индекса, точного старого pin и атомарного zero-active допускает переключение. Если HOLD — не делать новую DB. Старый сервер/клиенты с прежним pin становятся HOLD; сообщите новый pin обоим ПК и оставьте тот же endpoint, auth и DB. Никаких автоматических переключений/принятия чужой работы.
+
+## Проверки и остаток
+
+Протокол/CLI проверяется локально синтетическими HTTP-race тестами: обе заявки доходят до одного atomic recheck конкурентно; конфликтующая пара — 1 ACQUIRED + 1 HOLD, независимая — 2 ACQUIRED; exact release, persist/reopen, stale/foreign/unauthorized, no service. Отдельно два CLI-процесса из двух разных checkout конкурируют за одну заявку на том же сервере. TLS loopback проверен с одноразовым сертификатом; чужой CA/неверное имя дают HOLD. Semantic proof в гонках тестовый, отдельно проверяется fail-closed реальный canonical gate; текущая LAN не развёрнута/не испытана. Реальный TLS/CA на двух ПК и MCP-клиент интеграция остаются отдельным шагом; пока этот CLI — единственный явный маршрут. Не объявлять весь DEV-DISPATCH-15 закрытым.
