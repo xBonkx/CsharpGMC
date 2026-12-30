@@ -64,6 +64,75 @@ public sealed class OwnedLegalTransferTests
     }
 
     [Fact]
+    public void SourceVersionAndExactOrdinaryMembersCannotBeRelaxed()
+    {
+        var before=Basis();
+        Assert.Throws<DBConcurrencyException>(()=>before.RequireSame(Basis(otherStamp:before.LegalSourceStamp with {Version="0000000000000002"})));
+        Assert.Throws<DBConcurrencyException>(()=>before.RequireSame(Basis(otherStamp:before.LegalSourceStamp with {CreatedUtc=before.LegalSourceStamp.CreatedUtc.AddTicks(1)})));
+        Assert.Throws<SqlWriteDependencyException>(()=>Basis(otherStamp:before.LegalSourceStamp with {Version="not a native rowversion"}));
+        var member=before.Documents[1];
+        Assert.Throws<SqlWriteDependencyException>(()=>Basis(otherMembers:[before.Documents[0],member with {StageOf=31}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Basis(otherMembers:[before.Documents[0],member with {
+            NativeHeader=member.NativeHeader! with {Locked=SqlWriteValue.From(true)}}]));
+        Assert.Equal((SqlWriteScopeLocks.MaxDomainRequests-12)/4,MaxOwnedTransferMembers);
+    }
+
+    [Fact]
+    public void OptionalActivationRequiresNativeLegalMembershipRangesAndStrictGeneratedReader()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var shape=File.ReadAllText(Path.Combine(db,"SqlServerWorkspace.ContractTransferAvailability.cs"));
+        Assert.Contains("SqlExcelCreateCommand.ReviewedLegalShape(conn,tx,token,ds:true,firstMain:true)",shape);
+        Assert.Contains("SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate",shape);
+        Assert.Contains("SqlAdministrativeLeadingRanges.BuildMissingTypedRangeProof",shape);
+        Assert.Contains("IncomingMetadataVisiblePredicate",shape);
+        Assert.Contains("p1.name=N'agreement_id' AND r1.name=N'id'",shape);
+        Assert.Contains("p2.name=N'object_id' AND r2.name=N'object_id'",shape);
+        Assert.Contains("f.is_disabled=0 AND f.is_not_trusted=0",shape);
+        Assert.Contains("dbo.movements m",shape);
+        Assert.Contains("base_contract_id=@id",shape);
+        Assert.Contains("RequireNoIncomingLegalTransferArchive(conn,tx,source,destination",shape);
+        var archives=File.ReadAllText(Path.Combine(db,"TrashExternalDependencies.cs"));
+        var transfer=archives.Split("internal static void RequireNoIncomingLegalTransferArchive(")[1].Split("// Only the exact own-copy")[0];
+        Assert.Contains("objects=new[] {new {id=source},new {id=destination}}",transfer);
+        Assert.Contains("agreements=agreements.Select(id=>new {id})",transfer);
+        Assert.Contains("RequireNoExternalDependencies(conn,tx,snapshot,typedDependency:true)",transfer);
+        var source=File.ReadAllText(Path.Combine(db,"SqlServerWorkspace.ContractTransferOwned.cs"));
+        Assert.Contains("RequireOwnedLegalTransferShape(conn,tx,ct)",source);
+        Assert.Contains("RequireOwnedLegalTransferShape(conn,tx,default)",source);
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),token)",source);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.Read(conn,tx,Intent,1,token)",source);
+        Assert.Equal(2,source.Split("RequireAdditionalOwnedTransferHistory(",StringSplitOptions.None).Length-1);
+        var apply=source.Split("internal SqlWriteReceipt ApplyAndRecord(")[1].Split("internal Task<long> ReadConfirmedTargetLegalIdAsync(")[0];
+        Assert.True(apply.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal)<
+                    apply.IndexOf("ReadTransferIdentity(conn,tx,default)",StringComparison.Ordinal));
+        Assert.True(apply.IndexOf("ReadTransferIdentity(conn,tx,default)",StringComparison.Ordinal)<
+                    apply.IndexOf("VerifyOwnedTransferPostimage(",StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("{\"DocumentId\":32}",true)]
+    [InlineData("{\"document_id\":31}",true)]
+    [InlineData("{\"agreement_id\":44}",true)]
+    [InlineData("{\"ContractId\":32}",true)]
+    [InlineData("{\"DocumentId\":900,\"AgreementId\":800}",false)]
+    [InlineData("{\"person_id\":52}",false)]
+    public void HistoricalOrderCannotHideAnIncomingDocumentOrAgreement(string payload,bool expected)
+    {
+        var scope=TrashDependencyScope.FromSnapshot(System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            objects=new[] {new {id=20},new {id=30}},
+            contracts=new[] {new {id=31},new {id=32}},
+            agreements=new[] {new {id=44}}
+        }));
+        Assert.Equal(expected,TransferOrderReferences(scope,payload));
+        Assert.Throws<SqlWriteDependencyException>(()=>TransferOrderReferences(scope,"{\"DocumentId\":900,\"document_id\":901}"));
+        Assert.Throws<SqlWriteDependencyException>(()=>TransferOrderReferences(scope,"{\"DocumentId\":900,\"ContractId\":901}"));
+        Assert.Throws<SqlWriteDependencyException>(()=>TransferOrderReferences(scope,"{\"DocumentId\":\"32\"}"));
+    }
+
+    [Fact]
     public void GroupIsImmutableAndTransferConflictsWithBothObjectMembershipsButNotUnrelatedObjects()
     {
         var original=Basis();
@@ -116,7 +185,7 @@ public sealed class OwnedLegalTransferTests
     }
 
     private static TransferOriginal Basis(TransferEndpoint? otherSource=null,TransferEndpoint? otherDestination=null,
-        TransferDocument[]? otherMembers=null,SqlWriteValue[]? otherNative=null,SqlWriteFeedCursor? otherCursor=null)
+        TransferDocument[]? otherMembers=null,SqlWriteValue[]? otherNative=null,SqlWriteFeedCursor? otherCursor=null,TransferLegalStamp? otherStamp=null)
     {
         static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
         var capture=otherCursor??new SqlWriteFeedCursor(Epoch,31,9,306);
@@ -130,6 +199,6 @@ public sealed class OwnedLegalTransferTests
             otherMembers??[
                 new(31,20,"main",null){ Order=2,LegalId=44,NativeHeader=header },
                 new(32,20,"dop",null){ Order=5,LegalId=44,BaseContractId=31,NativeHeader=header }
-            ]);
+            ],otherStamp??new("0000000000000001",new DateTime(2026,1,1)));
     }
 }

@@ -6,6 +6,8 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerWorkspace
 {
     internal sealed record TransferEndpoint(long Id,SqlWriteValue Name,SqlWriteValue Form,SqlWriteValue Site);
+    internal sealed record TransferLegalStamp(string Version,DateTime CreatedUtc);
+    internal const int MaxOwnedTransferMembers=(SqlWriteScopeLocks.MaxDomainRequests-12)/4;
 
     internal sealed class TransferOriginal
     {
@@ -17,19 +19,23 @@ public static partial class SqlServerWorkspace
         internal SqlServerAgreements.Values Legal { get; }
         internal long SourceLegalId => Legal.Id;
         internal IReadOnlyList<SqlWriteValue> LegalSourceValues { get; }
+        internal TransferLegalStamp LegalSourceStamp { get; }
         internal IReadOnlyList<TransferDocument> Documents { get; }
         internal string Baseline { get; }
 
         internal TransferOriginal(SqlWriteFeedCursor cursor,long contractId,TransferEndpoint source,
             TransferEndpoint destination,SqlServerAgreements.Values legal,IEnumerable<SqlWriteValue> native,
-            IEnumerable<TransferDocument> documents)
+            IEnumerable<TransferDocument> documents,TransferLegalStamp stamp)
         {
             Cursor=cursor; ContractId=contractId; Source=source; Destination=destination; Legal=legal;
             LegalSourceValues=Array.AsReadOnly(native.ToArray());
+            LegalSourceStamp=stamp;
             Documents=Array.AsReadOnly(documents.ToArray());
             ValidateTransferGroup(contractId,Documents);
             if(cursor.IsPartial || source.Id<=0 || destination.Id<=0 || source.Id==destination.Id ||
-                legal.Id<=0 || legal.ObjectId!=source.Id ||
+                legal.Id<=0 || legal.ObjectId!=source.Id || stamp is null ||
+                stamp.Version is not {Length:16} || !stamp.Version.All(ch=>ch is >= '0' and <= '9' or >= 'A' and <= 'F') ||
+                Documents.Any(d=>d.StageOf is not null || d.NativeHeader?.Locked.Value is not false) ||
                 Documents.Any(d=>d.ObjectId!=source.Id || d.LegalId!=legal.Id || d.NativeHeader is null) ||
                 Documents[0].BaseContractId!=null || Documents.Skip(1).Any(d=>d.BaseContractId!=contractId))
                 throw new SqlWriteDependencyException("Нужны два действующих объекта и полный состав юридического договора.");
@@ -39,7 +45,7 @@ public static partial class SqlServerWorkspace
             Baseline=SqlActSignatureCommand.Digest(new
             {
                 cursor.ProtocolEpoch,cursor.JournalTableObjectId,cursor.TrackingStartVersion,
-                contractId,source,destination,legal,
+                contractId,source,destination,legal,stamp,
                 Native=LegalSourceValues.Select(TransferScalarWitness),
                 Documents=Documents.Select(d=>new
                 {
@@ -52,7 +58,7 @@ public static partial class SqlServerWorkspace
         internal void RequireSame(TransferOriginal current)
         {
             if(!current.Cursor.IsCompletedContinuationOf(Cursor) || ContractId!=current.ContractId || Source!=current.Source ||
-                Destination!=current.Destination || Legal!=current.Legal ||
+                Destination!=current.Destination || Legal!=current.Legal || LegalSourceStamp!=current.LegalSourceStamp ||
                 !LegalSourceValues.SequenceEqual(current.LegalSourceValues) || !Documents.SequenceEqual(current.Documents))
                 throw new DBConcurrencyException("Состав, адрес или реквизиты переноса изменились. Откройте перенос заново.");
         }
@@ -100,8 +106,9 @@ public static partial class SqlServerWorkspace
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             if(!SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlOwnedLegalTransfer.FixtureKind))
                 throw new SqlWriteDependencyException("Перенос не подключён в этой базе S-01.");
+            RequireOwnedLegalTransferShape(conn,tx,ct);
             var members=ReadTransferGroup(conn,tx,contractId,readLegal:true,
-                captureNativeHeader:true,lockForWrite:false,token:ct);
+                captureNativeHeader:true,lockForWrite:false,token:ct,bounded:true);
             if(members[0].ObjectId!=sourceId)
                 throw new SqlWriteDependencyException("Исходный объект изменился.");
             var original=ReadOwnedTransfer(conn,tx,cursor,contractId,sourceId,destinationId,members,ct);
@@ -121,8 +128,9 @@ public static partial class SqlServerWorkspace
             .SingleOrDefault(a=>a.Id==legalId)??throw new SqlWriteDependencyException("Исходный договор недоступен.");
         RequireEmptyLegalTransferDestination(conn,tx,destinationId,movedLegalId:null,token);
         RequireNoSeparateTransferHistory(conn,tx,group,legalId,sourceId,destinationId,token);
-        var native=ReadOwnedTransferNative(conn,tx,legalId,sourceId,token);
-        return new(cursor,contractId,endpoints.Source,endpoints.Destination,legal,native,group);
+        RequireAdditionalOwnedTransferHistory(conn,tx,group,sourceId,destinationId,[legalId],token);
+        var (native,stamp)=ReadOwnedTransferNative(conn,tx,legalId,sourceId,token);
+        return new(cursor,contractId,endpoints.Source,endpoints.Destination,legal,native,group,stamp);
     }
 
     private static (TransferEndpoint Source,TransferEndpoint Destination) ReadTransferEndpoints(
@@ -153,19 +161,22 @@ public static partial class SqlServerWorkspace
         return first.Id==source?(first,second):(second,first);
     }
 
-    private static IReadOnlyList<SqlWriteValue> ReadOwnedTransferNative(SqlConnection conn,SqlTransaction tx,
+    private static (IReadOnlyList<SqlWriteValue> Native,TransferLegalStamp Stamp) ReadOwnedTransferNative(SqlConnection conn,SqlTransaction tx,
         long legal,long obj,CancellationToken token)
     {
         using var command=new SqlCommand("SELECT "+SqlEmptyObjectAgreementCreate.NativeColumns+
-            " FROM dbo.agreements a"+TransferRangeHint(tx)+" WHERE a.id=@legal AND a.object_id=@owner AND a.archived=0",conn,tx);
+            ",a.row_version,a.created_utc FROM dbo.agreements a"+TransferRangeHint(tx)+" WHERE a.id=@legal AND a.object_id=@owner AND a.archived=0",conn,tx);
         command.Parameters.Add("@legal",SqlDbType.BigInt).Value=legal;
         command.Parameters.Add("@owner",SqlDbType.BigInt).Value=obj;
         using var cancellation=SqlReadCancellation.Register(command,token);
         using var row=SqlReadCancellation.ExecuteReader(command,token);
         if(!row.Read()) throw new SqlWriteDependencyException("Исходный договор недоступен.");
         var native=SqlEmptyObjectAgreementCreate.ReadNativeValues(row,0);
-        if(row.Read()) throw new DBConcurrencyException("Неоднозначный исходный договор.");
-        return native;
+        if(row.IsDBNull(19) || row.GetValue(19) is not byte[] {Length:8} version || row.IsDBNull(20))
+            throw new SqlWriteDependencyException("Не подтверждена версия исходного юридического договора.");
+        var stamp=new TransferLegalStamp(Convert.ToHexString(version),row.GetDateTime(20));
+        if(row.Read() || row.NextResult()) throw new DBConcurrencyException("Неоднозначный исходный договор.");
+        return (native,stamp);
     }
 
     private static string TransferRangeHint(SqlTransaction tx)=>
@@ -238,7 +249,7 @@ public static partial class SqlServerWorkspace
         AppliedContractTransfer applied,TransferOriginal original,CancellationToken token=default)
     {
         VerifyTransferPostimage(conn,tx,applied.ContractId,applied.SourceId,applied.TargetId,
-            applied.SourceLegalId,applied.TargetLegalId,applied.Documents,applied.LegalProof);
+            applied.SourceLegalId,applied.TargetLegalId,applied.Documents,applied.LegalProof,scoped:true);
         if(ReadTransferEndpoints(conn,tx,applied.SourceId,applied.TargetId,original.Cursor,token)!=(original.Source,original.Destination))
             throw new DBConcurrencyException("Один из объектов переноса изменился.");
         RequireEmptyLegalTransferDestination(conn,tx,applied.TargetId,applied.TargetLegalId,token);
@@ -247,6 +258,11 @@ public static partial class SqlServerWorkspace
         RequireNoSeparateTransferHistory(conn,tx,applied.Documents,applied.TargetLegalId!.Value,
             applied.SourceId,applied.TargetId,token);
         RequireTransferStageAndShipment(conn,tx,applied.Documents.Select(d=>d.Id).ToHashSet(),token,scoped:true);
+        RequireAdditionalOwnedTransferHistory(conn,tx,applied.Documents,applied.SourceId,applied.TargetId,
+            [original.SourceLegalId,applied.TargetLegalId!.Value],token);
+        var (_,stamp)=ReadOwnedTransferNative(conn,tx,original.SourceLegalId,applied.SourceId,token);
+        if(stamp!=original.LegalSourceStamp)
+            throw new DBConcurrencyException("Версия или время создания исходного договора изменились.");
     }
 
     internal sealed class SqlOwnedLegalTransfer : ISqlWriteAdapter
@@ -286,7 +302,11 @@ public static partial class SqlServerWorkspace
             return TransferScope(original);
         }
 
-        public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireExact(intent);
+        public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        {
+            RequireExact(intent);
+            RequireOwnedLegalTransferShape(conn,tx,default);
+        }
 
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
             throw new InvalidOperationException("Перенос требует проверки после записи квитанции.");
@@ -304,6 +324,11 @@ public static partial class SqlServerWorkspace
             var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
             {GeneratedIdentity=SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[generated])};
             SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+            // Exact durable generated-ID slot is mandatory for this existing
+            // typed path: no optional-column dynamic SQL and no guessed target.
+            if(DecodeTransferReceipt(Intent,FixtureNonce,original.SourceLegalId,receipt.GeneratedIdentity,
+                ReadTransferIdentity(conn,tx,default))!=generated)
+                throw new DBConcurrencyException("Не подтверждён ID нового юридического договора.");
             VerifyOwnedTransferPostimage(conn,tx,expected,original);
             if(audit.Count!=ids.Length) throw new DBConcurrencyException("Часть записей переноса не подтверждена.");
             using var log=new SqlCommand("SELECT id,[user],entity,entity_id,action,details,contract_id,object_id "+
@@ -333,11 +358,14 @@ public static partial class SqlServerWorkspace
             var ack=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
             var basis=SqlFeedSnapshot.RequireRecoveryBasis(original.Cursor,displayed);
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,token,basis);
-            var stored=SqlWriteGeneratedIds.Read(conn,tx,Intent,1,token);
+            var stored=ReadTransferIdentity(conn,tx,token);
             var generated=DecodeTransferReceipt(Intent,FixtureNonce,original.SourceLegalId,ack.GeneratedIdentity,stored);
             VerifyOwnedTransferPostimage(conn,tx,BuildOwnedTransferPostimage(original,generated),original,token);
             return (generated,cursor);
         }
+
+        private byte[]? ReadTransferIdentity(SqlConnection conn,SqlTransaction tx,CancellationToken token) =>
+            SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),token);
 
         internal static long DecodeTransferReceipt(SqlWriteIntent intent,string nonce,long source,
             byte[]? acknowledged,byte[]? stored)

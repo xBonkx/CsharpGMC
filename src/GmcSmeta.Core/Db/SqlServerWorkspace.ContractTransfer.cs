@@ -39,13 +39,13 @@ public static partial class SqlServerWorkspace
 
     private static List<TransferDocument> ReadTransferGroup(SqlConnection conn,SqlTransaction tx,long contractId,
         bool readLegal = false, bool validate = true, bool captureNativeHeader = false,
-        bool lockForWrite = true, CancellationToken token = default)
+        bool lockForWrite = true, CancellationToken token = default,bool bounded=false)
     {
         // The pre-legal projection must not name optional agreement columns.
         var header = captureNativeHeader ? ",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at" +
             (readLegal ? ",annex_number" : "") : "";
         using var cmd=new SqlCommand(
-            "SELECT id,object_id,kind,stage_of,base_contract_id,[order]" +
+            "SELECT "+(bounded?$"TOP({MaxOwnedTransferMembers+1}) ":"")+"id,object_id,kind,stage_of,base_contract_id,[order]" +
             (readLegal ? ",agreement_id" : "") + header + " FROM dbo.contracts" +
             (lockForWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "") + " "+
             "WHERE id=@id OR base_contract_id=@id ORDER BY CASE WHEN id=@id THEN 0 ELSE 1 END,[order],id",conn,tx);
@@ -61,6 +61,7 @@ public static partial class SqlServerWorkspace
             LegalId = !readLegal || r.IsDBNull(6) ? null : SqlInteger.ReadInt64(r, 6),
             NativeHeader = captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6, readLegal) : null
         });
+        if(bounded && result.Count>MaxOwnedTransferMembers) throw new SqlWriteDependencyException("Состав договора превышает предел одного переноса.");
         if (validate) ValidateTransferGroup(contractId,result);
         return result;
     }
@@ -155,11 +156,11 @@ public static partial class SqlServerWorkspace
     }
 
     private static void VerifyTransferPostimage(SqlConnection conn, SqlTransaction tx, long contractId,
-        long sourceId, long targetId, long? sourceLegal, long? targetLegal, IReadOnlyList<TransferDocument> expected, TransferLegalProof? print)
+        long sourceId, long targetId, long? sourceLegal, long? targetLegal, IReadOnlyList<TransferDocument> expected, TransferLegalProof? print,bool scoped=false)
     {
         RequireTransferDocumentPostimage(expected, ReadTransferGroup(conn, tx, contractId,
             readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true,
-            lockForWrite: tx.IsolationLevel != IsolationLevel.Snapshot));
+            lockForWrite: tx.IsolationLevel != IsolationLevel.Snapshot,bounded:scoped));
 
         const string endpoints = """
             (SELECT COUNT_BIG(*) FROM dbo.objects o WHERE o.id IN (@source,@target) AND o.archived=0)=2
@@ -253,7 +254,7 @@ public static partial class SqlServerWorkspace
         List<WorkspaceAuditEvidence>? audit = null)
     {
         var readLegal=SqlServerAgreements.Enabled(conn,tx);
-        var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal,captureNativeHeader:true);
+        var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal,captureNativeHeader:true,bounded:owned is not null);
         var ids=group.Select(d=>d.Id).ToHashSet();
         if(group[0].ObjectId!=sourceId||ids.Count!=expectedIds.Count||!ids.SetEquals(expectedIds))
             throw new DBConcurrencyException("Объект или состав документов изменился. Откройте перенос заново.");

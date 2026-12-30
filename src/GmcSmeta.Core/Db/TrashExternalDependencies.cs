@@ -191,6 +191,30 @@ public static partial class SqlServerTrash
         return verified;
     }
 
+    // More conservative than the ordinary transfer's native history check:
+    // keep the ORIGINAL archive dependency checks, all shared schema locks
+    // and HOLDLOCK ranges for both object owners and every legal/document ID.
+    // No special cases, parser changes, skipped histories or data writes.
+    internal static void RequireNoIncomingLegalTransferArchive(SqlConnection conn,SqlTransaction tx,
+        long source,long destination,IReadOnlyList<long> documents,IReadOnlyList<long> agreements)
+    {
+        if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
+            source<=0 || destination<=0 || source==destination ||
+            documents.Count is <1 or >SqlWriteScopeLocks.MaxDomainRequests ||
+            documents.Any(id=>id<=0) || documents.Distinct().Count()!=documents.Count ||
+            agreements.Count is <1 or >2 || agreements.Any(id=>id<=0) || agreements.Distinct().Count()!=agreements.Count)
+            throw new SqlWriteDependencyException("Не подтверждён состав приложения для проверки архива.");
+        var snapshot=JsonSerializer.SerializeToElement(new
+        {
+            objects=new[] {new {id=source},new {id=destination}},
+            contracts=documents.Select(id=>new {id}).ToArray(),
+            agreements=agreements.Select(id=>new {id}).ToArray()
+        });
+        try { _=RequireNoExternalDependencies(conn,tx,snapshot,typedDependency:true); }
+        catch(InvalidDataException error)
+        { throw new SqlWriteDependencyException("Не подтверждено отсутствие связей в архиве переноса: "+error.Message); }
+    }
+
     // Only the exact own-copy inverse calls this after its full schema proof.
     // It owns exclusive Contract.Identity; the admitted letter draft holds
     // shared Contract.Identity, preserves the owner and only appends history.

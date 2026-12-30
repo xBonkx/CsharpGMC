@@ -89,7 +89,7 @@ public sealed class ContractTransferPolicyTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal,captureNativeHeader:true);", source);
+        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal,captureNativeHeader:true,bounded:owned is not null);", source);
         Assert.Contains("readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true", source);
         Assert.Contains("(readLegal ? \",annex_number\" : \"\")", source);
         Assert.Contains("captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6, readLegal) : null", source);
