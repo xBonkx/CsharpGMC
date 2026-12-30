@@ -249,6 +249,54 @@ internal static class ContractDialogLegalDefaultsChecks
         Console.WriteLine("PASS CONTRACT COMPANY DEFAULT " + kind);
     }
 
+    private static void CheckConfirmedAnnexBase()
+    {
+        const int objectId = 13;
+        DocRow a = new(41, objectId, "main", "Main", "A", "A", "", "", false, 0m, 0m, 0m, 0);
+        DocRow b = a with { Id = 42, Kind = "kp", KindTitle = "KP", Title = "B", Name = "B", Locked = true };
+        DocRow[] metadata = [a, b];
+        var dialog = new ContractDialog("Synthetic", metadata.Select(d => ((long)d.Id, d.Title, d.Kind)).ToArray(),
+            [new CompanyInfo(1, "Synthetic company", 22m)], [new ObjectTag("", "Synthetic")],
+            kind: "dop", baseId: a.Id, defaultCompany: 1,
+            baseCompanies: new Dictionary<long, long?> { [a.Id] = 1, [b.Id] = 1 })
+            { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        Exception? failure = null;
+        var changed = false;
+        dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try
+            {
+                var picker = (ComboBox)dialog.FindName("BaseCombo");
+                Need(picker.IsEnabled && picker.SelectedIndex == 1 && picker.Items.Count == 3, "initial annex base A");
+                picker.SelectedIndex = 2;
+                ((TextBox)dialog.FindName("NumberBox")).Text = "DS-1";
+                ((TextBox)dialog.FindName("NameBox")).Text = "Selected base B";
+                changed = true;
+                ((Button)dialog.FindName("OkButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            catch (Exception ex) { failure = ex; dialog.Close(); }
+        }));
+        var accepted = dialog.ShowDialog();
+        if (failure is not null) throw failure;
+        Need(changed && accepted == true && dialog.Result is { BaseContractId: 42, Kind: "dop" }, "actual confirmed base B");
+        var value = dialog.Result!;
+        var observed = new List<int>();
+        bool admitted = MainWindow.LegacyNewContractBaseCurrent(value, metadata, objectId, d =>
+        {
+            observed.Add(d.Id);
+            return d.Id == b.Id;
+        });
+        Need(admitted && observed.SequenceEqual([b.Id]), "happy B, no initial A substitution or additional lock restriction");
+        Need(!MainWindow.LegacyNewContractBaseCurrent(value, metadata, objectId, d => d.Id == a.Id), "busy/stale B cannot use ready A");
+        Need(!MainWindow.LegacyNewContractBaseCurrent(value, [a], objectId, _ => true), "missing B refused");
+        Need(!MainWindow.LegacyNewContractBaseCurrent(value, [a, b with { ObjectId = 99 }], objectId, _ => true), "foreign B refused");
+        Need(!MainWindow.LegacyNewContractBaseCurrent(value, [a, b with { StageOf = 41 }], objectId, _ => true), "stage B refused");
+        Need(!MainWindow.LegacyNewContractBaseCurrent(value, [a, b with { KpArchivedOn = "archive" }], objectId, _ => true), "archived B refused");
+        Need(MainWindow.LegacyNewContractBaseCurrent(value with { BaseContractId = null }, metadata, objectId,
+            _ => throw new InvalidOperationException("null base must not probe members")), "null base unchanged");
+        Console.WriteLine("CONTRACT_CONFIRMED_BASE_RESULT 7/7 actual modal A→B, exact local gate, null unchanged; no SQL");
+    }
+
     internal static void Run()
     {
         foreach (var kind in new[] {"legacy-empty","explicit-selected","explicit-unselected","explicit-duplicate"})
@@ -257,6 +305,7 @@ internal static class ContractDialogLegalDefaultsChecks
             Console.WriteLine("PASS CONTRACT LEGAL DEFAULTS " + kind);
         }
         Console.WriteLine("CONTRACT_LEGAL_DEFAULTS_RESULT 4/4 actual modal, explicit/legacy results and distinct labels; no SQL");
+        CheckConfirmedAnnexBase();
         CheckActualCardAndExcel();
         Console.WriteLine("LEGAL_SELECTION_CAPTION_RESULT 3/3 actual ContractDialog/card/Excel distinct labels and exact selected IDs; no SQL/workbook I/O");
         foreach (var kind in new[] {"existing-unassigned", "existing-assigned", "existing-explicit-assignment", "new-default",

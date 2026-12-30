@@ -699,6 +699,29 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void LegacyNewContractRechecksTheConfirmedAnnexBaseBeforeEitherWriter()
+    {
+        var sql = Source("MainWindow.SqlServer.cs");
+        var helper = sql.Split("internal static bool LegacyNewContractBaseCurrent(")[1]
+            .Split("private async void NewSqlServerContractFlow(")[0];
+        Assert.Contains("value.BaseContractId is not long id ||", helper);
+        Assert.Contains("d.Id == id && d.ObjectId == objectId && !d.IsKpArchived && !d.IsStage && !d.StageRest", helper);
+        Assert.Contains("(d.Kind is \"main\" or \"kp\") && current(d)", helper);
+        var route = sql.Split("private async void NewSqlServerContractFlow(")[1]
+            .Split("private void SaveSqlServerObjectRename(")[0];
+        var modal = route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        var result = route.IndexOf("dialog.Result is not { } value", StringComparison.Ordinal);
+        var guard = route.IndexOf("!LegacyNewContractBaseCurrent(value, metadata, objectId,", StringComparison.Ordinal);
+        var write = route.IndexOf("var created = value.CopyFrom is long sourceId", StringComparison.Ordinal);
+        Assert.True(modal >= 0 && result > modal && guard > result && write > guard);
+        Assert.Contains("DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)", route[guard..write]);
+        Assert.Contains("value.CopyFrom is long chosen", route[result..guard]);
+        Assert.Contains("!ObjectMutationCurrent(obj, captured)", route);
+        Assert.Contains("SqlServerWorkspace.CopyContract(captured.Connection, sourceId, data, revision)", route);
+        Assert.Contains("SqlServerWorkspace.CreateEmptyContract(captured.Connection, objectId, data, revision)", route);
+    }
+
+    [Fact]
     public void LegacyDocumentCommandsKeepPublishedRevisionAcrossEntryPoints()
     {
         var header = Source("EstimateView.Header.cs");

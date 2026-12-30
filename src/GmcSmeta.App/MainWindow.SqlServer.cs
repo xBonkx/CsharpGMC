@@ -163,6 +163,13 @@ public partial class MainWindow
         return checked((int)SqlServerWorkspace.CreateObject(_sqlConnectionString, values, revision));
     }
 
+    // The modal may replace the initially selected parent; validate the confirmed ID,
+    // not the entry-point source or an inferred legal card.
+    internal static bool LegacyNewContractBaseCurrent(ContractDialogResult value, IReadOnlyList<DocRow> metadata,
+        int objectId, Func<DocRow, bool> current) => value.BaseContractId is not long id ||
+        metadata.Any(d => d.Id == id && d.ObjectId == objectId && !d.IsKpArchived && !d.IsStage && !d.StageRest &&
+            (d.Kind is "main" or "kp") && current(d));
+
     private async void NewSqlServerContractFlow(int objectId, string kind, long? baseId, long? copyFrom,
         string? expectedRevision = null)
     {
@@ -223,6 +230,9 @@ public partial class MainWindow
             if (value.CopyFrom is long chosen && !metadata.Any(d => d.Id == chosen && !d.IsKpArchived && (!d.StageRest || value.Kind == "kp") &&
                     DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)))
                 throw new InvalidOperationException("Источник копии изменился или не принадлежит выбранной карточке.");
+            if (!LegacyNewContractBaseCurrent(value, metadata, objectId,
+                    d => DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)))
+                throw new InvalidOperationException("Выбранное основание ДС изменилось или ещё сохраняется. Обновите список.");
             var created = value.CopyFrom is long sourceId
                 ? SqlServerWorkspace.CopyContract(captured.Connection, sourceId, data, revision)
                 : SqlServerWorkspace.CreateEmptyContract(captured.Connection, objectId, data, revision);
