@@ -259,6 +259,40 @@ class AffectedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.analyze()
 
+    def test_byte_budget_preserves_scenarios_then_projects(self):
+        changes = [{"file": str(i), "details": "x" * 400} for i in range(50)]
+        projects = [{"project": str(i), "details": "p" * 210} for i in range(35)]
+        scenarios = [{"variantId": str(i), "evidence": "e" * 2200} for i in range(10)]
+        result = module.cap_payload({"changes": changes, "projectCandidates": projects,
+                                     "scenarioCandidates": scenarios, "truncated": False,
+                                     "safeToSkip": False, "fullRegressionRequiredBeforeRelease": True}, 50)
+        self.assertEqual(result["scenarioCandidates"], scenarios)
+        self.assertEqual(result["projectCandidates"], projects)
+        self.assertLess(len(result["changes"]), len(changes))
+        self.assertEqual(result["changes"], changes[:len(result["changes"])])
+        for name, rows in (("changes", changes), ("projectCandidates", projects),
+                           ("scenarioCandidates", scenarios)):
+            self.assertEqual(result[name + "Total"], len(rows))
+        self.assertTrue(result["truncated"])
+        self.assertFalse(result["safeToSkip"])
+        self.assertTrue(result["fullRegressionRequiredBeforeRelease"])
+        self.assertLessEqual(len(module.compact(result).encode("utf-8")), module.LIMIT_BYTES)
+
+    def test_byte_budget_can_trim_scenarios_only_after_lower_priority(self):
+        scenarios = [{"variantId": str(i), "evidence": "e" * 16000} for i in range(4)]
+        result = module.cap_payload({"changes": [{"file": "a"}],
+                                     "projectCandidates": [{"project": "b"}],
+                                     "scenarioCandidates": scenarios, "truncated": False}, 50)
+        self.assertEqual(result["changes"], [])
+        self.assertEqual(result["projectCandidates"], [])
+        self.assertEqual(result["scenarioCandidates"], scenarios[:1])
+        self.assertEqual(result["scenarioCandidatesTotal"], 4)
+        self.assertEqual(result["changesTotal"], 1)
+        self.assertEqual(result["projectCandidatesTotal"], 1)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["fallback"], "broadened_review_required_output_or_graph_incomplete")
+        self.assertLessEqual(len(module.compact(result).encode("utf-8")), module.LIMIT_BYTES)
+
     def test_graph_budget_output_budget(self):
         self.changed_core()
         store = IndexStore(self.root, self.index)

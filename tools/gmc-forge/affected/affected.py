@@ -383,7 +383,10 @@ def scenario_candidates(pinned, catalog, store, seen, hits, chain, changed, broa
 
 
 def cap_payload(result, limit):
-    fields = ("changes", "scenarioCandidates", "projectCandidates")
+    # Byte pressure must not evict rich scenario evidence merely because its
+    # array is larger. Preserve the ranked scenario prefix, then projects,
+    # then raw changed-file details; each field still has its exact total.
+    fields = ("changes", "projectCandidates", "scenarioCandidates")
     for field in fields:
         full = result[field]
         result[field + "Total"] = len(full)
@@ -391,8 +394,8 @@ def cap_payload(result, limit):
         if len(result[field]) != len(full):
             result["truncated"] = True
     while len(compact(result).encode("utf-8")) > LIMIT_BYTES - 1024:
-        field = max(fields, key=lambda f: len(compact(result[f]).encode("utf-8")))
-        if not result[field]:
+        field = next((f for f in fields if result[f]), None)
+        if field is None:
             raise ValueError("Result metadata exceeds bound.")
         result[field].pop()
         result["truncated"] = True
