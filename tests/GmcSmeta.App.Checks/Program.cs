@@ -108,6 +108,7 @@ internal static class Program
         if (args is ["--final-qa-people-create-check", var peopleCreateManifest]) return RuntimeFinalQaPeopleCreateChecks.Run(peopleCreateManifest);
         if (args is ["--final-qa-directory-reorder-check", var directoryReorderManifest]) return RuntimeFinalQaDirectoryReorderChecks.Run(directoryReorderManifest);
         if (args is ["--final-qa-person-delete-check", var personDeleteManifest]) return RuntimeFinalQaPersonDeleteChecks.Run(personDeleteManifest);
+        if (args is ["--final-qa-car-delete-check", var carDeleteManifest]) return RuntimeFinalQaPersonDeleteChecks.Run(carDeleteManifest,car:true);
         if (args is ["--final-qa-excel-preserved-check", var preservedExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(preservedExcelManifest);
         if (args is ["--final-qa-excel-linked-bundle-check", var linkedBundleManifest]) return RuntimeExcelQuantityReviewChecks.RunLinkedBundle(linkedBundleManifest);
         if (args is ["--final-qa-excel-peer-delete-check", var peerDeleteExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(peerDeleteExcelManifest,peerDelete:true);
