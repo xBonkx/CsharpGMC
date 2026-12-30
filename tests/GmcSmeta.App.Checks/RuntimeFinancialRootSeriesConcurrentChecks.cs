@@ -31,16 +31,6 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             var document=int.Parse(Env("GMC_COST_DOCUMENT"),CultureInfo.InvariantCulture);
-            // This natural retained-root copy is one-shot two-WPF only, not a SQL-only runner.
-            if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN_NATURAL")=="1")
-            {
-                if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF")!="1" ||
-                    new[]{"GMC_FINANCIAL_ROOT_CONCURRENT_GROUP_WORK","GMC_FINANCIAL_ROOT_CONCURRENT_ORDINARY",
-                        "GMC_FINANCIAL_ROOT_CONCURRENT_WORK","GMC_FINANCIAL_ROOT_CONCURRENT_ABSENT"}
-                        .Any(name=>Environment.GetEnvironmentVariable(name)=="1"))
-                    throw new InvalidOperationException("Natural Twin is an exclusive two-WPF disposable fixture");
-                return RuntimeOrdinaryTwoWpfClientsChecks.Run(cs,target,deployment,epoch,document);
-            }
             if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_GROUP_WORK")=="1")
                 return RuntimeSummaryGroupWorkConcurrentChecks.Run(cs,target,deployment,epoch,document);
             if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF")=="1")
