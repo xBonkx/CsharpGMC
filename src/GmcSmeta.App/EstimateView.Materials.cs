@@ -3979,6 +3979,7 @@ public partial class EstimateView
         // All row-based offers below belong to this same exact selection.
         // Only a column-specific clear needs its own cell rectangle.
         var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        var supplierIds = scoped ? MaterialsEditPolicy.ClearIds("supplier", selection.Select(SelectionRow)) : [];
         var ids = MaterialsSelectedIds(selection);
         var clearField = cell.IsValid ? MaterialsClearField(cell.Column?.Header?.ToString()) : null;
         var clearIds = clearField is null ? Array.Empty<long>() : MaterialsClearIds(clearField.Value.Field, cell.Column);
@@ -4001,7 +4002,6 @@ public partial class EstimateView
         var scopedMarkup = scoped && ScopedMaterialsMarkupSelection(selection,ids) is not null;
         var scopedCatalog = scoped && CatalogFillReady;
         var markupView = scopedMarkup ? CaptureMaterialsMarkupView() : null;
-        var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
         var supplierSelection = scoped ? ScopedMaterialsSupplierActionSelection(supplierIds) : null;
         var scopedSupplier = supplierSelection is not null;
         var supplierClearOnly = supplierSelection is not null && _scopedMaterialsSupplier is { } menuSupplierBasis &&

@@ -301,7 +301,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds(\"supplier\", null)", owned);
         Assert.Contains("var ids = ScopedMaterialsSupplierSelectedIds()", owned);
         Assert.Contains("!ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids)", owned);
-        Assert.Contains("scoped ? ScopedMaterialsSupplierSelectedIds() : []", view);
+        Assert.Contains("scoped ? MaterialsEditPolicy.ClearIds(\"supplier\", selection.Select(SelectionRow)) : []", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(supplierIds)", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(ids) is not { } current", owned);
         Assert.Contains("rows.Length != 1 && rows.Any(row => row.IsSub)", owned);

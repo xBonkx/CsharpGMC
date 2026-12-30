@@ -69,6 +69,41 @@ public sealed class ContextPriceAndSelectionReadinessTests
     }
 
     [Fact]
+    public void ScopedMaterialsMenuProjectsSupplierFromImmediatelyCapturedRowsAndKeepsFreshGuards()
+    {
+        var code = Source("GmcSmeta.App", "EstimateView.Materials.cs");
+        var opening = code[code.IndexOf("private void MaterialsGrid_ContextMenuOpening(", StringComparison.Ordinal)..
+            code.IndexOf("private static (string Field, string Label)? MaterialsClearField(", StringComparison.Ordinal)]
+            .Replace("\r\n", "\n");
+        Assert.Contains("var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();\n" +
+            "        var supplierIds = scoped ? MaterialsEditPolicy.ClearIds(\"supplier\", selection.Select(SelectionRow)) : [];", opening);
+        Assert.DoesNotContain("ScopedMaterialsSupplierSelectedIds()", opening);
+        Assert.Equal(1, opening.Split("GridSelectionScope.Rows(MaterialsGrid)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("MaterialsClearIds(clearField.Value.Field, cell.Column)", opening);
+        Assert.Contains("ScopedMaterialsSupplierActionSelection(supplierIds)", opening);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit)", opening);
+        Assert.Contains("MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(selectedIds)", opening);
+        Assert.Contains("MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds)", opening);
+        Assert.Contains("MaterialsSupplier_Click, \"Building\", supplierCurrent", opening);
+    }
+
+    [Fact]
+    public void SupplierProjectionKeepsExplicitGroupAndComponentIdsButNeverHeadersOrNonpositiveIds()
+    {
+        MaterialsSelectionRow[] captured =
+        [
+            new(true, false, false, false, 1, 100, []),
+            new(false, true, false, false, 1, 0, [8, 3, 0, -1, 3]),
+            new(false, false, true, false, 1, 7, []),
+            new(false, false, false, true, 1, 5, []),
+            new(false, false, false, false, 1, 3, []),
+            new(false, false, false, false, 1, -3, [])
+        ];
+        Assert.Equal(new long[] { 3, 5, 7, 8 }, MaterialsEditPolicy.ClearIds("supplier", captured));
+        Assert.Empty(MaterialsEditPolicy.ClearIds("supplier", Array.Empty<MaterialsSelectionRow>()));
+    }
+
+    [Fact]
     public void MaterialsMenuPreservesActualSelectionAndExplicitGroupExpansion()
     {
         var code = Source("GmcSmeta.App", "EstimateView.Materials.cs");
