@@ -69,7 +69,7 @@ public partial class MainWindow
 
     private bool CanJoinReverseFirstTrash(DocRow doc)=>
         _reverseFirstTrash is {LayoutActive:true,NativePending:true} first &&
-        _closedOrdinaryShellCopy is null &&
+        _closedOrdinaryShellCopy is null && _closedOrdinaryTrashPair is null &&
         _emptyKpTrashPending is {} trash && ReferenceEquals(trash.Command.Adapter,first.Prepared.Adapter) &&
         ReverseFirstTrashCurrent(first) && doc.ObjectId!=first.Source.ObjectId && doc.Id!=first.Source.Id &&
         OrdinaryCopyKp(doc) && IsKpTrashCandidate(doc) && DocumentLocallyCurrent(doc) &&
@@ -137,6 +137,7 @@ public partial class MainWindow
         if(Current()&&CanPrepareOwnedKpCopyFromTree(doc))
             BindOwnedKpCopyFromTree(menu,item,doc,first.Nonce,Current);
         menu.Items.Add(item);
+        AddClosedOrdinarySecondTrash(menu,target,doc);
         return menu;
     }
 

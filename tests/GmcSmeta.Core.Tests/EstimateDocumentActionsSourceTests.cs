@@ -350,8 +350,9 @@ public sealed class EstimateDocumentActionsSourceTests
         var finish = flow[flow.IndexOf("private async Task FinishEmptyKpTrashAsync",StringComparison.Ordinal)..];
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)",finish);
         Assert.Contains("if (!SameShell()) throw new SqlWriteDependencyException",finish);
-        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpTrashSession, command.Intent, result, journalOnly: true)",finish);
-        Assert.Contains("SqlWriteReceipt.RequireConfirmed(_emptyKpTrashSession, command.Intent, result)",finish);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(session, command.Intent, result, journalOnly: true)",finish);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(session, command.Intent, result)",finish);
+        Assert.Contains("var session=pending.Session;",finish);
         Assert.DoesNotContain("ExecutePrepared",finish);
         Assert.DoesNotContain("EnqueueScoped",finish);
         Assert.True(finish.IndexOf("ReadConfirmedEntry",StringComparison.Ordinal)<finish.IndexOf("PublishScopedObjectRows",StringComparison.Ordinal));
