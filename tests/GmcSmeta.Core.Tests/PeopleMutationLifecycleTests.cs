@@ -271,7 +271,18 @@ public sealed class PeopleMutationLifecycleTests
         Assert.NotNull(root);
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.cs"));
         Assert.Contains("if (!IsSameReadRevision(expected, rev))", sql);
-        Assert.Equal(6, sql.Split("SqlDmlCount.Execute(cmd) != 1", StringSplitOptions.None).Length - 1);
+        Assert.Equal(5, sql.Split("SqlDmlCount.Execute(cmd) != 1", StringSplitOptions.None).Length - 1);
+        var reorder = sql[sql.IndexOf("public string Reorder(", StringComparison.Ordinal)..];
+        reorder = reorder[..reorder.IndexOf("public string DeleteOrDeactivate(", StringComparison.Ordinal)];
+        var legacyApply = reorder.IndexOf("ApplyDirectoryOrderCore(conn,tx,person,ids.Select((id,i)=>new DirectoryOrderWrite(id,i+1,null)).ToArray());", StringComparison.Ordinal);
+        var legacyVerify = reorder.IndexOf("VerifyDirectoryMutation(conn, tx, person, ids, sortOrder: true);", StringComparison.Ordinal);
+        Assert.True(legacyApply >= 0 && legacyVerify > legacyApply && reorder.IndexOf("tx.Commit();", StringComparison.Ordinal) > legacyVerify);
+        var shared = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.Reorder.cs"));
+        Assert.Contains("WHERE wanted.[original] IS NULL OR actual.sort_order=wanted.[original]", shared);
+        Assert.Contains("if(SqlDmlCount.Execute(cmd)!=writes.Count)throw DirectoryReorderChanged();", shared);
+        var scoped = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlDirectoryReorderCommand.cs"));
+        Assert.Contains("SqlServerPeopleAccess.ApplyDirectoryOrderCore(conn,tx,IsPerson,writes);", scoped);
+        Assert.Contains("RequireNativeTerminal(native,terminal);", scoped);
         foreach (var (command, saveProof) in new[]
         {
             ("SavePerson", "VerifySavedPerson(conn, tx, row with { Id = id })"),
