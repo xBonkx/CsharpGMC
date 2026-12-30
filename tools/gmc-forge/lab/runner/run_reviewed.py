@@ -20,7 +20,7 @@ import time
 import uuid
 
 import role_recipe as rr
-from case_policy import PAIR, THREE, case_policy
+from case_policy import PAIR, THREE, FIVE, case_policy
 
 CASE=PAIR.case
 ROLES=PAIR.roles
@@ -88,6 +88,7 @@ class Admission:
     approval_sha: str
     simulated: bool=False
     case: str=PAIR.case
+    backend_pin_sha: str | None=None
 
 
 # No reviewed fresh C admission or actual native/process backend is installed.
@@ -109,6 +110,9 @@ class RoleSpec:
     log_file: Path
     native_claim: str
     native_profile: str
+    document_id: int
+    position_id: int
+    owner_id: int
 
 
 @dataclass(frozen=True)
@@ -122,7 +126,7 @@ def recipe_pin(r):
     # identical exact fixture/build/preflight bytes and approved evidence.
     keys=("repoSha","case","manifestSha256","preflightResultSha256","preflightBoundHashes",
           "additionalObservedHashes","reviewedEvidenceSha256","fixedMode","variantSelector",
-          "requiredRoles","expectedJournal","expectedPositionAudit")
+          "requiredRoles","expectedJournal","expectedPositionAudit","roleTargets")
     return canonical_digest({k:r[k] for k in keys})
 
 
@@ -161,7 +165,7 @@ def role_specs(admission):
     gid,deploy,epoch=a.identity
     policy=case_policy(a.case)
     fixed=(("GMC_INPUT_DISPOSABLE_COPY","YES"),("GMC_INPUT_DATABASE_GUID",gid),("GMC_COST_DEPLOYMENT",deploy),
-           ("GMC_COST_EPOCH",epoch),("GMC_COST_DOCUMENT",str(policy.document_id)),
+           ("GMC_COST_EPOCH",epoch),
            ("GMC_FINANCIAL_ROOT_CONCURRENT_WPF","1"),(policy.selector,"1"),
            ("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS",",".join(map(str,policy.positions))),("GMC_SMETA_NO_UPDATE","1"),
            ("GMC_SMETA_AUTO_RESTART","0"),("GMC_SMETA_TEST_DIAGNOSTICS_SHA",a.repo_sha))
@@ -170,8 +174,9 @@ def role_specs(admission):
     return tuple(RoleSpec(role,a.repo/rr.lab.EXECUTABLE,a.repo/"tools/local-qa/Invoke-IsolatedWpf.ps1",
                    a.repo/"tools/local-qa/Clear-ReleaseAcceptanceEnvironment.ps1",
                    Path(__file__).with_name("portable_digest.ps1"),rr.lab.MODE,
-                   fixed+(("GMC_ORDINARY_WPF_ROLE",role),("GMC_SMETA_TEST_DIAGNOSTICS_DIR",str(a.run_dir/f"trace-{role}"))),
-                   a.run_dir/f"trace-{role}",a.run_dir/f"role-{role}.log",f"{role}-claimed",f"profile-{role}") for role in policy.roles)
+                   fixed+(("GMC_COST_DOCUMENT",str(policy.target(role)["documentId"])),("GMC_ORDINARY_WPF_ROLE",role),("GMC_SMETA_TEST_DIAGNOSTICS_DIR",str(a.run_dir/f"trace-{role}"))),
+                   a.run_dir/f"trace-{role}",a.run_dir/f"role-{role}.log",f"{role}-claimed",f"profile-{role}",
+                   policy.target(role)["documentId"],policy.target(role)["positionId"],policy.target(role)["ownerId"]) for role in policy.roles)
 
 
 def verify_recipes(a,provider):
@@ -184,7 +189,7 @@ def verify_recipes(a,provider):
              r.get("preflightResultSha256")==a.preflight_sha and r.get("fixedMode")==rr.lab.MODE and
              r.get("variantSelector")==policy.selector and r.get("executionAllowed") is False and
              r.get("requiredRoles")==list(policy.roles) and r.get("expectedJournal")==policy.journal_count and
-             r.get("expectedPositionAudit")==policy.position_audit_rows and
+             r.get("expectedPositionAudit")==policy.position_audit_rows and r.get("roleTargets")==policy.targets() and
              r.get("reviewedEvidenceSha256",{}).get("nativeJ0")==a.native_j0_sha and
              r.get("reviewedEvidenceSha256",{}).get("approvedTarget")==a.approved_target_sha and
              recipe_pin(r)==a.recipe_pin_sha and r.get("roleLog")==f"role-{role}.log" and
@@ -209,6 +214,9 @@ def verify_native_j0(a,p):
          p.get("verifiedIdentity") is True and p.get("readOnly") is True and p.get("runtimeReady") is True and
          type(p.get("journalCount")) is int and p["journalCount"]==0 and p.get("originalNativeSha256")==a.original_native_sha and
          sha(p.get("proofSha256")),"FRESH_NATIVE_J0_UNPROVEN")
+    if a.case==FIVE.case:
+        need(p.get("bothOwnersExact") is True and p.get("roleTargets")==FIVE.targets(),
+             "TWO_DOCUMENT_NATIVE_J0_UNPROVEN")
     observed=p.get("observedAtUtc")
     need(isinstance(observed,datetime) and observed.tzinfo is not None and
          timedelta()<=time_utc()-observed<=rr.lab.FRESH_FOR,"NATIVE_J0_OBSERVATION_STALE")
@@ -222,7 +230,7 @@ def immutable_marker(a,live_j0,role_preflights):
             "identityGuidDeploymentEpoch":list(a.identity),"recipePinSha256":a.recipe_pin_sha,
             "exactWrapperSha256":a.exact_wrapper_sha,"nativeOracleSha256":a.native_oracle_sha,
             "terminalOracleSha256":a.terminal_oracle_sha,"reviewedApprovalSha256":a.approval_sha,
-            "harmlessRoleProofs":dict(zip(policy.roles,role_preflights)),"roles":list(policy.roles),
+            "harmlessRoleProofs":dict(zip(policy.roles,role_preflights)),"roles":list(policy.roles),"roleTargets":policy.targets(),
             "runDirectoryName":a.run_dir.name,"consumedAtUtc":time_utc().isoformat(),"once":True,"synthetic":a.simulated}
 
 
@@ -250,9 +258,18 @@ def terminal_session(role,result,policy=PAIR):
     need(isinstance(result,dict) and result.get("role")==role and result.get("completed") is True and
          type(result.get("exitCode")) is int and result["exitCode"]==0,"ROLE_EXIT_OR_COMPLETION_UNPROVEN")
     markers=result.get("terminalMarkers")
+    need(role in policy.roles,"ROLE_NOT_REVIEWED")
+    if policy.global_session_pattern is not None:
+        # D local Twin/Company PASS markers are diagnostic only. The reviewed
+        # global marker binds the global role to its own session at J10.
+        need(isinstance(markers,list) and len(markers)==1 and isinstance(markers[0],str),
+             "ROLE_GLOBAL_TERMINAL_MARKER_UNPROVEN")
+        m=policy.global_session_pattern.fullmatch(markers[0])
+        need(m is not None and m.group(1)==role and int(m.group(2),16)!=0,
+             "ROLE_GLOBAL_TERMINAL_MARKER_UNPROVEN")
+        return m.group(2)
     need(isinstance(markers,list) and len(markers)==2 and all(isinstance(x,str) for x in markers),
          "ROLE_TERMINAL_MARKERS_UNPROVEN")
-    need(role in policy.roles,"ROLE_NOT_REVIEWED")
     exact=policy.terminal_marker.format(role=role)
     need(markers.count(exact)==1,"ROLE_NATIVE_MARKER_UNPROVEN")
     peer=next(x for x in markers if x!=exact)
@@ -273,6 +290,11 @@ def verify_postflight(a,p,sessions):
          p.get("originalNativeRestored") is True and p.get("foreignOriginalEqual") is True and
          p.get("metaUnchanged") is True and p.get("retainedProcurementExact") is True and
          p.get("unknownCommit") is False and sha(p.get("proofSha256")),"INDEPENDENT_NATIVE_TERMINAL_PROOF_UNPROVEN")
+    if policy.case==FIVE.case:
+        expected=[dict(policy.target(role),session=session,ownReceipts=2)
+                  for role,session in zip(policy.roles,sessions)]
+        need(p.get("bothOwnersExact") is True and p.get("receiptBindings")==expected,
+             "TWO_DOCUMENT_TERMINAL_BINDINGS_UNPROVEN")
     return p["proofSha256"]
 
 

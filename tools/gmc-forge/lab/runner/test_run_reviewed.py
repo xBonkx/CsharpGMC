@@ -27,6 +27,7 @@ class Adapter:
         self.bad_marker=False
         self.stopped=[]
         self.policy=r.PAIR
+        self.bad_binding=False
 
     def harmless_role_preflight(self,a,spec):
         self.events.append("harmless-"+spec.role)
@@ -38,9 +39,11 @@ class Adapter:
     def native_preflight(self,a):
         self.events.append("native-j0")
         assert not (a.manifest.parent/r.rr.ATTEMPT_NAME).exists()
+        policy=r.case_policy(a.case)
         return dict(oracleSha256=a.native_oracle_sha,identity=a.identity,verifiedIdentity=True,readOnly=True,
                     runtimeReady=True,journalCount=self.j0,originalNativeSha256=a.original_native_sha,
-                    proofSha256=H("d"),observedAtUtc=datetime.now(timezone.utc))
+                    proofSha256=H("d"),observedAtUtc=datetime.now(timezone.utc),
+                    bothOwnersExact=True,roleTargets=policy.targets())
 
     def revalidate(self,a,marker_sha):
         self.events.append("revalidate")
@@ -67,6 +70,9 @@ class Adapter:
             raise TimeoutError("synthetic timeout")
         role=handle.role
         session=("a" if self.same_session else role)*32
+        if self.policy==r.FIVE:
+            marker=self.policy.terminal_marker.format(role=role,session=session)
+            return dict(role=role,completed=True,exitCode=0,terminalMarkers=[marker] if not self.bad_marker else ["PASS LOCAL ONLY"])
         if self.policy==r.THREE:
             peer=f"PASS WPF_TRIPLE role={role} session={session} three_sessions=True peer_commits_before_A_ACK=True local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=6"
         else:
@@ -81,10 +87,15 @@ class Adapter:
     def native_postflight(self,a,sessions):
         self.events.append("independent-terminal")
         assert len(set(sessions))==len(self.policy.roles)
+        bindings=[dict(self.policy.target(role),session=session,ownReceipts=2)
+                  for role,session in zip(self.policy.roles,sessions)]
+        if self.bad_binding:
+            bindings[-1]["ownerId"]=10016
         return dict(oracleSha256=a.terminal_oracle_sha,identity=a.identity,verifiedIdentity=True,readOnly=True,
                     journalCount=self.policy.journal_count,receiptsBySession={s:2 for s in sessions},positionAuditRows=self.audit,
                     originalNativeRestored=True,foreignOriginalEqual=True,metaUnchanged=True,
-                    retainedProcurementExact=True,unknownCommit=self.unknown,proofSha256=H("e"))
+                    retainedProcurementExact=True,unknownCommit=self.unknown,proofSha256=H("e"),
+                    bothOwnersExact=True,receiptBindings=bindings)
 
 
 class MachineTest(unittest.TestCase):
@@ -105,7 +116,7 @@ class MachineTest(unittest.TestCase):
                   "preflightBoundHashes":{"proof":H("c")},"additionalObservedHashes":{"winps":H("d")},
                   "reviewedEvidenceSha256":{"nativeJ0":H("e"),"approvedTarget":H("f")},
                   "fixedMode":r.rr.lab.MODE,"variantSelector":r.rr.lab.TWIN_SELECTOR,"executionAllowed":False,
-                  "requiredRoles":list(r.PAIR.roles),"expectedJournal":4,"expectedPositionAudit":4}
+                  "requiredRoles":list(r.PAIR.roles),"expectedJournal":4,"expectedPositionAudit":4,"roleTargets":r.PAIR.targets()}
         self.admission=r.Admission(repo,manifest,run,preflight,"1"*40,IDENTITY,r.recipe_pin(self.pin),
                                    H("a"),H("b"),H("e"),H("f"),H("c"),H("d"),H("e"),H("f"),H("1"),True)
         self.adapter=Adapter()
@@ -142,7 +153,7 @@ class MachineTest(unittest.TestCase):
 
     def select_three(self):
         self.pin.update(case=r.THREE.case,variantSelector=r.THREE.selector,requiredRoles=list(r.THREE.roles),
-                        expectedJournal=r.THREE.journal_count,expectedPositionAudit=r.THREE.position_audit_rows)
+                        expectedJournal=r.THREE.journal_count,expectedPositionAudit=r.THREE.position_audit_rows,roleTargets=r.THREE.targets())
         self.admission=replace(self.admission,case=r.THREE.case,recipe_pin_sha=r.recipe_pin(self.pin))
         self.adapter.audit=r.THREE.position_audit_rows
 
@@ -220,6 +231,47 @@ class MachineTest(unittest.TestCase):
         self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
         self.assertTrue(self.marker.exists())
         self.assertEqual(self.adapter.stopped,["own-a"])
+
+    def select_five(self):
+        self.pin.update(case=r.FIVE.case,variantSelector=r.FIVE.selector,requiredRoles=list(r.FIVE.roles),
+                        expectedJournal=10,expectedPositionAudit=10,roleTargets=r.FIVE.targets())
+        self.admission=replace(self.admission,case=r.FIVE.case,recipe_pin_sha=r.recipe_pin(self.pin))
+        self.adapter.audit=10
+
+    def test_five_exact_two_docs_global_sessions_j10(self):
+        self.select_five()
+        specs=r.role_specs(self.admission)
+        self.assertEqual([spec.document_id for spec in specs],[20066,20066,20066,37,37])
+        self.assertEqual([spec.owner_id for spec in specs],[10016,10016,10016,12,12])
+        self.assertEqual([dict(spec.fixed_environment)["GMC_COST_DOCUMENT"] for spec in specs],["20066","20066","20066","37","37"])
+        self.assertTrue(all(dict(spec.fixed_environment)["GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS"]=="57957,57973,58123,15866,15867" for spec in specs))
+        self.assertTrue(all(r.THREE.selector not in dict(spec.fixed_environment) for spec in specs))
+        out=self.execute()
+        self.assertEqual(out["status"],"SYNTHETIC_TERMINAL_MATCH")
+        self.assertEqual(out["wpfProcessesStarted"],0)
+        self.assertEqual(out["simulatedRoleStarts"],5)
+        self.assertFalse(out["accepted"])
+        record=json.loads(self.marker.read_text())
+        self.assertEqual(record["roleTargets"],r.FIVE.targets())
+        terminal=json.loads((self.admission.run_dir/"terminal-evidence-summary.json").read_text())
+        self.assertEqual(terminal["journalCount"],10)
+        self.assertEqual(len(set(terminal["sessions"])),5)
+
+    def test_five_wrong_document_owner_binding_blocks_terminal(self):
+        self.select_five()
+        self.adapter.bad_binding=True
+        out=self.execute()
+        self.assertEqual(out["reason"],"TWO_DOCUMENT_TERMINAL_BINDINGS_UNPROVEN")
+        self.assertFalse(out["accepted"])
+        self.assertTrue(self.marker.exists())
+
+    def test_five_local_diagnostic_marker_not_terminal(self):
+        self.select_five()
+        self.adapter.bad_marker=True
+        out=self.execute()
+        self.assertEqual(out["reason"],"ROLE_GLOBAL_TERMINAL_MARKER_UNPROVEN")
+        self.assertFalse(out["accepted"])
+        self.assertNotIn("independent-terminal",self.adapter.events)
 
     def test_timeout_stops_only_own_handles_no_retry(self):
         self.adapter.timeout=True

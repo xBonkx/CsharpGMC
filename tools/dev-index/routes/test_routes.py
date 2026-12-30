@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from routes import MAX_JSON, Graph, fit, task_context, xaml_routes
+from routes import MAX_JSON, Graph, fit, task_context, xaml_routes, xaml_sites
 
 
 class RoutesTest(unittest.TestCase):
@@ -179,6 +179,126 @@ class RoutesTest(unittest.TestCase):
         for q in ["", "hi\0there", "x"*161]:
             with self.subTest(q=q), self.assertRaises(ValueError):
                 xaml_routes(self.repo,self.index,q)
+
+
+class StaticMarkupRouteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.repo = r = Path(cls.tmp.name)
+        app = r / "src/GmcSmeta.App"
+        app.mkdir(parents=True)
+        cls.xaml = app / "Commands.xaml"
+        cls.cs = app / "Commands.cs"
+        cls.markup = """<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Example.CommandView">
+    <Window.Resources><RoutedCommand x:Key="UploadCmd"/></Window.Resources>
+    <Window.CommandBindings><CommandBinding Command="{StaticResource UploadCmd}" CanExecute="CanUpload" Executed="ExecuteUpload"/></Window.CommandBindings>
+    <Grid>
+        <Button Content="StaticUploadOne" Command="{StaticResource UploadCmd}"/>
+        <Button Content="StaticUploadTwo" Command="{StaticResource UploadCmd}"/>
+        <DataGrid x:Name="EditGrid" PreparingCellForEdit="PrepareEdit"/>
+        <Border Tag="{Binding ElementName=EditGrid}"/>
+        <DataGrid Tag="{Binding IsOdd}"/>
+    </Grid>
+</Window>"""
+        cls.xaml.write_text(cls.markup, encoding="utf-8")
+        cls.cs.write_text("class CommandView {}", encoding="utf-8")
+        (app / "Other.xaml").write_text(
+            '<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" '
+            'xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Example.Other">'
+            '<DataGrid x:Name="EditGrid"/></Grid>', encoding="utf-8")
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(r), *args], stderr=subprocess.DEVNULL).decode().strip()
+        git("init", "-q")
+        git("add", "src")
+        git("-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false", "commit", "-qm", "markup fixture")
+        path = "src/GmcSmeta.App/Commands.cs"
+        def d(sid, name, clsname="Example.CommandView", assembly="GMC-Smeta-Next"):
+            return dict(id=sid, name=name, kind="Method", container=clsname, assembly=assembly, file=path, line=1)
+        cls.index = dict(repoSha=git("rev-parse","HEAD"),
+            diagnostics={"projects":[{"assembly":"GmcSmeta.Core","tfm":"net10.0"},{"assembly":"GMC-Smeta-Next","tfm":"net10.0-windows"}]},
+            definitions=[d("can","CanUpload"),d("exec","ExecuteUpload"),d("prep","PrepareEdit"),d("save","Save","Example.Store"),
+                         d("wrong","ExecuteUpload","Example.CommandView","GmcSmeta.Core")],
+            calls=[dict(callerId="exec",calleeId="save",file=path,line=2,kind="invocation"),
+                   dict(callerId="prep",calleeId="save",file=path,line=3,kind="invocation")],references=[],files=[])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_exact_static_routed_command_candidates(self):
+        r=xaml_routes(self.repo,self.index,"UploadCmd")
+        rows=[b for site in r["sites"] for b in site["bindings"] if b["status"]=="static routed-command candidate"]
+        self.assertEqual(len(rows),2)
+        for b in rows:
+            self.assertEqual(b["resource"]["line"],3)
+            self.assertEqual(b["commandBinding"]["line"],4)
+            self.assertEqual(b["key"],"UploadCmd")
+            self.assertEqual([(h["event"],h["symbolId"]) for h in b["handlers"]],[("CanExecute","can"),("Executed","exec")])
+            self.assertEqual(b["runtimeStatus"],"unresolved")
+            self.assertNotIn("symbolId",b)  # command markup isn't a semantic method invocation
+        self.assertIn(("exec","save"),[(e["callerId"],e["calleeId"]) for e in r["calls"]])
+        self.assertTrue(all(e["evidence"]=="semantic" for e in r["calls"]))
+
+    def test_static_command_ambiguous_handler_or_dirty_markup(self):
+        bad=dict(self.index,definitions=self.index["definitions"]+[dict(self.index["definitions"][1],id="duplicateExec")])
+        r=xaml_routes(self.repo,bad,"StaticUploadOne")
+        self.assertEqual(r["sites"][0]["bindings"][0]["status"],"unresolved")
+        self.assertIn("ambiguous",r["sites"][0]["bindings"][0]["reason"])
+        original=self.xaml.read_bytes()
+        try:
+            self.xaml.write_text("changed checkout markup",encoding="utf-8")
+            r=xaml_routes(self.repo,self.index,"StaticUploadOne")
+            self.assertEqual(r["sites"][0]["bindings"][0]["status"],"unresolved")
+            self.assertIn("worktree differs",r["sites"][0]["markupState"])
+            self.assertFalse(r["calls"])
+        finally:
+            self.xaml.write_bytes(original)
+
+    def test_preparing_cell_exact_semantic_edge(self):
+        r=xaml_routes(self.repo,self.index,"EditGrid")
+        grid=[s for s in r["sites"] if s["class"]=="Example.CommandView" and s["element"]=="DataGrid"][0]
+        self.assertEqual(grid["bindings"][0]["event"],"PreparingCellForEdit")
+        self.assertEqual(grid["bindings"][0]["symbolId"],"prep")
+        self.assertIn(("prep","save"),[(e["callerId"],e["calleeId"]) for e in r["calls"]])
+
+    def test_element_name_same_document_candidate_only(self):
+        r=xaml_routes(self.repo,self.index,"EditGrid")
+        links=[link for site in r["sites"] for link in site.get("markupReferences",[])]
+        self.assertEqual(len(links),1)
+        self.assertEqual(links[0]["status"],"same-document name candidate")
+        self.assertEqual(links[0]["runtimeStatus"],"unresolved")
+        self.assertEqual(links[0]["target"]["file"],"src/GmcSmeta.App/Commands.xaml")
+        self.assertEqual(links[0]["target"]["line"],8)
+        self.assertNotIn("symbolId",links[0])
+        self.assertFalse(any(site.get("markupReferences") for site in xaml_routes(self.repo,self.index,"IsOdd")["sites"]))
+
+    def test_command_parser_fail_closed_unsupported_markup(self):
+        samples = {
+            "duplicate key": self.markup.replace("<Grid>", '<Grid><Grid.Resources><RoutedCommand x:Key="UploadCmd"/></Grid.Resources>'),
+            "duplicate root binding": self.markup.replace("</Window.CommandBindings>", '<CommandBinding Command="{StaticResource UploadCmd}" CanExecute="CanUpload" Executed="ExecuteUpload"/></Window.CommandBindings>'),
+            "nested binding": self.markup.replace("<Grid>", '<Grid><Grid.CommandBindings><CommandBinding Command="{StaticResource UploadCmd}" CanExecute="CanUpload" Executed="ExecuteUpload"/></Grid.CommandBindings>'),
+            "dynamic resource": self.markup.replace("StaticResource UploadCmd","DynamicResource UploadCmd"),
+            "explicit target": self.markup.replace('Command="{StaticResource UploadCmd}"/>', 'Command="{StaticResource UploadCmd}" CommandTarget="{Binding X}"/>'),
+            "template": self.markup.replace("<Grid>", "<DataTemplate>").replace("</Grid>", "</DataTemplate>"),
+            "merged dictionary": self.markup.replace("<RoutedCommand x:Key=\"UploadCmd\"/>", '<ResourceDictionary Source="Unknown.xaml"/><RoutedCommand x:Key="UploadCmd"/>'),
+        }
+        for reason, markup in samples.items():
+            with self.subTest(reason=reason):
+                _, _, commands, _=xaml_sites(markup.encode("utf-8"))
+                self.assertEqual(commands,{})
+
+    def test_element_name_duplicate_template_or_complex_unresolved(self):
+        for markup in (
+            self.markup.replace("<Grid>", '<Grid><ControlTemplate><Border x:Name="EditGrid"/></ControlTemplate>'),
+            self.markup.replace('<Border Tag="{Binding ElementName=EditGrid}"/>','<DataTemplate><Border Tag="{Binding ElementName=EditGrid}"/></DataTemplate>')
+        ):
+            _,_,_,links=xaml_sites(markup.encode("utf-8"))
+            self.assertTrue(links)
+            self.assertTrue(all("target" not in link for rows in links.values() for link in rows))
+        _,_,_,complex_links=xaml_sites(self.markup.replace("Binding ElementName=EditGrid","Binding Path=ActualWidth, ElementName=EditGrid").encode("utf-8"))
+        self.assertFalse(complex_links)
 
 
 if __name__=="__main__":

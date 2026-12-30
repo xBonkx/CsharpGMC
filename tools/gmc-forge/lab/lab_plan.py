@@ -32,7 +32,33 @@ TWIN_CASE = "natural-twin-two"
 TWIN_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN_NATURAL"
 TRIPLE_CASE = "natural-twin-three"
 TRIPLE_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3_NATURAL"
-NATURAL_CASES = (TWIN_CASE, TRIPLE_CASE)
+FIVE_CASE = "natural-five-two-docs"
+FIVE_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_FIVE_NATURAL"
+NATURAL_CASES = (TWIN_CASE, TRIPLE_CASE, FIVE_CASE)
+FIVE_DB = "GmcSmetaPilot_Test_Dot_ForgeFive_20261231D"
+FIVE_GUID = "e52480f5-adcf-4888-8b28-a3ee32cd471a"
+FIVE_DOCUMENTS = [{"documentId": 20066, "positions": [57957, 57973, 58123]},
+                  {"documentId": 37, "positions": [15866, 15867]}]
+FIVE_ROLES = (("a", 20066, 10016, 57957, "qty"), ("b", 20066, 10016, 57973, "price"),
+              ("c", 20066, 10016, 58123, "purchase_price"), ("d", 37, 12, 15866, "work_cost"),
+              ("e", 37, 12, 15867, "work_sell"))
+# Exact independent installed J0 and two-owner witnesses, reviewed on D.
+# Any change to these proof artifacts requires a new reviewed pin, not replay.
+FIVE_REVIEWED = {
+    "deployment": "434469f6470f4415839c2e16c46d9368",
+    "epoch": "d3375fcd-e1ec-4c6d-aaf6-d41828436267",
+    "evidence": {
+        "approvedTarget": ("approved-target.json", "63b0db029ee451b686e224a0a13d6e3371a4ac325785b1efc5f482ae234c907e"),
+        "restore": ("restore-proof.json", "d85b556efafa3f075c035c684bfc41d602545253fdeacaa420f2eeab059cc25d"),
+        "nativeJ0": ("native-five-installed-j0-proof.log", "ab34253d16bc9d3553d82c52a03b2a05be2ea8eac53c592156440b62e1630948"),
+        "officialStatus": ("runtime-evidence/installation-status.json", "3b0e29aee664a63cd1645eb313e67999813ce3b0a3657c08981dcc6f928c999c"),
+        "naturalBinding": ("natural-five-j0-binding.json", "91d305155fe8d102ed47c84fbfc96ad5c3c08de5fd3fa74893aa663f13ba2712"),
+    },
+    "proof": ("native-five-installed-j0-proof.sql", "4816d4e6628749281b0783db7bbf73d03bf7a706822e2ca50ca076317ef6b1c8"),
+    "bindingStatus": "INSTALLED_FIVE_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED",
+    "nativeMarker": "FORGE_NATURAL_FIVE_INSTALLED_J0_PASS|1248|616|5|39|0|1|1",
+}
+FIVE_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeFiveWpfClientsChecks.cs")
 TRIPLE_DB = "GmcSmetaPilot_Test_Dot_ForgeTwinTriple_20261230C"
 TRIPLE_GUID = "30e55c4d-636c-4eb4-b611-ccb00539c5bb"
 TRIPLE_REVIEWED = {
@@ -77,6 +103,14 @@ CONSUMED_TWIN_A_DATABASE = "GmcSmetaPilot_Test_Dot_ForgeOrdinaryPair_20261230A"
 CONSUMED_TWIN_A_GUID = "a0004883-6dfd-4eb6-a6a1-926201aa2329"
 CONSUMED_TWIN_A_DEPLOYMENT = "fa4c6dbd89b5406e85b60e969a4282a8"
 CONSUMED_TWIN_A_EPOCH = "0205fe20-ced7-4167-9daa-aa7081422052"
+# B and C have already been accepted. Permanent exact pins are independent
+# of marker files (which may be missing, moved or accidentally deleted).
+CONSUMED_BC = (
+    ("GmcSmetaPilot_Test_Dot_ForgeTwinPair_20261230B", "70d797ac-e066-403f-bc60-c112655cc81d",
+     "3543fdc0aedb464b97cdca9f80e02021", "496faa82-a7fe-4cc6-bd09-85358f5e9c7e"),
+    ("GmcSmetaPilot_Test_Dot_ForgeTwinTriple_20261230C", "30e55c4d-636c-4eb4-b611-ccb00539c5bb",
+     "6bfa33fb98524dc68699e5bcdf6ce8b2", "d786b352-70b5-4e66-a695-2c22e4af6a59"),
+)
 MAX_METADATA = 64 * 1024
 MAX_EVIDENCE = 16 * 1024 * 1024
 MAX_BINARY = 256 * 1024 * 1024
@@ -242,7 +276,7 @@ def _natural_identity_checks(fixture: Path, actual: dict, approved_hash: str) ->
         rf'^\s*internal const string NaturalManifest=@"{re.escape(str(fixture / "approved-target.json"))}";\s*$',
         rf'^\s*internal const string NaturalManifestSha="(?i:{re.escape(approved_hash)})";\s*$',
         r'^\s*using var stream=File\.OpenRead\(NaturalManifest\);\s*$',
-        r'^\s*if\(Convert\.ToHexString\(SHA256\.HashData\(stream\)\)!=NaturalManifestSha\)\s*$',
+        r'^\s*if\(Convert\.ToHexString\((?:System\.Security\.Cryptography\.)?SHA256\.HashData\(stream\)\)!=NaturalManifestSha\)\s*$',
     )
 
 
@@ -270,7 +304,7 @@ def _twin_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str, tw
         r'^\s*var profile=Path\.Combine\(barriers,"profile-"\+role\);\s*$',
         r'^\s*"GMC_S01_Dot_20261225",\((?:naturalTriple\?"forgeNaturalTwinTripleWpf-barriers-":)?naturalTwin\?"forgeNaturalTwinWpf-barriers-":',
         r'^\s*using\(var claim=new StreamWriter\(new FileStream\(Marker\(role!,"claimed"\),FileMode\.CreateNew,FileAccess\.Write,FileShare\.None\)\)\)',
-    ) + tuple(rf'^\s*var expected{field}=(?:naturalTriple\?RuntimeTwinThreeWpfClientsChecks\.Natural{field}:)?naturalTwin\?RuntimeTwinTwoWpfClientsChecks\.Natural{field}:'
+    ) + tuple(rf'^\s*var expected{field}=(?:fiveNatural\?RuntimeFiveWpfClientsChecks\.Natural{field}:)?(?:naturalTriple\?RuntimeTwinThreeWpfClientsChecks\.Natural{field}:)?naturalTwin\?RuntimeTwinTwoWpfClientsChecks\.Natural{field}:'
               for field in ("Db", "Guid", "Deployment", "Epoch"))
     for expression in main_checks:
         need(len(re.findall(expression, body, re.MULTILINE)) == 1, "FRESH_REVIEWED_TWIN_SOURCE_PIN_REQUIRED")
@@ -295,18 +329,66 @@ def _triple_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str,
             rf'^\s*bool naturalTriple=Environment\.GetEnvironmentVariable\("{TRIPLE_SELECTOR}"\)=="1";\s*$',
             r'^\s*bool three=oldThree\|\|naturalTriple;\s*$',
             r'^\s*Need\(!naturalTriple\|\|!naturalTwin&&!oldThree&&!twinPair&&!stale&&!company&&!grouped&&!sameRoot&&!linked,',
-            r'^\s*if\(naturalTriple\)RuntimeTwinThreeWpfClientsChecks\.RequireNaturalManifest\(\);\s*$',
+            r'^\s*(?:else )?if\(naturalTriple\)RuntimeTwinThreeWpfClientsChecks\.RequireNaturalManifest\(\);\s*$',
             r'^\s*"GMC_S01_Dot_20261225",\(naturalTriple\?"forgeNaturalTwinTripleWpf-barriers-":naturalTwin\?"forgeNaturalTwinWpf-barriers-":',
             r'^\s*var profile=Path\.Combine\(barriers,"profile-"\+role\);\s*$',
             r'^\s*if\(naturalTwin\|\|naturalTriple\)\s*$',
             r'^\s*using\(var claim=new StreamWriter\(new FileStream\(Marker\(role!,"claimed"\),FileMode\.CreateNew,FileAccess\.Write,FileShare\.None\)\)',
             r'^\s*Console\.WriteLine\(\$"FORGE_NATURAL_TWIN_TRIPLE role=\{role\} exact_native_roots=True original_owner=True own2_each=True J6=True independent_full_native_postflight_required=True"\);\s*$',
-        ) + tuple(rf'^\s*var expected{field}=naturalTriple\?RuntimeTwinThreeWpfClientsChecks\.Natural{field}:naturalTwin\?RuntimeTwinTwoWpfClientsChecks\.Natural{field}:'
+        ) + tuple(rf'^\s*var expected{field}=(?:fiveNatural\?RuntimeFiveWpfClientsChecks\.Natural{field}:)?naturalTriple\?RuntimeTwinThreeWpfClientsChecks\.Natural{field}:naturalTwin\?RuntimeTwinTwoWpfClientsChecks\.Natural{field}:'
                    for field in ("Db", "Guid", "Deployment", "Epoch"))),
     )
     for path, expressions in checks:
         for expression in expressions:
             need(len(re.findall(expression, bodies[path], re.MULTILINE)) == 1, "FRESH_REVIEWED_TRIPLE_SOURCE_PIN_REQUIRED")
+
+
+def _five_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str,
+                     twin_hash: str, triple_hash: str, five_hash: str, approved_hash: str) -> None:
+    bodies = {}
+    for path, digest in ((RUNNER, main_hash), (TWIN_RUNNER, twin_hash),
+                         (TRIPLE_RUNNER, triple_hash), (FIVE_RUNNER, five_hash)):
+        content = _read_metadata(repo / path, MAX_EVIDENCE, "RUNNER_SOURCE_MISSING")
+        need(hashlib.sha256(content).hexdigest() == digest, "RUNNER_SOURCE_SHA_MISMATCH")
+        _git(repo, "ls-files", "--error-unmatch", "--", path.as_posix())
+        bodies[path] = content.decode("utf-8-sig")
+    main, five = bodies[RUNNER], bodies[FIVE_RUNNER]
+    # The five route reuses the established typed WPF/oracles and a distinct
+    # global role coordinator. Bind exact docs, global/local role aliases,
+    # fields including NULL-before semantics, permanent claims and source IDs.
+    route_checks = (
+        r'^\s*internal const string Positions="57957,57973,58123,15866,15867";\s*$',
+        r'^\s*internal static readonly string\[\] Roles=\["a","b","c","d","e"\];\s*$',
+        r'^\s*"a"=>new\("a","a",true,20066,10016,57957,"qty",2m,3m\),\s*$',
+        r'^\s*"b"=>new\("b","b",true,20066,10016,57973,"price",1716m,1720m\),\s*$',
+        r'^\s*"c"=>new\("c","c",true,20066,10016,58123,"purchase_price",3990m,4000m\),\s*$',
+        r'^\s*"d"=>new\("d","a",false,37,12,15866,"work_cost",null,7m\),\s*$',
+        r'^\s*"e"=>new\("e","b",false,37,12,15867,"work_sell",null,8m\),\s*$',
+        r'^\s*internal string ProfileDirectory=>Path\.Combine\(root,"profile-"\+Plan\.GlobalRole\);\s*$',
+        r'^\s*"GMC_S01_Dot_20261225","forgeNaturalFiveWpf-barriers-"\+fixture\.ToString\("N"\)\);\s*$',
+        r'^\s*using\(var claim=new StreamWriter\(new FileStream\(Marker\(Plan\.GlobalRole,"claimed"\),FileMode\.CreateNew,FileAccess\.Write,FileShare\.None\)\)\)',
+    )
+    main_checks = (
+        rf'^\s*bool fiveNatural=Environment\.GetEnvironmentVariable\("{FIVE_SELECTOR}"\)=="1";\s*$',
+        r'^\s*if\(fiveNatural\)RuntimeFiveWpfClientsChecks\.RequireNaturalManifest\(\);\s*$',
+        r'^\s*var fivePlan=fiveNatural\?RuntimeFiveWpfClientsChecks\.ForRole\(requestedRole\?\?""\):null;\s*$',
+        r'^\s*Need\(!fiveNatural\|\|!naturalTwin&&!naturalTriple&&!oldThree&&!twinPair&&!stale&&!oldCompany&&!grouped&&!sameRoot&&!linked&&\s*$',
+        r'^\s*document==\(fiveNatural\?fivePlan!\.Document:.*GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS"\)== \(fiveNatural\?RuntimeFiveWpfClientsChecks\.Positions:',
+        r'^\s*five\?\.ClaimBeforeLease\(\);\s*$',
+        r'^\s*if\(five is not null\)EstimateUiSettings\.CheckProfileDirectory=five\.ProfileDirectory;\s*$',
+    ) + tuple(rf'^\s*var expected{field}=fiveNatural\?RuntimeFiveWpfClientsChecks\.Natural{field}:naturalTriple\?RuntimeTwinThreeWpfClientsChecks\.Natural{field}:'
+              for field in ("Db", "Guid", "Deployment", "Epoch"))
+    checks = (
+        (TWIN_RUNNER, (r'^\s*internal const long A=57957,B=57973;\s*$', r'^\s*internal const int Document=20066;\s*$')),
+        (TRIPLE_RUNNER, (r'^\s*internal const long C=58123;\s*$',)),
+        (FIVE_RUNNER, _natural_identity_checks(fixture, actual, approved_hash) + route_checks),
+        (RUNNER, main_checks),
+    )
+    for path, expressions in checks:
+        for expression in expressions:
+            need(len(re.findall(expression, bodies[path], re.MULTILINE)) == 1, "FRESH_REVIEWED_FIVE_SOURCE_PIN_REQUIRED")
+    marker = r'FORGE_NATURAL_FIVE role=\{(?:globalRole|Plan\.GlobalRole)\} session=\{session:N\} exact_native_roots=True both_owners=True own2_each=True J10=True independent_full_native_postflight_required=True'
+    need(len(re.findall(marker, main + "\n" + five)) == 1, "FRESH_REVIEWED_FIVE_SOURCE_PIN_REQUIRED")
 
 
 def _json_evidence(path: Path) -> dict:
@@ -321,8 +403,11 @@ def _natural_pins(case: str) -> dict:
         return {"evidence": TWIN_FIXED_EVIDENCE, "proof": TWIN_PROOF,
                 "bindingStatus": "INSTALLED_TWIN_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED",
                 "nativeMarker": "FORGE_NATURAL_TWIN_INSTALLED_J0_PASS|1248|2|39|0|1|1"}
-    need(case == TRIPLE_CASE and type(TRIPLE_REVIEWED) is dict, "TWIN_THREE_REVIEWED_PIN_REQUIRED")
-    return TRIPLE_REVIEWED
+    if case == TRIPLE_CASE:
+        need(type(TRIPLE_REVIEWED) is dict, "TWIN_THREE_REVIEWED_PIN_REQUIRED")
+        return TRIPLE_REVIEWED
+    need(case == FIVE_CASE and type(FIVE_REVIEWED) is dict, "FIVE_REVIEWED_PIN_REQUIRED")
+    return FIVE_REVIEWED
 
 
 def _twin_binding(root: Path, top: dict, refs: dict, case: str) -> None:
@@ -348,24 +433,50 @@ def _twin_binding(root: Path, top: dict, refs: dict, case: str) -> None:
          "TWIN_NATIVE_EVIDENCE_MISMATCH")
     need(_digest(root / pins["proof"][0], MAX_EVIDENCE, "TWIN_NATIVE_SQL_PROOF_MISSING") == pins["proof"][1],
          "TWIN_NATIVE_EVIDENCE_MISMATCH")
-    need(bound.get("Owner") == {"ObjectId": 10016, "CompanyId": 2, "SmrMode": "sum", "StageRest": 0,
-         "Locked": 0, "Form": "", "AnnexBytes": 0, "StageOf": None, "BaseContractId": None,
-         "AgreementId": None, "ObjectArchived": 0, "OwnerActs": 0}, "TWIN_EXACT_OWNER_REQUIRED")
+    twin_owner = {"ObjectId": 10016, "CompanyId": 2, "SmrMode": "sum", "StageRest": 0,
+                  "Locked": 0, "Form": "", "AnnexBytes": 0, "StageOf": None, "BaseContractId": None,
+                  "AgreementId": None, "ObjectArchived": 0, "OwnerActs": 0}
+    if case == FIVE_CASE:
+        second_owner = dict(twin_owner, ObjectId=12, Status="kp", SmrAmount=0, Vat=22, Linked=0, Migration=0)
+        need(bound.get("Owners") == {"20066": twin_owner, "37": second_owner}, "FIVE_EXACT_OWNERS_REQUIRED")
+    else:
+        need(bound.get("Owner") == twin_owner, "TWIN_EXACT_OWNER_REQUIRED")
     positions = bound.get("Positions")
     expected = [
         (57957, 32560, 34791, 2, 115059, 69035.4, 10000, "4000000000000000", "40FC173000000000", "40F0DAB666666666", "40C3880000000000", 4587),
         (57973, 32560, 55188, 1, 1716, 858, 500, "3FF0000000000000", "409AD00000000000", "408AD00000000000", "407F400000000000", 4255),
     ]
-    if case == TRIPLE_CASE:
+    if case in (TRIPLE_CASE, FIVE_CASE):
         need(bound.get("PreviousIndependentBConsumed") is True, "TWIN_THREE_PRIOR_B_REQUIRED")
         expected.append((58123, 32559, 685, 2, 6690, 3990, 1300, "4000000000000000",
                          "40BA220000000000", "40AF2C0000000000", "4094500000000000", 4231))
     position_keys = ("Id", "SystemId", "CatalogId", "Quantity", "SalePrice", "PurchasePrice", "WorkCost", "QtySqlIeeeHex", "SaleSqlIeeeHex", "PlanSqlIeeeHex", "WorkCostSqlIeeeHex", "RetainedProcurementId")
-    need(type(positions) is list and len(positions) == len(expected), "TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
+    need(type(positions) is list and len(positions) == (5 if case == FIVE_CASE else len(expected)), "TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
     for actual, witness in zip(positions, expected):
         need(type(actual) is dict and tuple(actual.get(key) for key in position_keys) == witness and
              all(key in actual and actual[key] is None for key in ("WorkPrice", "WorkSell", "RetainedCostFact")) and
-             actual.get("FormulaEmptyObject") is True, "TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
+             actual.get("FormulaEmptyObject") is True and (case != FIVE_CASE or actual.get("DocumentId") == 20066),
+             "TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
+    if case == FIVE_CASE:
+        need(bound.get("PreviousIndependentAConsumed") is True and bound.get("PreviousIndependentCConsumed") is True,
+             "FIVE_PRIOR_AC_REQUIRED")
+        need(bound.get("AuthoredCompanySourcePath") == RUNNER.as_posix() and
+             bound.get("AuthoredCompanyFreshSqlExactMatch") is True, "FIVE_AUTHORED_COMPANY_PROOF_REQUIRED")
+        # These two roots deliberately retain NULL SQL amounts and empty
+        # formula strings, not the Twin empty-object or explicit zero shape.
+        extra = ((15866, 3725, 166, "f8802611ba806887a67e0c5ef109138afa17c315fd1e68026ddeeB5cdbb7d43f"),
+                 (15867, 3726, 182, "c255325cb901cf682071b7611073b7ee3a1720a9acD767559f19bfcd70a03271"))
+        for actual, (pid, catalog, count, extra_hash) in zip(positions[3:], extra):
+            need(type(actual) is dict and actual.get("DocumentId") == 37 and actual.get("Id") == pid and
+                 actual.get("SystemId") == 1640 and actual.get("CatalogId") == catalog and actual.get("Quantity") == 1 and
+                 actual.get("SalePrice") == 0 and actual.get("QtySqlIeeeHex") == "3FF0000000000000" and
+                 actual.get("SaleSqlIeeeHex") == "0000000000000000" and
+                 all(key in actual and actual[key] is None for key in ("PurchasePrice", "WorkCost", "WorkPrice", "WorkSell",
+                     "PlanSqlIeeeHex", "WorkCostSqlIeeeHex", "RetainedCostFact", "RetainedProcurementId")) and
+                 actual.get("FormulaEmptyString") is True and actual.get("FormulaBytes") == 0 and
+                 sha(actual.get("FormulaSha256"), SHA256, "FIVE_FORMULA_SHA_REQUIRED") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" and
+                 actual.get("ExtraBytes") == count and sha(actual.get("ExtraSha256"), SHA256, "FIVE_EXTRA_SHA_REQUIRED") == extra_hash.lower(),
+                 "FIVE_EXACT_NULL_ROOT_REQUIRED")
     official = _json_evidence(root / refs["officialStatus"]["file"])
     need(official.get("Status") == "INSTALLED_NOT_FUNCTIONALLY_ACCEPTED" and official.get("Server") == identity["machine"] and
          official.get("Database") == identity["database"] and guid(official.get("DatabaseGuid"), "DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
@@ -440,7 +551,7 @@ def _freshness(root: Path, run: Path, identity: dict, native: dict, case: str) -
         # Any prior role claim / profile in this exact GUID's natural or legacy
         # role directory consumes the fixture for this plan; never remove it.
         prefixes += ["forgeNaturalTwinWpf-barriers-", "twinPeerWpf-barriers-",
-                     "twinTripleWpf-barriers-", "forgeNaturalPairWpf-barriers-", "forgeNaturalTwinTripleWpf-barriers-"]
+                     "twinTripleWpf-barriers-", "forgeNaturalPairWpf-barriers-", "forgeNaturalTwinTripleWpf-barriers-", "forgeNaturalFiveWpf-barriers-"]
     for prefix in prefixes:
         barrier = Path.home() / "GMC_S01_Dot_20261225" / (prefix + uuid.UUID(identity["databaseGuid"]).hex)
         need(not barrier.exists() and not barrier.is_symlink(), "NATIVE_ROLE_BARRIER_EXISTS")
@@ -467,7 +578,9 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     need(top["schema"] == SCHEMA and top["case"] == case, "MANIFEST_CASE_MISMATCH")
     approval = fields(top["approval"], {"reviewed", "freshDisposableCopy"}, "APPROVAL_REQUIRED")
     need(approval["reviewed"] is True and approval["freshDisposableCopy"] is True, "APPROVED_FRESH_COPY_REQUIRED")
-    identity = fields(top["identity"], {"machine", "transport", "integratedWindows", "database", "databaseGuid", "deploymentId", "epoch", "documentId", "positions"}, "IDENTITY_REQUIRED")
+    identity_keys = {"machine", "transport", "integratedWindows", "database", "databaseGuid", "deploymentId", "epoch"}
+    identity_keys |= {"documents"} if case == FIVE_CASE else {"documentId", "positions"}
+    identity = fields(top["identity"], identity_keys, "IDENTITY_REQUIRED")
     need(identity["machine"] == socket.gethostname() and identity["transport"] in ("localhost", "tcp:localhost,1433") and identity["integratedWindows"] is True, "LOCAL_WINDOWS_IDENTITY_REQUIRED")
     db = identity["database"]
     need(isinstance(db, str) and SAFE_DB.fullmatch(db) is not None and not any(word in db.lower() for word in ("cutover", "office", "prod", "production")), "TEST_DATABASE_REQUIRED")
@@ -479,6 +592,15 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     need(db != CONSUMED_TWIN_A_DATABASE and identity["databaseGuid"] != CONSUMED_TWIN_A_GUID and
          deployment != CONSUMED_TWIN_A_DEPLOYMENT and identity["epoch"] != CONSUMED_TWIN_A_EPOCH,
          "CONSUMED_TWIN_A_FIXTURE")
+    for old in CONSUMED_BC:
+        need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), old)),
+             "CONSUMED_NATURAL_BC_FIXTURE")
+    if case == FIVE_CASE:
+        need(db == FIVE_DB and identity["databaseGuid"] == FIVE_GUID, "FIVE_EXACT_FIXTURE_REQUIRED")
+        pins = _natural_pins(case)
+        need(deployment == pins["deployment"] and identity["epoch"] == pins["epoch"], "FIVE_EXACT_FIXTURE_REQUIRED")
+    else:
+        need(db != FIVE_DB and identity["databaseGuid"] != FIVE_GUID, "FIVE_FIXTURE_MODE_MISMATCH")
     if case == TRIPLE_CASE:
         need(db == TRIPLE_DB and identity["databaseGuid"] == TRIPLE_GUID, "TWIN_THREE_EXACT_FIXTURE_REQUIRED")
         pins = _natural_pins(case)
@@ -490,18 +612,35 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
         positions.append(58123)
     if case in NATURAL_CASES:
         need(identity["transport"] == "localhost", "LOCAL_WINDOWS_IDENTITY_REQUIRED")
-    need(type(identity["documentId"]) is int and identity["documentId"] == document and type(identity["positions"]) is list and all(type(x) is int for x in identity["positions"]) and identity["positions"] == positions, "EXACT_SCENARIO_POSITIONS_REQUIRED")
+    if case == FIVE_CASE:
+        docs = identity["documents"]
+        need(type(docs) is list and len(docs) == 2, "FIVE_EXACT_DOCUMENTS_REQUIRED")
+        for actual, expected in zip(docs, FIVE_DOCUMENTS):
+            fields(actual, {"documentId", "positions"}, "FIVE_EXACT_DOCUMENTS_REQUIRED")
+            need(type(actual["documentId"]) is int and type(actual["positions"]) is list and
+                 all(type(x) is int for x in actual["positions"]) and actual == expected, "FIVE_EXACT_DOCUMENTS_REQUIRED")
+    else:
+        need(type(identity["documentId"]) is int and identity["documentId"] == document and type(identity["positions"]) is list and all(type(x) is int for x in identity["positions"]) and identity["positions"] == positions, "EXACT_SCENARIO_POSITIONS_REQUIRED")
     restore = fields(top["restore"], {"newDatabase", "withReplace", "sourceBackupSha256", "headerOnly", "verifyOnlyWithChecksum"}, "RESTORE_PROOF_REQUIRED")
     need(restore["newDatabase"] is True and restore["withReplace"] is False and restore["headerOnly"] is True and restore["verifyOnlyWithChecksum"] is True, "FRESH_RESTORE_PROOF_REQUIRED")
     sha(restore["sourceBackupSha256"], SHA256, "BACKUP_SHA_REQUIRED")
-    native = fields(top["native"], {"verifiedIdentity", "journalCount", "originalEqual", "runtimeReady", "rowCount", "observedAtUtc"}, "NATIVE_J0_PROOF_REQUIRED")
-    need(native["verifiedIdentity"] is True and type(native["journalCount"]) is int and native["journalCount"] == 0 and native["originalEqual"] is True and native["runtimeReady"] is True and type(native["rowCount"]) is int and native["rowCount"] == rows, "NATIVE_J0_PROOF_REQUIRED")
+    native_keys = {"verifiedIdentity", "journalCount", "originalEqual", "runtimeReady", "observedAtUtc"}
+    native_keys.add("rowCounts" if case == FIVE_CASE else "rowCount")
+    native = fields(top["native"], native_keys, "NATIVE_J0_PROOF_REQUIRED")
+    need(native["verifiedIdentity"] is True and type(native["journalCount"]) is int and native["journalCount"] == 0 and native["originalEqual"] is True and native["runtimeReady"] is True, "NATIVE_J0_PROOF_REQUIRED")
+    if case == FIVE_CASE:
+        counts = fields(native["rowCounts"], {"20066", "37"}, "FIVE_EXACT_ROW_COUNTS_REQUIRED")
+        need(all(type(v) is int for v in counts.values()) and counts == {"20066":1248,"37":616}, "FIVE_EXACT_ROW_COUNTS_REQUIRED")
+    else:
+        need(type(native["rowCount"]) is int and native["rowCount"] == rows, "NATIVE_J0_PROOF_REQUIRED")
     _freshness(root, run, identity, native, case)
     keys = {"repoSha", "apphostSha256", "managedSha256", "runnerSha256"}
     if case in NATURAL_CASES:
         keys.update({"twinRunnerSha256", "exitCode"})
-    if case == TRIPLE_CASE:
+    if case in (TRIPLE_CASE, FIVE_CASE):
         keys.add("tripleRunnerSha256")
+    if case == FIVE_CASE:
+        keys.add("fiveRunnerSha256")
     build = fields(top["build"], keys, "BUILD_PROOF_REQUIRED")
     refs = _artifacts(root, top["evidence"], case)
     commit = sha(build["repoSha"], SHA1, "BUILD_SOURCE_SHA_REQUIRED")
@@ -511,7 +650,11 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
         _twin_binding(root, top, refs, case)
         twin_hash = sha(build["twinRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED")
         approved_hash = refs["approvedTarget"]["sha256"].lower()
-        if case == TRIPLE_CASE:
+        if case == FIVE_CASE:
+            _five_source_pin(repo, root, identity, main_hash, twin_hash,
+                             sha(build["tripleRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"),
+                             sha(build["fiveRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"), approved_hash)
+        elif case == TRIPLE_CASE:
             _triple_source_pin(repo, root, identity, main_hash, twin_hash,
                                sha(build["tripleRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"), approved_hash)
         else:
@@ -535,31 +678,44 @@ def plan(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str)
         source = _validate(repo, manifest, run_dir, executable, case)
     except Blocked as error:
         return {**out, "reason": str(error)}
-    except (OSError, ValueError, UnicodeError, TypeError, RecursionError):
+    except (OSError, ValueError, UnicodeError, TypeError, RecursionError, KeyError):
         return {**out, "reason": "INVALID_OR_UNREADABLE_METADATA"}
+    roles = ("a", "b")
+    row_evidence = {"rowCount": 47}
+    terminal = "both exit 0 plus distinct PASS WPF_PEER local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4"
+    native = "independent terminal J4 exactly two receipts per session, native pair restored"
+    extra = []
     if case in NATURAL_CASES:
-        out["selector"] = TRIPLE_SELECTOR if case == TRIPLE_CASE else TWIN_SELECTOR
-        out["nativeTerminalMarker"] = "FORGE_NATURAL_TWIN_TRIPLE" if case == TRIPLE_CASE else "FORGE_NATURAL_TWIN_PAIR"
+        out["selector"] = {TWIN_CASE:TWIN_SELECTOR, TRIPLE_CASE:TRIPLE_SELECTOR, FIVE_CASE:FIVE_SELECTOR}[case]
+        out["nativeTerminalMarker"] = {TWIN_CASE:"FORGE_NATURAL_TWIN_PAIR", TRIPLE_CASE:"FORGE_NATURAL_TWIN_TRIPLE",
+                                       FIVE_CASE:"FORGE_NATURAL_FIVE"}[case]
         out["launcherPreflightRequired"] = True
         out["launcherPreflightStatus"] = "SEPARATE_EXACT_MANIFEST_AND_EXE_PREFLIGHT_REQUIRED_BEFORE_ANY_ATTEMPT"
+        row_evidence = {"rowCount": 1248}
+        extra.append("actual harmless launcher preflight PASS with this exact metadata manifest and App.Checks apphost SHA before creating any run-attempt marker; separate preflight, no automatic execution")
+        extra.append(f'all {out["nativeTerminalMarker"]} terminal markers and independent original39/meta/retained procurement native postflight')
+    if case == TRIPLE_CASE:
+        roles = ("a", "b", "c")
+        terminal = "all three exit 0 and distinct PASS WPF_TRIPLE three_sessions=True peer_commits_before_A_ACK=True local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=6"
+        native = "independent terminal J6, audit6 and two receipts per three distinct sessions, native trio restored"
+    elif case == FIVE_CASE:
+        roles = tuple(r[0] for r in FIVE_ROLES)
+        row_evidence = {"documents": FIVE_DOCUMENTS, "rowCounts": {"20066":1248,"37":616}}
+        terminal = "all five exit 0 and distinct FORGE_NATURAL_FIVE global role/session markers, exact_native_roots=True both_owners=True own2_each=True J10=True independent_full_native_postflight_required=True"
+        native = "independent terminal J10, audit10 and exactly two receipts per five distinct sessions; both document owners and all five native roots restored"
+    mapped = {r[0]: {"documentId":r[1], "ownerId":r[2], "positionId":r[3], "field":r[4]} for r in FIVE_ROLES} if case == FIVE_CASE else {}
     return {**out, "status": "READY_FOR_REVIEW", "case": case, "mode": MODE, "repoSha": source,
             "roles": [{"role": role, "process": "independent-WPF", "log": f"role-{role}.log",
-                       **({"claim": f"{role}-claimed", "profile": f"profile-{role}"} if case in NATURAL_CASES else {})}
-                      for role in (("a", "b", "c") if case == TRIPLE_CASE else ("a", "b"))],
-            "rowCount": 1248 if case in NATURAL_CASES else 47, "perfAcceptance": False,
-            "evidence": "HASHES_MATCH_METADATA_ONLY",
+                       **({"claim": f"{role}-claimed", "profile": f"profile-{role}"} if case in NATURAL_CASES else {}),
+                       **mapped.get(role,{})} for role in roles],
+            **row_evidence, "perfAcceptance": False, "evidence": "HASHES_MATCH_METADATA_ONLY",
             "mustReview": ["approved-target identity and native J0 via existing SqlRuntimeInstallTarget.RequireIdentity",
                            "review existing restore, checksum, official runtime status and build provenance",
                            "new run-attempt marker atomically before any role; no reset or replay",
                            "existing isolated WPF launcher, fixed mode and explicit allowlisted process environment",
-                           ("all three exit 0 and distinct PASS WPF_TRIPLE three_sessions=True peer_commits_before_A_ACK=True local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=6"
-                            if case == TRIPLE_CASE else "both exit 0 plus distinct PASS WPF_PEER local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4"),
-                           ("independent terminal J6, audit6 and two receipts per three distinct sessions, native trio restored"
-                            if case == TRIPLE_CASE else "independent terminal J4 exactly two receipts per session, native pair restored")] +
-                          (["actual harmless launcher preflight PASS with this exact metadata manifest and App.Checks apphost SHA before creating any run-attempt marker; separate preflight, no automatic execution",
-                            ("all three FORGE_NATURAL_TWIN_TRIPLE terminal markers and independent original39/meta/retained procurement native postflight"
-                             if case == TRIPLE_CASE else "both FORGE_NATURAL_TWIN_PAIR terminal markers and independent original39/meta/retained procurement native postflight")] if case in NATURAL_CASES else []),
+                           terminal, native] + extra,
             "onUnknown": "HOLD_FIXTURE_AND_LOGS_NO_RETRY_OR_CLEANUP"}
+
 
 
 class _SafeParser(argparse.ArgumentParser):

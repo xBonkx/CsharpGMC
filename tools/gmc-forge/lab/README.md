@@ -115,3 +115,20 @@ mismatch refusal. The live admission/backend registry is intentionally empty.
 Do not use the synthetic result as a WPF or SQL pass. Actual launch still needs
 the exact verified manifest, separate harmless preflight and independent fresh
 native identity/J0 check, then a reviewed live executor.
+
+### Natural five, two documents (`natural-five-two-docs`)
+
+One reviewed D copy, two exact owners/documents: Twin group a/b/c
+(doc 20066, 1248 rows) and Summary group d/e (doc 37, 616 rows).
+The planner binds `fiveRunnerSha256` in addition to the existing runner
+hashes, exact role targets and the independent final J0 binding. Five fresh
+sessions are required. The test coordinator proves J0 pending inputs,
+three independent peer commits before both held writers release, global
+J5, then own inverse order A,D,B,E,C with both native group witnesses at
+each cut. Independent final J10 requires 10 exact receipts and 10 audit
+rows, original39/meta exact. Consumed B/C are never eligible for new plans.
+
+`runner/reviewed_backend.py` and `owned_winps.py` are source/mock-tested
+only; no live admission is installed. Actual D uses the previously reviewed
+fixed one-shot wrapper with exact manifest/build/preflight and fresh native
+gate. Do not equate synthetic backend results with actual WPF or SQL.

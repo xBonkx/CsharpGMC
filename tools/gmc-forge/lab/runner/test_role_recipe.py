@@ -103,6 +103,25 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(self.get("c",case=r.PAIR.case)["reason"],"UNSUPPORTED_ROLE")
         self.assertFalse(self.run.exists())
 
+    def test_five_two_doc_recipe_exact_global_mapping(self):
+        self.meta["case"]=r.FIVE.case
+        self.manifest.write_text(json.dumps(self.meta),encoding="utf-8")
+        self.pr["manifestSha256"]=r.digest(self.manifest)
+        self.write_proof()
+        self.planned.update(case=r.FIVE.case,selector=r.FIVE.selector,
+                            roles=[{"role":role} for role in r.FIVE.roles])
+        recipes=[self.get(role,case=r.FIVE.case) for role in r.FIVE.roles]
+        for output in recipes:
+            self.assertEqual(output["status"],"RECIPE_FOR_REVIEW_ONLY")
+            self.assertEqual(output["expectedJournal"],10)
+            self.assertEqual(output["expectedPositionAudit"],10)
+            self.assertEqual(output["requiredRoles"],["a","b","c","d","e"])
+            self.assertEqual([x["documentId"] for x in output["roleTargets"]],[20066,20066,20066,37,37])
+            self.assertIn(r.FIVE.selector,output["allowedEnvironmentNames"])
+            self.assertNotIn(r.THREE.selector,output["allowedEnvironmentNames"])
+        self.assertEqual(len({x["roleLog"] for x in recipes}),5)
+        self.assertFalse(self.run.exists())
+
     def test_existing_admission_blocks_without_reading_preflight(self):
         with patch.object(r,"preflight_proof",side_effect=AssertionError("must stop before proof")):
             output=self.get(plan={"status":"BLOCKED","reason":"ATTEMPT_ALREADY_EXISTS"})

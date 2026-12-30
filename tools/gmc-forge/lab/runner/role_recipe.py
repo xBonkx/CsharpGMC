@@ -20,7 +20,7 @@ LAB=HERE.parent
 sys.path.insert(0,str(LAB))
 sys.dont_write_bytecode=True
 import lab_plan as lab
-from case_policy import PAIR, THREE, case_policy
+from case_policy import PAIR, THREE, FIVE, case_policy
 
 ATTEMPT_NAME="forge-lab-attempt.json"
 MUST_FLAGS={"isolatedDesktopEcho":True,"processGmcEnvironmentCleared":True,
@@ -147,6 +147,7 @@ def recipe(repo,manifest,run_dir,preflight,role,*,case=PAIR.case,now=None):
                 "reviewedEvidenceSha256":{k:v["sha256"] for k,v in meta["evidence"].items()},
                 "fixedMode":lab.MODE,"variantSelector":policy.selector,"allowedEnvironmentNames":list(ENV_NAMES)+( [policy.selector]),
                 "requiredRoles":list(policy.roles),"expectedJournal":policy.journal_count,"expectedPositionAudit":policy.position_audit_rows,
+                "roleTargets":policy.targets(),
                 "roleLog":f"role-{role}.log","roleTrace":f"trace-{role}","nativeRoleClaim":f"{role}-claimed",
                 "nativeProfile":f"profile-{role}","attemptMarkerBasename":ATTEMPT_NAME,
                 "attemptRequiredFields":["case","repoSha","manifestSha256","preflightResultSha256","nativeJ0Sha256",

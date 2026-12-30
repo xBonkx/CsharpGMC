@@ -31,6 +31,17 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             var document=int.Parse(Env("GMC_COST_DOCUMENT"),CultureInfo.InvariantCulture);
+            // Five actual clients share one reviewed fresh fixture in two owner documents.
+            if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_FIVE_NATURAL")=="1")
+            {
+                if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF")!="1" ||
+                    new[]{"GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN_NATURAL","GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3_NATURAL",
+                        "GMC_FINANCIAL_ROOT_CONCURRENT_GROUP_WORK","GMC_FINANCIAL_ROOT_CONCURRENT_ORDINARY",
+                        "GMC_FINANCIAL_ROOT_CONCURRENT_WORK","GMC_FINANCIAL_ROOT_CONCURRENT_ABSENT"}
+                        .Any(name=>Environment.GetEnvironmentVariable(name)=="1"))
+                    throw new InvalidOperationException("Natural five is an exclusive five-WPF disposable fixture");
+                return RuntimeOrdinaryTwoWpfClientsChecks.Run(cs,target,deployment,epoch,document);
+            }
             // The distinct fresh natural three-client pin is never a SQL-only or pair run.
             if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3_NATURAL")=="1")
             {

@@ -337,6 +337,15 @@ class NaturalTwinPlanTests(unittest.TestCase):
                 self.blocked("CONSUMED_TWIN_A_FIXTURE")
                 self.data["identity"][key] = original
 
+    def test_consumed_bc_any_identity_pin_never_replay(self):
+        for consumed in lab.CONSUMED_BC:
+            for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), consumed):
+                with self.subTest(key=key):
+                    original = self.data["identity"][key]
+                    self.data["identity"][key] = old
+                    self.blocked("CONSUMED_NATURAL_BC_FIXTURE")
+                    self.data["identity"][key] = original
+
     def test_wrong_document(self):
         self.data["identity"]["documentId"] = 30072
         self.blocked("EXACT_SCENARIO_POSITIONS_REQUIRED")
@@ -404,9 +413,13 @@ class NaturalTriplePlanTests(unittest.TestCase):
         NaturalTwinPlanTests.setUp(self)
         self.data["case"] = lab.TRIPLE_CASE
         identity = self.data["identity"]
-        identity.update(database=lab.TRIPLE_DB, databaseGuid=lab.TRIPLE_GUID,
-                        deploymentId=lab.TRIPLE_REVIEWED["deployment"], epoch=lab.TRIPLE_REVIEWED["epoch"],
-                        positions=[57957, 57973, 58123])
+        # Use separate synthetic identities. Production B/C remain permanently
+        # consumed even without marker files.
+        for patch in (mock.patch.object(lab, "TRIPLE_DB", self.db), mock.patch.object(lab, "TRIPLE_GUID", self.guid)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        identity.update(database=self.db, databaseGuid=self.guid, deploymentId=self.deployment,
+                        epoch=self.epoch, positions=[57957, 57973, 58123])
         evidence = self.data["evidence"]
         for kind, update in (("restore", {"Database": identity["database"], "DatabaseGuid": identity["databaseGuid"]}),
                              ("officialStatus", {"Database": identity["database"], "DatabaseGuid": identity["databaseGuid"],
@@ -430,7 +443,7 @@ class NaturalTriplePlanTests(unittest.TestCase):
              "RetainedProcurementId":4231,"FormulaEmptyObject":True})
         self.binding_file.write_text(json.dumps(self.binding_data), encoding="utf-8")
         evidence["naturalBinding"]["sha256"] = digest(self.binding_file)
-        self.c_pins = dict(lab.TRIPLE_REVIEWED, proof=(self.sql.name,digest(self.sql)),
+        self.c_pins = dict(lab.TRIPLE_REVIEWED, deployment=self.deployment, epoch=self.epoch, proof=(self.sql.name,digest(self.sql)),
                            evidence={k:(v["file"],v["sha256"]) for k,v in evidence.items() if k != "build"})
         patch = mock.patch.object(lab, "TRIPLE_REVIEWED", self.c_pins)
         patch.start()
@@ -503,6 +516,145 @@ class NaturalTriplePlanTests(unittest.TestCase):
     def test_missing_triple_source_hash_refuses(self):
         del self.data["build"]["tripleRunnerSha256"]
         self.blocked("BUILD_PROOF_REQUIRED")
+
+
+class NaturalFivePlanTests(unittest.TestCase):
+    git = LabPlanTests.git
+    when = LabPlanTests.when
+    repin_build = NaturalTwinPlanTests.repin_build
+    repin_triple = NaturalTriplePlanTests.repin_triple
+    blocked = NaturalTwinPlanTests.blocked
+
+    def setUp(self):
+        NaturalTriplePlanTests.setUp(self)
+        self.data["case"] = lab.FIVE_CASE
+        identity = self.data["identity"]
+        five_db, five_guid = "GmcSmetaPilot_Test_Dot_SyntheticFive_" + uuid.uuid4().hex, str(uuid.uuid4())
+        for patch in (mock.patch.object(lab, "FIVE_DB", five_db), mock.patch.object(lab, "FIVE_GUID", five_guid)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        identity.pop("documentId")
+        identity.pop("positions")
+        identity.update(database=five_db, databaseGuid=five_guid, deploymentId=uuid.uuid4().hex,
+                        epoch=str(uuid.uuid4()), documents=[{"documentId":20066,"positions":[57957,57973,58123]},
+                                                          {"documentId":37,"positions":[15866,15867]}])
+        native = self.data["native"]
+        native.pop("rowCount")
+        native["rowCounts"] = {"20066":1248,"37":616}
+        evidence = self.data["evidence"]
+        for kind, update in (("restore", {"Database":five_db,"DatabaseGuid":five_guid}),
+                             ("officialStatus", {"Database":five_db,"DatabaseGuid":five_guid,
+                                                 "Deployment":identity["deploymentId"],"Epoch":identity["epoch"]})):
+            path = self.fixture / evidence[kind]["file"]
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc.update(update)
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            evidence[kind]["sha256"] = digest(path)
+        native_log = self.fixture / evidence["nativeJ0"]["file"]
+        marker = "FORGE_NATURAL_FIVE_INSTALLED_J0_PASS|1248|616|5|39|0|1|1"
+        native_log.write_text(marker + "\n", encoding="utf-8")
+        evidence["nativeJ0"]["sha256"] = digest(native_log)
+        native["observedAtUtc"] = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        owner = self.binding_data.pop("Owner")
+        status = "INSTALLED_FIVE_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED"
+        self.binding_data.update(Status=status, Case=lab.FIVE_CASE, PreviousIndependentAConsumed=True,
+                                 PreviousIndependentCConsumed=True, AuthoredCompanySourcePath=lab.RUNNER.as_posix(),
+                                 AuthoredCompanyFreshSqlExactMatch=True,
+                                 Owners={"20066":owner,"37":dict(owner,ObjectId=12,Status="kp",SmrAmount=0,Vat=22,Linked=0,Migration=0)},
+                                 OfficialStatusSha256=evidence["officialStatus"]["sha256"],
+                                 IndependentProofLogSha256=evidence["nativeJ0"]["sha256"])
+        for position in self.binding_data["Positions"]:
+            position["DocumentId"] = 20066
+        for pid, cat, count, h in ((15866,3725,166,"f8802611ba806887a67e0c5ef109138afa17c315fd1e68026ddeeB5cdbb7d43f"),
+                                    (15867,3726,182,"c255325cb901cf682071b7611073b7ee3a1720a9acD767559f19bfcd70a03271")):
+            self.binding_data["Positions"].append({"Id":pid,"DocumentId":37,"SystemId":1640,"CatalogId":cat,"Quantity":1,
+                "SalePrice":0,"PurchasePrice":None,"WorkCost":None,"WorkPrice":None,"WorkSell":None,
+                "RetainedCostFact":None,"RetainedProcurementId":None,"PlanSqlIeeeHex":None,"WorkCostSqlIeeeHex":None,
+                "QtySqlIeeeHex":"3FF0000000000000","SaleSqlIeeeHex":"0000000000000000","FormulaEmptyString":True,
+                "FormulaBytes":0,"FormulaSha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "ExtraBytes":count,"ExtraSha256":h.lower()})
+        self.binding_file.write_text(json.dumps(self.binding_data), encoding="utf-8")
+        evidence["naturalBinding"]["sha256"] = digest(self.binding_file)
+        self.five_pins = {"deployment":identity["deploymentId"],"epoch":identity["epoch"],"bindingStatus":status,"nativeMarker":marker,
+                          "proof":(self.sql.name,digest(self.sql)),"evidence":{k:(v["file"],v["sha256"]) for k,v in evidence.items() if k != "build"}}
+        patch = mock.patch.object(lab,"FIVE_REVIEWED",self.five_pins)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.five_runner = self.repo / lab.FIVE_RUNNER
+        self.five_runner.write_text(
+            f'internal const string NaturalDb="{five_db}";\n'
+            f'internal static readonly Guid NaturalGuid=Guid.Parse("{five_guid.upper()}");\n'
+            f'internal const string NaturalDeployment="{identity["deploymentId"]}";\n'
+            f'internal static readonly Guid NaturalEpoch=Guid.Parse("{identity["epoch"]}");\n'
+            f'internal const string NaturalManifest=@"{self.fixture / "approved-target.json"}";\n'
+            f'internal const string NaturalManifestSha="{evidence["approvedTarget"]["sha256"].upper()}";\n'
+            'using var stream=File.OpenRead(NaturalManifest);\nif(Convert.ToHexString(SHA256.HashData(stream))!=NaturalManifestSha)\n'
+            'internal const string Positions="57957,57973,58123,15866,15867";\n'
+            'internal static readonly string[] Roles=["a","b","c","d","e"];\n'
+            '"a"=>new("a","a",true,20066,10016,57957,"qty",2m,3m),\n'
+            '"b"=>new("b","b",true,20066,10016,57973,"price",1716m,1720m),\n'
+            '"c"=>new("c","c",true,20066,10016,58123,"purchase_price",3990m,4000m),\n'
+            '"d"=>new("d","a",false,37,12,15866,"work_cost",null,7m),\n'
+            '"e"=>new("e","b",false,37,12,15867,"work_sell",null,8m),\n'
+            'internal string ProfileDirectory=>Path.Combine(root,"profile-"+Plan.GlobalRole);\n'
+            '"GMC_S01_Dot_20261225","forgeNaturalFiveWpf-barriers-"+fixture.ToString("N"));\n'
+            'using(var claim=new StreamWriter(new FileStream(Marker(Plan.GlobalRole,"claimed"),FileMode.CreateNew,FileAccess.Write,FileShare.None)))\n', encoding="utf-8")
+        body = self.runner.read_text(encoding="utf-8")
+        for field in ("Db","Guid","Deployment","Epoch"):
+            body = body.replace(f'expected{field}=naturalTriple?',f'expected{field}=fiveNatural?RuntimeFiveWpfClientsChecks.Natural{field}:naturalTriple?')
+        body += (f'bool fiveNatural=Environment.GetEnvironmentVariable("{lab.FIVE_SELECTOR}")=="1";\n'
+                 'if(fiveNatural)RuntimeFiveWpfClientsChecks.RequireNaturalManifest();\n'
+                 'var fivePlan=fiveNatural?RuntimeFiveWpfClientsChecks.ForRole(requestedRole??""):null;\n'
+                 'Need(!fiveNatural||!naturalTwin&&!naturalTriple&&!oldThree&&!twinPair&&!stale&&!oldCompany&&!grouped&&!sameRoot&&!linked&&\n'
+                 'document==(fiveNatural?fivePlan!.Document:Other) && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")== (fiveNatural?RuntimeFiveWpfClientsChecks.Positions:Other),\n'
+                 'five?.ClaimBeforeLease();\n'
+                 'if(five is not null)EstimateUiSettings.CheckProfileDirectory=five.ProfileDirectory;\n'
+                 'Console.WriteLine($"FORGE_NATURAL_FIVE role={globalRole} session={session:N} exact_native_roots=True both_owners=True own2_each=True J10=True independent_full_native_postflight_required=True");\n')
+        self.runner.write_text(body,encoding="utf-8")
+        self.git("add","--",lab.RUNNER.as_posix(),lab.TWIN_RUNNER.as_posix(),lab.TRIPLE_RUNNER.as_posix(),lab.FIVE_RUNNER.as_posix())
+        self.git("-c","user.name=Forge Synthetic","-c","user.email=synthetic@example.invalid","commit","-qm","synthetic five pin only")
+        self.data["build"].update(repoSha=self.git("rev-parse","HEAD").strip(),runnerSha256=digest(self.runner),
+                                  twinRunnerSha256=digest(self.twin_runner),tripleRunnerSha256=digest(self.triple_runner),
+                                  fiveRunnerSha256=digest(self.five_runner),exitCode=0)
+
+    def result(self, *, case=lab.FIVE_CASE, run=None):
+        self.manifest.write_text(json.dumps(self.data),encoding="utf-8")
+        return lab.plan(self.repo,self.manifest,run or self.run_dir,self.exe,case)
+
+    def test_exact_five_roles_and_two_docs_review_only(self):
+        result = self.result()
+        self.assertEqual("READY_FOR_REVIEW",result["status"],result)
+        self.assertEqual(lab.FIVE_SELECTOR,result["selector"])
+        self.assertEqual({"20066":1248,"37":616},result["rowCounts"])
+        self.assertNotIn("rowCount",result)
+        self.assertEqual([("a",20066,10016,57957,"qty"),("b",20066,10016,57973,"price"),
+                          ("c",20066,10016,58123,"purchase_price"),("d",37,12,15866,"work_cost"),
+                          ("e",37,12,15867,"work_sell")],
+                         [tuple(r[k] for k in ("role","documentId","ownerId","positionId","field")) for r in result["roles"]])
+        self.assertFalse(result["executionAllowed"])
+        self.assertEqual(0,result["wpfProcessesStarted"])
+
+    def test_unreviewed_pin_and_wrong_second_doc(self):
+        with mock.patch.object(lab,"FIVE_REVIEWED",None):
+            self.blocked("FIVE_REVIEWED_PIN_REQUIRED")
+        self.data["identity"]["documents"][1]["documentId"] = 20066
+        self.blocked("FIVE_EXACT_DOCUMENTS_REQUIRED")
+
+    def test_never_flatten_native_row_counts(self):
+        self.data["native"]["rowCounts"] = {"20066":1864,"37":0}
+        self.blocked("FIVE_EXACT_ROW_COUNTS_REQUIRED")
+
+    def test_existing_e_role_barrier_consumes_fixture(self):
+        barrier=self.home/"GMC_S01_Dot_20261225"/("forgeNaturalFiveWpf-barriers-"+uuid.UUID(lab.FIVE_GUID).hex)
+        (barrier/"profile-e").mkdir(parents=True)
+        self.blocked("NATIVE_ROLE_BARRIER_EXISTS")
+
+    def test_d_null_work_cost_cannot_be_zero_even_with_reapproved_hash(self):
+        self.binding_data["Positions"][3]["WorkCost"]=0
+        self.binding_file.write_text(json.dumps(self.binding_data),encoding="utf-8")
+        self.five_pins["evidence"]["naturalBinding"]=(self.binding_file.name,digest(self.binding_file))
+        self.data["evidence"]["naturalBinding"]["sha256"]=digest(self.binding_file)
+        self.blocked("FIVE_EXACT_NULL_ROOT_REQUIRED")
 
 
 if __name__ == "__main__":

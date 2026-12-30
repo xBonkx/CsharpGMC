@@ -18,7 +18,7 @@ XNS = "http://schemas.microsoft.com/winfx/2006/xaml|"
 EVENTS = frozenset(("Click SelectionChanged Checked Unchecked Loaded Unloaded Closed Closing "
                     "PreviewKeyDown PreviewKeyUp KeyDown KeyUp MouseDown MouseUp MouseDoubleClick "
                     "PreviewMouseDown PreviewMouseUp PreviewMouseLeftButtonDown PreviewMouseRightButtonDown "
-                    "LostFocus GotFocus TextChanged CellEditEnding BeginningEdit RowEditEnding "
+                    "LostFocus GotFocus TextChanged CellEditEnding BeginningEdit PreparingCellForEdit RowEditEnding "
                     "CurrentCellChanged SelectedCellsChanged ContextMenuOpening Opened Executed CanExecute "
                     "PreviewExecuted PreviewCanExecute DragOver Drop PreviewDrop ValueChanged").split())
 IDENT = re.compile(r"[^\W\d]\w*\Z", re.UNICODE)
@@ -156,21 +156,69 @@ class Repo:
         return hits
 
 
+PNS = "http://schemas.microsoft.com/winfx/2006/xaml/presentation|"
+STATIC_RESOURCE = re.compile(r"\{StaticResource\s+([^\W\d]\w*)\}\Z", re.UNICODE)
+ELEMENT_NAME = re.compile(r"\{Binding\s+ElementName\s*=\s*([^\W\d]\w*)\}\Z", re.UNICODE)
+WINDOW = PNS + "Window"
+ROOT_RESOURCES = PNS + "Window.Resources"
+ROOT_COMMAND_BINDINGS = PNS + "Window.CommandBindings"
+SCOPE_BARRIERS = {"Window", "UserControl", "Page", "Popup", "ContextMenu", "ResourceDictionary", "Style",
+                  "Setter", "DataTemplate", "ControlTemplate", "ItemsPanelTemplate", "HierarchicalDataTemplate"}
+
+
 def xaml_sites(data):
-    """Expat does not evaluate WPF markup; DTD and external entity parsing are forbidden."""
+    """Pinned markup evidence only; never evaluate WPF objects, resources or bindings."""
     parser = expat.ParserCreate(namespace_separator="|")
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     def forbid(*_):
         raise ValueError("DTD or external entity rejected")
     parser.StartDoctypeDeclHandler = forbid
     parser.ExternalEntityRefHandler = forbid
-    root_class, sites, depth = "", [], 0
+    root_class, sites, stack = "", [], []
+    root_tag = None
+    keys, names, declarations, command_bindings = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
+    command_uses, element_uses = {}, defaultdict(list)
+    unsupported_dictionary = False
+    unknown_binding = False
+    unsupported_target = False
+    resource_blocks, binding_blocks = 0, 0
+
+    def lname(tag):
+        return tag.rsplit("|", 1)[-1]
+
+    def crosses_scope(tag):
+        name = lname(tag)
+        return (name in SCOPE_BARRIERS or name.endswith((".Resources", ".Template", ".ContentTemplate", ".ItemTemplate"))
+                or name.endswith("Template") or "NameScope" in name)
 
     def start(tag, attrs):
-        nonlocal root_class, depth
-        if depth == 0:
+        nonlocal root_class, root_tag, unsupported_dictionary, unknown_binding, unsupported_target, resource_blocks, binding_blocks
+        if not stack:
             root_class = attrs.get(XNS + "Class", "")
-        depth += 1
+            root_tag = tag
+        line, column = parser.CurrentLineNumber, parser.CurrentColumnNumber + 1
+        element = lname(tag)
+        if stack == [WINDOW]:
+            if tag == ROOT_RESOURCES:
+                resource_blocks += 1
+            if tag == ROOT_COMMAND_BINDINGS:
+                binding_blocks += 1
+        if element.endswith(".CommandTarget"):
+            unsupported_target = True
+        # Scope cannot be inferred through a template, resource, popup or nested namescope.
+        in_root_markup = not any(crosses_scope(parent) for parent in stack[1:]) and (not stack or not crosses_scope(tag))
+        if (element == "ResourceDictionary" and "Source" in attrs) or element.endswith(".MergedDictionaries"):
+            unsupported_dictionary = True
+        key = attrs.get(XNS + "Key")
+        if key and IDENT.fullmatch(key):
+            keys[key].append((line, column))
+            if tag in (PNS + "RoutedCommand", PNS + "RoutedUICommand") and stack == [WINDOW, ROOT_RESOURCES] and set(attrs) == {XNS + "Key"}:
+                declarations[key].append({"line": line, "column": column, "element": element})
+        # Same literal name in any nested scope is deliberately ambiguous for this narrow join.
+        literal_names = {attrs[k] for k in (XNS + "Name", "Name") if k in attrs and IDENT.fullmatch(attrs[k])}
+        for name in literal_names:
+            names[name].append({"line": line, "column": column, "element": element,
+                                "eligible": in_root_markup and len(literal_names) == 1})
         labels = {a: short(attrs[a]) for a in ("Header", "Content", "Name", "Title", "ToolTip", "AutomationProperties.Name") if a in attrs}
         if XNS + "Name" in attrs:
             labels["Name"] = short(attrs[XNS + "Name"])
@@ -178,21 +226,58 @@ def xaml_sites(data):
         for attr, value in attrs.items():
             if "|" in attr:  # no design-time/XML extension attribute is a runtime event
                 continue
-            key = attr.rsplit(".", 1)[-1]
-            if key in EVENTS or key == "Command":
-                bindings[key] = short(value, 360)
-        if tag.rsplit("|", 1)[-1] == "EventSetter" and attrs.get("Handler"):
+            event = attr.rsplit(".", 1)[-1]
+            if event in EVENTS or event == "Command":
+                bindings[event] = short(value, 360)
+        if element == "EventSetter" and attrs.get("Handler"):
             bindings["EventSetter." + attrs.get("Event", "?")] = attrs["Handler"]
-        if labels or bindings:
-            sites.append((parser.CurrentLineNumber, tag.rsplit("|", 1)[-1], labels, bindings))
+        literal_command = STATIC_RESOURCE.fullmatch(attrs.get("Command", "").strip())
+        if tag == PNS + "CommandBinding":
+            if literal_command:
+                command_bindings[literal_command[1]].append({
+                    "line": line, "column": column, "executed": attrs.get("Executed", ""), "canExecute": attrs.get("CanExecute", ""),
+                    "eligible": stack == [WINDOW, ROOT_COMMAND_BINDINGS] and set(attrs) == {"Command", "Executed", "CanExecute"}
+                    and bool(IDENT.fullmatch(attrs.get("Executed", ""))) and bool(IDENT.fullmatch(attrs.get("CanExecute", "")))})
+            else:
+                unknown_binding = True
+        simple_elements = []
+        for attr, value in attrs.items():
+            if "|" not in attr and IDENT.fullmatch(attr):
+                match = ELEMENT_NAME.fullmatch(value.strip())
+                if match:
+                    simple_elements.append({"attribute": attr, "value": short(value, 360), "name": match[1]})
+        if labels or bindings or simple_elements:
+            site_id = len(sites)
+            sites.append((line, element, labels, bindings))
+            if literal_command and tag in (PNS + "Button", PNS + "MenuItem"):
+                command_uses[site_id] = (literal_command[1], column,
+                                         in_root_markup and not any(k.rsplit(".", 1)[-1] == "CommandTarget" for k in attrs))
+            for link in simple_elements:
+                element_uses[site_id].append(dict(link, column=column, eligible=in_root_markup))
+        stack.append(tag)
 
-    def end(_):
-        nonlocal depth
-        depth -= 1
+    def end(tag):
+        if not stack or stack[-1] != tag:
+            raise ValueError("invalid XAML stack")
+        stack.pop()
     parser.StartElementHandler, parser.EndElementHandler = start, end
     parser.Parse(data, True)
-    return root_class, sites
-
+    commands, element_links = {}, {}
+    for site_id, (key, column, eligible) in command_uses.items():
+        resource, binding = declarations[key], command_bindings[key]
+        if (root_tag == WINDOW and root_class and eligible and not unsupported_dictionary and not unknown_binding and not unsupported_target and resource_blocks == binding_blocks == 1
+                and len(keys[key]) == len(resource) == len(binding) == 1 and binding[0]["eligible"]):
+            commands[site_id] = {"key": key, "useColumn": column, "resource": resource[0], "binding": binding[0]}
+    for site_id, links in element_uses.items():
+        result = []
+        for link in links:
+            targets = names[link["name"]]
+            info = {k: v for k, v in link.items() if k != "eligible"}
+            if root_class and link["eligible"] and len(targets) == 1 and targets[0]["eligible"]:
+                info["target"] = {k: v for k, v in targets[0].items() if k != "eligible"}
+            result.append(info)
+        element_links[site_id] = result
+    return root_class, sites, commands, element_links
 
 def symbol_summary(d):
     return {k:d[k] for k in ("id", "name", "kind", "container", "file", "line") if k in d}
@@ -341,13 +426,14 @@ def run(repo_path, index, query, limit, depth, include_docs, *, verifiedRepoSha=
     starts = set()
     for path, data in root.blobs([APP.rstrip("/")], (".xaml",), 256):
         try:
-            cls, sites = xaml_sites(data)
+            cls, sites, commands, element_links = xaml_sites(data)
         except (expat.ExpatError, ValueError):
             if len(root.notes) < 8:
                 root.notes.append("XAML not parsed: " + path)
             continue
-        for line, tag, labels, bindings in sites:
-            corpus = "\n".join([tag, *labels.values(), *bindings.values()])
+        for site_id, (line, tag, labels, bindings) in enumerate(sites):
+            local_links = element_links.get(site_id, ())
+            corpus = "\n".join([tag, *labels.values(), *bindings.values(), *(link["value"] for link in local_links)])
             task_line = None
             if not matcher.search(corpus):
                 if not by_task_id:
@@ -367,15 +453,54 @@ def run(repo_path, index, query, limit, depth, include_docs, *, verifiedRepoSha=
                 break
             site = {"file":path,"line":line,"element":tag,"labels":labels,"class":cls,
                     "evidence":"xaml syntax","bindings":[]}
+            if path in root.dirty:
+                site["markupState"] = "pinned HEAD markup; worktree differs"
             if task_line:
                 site["candidateEvidence"] = "heuristic: same label occurs in TODO; task ownership not verified"
                 site["fromTodo"] = {k:task_line[k] for k in ("file","line")}
+            if local_links:
+                markup = []
+                for link in local_links:
+                    info = {k: v for k, v in link.items() if k != "target"}
+                    info.update(status="unresolved", evidence="literal XAML ElementName", runtimeStatus="unresolved")
+                    if path in root.dirty:
+                        info["reason"] = "worktree differs from pinned XAML"
+                    elif "target" not in link:
+                        info["reason"] = "name missing, ambiguous or outside supported root markup scope"
+                    else:
+                        info.update(status="same-document name candidate", target=dict(link["target"], file=path),
+                                    reason="unique literal name outside unsupported scopes; WPF binding not evaluated")
+                    markup.append(info)
+                site["markupReferences"] = markup
             for event, val in bindings.items():
                 direct = event != "Command" and IDENT.fullmatch(val)
                 found = list(graph.handlers.get((cls,val), {}).values()) if direct and cls else []
                 b = {"event":event,"value":short(val),"status":"unresolved"}
                 if not direct:
                     b["reason"] = "markup or command needs runtime binding"
+                    command = commands.get(site_id) if event == "Command" else None
+                    if command is not None:
+                        if path in root.dirty:
+                            b["reason"] = "worktree differs from pinned XAML"
+                        else:
+                            handlers = []
+                            for kind, name in (("CanExecute", command["binding"]["canExecute"]), ("Executed", command["binding"]["executed"])):
+                                candidates = list(graph.handlers.get((cls, name), {}).values())
+                                if len(candidates) != 1 or candidates[0]["file"] in root.dirty:
+                                    handlers = []
+                                    break
+                                handler = candidates[0]
+                                handlers.append({"event": kind, "symbolId": handler["id"], "file": handler["file"], "line": handler["line"]})
+                            if len(handlers) == 2:
+                                b.update(status="static routed-command candidate", runtimeStatus="unresolved",
+                                         evidence="unique literal root RoutedCommand and root Window.CommandBinding",
+                                         key=command["key"], useColumn=command["useColumn"],
+                                         resource=dict(command["resource"], file=path),
+                                         commandBinding={"file": path, "line": command["binding"]["line"], "column": command["binding"]["column"]},
+                                         handlers=handlers, reason="routing target, focus, CanExecute result and invocation are not evaluated")
+                                starts.update(handler["symbolId"] for handler in handlers)
+                            else:
+                                b["reason"] = "static resource declared; root command handler missing, ambiguous or dirty"
                 elif len(found) == 1 and found[0]["file"] in root.dirty:
                     b["reason"] = "worktree differs from pinned route source"
                 elif len(found) == 1:
@@ -389,7 +514,7 @@ def run(repo_path, index, query, limit, depth, include_docs, *, verifiedRepoSha=
                     b["reason"] = "no matching indexed method"
                 site["bindings"].append(b)
             if not bindings:
-                site["status"] = "no handler on element"
+                site["status"] = "markup evidence only" if local_links else "no handler on element"
             out["sites"].append(site)
     # Programmatic menus can have no XAML. Do not equate any source string with a working button.
     slots = max(0, limit - len(out["sites"]))
