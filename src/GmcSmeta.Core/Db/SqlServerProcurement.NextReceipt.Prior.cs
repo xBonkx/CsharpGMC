@@ -119,12 +119,19 @@ public static partial class SqlServerProcurement
         {
             using var memory=new MemoryStream(InitialOriginBytes);
             using var w=new BinaryWriter(memory);
-            w.Write(InitialOriginTag); w.Write(InitialOriginVersion);
-            w.Write((long)original.ContractId); w.Write((long)original.Identity.SystemId);
-            w.Write(original.ProcurementId); w.Write(row.PositionId); w.Write(planned);
-            w.Write(row.Quantity); w.Write(day?.Ticks ?? -1L);
+            WriteArrivalOrigin(w,InitialOriginTag,InitialOriginVersion,original,planned,row,day);
             if(memory.Length!=InitialOriginBytes)throw new InvalidDataException("Invalid first arrival origin size.");
             return memory.ToArray();
+        }
+
+        // Common wire fields: keep the original GRI2 prefix byte-for-byte.
+        private static void WriteArrivalOrigin(BinaryWriter writer,uint tag,uint version,
+            SqlProcurementFieldOriginal original,long planned,MovementInput row,DateTime? day)
+        {
+            writer.Write(tag); writer.Write(version);
+            writer.Write((long)original.ContractId); writer.Write((long)original.Identity.SystemId);
+            writer.Write(original.ProcurementId); writer.Write(row.PositionId); writer.Write(planned);
+            writer.Write(row.Quantity); writer.Write(day?.Ticks ?? -1L);
         }
 
         private static bool TryReadInitialOrigin(byte[] generated,SqlProcurementFieldOriginal original,long planned,
@@ -134,7 +141,15 @@ public static partial class SqlServerProcurement
             if(generated.Length!=ProofBytes+InitialOriginBytes)return false;
             using var memory=new MemoryStream(generated,ProofBytes,InitialOriginBytes,writable:false);
             using var reader=new BinaryReader(memory);
-            if(reader.ReadUInt32()!=InitialOriginTag || reader.ReadUInt32()!=InitialOriginVersion ||
+            return TryReadArrivalOrigin(reader,InitialOriginTag,InitialOriginVersion,original,planned,out row,out day)
+                && memory.Position==memory.Length;
+        }
+
+        private static bool TryReadArrivalOrigin(BinaryReader reader,uint tag,uint version,
+            SqlProcurementFieldOriginal original,long planned,out MovementInput row,out DateTime? day)
+        {
+            row=default!; day=null;
+            if(reader.ReadUInt32()!=tag || reader.ReadUInt32()!=version ||
                 reader.ReadInt64()!=original.ContractId || reader.ReadInt64()!=original.Identity.SystemId ||
                 reader.ReadInt64()!=original.ProcurementId || reader.ReadInt64()!=original.PositionId ||
                 reader.ReadInt64()!=planned)return false;
@@ -145,7 +160,7 @@ public static partial class SqlServerProcurement
                 if(ticks<0 || ticks>DateTime.MaxValue.Ticks || ticks%TimeSpan.TicksPerDay!=0)return false;
                 day=new DateTime(ticks,DateTimeKind.Unspecified);
             }
-            return memory.Position==memory.Length;
+            return true;
         }
 
         // Accept only persisted v2 original data. Historic v1 first supplies,
@@ -170,23 +185,38 @@ public static partial class SqlServerProcurement
                     return null;
                 var matched=new OwnedFirstReceipt(nonce,original,firstRow,planned,exactDate,doc,note,actor,
                     request.ClientSessionId,request.OperationId,initialOrigin:true);
-                if(new SqlWriteGeneratedIds.RequestIdentity(matched.Intent)!=request)return null;
-                var proof=matched.VerifyGeneratedProof(journal.Generated,request);
-                if(proof.MovementId!=ledger.Id)return null;
-                var target=matched.Intent.Changes.Single().Target;
-                if(ReadInitialReceiptValue(journal,target) is not { } expected ||
-                    !matched.Intent.Changes.Single().Desired.Equals(expected))return null;
-                var receipt=new SqlWriteReceipt(matched.Intent,matched.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
-                if(!SqlWriteReceiptCodec.Encode(receipt).SequenceEqual(journal.Receipt) ||
-                    !SqlWriteNotificationCodec.Encode(receipt,request.ProtocolEpoch).SequenceEqual(journal.Notification))return null;
-                return (matched,proof);
+                return VerifyPriorAdd(matched,ledger,journal);
             }
             catch(Exception ex) when(ex is IOException or ArgumentException or OverflowException or SqlWriteDependencyException or InvalidDataException)
             { return null; }
         }
 
+        private static (OwnedFirstReceipt Previous,Proof Proof)? VerifyPriorAdd(OwnedFirstReceipt matched,
+            IndependentMovementLedgerRow ledger,PriorArrivalJournal journal)
+        {
+            var request=journal.Request;
+            if(new SqlWriteGeneratedIds.RequestIdentity(matched.Intent)!=request)return null;
+            var proof=matched.VerifyGeneratedProof(journal.Generated,request);
+            if(proof.MovementId!=ledger.Id)return null;
+            var target=matched.Intent.Changes.Single().Target;
+            if(ReadInitialReceiptValue(journal,target) is not { } expected ||
+                !matched.Intent.Changes.Single().Desired.Equals(expected))return null;
+            var receipt=new SqlWriteReceipt(matched.Intent,matched.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+            if(!SqlWriteReceiptCodec.Encode(receipt).SequenceEqual(journal.Receipt) ||
+                !SqlWriteNotificationCodec.Encode(receipt,request.ProtocolEpoch).SequenceEqual(journal.Notification))return null;
+            return (matched,proof);
+        }
+
         internal sealed partial class RetainedFirstArrival
         {
+            // Pure exact journal verification; any SQL caller must additionally
+            // prove the native movement and audit under the same snapshot.
+            internal static RetainedFirstArrival? ResolveInitialEvidence(string nonce,
+                SqlProcurementFieldOriginal original,long? planned,IndependentMovementLedgerRow ledger,
+                DateTime? day,string doc,string note,string actor,PriorArrivalJournal journal) =>
+                ResolveInitialPrior(nonce,original,planned,ledger,day,doc,note,actor,journal) is { } exact ?
+                    new(exact.Previous,new(journal.Request,exact.Proof)) : null;
+
             internal static RetainedFirstArrival ResolvePriorArrival(SqlConnection conn,SqlTransaction tx,string nonce,
                 SqlProcurementFieldOriginal original,long? planned,IndependentMovementLedgerRow ledger,CancellationToken ct)
             {

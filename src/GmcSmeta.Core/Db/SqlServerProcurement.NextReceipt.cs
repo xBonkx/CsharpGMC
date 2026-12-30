@@ -13,7 +13,7 @@ public static partial class SqlServerProcurement
     // never an inverse or replay of the prior operator's request.
     internal static Task<OwnedFirstReceipt> PrepareNextReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,
         SqlWriteFeedCursor observed,MovementInput row,DateTime? date,string doc,string note,Guid session,
-        CancellationToken token=default)
+        CancellationToken token=default,bool recordNextOrigin=false)
     {
         var invalid=ValidateMovementBatch([row],"in");
         if(invalid is not null || doc.Length>255 || note.Length>4096 || session==Guid.Empty ||
@@ -36,8 +36,13 @@ public static partial class SqlServerProcurement
             // Same Snapshot as the source, stock and cursor. Do not refresh
             // the procurement grid or search the journal during grid loading.
             var retained=OwnedFirstReceipt.RetainedFirstArrival.ResolvePriorArrival(conn,tx,nonce,original,bits,prior,ct);
-            return new OwnedFirstReceipt(nonce,original,row,bits,date?.Date,doc,note,ChangeLog.CurrentUser,
-                session,Guid.NewGuid(),retained:retained);
+            var actor=ChangeLog.CurrentUser;
+            // Deliberately opt-in from a future, independently admitted third
+            // capability. The existing next UI never requests this format.
+            var origin=recordNextOrigin && retained.CanRecordNextOrigin(nonce,original,bits,session,row.Quantity,doc,note,actor);
+            if(origin && !OwnedFirstReceipt.IsThirdEnabled(conn,tx))throw NextReceiptUnavailable();
+            return new OwnedFirstReceipt(nonce,original,row,bits,date?.Date,doc,note,actor,
+                session,Guid.NewGuid(),retained:retained,nextOrigin:origin);
         },token);
     }
 

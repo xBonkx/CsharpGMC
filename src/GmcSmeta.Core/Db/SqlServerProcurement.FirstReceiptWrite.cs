@@ -93,9 +93,12 @@ public static partial class SqlServerProcurement
         private readonly string doc,note,user;
         private readonly SqlWriteScopePlan scope;
         private readonly Source? source;
-        // Only the opt-in original ADD gets this suffix. Its immediate own
-        // inverse carries a private copy for verification, never for writing.
+        // Only an opt-in original ADD gets a durable origin suffix. Its
+        // immediate own inverse carries the exact source copy for verification,
+        // never as origin for another arrival. Historical envelopes stay v1.
         private readonly byte[]? initialOriginBytes;
+        private readonly byte[]? nextOriginBytes;
+        private byte[]? CurrentOriginBytes=>initialOriginBytes ?? nextOriginBytes;
         private readonly byte[]? sourceOriginBytes;
         internal sealed record Proof(long MovementId,long AuditId,string NativeDigest);
         internal sealed record Acknowledgement(Guid OperationId,long MovementId,bool MatchesCurrent,SqlWriteFeedCursor Cursor,Proof Proof);
@@ -110,14 +113,14 @@ public static partial class SqlServerProcurement
 
         internal OwnedFirstReceipt(string nonce,SqlProcurementFieldOriginal original,MovementInput row,long? plannedQuantityBits,
             DateTime? date,string doc,string note,string user,Guid session,Guid operation,bool undo=false,Source? source=null,RetainedFirstArrival? retained=null,
-            bool initialOrigin=false,byte[]? sourceOrigin=null)
+            bool initialOrigin=false,byte[]? sourceOrigin=null,bool nextOrigin=false)
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !PlainFirstReceiptOwner(original) ||
                 user.Length>64 || original.PositionId!=row.PositionId || undo && source is null)
                 throw new SqlWriteDependencyException("Нет точного исходного владельца движения.");
             if (initialOrigin)
             {
-                if (undo || source is not null || retained is not null || sourceOrigin is not null ||
+                if (undo || source is not null || retained is not null || sourceOrigin is not null || nextOrigin ||
                     !CanRecordInitialOrigin(plannedQuantityBits,row.Quantity,doc,note,user))
                     throw NextReceiptUnavailable();
                 // SQL stores a date, not an instant. Fix the v2 request at
@@ -125,8 +128,24 @@ public static partial class SqlServerProcurement
                 date=date is { } day ? DateTime.SpecifyKind(day.Date,DateTimeKind.Unspecified) : null;
                 initialOriginBytes=EncodeInitialOrigin(original,plannedQuantityBits!.Value,row,date);
             }
-            if (sourceOrigin is not null && (!undo || source is null || retained is not null || sourceOrigin.Length!=InitialOriginBytes))
-                throw NextReceiptUnavailable();
+            if (nextOrigin)
+            {
+                if (undo || source is not null || retained is null || sourceOrigin is not null ||
+                    !retained.CanRecordNextOrigin(nonce,original,plannedQuantityBits,session,row.Quantity,doc,note,user))
+                    throw NextReceiptUnavailable();
+                date=date is { } day ? DateTime.SpecifyKind(day.Date,DateTimeKind.Unspecified) : null;
+                nextOriginBytes=EncodeNextOrigin(original,plannedQuantityBits!.Value,row,date,retained);
+            }
+            if (sourceOrigin is not null)
+            {
+                if(retained is not null)
+                    date=date is { } sourceDay ? DateTime.SpecifyKind(sourceDay.Date,DateTimeKind.Unspecified) : null;
+                if (!undo || source is null || (retained is null ? sourceOrigin.Length!=InitialOriginBytes :
+                    plannedQuantityBits is not long bits ||
+                    !retained.CanRecordNextOrigin(nonce,original,bits,session,row.Quantity,doc,note,user) ||
+                    !sourceOrigin.AsSpan().SequenceEqual(EncodeNextOrigin(original,bits,row,date,retained))))
+                    throw NextReceiptUnavailable();
+            }
             sourceOriginBytes=sourceOrigin?.ToArray();
             FixtureNonce=nonce; this.original=original; this.row=row; this.date=date; this.doc=doc; this.note=note; this.user=user;
             this.source=source; this.plannedQuantityBits=plannedQuantityBits; IsUndo=undo; this.retained=retained;
@@ -140,6 +159,9 @@ public static partial class SqlServerProcurement
             if (initialOriginBytes is not null)
                 dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_origin_v2"),
                     SqlWriteValue.From(Convert.ToHexString(initialOriginBytes))));
+            if (nextOriginBytes is not null)
+                dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_origin_v3"),
+                    SqlWriteValue.From(Convert.ToHexString(nextOriginBytes))));
             if (source is not null)
                 dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_source"),
                     SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(source))));
@@ -259,7 +281,8 @@ public static partial class SqlServerProcurement
             }
             RequireOwner(conn,tx,original);
             RequirePlannedQuantity(conn,tx);
-            if (initialOriginBytes is not null && !IsNextEnabled(conn,tx)) throw NextReceiptUnavailable();
+            if (initialOriginBytes is not null && !IsNextEnabled(conn,tx) ||
+                nextOriginBytes is not null && !IsThirdEnabled(conn,tx)) throw NextReceiptUnavailable();
             if (source is { } prior)
             {
                 if (ReadProtected(conn,tx,prior.Request,default)!=prior.Proof ||
@@ -421,7 +444,7 @@ public static partial class SqlServerProcurement
         }
 
         private byte[]? ExpectedOrigin(SqlWriteGeneratedIds.RequestIdentity request)=>
-            request==new SqlWriteGeneratedIds.RequestIdentity(Intent) ? initialOriginBytes :
+            request==new SqlWriteGeneratedIds.RequestIdentity(Intent) ? CurrentOriginBytes :
             source?.Request==request ? sourceOriginBytes : throw NextReceiptUnavailable();
 
         internal Proof VerifyGeneratedProof(byte[] payload,SqlWriteGeneratedIds.RequestIdentity request)=>
@@ -430,14 +453,14 @@ public static partial class SqlServerProcurement
         internal byte[] EncodeCurrentProof(Proof proof)
         {
             var v1=EncodeProof(Intent,FixtureNonce,proof);
-            return initialOriginBytes is null ? v1 : [..v1,..initialOriginBytes];
+            return CurrentOriginBytes is { } origin ? [..v1,..origin] : v1;
         }
 
         private Proof DecodeBoundProof(byte[] payload,SqlWriteGeneratedIds.RequestIdentity request,byte[]? origin)
         {
             if(origin is null)return DecodeProof(payload,request,FixtureNonce);
             if(payload.Length!=ProofBytes+origin.Length || !payload.AsSpan(ProofBytes).SequenceEqual(origin))
-                throw new InvalidDataException("Исходные данные первой поставки не совпадают с её квитанцией.");
+                throw new InvalidDataException("Исходные данные поставки не совпадают с её квитанцией.");
             return DecodeProof(payload[..ProofBytes],request,FixtureNonce);
         }
 
@@ -483,7 +506,7 @@ public static partial class SqlServerProcurement
             if (!acknowledgement.MatchesCurrent || acknowledgement.OperationId!=Intent.OperationId ||
                 acknowledgement.Cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Для отмены нужен подтверждённый собственный приход.");
-            return new(FixtureNonce,original,row,plannedQuantityBits,date,doc,note,user,owner,operation,!IsUndo,new(new(Intent),acknowledgement.Proof),retained,sourceOrigin:initialOriginBytes);
+            return new(FixtureNonce,original,row,plannedQuantityBits,date,doc,note,user,owner,operation,!IsUndo,new(new(Intent),acknowledgement.Proof),retained,sourceOrigin:CurrentOriginBytes);
         }
     }
 }
