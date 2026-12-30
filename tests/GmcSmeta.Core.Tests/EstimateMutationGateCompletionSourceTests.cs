@@ -104,7 +104,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
         AssertOrdered(queue, "private bool EnqueueScopedBurstInput(", "_scopedOrder.Reserve()", "queue.EnqueueScoped(prepared, reservation)",
             "burst.Accepted.Add(accepted)", "accepted.PricePreview = beginPreview()", "var receipt = await item.Completion",
             "await queue.SealScopedAndDrainAsync()", "SqlWriteExecutor.ReconcileOwnedSchema32",
-            "RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true)");
+            "var saved = !unknown && confirmed is not null &&", "SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed);",
+            "RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true,recovered:uncertainPaint,historyBurst:burst,historyItem:item)",
+            "item.ConfirmedReceipt = confirmed.Receipt;");
     }
 
     [Fact]

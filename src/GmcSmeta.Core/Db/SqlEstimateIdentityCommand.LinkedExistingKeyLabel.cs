@@ -76,6 +76,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         Row opening,Row changed,long oldId,long newId,SqlWriteValue copyCatalog)
     {
         internal long Root=>pair.Root;
+        internal long Copy=>pair.Copy;
         internal long OldId=>oldId;
         internal long NewId=>newId;
         // Unlike the actual receipt map, CreateCore's immutable after row keeps

@@ -103,6 +103,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         Row opening,Row changed,long oldId,long? createdId,SqlWriteValue copyCatalog)
     {
         internal long Root=>pair.Root;
+        internal long Copy=>pair.Copy;
         internal long OldId=>oldId;
         internal long? CreatedId=>createdId;
         internal string NewKey=>Key(changed);

@@ -2199,7 +2199,7 @@ public partial class EstimateView
                         SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed);
                     if (saved && confirmed is not null)
                     {
-                        RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true);
+                        RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true,recovered:uncertainPaint,historyBurst:burst,historyItem:item);
                         item.ConfirmedReceipt = confirmed.Receipt;
                         if (burst.TotalsBasis is { } totals && item.Command.Adapter is SqlTotalsArticleCommand article)
                             burst.TotalsEvidence = SqlServerCostTotals.OwnExpense.AppendDirectFifo(totals,burst.TotalsEvidence,

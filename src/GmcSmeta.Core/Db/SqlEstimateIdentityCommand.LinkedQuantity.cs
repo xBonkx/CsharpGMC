@@ -29,6 +29,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         private FrozenSet<string>? restKinds {get;init;}
         internal bool HasRestCopies=>restCopies is not null;
         internal bool HasRestCopy(long id)=>restCopies?.ContainsKey(id)==true;
+        internal long? MixedHistoryCopy(long id)=>restCopies?.GetValueOrDefault(id)?.Copy;
 
         // Native witness export for one complete linked Work group. No
         // new writer can be prepared from this read-only export alone.

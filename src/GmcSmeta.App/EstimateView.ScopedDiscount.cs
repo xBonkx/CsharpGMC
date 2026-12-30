@@ -2243,7 +2243,8 @@ public partial class EstimateView
     }
 
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
-        int direction, bool stageBurst = false, bool cellBurst = false, SqlWritePreparedCommand? historySource = null, TotalsInverseInput? totalsInput = null)
+        int direction, bool stageBurst = false, bool cellBurst = false, SqlWritePreparedCommand? historySource = null, TotalsInverseInput? totalsInput = null,
+        bool recovered=false,ScopedCellBurst? historyBurst=null,ScopedCellInput? historyItem=null)
     {
         var receipt = SqlWriteReceipt.RequireConfirmed(_scopedSession, prepared.Intent, confirmed);
         var source = direction < 0 ? _scopedUndo : _scopedRedo;
@@ -2283,6 +2284,7 @@ public partial class EstimateView
             // delete request as Redo or replace unrelated earlier history.
             source.RemoveAt(source.Count - 1);
             _scopedRedo.Clear();
+            PruneMixedHistoryCertificates();
             return;
         }
         if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true })
@@ -2302,6 +2304,9 @@ public partial class EstimateView
             ClearScopedEstimateHistory();
             return;
         }
+        // Capture the exact source certificate before the original pop. A
+        // metadata refusal does not change the confirmed native history path.
+        var certificate=TryMixedHistoryCertificate(prepared,confirmed,direction,stageBurst,cellBurst,recovered,historyBurst,historyItem,source);
         if (direction != 0)
         {
             source.RemoveAt(source.Count - 1);
@@ -2316,6 +2321,7 @@ public partial class EstimateView
         void Append(List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> history)
         {
             history.Add((prepared, confirmed));
+            if(certificate is not null)_linkedMixedHistory[prepared]=certificate;
             // Ordinary history keeps its existing 30-step limit. An actual
             // linked literal burst may keep up to 100 *contiguous compact*
             // steps (the anchor quantity plus 99 addressed sparse edges).
@@ -2330,6 +2336,7 @@ public partial class EstimateView
                 for(int i=history.Count-1;i>=0&&CompactLinked(history[i].Command.Adapter);i--)suffix++;
                 limit=Math.Max(limit,Math.Min(MaxLinkedLiteralBurstSteps,suffix));
             }
+            if(history.Count>UndoManager.MaxSteps)limit=Math.Max(limit,MixedLinkedHistorySuffixCount(history));
             while(history.Count>limit)history.RemoveAt(0);
             while(history.Count>UndoManager.MaxSteps && history.Sum(step=>(long)step.Command.Intent.EncodedPayloadBytes+
                 256L*step.Command.ExecutionScope.Requests.Count)>SqlWriteBinaryCodec.MaxPayloadBytes)history.RemoveAt(0);
@@ -2343,6 +2350,7 @@ public partial class EstimateView
                    history.Sum(step => (long)step.Command.Intent.EncodedPayloadBytes +
                        256L * step.Command.ExecutionScope.Requests.Count) > SqlWriteBinaryCodec.MaxPayloadBytes)
                 history.RemoveAt(0);
+            PruneMixedHistoryCertificates();
         }
     }
 
@@ -2356,6 +2364,7 @@ public partial class EstimateView
     {
         _scopedUndo.Clear();
         _scopedRedo.Clear();
+        _linkedMixedHistory.Clear();
     }
 
     // Only reconcile the original operation, never submit it again.
@@ -2374,7 +2383,7 @@ public partial class EstimateView
         if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
         {
             RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst,
-                historySource: pending.HistorySource);
+                historySource: pending.HistorySource,recovered:true);
             _saveError = null;
         }
         else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result, journalOnly: true))
@@ -2616,7 +2625,7 @@ public partial class EstimateView
             {
                 if (confirmed is not null)
                 {
-                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource, totalsInput: totalsInput);
+                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource, totalsInput: totalsInput,recovered:uncertainPaint);
                     _saveAwaitingReadback = true;
                     _saveError = null;
                     SyncTotalsEditAvailability();

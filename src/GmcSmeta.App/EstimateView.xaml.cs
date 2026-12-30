@@ -2607,7 +2607,7 @@ public partial class EstimateView : UserControl
                 if (loaded.ScopedCursor is not null)
                 {
                     if (!scopedContinuation)
-                    { _scopedUndo.Clear(); _scopedRedo.Clear(); }
+                    { ClearScopedEstimateHistory(); }
                     _scopedCursor = loaded.ScopedCursor;
                     _scopedFeedCursor = loaded.ScopedCursor;
                     _scopedFeedKinds = loaded.EnabledKinds;

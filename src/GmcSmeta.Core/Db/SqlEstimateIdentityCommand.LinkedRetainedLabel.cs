@@ -67,6 +67,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         internal long Bound=>(long)opening.Catalog.Value!;
         internal long Root=>pair.Root;
+        internal long Copy=>pair.Copy;
         internal Row Opening=>opening;
         internal Row Changed=>changed;
         internal bool Matches(SqlEstimateIdentityOriginal identity,string memberField,Row before,Row after)=>
