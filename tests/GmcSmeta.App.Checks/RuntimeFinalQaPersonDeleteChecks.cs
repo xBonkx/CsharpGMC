@@ -1,10 +1,13 @@
 using System.Collections;
 using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -19,7 +22,14 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeFinalQaPersonDeleteChecks
 {
     private const string PersonRoot=@"D:\GMC-S01-Dot-Cache-20261226\person-delete-fixture-3012a",CarRoot=@"D:\GMC-S01-Dot-Cache-20261226\car-delete-fixture-3012a";
+    private const string PersonMenuRoot=@"D:\GMC-S01-Dot-Cache-20261226\person-menu-delete-fixture-3012b",
+        CarMenuRoot=@"D:\GMC-S01-Dot-Cache-20261226\car-menu-delete-fixture-3012b";
     private const string Server="WIN-03810OJ4GLM",PersonDatabase="GmcSmetaPilot_Test_Dot_PersonDelete_20261230A",CarDatabase="GmcSmetaPilot_Test_Dot_CarDelete_20261230A";
+    private const string PersonMenuDatabase="GmcSmetaPilot_Test_Dot_PersonMenuDelete_20261230B",
+        CarMenuDatabase="GmcSmetaPilot_Test_Dot_CarMenuDelete_20261230B";
+    private const string DeleteCaption="Удалить из базы…",HideCaption="Не работает у нас (скрыть из новых списков)",
+        RestoreCaption="Снова работает";
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private const string SyntheticName="QA Department Employee 20261230 A",SyntheticModel="QA Vehicle 20261230 A",SyntheticPlate="A741BC 126";
     private const string Confirmation="\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0438\u0437 \u0431\u0430\u0437\u044b",Yes="\u0414\u0430",No="\u041d\u0435\u0442";
     private static string ConfirmBody(bool car)
@@ -67,11 +77,131 @@ internal static class RuntimeFinalQaPersonDeleteChecks
         grid.SelectedItem=Entry(id);if(other is long extra)grid.SelectedItems.Add(Entry(extra));
         Need(grid.SelectedItems.Count==(other.HasValue?2:1),"actual exact selection differs");
     }
-    private static void AssertNoHistoricalDelete(PeopleView view,DirectoryQa.Frame frame,bool car)
+    // Actual routed ContextMenuOpening on the focused, realized, selected row, the same
+    // menu as ПКМ. No global pointer/keyboard injection or direct product method call.
+    private sealed class EntryMenuProbe
+    {
+        private readonly MainWindow _shell;
+        private DataGrid? _watched;
+        private ContextMenu? _opened;
+
+        internal EntryMenuProbe(MainWindow shell)
+        {
+            _shell=shell;
+            EventManager.RegisterClassHandler(typeof(ContextMenu),ContextMenu.OpenedEvent,
+                new RoutedEventHandler((sender,_)=>{
+                    if(_watched is not null&&sender is ContextMenu actual&&ReferenceEquals(actual.PlacementTarget,_watched))
+                        _opened=actual;
+                }));
+        }
+
+        private ContextMenu? Open(PeopleView view,bool car,long id,long? other,bool expectPopup)
+        {
+            var grid=Grid(view,car);
+            object row=car?grid.Items.OfType<PeopleCar>().Single(x=>x.Id==id):grid.Items.OfType<PeoplePerson>().Single(x=>x.Id==id);
+            var col=grid.Columns.First(c=>c.Visibility==Visibility.Visible);
+            _shell.Activate();grid.ScrollIntoView(row,col);grid.UpdateLayout();
+            grid.CurrentCell=new DataGridCellInfo(row,col);Need(grid.Focus(),"actual directory grid focus unavailable");
+            Select(view,car,id,other);
+            Need(grid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow {IsLoaded:true,IsVisible:true}&&
+                (car?ReferenceEquals(ContextMenuTarget.KeyboardRow<PeopleCar>(grid),row):
+                    ReferenceEquals(ContextMenuTarget.KeyboardRow<PeoplePerson>(grid),row)),
+                "actual directory context target not focused/realized");
+            var expected=grid.SelectedItems.Cast<object>().ToArray();
+            _opened=null;_watched=grid;
+            try
+            {
+                var args=(ContextMenuEventArgs)Activator.CreateInstance(typeof(ContextMenuEventArgs),Members,
+                    null,[grid,true,-1d,-1d],null)!;
+                grid.RaiseEvent(args);Need(args.Handled,"actual directory context route not handled");
+                if(expectPopup)Program.PumpUntil(()=>_opened is {IsOpen:true},"actual directory row popup");
+                else grid.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+                Need(grid.SelectedItems.Count==expected.Length&&expected.All(grid.SelectedItems.Contains),
+                    "actual context opening changed captured selection");
+                Need(expectPopup?_opened is {IsOpen:true}:_opened is null,
+                    "unexpected directory menu admission");
+                return _opened;
+            }
+            finally{_watched=null;}
+        }
+
+        internal void NoDelete(PeopleView view,bool car,long id,long? other=null)
+        {
+            // Reviewed person fixtures have no PersonActiveReady. Cars keep the
+            // existing optional-context-independent active route even for linked rows.
+            var menu=Open(view,car,id,other,expectPopup:car);
+            try
+            {
+                if(menu is null)return;
+                var choices=menu.Items.OfType<MenuItem>().ToArray();
+                Need(choices.All(i=>!Equals(i.Header,DeleteCaption))&&choices.Any(i=>Equals(i.Header,HideCaption)),
+                    "linked/mixed/other-kind Delete leaked or car active route disappeared");
+                Need(choices.Any(i=>Equals(i.Header,RestoreCaption))==(Named<CheckBox>(view,"ShowInactive").IsChecked==true),
+                    "existing car inactive/reactivate visibility changed");
+            }
+            finally{if(menu is {IsOpen:true})menu.IsOpen=false;}
+        }
+
+        private (ContextMenu Menu,MenuItem Item) SelectDelete(PeopleView view,bool car,long id)
+        {
+            var menu=Open(view,car,id,null,expectPopup:true)!;
+            var item=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,DeleteCaption));
+            Program.PumpUntil(()=>item.IsLoaded&&item.IsVisible&&item.IsEnabled,"actual enabled single deletion menu item");
+            Need(Delete(view,car).IsEnabled&&(!car?menu.Items.Count==1:
+                menu.Items.OfType<MenuItem>().Any(i=>Equals(i.Header,HideCaption))),
+                "menu/toolbar admission differs or delete-only popup has irrelevant active action/separator");
+            return(menu,item);
+        }
+
+        internal void DeleteWithPrompt(PeopleView view,bool car,long id,string response)
+        {
+            var (menu,item)=SelectDelete(view,car,id);
+            try
+            {
+                RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(_shell,
+                    ()=>((IInvokeProvider)new MenuItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)!).Invoke(),
+                    Confirmation,ConfirmBody(car),response,defaultAnswer:No);
+            }
+            finally{if(menu.IsOpen)menu.IsOpen=false;}
+        }
+
+        internal void RefuseStaleCapture(PeopleView view,bool car,long id,long peer)
+        {
+            var (menu,item)=SelectDelete(view,car,id);
+            try
+            {
+                // Capture an actually opened menu item. Change selection before
+                // invoking that stale callback. The exact stale warning is the
+                // only accepted modal; never affirm a deletion in this phase.
+                Select(view,car,peer);
+                RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(_shell,
+                    ()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),
+                    view.Title,"Выбор изменился. Откройте меню снова.","ОК");
+            }
+            finally{if(menu.IsOpen)menu.IsOpen=false;}
+        }
+    }
+
+    private static void Search(PeopleView view,bool car,string value,long? onlyId=null)
+    {
+        var box=Named<TextBox>(view,"SearchBox");
+        Need(box.IsLoaded&&box.IsVisible&&box.IsEnabled&&!box.IsReadOnly,"actual directory search unavailable");
+        ((IValueProvider)new TextBoxAutomationPeer(box).GetPattern(PatternInterface.Value)!).SetValue(value);
+        Program.PumpUntil(()=>box.Text==value&&(onlyId is null||
+            Grid(view,car).Items.Count==1&&
+            (car?Grid(view,car).Items.OfType<PeopleCar>().Single().Id:
+                 Grid(view,car).Items.OfType<PeoplePerson>().Single().Id)==onlyId.Value),
+            "actual directory search projection");
+    }
+
+    private static void AssertNoHistoricalDelete(PeopleView view,DirectoryQa.Frame frame,bool car,EntryMenuProbe? menu=null)
     {
         SetFilter(view,frame,true,car);var linked=Ids(frame.Snapshot,car).Where(Proof(frame.Snapshot,car).History.Referenced.Contains).ToArray();Need(linked.Length>0,"no actual historical reference control");
         foreach(var old in linked){Select(view,car,old);Need(!Delete(view,car).IsEnabled,"historically referenced directory entry unexpectedly deletable");}
+        menu?.NoDelete(view,car,linked[0]);
+        if(!car&&linked.Contains(13))menu?.NoDelete(view,car,13);
         var other=Ids(frame.Snapshot,!car).First();Select(view,!car,other);Need(!Delete(view,!car).IsEnabled,"other unreviewed deletion unexpectedly enabled");
+        menu?.NoDelete(view,!car,other);
         SetFilter(view,frame,false,car);
     }
     private static void CheckDeleted(DirectoryQa.Frame initial,DirectoryQa.Frame before,DirectoryQa.Frame after,long syntheticId,string nonce,Guid session,bool car)
@@ -89,11 +219,16 @@ internal static class RuntimeFinalQaPersonDeleteChecks
         Need(journal.Hash.SequenceEqual(Convert.FromHexString(command.Intent.RequestFingerprint))&&change.Target==expected.Target&&change.Before.Equals(expected.Expected)&&change.After.Value is null&&
             journal.Notification.SequenceEqual(SqlWriteNotificationCodec.Encode(receipt,before.Snapshot.Cursor.ProtocolEpoch)),"exact old generation digest/absence receipt/notification differs");
     }
-    internal static int Run(string manifestPath,bool car=false)
+    internal static int Run(string manifestPath,bool car=false,bool contextMenu=false)
     {
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;Application? app=null;MainWindow? shell=null;var phase="preflight";
-        string scenario=car?"CAR_DELETE":"PERSON_DELETE",Root=car?CarRoot:PersonRoot,Database=car?CarDatabase:PersonDatabase;
-        string Manifest=Path.Combine(Root,"approved-target.json"),Evidence=Path.Combine(Root,"runtime-evidence"),Marker=Path.Combine(Root,car?"car-delete-wpf-attempt.json":"person-delete-wpf-attempt.json");
+        string scenario=(car?"CAR_DELETE":"PERSON_DELETE")+(contextMenu?"_MENU":""),
+            Root=contextMenu?(car?CarMenuRoot:PersonMenuRoot):(car?CarRoot:PersonRoot),
+            Database=contextMenu?(car?CarMenuDatabase:PersonMenuDatabase):(car?CarDatabase:PersonDatabase);
+        var expectedGuid=Guid.Parse(contextMenu?(car?"6A759D34-D981-4347-82A7-330FE5440FC7":"1ED8E804-C291-4C27-8B50-8610CFF4190B"):
+            (car?"9CA2DE87-180F-45C9-8C89-7F7D2AF250F6":"69AAEDFB-532D-4FF3-9827-EA1D35A284A8"));
+        string Manifest=Path.Combine(Root,"approved-target.json"),Evidence=Path.Combine(Root,"runtime-evidence"),
+            Marker=Path.Combine(Root,(car?"car":"person")+"-delete"+(contextMenu?"-menu":"")+"-wpf-attempt.json");
         bool IsReady(PeopleView view)=>Ready(view,car);
         DirectoryQa.Frame Native(string cs,string nonce,SqlWriteFeedCursor floor)=>DirectoryQa.Native(cs,nonce,floor,s=>Admitted(s,car),allowNonGenerated:true);
         using var watch=new System.Threading.Timer(_=>{Console.Error.WriteLine(scenario+" TIMEOUT phase="+phase+"; inspect exact SQL; do not replay.");Console.Error.Flush();Environment.Exit(1);},null,TimeSpan.FromSeconds(180),Timeout.InfiniteTimeSpan);
@@ -104,8 +239,15 @@ internal static class RuntimeFinalQaPersonDeleteChecks
                 Environment.MachineName==Server&&Path.GetFullPath(manifestPath)==Manifest&&!File.Exists(Marker)&&Guid.TryParseExact(pinGuid,"N",out _)&&
                 SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(pinDeployment!)&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(pinEpoch!),"fresh independently pinned synthetic directory fixture required");
             var guid=Guid.ParseExact(pinGuid!,"N");var epoch=Guid.ParseExact(pinEpoch!,"N");
+            if(contextMenu)
+            {
+                string Digest(string path)=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+                Need(Digest(Manifest)==(car?"E6DD03043B8B3AE65C216F7A3F11442D60F059E387AF906C0D1AD641EC2A0EE4":"216A96A3E7FBAC99A0CAFC5F990E0C63A650C2AD80729BBFA5A00C183331B6A1")&&
+                    Digest(Path.Combine(Root,"native-preinstall-proof.sql"))==(car?"ABDBB198C351367CB48F5EC779672991401FB88FDF3D930B0D5A5BB50CA5F5D1":"34BE985E5A745B83F65BF27DE6B3FAB39C98BE02811D55C4196D5F28704A7918"),
+                    "fresh exact menu fixture manifest/40-table baseline proof changed");
+            }
             using var manifest=JsonDocument.Parse(File.ReadAllText(Manifest));var m=manifest.RootElement;string S(JsonElement e,string k)=>e.GetProperty(k).GetString()??"";
-            Need(guid==Guid.Parse(car?"9CA2DE87-180F-45C9-8C89-7F7D2AF250F6":"69AAEDFB-532D-4FF3-9827-EA1D35A284A8")&&epoch!=Guid.Empty&&S(m,"Server")==Server&&S(m,"Database")==Database&&Guid.Parse(S(m,"DatabaseGuid"))==guid&&S(m,"EvidenceDirectory")==Evidence,"wrong fixture identity");
+            Need(guid==expectedGuid&&epoch!=Guid.Empty&&S(m,"Server")==Server&&S(m,"Database")==Database&&Guid.Parse(S(m,"DatabaseGuid"))==guid&&S(m,"EvidenceDirectory")==Evidence,"wrong fixture identity");
             using var installed=JsonDocument.Parse(File.ReadAllText(Path.Combine(Evidence,"installation-status.json")));var st=installed.RootElement;
             Need(S(st,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&S(st,"Server")==Server&&S(st,"Database")==Database&&Guid.Parse(S(st,"DatabaseGuid"))==guid&&S(st,"Deployment")==pinDeployment&&Guid.Parse(S(st,"Epoch"))==epoch&&st.GetProperty("ContractVersion").GetInt32() is (1 or 2)&&st.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"invalid installation evidence");
             var cs=S(m,"ConnectionString");var target=new SqlRuntimeInstallTarget(cs,Server,Database,guid);using(var verify=new SqlConnection(target.ConnectionString)){verify.Open();target.RequireIdentity(verify);}
@@ -122,7 +264,8 @@ internal static class RuntimeFinalQaPersonDeleteChecks
             shell=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=true,ShowInTaskbar=false,Width=1250,Height=900};RuntimeArchivedAttachmentMenuChecks.Set(shell,"_navigationSettings",new WpfSettingsStore(Path.Combine(profile,"settings.json")));
             shell.InitializeWorkspaceNavigation();shell.Show();var init=shell.InitializeWorkspaceAsync(offerRetry:false);Program.PumpUntil(()=>init.IsCompleted,"actual directory workspace startup");Need(init.GetAwaiter().GetResult(),"actual workspace not initialized");shell.Activate();
             var view=DirectoryQa.Open(shell,IsReady);var firstSession=F<Guid>(view,"_scopedSession");AssertVisible(view,original,car);
-            phase="historical peers and Add Cancel";AssertNoHistoricalDelete(view,original,car);
+            var menu=contextMenu?new EntryMenuProbe(shell):null;
+            phase="historical peers and Add Cancel";AssertNoHistoricalDelete(view,original,car,menu);
             void Add(bool cancel){if(car)DirectoryQa.AddSyntheticCar(shell,view,cancel,IsReady);else DirectoryQa.AddSyntheticEmployee(shell,view,cancel,IsReady);}
             Add(true);Need(DirectoryQa.SameFrame(original,Native(cs,nonce,original.Snapshot.Cursor)),"disabled buttons or Add Cancel changed J0");
             Console.WriteLine(scenario+"_PROTECTED_PASS existing linked unavailable, other kind unavailable, Add Cancel J0");
@@ -133,18 +276,35 @@ internal static class RuntimeFinalQaPersonDeleteChecks
             Console.WriteLine($"{scenario}_SYNTHETIC_CREATED_PASS J1 id={syntheticId} globally unlinked after reopen");
             phase="bulk blocked, actual delete No";var peer=car?added.Snapshot.Cars.First(c=>c.Active&&c.Id!=syntheticId).Id:added.Snapshot.People.First(p=>p.Active&&p.Id!=syntheticId).Id;
             Select(view,car,syntheticId,peer);Need(!Delete(view,car).IsEnabled,"unreviewed bulk directory deletion enabled");
+            menu?.NoDelete(view,car,syntheticId,peer);
+            if(menu is not null)
+            {
+                phase="actual captured menu refused after changing selection";
+                menu.RefuseStaleCapture(view,car,syntheticId,peer);
+                Need(DirectoryQa.SameFrame(added,Native(cs,nonce,added.Snapshot.Cursor)),"stale menu changed J1");
+                Console.WriteLine(scenario+"_STALE_MENU_PASS J1 exact selection refusal no write");
+                phase="actual filtered synthetic single menu No";
+                Search(view,car,car?SyntheticModel:SyntheticName,syntheticId);
+            }
             Select(view,car,syntheticId);Need(Delete(view,car).IsEnabled,"actual synthetic deletion unavailable");
-            RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(shell,()=>DirectoryQa.Click(Delete(view,car)),Confirmation,ConfirmBody(car),No,defaultAnswer:No);
-            Program.PumpUntil(()=>IsReady(view),"actual cancelled deletion settled");Need(DirectoryQa.SameFrame(added,Native(cs,nonce,added.Snapshot.Cursor)),"actual cancellation changed J1");AssertVisible(view,added,car);
+            if(menu is not null)menu.DeleteWithPrompt(view,car,syntheticId,No);
+            else RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(shell,()=>DirectoryQa.Click(Delete(view,car)),Confirmation,ConfirmBody(car),No,defaultAnswer:No);
+            Program.PumpUntil(()=>IsReady(view),"actual cancelled deletion settled");Need(DirectoryQa.SameFrame(added,Native(cs,nonce,added.Snapshot.Cursor)),"actual cancellation changed J1");
+            if(menu is null)AssertVisible(view,added,car);
+            else Need(Grid(view,car).Items.Count==1&&Delete(view,car).IsEnabled,"cancel changed filtered synthetic selection/admission");
             Console.WriteLine(scenario+"_CANCEL_PASS J1 default No and explicit No no write");
             phase="actual delete Yes only own newly created synthetic ID";Select(view,car,syntheticId);Need(!Ids(original.Snapshot,car).Contains(syntheticId)&&Delete(view,car).IsEnabled,"synthetic identity is not positively new or no longer eligible");
-            RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(shell,()=>DirectoryQa.Click(Delete(view,car)),Confirmation,ConfirmBody(car),Yes,defaultAnswer:No);
-            Program.PumpUntil(()=>IsReady(view),"actual own synthetic deletion committed and reloaded");var terminal=Native(cs,nonce,added.Snapshot.Cursor);CheckDeleted(original,added,terminal,syntheticId,nonce,deleteSession,car);AssertVisible(view,terminal,car);
+            if(menu is not null)menu.DeleteWithPrompt(view,car,syntheticId,Yes);
+            else RuntimeFinalQaBlankTagSaveChecks.ActWithPrompt(shell,()=>DirectoryQa.Click(Delete(view,car)),Confirmation,ConfirmBody(car),Yes,defaultAnswer:No);
+            Program.PumpUntil(()=>IsReady(view),"actual own synthetic deletion committed and reloaded");var terminal=Native(cs,nonce,added.Snapshot.Cursor);CheckDeleted(original,added,terminal,syntheticId,nonce,deleteSession,car);
+            if(menu is not null)Search(view,car,"");
+            AssertVisible(view,terminal,car);
             Need(!Ids(terminal.Snapshot,car).Contains(syntheticId),"deleted synthetic entry still visible");
-            phase="terminal reopen and persisted absence";DirectoryQa.CloseDirectory(shell,view,IsReady);view=DirectoryQa.Open(shell,IsReady);AssertVisible(view,terminal,car);AssertNoHistoricalDelete(view,terminal,car);DirectoryQa.CloseDirectory(shell,view,IsReady);
+            phase="terminal reopen and persisted absence";DirectoryQa.CloseDirectory(shell,view,IsReady);view=DirectoryQa.Open(shell,IsReady);AssertVisible(view,terminal,car);AssertNoHistoricalDelete(view,terminal,car,menu);DirectoryQa.CloseDirectory(shell,view,IsReady);
             Need(DirectoryQa.SameFrame(terminal,Native(cs,nonce,terminal.Snapshot.Cursor))&&!File.Exists(strict.ReportPath),"terminal reopen/strict guard differs");
             shell.Close();Need(!shell.IsVisible&&!File.Exists(strict.ReportPath),"actual clean shell close failed");shell=null;
-            Console.WriteLine(scenario+"_PASS J0->J1 own generated Add -> J2 exact own synthetic physical Delete, actual default No/Cancel/reopen, unchanged originals/history/audit, linked/bulk/other kind gated, no fake Undo, meta_rev_accesses=0");return 0;
+            Console.WriteLine(scenario+"_PASS J0->J1 own generated Add -> J2 exact own synthetic physical Delete, actual default No/Cancel/reopen, unchanged originals/history/audit, linked/bulk/other kind gated, no fake Undo, meta_rev_accesses=0"+
+                (contextMenu?" actual_row_context_menu=true filtered_single=true stale_selection_refusal=true physical_right_click=false":""));return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(scenario+"_RED phase="+phase+" "+ex);Console.Error.Flush();if(File.Exists(Marker))Environment.Exit(1);return 1;}
         finally{shell?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=previousProfile;}
