@@ -94,6 +94,9 @@ public static class SqlWriteExecutor
             throw new InvalidOperationException("The exact unreferenced directory deletion command is required.");
         if(SqlShipmentFixAdmission.IsKind(intent.Kind)&&!SqlShipmentFixAdmission.MatchesBinding(intent,adapter,fixtureNonce))
             throw new InvalidOperationException("The exact registered shipment Fix/Unfix command and nonce are required.");
+        if(intent.Kind==SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind&&
+            !SqlServerProcurement.OwnedFirstReceipt.MatchesObjectReturnBinding(intent,adapter,fixtureNonce))
+            throw new InvalidOperationException("The exact registered object return command and nonce are required.");
         if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
              fixtureNonce!=quantity.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))
@@ -179,6 +182,9 @@ public static class SqlWriteExecutor
             throw new InvalidOperationException("The exact unreferenced directory deletion command is required.");
         if(SqlShipmentFixAdmission.IsKind(intent.Kind)&&!SqlShipmentFixAdmission.MatchesBinding(intent,adapter,prepared.FixtureNonce))
             throw new InvalidOperationException("The exact registered shipment Fix/Unfix command and nonce are required.");
+        if(intent.Kind==SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind&&
+            !SqlServerProcurement.OwnedFirstReceipt.MatchesObjectReturnBinding(intent,adapter,prepared.FixtureNonce))
+            throw new InvalidOperationException("The exact registered object return command and nonce are required.");
         if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
              quantity.FixtureNonce!=prepared.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))

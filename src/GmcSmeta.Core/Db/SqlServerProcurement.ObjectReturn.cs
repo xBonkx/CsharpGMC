@@ -11,7 +11,13 @@ public static partial class SqlServerProcurement
 
     private static bool PlainObjectReturnOwner(SqlProcurementFieldOriginal original)=>
         PlainFirstReceiptOwner(original) && original.Identity.StageSourceId is null &&
-        original.Identity.Schema32Fixture && original.Field==SqlProcurementField.Note;
+        original.Identity.Schema32Fixture && original.Field==SqlProcurementField.Note &&
+        original.Identity.Name.Value is string {Length:>0 and <=4096} &&
+        original.Identity.Unit.Value is (null or string) &&
+        (original.Identity.CatalogId.Value is null || original.Identity.CatalogId.Value is long catalog&&catalog>0) &&
+        original.MaterialCompanyId is null && original.Identity.NoteOwner is null && original.Identity.NumericOwner is null &&
+        original.LegalOwner is {Schema32Fixture:true,Form:"" or "kp",AnnexNumber:""} owner &&
+        original.Identity.Form.MatchesNative(owner.Form) && (owner.CompanyId is null || owner.CompanyId>0);
 
     private static SqlProcurementFieldOriginal? ObjectReturnOriginal(ScopedBuySnapshot displayed,long position)
     {
@@ -121,6 +127,63 @@ public static partial class SqlServerProcurement
         internal const string ObjectReturnFixtureKind="fixture32_procurement_object_return";
         private readonly RetainedObjectIssue? objectIssue;
         internal string MovementKind=>objectIssue is null?"in":"back";
+
+        // Exact durable one-position return shape. The actual typed binding
+        // also requires the same immutable command reference and reviewed owner.
+        internal static bool HasExactObjectReturnIntentShape(SqlWriteIntent intent)
+        {
+            if(intent.Kind!=ObjectReturnFixtureKind || intent.ProtocolEpoch is not Guid epoch || epoch==Guid.Empty ||
+                intent.AtomicGroupId is not null || intent.Changes.Count!=1 || intent.Expectations.Count is not (27 or 28))return false;
+            static bool Digest(object? value)=>value is string {Length:64} text&&text.All(char.IsAsciiHexDigitUpper);
+            var change=intent.Changes[0];
+            if(change.Target.Entity!=SqlWriteEntity.Position || change.Target.Field!="procurement_object_return")return false;
+            var add=change.Expected.Value is null&&Digest(change.Desired.Value);
+            var undo=Digest(change.Expected.Value)&&change.Desired.Value is null;
+            if(!add&&!undo)return false;
+            var position=change.Target.Id;
+            var dependencies=intent.Expectations.ToDictionary(e=>e.Target,e=>e.Expected.Value);
+            bool Get(SqlWriteEntity entity,long id,string field,out object? value)=>
+                dependencies.TryGetValue(new(entity,id,field),out value);
+            bool Exact(SqlWriteEntity entity,long id,string field,object? value)=>
+                Get(entity,id,field,out var actual)&&SqlWriteValue.From(value).MatchesNative(actual);
+            bool Key(SqlWriteEntity entity,long id,string field,out long key)
+            {
+                key=0;return Get(entity,id,field,out var value)&&value is long positive&&positive>0&&(key=positive)>0;
+            }
+            if(!Key(SqlWriteEntity.Position,position,"system_id",out var system) ||
+                !Key(SqlWriteEntity.Position,position,"procurement_id",out var procurement) ||
+                !Key(SqlWriteEntity.System,system,"contract_id",out var contract) ||
+                !Key(SqlWriteEntity.Contract,contract,"object_id",out var owner))return false;
+            var source=Get(SqlWriteEntity.Position,position,"procurement_receipt_source",out var sourceDigest);
+            if(intent.Expectations.Count!=(source?28:27) || (undo&&!source) || source&&!Digest(sourceDigest))return false;
+            return Get(SqlWriteEntity.Position,position,"procurement_object_return",out var prior)&&change.Expected.MatchesNative(prior) &&
+                Get(SqlWriteEntity.Position,position,"procurement_return_basis",out var basis)&&Digest(basis) &&
+                Get(SqlWriteEntity.Position,position,"procurement_receipt_planned_qty",out var bits)&&bits is long native&&NativeReceiptQuantity(native,out _) &&
+                Get(SqlWriteEntity.Position,position,"name",out var name)&&name is string {Length:>0 and <=4096} &&
+                Get(SqlWriteEntity.Position,position,"unit",out var unit)&&(unit is null or string) &&
+                Get(SqlWriteEntity.Position,position,"catalog_item_id",out var catalog)&&(catalog is null || catalog is long catalogId&&catalogId>0) &&
+                Exact(SqlWriteEntity.Position,position,"parent_id",null) && Exact(SqlWriteEntity.Position,position,"stage_src",null) &&
+                Exact(SqlWriteEntity.Position,position,"out_of_kp",false) &&
+                Exact(SqlWriteEntity.Procurement,procurement,"position_id",position) &&
+                Exact(SqlWriteEntity.Object,owner,"archived",false) &&
+                Exact(SqlWriteEntity.Contract,contract,"kind","kp") &&
+                Get(SqlWriteEntity.Contract,contract,"form",out var form)&&(form is "" or "kp") &&
+                Get(SqlWriteEntity.Contract,contract,"company_id",out var company)&&(company is null || company is long companyId&&companyId>0) &&
+                Exact(SqlWriteEntity.Contract,contract,"base_contract_id",null) &&
+                Exact(SqlWriteEntity.Contract,contract,"stage_of",null) &&
+                Exact(SqlWriteEntity.Contract,contract,"stage_rest",false) &&
+                Exact(SqlWriteEntity.Contract,contract,"kp_archived",false) &&
+                Exact(SqlWriteEntity.Contract,contract,"agreement_id",null) &&
+                Exact(SqlWriteEntity.Contract,contract,"annex_number","") &&
+                Get(SqlWriteEntity.Contract,contract,"number",out var number)&&(number is null or string) &&
+                Exact(SqlWriteEntity.Contract,contract,"agreement_mapping_present",false) &&
+                Exact(SqlWriteEntity.Contract,contract,"locked",false);
+        }
+
+        internal static bool MatchesObjectReturnBinding(SqlWriteIntent intent,ISqlWriteAdapter adapter,string? nonce)=>
+            adapter is OwnedFirstReceipt receipt && receipt.objectIssue is not null && receipt.Kind==ObjectReturnFixtureKind &&
+            ReferenceEquals(intent,receipt.Intent) && SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) &&
+            nonce==receipt.FixtureNonce && HasExactObjectReturnIntentShape(intent);
 
         // No default activation and no inferred first/next adapter admission.
         internal static bool ReviewedObjectReturnNativeShape(SqlConnection conn,SqlTransaction tx)

@@ -1,4 +1,6 @@
+using System.Data;
 using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
 using static GmcSmeta.Core.Db.SqlServerProcurement;
 
 namespace GmcSmeta.Core.Tests;
@@ -87,6 +89,7 @@ public sealed class ProcurementObjectReturnTests
         var proof=new OwnedFirstReceipt.Proof(83,101,new string('B',64));
         const string nonce="abcdef0123456789abcdef0123456789";
         var payload=OwnedFirstReceipt.EncodeProof(intent,nonce,proof);
+        Assert.Equal(SqlWriteGeneratedIds.PayloadBytes(1)+sizeof(long)+32,payload.Length);
         Assert.Equal(proof,OwnedFirstReceipt.DecodeProof(payload,new(intent),nonce));
         var unrelated=new SqlWriteIntent(Guid.NewGuid(),session,OwnedFirstReceipt.ObjectReturnFixtureKind,intent.Changes,protocolEpoch:epoch);
         Assert.Throws<InvalidDataException>(()=>OwnedFirstReceipt.DecodeProof(payload,new(unrelated),nonce));
@@ -113,6 +116,151 @@ public sealed class ProcurementObjectReturnTests
         Assert.Contains("RequireReceiptStock(conn,tx,IsUndo ? null : Ledger(proof));",writer[record..]);
         Assert.Contains("ReadProtected(conn,tx,new(intent),default)!=proof",writer[record..]);
         Assert.Contains("objectIssue:objectIssue",writer);
+    }
+
+    private sealed class WrongReturnAdapter : ISqlWriteAdapter
+    {
+        public string Kind=>OwnedFirstReceipt.ObjectReturnFixtureKind;
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)=>throw new NotSupportedException();
+        public void Validate(SqlConnection cn,SqlTransaction tx,SqlWriteIntent intent)=>throw new NotSupportedException();
+        public SqlWriteReceipt Apply(SqlConnection cn,SqlTransaction tx,SqlWriteIntent intent)=>throw new NotSupportedException();
+    }
+
+    private static SqlProcurementFieldOriginal Original(Guid epoch)
+    {
+        // Use the ordinary original decoder, rather than duplicating its
+        // dependence list in the assertion or inventing a retained issue.
+        using var table=new DataTable();
+        Type[] types=[typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
+            typeof(string),typeof(string),typeof(string),typeof(string)];
+        foreach(var type in types)table.Columns.Add("c"+table.Columns.Count,type);
+        table.Rows.Add(epoch,8L,18L,"material A","m",DBNull.Value,"","KP","System","kp");
+        using var reader=table.CreateDataReader();
+        Assert.True(reader.Read());
+        var identity=new SqlNoteWriteBaseline(reader,17,11,schema32Fixture:true);
+        var owner=new SqlSectionIdentity(17,18,epoch,"kp","kp",4L,null,null,"",null,null,null,false,true);
+        return new(identity,90,SqlProcurementField.Note,SqlWriteValue.From("old note"),null,legalOwner:owner,legalOutOfKp:false);
+    }
+
+    [Fact]
+    public void ReturnAdmissionRequiresEntireExactStandaloneIntentAndOwnInverseSource()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var original=Original(epoch);
+        SqlWriteExpectation Position(string field,object value)=>new(new(SqlWriteEntity.Position,11,field),SqlWriteValue.From(value));
+        var dependencies=original.Dependencies().Append(Position("procurement_receipt_planned_qty",Bits(15)))
+            .Append(Position("procurement_return_basis",new string('A',64))).ToArray();
+        var target=new SqlWriteTarget(SqlWriteEntity.Position,11,"procurement_object_return");
+        var amount=SqlWriteValue.From(new string('B',64));var empty=SqlWriteValue.From(null);
+        var source=Position("procurement_receipt_source",new string('C',64));
+        SqlWriteIntent Intent(IEnumerable<SqlWriteExpectation> expected,bool undo=false,Guid? group=null,bool hasEpoch=true)=>
+            new(Guid.NewGuid(),session,OwnedFirstReceipt.ObjectReturnFixtureKind,
+                [new(target,undo?amount:empty,undo?empty:amount)],expected,atomicGroupId:group,protocolEpoch:hasEpoch?epoch:null);
+        var add=Intent(dependencies);
+        var inverse=Intent(dependencies.Append(source),undo:true);
+        var redo=Intent(dependencies.Append(source));
+        Assert.Equal(27,add.Expectations.Count);
+        Assert.Equal(28,inverse.Expectations.Count);
+        foreach(var exact in new[]{add,inverse,redo})
+        {
+            Assert.True(OwnedFirstReceipt.HasExactObjectReturnIntentShape(exact));
+            exact.RequireDurableTargets();
+        }
+        foreach(var invalid in new[]{Intent(dependencies,true),Intent(dependencies,group:Guid.NewGuid()),
+            Intent(dependencies,hasEpoch:false),Intent(dependencies.Where(d=>d.Target.Field!="procurement_return_basis")),
+            Intent(dependencies.Select(d=>d.Target.Field=="agreement_id"?d with{Expected=SqlWriteValue.From(7L)}:d)),
+            Intent(dependencies.Select(d=>d.Target.Field=="procurement_id"?d with{Expected=SqlWriteValue.From(91L)}:d)),
+            Intent(dependencies.Select(d=>d.Target.Field=="procurement_receipt_planned_qty"?d with{Expected=SqlWriteValue.From(Bits(double.NaN))}:d)),
+            Intent(dependencies.Append(Position("procurement_receipt_source","invalid")))})
+        {
+            Assert.False(OwnedFirstReceipt.HasExactObjectReturnIntentShape(invalid));
+            Assert.Throws<SqlWriteDependencyException>(invalid.RequireDurableTargets);
+        }
+        var fake=new WrongReturnAdapter();
+        const string nonce="abcdef0123456789abcdef0123456789";
+        Assert.False(OwnedFirstReceipt.MatchesObjectReturnBinding(add,fake,nonce));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(add.Kind,fake));
+        Assert.Throws<ArgumentException>(()=>SqlWriteExecutor.Prepare(add,fake));
+        var ordinary=new OwnedFirstReceipt(nonce,original,new(11,2.125m),Bits(15),null,"","","operator",session,Guid.NewGuid());
+        Assert.False(OwnedFirstReceipt.MatchesObjectReturnBinding(add,ordinary,nonce));
+    }
+
+    [Fact]
+    public void ReturnKindHasOneSeparateEnabledOnlyFlagAndStandardGeneratedRecoveryFence()
+    {
+        var kind=OwnedFirstReceipt.ObjectReturnFixtureKind;
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));
+        Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind+" "));
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
+        foreach(var guidRuntime in new[]{false,true})
+        {
+            using var manifest=new SqlCommand();
+            var sql=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(manifest,guidRuntime);
+            Assert.Equal(kind,manifest.Parameters["@manifestObjectReturnKind"].Value);
+            // Three legacy-independent native letter extensions precede the
+            // tail in GUID v2, so the exact previous DATE/pair flags remain.
+            var index=guidRuntime?63:60;
+            Assert.Contains("protocol_version=2 AND enabled=1 AND DATALENGTH(kind)=DATALENGTH(@manifestObjectReturnKind) AND "+
+                "CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectReturnKind) THEN 1 ELSE 0 END) AS k"+index,sql);
+            Assert.Contains($" + CASE WHEN flags.k{index}=1 THEN 1 ELSE 0 END",sql);
+            Assert.Contains($" + CASE WHEN flags.k{index-1}=1 THEN 1 ELSE 0 END",sql); // prior DATE
+        }
+        using var recovery=new SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(recovery,kind);
+        Assert.Equal(kind,recovery.Parameters["@generatedFenceKind"].Value);
+        Assert.Equal(kind,recovery.Parameters["@manifestObjectReturnKind"].Value);
+        Assert.Contains("DATALENGTH(kind)=DATALENGTH(@generatedFenceKind)",recovery.CommandText);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@generatedFenceKind)",recovery.CommandText);
+        Assert.Contains(SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql,recovery.CommandText);
+    }
+
+    [Theory]
+    [InlineData(true,0,true,true,true,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(true,1,true,true,true,"READY","METADATA_ONLY")]
+    [InlineData(true,1,true,true,false,"INCOMPATIBLE","OBJECT_RETURN_NATIVE_RANGES_NOT_VERIFIED")]
+    [InlineData(true,1,true,false,true,"INCOMPATIBLE","GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(true,1,false,true,true,"INCOMPATIBLE","TYPED_ADAPTER_NOT_REGISTERED")]
+    [InlineData(true,2,true,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(true,-1,true,true,true,"INCOMPATIBLE","ADAPTER_METADATA_INVALID")]
+    [InlineData(false,1,true,true,true,"INCOMPATIBLE","DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED")]
+    public void ReturnStatusDoesNotConfuseNativeShapeWithLiveOwnerOrActivation(
+        bool installation,int state,bool registered,bool generated,bool shape,string expected,string reason)
+    {
+        var capability=SqlRuntimeOptionalAdapterStatus.ObjectReturnCapability;
+        Assert.True(capability.RequiresGeneratedIdentity);
+        Assert.Equal(OwnedFirstReceipt.ObjectReturnFixtureKind,capability.Kind);
+        Assert.DoesNotContain(capability,SqlRuntimeOptionalAdapterStatus.Kinds);
+        var result=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,registered,generated,objectReturnShape:shape);
+        Assert.Equal(expected,result.Status);Assert.Equal(reason,result.Reason);
+    }
+
+    [Fact]
+    public void ExplicitReturnActivationOnlyUsesExistingReviewedNativeRangesAndExactInstaller()
+    {
+        var upgrade=Source("SqlRuntimeObjectCreateUpgrade.cs");
+        var activation=upgrade.Split("internal static bool EnableObjectReturn(")[1].Split("internal static bool EnableLetterDraftCreation(")[0];
+        Assert.Contains("EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind",activation);
+        Assert.Contains("HasExactGeneratedIdentitySlot(c,t)&&SqlServerProcurement.OwnedFirstReceipt.ReviewedObjectReturnShape(c,t)",activation);
+        Assert.DoesNotContain("prepareMissing",activation);
+        Assert.DoesNotContain("CREATE INDEX",activation);
+        Assert.DoesNotContain("EnableObjectReturn",Source("SqlRuntimeInstaller.cs"));
+        Assert.DoesNotContain("EnableObjectReturn",SetupSource("RuntimeOfficeProtocolApply.cs"));
+        var status=Source("SqlRuntimeOptionalAdapterStatus.cs");
+        Assert.Contains("Read(target,deployment,epoch,[ObjectReturnCapability])",status);
+        Assert.Contains("objectReturnShape = SqlServerProcurement.OwnedFirstReceipt.ReviewedObjectReturnShape(conn,tx)",status);
+        var setup=SetupSource("Program.cs");
+        Assert.Contains("var objectReturnStatus=args is [\"--procurement-object-return-status\", _, _, _]",setup);
+        Assert.Contains("\"--enable-procurement-object-return\" => SqlRuntimeObjectCreateUpgrade.EnableObjectReturn(conn,tx,target,args[2],upgradeEpoch)",setup);
+        Assert.Contains("Inspect --procurement-object-return-status; do not retry an uncertain activation.",setup);
+    }
+
+    private static string SetupSource(string file)
+    {
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while(root is not null&&!File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx")))root=root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName,"tools","runtime-setup","GmcSmeta.RuntimeSetup",file));
     }
 
     private static string Source(string file)

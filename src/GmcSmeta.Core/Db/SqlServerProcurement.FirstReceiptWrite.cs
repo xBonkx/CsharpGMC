@@ -191,6 +191,7 @@ public static partial class SqlServerProcurement
                         SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(retainedPair.Second.Evidence))));
             Intent=new(operation,session,Kind,[new(target,undo?value:empty,undo?empty:value)],dependencies,
                 protocolEpoch:original.ProtocolEpoch);
+            if(objectIssue is not null&&!HasExactObjectReturnIntentShape(Intent))throw ObjectReturnUnavailable();
             scope=new(new[]
             {
                 new SqlWriteScopeRequest(new(SqlWriteEntity.Position,row.PositionId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),

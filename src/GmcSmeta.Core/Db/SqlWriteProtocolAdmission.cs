@@ -256,7 +256,7 @@ internal static class SqlWriteProtocolAdmission
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind or
             SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind or SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind or
-            SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind or
+            SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind or SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or
             SqlServerShipments.OwnedShipmentAddRows.FixtureKind or SqlAccessListIssueCommand.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind or
@@ -403,6 +403,7 @@ internal static class SqlWriteProtocolAdmission
             var shipmentFix=BindExtension("@manifestShipmentFixKind",SqlShipmentFixAdmission.FixKind,enabledOnly:true);
             var shipmentUnfix=BindExtension("@manifestShipmentUnfixKind",SqlShipmentFixAdmission.UnfixKind,enabledOnly:true);
             var agreementDate=BindExtension("@manifestAgreementDateKind",SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind,enabledOnly:true);
+            var objectReturn=BindExtension("@manifestObjectReturnKind",SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind,enabledOnly:true);
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
@@ -452,7 +453,8 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + shipmentQuantity + " AND " + shipmentAddRows + " AND " + shipmentRemoveRows + " AND " + shipmentHeader + " AND " + shipmentDelete + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + carDelete + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + shipmentFix + " AND " + shipmentUnfix + " AND " + shipmentAddRows + " AND " + shipmentRemoveRows + " AND " + shipmentHeader + " AND " + shipmentDelete + " THEN 2 ELSE 0 END"+
-                " + CASE WHEN " + agreementDate + " THEN 1 ELSE 0 END)";
+                " + CASE WHEN " + agreementDate + " THEN 1 ELSE 0 END"+
+                " + CASE WHEN " + objectReturn + " THEN 1 ELSE 0 END)";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
                 " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
         }
@@ -512,6 +514,9 @@ internal static class SqlWriteProtocolAdmission
                     adapter is SqlServerWorkspace.SqlEmptyKpTrashCommand trash && trash.Kind==kind ? trash.FixtureNonce : null,
                 SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind or SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind =>
                     adapter is SqlServerProcurement.OwnedFirstReceipt receipt && receipt.Kind==kind ? receipt.FixtureNonce : null,
+                SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind =>
+                    adapter is SqlServerProcurement.OwnedFirstReceipt returned &&
+                    SqlServerProcurement.OwnedFirstReceipt.MatchesObjectReturnBinding(returned.Intent,returned,returned.FixtureNonce)?returned.FixtureNonce:null,
                 SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind =>
                     (adapter as SqlServerWorkspace.SqlOwnedLegalTransfer)?.FixtureNonce,
                 SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind => (adapter as SqlServerWorkspace.SqlEmptyObjectTrashCommand)?.FixtureNonce,

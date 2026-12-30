@@ -321,6 +321,13 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind,
             (c,t)=>HasExactGeneratedIdentitySlot(c,t) && SqlServerProcurement.OwnedFirstReceipt.ReviewedThirdPrerequisites(c,t));
 
+    // Independent historical issue/return admission. Reuse reviewed native ranges;
+    // no implicit first/next adapter dependency, index DDL or new permissions.
+    internal static bool EnableObjectReturn(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind,
+            (c,t)=>HasExactGeneratedIdentitySlot(c,t)&&SqlServerProcurement.OwnedFirstReceipt.ReviewedObjectReturnShape(c,t));
+
     internal static bool EnableLetterDraftCreation(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch)=>
         EnableKind(conn,tx,target,deployment,epoch,SqlServerLetters.DraftCreateCommand.FixtureKind,

@@ -64,6 +64,11 @@ internal static class SqlRuntimeOptionalAdapterStatus
     internal static Capability AgreementDateCapability { get; } =
         new(SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind, false);
 
+    // Standalone return is independently opted in; do not extend the office or
+    // generic reviewed inventory, or equate metadata with a live eligible issue.
+    internal static Capability ObjectReturnCapability { get; } =
+        new(SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind,true);
+
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) ||
@@ -73,10 +78,12 @@ internal static class SqlRuntimeOptionalAdapterStatus
     }
 
     private sealed record Inspection(Entry[] Entries, bool GeneratedIdentitySlotVerified, bool OwnedLegalTransferNativeShapeVerified,
-        bool ShipmentFixNativeShapeVerified=false,string? ShipmentFixNativeBlocker=null,bool AgreementDateNativeShapeVerified=false);
+        bool ShipmentFixNativeShapeVerified=false,string? ShipmentFixNativeBlocker=null,bool AgreementDateNativeShapeVerified=false,bool ObjectReturnNativeShapeVerified=false);
     internal sealed record ShipmentFixPairReadiness(Entry[] Kinds,bool GeneratedIdentitySlotVerified,bool NativeRangesVerified,string? NativeBlocker);
     internal sealed record OwnedLegalTransferReadiness(Entry Capability, bool GeneratedIdentitySlotVerified, bool NativeMembershipAndRangesVerified);
     internal sealed record AgreementDateReadiness(Entry Capability,bool NativeDateAndRangesVerified);
+
+    internal sealed record ObjectReturnReadiness(Entry Capability,bool GeneratedIdentitySlotVerified,bool NativeRangesVerified);
 
     internal static Entry[] Read(SqlRuntimeInstallTarget target, string deployment, Guid epoch) =>
         Read(target, deployment, epoch, Kinds).Entries;
@@ -93,6 +100,12 @@ internal static class SqlRuntimeOptionalAdapterStatus
         return new(proof.Entries.Single(),proof.AgreementDateNativeShapeVerified);
     }
 
+    internal static ObjectReturnReadiness ReadObjectReturn(SqlRuntimeInstallTarget target,string deployment,Guid epoch)
+    {
+        var proof=Read(target,deployment,epoch,[ObjectReturnCapability]);
+        return new(proof.Entries.Single(),proof.GeneratedIdentitySlotVerified,proof.ObjectReturnNativeShapeVerified);
+    }
+
     internal static ShipmentFixPairReadiness ReadShipmentFixPair(SqlRuntimeInstallTarget target,string deployment,Guid epoch)
     {
         var proof=Read(target,deployment,epoch,Kinds.Where(capability=>SqlShipmentFixAdmission.IsKind(capability.Kind)).ToArray());
@@ -101,7 +114,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
 
     private static bool TypedRegistered(Capability capability) =>
         SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind) &&
-        (capability != OwnedLegalTransferCapability && !SqlShipmentFixAdmission.IsKind(capability.Kind) || SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(capability.Kind));
+        (capability != OwnedLegalTransferCapability && capability != ObjectReturnCapability && !SqlShipmentFixAdmission.IsKind(capability.Kind) || SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(capability.Kind));
 
     private static Inspection Read(SqlRuntimeInstallTarget target, string deployment, Guid epoch,
         IReadOnlyList<Capability> capabilities)
@@ -144,9 +157,10 @@ internal static class SqlRuntimeOptionalAdapterStatus
     {
         bool standaloneTransfer = capabilities.Count == 1 && capabilities[0] == OwnedLegalTransferCapability;
         bool standaloneDate = capabilities.Count == 1 && capabilities[0] == AgreementDateCapability;
+        bool standaloneReturn = capabilities.Count == 1 && capabilities[0] == ObjectReturnCapability;
         if(!ReferenceEquals(tx.Connection,conn) || capabilities.Count==0 ||
             capabilities.Distinct().Count()!=capabilities.Count ||
-            (!standaloneTransfer && !standaloneDate && capabilities.Any(kind=>!Kinds.Contains(kind))))
+            (!standaloneTransfer && !standaloneDate && !standaloneReturn && capabilities.Any(kind=>!Kinds.Contains(kind))))
             throw new ArgumentException("Expected a distinct reviewed optional capability inventory.");
         target.RequireIdentity(conn, tx);
         var installation = SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn, tx, deployment, epoch);
@@ -175,6 +189,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
         var entries = new Entry[capabilities.Count];
         var ownedLegalTransferShape = false;
         var agreementDateShape = false;
+        var objectReturnShape = false;
         for (var index = 0; index < entries.Length; index++)
         {
             var capability = capabilities[index];
@@ -278,6 +293,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     ownedLegalTransferShape = SqlServerWorkspace.ReviewedOwnedLegalTransferShape(conn,tx);
                 if ((state is 0 or 1) && registered && capability == AgreementDateCapability)
                     agreementDateShape = SqlServerWorkspace.SqlAgreementDateCommand.ReviewedDateShape(conn,tx,default);
+                if ((state is 0 or 1) && registered && generated && capability == ObjectReturnCapability)
+                    objectReturnShape = SqlServerProcurement.OwnedFirstReceipt.ReviewedObjectReturnShape(conn,tx);
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
@@ -287,14 +304,14 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 personDeleteShape=SqlServerPeopleAccess.ReviewedPersonDeleteShape(conn,tx);
             if (installation && state==1 && capability.Kind==SqlCarDeleteCommand.FixtureKind)
                 carDeleteShape=SqlServerPeopleAccess.ReviewedCarDeleteShape(conn,tx);
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape, firstReceiptShape, directoryCreateShape, ownedLegalTransferShape, letterAppendShape, directoryReorderShape, personDeleteShape, thirdReceiptShape, carDeleteShape,shipmentFixPartner,shipmentFixShape,agreementDateShape);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape, firstReceiptShape, directoryCreateShape, ownedLegalTransferShape, letterAppendShape, directoryReorderShape, personDeleteShape, thirdReceiptShape, carDeleteShape,shipmentFixPartner,shipmentFixShape,agreementDateShape,objectReturnShape);
         }
-        return new(entries,generated,ownedLegalTransferShape,shipmentFixShape,shipmentFixBlocker,agreementDateShape);
+        return new(entries,generated,ownedLegalTransferShape,shipmentFixShape,shipmentFixBlocker,agreementDateShape,objectReturnShape);
     }
 
     internal static void BindAdapterProbe(SqlCommand command, Capability capability)
     {
-        if (!Kinds.Contains(capability) && capability != OwnedLegalTransferCapability && capability != AgreementDateCapability)
+        if (!Kinds.Contains(capability) && capability != OwnedLegalTransferCapability && capability != AgreementDateCapability && capability != ObjectReturnCapability)
             throw new ArgumentException("Expected a reviewed optional kind.", nameof(capability));
         BindExactAdapterProbe(command, capability.Kind);
     }
@@ -318,7 +335,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
         int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false,
-        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false, bool firstReceiptShape=false, bool directoryCreateShape=false, bool ownedLegalTransferShape=false, bool letterAppendShape=false, bool directoryReorderShape=false, bool personDeleteShape=false, bool thirdReceiptShape=false, bool carDeleteShape=false,int shipmentFixPartner=-1,bool shipmentFixShape=false,bool agreementDateShape=false)
+        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false, bool firstReceiptShape=false, bool directoryCreateShape=false, bool ownedLegalTransferShape=false, bool letterAppendShape=false, bool directoryReorderShape=false, bool personDeleteShape=false, bool thirdReceiptShape=false, bool carDeleteShape=false,int shipmentFixPartner=-1,bool shipmentFixShape=false,bool agreementDateShape=false,bool objectReturnShape=false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         bool dop = SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind);
@@ -391,6 +408,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind, "INCOMPATIBLE", "LEGAL_TRANSFER_NATIVE_MEMBERSHIP_OR_HISTORY_RANGES_NOT_VERIFIED", true),
             _ when capability==AgreementDateCapability && !agreementDateShape =>
                 new(capability.Kind,"INCOMPATIBLE","LEGAL_DATE_NATIVE_MEMBERSHIP_OR_HISTORY_RANGES_NOT_VERIFIED",true),
+            _ when capability==ObjectReturnCapability && !objectReturnShape =>
+                new(capability.Kind,"INCOMPATIBLE","OBJECT_RETURN_NATIVE_RANGES_NOT_VERIFIED",true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
         };
     }
