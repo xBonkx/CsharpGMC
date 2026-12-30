@@ -139,6 +139,20 @@ class AuditTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"HEAD changed"):
                 a.audit(self.root,_git=self.observe,scenarios=True)
 
+    def test_forge_queue_shares_duplicate_rule_and_excludes_history(self):
+        with self.assertRaisesRegex(ValueError,"duplicate canonical"):
+            a.forge_queue(self.root)
+        p=self.root/a.FORGE
+        data=p.read_text(encoding="utf-8")
+        self.assertIn("| DEV-TEST-01 | P1 | B | NOT STARTED |",data)
+        self.write(a.FORGE,data.replace("| DEV-TEST-01 | P1 | B | NOT STARTED |","| DEV-TEST-02 | P1 | B | NOT STARTED |"))
+        self.run_git("add","--",a.FORGE)
+        self.run_git("commit","-qm","unique Forge rows")
+        result=a.forge_queue(self.root)
+        self.assertEqual([x["id"] for x in result["tasks"]],["DEV-TEST-01","DEV-TEST-02"])
+        self.assertEqual(result["counts"],{"IN PROGRESS":1,"NOT STARTED":1})
+        self.assertFalse(result["workingTreeAudited"] or result["executionAllowed"] or result["currentPass"])
+
     def test_exact_findings_and_no_unknown_false_positive(self):
         r=a.audit(self.root, _git=self.observe)
         self.assertEqual(r["repoSha"],self.sha)

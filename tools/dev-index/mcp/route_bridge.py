@@ -10,6 +10,7 @@ MECHANISMS = INSTALLED.parent / "gmc-forge" / "mechanisms" / "registry.py"
 DOC_AUDIT = INSTALLED.parent / "gmc-forge" / "doc_audit" / "audit.py"
 SCENARIO_REFS = INSTALLED.parent / "gmc-forge" / "scenarios" / "reference_catalog.py"
 AFFECTED = INSTALLED.parent / "gmc-forge" / "affected" / "affected.py"
+ARCH_AUDIT = INSTALLED.parent / "gmc-forge" / "arch" / "audit.py"
 TODO_QUEUE = INSTALLED.parent / "local-qa" / "todo_queue.py"
 
 
@@ -22,6 +23,8 @@ def available(tool="xaml_routes"):
         return SCENARIO_REFS.is_file()
     if tool == "affected":
         return AFFECTED.is_file()
+    if tool == "audit_arch":
+        return ARCH_AUDIT.is_file()
     if tool == "todo_queue":
         return TODO_QUEUE.is_file() and SCENARIO_REFS.is_file()
     if tool == "todo_card":
@@ -79,9 +82,25 @@ def invoke_affected(store, base, limit, check):
     return _load("_gmc_forge_affected", AFFECTED).affected_with_store(store,base,limit,check=check)
 
 
+def invoke_arch_audit(store,base,limit,check):
+    if not available("audit_arch"):
+        raise ValueError("The optional local architecture audit is not installed.")
+    return _load("_gmc_forge_arch", ARCH_AUDIT).audit_arch_with_store(store,base,limit,check=check)
+
+
 def invoke_todo_queue(repo, args):
     if not available("todo_queue"):
         raise ValueError("The optional local TODO queue parser is not installed.")
+    args=dict(args)
+    scope=args.pop("scope","product")
+    if scope=="forge":
+        if set(args)-{"mode"} or args.get("mode","development")!="development":
+            raise ValueError("Forge queue does not accept product group/family/acceptance options.")
+        if not available("audit_docs"):
+            raise ValueError("The optional local Forge queue parser is not installed.")
+        return _load("_gmc_forge_doc_audit", DOC_AUDIT).forge_queue(repo)
+    if scope!="product":
+        raise ValueError("scope must be product or forge")
     root = _load("_gmc_forge_scenario_refs", SCENARIO_REFS).Pinned(repo)
     return _load("_gmc_forge_todo_queue", TODO_QUEUE).pinned_summary(root,**args)
 

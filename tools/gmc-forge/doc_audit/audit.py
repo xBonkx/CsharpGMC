@@ -86,6 +86,25 @@ def visible(text):
             yield line, INLINE.sub("", raw)
 
 
+def forge_rows(text,cell_list,norm_id):
+    """The one canonical active/backlog Forge table parser, excluding code/history."""
+    table=False
+    section=None
+    for line,content in visible(text):
+        heading=re.match(r"^#{1,2}\s+(.+)$",content)
+        if heading:
+            section={"активно":"active","в очереди":"queued"}.get(heading.group(1).strip().casefold())
+            table=False
+        cells=cell_list(content)
+        if cells and norm_id(cells[0])=="ID":
+            table=section is not None and len(cells)>=4 and cells[1].strip().upper()=="P"
+        elif table and not cells:
+            table=False
+        elif table and len(cells)==4 and TASK.fullmatch(norm_id(cells[0])) and re.fullmatch(r"P[0-3]",cells[1]):
+            yield {"id":norm_id(cells[0]),"priority":cells[1],"status":cells[3],
+                   "section":section,"file":FORGE,"line":line}
+
+
 def target(source, literal):
     """No filesystem path from a document. Normalize only Git-relative lexical coordinates."""
     u = re.sub(r"\\([ ()])", r"\1", literal)
@@ -199,21 +218,10 @@ def audit(repo, limit=30, *, _git=None, scenarios=False):
                         f'Declared {finding["declared"]}; canonical rows {finding["observed"]}.')
             except (ValueError,OSError,ImportError):
                 counters["master_summary_unverified"]+=1
-        table=False
-        active_section=False
+        if path==FORGE:
+            for row in forge_rows(text,cell_list,norm_id):
+                duplicates[row["id"]].append(row["line"])
         for line,content in visible(text):
-            if path==FORGE:
-                heading=re.match(r"^#{1,2}\s+(.+)$",content)
-                if heading:
-                    active_section=heading.group(1).strip().casefold() in ("активно","в очереди")
-                    table=False
-                cells=cell_list(content)
-                if cells and norm_id(cells[0])=="ID":
-                    table=active_section and len(cells)>=4 and cells[1].strip().upper()=="P"
-                elif table and not cells:
-                    table=False
-                elif table and len(cells)==4 and TASK.fullmatch(norm_id(cells[0])) and re.fullmatch(r"P[0-3]",cells[1]):
-                    duplicates[norm_id(cells[0])].append(line)
             for match in LINK.finditer(content):
                 counters["links_seen"]+=1
                 if counters["links_seen"]>MAX_LINKS:
@@ -288,6 +296,27 @@ def audit(repo, limit=30, *, _git=None, scenarios=False):
         issues.pop()
     result["truncated"]=len(issues)<result["totalIssues"] or incomplete
     return result
+
+
+def forge_queue(repo):
+    """Committed canonical Forge tasks only; no product queue, claim or execution."""
+    git,cell_list,norm_id=shared()
+    state=Pinned(repo,git)
+    text=state.blob(FORGE,state.entries([FORGE]).get(FORGE))
+    if text is None:
+        raise ValueError("required committed Forge TODO source missing or unsupported")
+    rows=list(forge_rows(text,cell_list,norm_id))
+    if not rows:
+        raise ValueError("canonical Forge task tables missing")
+    if len({r["id"] for r in rows})!=len(rows):
+        raise ValueError("duplicate canonical Forge IDs; run audit_docs")
+    state.ensure()
+    return {"repoSha":state.sha,"scope":"committed Forge active/backlog tables, not product TODO",
+            "tasks":rows,"counts":dict(collections.Counter(r["status"] for r in rows)),
+            "sectionCounts":dict(collections.Counter(r["section"] for r in rows)),
+            "workingTreeAudited":False,"dirtyDocs":[FORGE] if FORGE in state.dirty else [],
+            "selectionBoundary":"Reported statuses are not ownership/claims or acceptance. Confirm scope before work.",
+            "executionAllowed":False,"currentPass":False}
 
 
 def main():

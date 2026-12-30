@@ -93,9 +93,11 @@ def category(path):
         return "indexed_csharp"
     if path.startswith("tests/"):
         return "test"
-    if path.startswith(("tools/gmc-forge/", "tools/dev-index/")):
+    if path.startswith(("tools/gmc-forge/", "tools/dev-index/")) or path in {
+            "tools/local-qa/todo_queue.py", "tools/local-qa/test_todo_queue.py"}:
         return "tooling"
-    if path.startswith("docs/") or name in {"readme.md", "agents.md"}:
+    # CURRENT_TASK is the required human/agent handoff note, not runtime config.
+    if path.startswith("docs/") or name in {"readme.md", "agents.md"} or path=="CURRENT_TASK.md":
         return "documentation"
     if suffix == ".cs":
         return "nonindexed_csharp"

@@ -28,9 +28,10 @@ DESCRIPTIONS = {
     "audit_docs": "Audit committed docs, exact broken paths, duplicate IDs and MASTER totals; scenarios=true also audits registered current pointers. No index or edits.",
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
-    "todo_queue": "Discover bounded development or CODE READY acceptance candidates from the committed four product TODO sections. No graph, no task claims or execution.",
+    "audit_arch": "Review resolved contacts of changed files to shared queue, writer, receipt and Undo safeguards using the existing graph. Review candidates, not architectural acceptance.",
+    "todo_queue": "Discover committed product TODO development/acceptance candidates, or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
     "todo_card": "Read exact committed TODO ID status, criterion, residual and evidence pointers without Roslyn or route inference. Use context_pack when semantic routes are needed.",
-    "query_batch": "Run up to six read-only Forge graph queries on one validated graph, with actual preflight and postflight freshness checks.",
+    "query_batch": "Run up to six read-only graph queries with actual preflight/postflight; compact=true returns shared identity once.",
     "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
 }
 LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
@@ -45,7 +46,7 @@ MAX_BATCH_ITEMS = 6
 MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
 GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card"}
-STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected"}
+STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected","audit_arch"}
 BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence"} | STANDALONE_TOOLS)
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
 
@@ -65,11 +66,12 @@ def tool_spec(name):
     elif name == "todo_card":
         props, req = {"task_id": {"type":"string","minLength":1,"maxLength":160}, "limit": {"type":"integer","minimum":1,"maximum":30,"default":8}}, ["task_id"]
     elif name == "todo_queue":
-        props, req = {"mode":{"type":"string","minLength":1,"maxLength":11,
+        props, req = {"scope":{"type":"string","minLength":1,"maxLength":7,"enum":["product","forge"],"default":"product"},
+                      "mode":{"type":"string","minLength":1,"maxLength":11,
                               "enum":["development","acceptance"],"default":"development"},
                       "group":{"type":"integer","minimum":1,"maximum":99},
                       "requested_family":{"type":"string","minLength":1,"maxLength":32}}, []
-    elif name == "affected":
+    elif name in ("affected","audit_arch"):
         props, req = {"base": {"type":"string","minLength":40,"maxLength":64,
                               "description":"Full lowercase local ancestor Git SHA, not a remote, branch or ref."},
                       "limit": LIMIT}, ["base"]
@@ -78,7 +80,8 @@ def tool_spec(name):
             "items": {"type": "object", "properties": {
                 "name": {"type": "string", "enum": list(BATCH_TOOLS)},
                 "arguments": {"type": "object", "description": "Arguments for the named tool, without workspace."}},
-                "required": ["name", "arguments"], "additionalProperties": False}}}, ["queries"]
+                "required": ["name", "arguments"], "additionalProperties": False}},
+            "compact": {"type":"boolean","default":False,"description":"Return the same graph identity once in the outer envelope."}}, ["queries"]
     elif name == "lab_evidence":
         props, req = {"evidence_id": {"type": "string", "minLength": 1, "maxLength": 42,
                                     "description": "Exact registered forge-run ID (basename only)."}}, ["evidence_id"]
@@ -183,7 +186,10 @@ def _query_batch(store, args, check):
             prepared.append((name, inner, _batch_error(name, exc)))
 
     results = []
+    shared_identity = None
     with store.batch_snapshot(check):
+        if args.get("compact",False):
+            shared_identity=_identity_fields(store,batch=True)
         for name, inner, invalid in prepared:
             check()
             if invalid is not None:
@@ -213,12 +219,24 @@ def _query_batch(store, args, check):
                 if name in ROUTE_TOOLS:
                     raise IndexErrorDetail(message) from exc
                 entry = _batch_error(name, message)
+            if shared_identity is not None and "result" in entry:
+                # _single_query appended the exact same verified envelope to each success.
+                # Strip only keys whose values match; an observed discrepancy aborts the batch.
+                body=entry["result"]
+                if any(k not in body or body[k]!=v for k,v in shared_identity.items()):
+                    raise IndexErrorDetail("Batch item identity differs from verified shared envelope.")
+                entry["result"]={k:v for k,v in body.items() if k not in shared_identity}
             if len(compact(entry).encode("utf-8")) > MAX_BATCH_ITEM_BYTES:
                 entry = _batch_error(name, "Batch item exceeds its 8 KiB budget; narrow the query or call it alone.")
             results.append(entry)
     # Reached only after the actual postflight and exact same graph/proof.
     check()
-    result = {"snapshotValidation": "preflight_postflight", "results": results, **_identity_fields(store, batch=True)}
+    identity=_identity_fields(store,batch=True)
+    if shared_identity is not None and shared_identity!=identity:
+        raise IndexErrorDetail("Shared graph identity changed during batch postflight.")
+    result = {"snapshotValidation": "preflight_postflight", "results": results, **identity}
+    if shared_identity is not None:
+        result["sharedIdentityKeys"]=sorted(shared_identity)
     # Count the escaped MCP text envelope as well as raw CLI JSON.
     envelope = {"content": [{"type": "text", "text": compact(result)}]}
     if len(compact(envelope).encode("utf-8")) > MAX_BATCH_BYTES - 1024:
@@ -244,8 +262,10 @@ def execute(store, name, args, check=lambda: None):
             result = route_bridge.invoke_todo_queue(store.repo,{k:v for k,v in args.items() if k!="workspace"})
         elif name == "todo_card":
             result = route_bridge.invoke_todo_card(store.repo,args["task_id"],args.get("limit",8))
-        else:
+        elif name=="affected":
             result = route_bridge.invoke_affected(store,args["base"],args.get("limit",30),check)
+        else:
+            result = route_bridge.invoke_arch_audit(store,args["base"],args.get("limit",30),check)
         check()
         result = dict(result, workspace=str(store.repo))
         if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:

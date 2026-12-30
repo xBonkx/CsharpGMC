@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -12,9 +11,12 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[1] / "dev-index" / "mcp"))
-from affected.affected import FULL_SHA, clean_checkout, change_list, category
-from index_store import IndexStore, IndexErrorDetail, compact, git
-from mechanisms.registry import SEEDS
+try:
+    from affected.affected import FULL_SHA, clean_checkout, change_list, category, local_git_only
+    from index_store import IndexStore, IndexErrorDetail, compact, git
+    from mechanisms.registry import SEEDS
+finally:
+    del sys.path[:2]
 
 LIMIT_BYTES = 32768
 MAX_CHANGED = 500
@@ -147,8 +149,11 @@ def test_candidates(root, head):
             # block; missing/unusual syntax is UNKNOWN rather than a test pass.
             class_found = bool(re.search(r"\bclass\s+" + re.escape(cls) + r"\b", source))
             for method in methods:
+                # InlineData often has a trailing explanation; permit that exact
+                # comment shape, not arbitrary intervening code or commented tests.
+                trailing=r"[ \t]*(?://[^\r\n]*)?\s*"
                 pattern = re.compile(r"(?m)^[ \t]*\[(?:Fact|Theory)(?:Attribute)?(?:\([^]\r\n]*\))?\]"
-                                     r"\s*(?:\[[^\r\n]*\]\s*)*(public\s+(?:async\s+)?"
+                                     + trailing + r"(?:\[[^\r\n]*\]" + trailing + r")*(public\s+(?:async\s+)?"
                                      r"(?:void|Task(?:<[^>\r\n]+>)?)\s+" + re.escape(method) + r"\s*\()")
                 hit = pattern.search(source) if class_found else None
                 row = {"group": group, "file": path, "test": cls + "." + method,
@@ -209,21 +214,35 @@ def cap(result, limit):
 
 
 def audit_arch(repo, index, base, limit=30, *, verify_cache=False):
-    if (type(limit) is not int or not 1 <= limit <= 50 or type(verify_cache) is not bool
-            or not isinstance(base, str) or not FULL_SHA.fullmatch(base)):
-        raise ValueError("Use a full local ancestor SHA and an integer limit 1..50.")
-    os.environ["GIT_NO_LAZY_FETCH"] = "1"
-    os.environ["GIT_TERMINAL_PROMPT"] = "0"
-    store = IndexStore(repo, index, verify_cache=verify_cache)
+    if type(verify_cache) is not bool:
+        raise ValueError("verify_cache must be bool")
     if not Path(repo).is_absolute():
         raise ValueError("Use an absolute checkout root.")
-    store.verify_workspace(str(Path(repo)))
+    with local_git_only():
+        store=IndexStore(repo,index,verify_cache=verify_cache)
+        store.verify_workspace(str(Path(repo)))
+        return _audit_arch_store(store,base,limit)
+
+
+def audit_arch_with_store(store,base,limit=30,*,check=lambda: None):
+    """Reuse the configured MCP graph and the existing architecture audit boundaries."""
+    if store._batch_snapshot is not None:
+        raise ValueError("architecture audit requires its own clean checkout snapshot")
+    with local_git_only():
+        return _audit_arch_store(store,base,limit,check=check)
+
+
+def _audit_arch_store(store,base,limit=30,*,check=lambda: None):
+    if (type(limit) is not int or not 1 <= limit <= 50
+            or not isinstance(base,str) or not FULL_SHA.fullmatch(base)):
+        raise ValueError("Use a full local ancestor SHA and an integer limit 1..50.")
+    check()
     root = store.repo
     head = git(root, "rev-parse", "--verify", "HEAD").strip()
     clean_checkout(root)
     changes = change_list(root, base, head)
-    with store.batch_snapshot():
-        data = store.fresh()
+    with store.batch_snapshot(check):
+        data = store.fresh(check)
         if store.provenance_result().get("verifiedRepoSha", data["repoSha"]) != head:
             raise IndexErrorDetail("Verified index and compared commit differ.")
         unknown = set()
@@ -248,6 +267,7 @@ def audit_arch(repo, index, base, limit=30, *, verify_cache=False):
         if "relations" not in data:
             unknown.add("relation_edges_not_indexed")
         contacts, contact_count, review, review_count, unresolved = direct_contacts(store, data, anchors, changed, limit)
+        check()
         if unresolved:
             unknown.add("unresolved_contact")
         # Changes to canonical mechanisms themselves warrant review without
@@ -260,6 +280,7 @@ def audit_arch(repo, index, base, limit=30, *, verify_cache=False):
                     review.append({**anchor, "reason": "review_touched_canonical_or_legacy_anchor"})
         review_count += touched_count
         tests = test_candidates(root, head)
+        check()
         missing_tests = sum(t["status"] != "candidate_not_run" for t in tests)
         if missing_tests:
             unknown.add("reviewed_test_candidate_missing_or_unproved")

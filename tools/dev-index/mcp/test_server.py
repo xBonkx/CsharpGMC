@@ -135,6 +135,8 @@ class LocalMcp(unittest.TestCase):
         self.index.unlink()
         result=self.query("todo_queue", {}, True)  # Fixture has no authoritative docs.
         self.assertIn("TODO source",result["error"])
+        self.assertIn("Forge TODO source",self.query("todo_queue",{"scope":"forge"},True)["error"])
+        self.assertIn("error",self.query("todo_queue",{"scope":"forge","group":1},True))
         self.assertIn("error",self.query("todo_queue",{"group":0},True))
         self.assertIn("error",self.query("todo_queue",{"mode":"invalid"},True))
         self.assertIn("error",self.query("todo_queue",{"workspace":str(self.home)},True))
@@ -168,6 +170,19 @@ class LocalMcp(unittest.TestCase):
         self.file.write_bytes(b"dirty")
         with self.assertRaisesRegex(ValueError,"clean"):
             execute(store,"affected",args)
+
+    def test_arch_audit_pinned_and_nonbatch(self):
+        store=IndexStore(self.repo,self.index)
+        args={"workspace":str(self.repo.resolve()),"base":self.data["repoSha"]}
+        result=execute(store,"audit_arch",args)
+        self.assertFalse(result["testsRun"])
+        self.assertEqual(result["architectureAcceptance"],"not established")
+        self.assertEqual(result["verifiedRepoSha"],self.data["repoSha"])
+        self.assertIsNone(store._batch_snapshot)
+        with self.assertRaises(RpcError):
+            execute(store,"query_batch",self._batch_args(("audit_arch",{"base":self.data["repoSha"]})))
+        self.assertIn("error",self.query("audit_arch",{"base":"main"},True))
+        self.assertIn("error",self.query("audit_arch",dict(args,workspace=str(self.home)),True))
 
     def test_relations_and_impact(self):
         # A partial declaration with the same stable ID is not a second implementation.
@@ -394,6 +409,23 @@ class LocalMcp(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "overall context budget"):
                 execute(store, "query_batch", self._batch_args(*([("status", {})] * 6)))
 
+    def test_compact_batch_single_shared_identity_and_same_results(self):
+        store=IndexStore(self.repo,self.index)
+        args=self._batch_args(("definition",{"symbol":"One"}),("status",{}),
+                              ("references",{"symbol":"One"}),("definition",{"symbol":"One","limit":999}))
+        full=execute(store,"query_batch",args)
+        small=execute(store,"query_batch",dict(args,compact=True))
+        identity={k:small[k] for k in small["sharedIdentityKeys"]}
+        for old,new in zip(full["results"],small["results"]):
+            if "result" in old:
+                self.assertFalse(set(new["result"]) & set(identity))
+                self.assertEqual(old["result"],dict(new["result"],**identity))
+            else:
+                self.assertEqual(old,new)
+        self.assertLess(len(json.dumps(small)),len(json.dumps(full)))
+        with self.assertRaises(ValueError):
+            execute(store,"query_batch",dict(args,compact="true"))
+
     def test_batch_proof_checked_twice(self):
         store, proof, expected = self._cache_fixture()
         args = self._batch_args(("status", {}), ("definition", {"symbol": "One"}),
@@ -406,9 +438,15 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual(batch["indexedAtSha"], proof["indexedAtSha"])
         self.assertEqual(batch["verifiedRepoSha"], proof["verifiedRepoSha"])
         self.assertTrue(all(r["result"]["verificationMode"] == batch["verificationMode"] for r in batch["results"]))
+        with patch("index_store.run_engine_verifier",return_value=proof) as verifier:
+            small=execute(store,"query_batch",dict(args,compact=True))
+            self.assertEqual(verifier.call_count,2)
+        identity={k:small[k] for k in small["sharedIdentityKeys"]}
+        for old,new in zip(batch["results"],small["results"]):
+            self.assertEqual(old["result"],dict(new["result"],**identity))
         with patch("index_store.run_engine_verifier", side_effect=[proof, IndexErrorDetail("postflight proof refused")]) as verifier:
             with self.assertRaisesRegex(IndexErrorDetail, "postflight proof refused"):
-                execute(store, "query_batch", args)
+                execute(store, "query_batch", dict(args,compact=True))
             self.assertEqual(verifier.call_count, 2)
         self.assertIsNone(store._batch_snapshot)
         self.assertIsNone(store.cache_proof)
@@ -569,7 +607,7 @@ class LocalMcp(unittest.TestCase):
             listed = read(2)["result"]["tools"]
             names = {t["name"] for t in listed}
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
-                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected", "todo_queue", "todo_card"}, names)
+                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected", "todo_queue", "todo_card", "audit_arch"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
             self.assertNotIn("lab_evidence", names)  # lab evidence is still opt-in
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)
