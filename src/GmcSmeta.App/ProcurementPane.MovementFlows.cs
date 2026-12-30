@@ -12,9 +12,9 @@ public partial class ProcurementPane
     private bool CanOpenScopedReceipt(ProcurementPreviewRow[] selected) =>
         !_openingScopedReceipt && ReceiptContextReady(selected,out _);
 
-    private bool ReceiptContextReady(ProcurementPreviewRow[] selected,out bool subsequent)
+    private bool ReceiptContextReady(ProcurementPreviewRow[] selected,out ProcurementMovementDialog.ReceiptMode mode)
     {
-        subsequent=false;
+        mode=ProcurementMovementDialog.ReceiptMode.Ordinary;
         if (!(CanStartScopedExtraDeletion && !_controlExportBusy && !_ownedSheetPreviewBusy &&
             !HasUnsubmittedBuyDetails() && selected is [var row] && CurrentBuyingSelection(selected) &&
             CurrentBuyingRow(row) && _scopedBuySnapshot is { } basis && basis.ContractId == _contractId &&
@@ -23,16 +23,25 @@ public partial class ProcurementPane
             basis.Snapshot.Rows.Any(current => ReferenceEquals(current, displayed)) &&
             _scopedBuyHistoryCursor is { IsPartial: false } observed && observed.IsCompletedContinuationOf(basis.Cursor)))
             return false;
-        subsequent=displayed.Received>0m;
-        return subsequent ? SqlServerProcurement.CanSelectNextReceipt(basis,row.PositionId) :
-            SqlServerProcurement.CanSelectFirstReceipt(basis,row.PositionId);
+        mode=displayed.Received==0m ? ProcurementMovementDialog.ReceiptMode.ScopedFirst :
+            displayed.TwoIndependentArrivals ? ProcurementMovementDialog.ReceiptMode.ScopedThird :
+            ProcurementMovementDialog.ReceiptMode.ScopedSecond;
+        return mode switch
+        {
+            ProcurementMovementDialog.ReceiptMode.ScopedThird => SqlServerProcurement.CanSelectThirdReceipt(basis,row.PositionId),
+            ProcurementMovementDialog.ReceiptMode.ScopedSecond => SqlServerProcurement.CanSelectNextReceipt(basis,row.PositionId),
+            _=>SqlServerProcurement.CanSelectFirstReceipt(basis,row.PositionId)
+        };
     }
 
-    private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument)
+    private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,
+        SqlServerProcurement.ThirdReceiptOffer? thirdOffer=null)
     {
-        if (_openingScopedReceipt || !ReceiptContextReady(selected,out var subsequent) || _scopedBuySnapshot is not { } basis ||
+        if (_openingScopedReceipt || !ReceiptContextReady(selected,out var mode) || _scopedBuySnapshot is not { } basis ||
             _scopedBuyHistoryCursor is not { } observed || _scopedBuyNonce is not { } nonce ||
-            Window.GetWindow(this) is not { IsLoaded: true } owner) return;
+            Window.GetWindow(this) is not { IsLoaded: true } owner ||
+            mode==ProcurementMovementDialog.ReceiptMode.ScopedThird &&
+            thirdOffer?.MatchesScreen(nonce,basis,observed,selected[0].PositionId)!=true) return;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selection = _scopedBuySelectionVersion;
@@ -44,7 +53,7 @@ public partial class ProcurementPane
         bool Current() => SameVisit() && generation == _reloadGeneration &&
             selection == _scopedBuySelectionVersion &&
             ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
-            ReceiptContextReady(selected,out var currentSubsequent) && currentSubsequent==subsequent;
+            ReceiptContextReady(selected,out var currentMode) && currentMode==mode;
         void RefuseChangedSelection()
         {
             if (SameVisit()) SetStatus("Выбор или данные изменились. Приход не отправлен.");
@@ -53,24 +62,37 @@ public partial class ProcurementPane
         try
         {
             if (!Current()) return;
-            // Same single-row form and queue for both routes. The snapshot
-            // is only a candidate, not a prior typed receipt. Authoritative
-            // stock and any protected history are read on the background worker after input.
-            var mode=subsequent ? ProcurementMovementDialog.ReceiptMode.ScopedSecond : ProcurementMovementDialog.ReceiptMode.ScopedFirst;
+            // Same single-row form and queue for all routes. First/second
+            // stock is proved after input; third has already resolved its
+            // exact menu-local offer and will revalidate under writer locks.
             var dialog = new ProcurementMovementDialog("in", selected, defaultDocument: defaultDocument, receiptMode: mode) { Owner = owner };
             if (dialog.ShowDialog() != true) return;
             if (!Current() || dialog.Items is not [var item] || item.PositionId != selected[0].PositionId ||
                 dialog.MovementDate is not { } date || dialog.DirectToSite)
             { RefuseChangedSelection(); return; }
 
-            SetStatus(subsequent ? "Проверка исходной квитанции и второго прихода…" : "Проверка первого прихода…");
-            var command = subsequent
-                ? await SqlServerProcurement.PrepareNextReceiptAsync(connection, nonce, basis, observed,
+            SetStatus(mode switch
+            {
+                ProcurementMovementDialog.ReceiptMode.ScopedThird=>"Проверка третьего прихода…",
+                ProcurementMovementDialog.ReceiptMode.ScopedSecond=>"Проверка исходной квитанции и второго прихода…",
+                _=>"Проверка первого прихода…"
+            });
+            var command = mode switch
+            {
+                ProcurementMovementDialog.ReceiptMode.ScopedThird=>thirdOffer!.CreateCommand(nonce,basis,observed,
+                    item,date,dialog.Document,dialog.Note,_scopedBuySession),
+                ProcurementMovementDialog.ReceiptMode.ScopedSecond=>await SqlServerProcurement.PrepareNextReceiptAsync(connection, nonce, basis, observed,
+                    item, date, dialog.Document, dialog.Note, _scopedBuySession),
+                _=>await SqlServerProcurement.PrepareFirstReceiptAsync(connection, nonce, basis, observed,
                     item, date, dialog.Document, dialog.Note, _scopedBuySession)
-                : await SqlServerProcurement.PrepareFirstReceiptAsync(connection, nonce, basis, observed,
-                    item, date, dialog.Document, dialog.Note, _scopedBuySession);
-            if (!Current() || command.PositionId != item.PositionId || command.Kind !=
-                (subsequent ? SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind : SqlServerProcurement.OwnedFirstReceipt.FixtureKind))
+            };
+            var expectedKind=mode switch
+            {
+                ProcurementMovementDialog.ReceiptMode.ScopedThird=>SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind,
+                ProcurementMovementDialog.ReceiptMode.ScopedSecond=>SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,
+                _=>SqlServerProcurement.OwnedFirstReceipt.FixtureKind
+            };
+            if (!Current() || command.PositionId != item.PositionId || command.Kind != expectedKind)
             { RefuseChangedSelection(); return; }
             if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, reviewedEdit: true))
                 SetStatus("Приход не отправлен. Обновите закупки и повторите ввод.");

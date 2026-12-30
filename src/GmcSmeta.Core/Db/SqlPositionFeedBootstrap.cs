@@ -310,11 +310,12 @@ internal static class SqlFeedSnapshot
     // Procurement already checks projection admission during both a full Snapshot and a
     // complete feed refresh. Carry the optional registration out of that same SELECT.
     internal static bool ReadSchema32BuyAdmission(SqlConnection conn, SqlTransaction tx, CancellationToken token,
-        out bool firstReceiptRegistered, out bool nextReceiptRegistered)
+        out bool firstReceiptRegistered, out bool nextReceiptRegistered, out bool thirdReceiptRegistered)
     {
         var flags = ReadSchema32AdmissionFlags(conn, tx, SqlPositionFeedFields.ProcurementAll, token, includeFirstReceipt: true);
         firstReceiptRegistered = (flags & 3) == 3;
         nextReceiptRegistered = (flags & 7) == 7;
+        thirdReceiptRegistered = (flags & 15) == 15;
         return (flags & 1) != 0;
     }
 
@@ -345,7 +346,8 @@ internal static class SqlFeedSnapshot
         if (includeFirstReceipt)
             expression += " + CASE WHEN " + SqlServerProcurement.OwnedFirstReceipt.BindEnabledPredicate(command) +
                 " THEN 2 ELSE 0 END + CASE WHEN " + SqlServerProcurement.OwnedFirstReceipt.BindNextEnabledPredicate(command) +
-                " THEN 4 ELSE 0 END";
+                " THEN 4 ELSE 0 END + CASE WHEN " + SqlServerProcurement.OwnedFirstReceipt.BindThirdEnabledPredicate(command) +
+                " THEN 8 ELSE 0 END";
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
         command.Parameters.Add("@needNote", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Note) != 0;

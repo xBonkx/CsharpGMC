@@ -18,14 +18,15 @@ public static partial class SqlServerProcurement
 
     private static SqlProcurementFieldOriginal? ReceiptOriginal(ScopedBuySnapshot displayed,long position,bool subsequent,bool third=false)
     {
-        if (!displayed.FirstReceiptRegistered || subsequent && !displayed.NextReceiptRegistered || !displayed.WriteScope || !displayed.ProjectionAdmitted ||
+        if (!displayed.FirstReceiptRegistered || subsequent && !displayed.NextReceiptRegistered ||
+            third && !displayed.ThirdReceiptRegistered || !displayed.WriteScope || !displayed.ProjectionAdmitted ||
             displayed.HistoryLost || displayed.Cursor.IsPartial ||
             !displayed.Originals.TryGetValue((position,SqlProcurementField.Note),out var original) ||
             original.ContractId != displayed.ContractId || original.ProtocolEpoch != displayed.Cursor.ProtocolEpoch ||
             !PlainFirstReceiptOwner(original)) return null;
         return displayed.Snapshot.Rows.SingleOrDefault(r=>r.PositionId==position) is
             { Work:false, OutOfKp:false, Issued:0m, ParentPositionId:null } row &&
-            (subsequent?(third ? !row.SingleIndependentArrival : row.SingleIndependentArrival) &&
+            (subsequent?(third ? row.TwoIndependentArrivals && !row.SingleIndependentArrival : row.SingleIndependentArrival) &&
                 row.Received>0m && row.Received<row.Qty:!third && row.Received==0m) &&
             row.ProcurementId==original.ProcurementId && row.SystemId==original.Identity.SystemId ? original : null;
     }

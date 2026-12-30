@@ -14,7 +14,7 @@ namespace GmcSmeta.App;
 /// </summary>
 public sealed class ProcurementMovementDialog : Window
 {
-    public enum ReceiptMode { Ordinary, ScopedFirst, ScopedSecond }
+    public enum ReceiptMode { Ordinary, ScopedFirst, ScopedSecond, ScopedThird }
     private readonly ReceiptMode _receiptMode;
     public sealed class Line
     {
@@ -76,6 +76,7 @@ public sealed class ProcurementMovementDialog : Window
             Text = kind switch
             {
                 "in" when receiptMode==ReceiptMode.ScopedFirst => "Можно принять весь объём или часть. Следующий приход возможен только при отдельном разрешении сервера и подтверждённой первой поставке.",
+                "in" when receiptMode==ReceiptMode.ScopedThird => "Два исходных прихода подтверждены. Можно принять не больше остатка; перед записью программа снова проверит оба прихода и движения.",
                 "in" when receiptMode==ReceiptMode.ScopedSecond => "Можно принять не больше остатка. При проведении программа проверит исходный приход, его квитанцию и отсутствие других движений/отгрузки.",
                 "in" => "По умолчанию — сколько ещё не пришло. Можно провести частичную поставку.",
                 "out" => "По умолчанию — сколько ещё не выдано. Выдача попадёт в ведомость объекта.",
@@ -271,9 +272,10 @@ public sealed class ProcurementMovementDialog : Window
             MessageBox.Show(this, validation, "Движение", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (_receiptMode==ReceiptMode.ScopedSecond && _lines[0].Quantity>_lines[0].Planned-_lines[0].Received)
+        if ((_receiptMode is ReceiptMode.ScopedSecond or ReceiptMode.ScopedThird) && _lines[0].Quantity>_lines[0].Planned-_lines[0].Received)
         {
-            MessageBox.Show(this,"Количество второго прихода не может превышать остаток поставки.","Проверка",MessageBoxButton.OK,MessageBoxImage.Warning);
+            MessageBox.Show(this,_receiptMode==ReceiptMode.ScopedThird ? "Количество третьего прихода не может превышать остаток поставки." :
+                "Количество второго прихода не может превышать остаток поставки.","Проверка",MessageBoxButton.OK,MessageBoxImage.Warning);
             return;
         }
         DialogResult = true;

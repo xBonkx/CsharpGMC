@@ -96,6 +96,7 @@ public static partial class SqlServerProcurement
         // Not a typed prior receipt: the explicit subsequent arrival resolves
         // that immutable journal and any draft shipment exclusion only on click.
         internal bool SingleIndependentArrival { get; init; }
+        internal bool TwoIndependentArrivals { get; init; }
         public BuyRowStructure Structure => new(PositionId, SystemId, ParentSystemId,
             ParentPositionId, SystemOrder, PositionOrder);
     }
@@ -151,7 +152,7 @@ public static partial class SqlServerProcurement
         "mv.last_issue_date, ISNULL(pr.buy_name,N''), pr.paid_date, ISNULL(pr.responsible,N''), p.parent_id, ISNULL(pp.name,N''), sy.[order], p.[order]" +
         (includeProcurementIdentity ? ", pr.id " : " ") +
         (includeRequestEvidence ? ", pr.supplier_id " : "") +
-        (includeReceiptCandidate ? ", ISNULL(mv.single_independent_arrival,CONVERT(bit,0)) AS single_independent_arrival " : "") +
+        (includeReceiptCandidate ? ", ISNULL(mv.independent_arrival_count,CONVERT(tinyint,0)) AS independent_arrival_count " : "") +
         "FROM dbo.positions p" + hold + " " +
         "JOIN dbo.systems sy" + hold + " ON sy.id=p.system_id " +
         "LEFT JOIN dbo.positions pp" + hold + " ON pp.id=p.parent_id " +
@@ -164,9 +165,9 @@ public static partial class SqlServerProcurement
         " SUM(CASE WHEN m.kind=N'out' THEN m.qty ELSE 0 END) AS qty_out, " +
         " SUM(CASE WHEN m.kind=N'back' THEN m.qty ELSE 0 END) AS qty_back, " +
         " MAX(CASE WHEN m.kind=N'out' THEN m.[date] END) AS last_issue_date " +
-        (includeReceiptCandidate ? ", CONVERT(bit,CASE WHEN COUNT_BIG(*)=1 AND MAX(CASE WHEN m.shipment_id IS NULL" +
+        (includeReceiptCandidate ? ", CONVERT(tinyint,CASE WHEN COUNT_BIG(*) IN(1,2) AND MIN(CASE WHEN m.shipment_id IS NULL" +
             " AND m.kind COLLATE Latin1_General_100_BIN2=N'in' AND DATALENGTH(m.kind)=DATALENGTH(N'in')" +
-            " THEN 1 ELSE 0 END)=1 THEN 1 ELSE 0 END) AS single_independent_arrival " : "") +
+            " THEN 1 ELSE 0 END)=1 THEN COUNT_BIG(*) ELSE 0 END) AS independent_arrival_count " : "") +
         " FROM dbo.movements m" + hold + " " +
         " JOIN dbo.positions mp" + hold + " ON mp.id=m.position_id " +
         " JOIN dbo.systems ms" + hold + " ON ms.id=mp.system_id " +
@@ -448,6 +449,7 @@ public static partial class SqlServerProcurement
         // Set only by the explicit independent next-receipt capability probe
         // in the same full/refresh read (never inferred from FirstReceiptRegistered).
         internal bool NextReceiptRegistered { get; init; }
+        internal bool ThirdReceiptRegistered { get; init; }
         internal bool HistoryLost { get; init; }
         internal BuyEditScope? ReviewedRows { get; init; }
         internal ImmutableDictionary<long, LinkedNoteOriginal> LinkedNoteOriginals { get; init; } =
@@ -511,9 +513,9 @@ public static partial class SqlServerProcurement
         // linked/locked/extra rows. A large view never gets guessed originals.
         var overflow = snapshot.Rows.Count > SqlFeedSnapshot.MaxLargeRows;
         reviewedRows = snapshot.CanWrite && overflow ? reviewedRows?.OnScreen(snapshot.Rows) : null;
-        var firstReceiptRegistered = false; bool nextReceiptRegistered = false;
+        var firstReceiptRegistered = false; bool nextReceiptRegistered = false; bool thirdReceiptRegistered = false;
         var nativeAdmitted = snapshot.CanWrite && (!overflow || reviewedRows is not null) &&
-            SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered);
+            SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered, out thirdReceiptRegistered);
         var projectionAdmitted = nativeAdmitted && !overflow; // not structural/bulk admission
         if (nativeAdmitted)
         {
@@ -559,7 +561,8 @@ public static partial class SqlServerProcurement
             cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted)
             {
                 HistoryLost = historyLost, LinkedNoteOriginals = linkedNotes, ReviewedRows = overflow ? reviewedRows : null,
-                FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered, NextReceiptRegistered = projectionAdmitted && nextReceiptRegistered
+                FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered, NextReceiptRegistered = projectionAdmitted && nextReceiptRegistered,
+                ThirdReceiptRegistered = projectionAdmitted && thirdReceiptRegistered
             };
     }
 
@@ -712,9 +715,9 @@ public static partial class SqlServerProcurement
                         ReadLinkedNoteNonce(reader) != basis.Snapshot.LinkedNoteNonce || reader.Read() || reader.NextResult();
                 if (scopeChanged) return Full();
             }
-            var firstReceiptRegistered = false; bool nextReceiptRegistered = false;
+            var firstReceiptRegistered = false; bool nextReceiptRegistered = false; bool thirdReceiptRegistered = false;
             var admitted = basis.WriteScope && basis.Snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
-                SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered);
+                SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered, out thirdReceiptRegistered);
             if (admitted != basis.ProjectionAdmitted ||
                 (basis.ReviewedRows is not null
                     ? !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct)
@@ -728,9 +731,10 @@ public static partial class SqlServerProcurement
             var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
             if (next is null) return Full();
             return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) && !next.HistoryLost &&
-                next.FirstReceiptRegistered == firstReceiptRegistered && next.NextReceiptRegistered == nextReceiptRegistered ? next :
+                next.FirstReceiptRegistered == firstReceiptRegistered && next.NextReceiptRegistered == nextReceiptRegistered &&
+                next.ThirdReceiptRegistered == thirdReceiptRegistered ? next :
                 next with { Cursor = page.Cursor, HistoryLost = false, FirstReceiptRegistered = firstReceiptRegistered,
-                    NextReceiptRegistered = nextReceiptRegistered }, delta)
+                    NextReceiptRegistered = nextReceiptRegistered, ThirdReceiptRegistered = thirdReceiptRegistered }, delta)
                 { CompleteWindowFrom = basis.Cursor };
         }, token);
     }
@@ -905,12 +909,13 @@ public static partial class SqlServerProcurement
     public static BuyRow MapBuyRow(IDataRecord r, DateTime today) => MapBuyRow(r,today,includeReceiptCandidate: false);
 
     private static bool HasReceiptCandidateColumn(IDataRecord row) => row.FieldCount == 31 &&
-        row.GetName(30) == "single_independent_arrival" && row.GetFieldType(30) == typeof(bool);
+        row.GetName(30) == "independent_arrival_count" && row.GetFieldType(30) == typeof(byte);
 
     internal static BuyRow MapBuyRow(IDataRecord r, DateTime today, bool includeReceiptCandidate)
     {
-        if(includeReceiptCandidate && (!HasReceiptCandidateColumn(r) || r.IsDBNull(30)))
-            throw new InvalidDataException("Missing scoped single-arrival candidate.");
+        if(includeReceiptCandidate && (!HasReceiptCandidateColumn(r) || r.IsDBNull(30) || r.GetByte(30)>2))
+            throw new InvalidDataException("Missing scoped independent-arrival candidate.");
+        var arrivalCount=includeReceiptCandidate ? r.GetByte(30) : (byte)0;
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
         decimal? Dec(int i) => r.IsDBNull(i) ? null :
             Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
@@ -959,7 +964,8 @@ public static partial class SqlServerProcurement
             NativeExtraQuantity = r.FieldCount > 29 && outOfKp && r.IsDBNull(25) &&
                 !r.IsDBNull(2) && !r.IsDBNull(3) && r.GetValue(4) is double nativeQty && double.IsFinite(nativeQty)
                 ? nativeQty : null,
-            SingleIndependentArrival = includeReceiptCandidate && r.GetBoolean(30),
+            SingleIndependentArrival = arrivalCount==1,
+            TwoIndependentArrivals = arrivalCount==2,
             RequestValues = !includeReceiptCandidate && r.FieldCount > 30 ? new(
                 SqlWriteValue.From(r.IsDBNull(4) ? null : r.GetValue(4)),
                 SqlWriteValue.From(r.GetValue(7)), SqlWriteValue.From(r.GetValue(8)),

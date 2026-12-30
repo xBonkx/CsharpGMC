@@ -156,6 +156,10 @@ public partial class ProcurementPane
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         var hasReceipt = CanOpenScopedReceipt(selection);
+        var thirdCandidate=hasReceipt && ReceiptContextReady(selection,out var receiptMode) &&
+            receiptMode==ProcurementMovementDialog.ReceiptMode.ScopedThird;
+        SqlServerProcurement.ThirdReceiptOffer? thirdOffer=null;
+        var thirdItems=new List<MenuItem>(2);
         SqlProcurementFieldOriginal[] suppliers = [];
         var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
@@ -322,15 +326,23 @@ public partial class ProcurementPane
                 OpenScopedBuyOrder(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "File", shortcut: "F4", enabled: hasOrder);
-        void AddReceipt(string label, string defaultDocument = "", string? glyph = null) =>
+        void AddReceipt(string label, string defaultDocument = "", string? glyph = null)
+        {
             MenuAction(menu, label, async (_, _) =>
             {
                 if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
                     owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
-                    CanOpenScopedReceipt(selection))
-                    await OpenScopedReceiptAsync(selection, defaultDocument);
+                    CanOpenScopedReceipt(selection) && (!thirdCandidate || thirdOffer is not null))
+                    await OpenScopedReceiptAsync(selection, defaultDocument, thirdOffer);
                 else SetStatus("Приход доступен только для одной актуальной позиции с разрешённым сценарием склада.");
-            }, glyph, enabled: hasReceipt);
+            }, glyph, enabled: hasReceipt && !thirdCandidate);
+            if(thirdCandidate && menu.Items[menu.Items.Count-1] is MenuItem item)
+            {
+                thirdItems.Add(item);
+                item.ToolTip="Проверяются два исходных прихода…";
+                ToolTipService.SetShowOnDisabled(item,true);
+            }
+        }
         AddReceipt("Пришло на склад…", glyph: "Download");
         MenuAction(menu, "Отдать в цех…", (_, _) =>
         {
@@ -341,6 +353,56 @@ public partial class ProcurementPane
         }, "Settings", enabled: hasShop);
         // Same as the legacy «in» action: only prefill the editable document.
         AddReceipt("Изготовлено → на склад…", "из цеха");
+        if(thirdCandidate)
+        {
+            // Only opening this menu for one two-row candidate starts the
+            // bounded proof. A prior v1 or REDO stays disabled, no grid scan.
+            var cancellation=new CancellationTokenSource();
+            void CloseProbe(object sender,RoutedEventArgs args)
+            {
+                menu.Opened-=ProbeThird;
+                menu.Closed-=CloseProbe;
+                cancellation.Cancel();
+            }
+            bool CurrentThird()=>menu.IsOpen && IsCurrentContext() && visit==_controlExportVisibilityGeneration &&
+                owner is { IsLoaded:true } && ReferenceEquals(owner,Window.GetWindow(this)) &&
+                !_openingScopedReceipt && ReceiptContextReady(selection,out var mode) &&
+                mode==ProcurementMovementDialog.ReceiptMode.ScopedThird;
+            async void ProbeThird(object sender,RoutedEventArgs args)
+            {
+                menu.Opened-=ProbeThird;
+                try
+                {
+                    if(!CurrentThird() || _scopedBuyNonce is not { } nonce || _scopedBuyHistoryCursor is not { } observed)return;
+                    var offer=await SqlServerProcurement.CaptureThirdReceiptOfferAsync(_connectionString,nonce,basis,observed,
+                        selection[0].PositionId,cancellation.Token);
+                    if(!CurrentThird() || _scopedBuyHistoryCursor is not { } current ||
+                        !offer.MatchesScreen(nonce,basis,current,selection[0].PositionId))return;
+                    thirdOffer=offer;
+                    foreach(var item in thirdItems)
+                    {
+                        item.ToolTip=null;
+                        item.IsEnabled=true;
+                    }
+                }
+                catch(OperationCanceledException) { }
+                catch(SqlWriteDependencyException ex)
+                {
+                    if(CurrentThird())foreach(var item in thirdItems)item.ToolTip=ex.Message;
+                }
+                catch(Exception)
+                {
+                    if(CurrentThird())foreach(var item in thirdItems)item.ToolTip="Не удалось подтвердить два исходных прихода.";
+                }
+                finally
+                {
+                    menu.Closed-=CloseProbe;
+                    cancellation.Dispose();
+                }
+            }
+            menu.Closed+=CloseProbe;
+            menu.Opened+=ProbeThird;
+        }
         return true;
     }
 

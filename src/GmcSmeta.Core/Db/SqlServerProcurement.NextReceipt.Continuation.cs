@@ -9,20 +9,50 @@ public static partial class SqlServerProcurement
     private static SqlWriteDependencyException ThirdReceiptUnavailable()=>
         new("Не подтверждены два исходных прихода без выдач и правок или точный остаток поставки. Обновите список.");
 
-    // No existing UI uses these flags. The future projection must supply both
-    // the explicit registration and its native two-arrival candidate; neither
-    // flag authorizes SQL without the exact click-time and locked proof.
-    internal static bool CanSelectThirdReceipt(ScopedBuySnapshot displayed,long position,bool thirdRegistered,bool twoIndependentCandidate)=>
-        thirdRegistered && twoIndependentCandidate && ReceiptOriginal(displayed,position,subsequent:true,third:true) is not null;
+    // Candidate only: the third menu stays disabled until the single
+    // selected click-time native/journal proof has completed in the background.
+    internal static bool CanSelectThirdReceipt(ScopedBuySnapshot displayed,long position)=>
+        ReceiptOriginal(displayed,position,subsequent:true,third:true) is not null;
 
-    internal static Task<OwnedFirstReceipt> PrepareThirdReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,
-        SqlWriteFeedCursor observed,MovementInput row,DateTime? date,string doc,string note,Guid session,
-        bool thirdRegistered,bool twoIndependentCandidate,CancellationToken token=default)
+    // Menu-local exact proof. Its captured owner/cursor/pair can be consumed
+    // once to make a *new* typed command after the standard editable dialog.
+    // The writer still locks and revalidates the full pair before mutation;
+    // a stale modal never reuses or replays anyone's receipt.
+    internal sealed class ThirdReceiptOffer
     {
-        var invalid=ValidateMovementBatch([row],"in");
-        if(invalid is not null || doc.Length>255 || note.Length>4096 || session==Guid.Empty ||
-            !thirdRegistered || !twoIndependentCandidate || !observed.IsCompletedContinuationOf(displayed.Cursor) ||
-            ReceiptOriginal(displayed,row.PositionId,subsequent:true,third:true) is not { } original)
+        private readonly ScopedBuySnapshot basis;
+        private readonly SqlWriteFeedCursor observed;
+        private readonly SqlProcurementFieldOriginal original;
+        private readonly long? planned;
+        private readonly OwnedFirstReceipt.RetainedArrivalPair pair;
+        private readonly string nonce;
+        private int consumed;
+
+        internal ThirdReceiptOffer(ScopedBuySnapshot basis,SqlWriteFeedCursor observed,SqlProcurementFieldOriginal original,
+            long? planned,OwnedFirstReceipt.RetainedArrivalPair pair,string nonce)
+            =>(this.basis,this.observed,this.original,this.planned,this.pair,this.nonce)=(basis,observed,original,planned,pair,nonce);
+
+        internal bool MatchesScreen(string nonce,ScopedBuySnapshot displayed,SqlWriteFeedCursor cursor,long position)=>
+            Volatile.Read(ref consumed)==0 && this.nonce==nonce && ReferenceEquals(basis,displayed) &&
+            ReferenceEquals(observed,cursor) && original.PositionId==position;
+
+        internal OwnedFirstReceipt CreateCommand(string nonce,ScopedBuySnapshot displayed,SqlWriteFeedCursor cursor,
+            MovementInput row,DateTime? date,string doc,string note,Guid session)
+        {
+            if(!MatchesScreen(nonce,displayed,cursor,row.PositionId) || ValidateMovementBatch([row],"in") is not null ||
+                doc.Length>255 || note.Length>4096 || session==Guid.Empty ||
+                !pair.MatchesRequest(nonce,original,planned,session,row.Quantity) || Interlocked.Exchange(ref consumed,1)!=0)
+                throw ThirdReceiptUnavailable();
+            return new OwnedFirstReceipt(nonce,original,row,planned,date?.Date,doc,note,ChangeLog.CurrentUser,
+                session,Guid.NewGuid(),retainedPair:pair);
+        }
+    }
+
+    internal static Task<ThirdReceiptOffer> CaptureThirdReceiptOfferAsync(string cs,string nonce,ScopedBuySnapshot displayed,
+        SqlWriteFeedCursor observed,long position,CancellationToken token=default)
+    {
+        if(!observed.IsCompletedContinuationOf(displayed.Cursor) ||
+            ReceiptOriginal(displayed,position,subsequent:true,third:true) is not { } original)
             throw ThirdReceiptUnavailable();
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -30,16 +60,29 @@ public static partial class SqlServerProcurement
             if(!OwnedFirstReceipt.IsThirdEnabled(conn,tx) || !OwnedFirstReceipt.ReviewedShape(conn,tx))
                 throw ThirdReceiptUnavailable();
             OwnedFirstReceipt.RequireOwner(conn,tx,original);
-            var bits=OwnedFirstReceipt.ReadPlannedQuantity(conn,tx,row.PositionId);
-            var native=displayed.Snapshot.Rows.Single(r=>r.PositionId==row.PositionId);
-            if(ReadReceiptStock(conn,tx,row.PositionId,lockRows:false,firstReceipt:false,thirdReceipt:true) is not [var left,var right] ||
+            var bits=OwnedFirstReceipt.ReadPlannedQuantity(conn,tx,position);
+            var native=displayed.Snapshot.Rows.Single(r=>r.PositionId==position);
+            if(ReadReceiptStock(conn,tx,position,lockRows:false,firstReceipt:false,thirdReceipt:true) is not [var left,var right] ||
                 !TryThirdReceiptQuantities(bits,left,right,out var target,out var received) ||
-                native.Qty!=target || native.Received!=received || !FitsReceiptQuantity(row.Quantity,target-received))
+                native.Qty!=target || native.Received!=received)
                 throw ThirdReceiptUnavailable();
             var pair=OwnedFirstReceipt.RetainedFirstArrival.ResolvePriorPair(conn,tx,nonce,original,bits,left,right,ct);
-            return new OwnedFirstReceipt(nonce,original,row,bits,date?.Date,doc,note,ChangeLog.CurrentUser,
-                session,Guid.NewGuid(),retainedPair:pair);
+            return new ThirdReceiptOffer(displayed,observed,original,bits,pair,nonce);
         },token);
+    }
+
+    // Existing preparation pattern for a non-UI typed caller; same exact offer,
+    // no second prior-journal lookup or separate application mechanism.
+    internal static Task<OwnedFirstReceipt> PrepareThirdReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,
+        SqlWriteFeedCursor observed,MovementInput row,DateTime? date,string doc,string note,Guid session,
+        CancellationToken token=default)
+    {
+        if(ValidateMovementBatch([row],"in") is not null || doc.Length>255 || note.Length>4096 || session==Guid.Empty)
+            throw ThirdReceiptUnavailable();
+        var capture=CaptureThirdReceiptOfferAsync(cs,nonce,displayed,observed,row.PositionId,token);
+        return PrepareAsync();
+        async Task<OwnedFirstReceipt> PrepareAsync() =>
+            (await capture.ConfigureAwait(false)).CreateCommand(nonce,displayed,observed,row,date,doc,note,session);
     }
 
     private static bool TryThirdReceiptQuantities(long? planned,IndependentMovementLedgerRow first,
