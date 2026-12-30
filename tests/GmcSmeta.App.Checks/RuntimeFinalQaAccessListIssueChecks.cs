@@ -43,6 +43,8 @@ internal static class RuntimeFinalQaAccessListIssueChecks
         "GmcSmetaPilot_Test_Dot_AccessListIssue_20261229B",Guid.Parse("BC433A83-5388-44ED-922C-5C00974152A0"),true);
     private static readonly Pin C=new(Path.Combine(Root,"access-list-issue-fixture-2912c"),
         "GmcSmetaPilot_Test_Dot_AccessListIssue_20261229C",Guid.Parse("6BF15440-D4AC-4106-AF33-105A4F0EC387"),false);
+    private static readonly Pin D=new(Path.Combine(Root,"access-list-issue-fixture-3012d"),
+        "GmcSmetaPilot_Test_Dot_AccessListIssue_20261230D",Guid.Parse("9094A19D-18F6-4E13-938D-C789E4E753E6"),false);
     private static void Need(bool condition,string why)
     {
         if(!condition)throw new InvalidOperationException("FINAL_QA_LIST_ISSUE: "+why);
@@ -290,7 +292,7 @@ internal static class RuntimeFinalQaAccessListIssueChecks
         foreach(var abbreviation in new[]{"ООО ","АО ","ИП "})
             if(name.StartsWith(abbreviation,StringComparison.OrdinalIgnoreCase)){name=name[abbreviation.Length..].Trim();break;}
         Need(sheet.Cell(3,1).GetString()==name&&sheet.Cell(4,1).GetString()==plan.Document.Requisites&&
-            sheet.Cell(6,1).GetString()=="   "+plan.Document.Intro.Trim(),"printed company/requisites/intro differs");
+            sheet.Cell(6,1).GetString()==("   "+plan.Document.Intro.Trim()).Replace("\r\n","\n",StringComparison.Ordinal),"printed company/requisites/intro differs");
         for(var i=0;i<plan.Document.People.Count;i++)
         {
             var person=plan.Document.People[i];var r=10+i;
@@ -391,7 +393,8 @@ internal static class RuntimeFinalQaAccessListIssueChecks
             var full=Path.GetFullPath(manifestPath);
             var pin=full==Path.Combine(A.Folder,"approved-target.json")?A:
                 full==Path.Combine(B.Folder,"approved-target.json")?B:
-                full==Path.Combine(C.Folder,"approved-target.json")?C:throw new InvalidOperationException("FINAL_QA_LIST_ISSUE: not an exact reviewed copy");
+                full==Path.Combine(C.Folder,"approved-target.json")?C:
+                full==Path.Combine(D.Folder,"approved-target.json")?D:throw new InvalidOperationException("FINAL_QA_LIST_ISSUE: not an exact reviewed copy");
             Need(Environment.MachineName==Server&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
                 Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
                 Environment.GetEnvironmentVariable(Flag)==(pin.Stale?"2":"1"),"exact isolated fixture invocation required");
