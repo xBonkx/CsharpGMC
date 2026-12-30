@@ -125,6 +125,17 @@ def for_context(catalog, value):
     return [r for r in catalog["scenarios"] if key(r["contextId"])==query]
 
 
+def describe_context_variants(catalog, value, limit):
+    variants=for_context(catalog,value)
+    if not variants:
+        return None
+    cap=min(limit,8)
+    return {"status":"VARIANTS_AVAILABLE","candidateCount":len(variants),
+            "variants":[{"variantId":r["variantId"],"feature":r["feature"]} for r in variants[:cap]],
+            "variantCandidatesTruncated":len(variants)>cap,
+            "executionAllowed":False,"currentPass":False}
+
+
 class Pinned:
     def __init__(self, path):
         self.root=Path(path).resolve(strict=True)
@@ -210,7 +221,7 @@ class Pinned:
 
 
 def resolve_references(root, ref, *, compact=False, limit=8):
-    """Single exact-literal resolver shared by verify_plan and context_pack.
+    """Single exact-literal resolver shared by verify_plan, context_pack and scenario_refs.
 
     A returned pointer never claims a semantic call, successful current test or
     permission to run an isolated fixture. The catalog is trusted installed metadata.
@@ -243,3 +254,27 @@ def resolve_references(root, ref, *, compact=False, limit=8):
             "changedSourcePaths":dirty,
             "entryReferencesTruncated":len(entry_rows)<len(all_entries),
             "evidence":"exact pinned Git literal pointers; no current test/SQL/acceptance execution"}
+
+
+def lookup_references(repo, task_id, limit=8):
+    """Pinned Git-only scenario evidence; no Roslyn dependency, no runtime admission."""
+    if type(limit) is not int or not 1<=limit<=8:
+        raise ValueError("limit must be 1..8")
+    key(task_id)
+    root=Pinned(repo)
+    catalog=load_catalog()
+    matches=select(catalog,task_id)
+    if len(matches)==1:
+        refs=resolve_references(root,matches[0],compact=True,limit=limit)
+    elif len(matches)>1:
+        refs={"status":"AMBIGUOUS_VARIANT","candidateCount":len(matches),
+              "candidateIds":[r["variantId"] for r in matches[:limit]],
+              "candidateIdsTruncated":len(matches)>limit,
+              "executionAllowed":False,"currentPass":False}
+    else:
+        refs=describe_context_variants(catalog,task_id,limit) or {
+            "status":"UNKNOWN_SCENARIO","executionAllowed":False,"currentPass":False}
+    if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
+        raise ValueError("HEAD changed while reading scenario references; retry")
+    return {"repoSha":root.sha,"scope":"registered Git pointers only; not full task context",
+            "scenarioReferences":refs,"executionAllowed":False,"currentPass":False}

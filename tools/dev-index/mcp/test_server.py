@@ -119,6 +119,18 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("error", self.query("query_batch", {"queries": [
             {"name": "audit_docs", "arguments": {}}]}, True))
 
+    def test_scenario_refs_independent_of_index(self):
+        self.index.unlink()
+        self.file.write_bytes(b"dirty source")
+        result=self.query("scenario_refs", {"task_id":"not-known"})
+        self.assertEqual(result["repoSha"],self.data["repoSha"])
+        self.assertEqual(result["scenarioReferences"]["status"],"UNKNOWN_SCENARIO")
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["currentPass"])
+        self.assertIn("error", self.query("scenario_refs", {"task_id":"R33","workspace":str(self.home)}, True))
+        self.assertIn("error", self.query("scenario_refs", {"task_id":"R33","limit":9}, True))
+        self.assertIn("error", self.query("query_batch", {"queries":[{"name":"scenario_refs","arguments":{"task_id":"R33"}}]}, True))
+
     def test_relations_and_impact(self):
         # A partial declaration with the same stable ID is not a second implementation.
         original = self.data["relations"][0]
@@ -519,7 +531,7 @@ class LocalMcp(unittest.TestCase):
             listed = read(2)["result"]["tools"]
             names = {t["name"] for t in listed}
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
-                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs"}, names)
+                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
             self.assertNotIn("lab_evidence", names)  # lab evidence is still opt-in
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)
