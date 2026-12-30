@@ -269,4 +269,50 @@ public sealed class ShipmentOwnedFixPlanTests
             unfix.IndexOf("RequireStoredPayload(conn,tx,source",StringComparison.Ordinal)>journal);
     }
 
+
+    [Theory]
+    [InlineData(0,0,false,null)]
+    [InlineData(0,1,true,"SHIPMENT_FIX_PAIR_NOT_VERIFIED")]
+    [InlineData(1,0,true,"SHIPMENT_FIX_PAIR_NOT_VERIFIED")]
+    [InlineData(1,2,true,"SHIPMENT_FIX_PAIR_NOT_VERIFIED")]
+    [InlineData(1,-1,true,"SHIPMENT_FIX_PAIR_NOT_VERIFIED")]
+    [InlineData(1,1,false,"SHIPMENT_FIX_NATIVE_RANGES_NOT_VERIFIED")]
+    [InlineData(1,1,true,null)]
+    [InlineData(2,1,false,null)] // base classifier must still report ADAPTER_DISABLED
+    public void PairClassifierOnlyAddsExactPartnerOrNativeShapeBlocker(int state,int partner,bool nativeShape,string? reason)
+    {
+        Assert.Equal(reason,SqlShipmentFixAdmission.PairFailureReason(state,partner,nativeShape));
+        Assert.Contains("protocol_version=2 AND enabled=1",SqlShipmentFixAdmission.ExactEnabledPairSql);
+        Assert.Contains("DATALENGTH(kind)=DATALENGTH(@fix)",SqlShipmentFixAdmission.ExactEnabledPairSql);
+        Assert.Contains("DATALENGTH(kind)=DATALENGTH(@unfix)",SqlShipmentFixAdmission.ExactEnabledPairSql);
+        Assert.Equal("--enable-shipment-fix-pair",SqlShipmentFixAdmission.EnableCommand);
+        Assert.Equal("--shipment-fix-pair-status",SqlShipmentFixAdmission.StatusCommand);
+    }
+
+    [Fact]
+    public void SharedPairBindingRejectsForeignIntentPartnerAndNonce()
+    {
+        var plan=Plan();var session=Guid.NewGuid();
+        var fix=new Shipment.OwnedShipmentFix(plan,Nonce,Guid.NewGuid(),session,"actor","Object");
+        Assert.True(SqlShipmentFixAdmission.HasExactIntentShape(fix.Intent));
+        Assert.Equal(2,SqlShipmentFixAdmission.GeneratedMovementCount(fix.Intent));
+        Assert.Equal(Nonce,SqlShipmentFixAdmission.FixtureNonce(fix.Kind,fix));
+        Assert.True(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,fix,Nonce));
+        var unrelated=new Shipment.OwnedShipmentFix(plan,Nonce,Guid.NewGuid(),session,"actor","Object");
+        Assert.False(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,unrelated,Nonce));
+        Assert.False(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,fix,"0123456789abcdef0123456789abcdef"));
+        Assert.Null(SqlShipmentFixAdmission.FixtureNonce(SqlShipmentFixAdmission.UnfixKind,fix));
+        var proof=plan.RequireFixedProof(Fixed(),After(),"actor","Object",FixedAt,[202L,201L],Audit());
+        var bytes=Shipment.OwnedDraftFixPlan.EncodeProof(fix.Intent,Nonce,proof);
+        var receipt=new SqlWriteReceipt(fix.Intent,fix.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=bytes};
+        var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var undo=new Shipment.OwnedShipmentUnfix(plan,Nonce,fix.Intent,confirmed,proof,bytes,Cursor,Guid.NewGuid(),"actor","Object");
+        Assert.True(SqlShipmentFixAdmission.MatchesBinding(undo.Intent,undo,Nonce));
+        Assert.Equal(2,SqlShipmentFixAdmission.GeneratedMovementCount(undo.Intent));
+        Assert.Null(SqlShipmentFixAdmission.FixtureNonce(SqlShipmentFixAdmission.FixKind,undo));
+        Assert.False(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,undo,Nonce));
+        Assert.False(SqlShipmentFixAdmission.MatchesBinding(undo.Intent,fix,Nonce));
+    }
+
 }

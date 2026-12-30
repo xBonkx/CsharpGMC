@@ -8,20 +8,6 @@ public static partial class SqlServerShipments
 {
     internal const string DraftUnfixKind="fixture32_shipment_unfix";
 
-    // Both routes must be reviewed together. A partially activated pair
-    // cannot strand an ordinary draft in the fixed state.
-    private static bool DraftFixPairEnabled(SqlConnection conn,SqlTransaction tx)
-    {
-        using var cmd=new SqlCommand("""
-            SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1
-              AND ((DATALENGTH(kind)=DATALENGTH(@fix) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@fix))
-                OR (DATALENGTH(kind)=DATALENGTH(@unfix) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@unfix)));
-            """,conn,tx);
-        cmd.Parameters.Add("@fix",SqlDbType.NVarChar,64).Value=DraftFixKind;
-        cmd.Parameters.Add("@unfix",SqlDbType.NVarChar,64).Value=DraftUnfixKind;
-        return SqlInteger.RequireInt64(cmd.ExecuteScalar())==2;
-    }
-
     // The pair is not registered in this candidate. This exact durable
     // target/expectation shape and count are available for the later single
     // shared registry writer; no arbitrary generated identity count/fields.
@@ -199,7 +185,7 @@ public static partial class SqlServerShipments
         internal int Count=>selected.Length;
         private void RequirePair(SqlConnection conn,SqlTransaction tx)
         {
-            if(!DraftFixPairEnabled(conn,tx) || !SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx))
+            if(!SqlShipmentFixAdmission.Enabled(conn,tx) || !SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx))
                 throw new SqlWriteDependencyException("Проведение и собственная отмена ведомости должны быть допущены вместе.");
             RequireDraftFixNativeShape(conn,tx);
         }

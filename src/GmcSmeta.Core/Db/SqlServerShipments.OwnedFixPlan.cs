@@ -131,7 +131,7 @@ public static partial class SqlServerShipments
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
-                !DraftFixPairEnabled(conn,tx) ||
+                !SqlShipmentFixAdmission.Enabled(conn,tx) ||
                 !SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx) ||
                 ReadActiveObjectName(conn,tx,objectId,locked:false)!=objectName ||
                 ShipmentsOf(conn,objectId,shipment.Id,ct,tx).SingleOrDefault()!=shipment)
