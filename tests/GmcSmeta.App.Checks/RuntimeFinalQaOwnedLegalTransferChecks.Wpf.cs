@@ -25,7 +25,12 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
     private static void Click(MenuItem item)
     {Need(item.IsEnabled&&item.IsVisible,"actual transfer menu disabled");item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item));}
     private static void Click(Button button)
-    {Need(button.IsEnabled&&button.IsVisible,"actual picker action disabled");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));}
+    {
+        Need(button.IsEnabled&&button.IsVisible,"actual dialog action disabled");
+        var invoke=new System.Windows.Automation.Peers.ButtonAutomationPeer(button).GetPattern(
+            System.Windows.Automation.Peers.PatternInterface.Invoke) as System.Windows.Automation.Provider.IInvokeProvider;
+        Need(invoke is not null,"actual dialog button invocation unavailable");invoke!.Invoke();
+    }
     private static void Stop(string reason)
     {
         Console.Error.WriteLine("LEGAL_TRANSFER_WPF_STOP "+reason+"; no further action, inspect native receipt; never replay");
@@ -218,64 +223,80 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
         finally{shell?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=previousProfile;}
     }
 
-    // StyledMessageBox is the application's real WPF Window (not #32770).
-    // Answer only the exact newly owned picker and then its distinct exact
-    // question; the title is shared, so the control set and body discriminate.
+    // StyledMessageBox is the application's real WPF Window. Both the picker
+    // and the question use actual ButtonAutomationPeer invocation (IsCancel
+    // has no explicit Click handler). Prove each owned Window closed before
+    // reporting a successful gesture, never answer a foreign modal.
     private static void DriveTransfer(MainWindow main,MenuItem item,ObjectRow destination,string expectedBody,bool? choice,Func<bool> idle)
     {
         var known=Application.Current.Windows.OfType<Window>().ToHashSet();
-        var elapsed=Stopwatch.StartNew();Window? pickerWindow=null;
-        bool picked=false,answered=false;
+        var elapsed=Stopwatch.StartNew();Window? pickerWindow=null,questionWindow=null;
+        bool pickerInvoked=false,pickerClosed=false,answerInvoked=false,questionClosed=false;
         var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
         timer.Tick+=(_,_) =>
         {
             try
             {
-                if(answered||picked&&choice is null){timer.Stop();return;}
-                if(elapsed.Elapsed>TimeSpan.FromSeconds(60))Stop(picked?"exact WPF question timed out":"exact WPF destination picker timed out");
+                if(pickerInvoked&&!pickerClosed)
+                {
+                    if(pickerWindow!.IsVisible)
+                    {
+                        if(elapsed.Elapsed>TimeSpan.FromSeconds(60))Stop("actual destination picker did not close after invoke");
+                        return;
+                    }
+                    pickerClosed=true;
+                    Console.WriteLine(choice is null?"LEGAL_TRANSFER_WPF_PICKER actual_cancel_closed=true":
+                        $"LEGAL_TRANSFER_WPF_PICKER target={Destination} actual_check_closed=true");
+                    if(choice is null){timer.Stop();return;}
+                }
+                if(answerInvoked&&!questionClosed)
+                {
+                    if(questionWindow!.IsVisible)return; // after Yes, do not interrupt a possible submission
+                    questionClosed=true;timer.Stop();
+                    Console.WriteLine($"LEGAL_TRANSFER_WPF_QUESTION exact_body=true default_no=true actual_yes={choice!.Value} closed=true");
+                    return;
+                }
+                if(elapsed.Elapsed>TimeSpan.FromSeconds(60))Stop(pickerClosed?"exact WPF question timed out":"exact WPF destination picker timed out");
                 var dialogs=Application.Current.Windows.OfType<Window>().Where(w=>!known.Contains(w)&&
-                    !ReferenceEquals(w,pickerWindow)&&w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,main)).ToArray();
+                    !ReferenceEquals(w,pickerWindow)&&!ReferenceEquals(w,questionWindow)&&w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,main)).ToArray();
                 if(dialogs.Length==0)return;
                 Need(dialogs.Length==1,"ambiguous actual transfer modal");
                 var dialog=dialogs[0];Need(dialog.GetType()==typeof(Window)&&dialog.Title==Caption,"unexpected actual transfer modal");
                 var controls=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible).ToArray();
                 var combos=CostTabToolbarChecks.Walk<ComboBox>(dialog).Where(c=>c.IsVisible).ToArray();
-                if(!picked)
+                string SafeButton(Button b)=>b.Content is string text&&text is "Да" or "Нет" or "Отмена" or "Проверить"?text:"other";
+                Console.WriteLine($"LEGAL_TRANSFER_WPF_MODAL owned_caption=true combos={combos.Length} buttons={string.Join(",",controls.Select(b=>$"{SafeButton(b)}:{b.IsEnabled}:{b.IsDefault}"))}");
+                if(!pickerInvoked)
                 {
                     Need(combos.Length==1,"actual destination picker missing");var picker=combos[0];
-                    var confirm=controls.Single(b=>Equals(b.Content,CheckCaption));
-                    var cancel=controls.Single(b=>b.IsCancel);
+                    var confirm=controls.Single(b=>Equals(b.Content,CheckCaption));var cancel=controls.Single(b=>b.IsCancel);
                     var exact=picker.Items.OfType<ObjectRow>().Single(x=>x.Id==Destination&&x.Name==destination.Name&&!x.Archived);
                     Need(picker.SelectedIndex==-1&&!confirm.IsEnabled&&!confirm.IsDefault&&cancel.IsEnabled,
                         "exact explicit destination chooser not admitted");
-                    picked=true;pickerWindow=dialog;
-                    if(choice is null)
-                    {
-                        timer.Stop();Console.WriteLine("LEGAL_TRANSFER_WPF_PICKER actual_cancel=true");Click(cancel);return;
-                    }
+                    pickerInvoked=true;pickerWindow=dialog;
+                    if(choice is null){Click(cancel);return;}
                     picker.SelectedItem=exact;
                     Need(ReferenceEquals(picker.SelectedItem,exact)&&confirm.IsEnabled,"actual destination selection failed");
-                    Console.WriteLine($"LEGAL_TRANSFER_WPF_PICKER target={Destination} checked=true");Click(confirm);return;
+                    Click(confirm);return;
                 }
-                Need(!answered&&choice.HasValue&&combos.Length==0&&controls.Length==2,
+                Need(pickerClosed&&choice.HasValue&&combos.Length==0&&controls.Length==2,
                     "actual styled question control set differs");
                 var texts=CostTabToolbarChecks.Walk<TextBlock>(dialog).Where(t=>t.IsVisible).Select(t=>t.Text).ToArray();
                 static string Normalize(string s)=>s.Replace("\r\n","\n",StringComparison.Ordinal);
                 var no=controls.Single(b=>Equals(b.Content,"Нет"));var yes=controls.Single(b=>Equals(b.Content,"Да"));
-                Need(texts.Count(t=>Normalize(t)==Normalize(expectedBody))==1&&no.IsDefault&&!yes.IsDefault&&
-                    no.IsEnabled&&yes.IsEnabled,"exact styled question body/buttons/default No proof failed");
-                answered=true;timer.Stop();
-                Console.WriteLine($"LEGAL_TRANSFER_WPF_QUESTION exact_body=true default_no=true actual_yes={choice.Value}");
-                Click(choice.Value?yes:no);
+                var exactBody=texts.Count(t=>Normalize(t)==Normalize(expectedBody))==1;
+                Console.WriteLine($"LEGAL_TRANSFER_WPF_QUESTION observed_exact_body={exactBody} default_no={no.IsDefault&&!yes.IsDefault}");
+                Need(exactBody&&no.IsDefault&&!yes.IsDefault&&no.IsEnabled&&yes.IsEnabled,"exact styled question body/buttons/default No proof failed");
+                answerInvoked=true;questionWindow=dialog;Click(choice.Value?yes:no);
             }
-            catch(Exception ex){if(!answered)Stop("actual styled modal proof failed: "+ex.GetType().Name);else throw;}
+            catch(Exception ex){if(!answerInvoked)Stop("actual styled modal proof failed: "+ex.GetType().Name);else Console.Error.WriteLine("LEGAL_TRANSFER_WPF_POST_INVOKE "+ex.GetType().Name);}
         };
         timer.Start();
         try
         {
             Click(item);
-            Program.PumpUntil(()=>picked&&(!choice.HasValue||answered)&&idle(),"actual transfer modal/receipt settled");
-            Need(picked&&(!choice.HasValue||answered),"exact actual styled transfer prompt absent");
+            Program.PumpUntil(()=>pickerClosed&&(!choice.HasValue||questionClosed)&&idle(),"actual transfer modal/receipt settled");
+            Need(pickerClosed&&(!choice.HasValue||questionClosed),"exact actual styled transfer prompt did not close");
         }
         finally{timer.Stop();}
     }
