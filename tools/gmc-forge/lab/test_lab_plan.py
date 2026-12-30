@@ -706,5 +706,156 @@ class NaturalFivePlanTests(unittest.TestCase):
         self.blocked("FIVE_EXACT_NULL_ROOT_REQUIRED")
 
 
+class NaturalDoc27DiagnosticPlanTests(unittest.TestCase):
+    git = LabPlanTests.git
+    when = LabPlanTests.when
+    blocked = LabPlanTests.blocked
+
+    def setUp(self):
+        LabPlanTests.setUp(self)
+        self.data["case"] = lab.DIAGNOSTIC_CASE
+        identity = self.data["identity"]
+        identity.pop("positions")
+        identity.update(documentId=27,ownerId=2,companyId=2)
+        for patch in (mock.patch.object(lab,"DIAGNOSTIC_DB",self.db), mock.patch.object(lab,"DIAGNOSTIC_GUID",self.guid)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.data["restore"]["sourceBackupSha256"] = lab.TWIN_BACKUP_SHA
+        native = self.data["native"]
+        native.update(rowCount=2323,systemCount=154)
+        evidence = self.data["evidence"]
+        restore = self.fixture / evidence["restore"]["file"]
+        restore.write_text(json.dumps({"Database":self.db,"DatabaseGuid":self.guid,"BackupSha256":lab.TWIN_BACKUP_SHA,
+                                       "RestoreExit":0,"UseReplace":False}),encoding="utf-8")
+        evidence["restore"]["sha256"] = digest(restore)
+        official = self.fixture / evidence["officialStatus"]["file"]
+        official.write_text(json.dumps({"Status":"INSTALLED_NOT_FUNCTIONALLY_ACCEPTED","Server":identity["machine"],
+            "Database":self.db,"DatabaseGuid":self.guid,"Deployment":self.deployment,"Epoch":self.epoch,
+            "OriginalValuesVerifiedBeforeCommit":True,"ContractVersion":1}),encoding="utf-8")
+        evidence["officialStatus"]["sha256"] = digest(official)
+        native_log = self.fixture / evidence["nativeJ0"]["file"]
+        marker = "FORGE_NATURAL_DOC27_DIAGNOSTIC_INSTALLED_J0_PASS|2323|154|39|0|1|1"
+        native_log.write_text(marker+"\n",encoding="utf-8")
+        evidence["nativeJ0"]["sha256"] = digest(native_log)
+        native["observedAtUtc"] = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        proof = self.fixture / "native-perf-doc27-installed-j0-proof.sql"
+        proof.write_text("synthetic proof, never execute",encoding="utf-8")
+        base_sql = self.fixture / lab.DIAGNOSTIC_BASELINE_SQL[0]
+        base_log = self.fixture / lab.DIAGNOSTIC_BASELINE_LOG[0]
+        base_sql.write_text("synthetic baseline, never execute",encoding="utf-8")
+        with base_log.open("wb") as stream:
+            stream.truncate(8116856)
+        for patch in (mock.patch.object(lab,"DIAGNOSTIC_BASELINE_SQL",(base_sql.name,digest(base_sql))),
+                      mock.patch.object(lab,"DIAGNOSTIC_BASELINE_LOG",(base_log.name,digest(base_log)))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.baseline = self.fixture / "native-perf-doc27-hash-baseline.json"
+        self.baseline.write_text(json.dumps({"Status":"HASH_ONLY_BASELINE_COMPLETE_NOT_ACCEPTED","AcceptanceEstablished":False,
+            "Database":self.db,"DatabaseGuid":self.guid,"DeploymentId":self.deployment,"Epoch":self.epoch,
+            "DocumentId":27,"OwnerId":2,"CompanyId":2,"Counts":lab.DIAGNOSTIC_BASELINE_COUNTS,
+            "ForeignPositionCount":18660,"ForeignProcurementCount":2818,"OriginalAuditCount":27657,"OriginalAuditMax":117193,
+            "LogBytes":8116856,"SqlFile":base_sql.name,"SqlSha256":digest(base_sql),"LogFile":base_log.name,"LogSha256":digest(base_log)}),encoding="utf-8")
+        evidence["baseline"] = {"file":self.baseline.name,"sha256":digest(self.baseline)}
+        status = "INSTALLED_NATURAL_DOC27_DIAGNOSTIC_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED"
+        self.bound = {"Status":status,"Case":lab.DIAGNOSTIC_CASE,"Identity":identity,"Native":native,
+            "RuntimeStartupVerified":False,"WpfAttempt":False,"Accepted":False,"ExecutionAllowed":False,
+            "NativeStructuralAbsenceGuardsPassed":True,"CanonicalOriginalTables":39,"RawMetaRevUnchanged":True,
+            "OriginalAuditCount":27657,"OriginalAuditMax":117193,"SourceBackupSha256":lab.TWIN_BACKUP_SHA,
+            "ApprovedTargetSha256":evidence["approvedTarget"]["sha256"],"OfficialStatusSha256":digest(official),
+            "IndependentProofLog":native_log.name,"IndependentProofLogSha256":digest(native_log),
+            "IndependentProofFile":proof.name,"IndependentProofSha256":digest(proof),
+            "Scope":dict(lab.DIAGNOSTIC_SCOPE),"Owner":dict(lab.DIAGNOSTIC_OWNER),
+            "NativeEligibility":dict(lab.DIAGNOSTIC_ELIGIBILITY),"Natural2500Feasibility":dict(lab.DIAGNOSTIC_FEASIBILITY),
+            **{f"PreviousIndependent{x}Consumed":True for x in "ABCDE"},
+            "PriorFiveFailures":[{"DatabaseGuid":old[1],"Status":"CONSUMED_FAILED_J1_NOT_ACCEPTED","JournalRows":1,
+                                  "Accepted":False,"ReplayAllowed":False} for old in (lab.CONSUMED_D,lab.CONSUMED_E)],
+            "BaselineFile":self.baseline.name,"BaselineSha256":digest(self.baseline),"BaselineLogSha256":digest(base_log)}
+        self.binding = self.fixture / "natural-doc27-j0-binding.json"
+        self.binding.write_text(json.dumps(self.bound),encoding="utf-8")
+        evidence["naturalBinding"] = {"file":self.binding.name,"sha256":digest(self.binding)}
+        self.pins = {"deployment":self.deployment,"epoch":self.epoch,"bindingStatus":status,"nativeMarker":marker,
+                     "proof":(proof.name,digest(proof)),"evidence":{k:(v["file"],v["sha256"]) for k,v in evidence.items() if k != "build"}}
+        patch = mock.patch.object(lab,"DIAGNOSTIC_REVIEWED",self.pins)
+        patch.start()
+        self.addCleanup(patch.stop)
+        build = self.fixture / evidence["build"]["file"]
+        build.write_text("Build succeeded.\n    0 Warning(s)\n    0 Error(s)\n",encoding="utf-8")
+        evidence["build"]["sha256"] = digest(build)
+        runner = self.repo / lab.DIAGNOSTIC_RUNNER
+        physical = self.repo / lab.PHYSICAL_RUNNER
+        chaos = self.repo / lab.CHAOS_RUNNER
+        runner.write_text('_=RuntimePhysicalInputChecks.ReadChaosSeed(); // refuse conflicting selectors before SQL\n'
+            'var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));\n'
+            'if(physicalMixed)return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);\n',encoding="utf-8")
+        physical.write_text('var chaos=ReadChaosSeed();\nbool strict=StrictBurst;\n'
+            'bool mixed=strict||Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";\n'
+            'ClaimChaos(document,runSeed);\n'
+            'FORGE_PHYSICAL_CAMPAIGN_IDENTITY database_guid={fixtureId} document={document} pid={Environment.ProcessId}\n'
+            'CHAOS_CAMPAIGN seed={runSeed} document={document} no_retry=True routed=True visible_only={visibleOnly}\n',encoding="utf-8")
+        chaos.write_text('internal const string ChaosSeedFlag="GMC_INPUT_PHYSICAL_CHAOS_SEED";\n'
+            'private static void ClaimChaos(int document,int seed)\n'
+            'var dir=Path.Combine(Path.GetTempPath(),"GmcSmeta-physical-chaos-consumed");\n'
+            'using var stream=new FileStream(Path.Combine(dir,$"{db:N}-{epoch:N}-{document}.consumed"),FileMode.CreateNew,FileAccess.Write,FileShare.None);\n',encoding="utf-8")
+        self.git("add","--",lab.DIAGNOSTIC_RUNNER.as_posix(),lab.PHYSICAL_RUNNER.as_posix(),lab.CHAOS_RUNNER.as_posix())
+        self.git("-c","user.name=Forge Synthetic","-c","user.email=synthetic@example.invalid","commit","-qm","synthetic diagnostic pins only")
+        self.data["build"].update(repoSha=self.git("rev-parse","HEAD").strip(),runnerSha256=digest(runner),
+                                  physicalRunnerSha256=digest(physical),chaosRunnerSha256=digest(chaos),exitCode=0)
+        self.marker_root = self.root / "temp"
+        self.marker_root.mkdir()
+        patch = mock.patch.object(lab.tempfile,"gettempdir",return_value=str(self.marker_root))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def result(self, *, case=lab.DIAGNOSTIC_CASE, run=None, exe=None):
+        self.manifest.write_text(json.dumps(self.data),encoding="utf-8")
+        return lab.plan(self.repo,self.manifest,run or self.run_dir,exe or self.exe,case)
+
+    def test_exact_doc27_review_plan_no_strict_claim(self):
+        result = self.result()
+        self.assertEqual("READY_FOR_REVIEW",result["status"],result)
+        self.assertEqual("--runtime-input-burst-check",result["mode"])
+        self.assertEqual("GMC_INPUT_PHYSICAL_MIXED",result["selector"])
+        self.assertEqual(27001,result["chaosSeed"])
+        self.assertEqual(2323,result["rowCount"])
+        self.assertEqual(154,result["systemCount"])
+        self.assertEqual([("diagnostic",27,2,2)], [tuple(r[k] for k in ("role","documentId","ownerId","companyId")) for r in result["roles"]])
+        self.assertTrue(result["diagnosticOnly"])
+        self.assertFalse(result["strict2500"])
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["perfAcceptance"])
+        self.assertEqual(0,result["wpfProcessesStarted"])
+
+    def test_unreviewed_fixture_and_fake_2500_refuse(self):
+        with mock.patch.object(lab,"DIAGNOSTIC_REVIEWED",None):
+            self.blocked("DOC27_REVIEWED_PIN_REQUIRED")
+        self.data["native"]["rowCount"] = 2500
+        self.blocked("DOC27_EXACT_NATIVE_SHAPE_REQUIRED")
+
+    def test_no_fixed_positions_or_arbitrary_owner(self):
+        self.data["identity"]["positions"] = [1,2]
+        self.blocked("IDENTITY_REQUIRED")
+        del self.data["identity"]["positions"]
+        self.data["identity"]["ownerId"] = 3
+        self.blocked("DOC27_EXACT_OWNER_REQUIRED")
+
+    def test_strict_scope_tampering_refused_even_beyond_binding_hash(self):
+        self.bound["Scope"]["strict2500"] = True
+        self.binding.write_text(json.dumps(self.bound),encoding="utf-8")
+        self.pins["evidence"]["naturalBinding"] = (self.binding.name,digest(self.binding))
+        self.data["evidence"]["naturalBinding"]["sha256"] = digest(self.binding)
+        self.blocked("DOC27_EXACT_DIAGNOSTIC_SCOPE_REQUIRED")
+
+    def test_original_chaos_marker_already_consumed(self):
+        d = self.marker_root / "GmcSmeta-physical-chaos-consumed"
+        d.mkdir()
+        marker = d / f"{uuid.UUID(self.guid).hex}-{uuid.UUID(self.epoch).hex}-27.consumed"
+        marker.write_text("27001",encoding="utf-8")
+        self.blocked("DOC27_NATIVE_CHAOS_CLAIM_EXISTS")
+
+    def test_missing_chaos_source_hash_refused(self):
+        del self.data["build"]["chaosRunnerSha256"]
+        self.blocked("BUILD_PROOF_REQUIRED")
+
+
 if __name__ == "__main__":
     unittest.main()

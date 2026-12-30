@@ -60,6 +60,7 @@ python -B tools/gmc-forge/gmc.py affected --base <local-full-ancestor-SHA> --rep
 python -B tools/gmc-forge/gmc.py check-main --repo $repo
 python -B tools/gmc-forge/gmc.py audit --docs --repo $repo
 python -B tools/gmc-forge/gmc.py perf --trace <exact-live-input.csv> --expected-sha <source-commit>
+python -B tools/gmc-forge/gmc.py perf --physical-log <exact-wpf.log> --physical-mode chaos-27001 --expected-sha <source-commit> --exit-code <observed-exit> --physical-proof <exact-run-evidence.json>
 ```
 
 В MCP `todo_queue` (`workspace`, `scope=product|forge`, `mode=development|acceptance`, необязательные `group`, `requested_family`) показывает кандидатов из четырёх канонических продуктовых таблиц без загрузки индекса. `scope=forge` — только ID/статус/приоритет активной очереди Forge, без product group/family/acceptance. Общая сводка — ID/статус/приоритет, одна группа — задача и остаток. MCP `todo_card` (`workspace`, `task_id`) возвращает точную запись TODO и остаток без Roslyn; `context_pack` нужен для семантического маршрута. Сверять claims и критерии, не запускать автоматически.

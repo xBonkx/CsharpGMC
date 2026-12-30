@@ -132,3 +132,14 @@ rows, original39/meta exact. Consumed B/C are never eligible for new plans.
 only; no live admission is installed. Actual D uses the previously reviewed
 fixed one-shot wrapper with exact manifest/build/preflight and fresh native
 gate. Do not equate synthetic backend results with actual WPF or SQL.
+
+### Natural physical-input diagnostic (`natural-doc27-diagnostic`)
+
+F is one independently reviewed local copy, document 27 / owner 2 / company 2,
+2323 physical positions and 154 systems. It is not a strict 2500-row test.
+The planner binds the baseline hash-only field evidence, exact fresh J0 and
+three source hashes; one fixed diagnostic role uses `--runtime-input-burst-check`,
+`GMC_INPUT_PHYSICAL_MIXED=1`, `GMC_INPUT_PHYSICAL_CHAOS_SEED=27001`.
+The separate harmless launcher preflight and exclusive attempt marker remain
+mandatory. Real routed WPF input logs and independent native postflight are
+required; a plan, partial execution or parser output is not acceptance.

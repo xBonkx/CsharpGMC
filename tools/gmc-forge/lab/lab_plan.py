@@ -24,6 +24,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import uuid
 from typing import Any, Sequence
 
@@ -35,6 +36,35 @@ TRIPLE_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3_NATURAL"
 FIVE_CASE = "natural-five-two-docs"
 FIVE_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_FIVE_NATURAL"
 NATURAL_CASES = (TWIN_CASE, TRIPLE_CASE, FIVE_CASE)
+DIAGNOSTIC_CASE = "natural-doc27-diagnostic"
+REVIEWED_CASES = (*NATURAL_CASES, DIAGNOSTIC_CASE)
+DIAGNOSTIC_DB = "GmcSmetaPilot_Test_Dot_ForgePerf2500_20261231F"
+DIAGNOSTIC_GUID = "3244988f-c542-44d5-9683-25e8d850d181"
+DIAGNOSTIC_SELECTOR = "GMC_INPUT_PHYSICAL_MIXED"
+DIAGNOSTIC_SEED_FLAG = "GMC_INPUT_PHYSICAL_CHAOS_SEED"
+DIAGNOSTIC_SEED = 27001
+DIAGNOSTIC_MODE = "--runtime-input-burst-check"
+DIAGNOSTIC_SCOPE = {"mode": DIAGNOSTIC_MODE, "physicalMixed": True, "strict2500": False,
+                    "chaosSeed": DIAGNOSTIC_SEED, "tabs": ["Estimate","Materials","Summary"],
+                    "numericQuota": 30, "textQuota": 6, "conditionalNotes": True}
+DIAGNOSTIC_REVIEWED = {
+    "deployment": "973a72cedcc94ea496b68f70da7b7d11",
+    "epoch": "d6d88896-5433-4c11-b1f0-252bba559d37",
+    "evidence": {
+        "approvedTarget": ("approved-target.json", "e73bd4f05b54eb528525eff0fce3b51bf4efacf2f00dee56f59b5de4d500e655"),
+        "restore": ("restore-proof.json", "2a213f64d3562c4b4e00c1951f82c4d263e924c7d0ee1153a94d49ae08db1e64"),
+        "nativeJ0": ("native-perf-doc27-installed-j0-proof.log", "e41ea51ae4bbd8e7c8b0cb707bf8e382e3cfa41c5f3573854367cbf8238e02e5"),
+        "officialStatus": ("runtime-evidence/installation-status.json", "ef02f8499df0d50f692391e383513edcf9448cbcd10852b6fd0e568984787b5e"),
+        "naturalBinding": ("natural-doc27-j0-binding.json", "8eaccc255b3a918ac108d0eebcdcb07a1e1a81d6dab835780368da5933329f9d"),
+        "baseline": ("native-perf-doc27-hash-baseline.json", "2aefa303767a53ade27a43ae7ebe588501f5a33c95f50496b79d474debd5fec7"),
+    },
+    "proof": ("native-perf-doc27-installed-j0-proof.sql", "7e37f6f3bc8fa6f55c9c3817f4b07dfea7cfe2e155530090b1630bda25ba4b7c"),
+    "bindingStatus": "INSTALLED_NATURAL_DOC27_DIAGNOSTIC_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED",
+    "nativeMarker": "FORGE_NATURAL_DOC27_DIAGNOSTIC_INSTALLED_J0_PASS|2323|154|39|0|1|1",
+}
+DIAGNOSTIC_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeInputBurstChecks.cs")
+PHYSICAL_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.cs")
+CHAOS_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.Chaos.cs")
 FIVE_DB = "GmcSmetaPilot_Test_Dot_ForgeFive_20261231E"
 FIVE_GUID = "70425361-98d5-4087-a4ae-e48ed9182816"
 FIVE_DOCUMENTS = [{"documentId": 20066, "positions": [57957, 57973, 58123]},
@@ -428,6 +458,37 @@ def _five_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str,
     need(len(re.findall(marker, main + "\n" + five)) == 1, "FRESH_REVIEWED_FIVE_SOURCE_PIN_REQUIRED")
 
 
+def _diagnostic_source_pin(repo: Path, runner_hash: str, physical_hash: str, chaos_hash: str) -> None:
+    checks = (
+        (DIAGNOSTIC_RUNNER, runner_hash, (
+            r'^\s*_=RuntimePhysicalInputChecks\.ReadChaosSeed\(\); // refuse conflicting selectors before SQL\s*$',
+            r'^\s*var deployment=Env\("GMC_COST_DEPLOYMENT"\); var epoch=Guid\.Parse\(Env\("GMC_COST_EPOCH"\)\); var document=int\.Parse\(Env\("GMC_COST_DOCUMENT"\)\);\s*$',
+            r'^\s*if\(physicalMixed\)return RuntimePhysicalInputChecks\.Run\(page,cs,lease\.Nonce,document\);\s*$',
+        )),
+        (PHYSICAL_RUNNER, physical_hash, (
+            r'^\s*var chaos=ReadChaosSeed\(\);\s*$',
+            r'^\s*bool strict=StrictBurst;\s*$',
+            r'^\s*bool mixed=strict\|\|Environment\.GetEnvironmentVariable\("GMC_INPUT_PHYSICAL_MIXED"\)=="1";\s*$',
+            r'^\s*ClaimChaos\(document,runSeed\);\s*$',
+            r'FORGE_PHYSICAL_CAMPAIGN_IDENTITY database_guid=\{fixtureId\} document=\{document\} pid=\{Environment\.ProcessId\}',
+            r'CHAOS_CAMPAIGN seed=\{runSeed\} document=\{document\} no_retry=True routed=True visible_only=\{visibleOnly\}',
+        )),
+        (CHAOS_RUNNER, chaos_hash, (
+            r'^\s*internal const string ChaosSeedFlag="GMC_INPUT_PHYSICAL_CHAOS_SEED";\s*$',
+            r'^\s*private static void ClaimChaos\(int document,int seed\)\s*$',
+            r'^\s*var dir=Path\.Combine\(Path\.GetTempPath\(\),"GmcSmeta-physical-chaos-consumed"\);\s*$',
+            r'^\s*using var stream=new FileStream\(Path\.Combine\(dir,\$"\{db:N\}-\{epoch:N\}-\{document\}\.consumed"\),FileMode\.CreateNew,FileAccess\.Write,FileShare\.None\);\s*$',
+        )),
+    )
+    for path, digest, expressions in checks:
+        content = _read_metadata(repo / path, MAX_EVIDENCE, "RUNNER_SOURCE_MISSING")
+        need(hashlib.sha256(content).hexdigest() == digest, "RUNNER_SOURCE_SHA_MISMATCH")
+        _git(repo, "ls-files", "--error-unmatch", "--", path.as_posix())
+        body = content.decode("utf-8-sig")
+        for expression in expressions:
+            need(len(re.findall(expression, body, re.MULTILINE)) == 1, "FRESH_REVIEWED_DOC27_SOURCE_PIN_REQUIRED")
+
+
 def _json_evidence(path: Path) -> dict:
     data = json.loads(_read_metadata(path, MAX_METADATA, "EVIDENCE_FILE_MISSING").decode("utf-8-sig"),
                       object_pairs_hook=_unique_pairs)
@@ -443,8 +504,11 @@ def _natural_pins(case: str) -> dict:
     if case == TRIPLE_CASE:
         need(type(TRIPLE_REVIEWED) is dict, "TWIN_THREE_REVIEWED_PIN_REQUIRED")
         return TRIPLE_REVIEWED
-    need(case == FIVE_CASE and type(FIVE_REVIEWED) is dict, "FIVE_REVIEWED_PIN_REQUIRED")
-    return FIVE_REVIEWED
+    if case == FIVE_CASE:
+        need(type(FIVE_REVIEWED) is dict, "FIVE_REVIEWED_PIN_REQUIRED")
+        return FIVE_REVIEWED
+    need(case == DIAGNOSTIC_CASE and type(DIAGNOSTIC_REVIEWED) is dict, "DOC27_REVIEWED_PIN_REQUIRED")
+    return DIAGNOSTIC_REVIEWED
 
 
 def _twin_binding(root: Path, top: dict, refs: dict, case: str) -> None:
@@ -456,7 +520,8 @@ def _twin_binding(root: Path, top: dict, refs: dict, case: str) -> None:
          bound.get("Case") == case and bound.get("Identity") == identity and bound.get("Native") == native and
          bound.get("RuntimeStartupVerified") is False and bound.get("WpfAttempt") is False and
          bound.get("Accepted") is False and bound.get("ExecutionAllowed") is False and
-         bound.get("AuthoredFreshSqlExactMatch") is True and bound.get("NativeStructuralAbsenceGuardsPassed") is True and
+         (case == DIAGNOSTIC_CASE or bound.get("AuthoredFreshSqlExactMatch") is True) and
+         bound.get("NativeStructuralAbsenceGuardsPassed") is True and
          bound.get("CanonicalOriginalTables") == 39 and bound.get("RawMetaRevUnchanged") is True and
          bound.get("OriginalAuditCount") == 27657 and bound.get("OriginalAuditMax") == 117193,
          "TWIN_NATIVE_BINDING_MISMATCH")
@@ -470,6 +535,80 @@ def _twin_binding(root: Path, top: dict, refs: dict, case: str) -> None:
          "TWIN_NATIVE_EVIDENCE_MISMATCH")
     need(_digest(root / pins["proof"][0], MAX_EVIDENCE, "TWIN_NATIVE_SQL_PROOF_MISSING") == pins["proof"][1],
          "TWIN_NATIVE_EVIDENCE_MISMATCH")
+    if case == DIAGNOSTIC_CASE:
+        _diagnostic_binding_fields(root, bound, refs)
+    else:
+        _natural_owner_roots(bound, case)
+    official = _json_evidence(root / refs["officialStatus"]["file"])
+    need(official.get("Status") == "INSTALLED_NOT_FUNCTIONALLY_ACCEPTED" and official.get("Server") == identity["machine"] and
+         official.get("Database") == identity["database"] and guid(official.get("DatabaseGuid"), "DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
+         official.get("Deployment") == identity["deploymentId"] and guid(official.get("Epoch"), "EPOCH_REQUIRED") == identity["epoch"] and
+         official.get("OriginalValuesVerifiedBeforeCommit") is True and official.get("ContractVersion") == 1,
+         "TWIN_OFFICIAL_STATUS_MISMATCH")
+    restored = _json_evidence(root / refs["restore"]["file"])
+    need(restored.get("Database") == identity["database"] and guid(restored.get("DatabaseGuid"), "DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
+         sha(restored.get("BackupSha256"), SHA256, "BACKUP_SHA_REQUIRED") == TWIN_BACKUP_SHA and restored.get("RestoreExit") == 0 and
+         restored.get("UseReplace") is False, "TWIN_RESTORE_METADATA_MISMATCH")
+    native_log = root / refs["nativeJ0"]["file"]
+    entry = _read_metadata(native_log, MAX_EVIDENCE, "EVIDENCE_FILE_MISSING").decode("utf-8-sig").splitlines()
+    need(pins["nativeMarker"] in entry, "TWIN_NATIVE_J0_PROOF_REQUIRED")
+    stamp = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    need(stamp == native["observedAtUtc"], "TWIN_NATIVE_TIMESTAMP_MISMATCH")
+
+
+DIAGNOSTIC_OWNER = {"ObjectId":2,"CompanyId":2,"Kind":"kp","SmrMode":"systems","SmrAmount":0,"Vat":22,
+                    "Locked":0,"FormBytes":0,"AnnexBytes":0,"StageOf":None,"StageRest":0,"BaseContractId":None,
+                    "AgreementId":None,"ObjectArchived":0,"OwnerActs":0,"LinkedChildren":0,"MigrationLinks":0}
+DIAGNOSTIC_ELIGIBILITY = {"PhysicalRows":2323,"Systems":154,"TopSystems":154,"StageDerivedSystems":0,
+                          "RootRows":848,"IndependentRoots":566,"ConservativeNonworkIndependent":566,
+                          "MaterialSummaryCandidateLower":566,"CompleteNumericTextCandidates":565,
+                          "AbsentProcurement":1,"RetainedNullFact":565,"MultipleProcurementRows":0,
+                          "ShippedRows":0,"MovementRows":0,"ActRows":0,"Strict2500Eligible":False}
+DIAGNOSTIC_FEASIBILITY = {"OrdinaryEligible":20,"OrdinaryEligibleGe2500":0,"LargestOrdinaryRows":2323,
+                          "LinkedDoc13Rows":2698,"LinkedDoc13Children":5,"Strict2500Claim":False}
+DIAGNOSTIC_BASELINE_COUNTS = {"PositionRows":2323,"PositionFields":55752,"PositionColumns":24,
+    "FormulaShapes":2323,"FormulaKeys":0,"ProcurementRows":847,"ProcurementFields":14399,
+    "ProcurementColumns":17,"CatalogRows":5079,"PriceHistoryRows":10074,"JournalRows":0}
+DIAGNOSTIC_BASELINE_SQL = ("native-perf-doc27-hash-baseline.sql",
+                           "59fe75d6e676512b8bfaffa3e649d53916254859ed5d2a571f56d02de4e82262")
+DIAGNOSTIC_BASELINE_LOG = ("native-perf-doc27-hash-baseline.log",
+                           "996471f1d50a45d58bddc04534291d29ba41c9fac3e754d01e0656d069162abd")
+
+
+def _diagnostic_binding_fields(root: Path, bound: dict, refs: dict) -> None:
+    need(bound.get("Scope") == DIAGNOSTIC_SCOPE and bound.get("Owner") == DIAGNOSTIC_OWNER and
+         bound.get("NativeEligibility") == DIAGNOSTIC_ELIGIBILITY and
+         bound.get("Natural2500Feasibility") == DIAGNOSTIC_FEASIBILITY,
+         "DOC27_EXACT_DIAGNOSTIC_SCOPE_REQUIRED")
+    need(all(bound.get(f"PreviousIndependent{x}Consumed") is True for x in "ABCDE") and
+         bound.get("PriorFiveFailures") == [
+             {"DatabaseGuid": old[1], "Status": "CONSUMED_FAILED_J1_NOT_ACCEPTED", "JournalRows": 1,
+              "Accepted": False, "ReplayAllowed": False} for old in (CONSUMED_D, CONSUMED_E)],
+         "DOC27_PRIOR_FAILURES_REQUIRED")
+    name = refs["baseline"]["file"]
+    need(name == "native-perf-doc27-hash-baseline.json" and bound.get("BaselineFile") == name and
+         sha(bound.get("BaselineSha256"),SHA256,"DOC27_BASELINE_SHA_REQUIRED") == refs["baseline"]["sha256"].lower(),
+         "DOC27_BASELINE_MISMATCH")
+    baseline = _json_evidence(root / name)
+    identity = bound["Identity"]
+    need(baseline.get("Status") == "HASH_ONLY_BASELINE_COMPLETE_NOT_ACCEPTED" and baseline.get("AcceptanceEstablished") is False and
+         baseline.get("Database") == identity["database"] and guid(baseline.get("DatabaseGuid"),"DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
+         baseline.get("DeploymentId") == identity["deploymentId"] and guid(baseline.get("Epoch"),"EPOCH_REQUIRED") == identity["epoch"] and
+         (baseline.get("DocumentId"),baseline.get("OwnerId"),baseline.get("CompanyId")) == (27,2,2) and
+         baseline.get("Counts") == DIAGNOSTIC_BASELINE_COUNTS and baseline.get("ForeignPositionCount") == 18660 and
+         baseline.get("ForeignProcurementCount") == 2818 and baseline.get("OriginalAuditCount") == 27657 and
+         baseline.get("OriginalAuditMax") == 117193 and baseline.get("LogBytes") == 8116856,
+         "DOC27_BASELINE_MISMATCH")
+    for kind, expected in (("Sql",DIAGNOSTIC_BASELINE_SQL),("Log",DIAGNOSTIC_BASELINE_LOG)):
+        need((baseline.get(kind+"File"),sha(baseline.get(kind+"Sha256"),SHA256,"DOC27_BASELINE_SHA_REQUIRED")) == expected and
+             _digest(root / expected[0],MAX_EVIDENCE,"EVIDENCE_FILE_MISSING") == expected[1],
+             "DOC27_BASELINE_MISMATCH")
+    need((root / DIAGNOSTIC_BASELINE_LOG[0]).stat().st_size == baseline["LogBytes"] and
+         sha(bound.get("BaselineLogSha256"),SHA256,"DOC27_BASELINE_SHA_REQUIRED") == DIAGNOSTIC_BASELINE_LOG[1],
+         "DOC27_BASELINE_MISMATCH")
+
+
+def _natural_owner_roots(bound: dict, case: str) -> None:
     twin_owner = {"ObjectId": 10016, "CompanyId": 2, "SmrMode": "sum", "StageRest": 0,
                   "Locked": 0, "Form": "", "AnnexBytes": 0, "StageOf": None, "BaseContractId": None,
                   "AgreementId": None, "ObjectArchived": 0, "OwnerActs": 0}
@@ -517,22 +656,6 @@ def _twin_binding(root: Path, top: dict, refs: dict, case: str) -> None:
                  sha(actual.get("FormulaSha256"), SHA256, "FIVE_FORMULA_SHA_REQUIRED") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" and
                  actual.get("ExtraBytes") == count and sha(actual.get("ExtraSha256"), SHA256, "FIVE_EXTRA_SHA_REQUIRED") == extra_hash.lower(),
                  "FIVE_EXACT_NULL_ROOT_REQUIRED")
-    official = _json_evidence(root / refs["officialStatus"]["file"])
-    need(official.get("Status") == "INSTALLED_NOT_FUNCTIONALLY_ACCEPTED" and official.get("Server") == identity["machine"] and
-         official.get("Database") == identity["database"] and guid(official.get("DatabaseGuid"), "DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
-         official.get("Deployment") == identity["deploymentId"] and guid(official.get("Epoch"), "EPOCH_REQUIRED") == identity["epoch"] and
-         official.get("OriginalValuesVerifiedBeforeCommit") is True and official.get("ContractVersion") == 1,
-         "TWIN_OFFICIAL_STATUS_MISMATCH")
-    restored = _json_evidence(root / refs["restore"]["file"])
-    need(restored.get("Database") == identity["database"] and guid(restored.get("DatabaseGuid"), "DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
-         sha(restored.get("BackupSha256"), SHA256, "BACKUP_SHA_REQUIRED") == TWIN_BACKUP_SHA and restored.get("RestoreExit") == 0 and
-         restored.get("UseReplace") is False, "TWIN_RESTORE_METADATA_MISMATCH")
-    native_log = root / refs["nativeJ0"]["file"]
-    entry = _read_metadata(native_log, MAX_EVIDENCE, "EVIDENCE_FILE_MISSING").decode("utf-8-sig").splitlines()
-    need(pins["nativeMarker"] in entry, "TWIN_NATIVE_J0_PROOF_REQUIRED")
-    stamp = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    need(stamp == native["observedAtUtc"], "TWIN_NATIVE_TIMESTAMP_MISMATCH")
-
 
 def _reviewed_build_log(repo: Path, file: Path) -> None:
     # Existing compact-output parser already recognizes complete terminal build
@@ -551,22 +674,24 @@ def _reviewed_build_log(repo: Path, file: Path) -> None:
 
 def _artifacts(root: Path, evidence: Any, case: str) -> dict:
     keys = {"approvedTarget", "restore", "nativeJ0", "officialStatus", "build"}
-    if case in NATURAL_CASES:
+    if case in REVIEWED_CASES:
         keys.add("naturalBinding")
+    if case == DIAGNOSTIC_CASE:
+        keys.add("baseline")
     records = fields(evidence, keys, "EVIDENCE_REQUIRED")
     seen: set[str] = set()
     for kind, raw in records.items():
         ref = fields(raw, {"file", "sha256"}, "EVIDENCE_REQUIRED")
         name = ref["file"]
         # Only the official installer status has this single reviewed nested path.
-        allowed_status = case in NATURAL_CASES and kind == "officialStatus" and name == "runtime-evidence/installation-status.json"
+        allowed_status = case in REVIEWED_CASES and kind == "officialStatus" and name == "runtime-evidence/installation-status.json"
         need(isinstance(name, str) and (allowed_status or SAFE_FILE.fullmatch(name) is not None) and ".." not in name, "EVIDENCE_PATH_UNSAFE")
         need(name.lower() not in seen and name != MANIFEST and not name.lower().endswith("attempt.json"), "EVIDENCE_FILE_REUSE")
         if kind == "approvedTarget":
             need(name == "approved-target.json", "APPROVED_TARGET_REQUIRED")
         seen.add(name.lower())
         expected = sha(ref["sha256"], SHA256, "EVIDENCE_SHA_REQUIRED")
-        if case in NATURAL_CASES and kind != "build":
+        if case in REVIEWED_CASES and kind != "build":
             need((name, expected) == _natural_pins(case)["evidence"].get(kind), "TWIN_REVIEWED_EVIDENCE_PIN_MISMATCH")
         need(_digest(root / name, MAX_EVIDENCE, "EVIDENCE_FILE_MISSING") == expected, "EVIDENCE_SHA_MISMATCH")
     return records
@@ -595,6 +720,10 @@ def _freshness(root: Path, run: Path, identity: dict, native: dict, case: str) -
     for prefix in prefixes:
         barrier = Path.home() / "GMC_S01_Dot_20261225" / (prefix + uuid.UUID(identity["databaseGuid"]).hex)
         need(not barrier.exists() and not barrier.is_symlink(), "NATIVE_ROLE_BARRIER_EXISTS")
+    if case == DIAGNOSTIC_CASE:
+        marker = Path(tempfile.gettempdir()) / "GmcSmeta-physical-chaos-consumed" / (
+            f'{uuid.UUID(identity["databaseGuid"]).hex}-{uuid.UUID(identity["epoch"]).hex}-27.consumed')
+        need(not marker.exists() and not marker.is_symlink(), "DOC27_NATIVE_CHAOS_CLAIM_EXISTS")
     stamp = native["observedAtUtc"]
     need(isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp) is not None, "FRESH_J0_TIMESTAMP_REQUIRED")
     try:
@@ -606,7 +735,7 @@ def _freshness(root: Path, run: Path, identity: dict, native: dict, case: str) -
 
 
 def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> str:
-    need(case in (CASE, *NATURAL_CASES), "UNKNOWN_CASE")
+    need(case in (CASE, *REVIEWED_CASES), "UNKNOWN_CASE")
     repo = _no_reparse(repo)
     manifest = _file(manifest, MAX_METADATA, "MANIFEST_MISSING")
     need(manifest.name == MANIFEST, "METADATA_ONLY_MANIFEST_REQUIRED")
@@ -619,7 +748,7 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     approval = fields(top["approval"], {"reviewed", "freshDisposableCopy"}, "APPROVAL_REQUIRED")
     need(approval["reviewed"] is True and approval["freshDisposableCopy"] is True, "APPROVED_FRESH_COPY_REQUIRED")
     identity_keys = {"machine", "transport", "integratedWindows", "database", "databaseGuid", "deploymentId", "epoch"}
-    identity_keys |= {"documents"} if case == FIVE_CASE else {"documentId", "positions"}
+    identity_keys |= {"documents"} if case == FIVE_CASE else {"documentId", "ownerId", "companyId"} if case == DIAGNOSTIC_CASE else {"documentId", "positions"}
     identity = fields(top["identity"], identity_keys, "IDENTITY_REQUIRED")
     need(identity["machine"] == socket.gethostname() and identity["transport"] in ("localhost", "tcp:localhost,1433") and identity["integratedWindows"] is True, "LOCAL_WINDOWS_IDENTITY_REQUIRED")
     db = identity["database"]
@@ -639,6 +768,12 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
          "CONSUMED_NATURAL_D_FIXTURE")
     need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), CONSUMED_E)),
          "CONSUMED_NATURAL_E_FIXTURE")
+    if case == DIAGNOSTIC_CASE:
+        need(db == DIAGNOSTIC_DB and identity["databaseGuid"] == DIAGNOSTIC_GUID, "DOC27_EXACT_FIXTURE_REQUIRED")
+        pins = _natural_pins(case)
+        need(deployment == pins["deployment"] and identity["epoch"] == pins["epoch"], "DOC27_EXACT_FIXTURE_REQUIRED")
+    else:
+        need(db != DIAGNOSTIC_DB and identity["databaseGuid"] != DIAGNOSTIC_GUID, "DOC27_FIXTURE_MODE_MISMATCH")
     if case == FIVE_CASE:
         need(db == FIVE_DB and identity["databaseGuid"] == FIVE_GUID, "FIVE_EXACT_FIXTURE_REQUIRED")
         pins = _natural_pins(case)
@@ -654,7 +789,7 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     document, positions, rows = (20066, [57957, 57973], 1248) if case in NATURAL_CASES else (30072, [71128, 71130], 47)
     if case == TRIPLE_CASE:
         positions.append(58123)
-    if case in NATURAL_CASES:
+    if case in REVIEWED_CASES:
         need(identity["transport"] == "localhost", "LOCAL_WINDOWS_IDENTITY_REQUIRED")
     if case == FIVE_CASE:
         docs = identity["documents"]
@@ -663,6 +798,9 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
             fields(actual, {"documentId", "positions"}, "FIVE_EXACT_DOCUMENTS_REQUIRED")
             need(type(actual["documentId"]) is int and type(actual["positions"]) is list and
                  all(type(x) is int for x in actual["positions"]) and actual == expected, "FIVE_EXACT_DOCUMENTS_REQUIRED")
+    elif case == DIAGNOSTIC_CASE:
+        need(all(type(identity[k]) is int for k in ("documentId","ownerId","companyId")) and
+             (identity["documentId"],identity["ownerId"],identity["companyId"]) == (27,2,2), "DOC27_EXACT_OWNER_REQUIRED")
     else:
         need(type(identity["documentId"]) is int and identity["documentId"] == document and type(identity["positions"]) is list and all(type(x) is int for x in identity["positions"]) and identity["positions"] == positions, "EXACT_SCENARIO_POSITIONS_REQUIRED")
     restore = fields(top["restore"], {"newDatabase", "withReplace", "sourceBackupSha256", "headerOnly", "verifyOnlyWithChecksum"}, "RESTORE_PROOF_REQUIRED")
@@ -670,11 +808,16 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     sha(restore["sourceBackupSha256"], SHA256, "BACKUP_SHA_REQUIRED")
     native_keys = {"verifiedIdentity", "journalCount", "originalEqual", "runtimeReady", "observedAtUtc"}
     native_keys.add("rowCounts" if case == FIVE_CASE else "rowCount")
+    if case == DIAGNOSTIC_CASE:
+        native_keys.add("systemCount")
     native = fields(top["native"], native_keys, "NATIVE_J0_PROOF_REQUIRED")
     need(native["verifiedIdentity"] is True and type(native["journalCount"]) is int and native["journalCount"] == 0 and native["originalEqual"] is True and native["runtimeReady"] is True, "NATIVE_J0_PROOF_REQUIRED")
     if case == FIVE_CASE:
         counts = fields(native["rowCounts"], {"20066", "37"}, "FIVE_EXACT_ROW_COUNTS_REQUIRED")
         need(all(type(v) is int for v in counts.values()) and counts == {"20066":1248,"37":616}, "FIVE_EXACT_ROW_COUNTS_REQUIRED")
+    elif case == DIAGNOSTIC_CASE:
+        need(type(native["rowCount"]) is int and type(native["systemCount"]) is int and
+             native["rowCount"] == 2323 and native["systemCount"] == 154, "DOC27_EXACT_NATIVE_SHAPE_REQUIRED")
     else:
         need(type(native["rowCount"]) is int and native["rowCount"] == rows, "NATIVE_J0_PROOF_REQUIRED")
     _freshness(root, run, identity, native, case)
@@ -685,12 +828,20 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
         keys.add("tripleRunnerSha256")
     if case == FIVE_CASE:
         keys.update({"fiveRunnerSha256", "companyRunnerSha256"})
+    if case == DIAGNOSTIC_CASE:
+        keys.update({"physicalRunnerSha256", "chaosRunnerSha256", "exitCode"})
     build = fields(top["build"], keys, "BUILD_PROOF_REQUIRED")
     refs = _artifacts(root, top["evidence"], case)
     commit = sha(build["repoSha"], SHA1, "BUILD_SOURCE_SHA_REQUIRED")
     _repo_pin(repo, commit)
     main_hash = sha(build["runnerSha256"], SHA256, "RUNNER_SHA_REQUIRED")
-    if case in NATURAL_CASES:
+    if case == DIAGNOSTIC_CASE:
+        _twin_binding(root, top, refs, case)
+        _diagnostic_source_pin(repo, main_hash, sha(build["physicalRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"),
+                               sha(build["chaosRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"))
+        need(type(build["exitCode"]) is int and build["exitCode"] == 0, "BUILD_LOG_NOT_VERIFIED")
+        _reviewed_build_log(repo, root / refs["build"]["file"])
+    elif case in NATURAL_CASES:
         _twin_binding(root, top, refs, case)
         twin_hash = sha(build["twinRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED")
         approved_hash = refs["approvedTarget"]["sha256"].lower()
@@ -726,6 +877,7 @@ def plan(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str)
     except (OSError, ValueError, UnicodeError, TypeError, RecursionError, KeyError):
         return {**out, "reason": "INVALID_OR_UNREADABLE_METADATA"}
     roles = ("a", "b")
+    mode = MODE
     row_evidence = {"rowCount": 47}
     terminal = "both exit 0 plus distinct PASS WPF_PEER local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4"
     native = "independent terminal J4 exactly two receipts per session, native pair restored"
@@ -749,7 +901,20 @@ def plan(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str)
         terminal = "all five exit 0 and distinct FORGE_NATURAL_FIVE global role/session markers, exact_native_roots=True both_owners=True own2_each=True J10=True independent_full_native_postflight_required=True"
         native = "independent terminal J10, audit10 and exactly two receipts per five distinct sessions; both document owners and all five native roots restored"
     mapped = {r[0]: {"documentId":r[1], "ownerId":r[2], "positionId":r[3], "field":r[4]} for r in FIVE_ROLES} if case == FIVE_CASE else {}
-    return {**out, "status": "READY_FOR_REVIEW", "case": case, "mode": MODE, "repoSha": source,
+    if case == DIAGNOSTIC_CASE:
+        mode = DIAGNOSTIC_MODE
+        roles = ("diagnostic",)
+        mapped = {"diagnostic":{"documentId":27,"ownerId":2,"companyId":2}}
+        row_evidence = {"rowCount":2323,"systemCount":154,"strict2500":False,"diagnosticOnly":True}
+        out.update(selector=DIAGNOSTIC_SELECTOR, selectorValue="1", chaosSeedFlag=DIAGNOSTIC_SEED_FLAG,
+                   chaosSeed=DIAGNOSTIC_SEED, diagnosticScope=DIAGNOSTIC_SCOPE,
+                   launcherPreflightRequired=True,
+                   launcherPreflightStatus="SEPARATE_EXACT_MANIFEST_AND_EXE_PREFLIGHT_REQUIRED_BEFORE_ANY_ATTEMPT")
+        terminal = "one independent diagnostic process, exact FORGE_PHYSICAL_CAMPAIGN_IDENTITY and native routed CHAOS_CAMPAIGN seed=27001 document=27; retain complete or failed physical input results"
+        native = "independent terminal doc27/native receipt and unchanged foreign/old baseline evidence; no unknown COMMIT replay"
+        extra += ["actual harmless launcher preflight PASS with this exact metadata manifest and App.Checks apphost SHA before any attempt",
+                  "no strict 2500, no synthetic added rows, no other physical or chaos flags; performance/acceptance not established"]
+    return {**out, "status": "READY_FOR_REVIEW", "case": case, "mode": mode, "repoSha": source,
             "roles": [{"role": role, "process": "independent-WPF", "log": f"role-{role}.log",
                        **({"claim": f"{role}-claimed", "profile": f"profile-{role}"} if case in NATURAL_CASES else {}),
                        **mapped.get(role,{})} for role in roles],
