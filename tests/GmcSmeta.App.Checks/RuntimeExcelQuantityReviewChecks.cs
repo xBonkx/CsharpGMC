@@ -305,7 +305,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
         var exact=edits.Where(e=>e.Id==1001).ToArray();var filename=exact.Where(e=>e.Visible).ToArray();
         return filename.Length==1?filename[0].Handle:exact.Length==1?exact[0].Handle:0;
     }
-    private static bool ChooseFile(uint thread,Window owner,string path,HashSet<string> reported)
+    private static bool ChooseFile(uint thread,Window owner,string path,HashSet<string> reported,string pickerTitle=PickerTitle,bool exactTitle=false)
     {
         nint ownerHandle=new WindowInteropHelper(owner).Handle;
         var candidates=new List<(nint Dialog,nint Input)>();
@@ -316,14 +316,14 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             // Report only handles/class/title and control IDs, never any
             // filename input, unrelated window contents or another process.
             string ids="not-a-file-dialog";nint input=0;
-            if(cls=="#32770"||title==PickerTitle)input=FileNameInput(window,cls=="#32770"&&title==PickerTitle&&owned&&sameThread,out ids);
+            if(cls=="#32770"||title==pickerTitle)input=FileNameInput(window,cls=="#32770"&&title==pickerTitle&&owned&&sameThread,out ids);
             string diagnostic=$"EXCEL_QTY_PICKER_WINDOW hwnd={window} owner_hwnd={ownerHandle} actual_owner={GetWindow(window,4)} owned={owned} same_thread={sameThread} class={cls} title=«{title}» edit_ids={ids}";
             if(reported.Add(diagnostic))Console.WriteLine(diagnostic);
             // Exact visible own-process file edit while SpecificationUpdate
             // is actually opening; existing file-dialog check proves ID1001.
             // If shell changed the caption/owner, the same STA is sufficient;
             // if shell uses another STA, require exact title or owner chain.
-            if(input!=0&&(sameThread||owned||title==PickerTitle))candidates.Add((window,input));
+            if(input!=0&&(sameThread||owned||title==pickerTitle)&&(!exactTitle||cls=="#32770"&&title==pickerTitle&&owned&&sameThread))candidates.Add((window,input));
         }
         Need(candidates.Count<=1,"ambiguous owned filename controls; no selection submitted");
         if(candidates.Count==0)return false;
@@ -335,7 +335,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     private static bool Approve(uint thread,Window owner,string? mixedDescription,Action? beforeYes=null)=>ApproveText(thread,owner,ConfirmTitle,text=>mixedDescription is null?
         text.Contains("Записать новые объёмы для 1 строк",StringComparison.Ordinal):
         text.Contains("Добавить "+mixedDescription,StringComparison.Ordinal)&&text.Contains("Одновременно записать новые объёмы для 1 проверенных строк",StringComparison.Ordinal),beforeYes);
-    private static bool ApproveText(uint thread,Window owner,string title,Func<string,bool> expected,Action? beforeYes=null)
+    private static bool ApproveText(uint thread,Window owner,string title,Func<string,bool> expected,Action? beforeYes=null,bool approve=true)
     {
         var themed=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,owner)&&w.Title==title);
         if(themed is not null)
@@ -343,15 +343,15 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             string text=string.Join("\n",Visuals<TextBlock>(themed).Select(t=>t.Text));var buttons=Visuals<Button>(themed).ToArray();
             bool safe=expected(text)&&buttons.SingleOrDefault(b=>b.IsDefault)?.Content?.ToString()=="Нет";
             if(!safe){Click(buttons.Single(b=>Equals(b.Content,"Нет")));throw new InvalidOperationException("Exact single-row warning must default No");}
-            beforeYes?.Invoke();
-            Click(buttons.Single(b=>Equals(b.Content,"Да")));return true;
+            if(approve)beforeYes?.Invoke();
+            Click(buttons.Single(b=>Equals(b.Content,approve?"Да":"Нет")));return true;
         }
         return NativeDialog(thread,owner,title,window=>
         {
             var content=new StringBuilder();EnumChildWindows(window,(control,_)=>{var t=new StringBuilder(8192);GetWindowText(control,t,t.Capacity);content.AppendLine(t.ToString());return true;},0);
             Need(expected(content.ToString())&&(SendMessage(window,0x400,0,0).ToInt64()&0xffff)==7,"exact single-row warning must default No");
-            beforeYes?.Invoke();
-            return EndDialog(window,6);
+            if(approve)beforeYes?.Invoke();
+            return EndDialog(window,approve?6:7);
         });
     }
     private static string? ActualPostApprovalWarning(uint thread,Window owner)
