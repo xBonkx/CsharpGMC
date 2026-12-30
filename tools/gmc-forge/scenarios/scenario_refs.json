@@ -448,6 +448,110 @@
         "passMarker": "**A2075 / P2.6 R34.01** - PASS"
       },
       "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2064.letter-draft-main",
+      "aliases": [
+        "A2064"
+      ],
+      "contextId": "07.3",
+      "feature": "Letter draft: active MAIN create, cancel, reopen and subject save; signed MAIN refusal",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "сохранение темы и отказ для подписанного MAIN приняты [A2064]"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/MainWindow.ObjectLetterHeaders.cs",
+          "signature": "private void OpenScopedDocumentLetterHeaders(DocRow doc)"
+        },
+        {
+          "path": "src/GmcSmeta.App/MainWindow.LetterDraftCreate.cs",
+          "signature": "private async Task<(SqlServerLetters.DraftBasis? Draft,string Message)> CreateScopedLetterAsync("
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerLetters.DraftCreate.cs",
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerLetters.cs",
+          "signature": "private static long WriteLetterAndHistory(SqlConnection conn,SqlTransaction tx,LetterDocument document,"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeGuidLetterCreateUiChecks.cs",
+        "signature": "internal static int Run()"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-guid-letter-create-ui-check\"])",
+        "flag": "--runtime-guid-letter-create-ui-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2064\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2064",
+        "passMarker": "**A2064 / 07.3** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2070.letter-draft-empty-dop",
+      "aliases": [
+        "A2070"
+      ],
+      "contextId": "07.3",
+      "feature": "Letter draft: exact typed empty DOP setup, create, reopen and subject save; signed MAIN refusal",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "exact typed setup + реальный редактор приняты [A2070]"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/MainWindow.ObjectLetterHeaders.cs",
+          "signature": "private void OpenScopedDocumentLetterHeaders(DocRow doc)"
+        },
+        {
+          "path": "src/GmcSmeta.App/MainWindow.LetterDraftCreate.cs",
+          "signature": "private async Task<(SqlServerLetters.DraftBasis? Draft,string Message)> CreateScopedLetterAsync("
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerLetters.DraftCreate.cs",
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerLetters.cs",
+          "signature": "private static long WriteLetterAndHistory(SqlConnection conn,SqlTransaction tx,LetterDocument document,"
+        },
+        {
+          "path": "tests/GmcSmeta.App.Checks/RuntimeGuidDopLetterFixtureChecks.cs",
+          "signature": "internal static int Prepare()"
+        },
+        {
+          "path": "tests/GmcSmeta.App.Checks/RuntimeGuidDopLetterFixtureChecks.cs",
+          "signature": "internal static Letter.Scenario LoadScenario(string cs)"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeGuidLetterCreateUiChecks.cs",
+        "signature": "internal static int Run()"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-guid-letter-create-ui-check\"])",
+        "flag": "--runtime-guid-letter-create-ui-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2070\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2070",
+        "passMarker": "**A2070 / 07.3 blank DOP** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
     }
   ]
 }

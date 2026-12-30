@@ -10,10 +10,13 @@ from pathlib import Path
 import re
 import sys
 
-SECTIONS = {
-    "Визуальный паритет", "Быстродействие", "Контекстные меню",
-    "Функциональные дефекты",
+SECTION_SOURCES = {
+    "Визуальный паритет": "UI_VISUAL_TODO_20261124.md",
+    "Быстродействие": "PERFORMANCE_TODO_20261124.md",
+    "Контекстные меню": "CONTEXT_MENU_TODO_20261124.md",
+    "Функциональные дефекты": "FUNCTIONAL_BUG_TODO_20261124.md",
 }
+SECTIONS = set(SECTION_SOURCES)
 CLOSED = {"DONE", "N/A", "DUPLICATE"}
 STATES = CLOSED | {
     "CODE READY", "PARTIAL", "BLOCKED", "NOT STARTED", "IN PROGRESS", "UNVERIFIED",
@@ -27,8 +30,9 @@ PACK_ID = re.compile(r"\[(" + ID + r")\]\([^\n)]*MASTER_TODO\.md(?:#L\d+)?\)")
 GROUP = re.compile(r"^### (\d+)\. (.*?) \(\d+\)$")
 
 
-def read_master(source):
+def _read_master(source):
     rows = {}
+    sections = {name: {} for name in SECTION_SOURCES}
     seen = set()
     section = ""
     for line in source.splitlines():
@@ -48,9 +52,14 @@ def read_master(source):
         if task in rows:
             raise ValueError(f"{task}: повтор в MASTER")
         rows[task] = (fields[1], fields[3], fields[2], fields[5].strip() if len(fields) > 5 else "")
+        sections[section][task] = rows[task]
     if seen != SECTIONS or not rows:
         raise ValueError("Не найдены все четыре основных раздела MASTER")
-    return rows
+    return rows,sections
+
+
+def read_master(source):
+    return _read_master(source)[0]
 
 
 def read_groups(source):
@@ -86,11 +95,39 @@ def family(task):
     return re.sub(r"-?(?:\d+|[A-Z]\d+)$", "", task)
 
 
+def queue_membership(rows, groups):
+    """One authority for active MASTER IDs and their acceptance-group membership."""
+    active = {task: data for task, data in rows.items() if data[1] not in CLOSED}
+    mapped = {task for _, ids in groups.values() for task in ids}
+    return active,mapped
+
+
+def audit_queue_coverage(master, execution, limit=12):
+    """Exact membership review, independent of status mirrors or historical proof."""
+    if type(limit) is not int or not 1<=limit<=50:
+        raise ValueError("limit must be 1..50")
+    rows,groups=read_master(master),read_groups(execution)
+    active,mapped=queue_membership(rows,groups)
+    if any(len(task)>80 for task in rows.keys()|mapped):
+        raise ValueError("unsupported task identifier")
+    unmapped=sorted(active.keys()-mapped)
+    unknown=sorted(mapped-rows.keys())
+    closed=sorted((mapped&rows.keys())-active.keys())
+    cap=min(limit,12)
+    return {"status":"REVIEW_REQUIRED" if unmapped or unknown or closed else "COVERAGE_COMPLETE",
+            "counts":{"groups":len(groups),"open":len(active),"mappedOpen":len(active.keys()&mapped),
+                      "unmappedOpen":len(unmapped),"unknownGroupIds":len(unknown),"closedMapped":len(closed)},
+            "unmappedOpen":[{"id":task,"priority":active[task][0],"status":active[task][1]} for task in unmapped[:cap]],
+            "unknownGroupIds":unknown[:cap],"closedMapped":closed[:cap],
+            "truncated":any(len(items)>cap for items in (unmapped,unknown,closed)),
+            "executionAllowed":False,"currentPass":False,
+            "boundary":"Review exact membership only; no automatic regrouping, deletion, claim or acceptance."}
+
+
 def summarize(rows, groups, requested_family=None, *, mode="acceptance"):
     if mode not in MODES:
         raise ValueError("mode must be acceptance or development")
-    active = {task: data for task, data in rows.items() if data[1] not in CLOSED}
-    mapped = {task for _, ids in groups.values() for task in ids}
+    active,mapped=queue_membership(rows,groups)
     details = []
     for number, (name, ids) in groups.items():
         current = [task for task in ids if task in active]
@@ -113,19 +150,25 @@ def summarize(rows, groups, requested_family=None, *, mode="acceptance"):
                 for task in ready[:3]
             ],
         })
+    unmapped=sorted(active.keys()-mapped)
+    ungrouped=sorted((task for task in unmapped if active[task][1] in MODES[mode]
+                      and (requested_family is None or family(task)==requested_family)),
+                     key=lambda task:(PRIORITY[active[task][0]],task))
     return {
         "mode":mode, "open": len(active), "counts": dict(Counter(data[1] for data in active.values())),
-        "groups": details, "unmapped": sorted(active.keys() - mapped),
+        "groups": details, "unmapped": unmapped,
         "unknown": sorted(mapped - rows.keys()),
+        "unmappedCandidateCount":len(ungrouped),
+        "unmappedCandidates":[{"id":task,"priority":active[task][0],"status":active[task][1]} for task in ungrouped[:3]],
+        "unmappedCandidatesTruncated":len(ungrouped)>3,
     }
 
 
 def audit_master_totals(source):
     """Compare only explicit, uniquely identified aggregate mirrors with canonical rows."""
-    rows=read_master(source)
+    rows,sections=_read_master(source)
     active={task:data for task,data in rows.items() if data[1] not in CLOSED}
     states=Counter(data[1] for data in rows.values())
-    priorities=Counter(data[0] for data in active.values())
     lines=source.splitlines()
     result={"checked":0,"absent":0,"unverified":0,"issues":[]}
     def compare(line,field,declared,observed):
@@ -143,29 +186,47 @@ def audit_master_totals(source):
         result["absent" if not matches else "unverified"]+=1
     def cells(line):
         return [v.strip() for v in line.strip("|").split("|")] if line.startswith("|") and line.endswith("|") else []
-    def aggregate(header,expected,name):
+    def aggregate(header,total_expected,name,section_expected):
         starts=[i for i,l in enumerate(lines) if cells(l)==header]
         if len(starts)!=1:
             result["absent" if not starts else "unverified"]+=1
             return
-        total=[]
+        expected={"**Всего**":(name,total_expected),**section_expected}
+        matched={label:[] for label in expected}
         for i in range(starts[0]+1,len(lines)):
             row=cells(lines[i])
             if not row:
                 break
-            if row[0]=="**Всего**":
-                total.append((i+1,row))
-        if (len(total)!=1 or len(total[0][1])!=len(header) or
-                not all(re.fullmatch(r"\d+",v) for v in total[0][1][1:])):
-            result["unverified"]+=1
-            return
-        line,row=total[0]
-        for field,reported,observed in zip(header[1:],map(int,row[1:]),expected):
-            compare(line,name+"."+field,reported,observed)
+            if row[0] in matched:
+                matched[row[0]].append((i+1,row))
+        for label,(field_prefix,values) in expected.items():
+            candidates=matched[label]
+            # Missing optional section rows are not assertions. An ambiguous
+            # or malformed exact row must never be treated as verified.
+            if not candidates and label!="**Всего**":
+                result["absent"]+=1
+                continue
+            if (len(candidates)!=1 or len(candidates[0][1])!=len(header) or
+                    not all(re.fullmatch(r"\d+",v) for v in candidates[0][1][1:])):
+                result["unverified"]+=1
+                continue
+            line,row=candidates[0]
+            for field,reported,observed in zip(header[1:],map(int,row[1:]),values):
+                compare(line,field_prefix+"."+field,reported,observed)
     states_order=["UNVERIFIED","PARTIAL","CODE READY","DONE","NOT STARTED","BLOCKED","IN PROGRESS","DUPLICATE","N/A"]
-    aggregate(["Источник","Всего",*states_order],[len(rows),*(states[s] for s in states_order)],"status_total")
+    def status_counts(section_rows):
+        counts=Counter(data[1] for data in section_rows.values())
+        return [len(section_rows),*(counts[state] for state in states_order)]
+    def priority_counts(section_rows):
+        counts=Counter(data[0] for data in section_rows.values() if data[1] not in CLOSED)
+        return [counts["P0"],counts["P1"],counts["P2"],sum(counts.values())]
+    aggregate(["Источник","Всего",*states_order],status_counts(rows),"status_total",{
+        f"[{file}]({file})":("status_section."+file,status_counts(sections[section]))
+        for section,file in SECTION_SOURCES.items()})
     aggregate(["Раздел","P0 открыто","P1 открыто","P2 открыто","Осталось"],
-              [priorities["P0"],priorities["P1"],priorities["P2"],len(active)],"priority_total")
+              priority_counts(rows),"priority_total",{
+                  section:("priority_section."+section,priority_counts(section_rows))
+                  for section,section_rows in sections.items()})
     return result
 
 
@@ -252,6 +313,9 @@ def main():
                 print(f"    {row['id']}: {row['title']}")
                 if row["remaining"] and row["remaining"] != "—":
                     print(f"      Остаток: {row['remaining']}")
+    if result["unmappedCandidates"]:
+        choices=", ".join(f"{row['id']} ({row['priority']}, {row['status']})" for row in result["unmappedCandidates"])
+        print(f"Кандидаты без группы (обзор, всего {result['unmappedCandidateCount']}): {choices}")
     for key, label in (("unmapped", "Без группы"), ("unknown", "Из группы отсутствуют в MASTER")):
         if result[key]:
             print(f"{label}: {', '.join(result[key])}")

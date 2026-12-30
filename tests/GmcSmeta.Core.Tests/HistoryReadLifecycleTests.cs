@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -64,13 +65,13 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("List(conn, null, limit, token)", snapshot);
         Assert.Contains("for (var attempt = 0; attempt < 2; attempt++)", snapshot);
         var before = snapshot.IndexOf("var before = Revision();", StringComparison.Ordinal);
-        var scope = snapshot.IndexOf("ContractScope(conn, id, token)", StringComparison.Ordinal);
-        var rows = snapshot.IndexOf("List(conn, id, limit, token)", StringComparison.Ordinal);
+        var projectionCall = snapshot.IndexOf("ReadDocumentProjection(conn, null, id, null, limit, token)", StringComparison.Ordinal);
         var after = snapshot.IndexOf("var after = Revision();", StringComparison.Ordinal);
         var guard = snapshot.IndexOf("!string.IsNullOrWhiteSpace(before) && before == after", StringComparison.Ordinal);
-        Assert.True(before >= 0 && before < scope && scope < rows && rows < after && after < guard);
-        Assert.Contains("scope is null", snapshot);
-        Assert.Contains("Array.Empty<HistoryEntry>()", snapshot);
+        Assert.True(before >= 0 && before < projectionCall && projectionCall < after && after < guard);
+        Assert.DoesNotContain("ContractScope(conn, id, token)", snapshot);
+        Assert.DoesNotContain("List(conn, id, limit, token)", snapshot);
+        Assert.Contains("return snapshot;", snapshot);
         Assert.Contains("throw new InvalidOperationException", snapshot);
         var owned = source[source.IndexOf("ReadOwnedSchema32OnWorker(string connectionString", StringComparison.Ordinal)..end];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
@@ -81,8 +82,10 @@ public sealed class HistoryReadLifecycleTests
         var projection = source[source.IndexOf("private static HistorySnapshot ReadDocumentProjection", StringComparison.Ordinal)..
             source.IndexOf("private static HistoryScope? ContractScope(SqlConnection", StringComparison.Ordinal)];
         Assert.Contains("AddListParameters(cmd, contractId, limit)", projection);
-        Assert.Contains("ScopeSql + \" AND c.object_id=@expectedObjectId; IF @@ROWCOUNT = 0 RETURN; \" + ListSql", projection);
-        Assert.Contains("cmd.Parameters.Add(\"@expectedObjectId\", SqlDbType.BigInt).Value = expectedObjectId;", projection);
+        Assert.Contains("expectedObjectId.HasValue ? \" AND c.object_id=@expectedObjectId\" : \"\"", projection);
+        Assert.Contains("ScopeSql + ownerFilter + \"; IF @@ROWCOUNT = 0 RETURN; \" + ListSql", projection);
+        Assert.Contains("if (expectedObjectId is long ownerId)", projection);
+        Assert.Contains("cmd.Parameters.Add(\"@expectedObjectId\", SqlDbType.BigInt).Value = ownerId;", projection);
         Assert.Contains("reader.Read() ? ReadScope(reader) : null", projection);
         Assert.Contains("entries = ReadEntries(reader, token)", projection);
         Assert.Contains("if (!reader.NextResult())", projection);
@@ -90,6 +93,79 @@ public sealed class HistoryReadLifecycleTests
         Assert.Equal(1, projection.Split("SqlReadCancellation.ExecuteReader", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("Revision(", owned);
         Assert.Equal(2, source.Split("conn, transaction) { CommandTimeout = 20 }").Length - 1);
+    }
+
+    private static DataTable Heading(bool exists)
+    {
+        var table = new DataTable();
+        for (var i = 0; i < 5; i++) table.Columns.Add("c" + i, typeof(string));
+        if (exists) table.Rows.Add("kp", "17", DBNull.Value, "Example", DBNull.Value);
+        return table;
+    }
+
+    private static DataTable Journal()
+    {
+        var table = new DataTable();
+        Type[] types = [typeof(long), typeof(DateTime), typeof(string), typeof(string),
+            typeof(long), typeof(string), typeof(string), typeof(long), typeof(long)];
+        for (var i = 0; i < types.Length; i++) table.Columns.Add("c" + i, types[i]);
+        return table;
+    }
+
+    [Fact]
+    public void BatchedProjectionPreservesReturnedOrderAndNulls()
+    {
+        using var heading = Heading(true);
+        using var journal = Journal();
+        var date = new DateTime(2026, 12, 31);
+        journal.Rows.Add(42L, date, "user", "position", 8L, "update", "text", 17L, 3L);
+        journal.Rows.Add(41L, DBNull.Value, DBNull.Value, "object", DBNull.Value,
+            "update", DBNull.Value, DBNull.Value, 3L);
+        using var reader = new DataTableReader([heading, journal]);
+        var result = SqlServerHistory.ReadDocumentProjectionRows(reader, CancellationToken.None);
+        Assert.NotNull(result.Scope);
+        Assert.Equal("", result.Scope!.ObjectName);
+        Assert.Contains("Example", result.Scope.Title);
+        Assert.Collection(result.Entries,
+            row => Assert.Equal(new SqlServerHistory.HistoryEntry(42, date, "user", "position", 8,
+                "update", "text", 17, 3), row),
+            row => Assert.Equal(new SqlServerHistory.HistoryEntry(41, null, "", "object", null,
+                "update", "", null, 3), row));
+    }
+
+    [Fact]
+    public void BatchedProjectionHandlesMissingHeadingAndEmptyJournal()
+    {
+        using var absent = Heading(false);
+        using var missingReader = absent.CreateDataReader();
+        var missing = SqlServerHistory.ReadDocumentProjectionRows(missingReader, CancellationToken.None);
+        Assert.Null(missing.Scope);
+        Assert.Empty(missing.Entries);
+        using var heading = Heading(true);
+        using var journal = Journal();
+        using var presentReader = new DataTableReader([heading, journal]);
+        var present = SqlServerHistory.ReadDocumentProjectionRows(presentReader, CancellationToken.None);
+        Assert.NotNull(present.Scope);
+        Assert.Empty(present.Entries);
+    }
+
+    [Fact]
+    public void BatchedProjectionFailsClosedForMalformedResultSetsAndCancelledReads()
+    {
+        using var heading = Heading(true);
+        using var absent = Heading(false);
+        using var journal = Journal();
+        using var extra = Journal();
+        using var missingJournal = heading.CreateDataReader();
+        Assert.Throws<InvalidDataException>(() => SqlServerHistory.ReadDocumentProjectionRows(missingJournal, CancellationToken.None));
+        using var leakedJournal = new DataTableReader([absent, journal]);
+        Assert.Throws<InvalidDataException>(() => SqlServerHistory.ReadDocumentProjectionRows(leakedJournal, CancellationToken.None));
+        using var excessive = new DataTableReader([heading, journal, extra]);
+        Assert.Throws<InvalidDataException>(() => SqlServerHistory.ReadDocumentProjectionRows(excessive, CancellationToken.None));
+        using var cancelled = new DataTableReader([heading, journal]);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => SqlServerHistory.ReadDocumentProjectionRows(cancelled, cancellation.Token));
     }
 
     [Fact]

@@ -3,13 +3,20 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import threading
 import time
+
+# Same child-only no-lazy-fetch policy as the other installed Forge readers.
+MCP=Path(__file__).resolve().parents[2]/"dev-index"/"mcp"
+sys.path.insert(0,str(MCP))
+try:
+    from index_store import local_git_environment
+finally:
+    sys.path.pop(0)
 
 REPO = "xBonkx/CsharpGMC"
 WORKFLOW = ".github/workflows/csharp-build.yml"
@@ -34,7 +41,7 @@ class Unknown(ValueError):
 
 def run(argv, *, limit=MAX_READ, timeout=30):
     """Read bounded stdout only, with stdin/stderr disabled. No shell, no logs printed."""
-    env=dict(os.environ,GIT_TERMINAL_PROMPT="0",GCM_INTERACTIVE="Never",GIT_OPTIONAL_LOCKS="0",
+    env=dict(local_git_environment(),GCM_INTERACTIVE="Never",
              GH_PROMPT_DISABLED="1",GH_NO_UPDATE_NOTIFIER="1",GH_PAGER="cat",GH_HOST="github.com")
     try:
         proc=subprocess.Popen(argv,shell=False,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
@@ -117,7 +124,10 @@ def diff_scope(repo,head,base):
         if rc!=0:
             out["reason"]="ANCESTRY_NOT_ESTABLISHED"
             return out
-        _,text=git(repo,"diff","--no-ext-diff","--no-textconv","--name-status","-z","--find-renames",base,head,"--")
+        # Only the path set is used for conservative CI classification. Rename
+        # similarity can lazily fetch missing blobs; delete/add preserves both
+        # paths without reading their content in a partial clone.
+        _,text=git(repo,"diff","--no-ext-diff","--no-textconv","--name-status","-z","--no-renames",base,head,"--")
         fields=text.split("\0")
         if fields[-1]!="":
             raise Unknown("INCOMPLETE_DIFF")

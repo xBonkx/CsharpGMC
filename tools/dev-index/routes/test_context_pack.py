@@ -229,6 +229,93 @@ class PackTest(unittest.TestCase):
         conflict=cp.todo_card(self.repo,"R34")
         self.assertEqual(conflict["task"],self.pack("R34")["task"])
 
+    def test_multiple_cards_share_exact_committed_snapshot(self):
+        ids=["PERF-014","R34","PERF-999","DEV-LONG-01"]
+        expected=[cp.todo_card(self.repo,key) for key in ids]
+        module=cp.installed_reference_catalog()
+        original_blob=module.Pinned.blob
+        original_dirty=module.Pinned.dirty
+        with patch.object(module.Pinned,"blob",autospec=True,side_effect=original_blob) as blob, \
+             patch.object(module.Pinned,"dirty",autospec=True,side_effect=original_dirty) as dirty, \
+             patch.object(cp,"task_context",side_effect=AssertionError("no graph route expected")):
+            batch=cp.todo_cards(self.repo,ids)
+            self.assertEqual(blob.call_count,len(cp.TODOS))
+            dirty.assert_called_once()
+        shared={key:batch[key] for key in batch["sharedFields"]}
+        self.assertEqual([dict(shared,**card) for card in batch["cards"]],expected)
+        self.assertEqual(batch["count"],4)
+        self.assertFalse(batch["executionAllowed"] or batch["currentPass"])
+        for bad in ([],["PERF-014","perf-014"],["not an ID"],[None],ids+ids):
+            with self.assertRaises(ValueError):
+                cp.todo_cards(self.repo,bad)
+        root=module.Pinned(self.repo)
+        original_git=root.git
+        def changed(repo,*args):
+            if args==("rev-parse","--verify","HEAD"):
+                return "0"*40
+            return original_git(repo,*args)
+        with patch.object(module,"Pinned",return_value=root), patch.object(root,"git",side_effect=changed):
+            with self.assertRaisesRegex(ValueError,"HEAD changed"):
+                cp.todo_cards(self.repo,ids)
+
+    def test_todo_cards_with_scenarios_share_pinned_snapshot(self):
+        module,catalog=self.reference_fixture()
+        first=dict(catalog["scenarios"][0],aliases=["A777"])
+        alternative=dict(first,variantId="R33.alternative",aliases=["A778"])
+        choices=module.validate_catalog({"schemaVersion":1,"scenarios":[first,alternative,catalog["scenarios"][1]]})
+        ids=["A777","R33","A404.retired","PERF-014"]
+        canonical=["R33","R33","R404","PERF-014"]
+        with patch.object(module,"load_catalog",return_value=choices), \
+             patch.object(cp,"task_context",side_effect=AssertionError("no graph route expected")):
+            cards=[cp.todo_card(self.repo,key) for key in canonical]
+            refs=[module.lookup_references(self.repo,key)["scenarioReferences"] for key in ids]
+            with patch.object(module,"Pinned",wraps=module.Pinned) as pinned:
+                batch=cp.todo_cards(self.repo,ids,scenarios=True)
+                pinned.assert_called_once()
+            shared={key:batch[key] for key in batch["sharedFields"]}
+            reconstructed=[dict(shared,**card) for card in batch["cards"]]
+            self.assertEqual(reconstructed,[cp.todo_card(self.repo,key,scenarios=True) for key in ids])
+            for i,card in enumerate(reconstructed):
+                self.assertEqual(card["scenarioReferences"],refs[i])
+                self.assertEqual(card["task"],cards[i]["task"])
+                self.assertEqual(card["records"],cards[i]["records"])
+                self.assertFalse(card["executionAllowed"] or card["currentPass"] or card["task"]["acceptanceVerified"])
+            self.assertEqual(reconstructed[0]["requestedTaskId"],"A777")
+            self.assertEqual(reconstructed[1]["scenarioReferences"]["status"],"VARIANTS_AVAILABLE")
+            self.assertNotIn("runnerFlag",reconstructed[1]["scenarioReferences"])
+            self.assertEqual(reconstructed[3]["scenarioReferences"]["status"],"UNKNOWN_SCENARIO")
+            self.assertTrue(cp.todo_card(self.repo,"R33",limit=1,scenarios=True)["truncated"])
+            for bad in (["A777","a777"],["not an ID"],["R33.nonexistent"]):
+                with self.assertRaises(ValueError):
+                    cp.todo_cards(self.repo,bad,scenarios=True)
+            with self.assertRaises(ValueError):
+                cp.todo_card(self.repo,"A777",scenarios="true")
+            with self.assertRaises(ValueError):
+                cp.todo_card(self.repo,"R33.alternative")
+
+    def test_todo_scenario_dirty_and_moving_head_remain_visible(self):
+        module,catalog=self.reference_fixture()
+        path=self.repo/"tests/GmcSmeta.App.Checks/Test.cs"
+        original=path.read_bytes()
+        try:
+            path.write_text("dirty test",encoding="utf-8")
+            with patch.object(module,"load_catalog",return_value=catalog):
+                card=cp.todo_card(self.repo,"A777",scenarios=True)
+            self.assertEqual(card["scenarioReferences"]["status"],"BLOCKED_SOURCE_REFERENCE")
+            self.assertFalse(card["executionAllowed"] or card["currentPass"])
+        finally:
+            path.write_bytes(original)
+        root=module.Pinned(self.repo)
+        original_git=root.git
+        def changed(repo,*args):
+            if args==("rev-parse","--verify","HEAD"):
+                return "0"*40
+            return original_git(repo,*args)
+        with patch.object(module,"load_catalog",return_value=catalog), \
+             patch.object(module,"Pinned",return_value=root), patch.object(root,"git",side_effect=changed):
+            with self.assertRaisesRegex(ValueError,"HEAD changed"):
+                cp.todo_card(self.repo,"A777",scenarios=True)
+
     def test_primary_task_gets_criterion_and_references_not_acceptance(self):
         r=self.pack("DEV-TEST-02")
         row=r["records"][0]

@@ -132,6 +132,48 @@ class AffectedTests(unittest.TestCase):
         self.assertNotIn(O, seen)  # same name alone is not a dependency
         self.assertFalse(cap)
 
+    def test_exact_changed_pointer_distinguishes_neighbouring_runner_and_task_lines(self):
+        self.write(TEST_FILE,"static int Run() => 1;\n")
+        self.catalog["scenarios"][0]["testReference"]["signature"]="static int Run() => 1;"
+        first=self.catalog["scenarios"][0]
+        second=dict(first,variantId="aaa.file-review",testReference={"path":RUNNER,"signature":first["runner"]["signature"]})
+        self.catalog["scenarios"].append(second)
+        self.write(RUNNER,'if (arg == "--fixture") return Check.Run();\n// unrelated runner change\n')
+        self.write(DOC,"fixture-anchor\nnew unrelated line\n")
+        self.commit("test declaration and unrelated neighbours")
+        self.graph()
+        result=self.analyze()
+        row,review=result["scenarioCandidates"]
+        self.assertEqual(row["variantId"],"fixture.save")
+        self.assertEqual(review["variantId"],"aaa.file-review")
+        self.assertTrue(review["directTestOrTaskChange"])
+        evidence={p["role"]:p for p in row["directPointerEvidence"]}
+        self.assertEqual(evidence["test"]["evidence"],"exact_changed_locator_line")
+        self.assertEqual(evidence["test"]["line"],1)
+        self.assertEqual(evidence["runner"]["evidence"],"changed_file_review")
+        self.assertEqual(evidence["task"]["evidence"],"changed_file_review")
+        self.assertTrue(row["directTestOrTaskChange"] and row["runnerResolved"])
+        self.assertFalse(result["safeToSkip"] or row["executionAllowed"] or row["currentPass"])
+        self.assertIn("full_release_regression",result["requiredChecks"])
+        # A stale registered declaration is not counted as an exact changed test.
+        self.catalog["scenarios"][0]["testReference"]["signature"]="static int Run() => 0;"
+        stale=next(r for r in self.analyze()["scenarioCandidates"] if r["variantId"]=="fixture.save")
+        self.assertFalse(stale["runnerResolved"])
+        self.assertEqual(stale["directPointerEvidence"][0]["evidence"],"unresolved_current_pointer")
+
+    def test_pointer_deletion_only_keeps_file_review(self):
+        self.write(RUNNER,'if (arg == "--fixture") return Check.Run();\n// removable\n')
+        self.commit("before deletion")
+        base=self.head()
+        self.write(RUNNER,'if (arg == "--fixture") return Check.Run();\n')
+        self.commit("delete neighbour")
+        self.graph()
+        row,=self.analyze(base=base)["scenarioCandidates"]
+        evidence,=row["directPointerEvidence"]
+        self.assertEqual(evidence["role"],"runner")
+        self.assertEqual(evidence["evidence"],"changed_file_review")
+        self.assertTrue(row["directTestOrTaskChange"])
+
     def test_existing_store_parity_and_local_git_scope(self):
         self.changed_core()
         baseline=self.analyze()
@@ -216,6 +258,40 @@ class AffectedTests(unittest.TestCase):
         self.commit("docs only")
         with self.assertRaises(ValueError):
             self.analyze()
+
+    def test_byte_budget_preserves_scenarios_then_projects(self):
+        changes = [{"file": str(i), "details": "x" * 400} for i in range(50)]
+        projects = [{"project": str(i), "details": "p" * 210} for i in range(35)]
+        scenarios = [{"variantId": str(i), "evidence": "e" * 2200} for i in range(10)]
+        result = module.cap_payload({"changes": changes, "projectCandidates": projects,
+                                     "scenarioCandidates": scenarios, "truncated": False,
+                                     "safeToSkip": False, "fullRegressionRequiredBeforeRelease": True}, 50)
+        self.assertEqual(result["scenarioCandidates"], scenarios)
+        self.assertEqual(result["projectCandidates"], projects)
+        self.assertLess(len(result["changes"]), len(changes))
+        self.assertEqual(result["changes"], changes[:len(result["changes"])])
+        for name, rows in (("changes", changes), ("projectCandidates", projects),
+                           ("scenarioCandidates", scenarios)):
+            self.assertEqual(result[name + "Total"], len(rows))
+        self.assertTrue(result["truncated"])
+        self.assertFalse(result["safeToSkip"])
+        self.assertTrue(result["fullRegressionRequiredBeforeRelease"])
+        self.assertLessEqual(len(module.compact(result).encode("utf-8")), module.LIMIT_BYTES)
+
+    def test_byte_budget_can_trim_scenarios_only_after_lower_priority(self):
+        scenarios = [{"variantId": str(i), "evidence": "e" * 16000} for i in range(4)]
+        result = module.cap_payload({"changes": [{"file": "a"}],
+                                     "projectCandidates": [{"project": "b"}],
+                                     "scenarioCandidates": scenarios, "truncated": False}, 50)
+        self.assertEqual(result["changes"], [])
+        self.assertEqual(result["projectCandidates"], [])
+        self.assertEqual(result["scenarioCandidates"], scenarios[:1])
+        self.assertEqual(result["scenarioCandidatesTotal"], 4)
+        self.assertEqual(result["changesTotal"], 1)
+        self.assertEqual(result["projectCandidatesTotal"], 1)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["fallback"], "broadened_review_required_output_or_graph_incomplete")
+        self.assertLessEqual(len(module.compact(result).encode("utf-8")), module.LIMIT_BYTES)
 
     def test_graph_budget_output_budget(self):
         self.changed_core()

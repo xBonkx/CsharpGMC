@@ -104,6 +104,26 @@ public sealed class ActMenuSourceTests
         Assert.DoesNotContain("Add(\"Открыть КС-2\"", tree);
     }
     [Fact]
+    public void AddExtraOwnsOneFlightAcrossModalAndAsyncPreparationUntilTerminalResult()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ActsEditorView.MoreCommands.cs"));
+        var start = code.IndexOf("private async void AddExtra_Click", StringComparison.Ordinal);
+        var core = code.IndexOf("private async Task AddExtraCoreAsync", StringComparison.Ordinal);
+        Assert.True(start >= 0 && core > start);
+        var handler = code[start..core];
+        var reject = handler.IndexOf("if (_openingExtraAdd) return;", StringComparison.Ordinal);
+        var acquire = handler.IndexOf("_openingExtraAdd = true;", StringComparison.Ordinal);
+        var awaitCore = handler.IndexOf("try { await AddExtraCoreAsync(sender); }", StringComparison.Ordinal);
+        var release = handler.IndexOf("finally { _openingExtraAdd = false; }", StringComparison.Ordinal);
+        Assert.True(reject >= 0 && acquire > reject && awaitCore > acquire && release > awaitCore);
+        Assert.Contains("bool CanAddHere() => IsVisible && owner.IsLoaded && ReferenceEquals(Window.GetWindow(this), owner)", code[core..]);
+        // Exactly one caller and the method declaration: no unguarded entry to the core.
+        Assert.Equal(3, code.Split("AddExtraCoreAsync(", StringSplitOptions.None).Length);
+    }
+
+    [Fact]
     public void AddExtraChecksThePublishedScopedWriterNotTheLegacyReadOnlySnapshot()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

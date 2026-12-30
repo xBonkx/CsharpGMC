@@ -43,7 +43,15 @@ public sealed class ObjectCardTransitionSourceTests
         Assert.Contains("SqlServerDatabase.OpenAsync(connectionString, token)", cards);
         Assert.Contains("Workspace.ObjectCardMetadataMatches(read, o, documentsSnapshot, token)", cards);
         Assert.Contains("cached.Revision == before", cards);
-        Assert.Contains("_docs.Where(d => d.ObjectId == o.Id).ToArray()", cards);
+        // The click does not scan every workspace document on the UI thread
+        // for the owned native read. Legacy still pins the displayed metadata.
+        Assert.Matches(@"var documentsSnapshot = nonce is null\s+\? _docs\.Where\(d => d\.ObjectId == o\.Id\)\.ToArray\(\)\s+: Array\.Empty<DocRow>\(\);", pending);
+        var owned = cards.IndexOf("if (nonce is not null)", cards.IndexOf("await _objectCardReadGate.WaitAsync(token)", StringComparison.Ordinal), StringComparison.Ordinal);
+        var legacy = cards.IndexOf("else loaded = await Task.Run", owned, StringComparison.Ordinal);
+        Assert.True(owned >= 0 && legacy > owned);
+        Assert.DoesNotContain("documentsSnapshot", cards[owned..legacy]);
+        Assert.Contains("Workspace.ReadScopedObjectNavigation(conn, tx, o.Id, null, cursor, ct, mode)", cards[owned..legacy]);
+        Assert.Contains("Workspace.ReadObjectDocuments(read, o, documentsSnapshot, mode, token)", cards[legacy..]);
         Assert.Contains("ReferenceEquals(_publishedObjectCardItems, _objectCardItems)", cards);
         Assert.Contains("DocumentCards.ItemsSource = _objectCardItems.Skip(range.First).Take(range.Count).ToArray()", cards);
         Assert.Contains("StartupTrace.Sample(\"object_cards_page_items\", range.Count)", cards);

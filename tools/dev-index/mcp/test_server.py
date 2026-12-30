@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import queue
 import threading
 import subprocess
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from index_store import IndexStore, IndexErrorDetail
+from index_store import IndexStore, IndexErrorDetail, git, local_git_environment
 from server import execute, Cancelled, RpcError, tools
 
 SERVER = Path(__file__).with_name("server.py")
@@ -67,6 +68,37 @@ class LocalMcp(unittest.TestCase):
         p = subprocess.run(self.command + ["query", tool, json.dumps(args or {})], capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2 if fail else 0, (p.stdout, p.stderr))
         return json.loads(p.stdout)
+
+    def test_partial_clone_git_reads_never_fetch(self):
+        # Real local-only promisor fixture. A missing blob may be lazily
+        # downloaded even by cat-file; ordinary local queries must not do so.
+        from route_bridge import _load, ROUTES
+        Repo = _load("routes", ROUTES).Repo
+        def run(root, *args, env=None, check=True):
+            return subprocess.run(["git", "-C", str(root), *args], env=env,
+                                  capture_output=True, timeout=20, check=check)
+        run(self.repo, "config", "uploadpack.allowFilter", "true")
+        run(self.repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+        oid=run(self.repo,"rev-parse","HEAD:"+SOURCE).stdout.decode().strip()
+        allowed=dict(os.environ,GIT_NO_LAZY_FETCH="0",GIT_TERMINAL_PROMPT="0")
+        for name in ("guarded", "positive-control"):
+            clone=self.home/name
+            run(self.home,"clone","--quiet","--filter=blob:none","--no-checkout",self.repo.as_uri(),str(clone))
+            self.assertNotEqual(run(clone,"cat-file","-e",oid,env=local_git_environment(),check=False).returncode,0)
+            if name=="guarded":
+                route=Repo.__new__(Repo)
+                route.root=clone
+                with patch.dict(os.environ,{"GIT_NO_LAZY_FETCH":"0","GIT_TERMINAL_PROMPT":"1"}):
+                    before=dict(os.environ)
+                    with self.assertRaises(IndexErrorDetail):
+                        git(clone,"cat-file","blob",oid)
+                    with self.assertRaises(ValueError):
+                        route.git("cat-file","blob",oid)
+                    self.assertEqual(os.environ,before)
+                self.assertNotEqual(run(clone,"cat-file","-e",oid,env=local_git_environment(),check=False).returncode,0)
+            else:
+                self.assertEqual(run(clone,"cat-file","blob",oid,env=allowed).stdout,self.file.read_bytes())
+                self.assertEqual(run(clone,"cat-file","-e",oid,env=local_git_environment()).returncode,0)
 
     def test_cli_and_bounds(self):
         self.assertTrue(self.query("status")["fresh"])
@@ -181,6 +213,45 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("error",self.query("todo_card",{"task_id":"not an ID"},True))
         self.assertIn("error",self.query("todo_card",{"task_id":"PERF-014","workspace":str(self.home)},True))
         self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_card","arguments":{"task_id":"PERF-014"}}]},True))
+
+    def test_todo_card_batch_does_not_load_graph(self):
+        self.index.unlink()
+        ids=["PERF-014","R34.01"]
+        batch=self.query("todo_card",{"task_ids":ids})
+        self.assertEqual(batch["count"],2)
+        shared={key:batch[key] for key in batch["sharedFields"]}
+        shared["workspace"]=batch["workspace"]
+        self.assertEqual([dict(shared,**r) for r in batch["cards"]],
+                         [self.query("todo_card",{"task_id":key}) for key in ids])
+        for args in ({},{"task_ids":[]},{"task_ids":["R34","r34"]},{"task_ids":[1]},
+                     {"task_ids":["R34"],"task_id":"R34"},{"task_ids":["R34"]*6},
+                     {"task_ids":ids,"workspace":str(self.home)}):
+            self.assertIn("error",self.query("todo_card",args,True))
+        self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_card","arguments":{"task_ids":ids}}]},True))
+        spec=next(t for t in tools() if t["name"]=="todo_card")["inputSchema"]
+        self.assertEqual(spec["oneOf"],[{"required":["task_id"]},{"required":["task_ids"]}])
+        store=IndexStore(self.repo,self.index)
+        with patch("route_bridge.invoke_todo_card",return_value={"cards":[{"record":"X"*33000}]}):
+            with self.assertRaisesRegex(ValueError,"context budget"):
+                execute(store,"todo_card",{"task_ids":ids,"workspace":str(self.repo)})
+
+    def test_todo_scenarios_without_graph_and_strict_opt_in(self):
+        self.index.unlink()
+        ids=["07.3","A2064","PERF-014"]
+        batch=self.query("todo_card",{"task_ids":ids,"scenarios":True})
+        shared={key:batch[key] for key in batch["sharedFields"]}
+        shared["workspace"]=batch["workspace"]
+        self.assertEqual([dict(shared,**r) for r in batch["cards"]],
+                         [self.query("todo_card",{"task_id":key,"scenarios":True}) for key in ids])
+        self.assertEqual(batch["cards"][0]["scenarioReferences"]["status"],"VARIANTS_AVAILABLE")
+        self.assertEqual(batch["cards"][1]["task"]["id"],"07.3")
+        self.assertEqual(batch["cards"][1]["scenarioReferences"],
+                         self.query("scenario_refs",{"task_id":"A2064"})["scenarioReferences"])
+        self.assertFalse(batch["currentPass"] or batch["executionAllowed"])
+        self.assertNotIn("scenarioReferences",self.query("todo_card",{"task_id":"07.3"}))
+        self.assertIn("error",self.query("todo_card",{"task_id":"07.3","scenarios":"true"},True))
+        self.assertIn("error",self.query("todo_card",{"task_id":"A2064.letter-draft-main"},True))
+        self.assertIn("error",self.query("todo_card",{"task_id":"unknown text","scenarios":True},True))
 
     def test_affected_uses_configured_store_and_not_batch(self):
         store=IndexStore(self.repo,self.index)
@@ -394,6 +465,16 @@ class LocalMcp(unittest.TestCase):
     def _batch_args(self, *items):
         return {"workspace": str(self.repo.resolve()), "queries":
                 [{"name": t, "arguments": a} for t, a in items]}
+
+    def test_compact_mechanism_option_in_batch(self):
+        store=IndexStore(self.repo,self.index)
+        args={"workspace":str(self.repo.resolve()),"query":"queue","compact":True}
+        result=execute(store,"find_mechanism",args)
+        self.assertEqual(result["idEncoding"],"symbolIds[integer]")
+        batch=execute(store,"query_batch",self._batch_args(("find_mechanism",{"query":"queue","compact":True})))
+        self.assertEqual(batch["results"][0]["result"],result)
+        with self.assertRaisesRegex(ValueError,"Boolean argument"):
+            execute(store,"find_mechanism",dict(args,compact="yes"))
 
     def test_batch_parity_and_bounds(self):
         store = IndexStore(self.repo, self.index)

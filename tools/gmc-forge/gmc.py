@@ -161,6 +161,7 @@ def _parser() -> argparse.ArgumentParser:
     find.add_argument("query", nargs="?")
     find.add_argument("--mechanism", metavar="CATEGORY")
     find.add_argument("--limit", type=int)
+    find.add_argument("--compact", action="store_true", help="lossless stable-ID table for --mechanism")
 
     context = sub.add_parser("context", help="get the existing bounded task context pack")
     _semantic_options(context)
@@ -254,6 +255,10 @@ def _semantic(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 parser.error("find requires exactly one query or --mechanism CATEGORY")
             tool = "find_mechanism" if opt.mechanism is not None else "search_symbols"
             payload = {"query": opt.mechanism if opt.mechanism is not None else opt.query}
+            if opt.compact:
+                if opt.mechanism is None:
+                    parser.error("--compact requires --mechanism CATEGORY")
+                payload["compact"]=True
         elif opt.command == "context":
             tool, payload = "context_pack", {"task_id": opt.task_id}
             if opt.brief:

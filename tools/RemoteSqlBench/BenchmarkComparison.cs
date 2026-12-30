@@ -83,6 +83,8 @@ internal static class BenchmarkComparison
 
         var first = before.Cases.ToDictionary(c => c.Name, StringComparer.Ordinal);
         var second = after.Cases.ToDictionary(c => c.Name, StringComparer.Ordinal);
+        var beforeSummaries = VerifiedSummaries(before);
+        var afterSummaries = VerifiedSummaries(after);
         var rows = new List<BenchmarkComparisonRow>();
         foreach (var name in first.Keys.Union(second.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
@@ -98,8 +100,8 @@ internal static class BenchmarkComparison
             if (a.SecondContractId != b.SecondContractId) { rows.Add(Incomplete("second_contract_mismatch")); continue; }
             if (a.Status == "SKIP" && b.Status == "SKIP" && a.Reason == b.Reason)
             { rows.Add(Incomplete("both_skipped", "SKIP")); continue; }
-            var x = VerifiedSummary(a, before.Runs, before.RawTimingVersion, before.StopwatchFrequency);
-            var y = VerifiedSummary(b, after.Runs, after.RawTimingVersion, after.StopwatchFrequency);
+            var x = beforeSummaries[name];
+            var y = afterSummaries[name];
             if (x is null || y is null) { rows.Add(Incomplete("invalid_or_incomplete_samples")); continue; }
             if (x.Rows != y.Rows) { rows.Add(Incomplete("row_count_mismatch")); continue; }
             var p50 = Delta(x.P50, y.P50);
@@ -117,7 +119,7 @@ internal static class BenchmarkComparison
         return new(before.RunId, after.RunId, before.SourceSha, after.SourceSha, before.Dataset,
             before.MachineProfile, before.Topology, before.CacheMode, before.ContractId, before.PositionCount,
             before.Runs, maxRegressionPct,
-            (before.RawTimingVersion == 1 ? "Raw monotonic intervals validated. " : "Legacy elapsed values only; raw clock not available. ") +
+            (before.RawTimingVersion == 1 ? "Raw monotonic sample and sequential case intervals checked. " : "Legacy elapsed values only; raw clock not available. ") +
             "SQL/client read only; matching row counts, not content parity. Resource snapshots, not peaks. WPF stalls, SQL command count, writes, retention and full correctness NOT MEASURED.",
             rows);
     }
@@ -142,6 +144,29 @@ internal static class BenchmarkComparison
             BenchmarkOptions.ValidLabel(c.Name)) &&
             run.Cases.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count() == run.Cases.Count,
             "Missing or duplicate benchmark cases.");
+    }
+
+    private static Dictionary<string, BenchmarkSummary?> VerifiedSummaries(BenchmarkRun run)
+    {
+        var summaries = new Dictionary<string, BenchmarkSummary?>(StringComparer.Ordinal);
+        long? previousFinished = null;
+        // The producer measures cases sequentially, including warmup. Preserve evidence order;
+        // the alphabetic order used for comparison rows is unrelated to measurement order.
+        foreach (var item in run.Cases)
+        {
+            var summary = VerifiedSummary(item, run.Runs, run.RawTimingVersion, run.StopwatchFrequency);
+            if (summary is not null && run.RawTimingVersion == 1)
+            {
+                var start = item.Samples[0].StartedTimestamp!.Value;
+                var finish = item.Samples[^1].FinishedTimestamp!.Value;
+                Require(previousFinished is not long previous || start >= previous,
+                    "Overlapping or reversed benchmark case intervals.");
+                previousFinished = finish;
+            }
+            // Incomplete or skipped cases cannot pass; neither breaks the verified timeline.
+            summaries.Add(item.Name, summary);
+        }
+        return summaries;
     }
 
     private static BenchmarkSummary? VerifiedSummary(BenchmarkCase item, int runs, int rawVersion, long? frequency)

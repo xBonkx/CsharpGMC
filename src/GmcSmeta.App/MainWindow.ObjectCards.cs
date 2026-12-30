@@ -126,8 +126,11 @@ public partial class MainWindow
         var token = cancellation.Token;
         using var operationTiming = StartupTrace.BeginOperation();
         var request = ++_objectCardLoadRequest;
-        // Only this object's documents are used by both scoped readers.
-        var documentsSnapshot = _docs.Where(d => d.ObjectId == o.Id).ToArray();
+        // Only the legacy reader needs a snapshot of the displayed metadata.
+        // S-01 reads its exact object and documents in the native snapshot.
+        var documentsSnapshot = nonce is null
+            ? _docs.Where(d => d.ObjectId == o.Id).ToArray()
+            : Array.Empty<DocRow>();
         var mode = CurrentMode;
         var navigationGeneration = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;

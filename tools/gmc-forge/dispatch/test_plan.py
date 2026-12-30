@@ -129,6 +129,14 @@ class Fixtures(unittest.TestCase):
         self.assertFalse(result["proposed"])
 
 
+def task_card(row,**changes):
+    return dict({"task":{"id":row["id"],"exactRecords":1,"acceptanceVerified":False,
+                         "reportedStatus":"NOT STARTED","reportedPriority":row["priority"],"checkboxStates":[]},
+                 "records":[{"file":"docs/MASTER_TODO.md","line":8,"criterion":{"text":"criterion"}}],
+                 "sectionDetails":[],"notes":[],"sourceDocsMissing":[],"dirtyDocs":[],
+                 "workingTreeAudited":False,"truncated":False,"repoSha":HEAD},**changes)
+
+
 class SemanticTests(unittest.TestCase):
     def test_existing_store_batch_proof_contract(self):
         with tempfile.TemporaryDirectory() as name:
@@ -155,21 +163,20 @@ class SemanticTests(unittest.TestCase):
                     if name=="status":
                         return {"repoSha":"b"*40}
                     if name=="context_pack":
-                        return {"task":{"id":row["id"],"exactRecords":1,"acceptanceVerified":False,"reportedStatus":"NOT STARTED","reportedPriority":"P1"},
-                                "records":[{"file":"docs/MASTER_TODO.md","line":8,"criterion":{"text":"criterion"}}]}
+                        raise AssertionError("semantic task context must not be loaded")
                     if name=="definition":
                         return {"rows":[{"id":sid,"file":row["writePaths"][0]}],"truncated":False}
                     return {"rows":[],"scope":"direct","indexed":True,"truncated":False}
-            result,identity=p.evidence_for(root,"cache",snap,verify_cache=True,store_factory=Store)
+            with patch.object(p,"read_task_cards",return_value={row["id"]:task_card(row)}) as reader:
+                result,identity=p.evidence_for(root,"cache",snap,verify_cache=True,store_factory=Store)
+                reader.assert_called_once_with(root,HEAD,snap["candidates"])
             self.assertTrue(result[row["id"]]["ok"])
             self.assertEqual(identity["indexedAtSha"],"b"*40)
             self.assertEqual(history,["one-store","preflight","postflight"])
 
     def test_task_gate_exact_status_dependencies(self):
         r=candidate(1)
-        ctx={"task":{"id":r["id"],"exactRecords":1,"acceptanceVerified":False,
-                     "reportedStatus":"NOT STARTED","reportedPriority":"P1","checkboxStates":[]},
-             "records":[{"file":"docs/MASTER_TODO.md","line":3,"criterion":{"text":"actual"}}]}
+        ctx=task_card(r)
         self.assertIsNone(p.task_gate(r,ctx))
         for status in ("DONE","BLOCKED","IN PROGRESS","CODE READY"):
             bad=dict(ctx,task=dict(ctx["task"],reportedStatus=status))
@@ -179,6 +186,47 @@ class SemanticTests(unittest.TestCase):
         self.assertEqual(p.task_gate(r,dep),"CURRENT_TODO_DEPENDENCY_REQUIRES_CLEARANCE")
         missing=dict(ctx,records=[])
         self.assertIsNotNone(p.task_gate(r,missing))
+
+    def test_incomplete_or_dirty_todo_cannot_propose(self):
+        row=candidate(1)
+        card=task_card(row)
+        for changed in ({"truncated":True,"notes":["exact section details capped"]},
+                        {"dirtyDocs":["docs/MASTER_TODO.md"]},
+                        {"sourceDocsMissing":["docs/S1_START.md"]},
+                        {"sectionDetails":None}):
+            with self.subTest(changed=changed):
+                self.assertEqual(p.task_gate(row,dict(card,**changed)),"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY")
+        self.assertEqual(p.task_gate(row,dict(card,task=dict(card["task"],exactRecords=2))),
+                         "CURRENT_EXACT_TASK_RECORD_UNRESOLVED")
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name).resolve()
+            snap=p.snapshot_schema(root,raw([row]),HEAD,NOW)
+            with patch.object(p,"read_task_cards",return_value={row["id"]:dict(card,truncated=True)}):
+                def no_store(*args,**kwargs):
+                    raise AssertionError("a held task must not load the graph")
+                proof,identity=p.evidence_for(root,"cache",snap,store_factory=no_store)
+            self.assertEqual(identity["mode"],"not-needed-task-gate")
+            proposed,held=p.select_batch(snap,proof)
+            self.assertFalse(proposed)
+            self.assertEqual(held[0]["reason"],"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY")
+
+    def test_card_chunks_and_pinned_snapshot_rejection(self):
+        rows=[candidate(i) for i in range(1,8)]
+        byid={r["id"]:task_card(r) for r in rows}
+        calls=[]
+        def batch(repo,task_id,limit,ids):
+            self.assertIsNone(task_id)
+            self.assertEqual(limit,8)
+            calls.append(ids)
+            return {"repoSha":HEAD,"count":len(ids),"sharedFields":["repoSha"],
+                    "cards":[{k:v for k,v in byid[id].items() if k!="repoSha"} for id in ids]}
+        with patch.object(p,"invoke_todo_card",side_effect=batch):
+            result=p.read_task_cards(Path("."),HEAD,rows)
+        self.assertEqual([len(c) for c in calls],[5,2])
+        self.assertEqual(result,byid)
+        with patch.object(p,"invoke_todo_card",return_value={"repoSha":"b"*40}):
+            with self.assertRaisesRegex(p.Refusal,"TODO_SNAPSHOT_IDENTITY_MISMATCH"):
+                p.read_task_cards(Path("."),HEAD,rows)
 
     def test_definition_positive_and_impact_within_scope(self):
         row=candidate(1,readPaths=["src/GmcSmeta.App/Other.cs"])

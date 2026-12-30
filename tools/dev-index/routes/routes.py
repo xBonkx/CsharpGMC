@@ -10,6 +10,13 @@ import subprocess
 import sys
 from xml.parsers import expat
 
+# Both standalone CLI and MCP use the same installed local-only Git policy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
+try:
+    from index_store import local_git_environment
+finally:
+    del sys.path[0]
+
 APP = "src/GmcSmeta.App/"
 DOCS = ("docs/MASTER_TODO.md", "docs/S1_START.md", "docs/S1_REMAINING_STEPS_20261214.md",
         "docs/EXECUTION_TODO_20261128.md")
@@ -95,7 +102,7 @@ class Repo:
     def git(self, *args, data=None, allow_nomatch=False):
         result = subprocess.run(["git", "-c", "safe.directory=" + self.root.as_posix(), "-c", "core.quotepath=false",
                                  "-C", str(self.root), *args], input=data, stdin=subprocess.DEVNULL if data is None else None,
-                                capture_output=True, timeout=15, check=False)
+                                capture_output=True, timeout=15, check=False, env=local_git_environment())
         if result.returncode not in ((0, 1) if allow_nomatch else (0,)):
             raise ValueError("could not read pinned repository with git " + args[0])
         return result.stdout

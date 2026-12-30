@@ -117,6 +117,61 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(result["stalePointers"][0]["variantId"],"fixture.stale")
         self.assertFalse(result["executionAllowed"] or result["currentPass"])
 
+    def test_pinned_blob_cache_exact_bounded_and_request_local(self):
+        import reference_catalog as r
+        root=r.Pinned(self.repo)
+        with patch.object(root,"git",wraps=root.git) as reader:
+            first=root.blob(root.sha,"docs/Task.md")
+            self.assertIsInstance(first,tuple)
+            self.assertEqual(root.blob(root.sha,"docs/Task.md"),first)
+            self.assertEqual(reader.call_count,3)
+            # Path and revision restrictions still run before a cache hit.
+            self.assertIsNone(root.blob(root.sha,"docs/Task.md",source=True))
+            self.assertIsNone(root.blob("0"*40,"docs/Task.md"))
+            after=reader.call_count
+            self.assertIsNone(root.blob("0"*40,"docs/Task.md"))
+            self.assertGreater(reader.call_count,after)  # failures are never cached
+            self.assertEqual(root.blob(root.sha,"docs/Task.md"),first)
+        other=r.Pinned(self.repo)
+        with patch.object(other,"git",wraps=other.git) as reader:
+            self.assertEqual(other.blob(other.sha,"docs/Task.md"),first)
+            self.assertEqual(reader.call_count,3)
+        uncached=r.Pinned(self.repo)
+        with patch.object(r,"MAX_PINNED_BYTES",0), patch.object(uncached,"git",wraps=uncached.git) as reader:
+            self.assertEqual(uncached.blob(uncached.sha,"docs/Task.md"),first)
+            self.assertEqual(uncached.blob(uncached.sha,"docs/Task.md"),first)
+            self.assertEqual(reader.call_count,6)
+        # A dirty working file cannot turn an already cached literal into fresh evidence.
+        original=(self.repo/"src/GmcSmeta.App/Entry.cs").read_bytes()
+        good=r.resolve_references(root,self.row)
+        self.assertEqual(good["status"],"POINTERS_RESOLVED")
+        try:
+            (self.repo/"src/GmcSmeta.App/Entry.cs").write_text("dirty",encoding="utf-8")
+            self.assertEqual(r.resolve_references(root,self.row)["status"],"BLOCKED_SOURCE_REFERENCE")
+        finally:
+            (self.repo/"src/GmcSmeta.App/Entry.cs").write_bytes(original)
+
+    def test_audit_cache_preserves_results_and_avoids_repeated_git_reads(self):
+        import reference_catalog as r
+        second=dict(self.row,variantId="R25.21.sample2",aliases=["sample2"])
+        catalog=self.catalog(self.row,second)
+        real=r.shared_git()
+        def measured(cache_bytes):
+            with patch.object(r,"MAX_PINNED_BYTES",cache_bytes), \
+                 patch.object(r,"shared_git",return_value=real) as factory:
+                root=r.Pinned(self.repo)
+                with patch.object(r,"Pinned",return_value=root), patch.object(root,"git",wraps=root.git) as reader:
+                    result=r.audit_references(self.repo,catalog=catalog)
+                    calls=reader.call_count
+            return result,calls
+        baseline,old_calls=measured(0)
+        actual,new_calls=measured(r.MAX_PINNED_BYTES)
+        self.assertEqual(actual,baseline)
+        self.assertEqual(actual["counts"]["resolvedVariants"],2)
+        self.assertLess(new_calls,old_calls)
+        # No cached historical PASS becomes a current one.
+        self.assertFalse(actual["executionAllowed"] or actual["currentPass"])
+
     def test_registered_shipment_variants_do_not_choose_runner_by_parent(self):
         from reference_catalog import load_catalog, select, for_context, describe_context_variants
         catalog=load_catalog()
@@ -133,6 +188,26 @@ class PlanTests(unittest.TestCase):
         supplier,=select(catalog,"A2065")
         self.assertEqual(for_context(catalog,"R43.01"),[supplier])
         self.assertEqual(supplier["historicalReference"]["passMarker"],"**A2065 / R43.20** - PASS")
+
+    def test_registered_letter_variants_preserve_distinct_fixture_paths(self):
+        from reference_catalog import load_catalog, select, describe_context_variants
+        catalog=load_catalog()
+        main,=select(catalog,"A2064")
+        dop,=select(catalog,"A2070")
+        self.assertEqual(main["contextId"],"07.3")
+        self.assertEqual(dop["contextId"],"07.3")
+        self.assertEqual(main["runner"],dop["runner"])
+        self.assertEqual(main["runner"]["flag"],"--runtime-guid-letter-create-ui-check")
+        self.assertEqual(main["historicalReference"]["acceptanceId"],"A2064")
+        self.assertEqual(dop["historicalReference"]["passMarker"],"**A2070 / 07.3 blank DOP** - PASS")
+        self.assertEqual(dop["entryReferences"][:len(main["entryReferences"])],main["entryReferences"])
+        self.assertEqual([x["signature"] for x in dop["entryReferences"][len(main["entryReferences"]):]],
+                         ["internal static int Prepare()","internal static Letter.Scenario LoadScenario(string cs)"])
+        self.assertEqual(select(catalog,"07.3"),[])
+        parent=describe_context_variants(catalog,"07.3",8)
+        self.assertEqual(parent["candidateCount"],2)
+        self.assertFalse(parent["executionAllowed"] or parent["currentPass"])
+        self.assertNotIn("runnerFlag",parent)
 
     def test_historical_anchor_not_pass_without_exact_id(self):
         ref=dict(self.row["historicalReference"],acceptanceId="A2064",passMarker="**A2064** — PASS")

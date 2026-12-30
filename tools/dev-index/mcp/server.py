@@ -25,13 +25,13 @@ DESCRIPTIONS = {
     "xaml_routes": "Find current tracked XAML bindings and their source routes with explicit evidence.",
     "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
     "context_pack": "Read an exact task ID, status, residual, selected rules and semantic evidence; brief=true omits repeated raw records.",
-    "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
-    "audit_docs": "Audit committed docs, exact broken paths, duplicate IDs and MASTER totals; scenarios=true also audits registered current pointers. No index or edits.",
+    "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms. compact=true encodes repeated stable IDs once in symbolIds.",
+    "audit_docs": "Audit committed docs, exact broken paths, duplicate IDs and MASTER totals; separate acceptance-group coverage review. scenarios=true also audits registered current pointers. No index or edits.",
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
     "audit_arch": "Review resolved contacts of changed files to shared queue, writer, receipt and Undo safeguards using the existing graph. Review candidates, not architectural acceptance.",
-    "todo_queue": "Discover committed product TODO development/acceptance candidates, or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
-    "todo_card": "Read exact committed TODO ID status, criterion, residual and evidence pointers without Roslyn or route inference. Use context_pack when semantic routes are needed.",
+    "todo_queue": "Discover committed product TODO development/acceptance candidates (including ungrouped review candidates), or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
+    "todo_card": "Read exact committed TODO status, criterion, residual and evidence pointers without Roslyn. Supply one task_id or 1–5 distinct task_ids (shared pinned read); scenarios=true adds registered pointers and resolves exact scenario aliases to their canonical TODO. Use context_pack for semantic routes.",
     "query_batch": "Run up to six read-only graph queries with actual preflight/postflight; compact=true returns shared identity once.",
     "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
 }
@@ -65,7 +65,11 @@ def tool_spec(name):
         props, req = {"task_id": {"type":"string","minLength":1,"maxLength":120},
                       "limit": {"type":"integer","minimum":1,"maximum":8,"default":8}}, ["task_id"]
     elif name == "todo_card":
-        props, req = {"task_id": {"type":"string","minLength":1,"maxLength":160}, "limit": {"type":"integer","minimum":1,"maximum":30,"default":8}}, ["task_id"]
+        props, req = {"task_id": {"type":"string","minLength":1,"maxLength":160},
+                      "task_ids":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":True,
+                                  "items":{"type":"string","minLength":1,"maxLength":160}},
+                      "scenarios":{"type":"boolean","default":False},
+                      "limit": {"type":"integer","minimum":1,"maximum":30,"default":8}}, []
     elif name == "todo_queue":
         props, req = {"scope":{"type":"string","minLength":1,"maxLength":7,"enum":["product","forge"],"default":"product"},
                       "mode":{"type":"string","minLength":1,"maxLength":11,
@@ -95,13 +99,16 @@ def tool_spec(name):
                       "after":{"type":"integer","minimum":0,"maximum":40,"default":20},
                       "limit":{"type":"integer","minimum":1,"maximum":3,"default":1}}, ["symbol"]
     elif name == "find_mechanism":
-        props, req = {"query": {"type": "string", "minLength": 1, "maxLength": 100}, "limit": MECHANISM_LIMIT}, ["query"]
+        props, req = {"query": {"type": "string", "minLength": 1, "maxLength": 100}, "limit": MECHANISM_LIMIT,
+                      "compact":{"type":"boolean","default":False}}, ["query"]
     else:
         props, req = {"symbol": SYMBOL, "limit": LIMIT}, ["symbol"]
     props["workspace"] = WORKSPACE
     req.append("workspace")
-    return {"name": name, "description": DESCRIPTIONS[name],
-            "inputSchema": {"type": "object", "properties": props, "required": req, "additionalProperties": False}}
+    schema={"type": "object", "properties": props, "required": req, "additionalProperties": False}
+    if name=="todo_card":
+        schema["oneOf"]=[{"required":["task_id"]},{"required":["task_ids"]}]
+    return {"name": name, "description": DESCRIPTIONS[name], "inputSchema": schema}
 
 
 def tools(store=None):
@@ -124,6 +131,8 @@ def validate_arguments(name, args, store=None):
         raise ValueError("Workspace is required: supply the calling agent's actual checkout root.")
     if not isinstance(args, dict) or set(args) - schema["properties"].keys() or set(schema["required"]) - args.keys():
         raise ValueError("Invalid tool arguments; inspect tools/list for the exact schema.")
+    if name=="todo_card" and ("task_id" in args)==("task_ids" in args):
+        raise ValueError("Supply exactly one of task_id or task_ids.")
     for key, value in args.items():
         field = schema["properties"][key]
         if field["type"] == "string" and (type(value) is not str or not value.strip() or len(value) > field["maxLength"]):
@@ -266,7 +275,7 @@ def execute(store, name, args, check=lambda: None):
         elif name == "todo_queue":
             result = route_bridge.invoke_todo_queue(store.repo,{k:v for k,v in args.items() if k!="workspace"})
         elif name == "todo_card":
-            result = route_bridge.invoke_todo_card(store.repo,args["task_id"],args.get("limit",8))
+            result = route_bridge.invoke_todo_card(store.repo,args.get("task_id"),args.get("limit",8),args.get("task_ids"),args.get("scenarios",False))
         elif name=="affected":
             result = route_bridge.invoke_affected(store,args["base"],args.get("limit",30),check)
         else:

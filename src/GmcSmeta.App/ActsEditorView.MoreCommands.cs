@@ -35,16 +35,28 @@ public partial class ActsEditorView
         return (quantity is > 0.000001m ? quantity : null, price is >= 0m ? price : null);
     }
 
+    private bool _openingExtraAdd;
+
     /// <summary>«Добавить позицию вне сметы…» (acts.add_extra_line): позиция вне КП +
     /// строка акта одной операцией, сумма строки видна до сохранения.</summary>
     private async void AddExtra_Click(object sender, RoutedEventArgs e)
+    {
+        // Capture and readback run before the actual write is pending. Keep the
+        // same Add route single-flight until its dialog/readback/write finishes.
+        if (_openingExtraAdd) return;
+        _openingExtraAdd = true;
+        try { await AddExtraCoreAsync(sender); }
+        finally { _openingExtraAdd = false; }
+    }
+
+    private async Task AddExtraCoreAsync(object sender)
     {
         var target = CaptureReadCommand(sender);
         if (target is null || _sheet is not { } sheet || Window.GetWindow(this) is not { IsLoaded: true } owner) return;
         var scoped = target.ScopedNonce is not null;
         // The scoped snapshot deliberately disables the legacy writer; only the
         // published act's actual signed/lock state and scoped capability apply here.
-        bool CanAddHere() => owner.IsLoaded && ReferenceEquals(Window.GetWindow(this), owner) &&
+        bool CanAddHere() => IsVisible && owner.IsLoaded && ReferenceEquals(Window.GetWindow(this), owner) &&
             ReferenceEquals(_sheet, sheet) && IsCurrentReadCommand(target) && Current is { Signed: false } && !_signed &&
             (scoped ? ScopedExtraCanSubmit && _details is { Signed: false, ContractLocked: false } : !_contractLocked);
         if (!CanAddHere()) return;

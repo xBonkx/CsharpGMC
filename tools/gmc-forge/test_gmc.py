@@ -112,6 +112,7 @@ class TranslationTests(unittest.TestCase):
     def test_semantic_aliases_share_existing_tool_names_and_payloads(self):
         cases = [
             (["find", "--mechanism", "queue", "--limit", "6"], "find_mechanism", {"query": "queue", "limit": 6}),
+            (["find","--mechanism","queue","--compact"],"find_mechanism",{"query":"queue","compact":True}),
             (["find", "Name"], "search_symbols", {"query": "Name"}),
             (["context", "R33", "--limit", "10"], "context_pack", {"task_id": "R33", "limit": 10}),
             (["context", "R33", "--brief"], "context_pack", {"task_id": "R33", "brief": True}),
@@ -301,6 +302,7 @@ class TranslationTests(unittest.TestCase):
             ["route", "Save_Click", "--repo", "R"],
             ["--repo", "R", "--index", "I", "refs", "A", "--repo", "Other"],
             ["--repo", "R", "--index", "I", "find", "Name", "--mechanism", "queue"],
+            ["--repo","R","--index","I","find","Name","--compact"],
             ["--repo", "R", "--index", "I", "find"],
         ]
         for args in bad:

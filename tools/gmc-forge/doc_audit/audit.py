@@ -52,14 +52,28 @@ def shared():
     return mod.git, cell_list, norm_id
 
 
-def master_totals(text):
-    """Reuse the installed canonical queue parser; optional mirrors may be absent."""
+def canonical_todo_parser():
+    """Reuse the installed canonical queue parser, never code from the audited repo."""
     spec=importlib.util.spec_from_file_location("_forge_doc_todo_parser",TODO_PARSER)
     if spec is None or spec.loader is None:
         raise ValueError("canonical TODO parser unavailable")
     mod=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.audit_master_totals(text)
+    return mod
+
+
+def master_totals(text):
+    return canonical_todo_parser().audit_master_totals(text)
+
+
+def queue_coverage(master,execution,limit):
+    try:
+        if master is None or execution is None:
+            raise ValueError("canonical sources unavailable")
+        return canonical_todo_parser().audit_queue_coverage(master,execution,limit)
+    except (ValueError,OSError,ImportError):
+        return {"status":"UNVERIFIED","reason":"Canonical MASTER or acceptance-group source unavailable or invalid.",
+                "executionAllowed":False,"currentPass":False}
 
 
 def scenario_audit(repo,limit):
@@ -284,8 +298,9 @@ def audit(repo, limit=30, *, _git=None, scenarios=False):
             "dirtyActiveDocs":sorted(state.dirty),"workingTreeAudited":False,
             "coverageComplete":not incomplete,"counts":dict(sorted(counters.items())),
             "issues":issues,"totalIssues":sum(counters[k] for k in ("duplicate_primary_task","missing_relative_path","missing_explicit_queue_anchor","stale_master_total")),
+            "queueCoverage":queue_coverage(state.cache.get(MASTER),state.cache.get("docs/EXECUTION_TODO_20261128.md"),limit),
             "limits":{"files":MAX_BLOBS,"decodedBytes":MAX_BYTES,"targets":MAX_TARGETS,"links":MAX_LINKS},
-            "limitations":"No deletion; only exact canonical MASTER aggregate mismatches are reported, not unverified fragments or historical/cross-authority status mirrors. No remote fetch or runtime/test inference."}
+            "limitations":"No deletion; MASTER aggregate mismatches are exact issues, group membership gaps are separate review candidates. Unverified fragments or historical/cross-authority status mirrors are not defects. No remote fetch or runtime/test inference."}
     if scenarios:
         scenario_result=scenario_audit(state.repo,limit)
         if scenario_result["repoSha"]!=state.sha:
@@ -294,7 +309,7 @@ def audit(repo, limit=30, *, _git=None, scenarios=False):
         state.ensure()
     while issues and len(json.dumps(result,ensure_ascii=False,separators=(",",":")).encode())>MAX_OUTPUT-1024:
         issues.pop()
-    result["truncated"]=len(issues)<result["totalIssues"] or incomplete
+    result["truncated"]=len(issues)<result["totalIssues"] or incomplete or result["queueCoverage"].get("truncated",False)
     return result
 
 

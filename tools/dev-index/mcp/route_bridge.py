@@ -105,8 +105,11 @@ def invoke_todo_queue(repo, args):
     return _load("_gmc_forge_todo_queue", TODO_QUEUE).pinned_summary(root,**args)
 
 
-def invoke_todo_card(repo, task_id, limit):
+def invoke_todo_card(repo, task_id, limit, task_ids=None, scenarios=False):
     if not available("todo_card"):
         raise ValueError("The optional local task card is not installed.")
     _load("routes", ROUTES)
-    return _load("_gmc_context_pack", CONTEXT).todo_card(repo,task_id,limit)
+    context=_load("_gmc_context_pack", CONTEXT)
+    if task_ids is not None:
+        return context.todo_cards(repo,task_ids,limit,scenarios=scenarios)
+    return context.todo_card(repo,task_id,limit,scenarios=scenarios)
