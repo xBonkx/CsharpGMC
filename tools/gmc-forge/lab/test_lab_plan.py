@@ -337,6 +337,14 @@ class NaturalTwinPlanTests(unittest.TestCase):
                 self.blocked("CONSUMED_TWIN_A_FIXTURE")
                 self.data["identity"][key] = original
 
+    def test_consumed_f_any_identity_pin_never_replay_other_modes(self):
+        for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_F):
+            with self.subTest(key=key):
+                original = self.data["identity"][key]
+                self.data["identity"][key] = old
+                self.blocked("CONSUMED_NATURAL_F_FIXTURE")
+                self.data["identity"][key] = original
+
     def test_consumed_e_any_identity_pin_never_replay_other_modes(self):
         for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_E):
             with self.subTest(key=key):
@@ -824,6 +832,14 @@ class NaturalDoc27DiagnosticPlanTests(unittest.TestCase):
         self.assertFalse(result["executionAllowed"])
         self.assertFalse(result["perfAcceptance"])
         self.assertEqual(0,result["wpfProcessesStarted"])
+
+    def test_consumed_f_any_identity_pin_never_replay_diagnostic_mode(self):
+        for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_F):
+            with self.subTest(key=key):
+                original = self.data["identity"][key]
+                self.data["identity"][key] = old
+                self.blocked("CONSUMED_NATURAL_F_FIXTURE")
+                self.data["identity"][key] = original
 
     def test_unreviewed_fixture_and_fake_2500_refuse(self):
         with mock.patch.object(lab,"DIAGNOSTIC_REVIEWED",None):

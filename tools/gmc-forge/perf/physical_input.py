@@ -63,7 +63,9 @@ def truth(d, key):
 
 def ms(d, key, allow_nan=False):
     value = get(d,key)
-    if allow_nan and value == "NaN":
+    # Actual ru-RU WPF runner uses NumberFormatInfo.NaNSymbol with a
+    # non-breaking space. It is missing evidence, never a measured zero.
+    if allow_nan and value in ("NaN", "не\u00a0число"):
         return None
     require(re.fullmatch(r"[0-9]{1,12}(?:[.,][0-9]{1,3})?", value) is not None, "INVALID_MARKER_DURATION")
     return float(value.replace(",", "."))
@@ -271,7 +273,7 @@ def tab_report(tab,d,document,chaos_mode=False):
     if chaos_mode:
         issue(set(d.get("chaosPlan",{}))==keys,"CHAOS_PLAN_INDEX_SET_MISMATCH")
     roots=set(); observed_fields=Counter(); enter=[]; next_times=[]; raw_candidates=[]
-    text_next=scroll_next=0; raw_text_next=raw_scroll_next=0
+    source_attempts=0; source_next=[]; source_text_next=source_scroll_next=0
     explicit_count=sum("previous_enter_index" in r for r in rows.values())
     explicit_complete=bool(rows) and explicit_count==len(rows)
     if not explicit_complete:
@@ -318,12 +320,22 @@ def tab_report(tab,d,document,chaos_mode=False):
             # Old logs omit PreviousEnterIndex. Preserve candidates separately
             # without promoting them to proven adjacency. New logs carry the
             # exact source endpoint: never infer it from input order or UTC.
+            # Match C# StrictResult exactly: an attempted transition can have
+            # finite NextMs before Ready is known. A rejected preceding Enter
+            # may also be the actual previous Enter; that is source telemetry,
+            # not a successful independent-edit transition.
+            if previous==i-1 and nt is not None:
+                source_attempts+=1
+                if b:
+                    source_next.append(nt)
+                    source_text_next+=not numeric
+                    source_scroll_next+=scroll is not None and scroll>0
             prev=rows.get(i-1)
             if prev is not None and prev_ready and b and nt is not None:
                 issue(prev_enter is not None and nt>=prev_enter,"NEXT_BEFORE_PRIOR_ENTER_RETURN")
-                raw_candidates.append(nt); raw_text_next+=not numeric; raw_scroll_next+=scroll is not None and scroll>0
+                raw_candidates.append(nt)
                 if previous==i-1:
-                    next_times.append(nt); text_next+=not numeric; scroll_next+=scroll is not None and scroll>0
+                    next_times.append(nt)
                 else:
                     issue(False,"ADJACENT_PREVIOUS_ENTER_INDEX_UNPROVED")
             else:
@@ -337,39 +349,40 @@ def tab_report(tab,d,document,chaos_mode=False):
         issue(not truth(settle,"unsafe"),"UNSAFE_SETTLE",failed=True)
     else:
         issue(False,"SETTLE_MISSING")
-    en=stats(enter); ne=stats(next_times); candidate_stats=stats(raw_candidates)
+    en=stats(enter); ne=stats(next_times); candidate_stats=stats(raw_candidates); source_stats=stats(source_next)
     issue(len(enter)==total and len(next_times)==planned_next,"LATENCY_SAMPLE_COUNT_MISMATCH")
     if not chaos_mode:
         # A long raw legacy candidate is not an exact adjacent latency claim.
         issue(all(v<=BUDGET for v in enter+next_times),"BUDGET_EXCEEDED",failed=True)
     l=d.get("latency")
-    strict_match=False
+    strict_match=None
     if l is None and not chaos_mode:
         issue(False,"STRICT_LATENCY_MISSING")
-    elif l is not None:
+    elif l is not None and explicit_complete:
         # Atomic source aggregate is authoritative at the 50.0 rounding
         # boundary: displayed values are one-decimal measurements.
-        aggregate_next=ne if explicit_complete else candidate_stats
-        aggregate_text=text_next if explicit_complete else raw_text_next
-        aggregate_scroll=scroll_next if explicit_complete else raw_scroll_next
         strict_match=(count(l,"planned")==total and count(l,"complete")==complete
             and count(l,"blocked")==len(rows)-ready and count(l,"not_attempted")==len(rows)-attempted
             and count(l,"not_committed")==len(rows)-committed and count(l,"not_immediate")==len(rows)-immediate
             and count(l,"not_verified")==len(rows)-verified
             and ratio(l,"enter_n",total)==len(enter) and count(l,"missing_enter")==total-len(enter)
-            and ratio(l,"next_n",planned_next)==aggregate_next["n"]
-            and count(l,"next_attempt_n")==planned_next and count(l,"next_failed_attempt_n")==0
-            and count(l,"missing_next")==planned_next-aggregate_next["n"]
-            and count(l,"text_next_n")==aggregate_text and count(l,"scroll_next_n")==aggregate_scroll
+            and ratio(l,"next_n",planned_next)==source_stats["n"]
+            and count(l,"next_attempt_n")==source_attempts
+            and count(l,"next_failed_attempt_n")==source_attempts-source_stats["n"]
+            and count(l,"missing_next")==planned_next-source_stats["n"]
+            and count(l,"text_next_n")==source_text_next and count(l,"scroll_next_n")==source_scroll_next
             and truth(l,"includes_text_scroll") and ms(l,"budget_ms")==BUDGET
             and ms(l,"enter_p95_ms",True)==en["p95_ms"] and ms(l,"enter_max_ms",True)==en["max_ms"]
-            and ms(l,"next_p95_ms",True)==aggregate_next["p95_ms"] and ms(l,"next_max_ms",True)==aggregate_next["max_ms"])
-        # If any partial rows occurred, their aggregate might deliberately
-        # exclude a non-adjacent attempt. Never claim our incomplete sample
-        # equals the source's full measurement.
+            and ms(l,"next_p95_ms",True)==source_stats["p95_ms"] and ms(l,"next_max_ms",True)==source_stats["max_ms"])
+        # A matched strict aggregate can describe a failing/partial run. It is
+        # not evidence that every planned transition succeeded.
         if not chaos_mode:
             issue(strict_match,"STRICT_LATENCY_COUNTER_OR_STATS_MISMATCH")
             issue(truth(l,"settled") and truth(l,"pass"),"STRICT_LATENCY_FAILED",failed=True)
+    elif l is not None and not chaos_mode:
+        # Exact source counters cannot be independently recomputed from
+        # legacy lines without PreviousEnterIndex. Still honor explicit fail.
+        issue(truth(l,"settled") and truth(l,"pass"),"STRICT_LATENCY_FAILED",failed=True)
     cv=d.get("coverage")
     if cv is None and not chaos_mode:
         issue(False,"STRICT_COVERAGE_MISSING")
@@ -406,6 +419,10 @@ def tab_report(tab,d,document,chaos_mode=False):
                 "OBSERVED_ONLY" if explicit_complete and len(next_times)==planned_next else "UNKNOWN"),
                 method="EXPLICIT_PREVIOUS_ENTER_INDEX" if explicit_complete else "LEGACY_OR_INCOMPLETE_ENDPOINT_UNKNOWN"),
             "rawNextCandidateLatency":dict(candidate_stats,method="NOT_PROOF_OF_ADJACENCY"),
+            "sourceNextAttemptEvidence":{"status":"OBSERVED_ONLY" if explicit_complete else "UNKNOWN",
+                "adjacentAttempts":source_attempts,"failedEditorAttempts":source_attempts-source_stats["n"],
+                "readyEditorLatency":source_stats,"method":"EXPLICIT_PREVIOUS_ENTER_INDEX_AND_CURRENT_READY",
+                "requiresPriorSuccessfulCommit":False},
             "strictAggregateMatches":strict_match,"issues":dict(issues)}
 
 

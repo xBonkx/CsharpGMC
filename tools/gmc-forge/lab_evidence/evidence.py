@@ -44,6 +44,10 @@ RUN = "forge-run-1bb2a4125c9f480e8ae14aa1275701b4"
 RUN_C = "forge-run-346d727aa73a4b7c84b1f46802bbab84"
 RUN_D = "forge-run-fda4fb3601f041b7adaeafb18eee21de"
 RUN_E = "forge-run-07d6928d554c4644a0d0a1e16e53057b"
+# Separate terminal contract for future explicitly reviewed physical mixed
+# diagnostics. No F evidence ID, actual exit, journal count or artifact pins
+# are registered until independent terminal evidence exists.
+PHYSICAL_DIAGNOSTIC_CASE = "physical-mixed-chaos-diagnostic"
 
 # B's previously published canonical fields are immutable. Reuse shared
 # constructor with explicit reviewed case-specific fields, never a generic
@@ -105,11 +109,13 @@ class ReviewedCase:
     scope: str = "bounded_two_live_wpf_exact_native_pair_only"
     roles: str = "PASS_BOTH_EXIT_ZERO"
     native_postflight: str = "PASS_INDEPENDENT_J4_AND_EXACT_AUDIT"
-    metrics: tuple[tuple[str, int | bool], ...] = B_METRICS
+    metrics: tuple[tuple[str, int | bool | None], ...] = B_METRICS
     oracle_review: str = "original_zero_tail_refusal_retained_corrected_exact_four_expected_rows"
     binaries: tuple[tuple[str, str], ...] = B_BINARY
     status: str = "ACCEPTED"
     diagnostic: tuple[tuple[str, str | bool], ...] = ()
+    plan_status: str = "READY_FOR_REVIEW"
+    preflight_status: str = "PREFLIGHT_PASS"
 
 
 # Owner-reviewed actual evidence, not a generic accepted:true import. The
@@ -254,13 +260,63 @@ def workspace_hash(workspace):
     return hashlib.sha256(os.path.normcase(str(workspace)).encode("utf-8")).hexdigest()
 
 
+def require_terminal_review(case):
+    # The production registry remains an explicit reviewed-case allowlist.
+    # An incomplete/unknown scenario can never acquire an immutable published
+    # verdict, even if a future developer mistakenly adds its ID prematurely.
+    lab.need(case.status in {"ACCEPTED", "FAILED_NOT_ACCEPTED"}, "TERMINAL_REVIEW_REQUIRED")
+    if case.case_name != PHYSICAL_DIAGNOSTIC_CASE:
+        return
+    lab.need(case.status == "FAILED_NOT_ACCEPTED", "PHYSICAL_DIAGNOSTIC_NOT_ACCEPTANCE")
+    metrics = dict(case.metrics)
+    diagnostic = dict(case.diagnostic)
+    artifact_names = {name for name, _, _ in case.artifacts}
+    artifact_paths = {path for _, path, _ in case.artifacts}
+    lab.need(len(artifact_names) == len(case.artifacts) == len(artifact_paths)
+             and len(metrics) == len(case.metrics) and len(diagnostic) == len(case.diagnostic)
+             and all(lab.SHA256.fullmatch(digest) is not None for _, _, digest in case.artifacts),
+             "PHYSICAL_REVIEWED_ARTIFACT_PINS_REQUIRED")
+    required = {"buildLog", "attempt", "processResult", "physicalLog", "ownProcessAbsence",
+                "nativeTerminalProof", "nativeTerminalResult"}
+    counts = ("clients", "documentRows", "systems", "attemptedSlots", "verifiedMarkerSlots",
+              "editorRefusals", "markerSessions", "journalApplied", "distinctReceiptSessions")
+    observed = all(type(metrics.get(k)) is int and metrics[k] >= 0 for k in counts)
+    wrapper_code, app_code = metrics.get("wrapperExitCode"), metrics.get("appExitCode")
+    code = lambda value: type(value) is int and -(2**31) <= value <= 2**32-1
+    terminal_type = diagnostic.get("terminalType")
+    app_exit_known = (terminal_type == "APP_EXIT_OBSERVED" and metrics.get("appExitObserved") is True
+                      and code(app_code))
+    wrapper_failed = (terminal_type == "WRAPPER_FAILED_APP_EXIT_UNKNOWN"
+                      and metrics.get("appExitObserved") is False and "appExitCode" in metrics
+                      and app_code is None and code(wrapper_code) and wrapper_code != 0)
+    # A wrapper failure or elapsed deadline is not a normal application exit.
+    # In either case independently observed own-process absence AND native
+    # terminal evidence are required before any record can be published.
+    lab.need(observed and required <= artifact_names
+             and code(wrapper_code) and metrics.get("wrapperExitObserved") is True
+             and (app_exit_known or wrapper_failed)
+             and metrics.get("ownProcessAbsentVerified") is True
+             and metrics.get("nativeTerminalObserved") is True,
+             "PHYSICAL_TERMINAL_EVIDENCE_REQUIRED")
+    lab.need(metrics["clients"] == 1 and metrics["markerSessions"] == 1
+             and metrics["documentRows"] > 0 and metrics["systems"] > 0
+             and metrics["attemptedSlots"] > 0
+             and metrics["verifiedMarkerSlots"] + metrics["editorRefusals"] == metrics["attemptedSlots"]
+             and metrics.get("strictScope") is False and metrics.get("fullAcceptance") is False
+             and diagnostic.get("finishMarker") == "CHAOS_FINISH_FAIL"
+             and diagnostic.get("mode") == "GENERIC_MIXED_DIAGNOSTIC"
+             and case.native_postflight == "INDEPENDENT_TERMINAL_NATIVE_READBACK",
+             "PHYSICAL_DIAGNOSTIC_SCOPE_MISMATCH")
+
+
 def reviewed_record(case):
+    require_terminal_review(case)
     record = {
         "schema": SCHEMA, "evidenceId": case.evidence_id, "case": case.case_name,
         "workspaceSha256": workspace_hash(case.workspace), "buildSha": case.build_sha,
         ("acceptedAtSha" if case.status == "ACCEPTED" else "reviewedAtSha"): case.accepted_at_sha,
         "status": case.status, "scope": case.scope,
-        "plan": "READY_FOR_REVIEW", "preflight": "PREFLIGHT_PASS", "roles": case.roles,
+        "plan": case.plan_status, "preflight": case.preflight_status, "roles": case.roles,
         "nativePostflight": case.native_postflight,
         "executionAllowed": False, "attemptConsumed": True, "replayAllowed": False,
         "performanceAccepted": False, "freshRunClaim": False,
@@ -327,6 +383,7 @@ def _exact_record(root, case):
 
 def publish(actual_workspace, evidence_root, *, case=REVIEWED_B, approved_root=APPROVED_ROOT):
     """Explicit local publisher. Only create-new files; no overwrite/replay."""
+    require_terminal_review(case)
     root = configured_root(evidence_root, approved=approved_root)
     _check_fixture(case, actual_workspace)
     raw = canonical(reviewed_record(case))
@@ -373,6 +430,7 @@ def read_evidence(evidence_root, workspace, verified_head, evidence_id, *,
     if not isinstance(verified_head, str) or not SHA.fullmatch(verified_head):
         return unknown("VERIFIED_HEAD_REQUIRED")
     try:
+        require_terminal_review(case)
         root = configured_root(evidence_root, approved=approved_root)
         digest = _exact_record(root, case)
     except lab.Blocked as exc:

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
-                      reviewed_record, main, MAX_REDACTED, lab)
+                      reviewed_record, main, MAX_REDACTED, PHYSICAL_DIAGNOSTIC_CASE, lab)
 
 
 class Evidence(unittest.TestCase):
@@ -165,6 +165,10 @@ class Evidence(unittest.TestCase):
                              "49f668eaa7809b24aedf73bfaf40cdbba7abd2832eb4ffd293928ba6282c7cf8")
             self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_C))).hexdigest(),
                              "e8f75240495ceff00d9b1db5178a041467ee470bd3e91b3b8f012fe14d0f1c52")
+            self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_D))).hexdigest(),
+                             "2681afbeead6396929c8a852c038906852284d8c28b2015348cf56a25d11b222")
+            self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_E))).hexdigest(),
+                             "f4914ce3f0ded0750cf264a855fa33150c2d1c33ef8f75368e1fd7a3596448b1")
         self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E)})
         self.assertEqual(REVIEWED_D.fixture.name, "forge-five-fixture-3112d")
         self.assertEqual(REVIEWED_E.fixture.name, "forge-five-fixture-3112e")
@@ -279,6 +283,96 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(lab.Blocked, "MISSING"):
             publish(self.workspace, self.root, case=d, approved_root=self.root)
         self.assertFalse((self.root / (d.evidence_id + ".json")).exists())
+
+    def _physical_fixture(self, tag):
+        # Entirely synthetic terminal contract; not the actual F run or its
+        # unobserved exit/journal. The production registry must not add F
+        # until root supplies reviewed independent evidence.
+        artifact_keys = ("buildLog", "attempt", "processResult", "physicalLog", "ownProcessAbsence",
+                         "nativeTerminalProof", "nativeTerminalResult")
+        template = replace(REVIEWED_E,
+            evidence_id="forge-run-" + ("1" if tag == "wrapper" else "2") * 32,
+            case_name=PHYSICAL_DIAGNOSTIC_CASE,
+            scope="synthetic_single_client_non_strict_diagnostic",
+            roles="WRAPPER_FAILED_APP_EXIT_UNKNOWN",
+            native_postflight="INDEPENDENT_TERMINAL_NATIVE_READBACK",
+            metrics=tuple({
+                "clients": 1, "markerSessions": 1,
+                "documentRows": 100, "systems": 5,
+                "attemptedSlots": 10, "verifiedMarkerSlots": 3, "editorRefusals": 7,
+                "journalApplied": 2, "distinctReceiptSessions": 1,
+                "wrapperExitCode": 2, "wrapperExitObserved": True,
+                "appExitCode": None, "appExitObserved": False,
+                "ownProcessAbsentVerified": True, "nativeTerminalObserved": True,
+                "strictScope": False, "fullAcceptance": False,
+            }.items()),
+            diagnostic=tuple({"mode": "GENERIC_MIXED_DIAGNOSTIC", "finishMarker": "CHAOS_FINISH_FAIL",
+                              "terminalType": "WRAPPER_FAILED_APP_EXIT_UNKNOWN",
+                              "productBugEstablished": False}.items()),
+            artifacts=tuple((key, key + ".log", "0" * 64) for key in artifact_keys),
+            plan_status="DIAGNOSTIC_PLAN_REVIEWED", preflight_status="NOT_REPORTED")
+        return self._synthetic_case(template, tag)
+
+    def test_physical_incomplete_or_unobserved_process_never_publishable(self):
+        case = self._physical_fixture("wrapper")
+        self.assertNotIn(case.evidence_id, REVIEWED_CASES)
+        self.assertEqual(len(REVIEWED_CASES), 4)
+        metrics = dict(case.metrics)
+        variants = [
+            replace(case, status="UNKNOWN"),
+            replace(case, status="ACCEPTED"),
+            replace(case, metrics=tuple((k, v) for k, v in metrics.items() if k != "wrapperExitCode")),
+            replace(case, metrics=tuple(dict(metrics, ownProcessAbsentVerified=False).items())),
+            replace(case, metrics=tuple(dict(metrics, nativeTerminalObserved=False).items())),
+            replace(case, metrics=tuple(dict(metrics, appExitCode=2).items())),
+            replace(case, metrics=tuple((k, v) for k, v in metrics.items() if k != "journalApplied")),
+            replace(case, artifacts=tuple(a for a in case.artifacts if a[0] != "nativeTerminalResult")),
+            replace(case, artifacts=tuple(a for a in case.artifacts if a[0] != "ownProcessAbsence")),
+            replace(case, diagnostic=tuple(dict(dict(case.diagnostic), terminalType="TIMED_OUT_OWN_TREE_STOPPED").items())),
+        ]
+        for invalid in variants:
+            with patch.object(lab, "_digest", side_effect=AssertionError("unreviewed fixture must not open")), \
+                    patch.object(lab, "_read_metadata", side_effect=AssertionError("unreviewed record must not open")):
+                with self.assertRaises(lab.Blocked):
+                    publish(self.workspace, self.root, case=invalid, approved_root=self.root)
+                result = read_evidence(self.root, self.workspace, case.accepted_at_sha,
+                                       invalid.evidence_id, case=invalid, approved_root=self.root)
+                self.assertEqual(result["status"], "UNKNOWN")
+                self.assertFalse(result["acceptedCurrent"])
+        # A caller cannot opt into a synthetic/unknown F ID.
+        self.assertEqual(read_evidence(self.root, self.workspace, case.accepted_at_sha,
+                                       case.evidence_id, approved_root=self.root)["reason"], "EVIDENCE_ID_NOT_REVIEWED")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_physical_synthetic_terminal_contract_distinguishes_app_and_wrapper_exit(self):
+        wrapped = self._physical_fixture("wrapper")
+        observed = self._physical_fixture("app")
+        observed = replace(observed, roles="APP_EXIT_OBSERVED",
+                           metrics=tuple(dict(dict(observed.metrics), appExitCode=1, appExitObserved=True).items()),
+                           diagnostic=tuple(dict(dict(observed.diagnostic), terminalType="APP_EXIT_OBSERVED").items()))
+        for case in (wrapped, observed):
+            out = publish(self.workspace, self.root, case=case, approved_root=self.root)
+            self.assertEqual(out["evidenceStatus"], "FAILED_NOT_ACCEPTED")
+            row = read_evidence(self.root, self.workspace, case.build_sha, case.evidence_id,
+                                case=case, approved_root=self.root)
+            self.assertEqual(row["status"], "FAILED_NOT_ACCEPTED")
+            self.assertFalse(row["acceptedCurrent"])
+            self.assertFalse(row["performanceAccepted"])
+            self.assertFalse(row["metrics"]["strictScope"])
+            self.assertFalse(row["metrics"]["fullAcceptance"])
+            self.assertFalse(row["replayAllowed"])
+            self.assertEqual(row["metrics"]["journalApplied"], 2)
+            self.assertEqual(row["metrics"]["verifiedMarkerSlots"], 3)
+            self.assertTrue(row["metrics"]["ownProcessAbsentVerified"])
+            if case is wrapped:
+                self.assertIsNone(row["metrics"]["appExitCode"])
+                self.assertFalse(row["metrics"]["appExitObserved"])
+                self.assertEqual(row["diagnostic"]["terminalType"], "WRAPPER_FAILED_APP_EXIT_UNKNOWN")
+            else:
+                self.assertEqual(row["metrics"]["appExitCode"], 1)
+                self.assertTrue(row["metrics"]["appExitObserved"])
+                self.assertEqual(row["diagnostic"]["terminalType"], "APP_EXIT_OBSERVED")
+            self.assertNotIn(self.secret, json.dumps(row))
 
     def test_bad_id_root_workspace_or_head_denied_before_reads(self):
         self.publish()

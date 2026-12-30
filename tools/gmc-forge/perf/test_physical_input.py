@@ -260,6 +260,60 @@ class PhysicalTests(unittest.TestCase):
         bad=extended+f",{row}:NULL:9999"
         self.assertEqual(self.write(text.replace(line,bad),mode="chaos-27001")["status"],"UNKNOWN")
 
+    def test_exact_russian_nan_only_for_optional_duration(self):
+        localized=fixture().replace("next_ms=NaN","next_ms=не\u00a0число")
+        r=self.write(localized)
+        self.assertEqual(r["status"],"OBSERVED_ONLY",r)
+        self.assertEqual(r["observedAdjacentNextSamples"],105)
+        wrong=localized.replace("ready_ms=10,0","ready_ms=не\u00a0число",1)
+        self.assertEqual(self.write(wrong)["reason"],"INVALID_MARKER_DURATION")
+        wrong=localized.replace("next_ms=не\u00a0число","next_ms=не число",1)
+        self.assertEqual(self.write(wrong)["reason"],"INVALID_MARKER_DURATION")
+
+    def test_failed_editor_attempt_is_not_ready_and_source_aggregate_matches(self):
+        text=fixture()
+        line=next(l for l in text.splitlines() if l.startswith("PHYSICAL_INPUT Estimate index=2 "))
+        blocked=(line.replace("editor_ready=True","editor_ready=False")
+                 .replace("commit_attempted=True commit_events=1 committed=True immediate=True",
+                          "commit_attempted=False commit_events=0 committed=False immediate=False")
+                 .replace("enter_ms=2,0","enter_ms=не\u00a0число"))
+        text=text.replace(line,blocked)
+        line=next(l for l in text.splitlines() if l.startswith("PHYSICAL_INPUT Estimate index=3 "))
+        text=text.replace(line,line.replace("previous_enter_index=2","previous_enter_index=1"))
+        sql=next(l for l in text.splitlines() if l.startswith("PHYSICAL_SQL Estimate index=2 "))
+        text=text.replace(sql+"\n","").replace("PHYSICAL_SETTLE Estimate ms=1,0 committed=36","PHYSICAL_SETTLE Estimate ms=1,0 committed=35")
+        latency=next(l for l in text.splitlines() if l.startswith("PHYSICAL_STRICT_LATENCY Estimate "))
+        negative=(latency.replace("pass=True","pass=False").replace("complete=36 blocked=0","complete=35 blocked=1")
+                  .replace("not_committed=0 not_immediate=0 not_verified=0","not_committed=1 not_immediate=1 not_verified=1")
+                  .replace("enter_n=36/36 missing_enter=0","enter_n=35/36 missing_enter=1")
+                  .replace("next_n=35/35 next_attempt_n=35 next_failed_attempt_n=0 missing_next=0",
+                           "next_n=33/35 next_attempt_n=34 next_failed_attempt_n=1 missing_next=2"))
+        r=self.write(text.replace(latency,negative),exit_code=1)
+        t=r["tabs"]["Estimate"]
+        self.assertEqual(r["status"],"FAIL",r)
+        self.assertTrue(t["strictAggregateMatches"],t)
+        self.assertEqual(t["sourceNextAttemptEvidence"]["adjacentAttempts"],34)
+        self.assertEqual(t["sourceNextAttemptEvidence"]["failedEditorAttempts"],1)
+        self.assertEqual(t["sourceNextAttemptEvidence"]["readyEditorLatency"]["n"],33)
+        self.assertEqual(t["adjacentNextEditorLatency"]["n"],33)
+        self.assertIn("LATENCY_SAMPLE_COUNT_MISMATCH",t["issues"])
+
+    def test_source_ready_after_failed_enter_is_not_successful_transition(self):
+        text=fixture()
+        line=next(l for l in text.splitlines() if l.startswith("PHYSICAL_INPUT Estimate index=2 "))
+        text=text.replace(line,line.replace("committed=True immediate=True","committed=False immediate=False"))
+        sql=next(l for l in text.splitlines() if l.startswith("PHYSICAL_SQL Estimate index=2 "))
+        text=text.replace(sql+"\n","").replace("PHYSICAL_SETTLE Estimate ms=1,0 committed=36","PHYSICAL_SETTLE Estimate ms=1,0 committed=35")
+        latency=next(l for l in text.splitlines() if l.startswith("PHYSICAL_STRICT_LATENCY Estimate "))
+        negative=(latency.replace("pass=True","pass=False").replace("complete=36","complete=35")
+                  .replace("not_committed=0 not_immediate=0 not_verified=0","not_committed=1 not_immediate=1 not_verified=1"))
+        r=self.write(text.replace(latency,negative),exit_code=1)
+        t=r["tabs"]["Estimate"]
+        self.assertEqual(r["status"],"FAIL",r)
+        self.assertTrue(t["strictAggregateMatches"],t)
+        self.assertEqual(t["sourceNextAttemptEvidence"]["readyEditorLatency"]["n"],35)
+        self.assertEqual(t["adjacentNextEditorLatency"]["n"],34)
+
 
 if __name__=="__main__":
     unittest.main()
