@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,9 +12,11 @@ from pathlib import Path
 import re
 import sqlite3
 import ssl
+import subprocess
 import sys
 import threading
 import uuid
+import warnings
 from urllib.parse import urlsplit
 
 import plan
@@ -293,8 +296,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.end_headers()
         self.wfile.write(body)
+    def _payload(self,limit):
+        lengths=self.headers.get_all("Content-Length",[])
+        refuse_unless(len(lengths)==1 and lengths[0].isdigit() and len(lengths[0])<=8 and not self.headers.get("Transfer-Encoding") and self.headers.get("Content-Type")=="application/json","INVALID_REQUEST_FRAMING")
+        size=int(lengths[0]); refuse_unless(0<size<=limit,"INPUT_TOO_LARGE")
+        payload=self.rfile.read(size);refuse_unless(len(payload)==size,"INVALID_REQUEST_FRAMING")
+        return read_json(payload,limit)
     def do_POST(self):
         try:
+            if self.path=="/v1/enroll":
+                if self.server.enrollment_ca is None:
+                    self._send(hold("ENROLLMENT_DISABLED"),404);return
+                if not self.server.enrollment_limiter.allow(self.client_address[0]):
+                    self._send(hold("ENROLL_RATE_LIMITED"),429);return
+                import pairing
+                self._send(pairing.redeem(self.server.claims,self._payload(pairing.MAX_REQUEST),self.server.enrollment_ca));return
             if self.path!=ROUTE:
                 self._send(hold("UNKNOWN_ENDPOINT"),404); return
             if self.headers.get_all("Authorization",[])==[] or len(self.headers.get_all("Authorization"))!=1 or len(self.headers.get_all("X-Forge-Owner",[]))!=1:
@@ -304,13 +320,10 @@ class Handler(BaseHTTPRequestHandler):
             secret=auth[7:] if auth.startswith("Bearer ") else ""
             if self.server.claims.authenticate(owner,secret) is None:
                 self._send(hold("AUTHENTICATION_REQUIRED"),401); return
-            lengths=self.headers.get_all("Content-Length",[])
-            if len(lengths)!=1 or not lengths[0].isdigit() or len(lengths[0])>8 or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type")!="application/json":
-                self._send(hold("INVALID_REQUEST_FRAMING"),400); return
-            size=int(lengths[0]); refuse_unless(0<size<=REQUEST_LIMIT,"INPUT_TOO_LARGE")
-            payload=self.rfile.read(size)
-            refuse_unless(len(payload)==size,"INVALID_REQUEST_FRAMING")
-            self._send(self.server.claims.request(owner,secret,read_json(payload)))
+            result=self.server.claims.request(owner,secret,self._payload(REQUEST_LIMIT))
+            if result.get("status")=="CLAIMS_COMPLETE":
+                result["enrollmentEnabled"]=self.server.enrollment_ca is not None
+            self._send(result)
         except (ValueError,UnicodeError,TimeoutError,RecursionError):
             self._send(hold("INVALID_OR_UNBOUNDED_REQUEST"),400)
     def do_GET(self):
@@ -344,15 +357,21 @@ class BoundedServer(ThreadingHTTPServer):
         pass
 
 
-def make_server(claims,bind="127.0.0.1",port=8765,cert=None,key=None):
+def make_server(claims,bind="127.0.0.1",port=8765,cert=None,key=None,enrollment_ca=None):
     refuse_unless((cert is None)==(key is None),"TLS_CERT_AND_KEY_REQUIRED")
     refuse_unless(bind in LOOPBACK or (cert is not None and key is not None),"LAN_REQUIRES_TLS")
     context=None
+    ca_bundle=None; limiter=None
+    if enrollment_ca is not None:
+        refuse_unless(cert is not None and key is not None,"ENROLLMENT_REQUIRES_TLS")
+        import pairing
+        ca_bundle=pairing.public_ca(outside_repo(enrollment_ca,claims.root,secret=True));limiter=pairing.Limiter()
     if cert is not None:
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version=ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(outside_repo(cert,claims.root,secret=True)),str(outside_repo(key,claims.root,secret=True)))
     server=BoundedServer((bind,port),Handler)
     server.claims=claims
+    server.enrollment_ca=ca_bundle;server.enrollment_limiter=limiter
     try:
         server.tls_context=context
         return server
@@ -402,13 +421,20 @@ def remote(url,owner,secret,request,ca=None):
         return hold("SERVICE_UNAVAILABLE_OR_OUTCOME_UNKNOWN_RECONCILE_LIST")
 
 
+class SafeParser(argparse.ArgumentParser):
+    def error(self,message):
+        # Never echo an accidentally pasted pairing code or credential argument.
+        self.exit(2,"HOLD: INVALID_CLAIMS_CLI_ARGUMENTS\n")
+
+
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release","dashboard"])
+    p=SafeParser(description=__doc__,allow_abbrev=False)
+    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release","dashboard","pair-code","enroll"])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
     p.add_argument("--bind",default="127.0.0.1"); p.add_argument("--port",type=int,default=8765)
-    p.add_argument("--cert"); p.add_argument("--key")
+    p.add_argument("--cert"); p.add_argument("--key"); p.add_argument("--enrollment-ca",help="explicit public CA enables TLS one-time enrollment on host")
+    p.add_argument("--owner"); p.add_argument("--ttl",type=int,default=180); p.add_argument("--enroll-dir")
     p.add_argument("--endpoint"); p.add_argument("--auth-file"); p.add_argument("--ca")
     p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
     args=p.parse_args(argv); sys.stdout.reconfigure(encoding="utf-8")
@@ -416,20 +442,40 @@ def main(argv=None):
     try:
         root=identity(args.repo,args.sha)
         refuse_unless(args.action=="dashboard" or not (args.output or args.once or args.open or args.refresh!=15),"DASHBOARD_OPTIONS_ONLY")
-        if args.action in ("init","serve","rollover"):
-            refuse_unless(args.db and args.index and args.grants and not (args.endpoint or args.auth_file or args.ca),"HOST_ARGUMENTS_REQUIRED")
+        refuse_unless(args.action=="pair-code" or not (args.owner or args.ttl!=180),"PAIR_CODE_OPTIONS_ONLY")
+        refuse_unless(args.action in ("pair-code","serve") or not args.enrollment_ca,"ENROLLMENT_CA_ONLY_FOR_HOST")
+        refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
+        if args.action=="enroll":
+            refuse_unless(args.enroll_dir and not (args.endpoint or args.auth_file or args.ca or args.db or args.index or args.grants or args.cert or args.key or args.old_sha),"ENROLL_CLIENT_ARGUMENTS_REQUIRED")
+            refuse_unless(sys.stdin.isatty(),"INTERACTIVE_NO_ECHO_REQUIRED")
+            import pairing
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error",getpass.GetPassWarning)
+                    code=getpass.getpass("One-time Forge pairing string (no echo): ").strip()
+            except getpass.GetPassWarning: plan.fail("INTERACTIVE_NO_ECHO_REQUIRED")
+            result=pairing.enroll(code,root,args.sha,args.enroll_dir)
+        elif args.action in ("init","serve","rollover","pair-code"):
+            refuse_unless(args.db and args.index and args.grants and not (args.auth_file or args.ca) and (args.action=="pair-code" or not args.endpoint),"HOST_ARGUMENTS_REQUIRED")
             registry=Claims(root,args.sha,args.db,args.index,grants(file_json(args.grants,root)))
             refuse_unless((args.old_sha is not None)==(args.action=="rollover"),"OLD_SHA_ONLY_FOR_ROLLOVER")
             if args.action=="init":
                 registry.initialize(); result={"status":"INITIALIZED","repoSha":args.sha}
             elif args.action=="rollover":
                 result=registry.rollover(args.old_sha)
+            elif args.action=="pair-code":
+                refuse_unless(args.owner and args.endpoint and args.cert and args.enrollment_ca and not args.key,"PAIR_HOST_ARGUMENTS_REQUIRED")
+                refuse_unless(sys.stdout.isatty() and sys.stdin.isatty(),"PAIR_CODE_LOCAL_INTERACTIVE_CONSOLE_REQUIRED")
+                import pairing
+                code=pairing.host_pair(registry,args.owner,args.endpoint,outside_repo(args.cert,root,secret=True),outside_repo(args.enrollment_ca,root,secret=True),args.ttl)
+                print(code,flush=True)  # local interactive display only; never redirected logs/API
+                return 0
             else:
                 # Validate existing registry before accepting any network request.
                 db=registry.connect()
                 try: registry._active(db)
                 finally: db.close()
-                with make_server(registry,args.bind,args.port,args.cert,args.key) as server:
+                with make_server(registry,args.bind,args.port,args.cert,args.key,args.enrollment_ca) as server:
                     print(json.dumps({"status":"SERVING","repoSha":args.sha,"tls":args.cert is not None}),flush=True)
                     server.serve_forever()
                 return 0
@@ -452,7 +498,7 @@ def main(argv=None):
             else: result=remote(args.endpoint,owner,secret,request,ca)
     except plan.Refusal as exc:
         result=hold(str(exc))
-    except (ValueError,TypeError,OSError,sqlite3.Error,RecursionError):
+    except (ValueError,TypeError,OSError,sqlite3.Error,RecursionError,subprocess.SubprocessError):
         result=hold("INVALID_CONFIGURATION_OR_SERVICE_UNAVAILABLE")
     except KeyboardInterrupt:
         return 0
