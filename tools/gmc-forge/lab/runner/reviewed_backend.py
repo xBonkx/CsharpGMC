@@ -17,7 +17,7 @@ import uuid
 
 import role_recipe as rr
 import run_reviewed as machine
-from case_policy import case_policy, FIVE
+from case_policy import case_policy, FIVE, THREE
 from owned_winps import OwnedChild, OwnedProcessError
 
 
@@ -142,6 +142,15 @@ class ReviewedBackend:
             raise
         return child
 
+    def _refuse_fixed_h_child_reason(self,script,rc,stdout):
+        # Only the three hash-pinned H scripts may emit one sanitized reason.
+        # Nonzero always refuses; arbitrary output is never returned or logged.
+        if (self.a.case==THREE.case and script.name in {"h-role.ps1","h-j0-driver.ps1","h-terminal-driver.ps1"} and
+                type(rc) is int and rc!=0 and isinstance(stdout,str) and len(stdout)<=128):
+            lines=stdout.splitlines()
+            if len(lines)==1 and re.fullmatch(r"H_[A-Z0-9_]{1,80}",lines[0]):
+                raise machine.Refused(lines[0])
+
     def _run_fixed(self,script,args,purpose,role=None,attempt_sha=None,timeout=60):
         child=self._start(script,args,purpose,role,attempt_sha)
         try:
@@ -149,6 +158,7 @@ class ReviewedBackend:
         except Exception:
             child.stop()
             raise
+        self._refuse_fixed_h_child_reason(script,rc,stdout)
         machine.need(type(rc) is int and rc==0 and isinstance(stdout,str) and len(stdout.encode("utf-8"))<=65536,
                      "REVIEWED_CHILD_EXIT_OR_OUTPUT_REFUSED")
         return stdout
@@ -268,7 +278,8 @@ class ReviewedBackend:
 
     def wait_role(self,handle,seconds):
         spec,child=self._owned(handle)
-        rc,_=child.wait(seconds)
+        rc,stdout=child.wait(seconds)
+        self._refuse_fixed_h_child_reason(self.fixture/self.pins.wrapper,rc,stdout)
         self._checked_file(self.pins.wrapper,self.a.exact_wrapper_sha)
         # Inspect only this exact role log; never echo raw lines or credentials.
         text=rr.lab._read_metadata(spec.log_file,rr.lab.MAX_EVIDENCE,"ROLE_LOG_MISSING").decode("utf-8-sig")

@@ -27,6 +27,7 @@
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE --draft-build-review JSON --draft-build-sha SHA
   gmc lab --preflight --repo ROOT --manifest FILE --manifest-sha SHA --log-dir DIR [--expected-exe-sha SHA]
+  gmc lab --run-reviewed --repo ROOT --case natural-twin-three --fixture MANIFEST --run-dir DIR --preflight-dir DIR --confirm-admission-sha SHA
 
 Run as: python -B tools/gmc-forge/gmc.py ...
 The output commands never choose a build/test/audit command themselves.
@@ -44,11 +45,13 @@ The dispatch-plan command reads explicit scope JSON from stdin and proposes assi
 The index command requires an explicit status (read-only) or ensure (local cache build) action.
 The lab plan validates explicit fixture metadata for review only; it never runs WPF or SQL.
 The separate lab preflight runs only the fixed harmless isolated desktop echo and verifies hashes.
+The reviewed H run explicitly invokes the installed case-bound one-shot admission; no generic launch or fallback.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -68,6 +71,8 @@ INVENTORY_CLI = FORGE / "inventory" / "inventory.py"
 INDEX_MANAGER_CLI = FORGE / "index_manager" / "manager.py"
 LAB_CLI = FORGE / "lab" / "lab_plan.py"
 LAB_PREFLIGHT = FORGE / "lab" / "launcher_preflight.ps1"
+LAB_REVIEWED_H = FORGE / "lab" / "runner" / "reviewed_h_admission.py"
+LAB_REVIEWED_H_CASE = "natural-twin-three"
 WINPS = Path("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
 PERF_TRACE_CLI = FORGE / "perf" / "trace_report.py"
 SQL_PROFILE_CLI = FORGE / "perf" / "sql_observations.py"
@@ -233,10 +238,11 @@ def _parser() -> argparse.ArgumentParser:
     index_manager.add_argument("--reuse-core", help="explicit prior index for ensure only; manager verifies proof")
     index_manager.add_argument("--mcp-snippet", action="store_true")
 
-    lab = sub.add_parser("lab", help="read-only metadata review; no execution", allow_abbrev=False)
+    lab = sub.add_parser("lab", help="metadata review, harmless preflight or explicit installed H admission", allow_abbrev=False)
     mode = lab.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan", action="store_true", help="explicit plan-only mode")
     mode.add_argument("--preflight", action="store_true", help="explicit fixed harmless launcher preflight")
+    mode.add_argument("--run-reviewed", action="store_true", help="explicit one-shot reviewed H run only")
     lab.add_argument("--repo", required=True)
     lab.add_argument("--case")
     lab.add_argument("--fixture")
@@ -248,6 +254,8 @@ def _parser() -> argparse.ArgumentParser:
     lab.add_argument("--expected-exe-sha")
     lab.add_argument("--draft-build-review")
     lab.add_argument("--draft-build-sha")
+    lab.add_argument("--preflight-dir")
+    lab.add_argument("--confirm-admission-sha")
     return parser
 
 
@@ -384,16 +392,41 @@ def _index_manager(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> 
     return _launch(INDEX_MANAGER_CLI, cli)
 
 
+def _reviewed_h_entry_available() -> bool:
+    # Only the fixed physical sibling in the installed tooling checkout.
+    # No fallback to generic run_reviewed, arbitrary script, or plan mode.
+    try:
+        return LAB_REVIEWED_H.resolve(strict=True) == LAB_REVIEWED_H and LAB_REVIEWED_H.is_file()
+    except OSError:
+        return False
+
+
 def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if opt.outer_index is not None or opt.outer_verify_cache:
-        parser.error("lab --plan does not use a semantic index")
+        parser.error("lab modes do not use a semantic index")
     if opt.outer_repo is not None and opt.outer_repo != opt.repo:
         parser.error("conflicting --repo options")
     plan_args = (opt.case, opt.fixture, opt.run_dir, opt.exe)
     preflight_args = (opt.manifest, opt.manifest_sha, opt.log_dir)
     draft_args = (opt.draft_build_review, opt.draft_build_sha)
+    reviewed_args = (opt.preflight_dir, opt.confirm_admission_sha)
+    if opt.run_reviewed:
+        if (opt.case != LAB_REVIEWED_H_CASE
+                or not all((opt.repo, opt.fixture, opt.run_dir, *reviewed_args))
+                or any(x is not None for x in (*preflight_args, *draft_args, opt.exe, opt.expected_exe_sha))
+                or not re.fullmatch(r"[0-9a-f]{64}", opt.confirm_admission_sha)):
+            parser.error("run-reviewed requires exact H case, repo, fixture, run-dir, preflight-dir and lowercase admission SHA; no plan/preflight options")
+        if not _reviewed_h_entry_available():
+            print("FORGE BLOCKED reason=REVIEWED_H_ENTRYPOINT_UNAVAILABLE", file=sys.stderr)
+            return 2
+        # The installed reviewed admission owns every actual identity,
+        # artifact, freshness, preflight, one-shot and launch authority check.
+        argv = ["--repo", opt.repo, "--fixture", opt.fixture, "--run-dir", opt.run_dir,
+                "--preflight", opt.preflight_dir, "--case", opt.case,
+                "--confirm-admission-sha", opt.confirm_admission_sha]
+        return _launch(LAB_REVIEWED_H, argv)
     if opt.preflight:
-        if not all(preflight_args) or any(x is not None for x in (*plan_args, *draft_args)):
+        if not all(preflight_args) or any(x is not None for x in (*plan_args, *draft_args, *reviewed_args)):
             parser.error("preflight requires manifest, manifest-sha and log-dir; no plan options")
         # Fixed system launcher; no arbitrary script, mode, executable or environment.
         argv = [str(WINPS), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(LAB_PREFLIGHT),
@@ -402,7 +435,7 @@ def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if opt.expected_exe_sha is not None:
             argv += ["-ExpectedExeSha", opt.expected_exe_sha]
         return _launch_argv(argv)
-    if not all(plan_args) or any(x is not None for x in (*preflight_args, opt.expected_exe_sha)):
+    if not all(plan_args) or any(x is not None for x in (*preflight_args, *reviewed_args, opt.expected_exe_sha)):
         parser.error("plan requires case, fixture, run-dir and exe; no preflight options")
     # Delegate only the existing plan-only parser's explicit options; do not
     # pass arbitrary argv, commands, execution mode, environment or SQL flags.

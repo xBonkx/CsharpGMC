@@ -331,6 +331,70 @@ class TranslationTests(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 2)
                 run.assert_not_called()
 
+    def test_lab_run_reviewed_h_maps_only_exact_installed_entry(self):
+        opts = ["--repo", "R path", "--fixture", "F path", "--run-dir", "fresh run",
+                "--preflight-dir", "preflight path", "--case", "natural-twin-three",
+                "--confirm-admission-sha", "a" * 64]
+        self.assertEqual(gmc.LAB_REVIEWED_H, gmc.FORGE / "lab" / "runner" / "reviewed_h_admission.py")
+        with patch.object(gmc, "_reviewed_h_entry_available", return_value=True) as ready, \
+                patch.object(gmc, "_launch", return_value=19) as launch:
+            self.assertEqual(gmc.main(["lab", "--run-reviewed", *opts]), 19)
+            ready.assert_called_once_with()
+            launch.assert_called_once_with(gmc.LAB_REVIEWED_H,
+                ["--repo", "R path", "--fixture", "F path", "--run-dir", "fresh run",
+                 "--preflight", "preflight path", "--case", "natural-twin-three",
+                 "--confirm-admission-sha", "a" * 64])
+
+    def test_lab_run_reviewed_h_refuses_unavailable_or_nonexact_entry(self):
+        opts = ["--repo", "R", "--fixture", "F", "--run-dir", "D", "--preflight-dir", "P",
+                "--case", "natural-twin-three", "--confirm-admission-sha", "b" * 64]
+        # Never invoke a missing installed entry or fall back to another launcher.
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp).resolve() / "not-installed.py"
+            with patch.object(gmc, "LAB_REVIEWED_H", path), patch.object(gmc, "_launch") as launch, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(gmc.main(["lab", "--run-reviewed", *opts]), 2)
+                self.assertIn("REVIEWED_H_ENTRYPOINT_UNAVAILABLE", err.getvalue())
+                launch.assert_not_called()
+            # A resolved path outside the fixed sibling is also refused.
+            with patch.object(gmc, "LAB_REVIEWED_H", path), patch.object(Path, "resolve", return_value=path.with_name("other.py")), \
+                    patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gmc.main(["lab", "--run-reviewed", *opts]), 2)
+                launch.assert_not_called()
+
+    def test_lab_run_reviewed_h_rejects_other_cases_missing_hash_and_mixed_modes(self):
+        opts = ["--repo", "R", "--fixture", "F", "--run-dir", "D", "--preflight-dir", "P",
+                "--case", "natural-twin-three", "--confirm-admission-sha", "c" * 64]
+        prefix = ["lab", "--run-reviewed"]
+        bad = [
+            prefix + opts[:-2],
+            prefix + [x if x != "natural-twin-three" else "natural-twin-two" for x in opts],
+            prefix + [x if x != "c" * 64 else "C" * 64 for x in opts],
+            prefix + [x if x != "c" * 64 else "x" for x in opts],
+            prefix + opts[:6] + opts[8:],
+            ["--repo", "Other", *prefix, *opts],
+            ["--verify-cache", *prefix, *opts],
+            *[prefix + opts + extra for extra in (
+                ["--plan"], ["--preflight"], ["--exe", "other.exe"], ["--manifest", "other.json"],
+                ["--manifest-sha", "d" * 64], ["--log-dir", "other"], ["--expected-exe-sha", "e" * 64],
+                ["--draft-build-review", "other"], ["--draft-build-sha", "f" * 64],
+                ["--runner", "arbitrary.py"], ["--env", "GMC_X=1"], ["--", "python", "-c", "anything"])],
+            ["lab", "--plan", "--repo", "R", "--case", "natural-twin-three", "--fixture", "F",
+             "--run-dir", "D", "--exe", "E", "--confirm-admission-sha", "c" * 64],
+            ["lab", "--preflight", "--repo", "R", "--manifest", "M", "--manifest-sha", "a" * 64,
+             "--log-dir", "L", "--preflight-dir", "P"],
+        ]
+        for argv in bad:
+            with self.subTest(argv=argv), patch.object(gmc, "_reviewed_h_entry_available") as ready, \
+                    patch.object(gmc, "_launch") as launch, patch.object(gmc.subprocess, "run") as process, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                ready.assert_not_called()
+                launch.assert_not_called()
+                process.assert_not_called()
+
     def test_exact_workspace_required_and_conflicting_rejected_without_launch(self):
         bad = [
             ["context", "R33"],

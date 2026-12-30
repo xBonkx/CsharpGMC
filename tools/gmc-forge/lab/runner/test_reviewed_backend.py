@@ -167,5 +167,22 @@ class BackendTest(unittest.TestCase):
             self.backend().stop_own(m.OwnHandle("a","not-owned"))
 
 
+class FixedHReasonTest(unittest.TestCase):
+    def test_only_exact_nonzero_h_driver_reason_propagates(self):
+        from types import SimpleNamespace
+        backend=object.__new__(b.ReviewedBackend)
+        backend.a=SimpleNamespace(case="natural-twin-three")
+        with self.assertRaisesRegex(b.machine.Refused,"^H_GATE_CONTENT_MISMATCH$"):
+            backend._refuse_fixed_h_child_reason(Path("h-role.ps1"),1,"H_GATE_CONTENT_MISMATCH\n")
+        for file,rc,output in (("h-role.ps1",0,"H_GATE_CONTENT_MISMATCH"),
+                               ("h-role.ps1",1,"H_GATE_CONTENT_MISMATCH\nsecret"),
+                               ("h-role.ps1",1,"H_GATE secret"),
+                               ("other-role.ps1",1,"H_GATE_CONTENT_MISMATCH"),
+                               ("h-role.ps1",1,"H_"+"A"*81)):
+            self.assertIsNone(backend._refuse_fixed_h_child_reason(Path(file),rc,output))
+        backend.a=SimpleNamespace(case="natural-twin-two")
+        self.assertIsNone(backend._refuse_fixed_h_child_reason(Path("h-role.ps1"),1,"H_GATE_CONTENT_MISMATCH"))
+
+
 if __name__=="__main__":
     unittest.main()
