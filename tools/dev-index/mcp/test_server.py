@@ -171,6 +171,19 @@ class LocalMcp(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"clean"):
             execute(store,"affected",args)
 
+    def test_arch_audit_pinned_and_nonbatch(self):
+        store=IndexStore(self.repo,self.index)
+        args={"workspace":str(self.repo.resolve()),"base":self.data["repoSha"]}
+        result=execute(store,"audit_arch",args)
+        self.assertFalse(result["testsRun"])
+        self.assertEqual(result["architectureAcceptance"],"not established")
+        self.assertEqual(result["verifiedRepoSha"],self.data["repoSha"])
+        self.assertIsNone(store._batch_snapshot)
+        with self.assertRaises(RpcError):
+            execute(store,"query_batch",self._batch_args(("audit_arch",{"base":self.data["repoSha"]})))
+        self.assertIn("error",self.query("audit_arch",{"base":"main"},True))
+        self.assertIn("error",self.query("audit_arch",dict(args,workspace=str(self.home)),True))
+
     def test_relations_and_impact(self):
         # A partial declaration with the same stable ID is not a second implementation.
         original = self.data["relations"][0]
@@ -571,7 +584,7 @@ class LocalMcp(unittest.TestCase):
             listed = read(2)["result"]["tools"]
             names = {t["name"] for t in listed}
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
-                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected", "todo_queue", "todo_card"}, names)
+                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected", "todo_queue", "todo_card", "audit_arch"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
             self.assertNotIn("lab_evidence", names)  # lab evidence is still opt-in
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)

@@ -28,6 +28,7 @@ DESCRIPTIONS = {
     "audit_docs": "Audit committed docs, exact broken paths, duplicate IDs and MASTER totals; scenarios=true also audits registered current pointers. No index or edits.",
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
+    "audit_arch": "Review resolved contacts of changed files to shared queue, writer, receipt and Undo safeguards using the existing graph. Review candidates, not architectural acceptance.",
     "todo_queue": "Discover committed product TODO development/acceptance candidates, or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
     "todo_card": "Read exact committed TODO ID status, criterion, residual and evidence pointers without Roslyn or route inference. Use context_pack when semantic routes are needed.",
     "query_batch": "Run up to six read-only Forge graph queries on one validated graph, with actual preflight and postflight freshness checks.",
@@ -45,7 +46,7 @@ MAX_BATCH_ITEMS = 6
 MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
 GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card"}
-STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected"}
+STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected","audit_arch"}
 BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence"} | STANDALONE_TOOLS)
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
 
@@ -70,7 +71,7 @@ def tool_spec(name):
                               "enum":["development","acceptance"],"default":"development"},
                       "group":{"type":"integer","minimum":1,"maximum":99},
                       "requested_family":{"type":"string","minLength":1,"maxLength":32}}, []
-    elif name == "affected":
+    elif name in ("affected","audit_arch"):
         props, req = {"base": {"type":"string","minLength":40,"maxLength":64,
                               "description":"Full lowercase local ancestor Git SHA, not a remote, branch or ref."},
                       "limit": LIMIT}, ["base"]
@@ -245,8 +246,10 @@ def execute(store, name, args, check=lambda: None):
             result = route_bridge.invoke_todo_queue(store.repo,{k:v for k,v in args.items() if k!="workspace"})
         elif name == "todo_card":
             result = route_bridge.invoke_todo_card(store.repo,args["task_id"],args.get("limit",8))
-        else:
+        elif name=="affected":
             result = route_bridge.invoke_affected(store,args["base"],args.get("limit",30),check)
+        else:
+            result = route_bridge.invoke_arch_audit(store,args["base"],args.get("limit",30),check)
         check()
         result = dict(result, workspace=str(store.repo))
         if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:

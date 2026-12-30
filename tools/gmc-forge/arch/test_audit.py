@@ -7,7 +7,8 @@ import sys
 import tempfile
 import unittest
 
-from audit import audit_arch, anchor_specs, CORE_ASSEMBLY, TESTS, TEST_ROOT, LIMIT_BYTES, compact
+from audit import audit_arch, audit_arch_with_store, anchor_specs, CORE_ASSEMBLY, TESTS, TEST_ROOT, LIMIT_BYTES, compact, test_candidates
+from index_store import IndexStore
 
 APP = "src/GmcSmeta.App/Writer.cs"
 OLD = "src/GmcSmeta.App/KeepLegacy.cs"
@@ -90,6 +91,32 @@ class ArchAudit(unittest.TestCase):
 
     def audit(self, **kw):
         return audit_arch(str(self.root), str(self.index), kw.pop("base", self.base), **kw)
+
+    def test_existing_store_architecture_parity_and_snapshot_cleanup(self):
+        writer=self.anchor("writer","Db/SqlWriteExecutor.cs","ExecutePrepared")
+        self.call(S_CALLER,writer,APP)
+        self.save()
+        expected=self.audit()
+        store=IndexStore(self.root,self.index)
+        actual=audit_arch_with_store(store,self.base)
+        self.assertEqual(expected,actual)
+        self.assertFalse(actual["testsRun"])
+        self.assertIsNone(store._batch_snapshot)
+        with store.batch_snapshot():
+            with self.assertRaises(ValueError):
+                audit_arch_with_store(store,self.base)
+
+    def test_reviewed_theory_with_inline_comments_is_a_candidate_not_pass(self):
+        cls="SharedStructureGuardTests"
+        method="ActualSharedPredicateRetainsForeignLinkAndActBoundaries"
+        path=TEST_ROOT+cls+".cs"
+        self.write(path, 'public class '+cls+' {\n[Theory]\n[InlineData(1)] // actual shared predicate guard\n'
+                         '[InlineData(2)] // retained parent\n public void '+method+'(int value) {}\n}')
+        self.head=self.commit("theory comments")
+        rows=[r for r in test_candidates(self.root,self.head) if r["test"]==cls+"."+method]
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["status"],"candidate_not_run")
+        self.assertEqual(rows[0]["line"],5)
 
     def test_exact_contacts_legacy_is_review_not_violation(self):
         writer = self.anchor("writer", "Db/SqlWriteExecutor.cs", "ExecutePrepared")
