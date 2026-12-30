@@ -1,6 +1,7 @@
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
@@ -8,6 +9,24 @@ public partial class EstimateView
 {
     // One whole mounted unfiltered System, not the ordinary grouped
     // independent-root writer and not a one-member synthetic group.
+    // Same exact read-only optional acquisition used by AN scalar. The
+    // full AO route remains the safe fallback before native dispatch only.
+    private static async Task<SqlFinancialGraphCommand?> TryPrepareLinkedSummarySystemWorkNativeAsync(LinkedSummarySystemWorkOffer offer,
+        string nonce,string connection,string input,Guid session)
+    {
+        try
+        {
+            return await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:offer.Tab.Cursor);
+                if(checkpoint.HistoryLost||!checkpoint.Cursor.IsSameCompletedCheckpoint(offer.Parent.Cursor)||
+                    !checkpoint.Cursor.IsSameCompletedCheckpoint(offer.Tab.Cursor)||!checkpoint.EnabledKinds.Contains(SqlFinancialGraphCommand.FixtureKind))return null;
+                return SqlFinancialGraphCommand.TryPrepareAddressedLinkedSystemWork(conn,tx,offer.Native,offer.Tab.Cursor,input,Guid.NewGuid(),session,ct);
+            },default);
+        }
+        catch(SqlException){return null;}
+    }
+
     private sealed record LinkedSummarySystemWorkOffer(ScopedFinancialBasis Parent,ScopedFinancialBasis Tab,
         SqlFinancialGraphCommand.LinkedSystemWorkOpening Native,Func<bool> Owner);
 

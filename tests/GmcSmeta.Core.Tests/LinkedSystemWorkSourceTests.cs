@@ -133,7 +133,7 @@ public sealed class LinkedSystemWorkSourceTests
             Assert.Contains(fence,witness);
         var writer=Core("SqlFinancialGraphCommand.cs");
         Assert.Contains("systemBefore.NativeCurrent(conn,tx,original.Graph,snapshot:false)",writer);
-        Assert.Contains("systemAfter.NativeCurrent(conn,tx,expected,snapshot:false)",writer);
+        Assert.Contains("systemAfter.NativeCurrent(conn,tx,expected,snapshot:false,terminal:true)",writer);
         Assert.Contains("linkedSystemWork:linkedSystemWork)",writer);
         Assert.Contains("linkedSystemWork.MatchesCommand(original,expected,changes,inverse)",writer);
         var read=App("EstimateView.MaterialMarkup.cs");

@@ -409,14 +409,15 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         var writes=changes.Select(c=>c.Target).ToHashSet();
         Intent=new(operation,session,FixtureKind,changes,
             (historical?.Dependencies(original.Identity) ?? addressedPurchase?.Dependencies(writes) ?? addressedLinkedSale?.Dependencies(writes) ?? addressedFinancialRoot?.Dependencies(writes) ?? restCopySale?.Dependencies(writes) ?? restCopyWork?.Dependencies(writes) ??
-                new[]{new SqlWriteExpectation(new(SqlWriteEntity.Contract,original.Identity.ContractId,"financial_graph"),SqlWriteValue.From(SqlLinkedFinancialGraph.Digest(original.Graph)))})
+                (linkedSystemWork?.IsAddressed==true?Array.Empty<SqlWriteExpectation>():
+                    new[]{new SqlWriteExpectation(new(SqlWriteEntity.Contract,original.Identity.ContractId,"financial_graph"),SqlWriteValue.From(SqlLinkedFinancialGraph.Digest(original.Graph)))}))
                 .Concat(original.Identity.Dependencies()).Concat(this.extraDependencies),protocolEpoch:original.Identity.ProtocolEpoch);
         // SyncActWork physically updates these headers even when their
         // totals stay equal. Reserve the same exact field in that forward
         // route without fabricating a receipt change or an Undo write.
         if(summaryMarkupActWrites is not null)
             foreach(var act in summaryMarkupActWrites) writes.Add(new(SqlWriteEntity.Act,act,"smr_amount"));
-        scope=historical?.Scope(original.Identity,writes) ?? addressedPurchase?.Scope(writes) ?? addressedLinkedSale?.Scope(writes) ?? addressedFinancialRoot?.Scope(writes) ?? restCopySale?.Scope(writes,this.extraDependencies) ?? restCopyWork?.Scope(writes) ?? new(original.Graph.Cells.Select(e=>SqlPlainPositionRead.FieldScope(e.Key,writes.Contains(e.Key)?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))
+        scope=historical?.Scope(original.Identity,writes) ?? addressedPurchase?.Scope(writes) ?? addressedLinkedSale?.Scope(writes) ?? addressedFinancialRoot?.Scope(writes) ?? restCopySale?.Scope(writes,this.extraDependencies) ?? restCopyWork?.Scope(writes) ?? linkedSystemWork?.AddressedScope(writes) ?? new(original.Graph.Cells.Select(e=>SqlPlainPositionRead.FieldScope(e.Key,writes.Contains(e.Key)?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))
             .Concat(this.extraDependencies.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
             .Concat(this.extraDependencies.Select(e=>(e.Target.Entity,e.Target.Id)).Distinct().Select(k=>new SqlWriteScopeRequest(new(k.Entity,k.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)))
             .Concat(original.Graph.Cells.Keys.Select(k=>(k.Entity,k.Id)).Distinct().SelectMany(k=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure}
@@ -872,7 +873,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // AddressedFinancialRoot.RequireCurrent owns the same native identity
         // read in its proof packet, before its locked range and operand results.
         if((historical is null && addressedFinancialRoot is null && ReadCurrentIdentity(conn,tx)!=original.Identity) ||
-            historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && restCopySale is null && restCopyWork is null && !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
+            historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && restCopySale is null && restCopyWork is null && linkedSystemWork?.IsAddressed!=true && !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
         historical?.RequireCurrent(conn,tx,original);
         addressedPurchase?.RequireCurrent(conn,tx);
@@ -898,7 +899,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
                 var afterTransport=SqlLinkedFinancialGraph.ProjectPlanned(original.Graph,mixedTransport.GraphChanges.ToArray(),true,false);
                 SqlLinkedFinancialGraph.Restore(conn,tx,expected,afterTransport,estimateRootQuantity);
             }
-            else if(historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && restCopySale is null && restCopyWork is null) SqlLinkedFinancialGraph.Restore(conn,tx,expected,original.Graph,estimateRootQuantity);
+            else if(historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && restCopySale is null && restCopyWork is null && linkedSystemWork?.IsAddressed!=true) SqlLinkedFinancialGraph.Restore(conn,tx,expected,original.Graph,estimateRootQuantity);
             else SqlLinkedFinancialGraph.RestoreChanges(conn,tx,expected,original.Graph,estimateRootQuantity);
             SqlServerDatabase.WriteFinancialRestoreAudit(conn,tx,original.Identity.ContractId,original.Identity.ObjectId,
                 SqlLinkedFinancialGraph.Changes(original.Graph,expected).Where(c=>mixedTransport is null || !mixedTransport.GraphChanges.Any(g=>g.Target==c.Target)).ToArray());
@@ -912,11 +913,11 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         externalGuard?.Invoke(conn,tx);
         group?.RequireCurrent(conn,tx);
-        if(linkedSystemWork is {} systemAfter&&!systemAfter.NativeCurrent(conn,tx,expected,snapshot:false))
+        if(linkedSystemWork is {} systemAfter&&!systemAfter.NativeCurrent(conn,tx,expected,snapshot:false,terminal:true))
             throw new SqlWriteDependencyException("Native linked System Work terminal changed.");
         if(money.Count>0) SqlServerStages.VerifyLinkedPriceMoney(conn,tx,original.Identity.ContractId,money);
         if((historical is null && addressedFinancialRoot is null && ReadCurrentIdentity(conn,tx)!=original.Identity) ||
-            historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && restCopySale is null && restCopyWork is null && !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
+            historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && restCopySale is null && restCopyWork is null && linkedSystemWork?.IsAddressed!=true && !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Не подтверждён окончательный финансовый граф.");
         historical?.Advance(expected).RequireCurrent(conn,tx,original);
         addressedPurchase?.Advance(expected).RequireCurrent(conn,tx);

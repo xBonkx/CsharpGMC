@@ -2409,12 +2409,18 @@ public partial class EstimateView
                     if(rest is null)throw new SqlWriteDependencyException("Linked Summary literal plan proof changed.");
                     StartupTrace.Mark("summary_addressed_rest_copy_purchase");
                 }
+                SqlFinancialGraphCommand? addressedGroup=null;
+                if(edit.LinkedSystemWorkGroup is {} groupOffer)
+                {
+                    addressedGroup=await TryPrepareLinkedSummarySystemWorkNativeAsync(groupOffer,edit.Nonce,edit.Connection,input,session);
+                    if(addressedGroup is not null)StartupTrace.Mark("summary_addressed_linked_system_work");
+                }
                 SqlWritePreparedCommand Prepare()
                 {
                     if (native is not null) return PrepareScopedSummaryRateCommand(native, input, session);
                     if(edit.LinkedSystemWorkGroup is {} linkedGroup)
                     {
-                        var grouped=SqlFinancialGraphCommand.CreateLinkedSystemWork(linkedGroup.Native,input,Guid.NewGuid(),session);
+                        var grouped=addressedGroup??SqlFinancialGraphCommand.CreateLinkedSystemWork(linkedGroup.Native,input,Guid.NewGuid(),session);
                         return SqlWriteExecutor.Prepare(grouped.Intent,grouped);
                     }
                     var position = ids.Single();

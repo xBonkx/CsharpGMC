@@ -57,12 +57,14 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private sealed class LinkedSystemWorkWrite(LinkedSystemWorkOpening opening,SqlWriteValue rate,
-        SqlWriteChange[] changes,SqlLinkedFinancialGraph.Snapshot after)
+        SqlWriteChange[] changes,SqlLinkedFinancialGraph.Snapshot after,AddressedSystemWork? addressed=null)
     {
         internal readonly LinkedSystemWorkOpening Opening=opening;
         internal readonly SqlWriteValue Rate=rate;
         internal readonly SqlWriteChange[] Changes=changes;
         internal readonly SqlLinkedFinancialGraph.Snapshot After=after;
+        internal bool IsAddressed=>addressed is not null;
+        internal SqlWriteScopePlan? AddressedScope(IReadOnlySet<SqlWriteTarget> writes)=>addressed?.Scope(writes);
 
         internal bool MatchesCommand(SqlFinancialGraphOriginal original,SqlLinkedFinancialGraph.Snapshot expected,
             IReadOnlyList<SqlWriteChange> submitted,bool inverse)=>
@@ -81,6 +83,11 @@ internal sealed partial class SqlFinancialGraphCommand
         internal IEnumerable<SqlWriteExpectation> Dependencies()
         {
             var writes=Changes.Select(c=>c.Target).ToHashSet();
+            if(addressed is not null)
+            {
+                foreach(var dep in addressed.Dependencies(writes))yield return dep;
+                yield break;
+            }
             foreach(var dep in Opening.Pairs.SelectMany(p=>p.Dependencies()).Where(d=>!writes.Contains(d.Target)).Distinct())
                 yield return dep;
             foreach(var pair in Opening.Pairs)
@@ -91,8 +98,9 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         internal bool NativeCurrent(SqlConnection connection,SqlTransaction tx,SqlLinkedFinancialGraph.Snapshot graph,bool snapshot,
-            CancellationToken token=default)=>
+            CancellationToken token=default,bool terminal=false)=>
             (SqlLinkedFinancialGraph.Same(graph,Opening.Summary.Graph)||SqlLinkedFinancialGraph.Same(graph,After))&&
+            (addressed is null||addressed.Current(connection,tx,graph,snapshot,token,terminal))&&
             RestProof.CheckSystemWorkNativeCurrent(connection,tx,Opening.Pairs,graph,Opening.System,Opening.Field,snapshot,token);
 
         internal bool SummaryCurrent(CostSummaryData data,SqlLinkedFinancialGraph.Snapshot graph)
@@ -106,8 +114,36 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private readonly LinkedSystemWorkWrite? linkedSystemWork;
     internal bool IsLinkedSystemWorkGroup=>linkedSystemWork is not null;
+    internal bool IsAddressedLinkedSystemWorkGroup=>linkedSystemWork?.IsAddressed==true;
 
-    internal static SqlFinancialGraphCommand CreateLinkedSystemWork(LinkedSystemWorkOpening opening,string input,Guid operation,Guid session)
+    // Optional read-only native capture, same completed checkpoint of both
+    // displayed financial owners. No post-start fallback or second writer.
+    internal static SqlFinancialGraphCommand? TryPrepareAddressedLinkedSystemWork(SqlConnection conn,SqlTransaction tx,
+        LinkedSystemWorkOpening opening,SqlWriteFeedCursor tabCursor,string input,Guid operation,Guid session,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        try
+        {
+            if(NumberText.FormulaText(input) is not null||SqlServerCostSummary.ValidatePlanningInput(input,out _,out var value) is not null||
+                value is not decimal number||number<0m)return null;
+            var rate=SqlWriteValue.From((double)number);
+            var changes=opening.Pairs.Select(p=>
+            {
+                var target=new SqlWriteTarget(SqlWriteEntity.Position,p.Root,opening.Field);
+                return new SqlWriteChange(target,opening.Summary.Graph.Cells[target],rate);
+            }).ToArray();
+            if(changes.All(c=>c.Expected.Equals(c.Desired))||
+                AddressedSystemWork.Capture(conn,tx,opening,tabCursor,changes,token) is not {} native)return null;
+            return CreateLinkedSystemWorkCore(opening,input,operation,session,native);
+        }
+        catch(Exception ex) when(!token.IsCancellationRequested&&ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
+    internal static SqlFinancialGraphCommand CreateLinkedSystemWork(LinkedSystemWorkOpening opening,string input,Guid operation,Guid session)=>
+        CreateLinkedSystemWorkCore(opening,input,operation,session,null);
+
+    private static SqlFinancialGraphCommand CreateLinkedSystemWorkCore(LinkedSystemWorkOpening opening,string input,Guid operation,Guid session,AddressedSystemWork? addressed)
     {
         if(NumberText.FormulaText(input) is not null||SqlServerCostSummary.ValidatePlanningInput(input,out var trimmed,out var value) is not null||
             value is not decimal number||number<0m)
@@ -121,7 +157,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }).ToArray();
         if(changes.All(c=>c.Expected.Equals(c.Desired)))throw new SqlWriteDependencyException("Linked system Work rate is already current.");
         var expected=original.Graph.ProjectLinkedSystemWorkCells(opening.System,opening.Field,changes);
-        var proof=new LinkedSystemWorkWrite(opening,rate,changes,expected);
+        var proof=new LinkedSystemWorkWrite(opening,rate,changes,expected,addressed);
         return new(original,expected,operation,session,(conn,tx,_)=>
         {
             // Preserve the existing linked scalar SQL and per-row business
