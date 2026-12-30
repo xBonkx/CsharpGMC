@@ -79,6 +79,79 @@ public sealed class RemoteSqlBenchmarkComparisonTests
         Assert.Equal(3, BenchmarkComparison.Compare(a, b, 10).ResultCode);
     }
 
+    private static BenchmarkCase ShiftRawCase(BenchmarkCase item, string name, long shift) => item with
+    {
+        Name = name,
+        Samples = item.Samples.Select(s => s with
+        {
+            StartedTimestamp = s.StartedTimestamp + shift,
+            FinishedTimestamp = s.FinishedTimestamp + shift
+        }).ToArray()
+    };
+
+    [Theory]
+    [InlineData(0L, 0L)]      // replayed clock
+    [InlineData(0L, 30000L)]  // overlapping boundary
+    [InlineData(40000L, 0L)]  // disjoint but reversed case order
+    public void CrossCaseRawClockCannotPass(long firstShift, long secondShift)
+    {
+        var a = RawRun("a", 100);
+        var b = RawRun("b", 80);
+        a = a with { Cases = new[] { a.Cases[0], ShiftRawCase(a.Cases[0], "second", 40000) } };
+        b = b with { Cases = new[] { ShiftRawCase(b.Cases[0], b.Cases[0].Name, firstShift),
+            ShiftRawCase(b.Cases[0], "second", secondShift) } };
+        BenchmarkComparisonReport? report = null;
+        var error = Record.Exception(() => { report = BenchmarkComparison.Compare(a, b, 10); });
+        Assert.True(error is ArgumentException, $"Expected invalid chronology rejection; actual ResultCode={report?.ResultCode}");
+    }
+
+    [Fact]
+    public void RawCaseChronologyAllowsAdjacentIntervalsAndCaseOrderDifferences()
+    {
+        var a = RawRun("a", 100);
+        var b = RawRun("b", 80);
+        a = a with { Cases = new[] { a.Cases[0], ShiftRawCase(a.Cases[0], "second", 30100) } };
+        b = b with { Cases = new[] { ShiftRawCase(b.Cases[0], "second", 0), ShiftRawCase(b.Cases[0], b.Cases[0].Name, 30080) } };
+        var report = BenchmarkComparison.Compare(a, b, 10);
+        Assert.Equal(0, report.ResultCode);
+        Assert.Equal(2, report.Rows.Count);
+    }
+
+    [Fact]
+    public void SkippedCaseDoesNotResetRawClockChronology()
+    {
+        var a = RawRun("a", 100);
+        var b = RawRun("b", 80);
+        var skip = new BenchmarkCase("skipped", null, "SKIP", "insufficient_rows", Array.Empty<BenchmarkSample>(), null);
+        a = a with { Cases = new[] { a.Cases[0], skip, ShiftRawCase(a.Cases[0], "second", 40000) } };
+        var overlapping = b with { Cases = new[] { b.Cases[0], skip, ShiftRawCase(b.Cases[0], "second", 0) } };
+        Assert.Throws<ArgumentException>(() => BenchmarkComparison.Compare(a, overlapping, 10));
+        var valid = b with { Cases = new[] { b.Cases[0], skip, ShiftRawCase(b.Cases[0], "second", 30080) } };
+        Assert.Equal(3, BenchmarkComparison.Compare(a, valid, 10).ResultCode);
+    }
+
+    [Fact]
+    public void OfflineCliRejectsOverlappingBaselineWithoutCreatingReport()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "gmc-bench-clock-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var before = Path.Combine(root, "a.json");
+            var after = Path.Combine(root, "b.json");
+            var report = Path.Combine(root, "report.json");
+            var a = RawRun("a", 100);
+            var b = RawRun("b", 80);
+            var invalid = a with { Cases = new[] { a.Cases[0], ShiftRawCase(a.Cases[0], "second", 0) } };
+            var valid = b with { Cases = new[] { b.Cases[0], ShiftRawCase(b.Cases[0], "second", 40000) } };
+            File.WriteAllText(before, System.Text.Json.JsonSerializer.Serialize(invalid));
+            File.WriteAllText(after, System.Text.Json.JsonSerializer.Serialize(valid));
+            Assert.Equal(2, BenchmarkComparisonCli.Run(new[] { "--compare", before, after, "--report", report }));
+            Assert.False(File.Exists(report));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void HundredSamplesFlagRegressionIncludingP99()
     {
