@@ -223,8 +223,14 @@ internal sealed class MetalReceiveDialog : MetalFormDialog
         Add("Бухты, шт.",pieces);
         Submit("Получить",() =>
         {
-            Result = new MetalReceived(ParseDecimal(area.Text,"Площадь"),
+            var input = new MetalReceived(ParseDecimal(area.Text,"Площадь"),
                 ParseDecimal(pieces.Text,"Количество"),destination.SelectedItem?.ToString() ?? "");
+            // Validate the shown snapshot before the modal loses the draft.
+            // The writer repeats the same checks against its locked native lot.
+            MetalLotRules.ValidateReceipt(lot.Paid,input.Place,lot.Ordered,lot.OrderedPieces,
+                lot.Received,lot.ReceivedPieces,MetalWarehouseRules.Units(input.Area),
+                MetalWarehouseRules.Pieces(input.Pieces));
+            Result = input;
             return true;
         });
     }

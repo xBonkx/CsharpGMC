@@ -60,6 +60,24 @@ public sealed class MetalLotRulesTests
             MetalLotRules.ValidateReceipt(true,"Склад",10000,4,10000,4,1000,1));
     }
 
+    [Fact]
+    public void ReceiptDialogReusesNativeSnapshotRulesBeforePublishingOriginalDecimalInput()
+    {
+        var source=AppResourceSource.ReadSource("MetalDialogs.cs");
+        var receipt=source[source.IndexOf("internal sealed class MetalReceiveDialog",StringComparison.Ordinal)..
+            source.IndexOf("internal sealed class MetalOpeningPreviewDialog",StringComparison.Ordinal)];
+        var input=receipt.IndexOf("var input = new MetalReceived(",StringComparison.Ordinal);
+        var validation=receipt.IndexOf("MetalLotRules.ValidateReceipt(lot.Paid,input.Place,lot.Ordered,lot.OrderedPieces,",StringComparison.Ordinal);
+        var publish=receipt.IndexOf("Result = input;",StringComparison.Ordinal);
+        var success=receipt.IndexOf("return true;",StringComparison.Ordinal);
+        Assert.True(input>=0&&input<validation&&validation<publish&&publish<success);
+        Assert.Contains("lot.Received,lot.ReceivedPieces,MetalWarehouseRules.Units(input.Area),",receipt[validation..publish]);
+        Assert.Contains("MetalWarehouseRules.Pieces(input.Pieces)",receipt[validation..publish]);
+        Assert.DoesNotContain("Result = new MetalReceived",receipt);
+        Assert.Contains("ParseDecimal(area.Text",receipt[input..validation]);
+        Assert.Contains("ParseDecimal(pieces.Text",receipt[input..validation]);
+    }
+
     [Fact] public void SimulatedSecondIssue_RecognizesAlreadySpentArea()
     {
         var initial=new MetalMovement(1,1,"Бухты","0,5","Начальный запас",

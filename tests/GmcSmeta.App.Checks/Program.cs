@@ -546,6 +546,12 @@ internal static class Program
                 fillApp.Shutdown();
                 return 0;
             }
+            if (args is ["--metal-receive-dialog-check"])
+            {
+                var metalReceiveApp = CreateApplication();
+                try { MetalReceiveDialogChecks.Run(); return 0; }
+                finally { metalReceiveApp.Shutdown(); }
+            }
             if (args.Length == 2 && args[0] == "--metal-report-acceptance")
             {
                 MetalReportAcceptanceChecks.Run(args[1]);
