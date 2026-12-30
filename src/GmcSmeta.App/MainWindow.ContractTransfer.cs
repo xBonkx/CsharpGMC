@@ -35,9 +35,17 @@ public partial class MainWindow
                 snapshot.LegalCaption);
             if(target is null || !ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
                 !_objects.Any(o => Equals(o, target))) return;
+            if (!CanStartDocumentMutation(doc))
+                throw new InvalidOperationException("Сначала завершите открытое редактирование и сохранение документов.");
             foreach(var id in snapshot.DocumentIds)
+            {
+                var member = _docs.FirstOrDefault(d => d.Id == id);
+                if (member is not null && (member.ObjectId != doc.ObjectId || !CanStartDocumentMutation(member)))
+                    throw new InvalidOperationException("Сначала завершите открытое редактирование и сохранение документов.");
+                // Unloaded members remain the native transfer snapshot's responsibility.
                 if(id<=int.MaxValue&&_estimateCache.TryGetValue((int)id,out var cached)&&!cached.CanTransferDocument)
                     throw new InvalidOperationException("Сначала завершите открытое редактирование и сохранение документов.");
+            }
             SqlServerWorkspace.TransferContract(captured.Connection,doc.Id,snapshot.SourceId,target.Id,snapshot.DocumentIds,snapshot.Revision);
             ReloadAndSelect(target.Id);
             // The revision changed; no obsolete cached view may be reused after transfer.

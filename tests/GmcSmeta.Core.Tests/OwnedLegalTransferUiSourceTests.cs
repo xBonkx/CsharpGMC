@@ -15,6 +15,29 @@ public sealed class OwnedLegalTransferUiSourceTests
     }
 
     [Fact]
+    public void LegacyTransferRechecksLocalRootAndRepresentedMemberAdmissionAfterDialog()
+    {
+        var legacy = Source("MainWindow.ContractTransfer.cs");
+        var route = legacy.Split("internal void MoveCurrentContract(")[1]
+            .Split("private ObjectRow? PickContractTransferDestination(")[0];
+        var modal = route.IndexOf("var target = PickContractTransferDestination(", StringComparison.Ordinal);
+        var native = route.IndexOf("SqlServerWorkspace.TransferContract(", StringComparison.Ordinal);
+        Assert.True(modal >= 0 && native > modal);
+        var admission = route[modal..native];
+        Assert.Contains("!ObjectMutationCurrent(parent, captured)", admission);
+        Assert.Contains("!DocumentLocallyCurrent(doc)", admission);
+        Assert.Contains("!_objects.Any(o => Equals(o, target))", admission);
+        Assert.Contains("if (!CanStartDocumentMutation(doc))", admission);
+        Assert.Contains("foreach(var id in snapshot.DocumentIds)", admission);
+        Assert.Contains("var member = _docs.FirstOrDefault(d => d.Id == id);", admission);
+        Assert.Contains("member is not null && (member.ObjectId != doc.ObjectId || !CanStartDocumentMutation(member))", admission);
+        // Missing/unloaded native members keep the old cached-editor guard; native SQL owns group completeness.
+        Assert.DoesNotContain("member is null ||", admission);
+        Assert.Contains("_estimateCache.TryGetValue((int)id,out var cached)&&!cached.CanTransferDocument", admission);
+        Assert.Contains("SqlServerWorkspace.TransferContract(captured.Connection,doc.Id,snapshot.SourceId,target.Id,snapshot.DocumentIds,snapshot.Revision)", route);
+    }
+
+    [Fact]
     public void TreeCanPrepareWithoutBypassingTheActiveEstimateOrSelectionGuards()
     {
         var tree = Source("MainWindow.xaml.cs");
