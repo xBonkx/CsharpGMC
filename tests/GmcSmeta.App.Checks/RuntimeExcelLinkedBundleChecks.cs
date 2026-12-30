@@ -21,8 +21,8 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimeExcelQuantityReviewChecks
 {
-    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012d",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230D",BundleServer="WIN-03810OJ4GLM";
-    private static readonly Guid BundleGuid=Guid.Parse("A60A0165-1D8E-489E-A61B-F89F6E489E86");
+    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012e",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230E",BundleServer="WIN-03810OJ4GLM";
+    private static readonly Guid BundleGuid=Guid.Parse("85ECB22D-ACFB-4B58-BBDE-FEDC218B3087");
     private const string BundleSha="F9DDED29FE82B957D9F4B3A9C196EB019086CE0C841F37B7D0332DC249C5073B",BundleObject="S01 QA965 Linked Bundle 3012A",BundleFile="linked-annex-ds-965.xlsx";
     private const string BundleDate="30.12.2026",BundleAgreement="QA965-3012",BundleConfirmation="\u0421\u043e\u0437\u0434\u0430\u043d\u0438\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u0430 \u0438 \u0434\u043e\u0433\u043e\u0432\u043e\u0440\u0430";
     private static readonly string[] BundleSheets=["ANNEX-A","ANNEX-B","DOP-A","DOP-B"],BundleKinds=["main","main","dop","dop"],BundleNumbers=[BundleAgreement,BundleAgreement,"QA965-D1","QA965-D2"];
