@@ -25,12 +25,12 @@ public sealed partial class SqlServerPeopleAccess
         """;
 
     internal static bool ReviewedPersonCreateShape(SqlConnection conn, SqlTransaction tx,bool activeShapeProven=false) =>
-        ReviewedPersonDirectoryShape(conn,tx,activeShapeProven,reorder:false);
+        ReviewedPersonDirectoryShape(conn,tx,activeShapeProven,"INSERT",generated:true);
 
     internal static bool ReviewedPersonReorderShape(SqlConnection conn,SqlTransaction tx) =>
-        ReviewedPersonDirectoryShape(conn,tx,activeShapeProven:false,reorder:true);
+        ReviewedPersonDirectoryShape(conn,tx,activeShapeProven:false,"UPDATE",generated:false);
 
-    private static bool ReviewedPersonDirectoryShape(SqlConnection conn,SqlTransaction tx,bool activeShapeProven,bool reorder)
+    private static bool ReviewedPersonDirectoryShape(SqlConnection conn,SqlTransaction tx,bool activeShapeProven,string permission,bool generated)
     {
         if (!activeShapeProven && !ReviewedPersonActiveShape(conn, tx)) return false;
         using var cmd = Command(conn, tx, """
@@ -54,8 +54,8 @@ public sealed partial class SqlServerPeopleAccess
               AND HAS_PERMS_BY_NAME(N'dbo.people',N'OBJECT',@permission)=1
               AND HAS_PERMS_BY_NAME(N'dbo.people',N'OBJECT',N'SELECT')=1
               AND HAS_PERMS_BY_NAME(N'dbo.access_lists',N'OBJECT',N'SELECT')=1
-            """ + (reorder ? "" : " AND " + SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate) + " THEN 1 ELSE 0 END;",
-            ("@permission",reorder ? "UPDATE" : "INSERT"));
+            """ + (generated ? " AND " + SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate : "") + " THEN 1 ELSE 0 END;",
+            ("@permission",permission));
         return Equals(cmd.ExecuteScalar(), 1);
     }
 
@@ -198,16 +198,20 @@ public sealed partial class SqlServerPeopleAccess
     internal static IReadOnlyList<long> CarHistoryReferences(string kind,string data) =>
         DirectoryHistoryReferences(kind,data,person:false);
 
-    private static IReadOnlyList<long> DirectoryHistoryReferences(string kind,string data,bool person)
+    internal static IReadOnlyList<long> PersonDeleteHistoryReferences(string kind,string data)=>
+        DirectoryHistoryReferences(kind,data,person:true,strictDelete:true);
+
+    private static IReadOnlyList<long> DirectoryHistoryReferences(string kind,string data,bool person,bool strictDelete=false)
     {
         if (kind=="list")
         {
-            var selection=AccessListHistoryPreview.ReadSelection(data);
+            var selection=AccessListHistoryPreview.ReadSelection(data,requireReviewedDeleteShape:strictDelete);
             return person ? selection.People : selection.Cars;
         }
         if (kind!="order") throw DirectoryCreateChanged(person);
         using var json=JsonDocument.Parse(data);
         if (json.RootElement.ValueKind!=JsonValueKind.Object) throw DirectoryCreateChanged(person);
+        if(strictDelete)AccessDirectoryDeleteHistoryShape.RequireOrder(json.RootElement);
         long? selectedPerson=null;
         var legacyScalar=false;
         var peopleEmpty=false;
@@ -254,14 +258,27 @@ public sealed partial class SqlServerPeopleAccess
     internal static DirectoryHistoryProof LockCarCreateHistory(SqlConnection conn, SqlTransaction tx) =>
         LockDirectoryCreateHistory(conn,tx,person:false);
 
-    private static DirectoryHistoryProof LockDirectoryCreateHistory(SqlConnection conn, SqlTransaction tx,bool person)
+    private static DirectoryHistoryProof LockDirectoryCreateHistory(SqlConnection conn, SqlTransaction tx,bool person) =>
+        ReadDirectoryHistory(conn,tx,person,hold:true,strictDelete:false,default);
+
+    internal static DirectoryHistoryProof ReadPersonDeleteHistory(SqlConnection conn, SqlTransaction tx,CancellationToken token=default)=>
+        ReadDirectoryHistory(conn,tx,person:true,hold:false,strictDelete:true,token);
+
+    internal static DirectoryHistoryProof LockPersonDeleteHistory(SqlConnection conn, SqlTransaction tx)=>
+        ReadDirectoryHistory(conn,tx,person:true,hold:true,strictDelete:true,default);
+
+    private static DirectoryHistoryProof ReadDirectoryHistory(SqlConnection conn,SqlTransaction tx,bool person,bool hold,bool strictDelete,CancellationToken token)
     {
+        var hint=hold?"WITH(HOLDLOCK)":"";
+        // Delete additionally proves the complete native history metadata.
+        var metadata=strictDelete?",created_at,CASE WHEN DATALENGTH([user])<=256 THEN [user] END,CASE WHEN DATALENGTH([file])<=2000000 THEN [file] END":"";
         using var cmd = Command(conn, tx, $"""
             SELECT TOP({MaxPersonCreateHistory+1}) id,object_id,kind,
-                CASE WHEN DATALENGTH([data])<=2000000 THEN [data] END
-            FROM dbo.access_lists WITH(HOLDLOCK) ORDER BY id;
+                CASE WHEN DATALENGTH([data])<=2000000 THEN [data] END{metadata}
+            FROM dbo.access_lists {hint} ORDER BY id;
             """);
-        using var r = cmd.ExecuteReader();
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         var budget = new SqlFeedProjectionBudget();
         var ids = new HashSet<long>();
         var count=0; long previous=0;
@@ -269,6 +286,7 @@ public sealed partial class SqlServerPeopleAccess
         {
             while (r.Read())
             {
+                token.ThrowIfCancellationRequested();
                 var id=SqlInteger.ReadInt64(r,0);
                 var owner=SqlInteger.ReadInt64(r,1);
                 if (++count>MaxPersonCreateHistory || id<=previous || owner<=0 || r.IsDBNull(2) || r.IsDBNull(3))
@@ -276,9 +294,15 @@ public sealed partial class SqlServerPeopleAccess
                 previous=id;
                 budget.Charge(r,2); budget.Charge(r,3);
                 var kind=r.GetString(2); var payload=r.GetString(3);
-                foreach(var reference in DirectoryHistoryReferences(kind,payload,person)) ids.Add(reference);
+                foreach(var reference in DirectoryHistoryReferences(kind,payload,person,strictDelete)) ids.Add(reference);
                 writer.Write(id); writer.Write(owner);
                 SqlWriteBinaryCodec.Text(writer,kind); SqlWriteBinaryCodec.Text(writer,payload);
+                if(strictDelete)
+                {
+                    if(r.IsDBNull(4)||r.IsDBNull(5)||r.IsDBNull(6))throw DirectoryCreateChanged(person);
+                    budget.Charge(r,5);budget.Charge(r,6);
+                    writer.Write(r.GetDateTime(4).ToBinary());SqlWriteBinaryCodec.Text(writer,r.GetString(5));SqlWriteBinaryCodec.Text(writer,r.GetString(6));
+                }
             }
             if(r.NextResult()) throw DirectoryCreateChanged(person);
         });

@@ -338,12 +338,21 @@ public sealed partial class SqlServerPeopleAccess
     {
         // Immutable list/order history protects both legacy and C# reference shapes.
         var used = HasDirectoryReferences(conn, tx, person, [id]);
+        ApplyDirectoryDeleteOrDeactivateCore(conn,tx,person,id,used);
+        return used;
+    }
+
+    // Called only after the scoped writer's positive, held absence proof.
+    internal static void DeleteUnreferencedPersonCore(SqlConnection conn,SqlTransaction tx,long id)=>
+        ApplyDirectoryDeleteOrDeactivateCore(conn,tx,person:true,id,used:false);
+
+    private static void ApplyDirectoryDeleteOrDeactivateCore(SqlConnection conn,SqlTransaction tx,bool person,long id,bool used)
+    {
         using var cmd = Command(conn, tx,
             (used ? "UPDATE dbo." : "DELETE FROM dbo.") + (person ? "people" : "cars") +
             (used ? " SET active=0 WHERE id=@id" : " WHERE id=@id"),
             ("@id", id));
         if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Запись не найдена.");
-        return used;
     }
 
     // One bounded input set, and the same exact history predicate for admission

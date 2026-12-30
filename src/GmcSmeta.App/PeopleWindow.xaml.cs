@@ -564,26 +564,30 @@ public partial class PeopleView : UserControl
         DeleteEntries(false, SelectedEntries(false), _revision);
 
     private async void DeleteEntries(bool person, (long Id, bool Active, string Name)[] entries,
-        string revision) => await RunAsync(async () =>
+        string revision)
     {
-        if (entries.Length == 0 || string.IsNullOrWhiteSpace(revision)) return;
-        var ids = entries.Select(p => p.Id).OrderBy(id => id).ToArray();
-        if (!IsMenuSnapshot(person, entries, revision)) return;
-        var names = string.Join(", ", entries.Take(5).Select(p => p.Name)) +
-            (entries.Length > 5 ? "…" : "");
-        if (MessageBox.Show(OwnerWindow, $"Удалить из общей базы ({entries.Length}): {names}?\n\n" +
-                "Записи, связанные с ранее сформированными списками и приказами, будут отключены, а не удалены. " +
-                "Если сотрудник просто ушёл, лучше выбрать «Не работает у нас».",
-                "Удаление из базы", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                MessageBoxResult.No) != MessageBoxResult.Yes ||
-            !IsMenuSnapshot(person, entries, revision)) return;
-        var result = await MutateAsync(expected => _db.DeleteOrDeactivateBatch(person, ids, expected));
-        var checkedIds = person ? _checkedPeople : _checkedCars;
-        foreach (var id in ids) checkedIds.Remove(id);
-        await ReloadMutationAsync();
-        MessageBox.Show(OwnerWindow, $"Удалено: {result.Deleted}. Отключено (есть история): {result.Deactivated}.",
-            Title, MessageBoxButton.OK, MessageBoxImage.Information);
-    });
+        if(IsScoped) { if(person)await DeleteScopedPersonAsync(entries,revision); return; }
+        await RunAsync(async () =>
+        {
+            if (entries.Length == 0 || string.IsNullOrWhiteSpace(revision)) return;
+            var ids = entries.Select(p => p.Id).OrderBy(id => id).ToArray();
+            if (!IsMenuSnapshot(person, entries, revision)) return;
+            var names = string.Join(", ", entries.Take(5).Select(p => p.Name)) +
+                (entries.Length > 5 ? "…" : "");
+            if (MessageBox.Show(OwnerWindow, $"Удалить из общей базы ({entries.Length}): {names}?\n\n" +
+                    "Записи, связанные с ранее сформированными списками и приказами, будут отключены, а не удалены. " +
+                    "Если сотрудник просто ушёл, лучше выбрать «Не работает у нас».",
+                    "Удаление из базы", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) != MessageBoxResult.Yes ||
+                !IsMenuSnapshot(person, entries, revision)) return;
+            var result = await MutateAsync(expected => _db.DeleteOrDeactivateBatch(person, ids, expected));
+            var checkedIds = person ? _checkedPeople : _checkedCars;
+            foreach (var id in ids) checkedIds.Remove(id);
+            await ReloadMutationAsync();
+            MessageBox.Show(OwnerWindow, $"Удалено: {result.Deleted}. Отключено (есть история): {result.Deactivated}.",
+                Title, MessageBoxButton.OK, MessageBoxImage.Information);
+        });
+    }
     private async void Move(bool person, int delta)
     {
         if(IsScoped) { await MoveScopedDirectoryAsync(person,delta); return; }

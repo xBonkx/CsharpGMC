@@ -25,9 +25,10 @@ internal static class AccessListHistoryPreview
     private sealed record Parsed(IReadOnlyList<Row> Rows, Selection? Selection);
 
     internal static IReadOnlyList<Row> Read(string payload) => Parse(payload, selection: false).Rows;
-    internal static Selection ReadSelection(string payload) => Parse(payload, selection: true).Selection!;
+    internal static Selection ReadSelection(string payload,bool requireReviewedDeleteShape=false) =>
+        Parse(payload,selection:true,requireReviewedDeleteShape).Selection!;
 
-    private static Parsed Parse(string payload, bool selection)
+    private static Parsed Parse(string payload, bool selection,bool requireReviewedDeleteShape=false)
     {
         static InvalidDataException Bad() => new("Формат сохранённого состава не распознан. Запись истории не изменялась.");
         static JsonElement Field(JsonElement obj, string key)
@@ -47,6 +48,7 @@ internal static class AccessListHistoryPreview
         try
         {
             using var json = JsonDocument.Parse(payload);
+            if(requireReviewedDeleteShape)AccessDirectoryDeleteHistoryShape.RequireList(json.RootElement);
             var rows = new List<Row>();
             IReadOnlyList<long> Add(string group, string label, string name, string detail)
             {

@@ -34,10 +34,12 @@ public partial class PeopleView
     // The creation receipt is distinct from active-toggle history.
     private sealed record PendingCarActive(SqlCarActiveCommand? Command, SqlWriteFeedCursor Cursor,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false, bool IsRedo = false,
-        SqlPersonCreateCommand? Creation = null, SqlCarCreateCommand? CarCreation = null, SqlDirectoryReorderCommand? Reorder = null)
+        SqlPersonCreateCommand? Creation = null, SqlCarCreateCommand? CarCreation = null, SqlDirectoryReorderCommand? Reorder = null,
+        SqlPersonDeleteCommand? Deletion=null)
     {
-        internal ISqlWriteAdapter Adapter => (ISqlWriteAdapter?)Command ?? (ISqlWriteAdapter?)Creation ?? (ISqlWriteAdapter?)CarCreation ?? Reorder!;
-        internal SqlWriteIntent Intent => Command?.Intent ?? Creation?.Intent ?? CarCreation?.Intent ?? Reorder!.Intent;
+        internal ISqlWriteAdapter Adapter => (ISqlWriteAdapter?)Command ?? (ISqlWriteAdapter?)Creation ?? (ISqlWriteAdapter?)CarCreation ??
+            (ISqlWriteAdapter?)Reorder ?? Deletion!;
+        internal SqlWriteIntent Intent => Command?.Intent ?? Creation?.Intent ?? CarCreation?.Intent ?? Reorder?.Intent ?? Deletion!.Intent;
         internal bool IsCreation => Creation is not null || CarCreation is not null;
     }
 
@@ -185,6 +187,7 @@ public partial class PeopleView
         PersonDownButton.IsEnabled=CanMoveScopedDirectory(true,+1);
         CarUpButton.IsEnabled=CanMoveScopedDirectory(false,-1);
         CarDownButton.IsEnabled=CanMoveScopedDirectory(false,+1);
+        PersonDeleteButton.IsEnabled=CanDeleteScopedPerson();
     }
 
     private bool CanCreateScopedPerson() =>
@@ -252,6 +255,27 @@ public partial class PeopleView
                 throw SqlServerPeopleAccess.DirectoryReorderChanged();
             var command=new SqlDirectoryReorderCommand(_scopedNonce!,basis,person,showInactive,loaded,selected,delta,Guid.NewGuid(),_scopedSession);
             await SubmitScopedDirectoryAsync(new(null,basis.Cursor,Reorder:command),basis);
+        });
+    }
+
+    private bool CanDeleteScopedPerson()=> !IsAccess&&ScopedAdmissionCurrent&&_scopedBasis is {PersonDeletion:{ } deletion}&&
+        ReferenceEquals(_scopedPeopleSource,_people)&&ReferenceEquals(_scopedCarsSource,_cars)&&
+        _pendingCarActive is null&&!_loading&&!_operationBusy&&!_inlinePending&&
+        PeopleGrid.SelectedItems.Count==1&&SelectedPerson() is { } person&&deletion.Eligible.ContainsKey(person.Id);
+
+    private Task DeleteScopedPersonAsync((long Id,bool Active,string Name)[] entries,string revision)
+    {
+        if(entries.Length!=1||!CanDeleteScopedPerson()||!IsMenuSnapshot(true,entries,revision))return Task.CompletedTask;
+        var basis=_scopedBasis!;var id=entries[0].Id;
+        return RunScopedOperationAsync(async ()=>
+        {
+            if(MessageBox.Show(OwnerWindow,
+                $"\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0441\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a\u0430 \u0438\u0437 \u0441\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a\u0430: {entries[0].Name}?\n\n\u0411\u0435\u0437 \u0432\u043e\u0437\u043c\u043e\u0436\u043d\u043e\u0441\u0442\u0438 \u043e\u0442\u043c\u0435\u043d\u044b. \u0414\u043b\u044f \u0441\u0432\u044f\u0437\u0430\u043d\u043d\u044b\u0445 \u0441\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a\u043e\u0432 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u00ab\u041d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u00bb.",
+                "\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0438\u0437 \u0431\u0430\u0437\u044b",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            if(!ReferenceEquals(basis,_scopedBasis)||!ScopedAdmissionCurrent||!IsMenuSnapshot(true,entries,revision)||
+                basis.PersonDeletion is not { } proof||!proof.Eligible.ContainsKey(id))throw SqlServerPeopleAccess.PersonDeleteChanged();
+            var command=new SqlPersonDeleteCommand(_scopedNonce!,basis,id,Guid.NewGuid(),_scopedSession);
+            await SubmitScopedDirectoryAsync(new(null,basis.Cursor,Deletion:command),basis);
         });
     }
 
@@ -447,6 +471,7 @@ public partial class PeopleView
             submitted.Creation is not null && (IsAccess || !displayed.PersonCreateReady) ||
             submitted.CarCreation is not null && (IsAccess || !displayed.CarCreateReady) ||
             submitted.Reorder is { } reorder && (IsAccess || !(reorder.IsPerson?displayed.PersonReorderReady:displayed.CarReorderReady)) ||
+            submitted.Deletion is { } deletion && (IsAccess || displayed.PersonDeletion is not { } proof || !proof.Eligible.ContainsKey(deletion.PersonId)) ||
             !cursor.IsCompletedContinuationOf(submitted.Cursor))
             throw new SqlWriteDependencyException("Снимок справочника устарел.");
         var prepared = SqlWriteExecutor.Prepare(submitted.Intent, submitted.Adapter);
@@ -541,6 +566,11 @@ public partial class PeopleView
             fresh=await reorder.CaptureReadbackAsync(_scopedConnectionString,confirmed);
             matches=reorder.AssessReadback(fresh,confirmed);
         }
+        else if(pending.Deletion is { } deletion)
+        {
+            var read=await deletion.CaptureReadbackAsync(_scopedConnectionString,confirmed);
+            fresh=read.Snapshot;matches=read.Matches;
+        }
         else
         {
             fresh=await pending.Command!.CaptureReadbackAsync(_scopedConnectionString, confirmed);
@@ -589,6 +619,15 @@ public partial class PeopleView
             if(matches) HintText.Text="\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d.";
             else MessageBox.Show(OwnerWindow,
                 "\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043d SQL, \u043d\u043e \u0441\u043f\u0438\u0441\u043e\u043a \u0443\u0436\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u041f\u043e\u043a\u0430\u0437\u0430\u043d\u044b \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0441\u0442\u0440\u043e\u043a\u0438.",
+                Title,MessageBoxButton.OK,MessageBoxImage.Information);
+        }
+        else if(pending.Deletion is not null)
+        {
+            // A physical directory deletion never creates active-toggle Undo.
+            _scopedRedo.Clear();
+            if(matches)HintText.Text="\u0421\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a \u0443\u0434\u0430\u043b\u0451\u043d \u0438\u0437 \u0441\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a\u0430.";
+            else MessageBox.Show(OwnerWindow,
+                "\u0423\u0434\u0430\u043b\u0435\u043d\u0438\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u043e SQL, \u043d\u043e \u0441\u043f\u0438\u0441\u043e\u043a \u0443\u0436\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u041d\u0435 \u043f\u043e\u0432\u0442\u043e\u0440\u044f\u0439\u0442\u0435 \u043e\u043f\u0435\u0440\u0430\u0446\u0438\u044e.",
                 Title,MessageBoxButton.OK,MessageBoxImage.Information);
         }
         else if (matches)
