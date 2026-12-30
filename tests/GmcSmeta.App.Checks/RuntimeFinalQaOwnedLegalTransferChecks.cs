@@ -80,8 +80,10 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             e.GetProperty("TableCount").GetInt32()==40&&e.GetProperty("Matched").GetInt32()==40&&
             e.GetProperty("Rows").GetDecimal()==72711m&&e.GetProperty("RuntimeAbsent").GetBoolean()&&
             e.GetProperty("JournalAbsent").GetBoolean(),"wrong independent canonical restore graph");
-        return e.GetProperty("CanonicalHashes").Deserialize<Dictionary<string,Digest>>()
+        var all=e.GetProperty("CanonicalHashes").Deserialize<Dictionary<string,Digest>>()
             ?? throw new InvalidDataException("Missing canonical graph");
+        Need(all.Count==40&&all.Remove("[dbo].[meta]"),"missing independent metadata proof");
+        return all;
     }
 
     private static void RequireIdentity(SqlConnection conn,SqlTransaction tx,Pin pin)
@@ -136,7 +138,9 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             }
             Need(!r.NextResult(),"unexpected native schema result");
         }
-        Need(schema.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(ExpectedOriginals().Keys),"original business table set changed");
+        // The global meta.rev is intentionally forbidden inside the strict runner. Its native
+        // canonical equality is checked independently by the isolated-copy SQL postflight.
+        Need(schema.Remove("[dbo].[meta]")&&schema.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(ExpectedOriginals().Keys),"original business table set changed");
         Need(excludedDocuments is null||(excludedDocuments.Length is 1 or 2)&&excludedDocuments.Distinct().Count()==excludedDocuments.Length,
             "unexpected document exclusion");
         var tables=new Dictionary<string,Digest>(StringComparer.Ordinal);
@@ -144,7 +148,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
         {
             var order=cols.Where(c=>c.KeyOrder>0).OrderBy(c=>c.KeyOrder).ToArray();
             Need(order.Length>0,"missing native primary key");
-            var where=table=="[dbo].[meta]"?" WHERE [key]<>N'schema_version'":"";
+            var where="";
             using var q=new SqlCommand{Connection=conn,Transaction=tx,CommandTimeout=60};
             if(table=="[dbo].[agreements]"&&excludedLegal is long legal)
             {

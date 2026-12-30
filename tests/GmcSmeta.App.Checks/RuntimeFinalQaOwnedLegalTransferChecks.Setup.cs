@@ -143,7 +143,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             Mark(SetupProofPath,new SetupProof(DatabaseId,pin.Deployment,pin.Epoch,pin.ContractVersion,legal,main,dop,
                 j4.Tables,j4.AuditMax,journal,foreign.Tables,ReadFields(pin,"contracts",main),
                 ReadFields(pin,"contracts",dop),ReadFields(pin,"agreements",legal)));
-            Console.WriteLine($"LEGAL_TRANSFER_SETUP_PASS J4 source={Source} legal={legal} main={main} dop={dop} destination={Destination} no_wpf=true original_40_tables_exact=true typed_receipts=4");
+            Console.WriteLine($"LEGAL_TRANSFER_SETUP_PASS J4 source={Source} legal={legal} main={main} dop={dop} destination={Destination} no_wpf=true original_39_tables_exact=true meta_independent_postflight_required=true typed_receipts=4");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

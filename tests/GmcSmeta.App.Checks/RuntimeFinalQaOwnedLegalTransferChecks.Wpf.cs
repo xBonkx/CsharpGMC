@@ -40,7 +40,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
         Need(File.Exists(SetupAttempt)&&File.Exists(SetupProofPath)&&!File.Exists(WpfAttempt),"exact completed setup required; no WPF replay");
         var proof=JsonSerializer.Deserialize<SetupProof>(File.ReadAllText(SetupProofPath))??throw new InvalidDataException("Setup proof absent");
         Need(proof.DatabaseGuid==DatabaseId&&proof.Deployment==pin.Deployment&&proof.Epoch==pin.Epoch&&proof.ContractVersion==pin.ContractVersion&&
-            proof.Legal>0&&proof.Main>0&&proof.Dop>0&&proof.Main!=proof.Dop&&proof.Prior.Length==4&&proof.TablesAtJ4.Count==40&&proof.Foreign.Count==40,
+            proof.Legal>0&&proof.Main>0&&proof.Dop>0&&proof.Main!=proof.Dop&&proof.Prior.Length==4&&proof.TablesAtJ4.Count==39&&proof.Foreign.Count==39,
             "wrong exact setup proof");
         using var attempt=ReadJson(SetupAttempt);var marker=attempt.RootElement;
         var owner=Guid.Parse(Text(marker,"Session"));
