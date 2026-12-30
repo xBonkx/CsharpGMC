@@ -192,10 +192,79 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             Need(Doc(proof.Main).LegalIdentity?.AgreementId==newLegal&&Doc(proof.Dop).LegalIdentity?.AgreementId==newLegal&&
                 Doc(proof.Dop).BaseContractId==proof.Main&&!((IEnumerable<DocRow>)F(main,"_docs")!).Any(d=>d.ObjectId==Source),
                 "published exact owner/child tree mismatch");
-            var oldNode=ObjectNode(Source);Need(oldNode is not null,"old legal owner tree missing");
-            oldNode!.IsSelected=true;oldNode.BringIntoView();tree.UpdateLayout();
-            Program.PumpUntil(()=>Idle()&&oldNode.IsSelected&&F(main,"_displayedObjectId") is int oldId&&oldId==Source&&
-                ReferenceEquals(host.Content,main.FindName("ObjectPage")),"reopened source owner object");
+            // Both actual owner branches must be selectable from Contracts. Open
+            // the normal Requisites modal, verify the mounted legal snapshot and
+            // visible source table, and use its actual Back action without saving.
+            void ReopenOwnerCard(int owner,long legalId,int[] documents)
+            {
+                Program.PumpUntil(()=>Idle()&&Equals(F(main,"CurrentMode"),NavigationMode.Contracts)&&ObjectNode(owner) is not null,
+                    "actual legal owner branch "+owner);
+                var node=ObjectNode(owner)!;
+                Need(node.Tag is ObjectRow {Archived:false,HasActiveLegalCard:true} row&&row.Id==owner,
+                    "exact active legal owner is not visible in Contracts");
+                ExpandParents(node);node.BringIntoView();tree.UpdateLayout();
+                var select=new System.Windows.Automation.Peers.TreeViewItemAutomationPeer(node).GetPattern(
+                    System.Windows.Automation.Peers.PatternInterface.SelectionItem) as System.Windows.Automation.Provider.ISelectionItemProvider;
+                Need(select is not null&&node.IsVisible,"actual owner branch selection unavailable");
+                select!.Select();node.Focus();
+                var entry=Named<Button>(main,"ObjectPropertiesButton");
+                Program.PumpUntil(()=>Idle()&&node.IsSelected&&F(main,"_displayedObjectId") is int selected&&selected==owner&&
+                    ReferenceEquals(host.Content,main.FindName("ObjectPage"))&&entry.IsLoaded&&entry.IsVisible&&entry.IsEnabled,
+                    "actual legal owner properties "+owner);
+                Window? exactWindow=null;bool verified=false,closed=false;Exception? failure=null;
+                var clock=Stopwatch.StartNew();
+                var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+                timer.Tick+=(_,_) =>
+                {
+                    if(closed){timer.Stop();return;}
+                    if(clock.Elapsed>TimeSpan.FromSeconds(35))Stop("actual legal owner card reopen timed out "+owner);
+                    var windows=Application.Current.Windows.OfType<Window>().Where(w=>ReferenceEquals(w.Owner,main)&&
+                        w.IsVisible&&w.Content is AgreementCardView).ToArray();
+                    if(windows.Length==0)return;
+                    try
+                    {
+                        Need(windows.Length==1&&windows[0].Title=="Реквизиты договора",
+                            "unexpected legal owner modal");
+                        var modal=windows[0];
+                        if(exactWindow is null){exactWindow=modal;modal.Closed+=(_,_)=>closed=true;}
+                        Need(ReferenceEquals(exactWindow,modal),"replacement legal owner modal");
+                        if(verified)return;
+                        if(modal.Content is not AgreementCardView page||!page.IsLoaded||F(page,"_loadingCard") is true||
+                            F(page,"_snapshot") is not SqlServerWorkspace.AgreementCardSnapshot snapshot)return;
+                        var legal=snapshot.SelectedLegal??throw new InvalidOperationException("Actual selected legal card absent");
+                        Need(snapshot.LegalEnabled&&!snapshot.RequiresLegalSelection&&snapshot.LegalCards.Count==1&&
+                            legal.Id==legalId&&legal.ObjectId==owner&&legal.CompanyId==Company&&legal.Number==LegalNumber&&
+                            snapshot.ScopedCursor?.IsCompletedContinuationOf(j5.Cursor)==true&&F(page,"_saving") is false&&
+                            F(page,"_pendingPdf") is null&&F(page,"_ownedLegalCreatePending") is null&&
+                            typeof(AgreementCardView).GetMethod("HasUnsavedOwnedSubject",Members)!.Invoke(page,[snapshot]) is false,
+                            "actual legal modal did not reopen exact native owner/card");
+                        Need(Equals(Named<ComboBox>(page,"LegalSelector").SelectedValue,legalId)&&
+                            Named<TextBox>(page,"AgreementNumberBox").Text==legal.Number&&
+                            snapshot.Documents.Select(d=>d.Document.Id).Order().SequenceEqual(documents.Order())&&
+                            Named<DataGrid>(page,"SourceGrid").Items.OfType<SqlServerWorkspace.AgreementCardDocument>()
+                                .Select(d=>d.Document.Id).Order().SequenceEqual(documents.Order()),
+                            "mounted legal number or visible application list differs");
+                        var back=CostTabToolbarChecks.Walk<Button>(page).Single(b=>b.IsVisible&&
+                            Equals(b.Content,"К карточке договора"));
+                        Need(back.IsEnabled,"actual card Back unavailable");verified=true;
+                        Click(back);
+                    }
+                    catch(Exception ex){failure=ex;timer.Stop();Stop("exact legal owner card proof failed "+owner+" "+ex.GetType().Name);}
+                };
+                timer.Start();
+                try
+                {
+                    Click(entry);
+                    Program.PumpUntil(()=>verified&&closed&&Idle(),"actual legal owner modal closed "+owner);
+                }
+                finally{timer.Stop();}
+                Need(failure is null&&verified&&closed&&exactWindow is {IsVisible:false}&&node.IsSelected&&
+                    F(main,"_displayedObjectId") is int shown&&shown==owner&&ReferenceEquals(host.Content,main.FindName("ObjectPage")),
+                    "actual legal owner did not safely return from read-only reopen");
+                Console.WriteLine($"LEGAL_TRANSFER_WPF_CARD owner={owner} legal={legalId} actual_visible=true actual_documents={documents.Length} actual_back_closed=true");
+            }
+            ReopenOwnerCard(Source,proof.Legal,[]);
+            ReopenOwnerCard(Destination,newLegal,[proof.Main,proof.Dop]);
             var oldCard=Await(SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(pin.Connection,pin.Deployment,Source,proof.Legal,displayed:j5.Cursor));
             var newCard=Await(SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(pin.Connection,pin.Deployment,Destination,newLegal,displayed:oldCard.ScopedCursor));
             Need(oldCard.SelectedLegal?.Id==proof.Legal&&oldCard.Documents.Count==0&&newCard.SelectedLegal?.Id==newLegal&&
@@ -210,7 +279,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             main.Close();Need(!main.IsVisible,"clean shell close failed");shell=null;
             Mark(Path.Combine(Root,"wpf-legal-transfer-proof.json"),new{Database,DatabaseId,pin.Deployment,pin.Epoch,proof.Legal,newLegal,
                 proof.Main,proof.Dop,Source,Destination,Operation=native.Operation,Session=session,ActualPickerCancel=true,ActualDefaultNo=true,
-                ActualYes=true,Journal=5,OriginalAndForeignGraphExact=true,BothOwnersReopened=true,NoUndo=true});
+                ActualYes=true,Journal=5,OriginalAndForeignGraphExact=true,BothOwnersReopened=true,ActualLegalOwnerModals=true,NoUndo=true});
             Console.WriteLine($"LEGAL_TRANSFER_ACTUAL_PASS J4->J5 source={Source} destination={Destination} main={proof.Main} dop={proof.Dop} old_legal={proof.Legal} generated_legal={newLegal} exact_receipt=true old_graph_exact=true picker_cancel=true default_no=true actual_yes=true no_fake_undo=true meta_rev=0");
             return 0;
         }

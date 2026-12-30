@@ -12,11 +12,11 @@ namespace GmcSmeta.App.Checks;
 // outcomes are never replayed. No test-fixture nonce or direct business DML.
 internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\legal-transfer-fixture-67df41ab899c",
-        Database="GmcSmetaPilot_Test_Dot_LegalTransfer_67df41ab899c",Server="WIN-03810OJ4GLM",
-        LegalNumber="S01-QA-LEGAL-TRANSFER-67DF41AB899C", Day="30.12.2026",
-        MainName="S-01 QA Legal Transfer MAIN 67DF41AB899C", DopName="S-01 QA Legal Transfer DOP 67DF41AB899C",KpNumber="S01-QA-TRANSFER-KP-67DF41AB899C";
-    private static readonly Guid DatabaseId=Guid.Parse("b9d65d45-6948-4c20-8f1c-ccd20a270235");
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\legal-transfer-fixture-97c2806743e2",
+        Database="GmcSmetaPilot_Test_Dot_LegalTransfer_97c2806743e2",Server="WIN-03810OJ4GLM",
+        LegalNumber="S01-QA-LEGAL-TRANSFER-97C2806743E2", Day="30.12.2026",
+        MainName="S-01 QA Legal Transfer MAIN 97C2806743E2", DopName="S-01 QA Legal Transfer DOP 97C2806743E2",KpNumber="S01-QA-TRANSFER-KP-97C2806743E2";
+    private static readonly Guid DatabaseId=Guid.Parse("ed857865-1ad6-485a-aaec-ee8a1e2e02ed");
     private const int Source=10017,Destination=10018;
     private const long Company=1;
     private const string BackupSha="77037B2893060389DDC8CAEB0C584305150EB3DEBB5D7835DB281369E6EC6EFA";
