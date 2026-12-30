@@ -46,6 +46,7 @@ RUN_D = "forge-run-fda4fb3601f041b7adaeafb18eee21de"
 RUN_E = "forge-run-07d6928d554c4644a0d0a1e16e53057b"
 RUN_F = "forge-run-d88711b2f261438da4784e5ebb1eb689"
 RUN_G = "forge-run-1227d15378634ee89eafb6736af70c02"
+RUN_H = "forge-run-6bf06d605efa40ffa0112bc18044d405"
 # Physical mixed diagnostic is a distinct negative terminal review, never
 # strict >=2500-row performance acceptance.
 PHYSICAL_DIAGNOSTIC_CASE = "physical-mixed-chaos-diagnostic"
@@ -406,7 +407,70 @@ REVIEWED_G = ReviewedCase(
 )
 
 
-REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G)}
+# H uses the same accepted native triple contract as C. Product build and
+# isolated tooling checkout were independently verified and are distinct.
+# Two preceding pre-attempt refusals started no WPF and consumed nothing;
+# the final one-command run was the only consumed attempt and passed J6.
+REVIEWED_H = ReviewedCase(
+    REVIEWED_B.workspace,
+    Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-triple-onecommand-fixture-3112h"),
+    RUN_H,
+    "5659a8479f479a83e6d163062a9484d73f5f1edc",
+    "a9b807152c0ecaa9670ca541dd21bd3752cef612",
+    (
+        ("labManifest", "forge-lab-manifest.json", "fc0025d53963ba34fd5bb6a5b35d99f2a6081e7cd91b3d9b4154249b84b1536d"),
+        ("buildLog", "app-checks-build-5659a847.log", "b2c89ad684311d6c455a321e0d606ad7a04928a85683f43f90e64ec7e054413c"),
+        ("buildReview", "forge-build-review.json", "c3386574d986dedd8a3a1c8a18caa191e55724f62cf5654ed84042bf10896cbf"),
+        ("approvedTarget", "approved-target.json", "772fbd1af08cff45166eaced04697de69dd951e7f2c27dea2ca1d238809a0ded"),
+        ("restoreProof", "restore-proof.json", "faf786ec76132de05d8c79236a446b0319f4f66d3a91f8bbc9617935a2a0cd15"),
+        ("officialInstall", "runtime-evidence/installation-status.json", "1cba400b099943ace1f462f9ca4385a9183989b0eb86dd248d37a05037222399"),
+        ("nativeJ0Proof", "native-twin-installed-j0-proof.sql", "aee741927905fd013d2617edc9495ec2cba7dff7590477cb95ef8dc47b4c3ed9"),
+        ("nativeJ0Result", "native-twin-installed-j0-proof.log", "6f2874609c71e2164a0c9941564dc779c3bc6a3ba446820af421ff023c7e0606"),
+        ("nativeJ0Binding", "natural-twin-j0-binding.json", "e2c7f074c01d9ae1767037f5b5a5fe169a6913394f4165f237008196100d6c5c"),
+        ("plan", "forge-plan-result.json", "2c0a4efa1902994c356fa65b81b980be26449d3676804e621c72d5843216153c"),
+        ("preflight", "forge-launcher-preflight-H-12eba2ca/preflight-result.json", "b91f4252a394f18dc2c1d5db5cdd5221eb6a550c805015399954c43dc70f1e43"),
+        ("liveJ0Result", "h-live-j0-proof.log", "6f2874609c71e2164a0c9941564dc779c3bc6a3ba446820af421ff023c7e0606"),
+        ("liveJ0Gate", "forge-native-j0-gate-forge-run-6bf06d605efa40ffa0112bc18044d405.json", "ac92ea5d8d3b29e4749057609af6a2731650e70e993ff07ece50d8ada250dcb8"),
+        ("harmlessGateA", "forge-harmless-gate-forge-run-6bf06d605efa40ffa0112bc18044d405-a.json", "2b1c29a7d2e9a314ead007519ec2929cf6be41753cb635eac85c2051592e6c5d"),
+        ("harmlessGateB", "forge-harmless-gate-forge-run-6bf06d605efa40ffa0112bc18044d405-b.json", "37a77577bdbffd8ede1ebe8423a890172d86a9ac6c08f84b4cdd594960625e0e"),
+        ("harmlessGateC", "forge-harmless-gate-forge-run-6bf06d605efa40ffa0112bc18044d405-c.json", "244e3082fc00cd82351e99c23cabda8d6a484c3610c11423d63709473788f51e"),
+        ("previousRecipeRefusal", "forge-h-onecommand-result.json", "4643cd8cb7e0102a51906f9506ceaf76f1df8cf6c9e0b5792e7f93b8f8ebf45e"),
+        ("previousDriverRefusal", "forge-h-onecommand-exact-bytes-result.json", "2ce2ff9814909f7cddaba2d3328a25f31cc4c034834ce7d2bd842dc2d2aa9757"),
+        ("outerAttempt", "forge-lab-attempt.json", "2ec70494c312de7a8c4d1e868fec315b079a08c58e716b77197ea8547cc9a00b"),
+        ("attempt", RUN_H + "/run-attempt.json", "a6930604d4dac3d501cd90fd2cce3c0e686ecfb75b544581f406b014b4126455"),
+        ("roleProcesses", RUN_H + "/process-results.json", "1dfdcfcb40e416c02ab4e02e5359cd0b76783334463fc85339f69bb617d269ab"),
+        ("roleA", RUN_H + "/role-a.log", "9bdb1e90e44e49eaddfd2c48c574cacd90244d50b29adcb2d51eef02ca8949b0"),
+        ("roleB", RUN_H + "/role-b.log", "1fb090a62b316f85457ebe1c26c5a7ab79eb677bfd06dfe72748b25cf037c321"),
+        ("roleC", RUN_H + "/role-c.log", "859451dffa3161a20c0b59e36aa786b67363e1aff309a2d9b8388015710ab11f"),
+        ("terminalGate", RUN_H + "/native-terminal-gate.json", "d11434b2be2460cc260b075dafd9a738b3fe9a832d22bd637be16c69706048ae"),
+        ("terminalBinding", RUN_H + "/terminal-j6-marker-binding.json", "d4030acd4616108c204b8c064ed114bb09ce5d43a08dbded54146a89a5479f38"),
+        ("terminalTemplate", "native-twin-terminal-j6-proof.template.sql", "d2257e8e5f87c82168fdf744fe52f329e5c96bc8f85ef7d2d9ccc6c6b5a94dd1"),
+        ("terminalProof", RUN_H + "/native-twin-terminal-j6-proof.bound.sql", "33bafe269b9214357448be8a6fbb4a6952da00531f77bba87d23706e2460b46a"),
+        ("terminalResult", RUN_H + "/native-terminal-proof.log", "98d7b9c6bf13dd5e36b56ff4b0aac186ce76d696eb072f231dd3ef4370ad9425"),
+        ("terminalSummary", RUN_H + "/terminal-evidence-summary.json", "ae63e2f431def193f34d5b1d46c793e74418b4a6afbf542a9ab2d700c52b3464"),
+        ("stateSequence", RUN_H + "/state.jsonl", "05ffc65d56561d06ba67aabac186dc6b9d3efedc31cd1b50f0a4cb3a7528e67d"),
+        ("oneCommandResult", "forge-h-onecommand-v2-result.json", "74321da12678a1707b2a003c8fc75dd7cb615941672cdd25453d600f016cd372"),
+    ),
+    case_name="natural-twin-three", scope="bounded_three_live_wpf_exact_native_triple_onecommand_only",
+    roles="PASS_ALL_THREE_EXIT_ZERO", native_postflight="PASS_INDEPENDENT_J6_AND_EXACT_AUDIT",
+    metrics=C_METRICS + (
+        ("oneCommandExitCode", 0), ("wpfProcessesStarted", 3), ("simulatedRoleStarts", 0),
+        ("preAttemptRefusals", 2), ("priorAttemptsConsumed", 0), ("roleExitFailures", 0),
+        ("originalCanonicalTableDiffCount", 0), ("roleMarkerBindingsVerified", 15),
+        ("ownProcessesAbsentVerified", True),
+    ),
+    oracle_review="exact_six_expected_audit_rows_two_pre_attempt_refusals_retained_one_consumed_attempt",
+    binaries=(
+        ("apphost", "5d3c79ab66eaba693e7a6fe5abf28b17661c2282052d943118d9a5cf97b5a064"),
+        ("managed", "b4f85c17f7855ed31231ce7c0dccf5cd1a3f04c0919fab1ea34cbd63a675be3d"),
+    ),
+    diagnostic=(("reviewedToolSha", "9a39dffbdcf61cd9a87e0e157c891cbc486f6259"),
+                ("reviewedToolAdmissionSha256", "1fb4e16ab1b8f9434d0f2a64f58b352c77960205c9d0f92ec0376a9fad4c880b"),
+                ("oneCommandResult", "VERIFIED_PASS"), ("precedingPreAttemptRefusalsRetained", True)),
+)
+
+
+REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G, REVIEWED_H)}
 
 
 def canonical(record):

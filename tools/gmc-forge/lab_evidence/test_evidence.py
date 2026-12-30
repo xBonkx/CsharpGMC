@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
+from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G, REVIEWED_H, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
                       reviewed_record, main, MAX_REDACTED, PHYSICAL_DIAGNOSTIC_CASE, lab)
 
 
@@ -173,7 +173,9 @@ class Evidence(unittest.TestCase):
                              "9e1c06fbad5871892f52da66c7a8efacba6276ec5182f5a8de6fead948c3fb1a")
             self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_G))).hexdigest(),
                              "57a72d28b1e3e48356902b85e192e853a26741d8f4f47666c20139e15abd5035")
-        self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G)})
+            self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_H))).hexdigest(),
+                             "6cf5c4a3415364d8e81db31a2e50c28fcfabeb9f500c90a1eebadcb4504a4503")
+        self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G, REVIEWED_H)})
         self.assertEqual(REVIEWED_D.fixture.name, "forge-five-fixture-3112d")
         self.assertEqual(REVIEWED_E.fixture.name, "forge-five-fixture-3112e")
         self.assertEqual(self.publish()["status"], "PUBLISHED")
@@ -218,7 +220,7 @@ class Evidence(unittest.TestCase):
         with patch("evidence.publish", return_value={"status": "PUBLISHED"}) as pub, redirect_stdout(io.StringIO()):
             self.assertEqual(main(args), 0)
             self.assertIs(pub.call_args.kwargs["case"], REVIEWED_B)
-            for known in (REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G):
+            for known in (REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G, REVIEWED_H):
                 self.assertEqual(main(args + ["--evidence-id", known.evidence_id]), 0)
                 self.assertIs(pub.call_args.kwargs["case"], known)
             pub.reset_mock()
@@ -319,7 +321,7 @@ class Evidence(unittest.TestCase):
     def test_physical_incomplete_or_unobserved_process_never_publishable(self):
         case = self._physical_fixture("wrapper")
         self.assertNotIn(case.evidence_id, REVIEWED_CASES)
-        self.assertEqual(len(REVIEWED_CASES), 6)
+        self.assertEqual(len(REVIEWED_CASES), 7)
         metrics = dict(case.metrics)
         variants = [
             replace(case, status="UNKNOWN"),
@@ -396,7 +398,7 @@ class Evidence(unittest.TestCase):
                        diagnostic=tuple(diagnostic.items()), artifacts=template.artifacts + tuple(extra))
         # The ID here is synthetic, never any actual reviewed fixture.
         self.assertNotIn(case.evidence_id, REVIEWED_CASES)
-        self.assertEqual(len(REVIEWED_CASES), 6)
+        self.assertEqual(len(REVIEWED_CASES), 7)
         variants = [
             replace(case, status="ACCEPTED"), replace(case, status="UNKNOWN"),
             replace(case, roles="APP_EXIT_OBSERVED"),
@@ -498,6 +500,43 @@ class Evidence(unittest.TestCase):
             self.assertEqual(record["metrics"]["semanticFormulaKeyDelta"], 0)
             self.assertFalse(record["metrics"]["fullComparatorInvoked"])
             self.assertFalse(record["metrics"]["perOperationAuditAttributionEstablished"])
+            self.assertNotIn(self.secret, json.dumps(record))
+            self.assertLess(len(canonical(record)), MAX_REDACTED)
+
+    def test_h_one_command_triple_exact_build_and_refusal_artifact_bound(self):
+        case = self._synthetic_case(REVIEWED_H, "h")
+        key, rel, _ = next(x for x in case.artifacts if x[0] == "oneCommandResult")
+        path = case.fixture / rel
+        original = path.read_bytes()
+        path.write_bytes(b"tampered final command result")
+        with self.assertRaisesRegex(lab.Blocked, "HASH_MISMATCH"):
+            publish(self.workspace, self.root, case=case, approved_root=self.root)
+        self.assertEqual(list(self.root.iterdir()), [])
+        path.write_bytes(original)
+        out = publish(self.workspace, self.root, case=case, approved_root=self.root)
+        self.assertEqual(out["evidenceStatus"], "ACCEPTED")
+        for head in (case.build_sha, case.accepted_at_sha):
+            record = read_evidence(self.root, self.workspace, head, case.evidence_id,
+                                   case=case, approved_root=self.root)
+            self.assertEqual(record["status"], "ACCEPTED")
+            self.assertEqual(record["acceptedCurrent"], head == case.build_sha)
+            self.assertFalse(record["performanceAccepted"])
+            self.assertFalse(record["executionAllowed"])
+            self.assertFalse(record["replayAllowed"])
+            self.assertTrue(record["attemptConsumed"])
+            self.assertEqual(record["metrics"]["clients"], 3)
+            self.assertEqual(record["metrics"]["journalApplied"], 6)
+            self.assertEqual(record["metrics"]["auditRows"], 6)
+            self.assertEqual(record["metrics"]["wpfProcessesStarted"], 3)
+            self.assertEqual(record["metrics"]["preAttemptRefusals"], 2)
+            self.assertEqual(record["metrics"]["priorAttemptsConsumed"], 0)
+            self.assertEqual(record["metrics"]["roleMarkerBindingsVerified"], 15)
+            self.assertTrue(record["metrics"]["ownProcessesAbsentVerified"])
+            self.assertEqual(record["diagnostic"]["oneCommandResult"], "VERIFIED_PASS")
+            self.assertNotEqual(record["diagnostic"]["reviewedToolSha"], record["buildSha"])
+            self.assertTrue(record["diagnostic"]["precedingPreAttemptRefusalsRetained"])
+            self.assertIn("previousRecipeRefusal", record["artifactSha256"])
+            self.assertIn("previousDriverRefusal", record["artifactSha256"])
             self.assertNotIn(self.secret, json.dumps(record))
             self.assertLess(len(canonical(record)), MAX_REDACTED)
 
