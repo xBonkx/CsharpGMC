@@ -103,7 +103,7 @@ public sealed partial class SqlServerLetters
                 var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct);
                 if (kinds.Contains(DraftCreateCommand.FixtureKind) && kinds.Contains(DraftCommand.FixtureKind))
                 {
-                    try { offer(ReadCreateOwner(conn,tx,obj,doc,false,ct)); }
+                    try { offer(ReadDraftCreationOffer(conn,tx,obj,doc,ct)); }
                     // Optional creation must not hide an otherwise readable header list on an older native fixture.
                     catch (SqlWriteDependencyException) { }
                     catch (SqlException ex) when (ex.Number is 207 or 208 or 229 or 8622) { }

@@ -30,6 +30,56 @@ public sealed partial class SqlServerLetters
     internal static readonly string DraftCreateLegalRangesSql=SqlCatalogFillWorkRanges.BuildLeadingRangeProof(
         [("agreement_files","agreement_id"),("contracts","agreement_id"),("acts","contract_id")]);
 
+    private static readonly string ExistingDraftAdapterSql=$"""
+        EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE
+            DATALENGTH(kind)=DATALENGTH(N'{DraftCommand.FixtureKind}')
+            AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),N'{DraftCommand.FixtureKind}')
+            AND protocol_version=2 AND enabled=1)
+        """;
+
+    internal static bool ReviewedDraftCreatePrerequisites(SqlConnection conn,SqlTransaction tx)
+    {
+        if(!ReadDraftCreateBaseShape(conn,tx) || !SqlLetterOwnerRanges.ReadStatus(conn,tx).Ready)return false;
+        return SqlCatalogFillWorkRanges.IndexNames(conn,tx,DraftCreateLegalRangesSql,default).Count==3;
+    }
+
+    private static bool ReadDraftCreateBaseShape(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
+    {
+        using var probe=new SqlCommand("SELECT CASE WHEN ("+SqlLetterOwnerRanges.NativeOwnerPredicate+
+            ") AND ("+DraftNumberingShapeSql+") AND ("+ExistingDraftAdapterSql+
+            ") AND EXISTS(SELECT 1 FROM dbo.gmc_write_runtime WHERE id=1 AND contract_version=2) THEN 1 ELSE 0 END;",conn,tx);
+        return Equals(SqlReadCancellation.Scalar(probe,token),1);
+    }
+
+    // Only the missing legal-file range, on explicit administrative activation under the existing backup/idle barrier.
+    // The other owner ranges are already provisioned by the common legal installer. No index replacement.
+    internal static void PrepareDraftCreateLegalRange(SqlConnection conn,SqlTransaction tx)
+    {
+        if(!ReadDraftCreateBaseShape(conn,tx) || !SqlLetterOwnerRanges.ReadStatus(conn,tx).Ready)
+            throw Changed();
+        var found=SqlCatalogFillWorkRanges.IndexNames(conn,tx,DraftCreateLegalRangesSql,default);
+        if(!found.ContainsKey(2) || !found.ContainsKey(3))throw Changed();
+        if(found.ContainsKey(1))return;
+        using var create=new SqlCommand("""
+            IF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreement_files',N'U')
+              AND name=N'agreement_id' AND user_type_id=system_type_id AND system_type_id=TYPE_ID(N'bigint')
+              AND max_length=8 AND is_computed=0 AND is_nullable=0)
+              OR EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.agreement_files',N'U')
+                AND name=N'IX_s1_letter_create_legal_file_owner')
+              THROW 51006,'Cannot prepare the exact letter creation legal file range',1;
+            CREATE INDEX IX_s1_letter_create_legal_file_owner ON dbo.agreement_files(agreement_id);
+            """,conn,tx){CommandTimeout=30};
+        create.ExecuteNonQuery();
+    }
+
+    private static DraftCreateOwner? ReadDraftCreationOffer(SqlConnection conn,SqlTransaction tx,long obj,long contract,CancellationToken token)
+    {
+        if(!ReadDraftCreateBaseShape(conn,tx,token) ||
+            SqlLetterOwnerRanges.Missing(SqlCatalogFillWorkRanges.IndexNames(conn,tx,SqlLetterOwnerRanges.RangeProofSql,token).Keys).Length!=0)
+            return null;
+        return ReadCreateOwner(conn,tx,obj,contract,false,token);
+    }
+
     private static DraftCreateOwner? ReadCreateOwner(SqlConnection conn,SqlTransaction tx,long obj,long contract,
         bool write,CancellationToken token)
     {
@@ -162,7 +212,9 @@ public sealed partial class SqlServerLetters
         }
         public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {
-            Exact(intent);Lock(conn,tx,"GMC.Letters.Number."+day.Year);
+            Exact(intent);
+            if(!ReadDraftCreateBaseShape(conn,tx))throw Changed();
+            Lock(conn,tx,"GMC.Letters.Number."+day.Year);
             if(ReadCreateOwner(conn,tx,owner.ObjectId,owner.Contract,true,default)!=owner)throw Changed();
             RequireVirginDraft(conn,tx,key.LetterId,true,default);
             if(Allocate(conn,tx,day,key.LetterId,nativeYearRange:true,holdNativeRange:true)!=Number)throw Changed();

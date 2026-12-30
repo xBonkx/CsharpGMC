@@ -88,7 +88,7 @@ internal static class SqlWriteProtocolAdmission
     {
         if(stagedSummary is not null && !stagedSummary.OwnsStagedSummaryAdmission(intent,schema32FixtureNonce,requiredKinds))
             throw new InvalidOperationException("Exact staged Summary workbook admission required.");
-        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind)
+        if(intent.Kind is SqlServerLetters.DraftCommand.FixtureKind or SqlServerLetters.DraftCreateCommand.FixtureKind)
         {
             if(!intent.NativeLetterDraft)throw new SqlWriteDependencyException("Exact letter draft intent required.");
             intent.RequireDurableTargets();
@@ -253,7 +253,8 @@ internal static class SqlWriteProtocolAdmission
             SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or
-            SqlServerShipments.OwnedShipmentAddRows.FixtureKind or SqlAccessListIssueCommand.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind;
+            SqlServerShipments.OwnedShipmentAddRows.FixtureKind or SqlAccessListIssueCommand.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind or
+            SqlServerLetters.DraftCreateCommand.FixtureKind;
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
@@ -379,6 +380,7 @@ internal static class SqlWriteProtocolAdmission
             var listIssue = BindExtension("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind);
             var nextReceipt=BindExtension("@manifestNextReceiptKind",SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
             var letterDraft=allowLetterDraft?BindExtension("@manifestLetterDraftKind",SqlServerLetters.DraftCommand.FixtureKind):null;
+            var letterCreate=allowLetterDraft?BindExtension("@manifestLetterDraftCreateKind",SqlServerLetters.DraftCreateCommand.FixtureKind):null;
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
@@ -415,7 +417,8 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + personActive + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + listIssue + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " THEN 1 ELSE 0 END"+
-                (letterDraft is null?"":" + CASE WHEN "+letterDraft+" THEN 1 ELSE 0 END")+")";
+                (letterDraft is null?"":" + CASE WHEN "+letterDraft+" THEN 1 ELSE 0 END")+
+                (letterCreate is null?"":" + CASE WHEN "+letterDraft+" AND "+letterCreate+" THEN 1 ELSE 0 END")+")";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
                 " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
         }
@@ -451,6 +454,7 @@ internal static class SqlWriteProtocolAdmission
             {
                 SqlCompanyCreateCommand.FixtureKind => (adapter as SqlCompanyCreateCommand)?.FixtureNonce,
                 SqlServerLetters.DraftCommand.FixtureKind => SqlRuntimeAdmission.GuidReaderReady?(adapter as SqlServerLetters.DraftCommand)?.FixtureNonce:null,
+                SqlServerLetters.DraftCreateCommand.FixtureKind => SqlRuntimeAdmission.GuidReaderReady?(adapter as SqlServerLetters.DraftCreateCommand)?.FixtureNonce:null,
                 SqlKpCopyCommand.FixtureKind => (adapter as SqlKpCopyCommand)?.FixtureNonce,
                 SqlSystemCopyCommand.FixtureKind => (adapter as SqlSystemCopyCommand)?.FixtureNonce,
                 SqlPositionToSectionCommand.FixtureKind => (adapter as SqlPositionToSectionCommand)?.FixtureNonce,

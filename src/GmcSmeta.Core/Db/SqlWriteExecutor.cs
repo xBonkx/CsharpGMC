@@ -67,6 +67,10 @@ public static class SqlWriteExecutor
         if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind &&
             (adapter is not SqlServerLetters.DraftCommand draft || !ReferenceEquals(draft.Intent,intent) || !intent.NativeLetterDraft))
             throw new InvalidOperationException("The exact registered letter draft command is required.");
+        if(intent.Kind==SqlServerLetters.DraftCreateCommand.FixtureKind &&
+            (adapter is not SqlServerLetters.DraftCreateCommand createDraft || !ReferenceEquals(createDraft.Intent,intent) ||
+             fixtureNonce!=createDraft.FixtureNonce || !intent.NativeLetterDraft))
+            throw new InvalidOperationException("The exact first letter draft command is required.");
         if (intent.Kind == SqlAccessListIssueCommand.FixtureKind &&
             (adapter is not SqlAccessListIssueCommand listIssue || !ReferenceEquals(listIssue.Intent,intent) || fixtureNonce != listIssue.FixtureNonce))
             throw new InvalidOperationException("List issue requires the exact published plan adapter.");
@@ -121,6 +125,10 @@ public static class SqlWriteExecutor
                 draft.FixtureNonce!=prepared.FixtureNonce || !intent.NativeLetterDraft)
                 throw new InvalidOperationException("The exact registered letter draft command is required.");
         }
+        if(intent.Kind==SqlServerLetters.DraftCreateCommand.FixtureKind &&
+            (adapter is not SqlServerLetters.DraftCreateCommand createDraft || !ReferenceEquals(createDraft.Intent,intent) ||
+             createDraft.FixtureNonce!=prepared.FixtureNonce || !intent.NativeLetterDraft))
+            throw new InvalidOperationException("The exact first letter draft command is required.");
         if (intent.Kind == SqlCarActiveCommand.PersonFixtureKind &&
             (adapter is not SqlCarActiveCommand { IsPerson:true } personActive ||
              !ReferenceEquals(personActive.Intent,intent) || personActive.FixtureNonce!=prepared.FixtureNonce))
@@ -287,6 +295,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(stageRest.ApplyAndRecord(conn, tx, intent)), false);
             if(adapter is SqlServerLetters.DraftCommand letterDraft)
                 return (SqlWriteJournalResult.Recorded(letterDraft.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlServerLetters.DraftCreateCommand firstDraft)
+                return (SqlWriteJournalResult.Recorded(firstDraft.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlStageDeleteCommand stageDeletion)
                 return (SqlWriteJournalResult.Recorded(stageDeletion.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlStageRestoreCommand restoration)
@@ -448,7 +458,7 @@ public static class SqlWriteExecutor
         using var timing = StartupTrace.LiveMeasure("s01_sql_reconcile");
         ArgumentNullException.ThrowIfNull(intent);
         intent.RequireDurableTargets();
-        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind && !intent.NativeLetterDraft)
+        if((intent.Kind is SqlServerLetters.DraftCommand.FixtureKind or SqlServerLetters.DraftCreateCommand.FixtureKind) && !intent.NativeLetterDraft)
             throw new InvalidOperationException("The exact letter draft ticket is required.");
         if (SqlWriteProtocolAdmission.IsFixture32Kind(intent.Kind) != (schema32FixtureNonce is not null))
             throw new InvalidOperationException("Schema32 fixture reconciliation requires exact owned route.");

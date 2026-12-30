@@ -267,6 +267,14 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,
             (c,t)=>HasExactGeneratedIdentitySlot(c,t) && SqlServerProcurement.OwnedFirstReceipt.ReviewedNextPrerequisites(c,t));
 
+    internal static bool EnableLetterDraftCreation(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlServerLetters.DraftCreateCommand.FixtureKind,
+            (c,t)=>HasExactGeneratedIdentitySlot(c,t) &&
+                HasExactInstallation(c,t,deployment,epoch,SqlRuntimeSecurity.GuidContractVersion) &&
+                SqlServerLetters.ReviewedDraftCreatePrerequisites(c,t),
+            SqlServerLetters.PrepareDraftCreateLegalRange);
+
     private static bool HasExactGeneratedIdentitySlot(SqlConnection conn, SqlTransaction tx)
     {
         using var slot = new SqlCommand("SELECT CASE WHEN (" +

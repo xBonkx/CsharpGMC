@@ -65,6 +65,54 @@ public sealed class ScopedLetterDraftCreateTests
     }
 
     [Fact]
+    public void NativeCreateRegistryIsOptInGuidGenerationWithExistingDraftDependency()
+    {
+        const string parameter="@manifestLetterDraftCreateKind";
+        const string prerequisite="@manifestLetterDraftKind";
+        var kind=SqlServerLetters.DraftCreateCommand.FixtureKind;
+        using var v1=new Microsoft.Data.SqlClient.SqlCommand();
+        using var v2=new Microsoft.Data.SqlClient.SqlCommand();
+        _=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(v1,false);
+        var predicate=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(v2,true);
+        Assert.False(v1.Parameters.Contains(parameter));
+        Assert.False(v1.Parameters.Contains(prerequisite));
+        Assert.Equal(kind,v2.Parameters[parameter].Value);
+        Assert.Equal(SqlServerLetters.DraftCommand.FixtureKind,v2.Parameters[prerequisite].Value);
+        string Flag(string p)
+        {
+            var proof="MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH("+p+
+                ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),"+p+") THEN 1 ELSE 0 END) AS ";
+            var match=System.Text.RegularExpressions.Regex.Match(predicate,
+                System.Text.RegularExpressions.Regex.Escape(proof)+@"(k[0-9]+)\b");
+            Assert.True(match.Success);
+            return "flags."+match.Groups[1].Value+"=1";
+        }
+        Assert.Contains("CASE WHEN "+Flag(prerequisite)+" AND "+Flag(parameter)+" THEN 1 ELSE 0 END",predicate);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        using var fence=new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(fence,kind);
+        Assert.Equal(kind,fence.Parameters["@generatedFenceKind"].Value);
+        Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate,fence.CommandText);
+    }
+
+    [Theory]
+    [InlineData(true,0,true,true,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(true,1,false,true,"INCOMPATIBLE","GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(true,2,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(true,1,true,false,"INCOMPATIBLE","GUID_DRAFT_OR_NATIVE_LEGAL_RANGES_NOT_VERIFIED")]
+    [InlineData(true,1,true,true,"READY","METADATA_ONLY")]
+    [InlineData(false,1,true,true,"INCOMPATIBLE","DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED")]
+    public void CreationMetadataStatusDoesNotPretendToVerifyLiveActivation(bool installed,int state,bool generated,bool ready,
+        string status,string reason)
+    {
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==SqlServerLetters.DraftCreateCommand.FixtureKind);
+        var result=SqlRuntimeOptionalAdapterStatus.Classify(capability,installed,state,true,generated,letterCreateShape:ready);
+        Assert.Equal(status,result.Status);Assert.Equal(reason,result.Reason);
+    }
+
+    [Fact]
     public void EqualRenderedLegalCustomerButDifferentNativeWitnessChangesFirstGenerationFingerprint()
     {
         var op=Guid.NewGuid();var session=Guid.NewGuid();var id=Guid.NewGuid();var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),4,1,2);
