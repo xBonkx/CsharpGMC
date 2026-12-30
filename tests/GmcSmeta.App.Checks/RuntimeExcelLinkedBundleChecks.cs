@@ -17,8 +17,8 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimeExcelQuantityReviewChecks
 {
-    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012a",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230A",BundleServer="WIN-03810OJ4GLM";
-    private static readonly Guid BundleGuid=Guid.Parse("0F0517B1-0A4E-4C30-A57B-543B07D6600D");
+    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012b",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230B",BundleServer="WIN-03810OJ4GLM";
+    private static readonly Guid BundleGuid=Guid.Parse("D1F88A42-28F9-4E2E-A1C5-AB4909EC1917");
     private const string BundleSha="F9DDED29FE82B957D9F4B3A9C196EB019086CE0C841F37B7D0332DC249C5073B",BundleObject="S01 QA965 Linked Bundle 3012A",BundleFile="linked-annex-ds-965.xlsx";
     private const string BundleDate="30.12.2026",BundleAgreement="QA965-3012",BundleConfirmation="\u0421\u043e\u0437\u0434\u0430\u043d\u0438\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u0430 \u0438 \u0434\u043e\u0433\u043e\u0432\u043e\u0440\u0430";
     private static readonly string[] BundleSheets=["ANNEX-A","ANNEX-B","DOP-A","DOP-B"],BundleKinds=["main","main","dop","dop"],BundleNumbers=[BundleAgreement,BundleAgreement,"QA965-D1","QA965-D2"];
@@ -187,7 +187,18 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             Need(nonce==dep&&lease.Cursor.ProtocolEpoch==epoch&&!lease.Cursor.IsPartial&&JournalCount(cs,nonce)==0&&lease.Objects.All(o=>o.Name!=BundleObject),"exact fresh workspace J0 differs");
             var native=BundleNative(cs,nonce);Need(native["objects"].Rows==25&&native["contracts"].Rows==54&&native["agreements"].Rows==13&&native["positions"].Rows==20983&&native["catalog_items"].Rows==5079&&native["change_log"].Rows==27657,"original pristine native counts differ");
             var basis=SqlExcelCreateCommand.CaptureAsync(cs,nonce,null,lease.Cursor).GetAwaiter().GetResult();
-            Need(basis.CanCreateFirstMain&&basis.CompanyId>0&&basis.ObjectId==0&&basis.Legal.Count==0&&basis.Bases.Count==0&&basis.Members.Count==0,"exact standard MAIN+DS new-object capability absent");
+            if(!(basis.CanCreateFirstMain&&basis.CompanyId>0&&basis.ObjectId==0&&basis.Legal.Count==0&&basis.Bases.Count==0&&basis.Members.Count==0))
+            {
+                // Diagnostic on refusal only. Use the same product predicates;
+                // do not infer availability from an adapter row alone.
+                var metadata=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>new
+                {
+                    FirstMainRanges=SqlExcelCreateCommand.ReviewedLegalShape(conn,tx,ct,ds:true,firstMain:true),
+                    TrustedOwnerKeys=SqlServerExcelImport.HasOwnedObjectForeignKeys(conn,tx),
+                    NewMainAvailable=SqlExcelCreateCommand.NewMainAvailable(conn,tx,ct)
+                },default).GetAwaiter().GetResult();
+                throw new InvalidOperationException($"exact standard MAIN+DS new-object capability absent: firstMain={basis.CanCreateFirstMain} company={basis.CompanyId} owner={basis.ObjectId} legal={basis.Legal.Count} bases={basis.Bases.Count} members={basis.Members.Count}; firstMainRanges={metadata.FirstMainRanges} trustedOwnerKeys={metadata.TrustedOwnerKeys} newMainAvailable={metadata.NewMainAvailable}. Inspect --legal-history-ranges-status; never bypass or replay.");
+            }
             using(var mark=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))JsonSerializer.Serialize(mark,new{BundleGuid,dep,epoch,BundleSha,started=DateTime.UtcNow});
             File.WriteAllText(Path.Combine(BundleRoot,"postinstall-original-native.json"),JsonSerializer.Serialize(native));
             var profile=Path.Combine(BundleRoot,"profile-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
