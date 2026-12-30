@@ -19,10 +19,10 @@ public partial class MainWindow
     // still proves the source, destination membership and adapter before the form.
     private sealed record TreeKpCopyAdmission(object Server, object? Page, long Visit, long Selection,
         SqlWriteFeedCursor Floor, Func<bool> TargetCurrent, DocRow? RetainedOwner);
-    private sealed record PendingKpCopy(KpCopyOrigin Origin, SqlKpCopyCommand Command,
+    private sealed record PendingKpCopy(KpCopyOrigin Origin, SqlKpCopyCommand Command, Guid Session,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false);
     private sealed record OwnKpCopyUndo(KpCopyOrigin Origin, int TargetId, SqlKpCopyCommand Command,
-        SqlWriteExecutionResult Receipt, Task<bool?> SchemaEligible);
+        SqlWriteExecutionResult Receipt, Guid Session, Task<bool?> SchemaEligible);
 
     private bool HasKpCopyToSettle => _kpCopyBusy || _kpCopyPending is not null;
 
@@ -61,6 +61,7 @@ public partial class MainWindow
     internal bool CanOfferOwnedKpCopy(DocRow doc) => OwnedKpCopyUnavailableReason(doc) is null;
 
     private bool CanPrepareOwnedKpCopyFromTree(DocRow doc) =>
+        CanJoinClosedOrdinaryCopyPair(doc) ||
         !_startupClosed && !_objectCardTransitionPending && !HasKpCopyToSettle &&
         (!HasForwardTrashToSettle || CanJoinReverseFirstTrash(doc)) &&
         CurrentMode == NavigationMode.Kp && _openDocumentId != doc.Id &&
@@ -111,6 +112,11 @@ public partial class MainWindow
         {
             if (admission is not { } shown || !OriginalCurrent() || _sqlConnectionString is not { } connection ||
                 !(ScopedShellCursor?.IsCompletedContinuationOf(shown) == true)) return;
+            if(CanJoinClosedOrdinaryCopyPair(doc))
+            {
+                _=TryStartClosedOrdinaryCopyPair(doc,targetCurrent);
+                return;
+            }
             if (OrdinaryCopyKp(doc) && _serverConn is { } server)
             {
                 var retained = CanKeepIndependentEstimateForKpTrash(doc) && _openDocumentId is int open
@@ -275,11 +281,16 @@ public partial class MainWindow
             var input = new SqlServerWorkspace.NewContractData("kp", value.Number, value.Date, value.Name, value.CompanyId, null);
             var command = new SqlKpCopyCommand(nonce, basis, input, Guid.NewGuid(), _kpCopySession);
             if (treeAdmission?.RetainedOwner is not null) ShowKpCopyNotice("Создаём копию КП. Текущая смета остаётся открытой.");
-            await SubmitOwnedKpCopyAsync(new(origin, command));
+            await SubmitOwnedKpCopyAsync(new(origin, command,_kpCopySession));
         }
         catch (Exception ex)
         {
-            if (treeAdmission?.RetainedOwner is not null)
+            if(_closedOrdinaryCopyPair is {} pair)
+            {
+                ReportOwnedKpCopyFailure(ex,showDialog:false);
+                ShowCopyPairNotice(pair,second:false,StatusText.Text);
+            }
+            else if (treeAdmission?.RetainedOwner is not null)
             {
                 ReportOwnedKpCopyFailure(ex, showDialog: false);
                 ShowKpCopyNotice(StatusText.Text);
@@ -288,13 +299,23 @@ public partial class MainWindow
                 ReportOwnedKpCopyFailure(ex, showDialog: true);
             else ReportOwnedKpCopyFailure(ex, showDialog: false);
         }
-        finally { _kpCopyBusy = false; ClearSettledClosedOrdinaryShellCopy(); }
+        finally
+        {
+            ClosedOrdinaryCopyPair? pair=null;
+            try{pair=await DrainCopyPairBeforeUnlockAsync();}
+            finally
+            {
+                _kpCopyBusy=false;
+                try{if(pair is not null)FinishCopyPairPresentation(pair);}
+                finally{ClearSettledClosedOrdinaryShellCopy();}
+            }
+        }
     }
 
     internal bool CanOfferOwnedKpCopyUndo(DocRow doc) =>
         !HasKpCopyToSettle && !HasForwardTrashToSettle && _kpCopyUndo is { } own &&
         (!own.SchemaEligible.IsCompletedSuccessfully || own.SchemaEligible.Result != false) &&
-        own.TargetId == doc.Id && own.Origin.Folder.Id == doc.ObjectId &&
+        own.TargetId == doc.Id && own.Origin.Folder.Id == doc.ObjectId && own.Session==own.Command.Intent.ClientSessionId &&
         KpCopyCapabilityCurrent(doc) && OrdinaryCopyKp(doc) && !doc.Locked &&
         KpCopyShellCurrent(own.Origin) && CurrentMode == NavigationMode.Kp &&
         DocumentsWorkspaceSurface.IsVisible && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc);
@@ -330,7 +351,7 @@ public partial class MainWindow
                 // Retry only once on this explicit Undo action, never a write.
                 own = own with
                 {
-                    SchemaEligible = ReadOwnedKpCopyUndoEligibilityAsync(own.Command, connection, own.Receipt, displayed)
+                    SchemaEligible = ReadOwnedKpCopyUndoEligibilityAsync(own.Command, connection, own.Session,own.Receipt, displayed)
                 };
                 _kpCopyUndo = own;
                 _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
@@ -347,7 +368,7 @@ public partial class MainWindow
                     "Отмена создания копии КП", MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!OriginalCurrent()) throw new SqlWriteDependencyException("Открытое КП изменилось.");
-            var undo = await own.Command.PrepareOwnUndoAsync(connection, _kpCopySession,
+            var undo = await own.Command.PrepareOwnUndoAsync(connection, own.Session,
                 own.Receipt, Guid.NewGuid(), displayed, doc.Id);
             CancelNavigationRefresh();
             if (!RootLayout.IsEnabled || !OriginalCurrent())
@@ -356,7 +377,7 @@ public partial class MainWindow
             RootLayout.IsEnabled = false;
             if (!OriginalCurrent())
                 throw new SqlWriteDependencyException("В КП есть незавершённые правки. Отмена не отправлена.");
-            await SubmitOwnedKpCopyAsync(new(origin, undo, IsUndo: true));
+            await SubmitOwnedKpCopyAsync(new(origin, undo, own.Session,IsUndo: true));
         }
         catch (Exception ex)
         {
@@ -372,6 +393,9 @@ public partial class MainWindow
     private async Task SubmitOwnedKpCopyAsync(PendingKpCopy pending)
     {
         var command = pending.Command;
+        var session=pending.Session;
+        if(session!=command.Intent.ClientSessionId||!pending.IsUndo&&session!=_kpCopySession)
+            throw new SqlWriteDependencyException("Владелец операции копирования изменился.");
         var connection = pending.Origin.Route.Connection;
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         if (pending.Origin.TreeAdmission is { RetainedOwner: not null } admission &&
@@ -379,7 +403,7 @@ public partial class MainWindow
              !IndependentCopyOwnerCurrent(pending.Origin.Source, pending.Origin.Route.Nonce!, admission) ||
              !retained.CanAdmitIndependentShellCopy(prepared)))
             throw new SqlWriteDependencyException("Независимость копирования от текущей записи не подтверждена.");
-        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_kpCopySession, command.Intent.ProtocolEpoch!.Value,
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, command.Intent.ProtocolEpoch!.Value,
             submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, submitted))));
         OrderedWriteGate.Ticket? ticket = null;
         ContractCellSaveQueue.Receipt ack;
@@ -416,16 +440,17 @@ public partial class MainWindow
             throw;
         }
 
-        if (!ack.RequiresScopedReconciliation(_kpCopySession, command.Intent) && !ack.Saved)
+        if (!ack.RequiresScopedReconciliation(session, command.Intent) && !ack.Saved)
         {
             _kpCopyPending = null;
+            if(ActiveCopyPair(command) is {} pair)RecordCopyPairNonApplication(pair,command);
             throw new SqlWriteDependencyException(pending.IsUndo
                 ? "Отмена копии не выполнена: копия изменена, имеет связи или её безопасное удаление не подтверждено."
                 : ack.Error ?? "Копирование КП отклонено.");
         }
         if (ticket?.HasQueueAdmission == true)
             pending = SuspendOwnedUndoTarget(pending);
-        if (SqlWriteReceipt.IsConfirmed(_kpCopySession, command.Intent, ack.ScopedResult))
+        if (SqlWriteReceipt.IsConfirmed(session, command.Intent, ack.ScopedResult))
             _kpCopyPending = pending with { Confirmed = ack.ScopedResult };
         await FinishOwnedKpCopyAsync(_kpCopyPending!);
     }
@@ -463,12 +488,41 @@ public partial class MainWindow
         if (_kpCopyPending is not { } pending) return;
         _kpCopyBusy = true;
         try { await FinishOwnedKpCopyAsync(pending); }
-        catch (Exception ex) { ReportOwnedKpCopyFailure(ex, showDialog: false); }
-        finally { _kpCopyBusy = false; ClearSettledClosedOrdinaryShellCopy(); }
+        catch (Exception ex)
+        {
+            ReportOwnedKpCopyFailure(ex,showDialog:false);
+            if(ActiveCopyPair(pending.Command) is {} pair)
+                ShowCopyPairNotice(pair,ReferenceEquals(pending.Command,pair.SecondCommand),StatusText.Text);
+        }
+        finally
+        {
+            ClosedOrdinaryCopyPair? pair=null;
+            try{pair=await DrainCopyPairBeforeUnlockAsync();}
+            finally
+            {
+                _kpCopyBusy=false;
+                try{if(pair is not null)FinishCopyPairPresentation(pair);}
+                finally{ClearSettledClosedOrdinaryShellCopy();}
+            }
+        }
     }
 
-    private async Task FinishOwnedKpCopyAsync(PendingKpCopy pending, bool allowOpen = true)
+    private async Task FinishOwnedKpCopyAsync(PendingKpCopy pending, bool allowOpen = true,ClosedOrdinaryCopyPair? secondSlot=null)
     {
+        var pair=ActiveCopyPair(pending.Command);
+        var session=pending.Session;
+        if(session!=pending.Command.Intent.ClientSessionId||
+            !ReferenceEquals(secondSlot is null?_kpCopyPending:secondSlot.SecondPending,pending)||
+            secondSlot is not null&&(!ReferenceEquals(secondSlot,pair)||pending.IsUndo||session!=secondSlot.Session))
+            throw new SqlWriteDependencyException("Владелец ожидающей копии изменился.");
+        void SetPending(PendingKpCopy? next)
+        {
+            var current=secondSlot is null?_kpCopyPending:secondSlot.SecondPending;
+            if(current is null||!ReferenceEquals(current.Command,pending.Command)||current.Session!=session)
+                throw new SqlWriteDependencyException("Владелец ожидающей копии изменился.");
+            if(secondSlot is null)_kpCopyPending=next;
+            else secondSlot.SecondPending=next;
+        }
         var origin = pending.Origin;
         if (!KpCopyShellCurrent(origin)) throw new SqlWriteDependencyException("Вернитесь в исходное подключение копии КП.");
         var route = origin.Route;
@@ -477,16 +531,17 @@ public partial class MainWindow
             SqlWriteExecutor.ReconcileOwnedSchema32(route.Connection, route.Nonce!, intent));
         // Do not settle or report a recovery result into another shell state.
         if (!KpCopyShellCurrent(origin)) throw new SqlWriteDependencyException("Подключение копии КП изменилось после сверки.");
-        if (SqlWriteReceipt.IsConfirmedNonApplication(_kpCopySession, intent, result, journalOnly: true))
+        if (SqlWriteReceipt.IsConfirmedNonApplication(session, intent, result, journalOnly: true))
         {
-            _kpCopyPending = null;
+            SetPending(null);
+            if(pair is not null){RecordCopyPairNonApplication(pair,pending.Command);return;}
             if (!_startupClosed) StatusText.Text = pending.IsUndo
                 ? "Создание копии не отменено. Запись не повторялась."
                 : "Копия КП не создана. Для новой попытки снова откройте команду.";
             return;
         }
-        _ = SqlWriteReceipt.RequireConfirmed(_kpCopySession, intent, result);
-        _kpCopyPending = pending with { Confirmed = result };
+        _ = SqlWriteReceipt.RequireConfirmed(session, intent, result);
+        SetPending(pending with { Confirmed = result });
         if (!KpCopyShellCurrent(origin)) throw new SqlWriteDependencyException("Подключение копии КП изменилось.");
         if (pending.IsUndo)
         {
@@ -494,27 +549,35 @@ public partial class MainWindow
             return;
         }
         var overlap = OverlappingClosedCopy(pending.Command);
-        using var publication = await EnterClosedOrdinaryPublicationAsync(overlap);
+        using var publication = pair is null?await EnterClosedOrdinaryPublicationAsync(overlap):await EnterCopyPairPublicationAsync();
         if (!KpCopyShellCurrent(origin)) throw new SqlWriteDependencyException("Изменилось подключение копии КП.");
-        var read = await pending.Command.ReadConfirmedAsync(route.Connection, _kpCopySession, result);
+        SqlEmptyKpCreateCommand.PublishedResult read;
+        try{read=await pending.Command.ReadConfirmedAsync(route.Connection,session,result);}
+        catch{if(pair is not null)pair.ProjectionInvalid=true;throw;}
         var retained = origin.TreeAdmission?.RetainedOwner is not null ? origin.Page as EstimateView : null;
         // Preserve the exact foreign shell receipt for the mounted price FIFO
         // before publication. A real durable copy must not erase A own Undo.
         var retainedReceipt = retained is null || (!read.Superseded && read.Id != origin.Source.Id &&
             IndependentCopyOwnerCurrent(origin.Source, route.Nonce!, origin.TreeAdmission!) &&
-            retained.TryRetainIndependentKpCopyReceipt(pending.Command, _kpCopySession, result, read));
-        _kpCopyPending = null;
+            retained.TryRetainIndependentKpCopyReceipt(pending.Command, session, result, read));
+        SetPending(null);
         _kpCopyUndo = null;
         const string savedElsewhere = "Копия КП создана, но открытая карточка или её данные изменились. Обновите список (F5).";
 
         if (!allowOpen || !retainedReceipt ||
-            (overlap is null ? !KpCopyViewCurrent(origin, origin.Generation) : !ClosedOrdinaryPublicationCurrent(overlap,copy:true)) ||
+            (pair is not null?!CopyPairPublicationCurrent(pair,pending):overlap is null ? !KpCopyViewCurrent(origin, origin.Generation) : !ClosedOrdinaryPublicationCurrent(overlap,copy:true)) ||
             !DocumentLocallyCurrent(origin.Source) || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
             read.Superseded || read.Id == origin.Source.Id || read.Navigation is not { } fresh ||
             fresh.Object.Archived || fresh.Object.Id != origin.Folder.Id || fresh.RestoredDocumentId != read.Id ||
             fresh.Documents.SingleOrDefault(d => d.Id == read.Id && d.ObjectId == fresh.Object.Id) is not { } target ||
             !OrdinaryCopyKp(target))
         {
+            if(pair is not null)
+            {
+                pair.ProjectionInvalid=true;
+                RecordCopyPairApplied(pair,pending,result,read.Cursor,read.Id);
+                return;
+            }
             if (!_startupClosed)
             {
                 if (retained is not null || overlap is not null) ShowKpCopyNotice($"Копия КП создана (ID {read.Id}). Обновите список F5.");
@@ -524,14 +587,20 @@ public partial class MainWindow
         }
         PublishScopedObjectRows(fresh);
         RefreshNavigation();
+        if(pair is not null)
+        {
+            AdvanceCopyPairPublication(pair);
+            RecordCopyPairApplied(pair,pending,result,read.Cursor,read.Id,fresh.Object,target);
+            return; // exact copy pair never opens either target while its peer is pending
+        }
         if(overlap is not null)
         {
             AdvanceClosedOrdinaryPublication(overlap);
             if (KpCopyShellCurrent(origin) && _objects.Any(o => ReferenceEquals(o, fresh.Object)) &&
                 _docs.Any(d => ReferenceEquals(d, target)))
             {
-                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,
-                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection, result, read.Cursor));
+                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,session,
+                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection,session, result, read.Cursor));
                 _kpCopyUndo = own;
                 _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
                 ShowKpCopyNotice($"Копия КП создана (ID {target.Id}). Список обновлён.");
@@ -546,8 +615,8 @@ public partial class MainWindow
             if (KpCopyShellCurrent(origin) && _objects.Any(o => ReferenceEquals(o, fresh.Object)) &&
                 _docs.Any(d => ReferenceEquals(d, target)))
             {
-                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,
-                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection, result, read.Cursor));
+                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,session,
+                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection,session, result, read.Cursor));
                 _kpCopyUndo = own;
                 _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
                 ShowKpCopyNotice($"Копия КП создана (ID {target.Id}). Текущая смета остаётся открытой.");
@@ -564,8 +633,8 @@ public partial class MainWindow
             if (_openDocumentId == target.Id && PageHost.Content is EstimateView editor &&
                 editor.ScopedNonce == route.Nonce && KpCopyShellCurrent(origin))
             {
-                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,
-                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection, result, read.Cursor));
+                var own = new OwnKpCopyUndo(origin, target.Id, pending.Command, result,session,
+                    ReadOwnedKpCopyUndoEligibilityAsync(pending.Command, route.Connection,session, result, read.Cursor));
                 _kpCopyUndo = own;
                 _ = ObserveOwnedKpCopyUndoEligibilityAsync(own);
             }
@@ -573,12 +642,12 @@ public partial class MainWindow
         else if (!_startupClosed) StatusText.Text = savedElsewhere;
     }
 
-    private async Task<bool?> ReadOwnedKpCopyUndoEligibilityAsync(SqlKpCopyCommand command, string connection,
+    private async Task<bool?> ReadOwnedKpCopyUndoEligibilityAsync(SqlKpCopyCommand command, string connection,Guid session,
         SqlWriteExecutionResult result, SqlWriteFeedCursor confirmed)
     {
         try
         {
-            return await command.ReadUndoSchemaEligibilityAsync(connection, _kpCopySession, result, confirmed)
+            return await command.ReadUndoSchemaEligibilityAsync(connection, session, result, confirmed)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)

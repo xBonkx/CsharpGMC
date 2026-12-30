@@ -48,7 +48,7 @@ public partial class MainWindow
     {
         var origin=pending.Origin;
         var reverse=CanJoinReverseFirstTrash(origin.Source)?_reverseFirstTrash:null;
-        if(pending.IsUndo || origin.TreeAdmission is not { RetainedOwner:null } ||
+        if(pending.IsUndo || _closedOrdinaryCopyPair is not null || origin.TreeAdmission is not { RetainedOwner:null } ||
             origin.Page is not null || PageHost.Content is not null || _openDocumentId is not null ||
             !IsKpTrashCandidate(origin.Source) || HasForwardTrashToSettle && reverse is null ||
             !ClosedOrdinaryOtherShellIdle() || _closedOrdinaryShellCopy is not null ||
@@ -72,7 +72,7 @@ public partial class MainWindow
         KpCopyShellCurrent(peer.Origin) && row.ObjectId==peer.Origin.Source.ObjectId;
 
     private bool CanJoinClosedOrdinaryShellCopy(DocRow target) =>
-        _closedOrdinaryShellCopy is {NativePending:true,Overlapped:false} peer &&
+        _closedOrdinaryCopyPair is null && _closedOrdinaryShellCopy is {NativePending:true,Overlapped:false} peer &&
         _kpCopyPending is {IsUndo:false} copy && ReferenceEquals(copy.Command,peer.Copy.Adapter) &&
         ClosedOrdinaryNeutralCurrent(peer) && ClosedOrdinaryOtherShellIdle() &&
         DocumentLocallyCurrent(peer.Origin.Source) && _objects.Any(o=>ReferenceEquals(o,peer.Origin.Folder)) &&
@@ -133,7 +133,7 @@ public partial class MainWindow
 
     private void ClearSettledClosedOrdinaryShellCopy()
     {
-        if(_kpCopyPending is null && !_kpCopyBusy && _emptyKpTrashPending is null && !_emptyKpTrashBusy)
+        if(_closedOrdinaryCopyPair is null && _kpCopyPending is null && !_kpCopyBusy && _emptyKpTrashPending is null && !_emptyKpTrashBusy)
             _closedOrdinaryShellCopy=null;
     }
 }

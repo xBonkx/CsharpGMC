@@ -33,7 +33,7 @@ public partial class MainWindow
         internal bool NativePending;
     }
     private ClosedOrdinaryShellTrash? _reverseFirstTrash;
-    private bool ReverseCopyOnlyActive=>_reverseFirstTrash is {LayoutActive:true};
+    private bool ReverseCopyOnlyActive=>_reverseFirstTrash is {LayoutActive:true} || CopyPairLayoutActive;
     private bool HasForwardTrashToSettle=>_emptyKpTrashBusy||_emptyKpTrashPending is not null;
 
     private bool ReverseFirstTrashCurrent(ClosedOrdinaryShellTrash first)=>
@@ -122,6 +122,7 @@ public partial class MainWindow
 
     private ContextMenu BuildReverseCopyOnlyMenu(TreeViewItem? target)
     {
+        if(CopyPairLayoutActive)return BuildClosedOrdinaryCopyPairMenu();
         var menu=new ContextMenu();
         if(_reverseFirstTrash is not {LayoutActive:true} first || target?.Tag is not DocRow doc)
         {
@@ -188,7 +189,11 @@ public partial class MainWindow
     private bool RefuseReverseCopyOnlyKeyboard(KeyEventArgs e)
     {
         if(!ReverseCopyOnlyActive)return false;
-        if(e.Key==Key.F5&&Keyboard.Modifiers==ModifierKeys.None)ShowKpTrashBusyOnRefresh();
+        if(e.Key==Key.F5&&Keyboard.Modifiers==ModifierKeys.None)
+        {
+            if(_closedOrdinaryCopyPair is {LayoutActive:true} pair)RenderCopyPairNotice(pair);
+            else ShowKpTrashBusyOnRefresh();
+        }
         e.Handled=true;
         return true;
     }
