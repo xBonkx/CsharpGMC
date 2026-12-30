@@ -110,15 +110,16 @@ public sealed class SqlFixtureAdapterManifestTests
             ("@manifestPersonCreateKind",SqlPersonCreateCommand.FixtureKind),
             ("@manifestCarCreateKind",SqlCarCreateCommand.FixtureKind),
             ("@manifestPersonReorderKind",SqlDirectoryReorderCommand.PersonFixtureKind),
-            ("@manifestCarReorderKind",SqlDirectoryReorderCommand.FixtureKind)
+            ("@manifestCarReorderKind",SqlDirectoryReorderCommand.FixtureKind),
+            ("@manifestPersonDeleteKind",SqlPersonDeleteCommand.FixtureKind)
         ];
-        Assert.Equal(53, extensions.Length);
-        Assert.Equal(98, command.Parameters.Count); // 44 base keys + one count + 53 named optional extensions.
-        Assert.Equal(53, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(54, extensions.Length);
+        Assert.Equal(99, command.Parameters.Count); // 44 base keys + one count + 54 named optional extensions.
+        Assert.Equal(54, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
         var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
             .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
         Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
-        var independent = Enumerable.Range(5, 40).Except([15, 36, 37, 41]).Append(46).Append(48).Append(49).Append(50).Append(51).Append(52).ToHashSet();
+        var independent = Enumerable.Range(5, 40).Except([15, 36, 37, 41]).Append(46).Append(48).Append(49).Append(50).Append(51).Append(52).Append(53).ToHashSet();
         for (var index=0; index<extensions.Length; index++)
         {
             var (name,kind)=extensions[index];
@@ -177,6 +178,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.DoesNotContain(SqlDirectoryReorderCommand.PersonFixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
         Assert.DoesNotContain(SqlDirectoryReorderCommand.FixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.DoesNotContain(SqlDirectoryReorderCommand.FixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.Contains(" + CASE WHEN flags.k53=1 THEN 1 ELSE 0 END",sql);
+        Assert.DoesNotContain(SqlPersonDeleteCommand.FixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(SqlPersonDeleteCommand.FixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
     }
 
     [Fact]

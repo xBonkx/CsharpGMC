@@ -122,7 +122,7 @@ public sealed class SqlDirectoryCreateAdmissionTests
         Assert.Contains("--enable-car-create",setup);
         Assert.Contains("Inspect --person-create-status; do not retry an uncertain activation.",setup);
         Assert.Contains("Inspect --car-create-status; do not retry an uncertain activation.",setup);
-        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus)",StringComparison.Ordinal)..
+        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus || personDeleteStatus)",StringComparison.Ordinal)..
             setup.IndexOf("using var conn = new SqlConnection(target.ConnectionString)",StringComparison.Ordinal)];
         Assert.Contains("SqlRuntimeOptionalAdapterStatus.Read",status);
         Assert.Contains("SqlPersonCreateCommand.FixtureKind:SqlCarCreateCommand.FixtureKind",status);

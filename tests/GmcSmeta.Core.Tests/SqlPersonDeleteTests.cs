@@ -1,6 +1,7 @@
 using System.Text.Json;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -37,6 +38,94 @@ public sealed class SqlPersonDeleteTests
         Assert.Null(receipt.GeneratedIdentity);
         Assert.Equal(receipt.Changes,SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(receipt),intent).Changes);
         Assert.Throws<InvalidOperationException>(()=>command.Apply(null!,null!,intent)); // cannot use generic unjournaled Apply
+    }
+
+    [Fact]
+    public void ExactTypedDeletionUsesExistingPersonReceiptReaderAndRejectsForgedPreparedCommand()
+    {
+        var adapter=Make();var intent=adapter.Intent;var change=intent.Changes.Single();
+        intent.RequireDurableTargets();
+        var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+        Assert.Equal(nonce,prepared.FixtureNonce);
+        Assert.Equal(nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(intent.Kind,adapter));
+        var another=Make();
+        Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.Prepare(intent,another));
+        var forged=new SqlWritePreparedCommand(intent,another,prepared.DomainScope,prepared.ExecutionScope,nonce);
+        Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.ExecutePrepared("never open SQL",forged));
+        var wrongNonce=new SqlWritePreparedCommand(intent,adapter,prepared.DomainScope,prepared.ExecutionScope,Guid.NewGuid().ToString("N"));
+        Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.ExecutePrepared("never open SQL",wrongNonce));
+        SqlWriteIntent Wrong(string kind,SqlWriteChange c)=>new(Guid.NewGuid(),session,kind,[c],protocolEpoch:floor.ProtocolEpoch);
+        Assert.Throws<SqlWriteDependencyException>(()=>Wrong(SqlCarActiveCommand.PersonFixtureKind,change).RequireDurableTargets());
+        Assert.Throws<SqlWriteDependencyException>(()=>Wrong("fixture32_unreviewed",change).RequireDurableTargets());
+        Assert.Throws<SqlWriteDependencyException>(()=>Wrong(intent.Kind,change with {Desired=SqlWriteValue.From(false)}).RequireDurableTargets());
+        Assert.Throws<SqlWriteDependencyException>(()=>Wrong(intent.Kind,change with {Target=new(SqlWriteEntity.Car,1,SqlPersonDeleteCommand.DeleteField)}).RequireDurableTargets());
+        var receipt=new SqlWriteReceipt(intent,[new(change.Target,change.Expected,change.Desired)]);
+        Assert.Null(receipt.GeneratedIdentity);
+        Assert.Equal(receipt.Changes,SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(receipt),intent).Changes);
+        var notice=SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(receipt,floor.ProtocolEpoch),intent.OperationId,
+            intent.ClientSessionId,floor.ProtocolEpoch,intent.RequestFingerprint,14);
+        Assert.Equal(intent.Changes.Select(c=>c.Target),notice.Targets);
+        using var entry=new SqlCommand();SqlWriteProtocolAdmission.AppendEnter(entry,intent,schema32FixtureNonce:nonce);
+        Assert.Equal(intent.Kind,entry.Parameters["@kind"].Value);
+        Assert.Contains("DATALENGTH(kind)=DATALENGTH(@kind)",entry.CommandText);
+        Assert.DoesNotContain(SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql,entry.CommandText);
+        using var fence=new SqlCommand();SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(fence,intent.Kind);
+        Assert.Equal(intent.Kind,fence.Parameters["@catalogFenceKind"].Value);
+        Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate,fence.CommandText);
+        Assert.Contains("protocol_version=2 AND enabled=1",fence.CommandText);
+        Assert.False(fence.Parameters.Contains("@generatedFenceKind"));
+    }
+
+    [Fact]
+    public void OptionalNonGeneratedDeleteKindRequiresIndependentExactRowAndNativeShape()
+    {
+        var kind=SqlPersonDeleteCommand.FixtureKind;var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==kind);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
+        Assert.False(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        Assert.False(capability.RequiresGeneratedIdentity);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.Equal("MISSING",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,0,true,false).Status);
+        Assert.Equal("ADAPTER_DISABLED",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,2,true,false).Reason);
+        Assert.Equal("PERSON_DELETE_NATIVE_SHAPE_OR_RIGHTS_NOT_VERIFIED",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false).Reason);
+        Assert.Equal("INCOMPATIBLE",SqlRuntimeOptionalAdapterStatus.Classify(capability,false,1,true,false,personDeleteShape:true).Status);
+        Assert.Equal("READY",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false,personDeleteShape:true).Status);
+        using var legacy=new SqlCommand();using var guidRuntime=new SqlCommand();
+        var proof=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(legacy,false);
+        var guidProof=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(guidRuntime,true);
+        const string parameter="@manifestPersonDeleteKind";
+        Assert.Equal(kind,legacy.Parameters[parameter].Value);Assert.Equal(kind,guidRuntime.Parameters[parameter].Value);
+        Assert.Contains("DATALENGTH("+parameter+")",proof);Assert.Contains("DATALENGTH("+parameter+")",guidProof);
+        Assert.Contains(" + CASE WHEN flags.k53=1 THEN 1 ELSE 0 END",proof);
+        Assert.Contains(" + CASE WHEN flags.k56=1 THEN 1 ELSE 0 END",guidProof);
+        Assert.Contains(" + CASE WHEN flags.k53=1 AND flags.k55=1 THEN 1 ELSE 0 END",guidProof); // existing draft append dependency
+    }
+
+    [Fact]
+    public void ExplicitDeleteActivationAndReadOnlyUnknownInspectionDoNotChangeDefaultInstaller()
+    {
+        var app=AppResourceSource.AppDirectory();var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var tools=Path.Combine(app,"..","..","tools","runtime-setup","GmcSmeta.RuntimeSetup");
+        var internals=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));
+        var activation=internals[internals.IndexOf("internal static bool EnablePersonDelete",StringComparison.Ordinal)..
+            internals.IndexOf("internal static bool EnableCompanyDelete",StringComparison.Ordinal)];
+        Assert.Contains("SqlPersonDeleteCommand.FixtureKind",activation);
+        Assert.Contains("SqlServerPeopleAccess.ReviewedPersonDeleteShape",activation);
+        Assert.DoesNotContain("EnablePersonCreate",activation);Assert.DoesNotContain("GRANT",activation);Assert.DoesNotContain("HasExactGeneratedIdentitySlot",activation);
+        Assert.DoesNotContain("EnablePersonDelete",File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs")));
+        Assert.DoesNotContain("EnablePersonDelete",File.ReadAllText(Path.Combine(tools,"RuntimeOfficeProtocolApply.cs")));
+        var setup=File.ReadAllText(Path.Combine(tools,"Program.cs"));
+        Assert.Contains("--enable-person-delete",setup);
+        Assert.Contains("Inspect --person-delete-status; do not retry an uncertain activation.",setup);
+        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus || personDeleteStatus)",StringComparison.Ordinal)..
+            setup.IndexOf("using var conn = new SqlConnection(target.ConnectionString)",StringComparison.Ordinal)];
+        Assert.Contains("SqlRuntimeOptionalAdapterStatus.Read",status);
+        Assert.Contains("entry.Kind==SqlPersonDeleteCommand.FixtureKind",status);
+        Assert.DoesNotContain("Backup(",status);Assert.DoesNotContain("EnableKind",status);
+        var preparation=File.ReadAllText(Path.Combine(db,"SqlWritePreparation.cs"));
+        Assert.Contains("or SqlPersonDeleteCommand.FixtureKind)",preparation);
+        Assert.Contains("SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command, intent.Kind)",preparation);
     }
 
     [Fact]

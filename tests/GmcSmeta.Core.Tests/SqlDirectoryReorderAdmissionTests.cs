@@ -105,13 +105,13 @@ public sealed class SqlDirectoryReorderAdmissionTests
         Assert.Contains("--enable-person-reorder",setup);Assert.Contains("--enable-car-reorder",setup);
         Assert.Contains("Inspect --person-reorder-status; do not retry an uncertain activation.",setup);
         Assert.Contains("Inspect --car-reorder-status; do not retry an uncertain activation.",setup);
-        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus)",StringComparison.Ordinal)..
+        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus || personDeleteStatus)",StringComparison.Ordinal)..
             setup.IndexOf("using var conn = new SqlConnection(target.ConnectionString)",StringComparison.Ordinal)];
         Assert.Contains("SqlRuntimeOptionalAdapterStatus.Read",status);
         Assert.Contains("personReorderStatus?SqlDirectoryReorderCommand.PersonFixtureKind:SqlDirectoryReorderCommand.FixtureKind",status);
         Assert.DoesNotContain("Backup(",status);Assert.DoesNotContain("EnableKind",status);
         var preparation=File.ReadAllText(Path.Combine(db,"SqlWritePreparation.cs"));
-        Assert.Contains("SqlDirectoryReorderCommand.PersonFixtureKind or SqlDirectoryReorderCommand.FixtureKind)",preparation);
+        Assert.Contains("SqlDirectoryReorderCommand.PersonFixtureKind or SqlDirectoryReorderCommand.FixtureKind or SqlPersonDeleteCommand.FixtureKind)",preparation);
         Assert.Contains("SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command, intent.Kind)",preparation);
     }
 }

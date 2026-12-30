@@ -9,9 +9,9 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [Fact]
     public void PreflightReportsOptionalKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create", "fixture32_supplier_directory_create", "fixture32_person_create", "fixture32_car_create", "fixture32_procurement_first_receipt", "runtime_letter_draft_file_append", "fixture32_person_reorder", "fixture32_car_reorder" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create", "fixture32_supplier_directory_create", "fixture32_person_create", "fixture32_car_create", "fixture32_procurement_first_receipt", "runtime_letter_draft_file_append", "fixture32_person_reorder", "fixture32_car_reorder", "fixture32_person_delete" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true, true, true, true, true, false, false },
+        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
@@ -53,6 +53,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_supplier_directory_create", "@manifestSupplierDirectoryCreateKind")]
     [InlineData("fixture32_person_create", "@manifestPersonCreateKind")]
     [InlineData("fixture32_car_create", "@manifestCarCreateKind")]
+    [InlineData("fixture32_person_delete", "@manifestPersonDeleteKind")]
     [InlineData("fixture32_company_delete", "@manifestCompanyDeleteKind")]
     [InlineData("fixture32_company_metadata", "@manifestCompanyMetadataKind")]
     [InlineData("fixture32_kp_copy", "@manifestKpCopyKind")]
@@ -243,7 +244,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind,capability.Kind);
         Assert.True(capability.RequiresGeneratedIdentity);
         Assert.DoesNotContain(capability,SqlRuntimeOptionalAdapterStatus.Kinds);
-        Assert.Equal(23,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
+        Assert.Equal(24,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind));
         Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(capability.Kind));
         var entry=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,registered,generated,
@@ -299,7 +300,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains("\"--enable-owned-legal-transfer\" => SqlRuntimeObjectCreateUpgrade.EnableOwnedLegalTransfer(conn,tx,target,args[2],upgradeEpoch)",setup);
         Assert.Contains("Inspect --owned-legal-transfer-status; do not retry an uncertain activation.",setup);
         var metadata=setup.Split("if (ownedLegalTransferStatus)")[1]
-            .Split("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus)")[0];
+            .Split("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus || personDeleteStatus)")[0];
         Assert.Contains("RuntimeStartupVerified = false",metadata);
         Assert.Contains("OwnerGraphVerified = false",metadata);
         Assert.Contains("proof.GeneratedIdentitySlotVerified",metadata);
