@@ -7,6 +7,45 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ProcurementDueMenuTests
 {
     [Fact]
+    public void SevenOpeningFieldsShareOneExactSelectionProofButClicksCaptureAgain()
+    {
+        var navigation = AppResourceSource.ReadSource("ProcurementPane.Navigation.cs");
+        var start = navigation.IndexOf("private bool TryGetScopedBulkField(", StringComparison.Ordinal);
+        var menuStart = navigation.IndexOf("private bool PopulateScopedBulkStatusMenu(", StringComparison.Ordinal);
+        Assert.True(start >= 0 && menuStart > start);
+        var gate = navigation[start..menuStart];
+        var wrapper = gate[..gate.IndexOf("private sealed record ScopedBulkFieldSelection", StringComparison.Ordinal)];
+        Assert.Contains("!CurrentBuyingSelection(selected)) return false;", wrapper);
+        Assert.Contains("return TryGetValidatedScopedBulkField(basis, selected, field, out originals, reviewedOrder);", wrapper);
+        Assert.DoesNotContain("CaptureScopedBulkFieldSelection(", wrapper);
+        Assert.Equal(3, gate.Split("CurrentBuyingSelection(selected)", StringSplitOptions.None).Length);
+        Assert.Contains("!CurrentBuyingSelection(selected) || !ScopedBulkFieldSelectionCurrent(proof) ? null : proof", gate);
+        Assert.Contains("selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions", gate);
+        Assert.Contains("CanStartScopedBuyCell && !GridEditInteraction.HasPendingEdit(BuyGrid)", gate);
+        Assert.Contains("ReferenceEquals(proof.Basis, _scopedBuySnapshot)", gate);
+        Assert.Contains("ReferenceEquals(proof.Observed, _scopedBuyHistoryCursor)", gate);
+        Assert.Contains("ReferenceEquals(proof.ItemsSource, BuyGrid.ItemsSource)", gate);
+        Assert.Contains("ReferenceEquals(proof.AllRows, _allRows)", gate);
+        Assert.Contains("proof.Attachment == _attachmentGeneration && proof.Generation == _reloadGeneration", gate);
+        Assert.Contains("proof.SelectionVersion == _scopedBuySelectionVersion", gate);
+
+        var menu = ScopedStatusMenu();
+        var orderStart = menu.IndexOf("var hasOrder =", StringComparison.Ordinal);
+        Assert.True(orderStart > 0);
+        var opening = menu[..orderStart];
+        Assert.Equal(2, opening.Split("CaptureScopedBulkFieldSelection(selection)", StringSplitOptions.None).Length);
+        Assert.Equal(8, opening.Split("= TryGetOpeningField(", StringSplitOptions.None).Length);
+        Assert.Contains("ReferenceEquals(openingProof.Basis, basis)", opening);
+        Assert.Contains("ScopedBulkFieldSelectionCurrent(openingProof)", opening);
+        Assert.Contains("TryGetValidatedScopedBulkField(openingProof.Basis, openingProof.Rows, field, out originals)", opening);
+        Assert.Equal(4, navigation.Split("TryGetValidatedScopedBulkField(", StringSplitOptions.None).Length);
+        Assert.DoesNotContain("TryGetScopedBulkField(selection,", opening);
+        Assert.DoesNotContain("TryGetOpeningField(", menu[orderStart..]);
+        Assert.DoesNotContain("openingProof", menu[orderStart..]);
+        Assert.Contains("TryGetScopedBulkField(selection, field, out var current) && originals.SequenceEqual(current)", menu[orderStart..]);
+    }
+
+    [Fact]
     public void SetDateDoesNotSubmitAnUntouchedOrBlankDialog()
     {
         var menu = ScopedStatusMenu();
@@ -110,11 +149,11 @@ public sealed class ProcurementDueMenuTests
         Assert.Contains("field == SqlProcurementField.OrderRef && original.Companion?.MatchesNative(native.Stage)!=true",gate);
         Assert.Contains("found.Select(o=>o.ProcurementId).Distinct().Count()!=found.Length",gate);
         var menu=ScopedStatusMenu();
-        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible)",menu);
-        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices)",menu);
-        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.OrderRef, out var bulkOrders)",menu);
-        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.Note, out var bulkNotes)",menu);
-        Assert.Contains("TryGetScopedBulkField(selection, SqlProcurementField.Replacement, out var bulkReplacements)",menu);
+        Assert.Contains("TryGetOpeningField(SqlProcurementField.Responsible, out var responsible)",menu);
+        Assert.Contains("TryGetOpeningField(SqlProcurementField.InvoiceRef, out var bulkInvoices)",menu);
+        Assert.Contains("TryGetOpeningField(SqlProcurementField.OrderRef, out var bulkOrders)",menu);
+        Assert.Contains("TryGetOpeningField(SqlProcurementField.Note, out var bulkNotes)",menu);
+        Assert.Contains("TryGetOpeningField(SqlProcurementField.Replacement, out var bulkReplacements)",menu);
         Assert.Contains("AddDirectTextActions(SqlProcurementField.Replacement,bulkReplacements,\"Замена\"",menu);
         Assert.Contains("\"Замена для выделенных…\",\"Очистить замену…\"",menu);
         Assert.Contains("Примечание останется без изменений.",menu);

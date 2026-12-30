@@ -85,6 +85,37 @@ public partial class ProcurementPane
             _scopedBuySnapshot is not { } basis ||
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
+        return TryGetValidatedScopedBulkField(basis, selected, field, out originals, reviewedOrder);
+    }
+
+    // Only the synchronous menu opening reuses this local proof. Every click and
+    // other caller goes through the full selection/row-membership check above.
+    private sealed record ScopedBulkFieldSelection(ProcurementPreviewRow[] Rows,
+        SqlServerProcurement.ScopedBuySnapshot Basis, SqlWriteFeedCursor? Observed,
+        object? ItemsSource, object AllRows, int Attachment, int Generation, long SelectionVersion);
+
+    private bool ScopedBulkFieldSelectionCurrent(ScopedBulkFieldSelection proof) =>
+        CanStartScopedBuyCell && !GridEditInteraction.HasPendingEdit(BuyGrid) &&
+        ReferenceEquals(proof.Basis, _scopedBuySnapshot) && ReferenceEquals(proof.Observed, _scopedBuyHistoryCursor) &&
+        ReferenceEquals(proof.ItemsSource, BuyGrid.ItemsSource) && ReferenceEquals(proof.AllRows, _allRows) &&
+        proof.Attachment == _attachmentGeneration && proof.Generation == _reloadGeneration &&
+        proof.SelectionVersion == _scopedBuySelectionVersion;
+
+    private ScopedBulkFieldSelection? CaptureScopedBulkFieldSelection(ProcurementPreviewRow[] selected)
+    {
+        if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
+            _scopedBuySnapshot is not { } basis ||
+            selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions) return null;
+        var proof = new ScopedBulkFieldSelection(selected, basis, _scopedBuyHistoryCursor,
+            BuyGrid.ItemsSource, _allRows, _attachmentGeneration, _reloadGeneration, _scopedBuySelectionVersion);
+        return !CurrentBuyingSelection(selected) || !ScopedBulkFieldSelectionCurrent(proof) ? null : proof;
+    }
+
+    private bool TryGetValidatedScopedBulkField(SqlServerProcurement.ScopedBuySnapshot basis,
+        ProcurementPreviewRow[] selected, SqlProcurementField field,
+        out SqlProcurementFieldOriginal[] originals, bool reviewedOrder = false)
+    {
+        originals = [];
         var reviewed = basis.ReviewedRows;
         // Direct text groups require the full ordinary-root owner. The existing
         // order dialogue keeps its independent reviewed-order route.
@@ -146,13 +177,21 @@ public partial class ProcurementPane
         bool includeSupplier = false)
     {
         if (_scopedBuySnapshot is not { } basis) return false;
-        var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
-        var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
-        var hasResponsible = TryGetScopedBulkField(selection, SqlProcurementField.Responsible, out var responsible);
-        var hasBulkInvoice = TryGetScopedBulkField(selection, SqlProcurementField.InvoiceRef, out var bulkInvoices);
-        var hasBulkOrder = TryGetScopedBulkField(selection, SqlProcurementField.OrderRef, out var bulkOrders);
-        var hasBulkNote = TryGetScopedBulkField(selection, SqlProcurementField.Note, out var bulkNotes);
-        var hasBulkReplacement = TryGetScopedBulkField(selection, SqlProcurementField.Replacement, out var bulkReplacements);
+        var openingProof = CaptureScopedBulkFieldSelection(selection);
+        bool TryGetOpeningField(SqlProcurementField field, out SqlProcurementFieldOriginal[] originals)
+        {
+            originals = [];
+            return openingProof is not null && ReferenceEquals(openingProof.Basis, basis) &&
+                ScopedBulkFieldSelectionCurrent(openingProof) &&
+                TryGetValidatedScopedBulkField(openingProof.Basis, openingProof.Rows, field, out originals);
+        }
+        var hasStage = TryGetOpeningField(SqlProcurementField.Stage, out var stages);
+        var hasDue = TryGetOpeningField(SqlProcurementField.DueDate, out var dates);
+        var hasResponsible = TryGetOpeningField(SqlProcurementField.Responsible, out var responsible);
+        var hasBulkInvoice = TryGetOpeningField(SqlProcurementField.InvoiceRef, out var bulkInvoices);
+        var hasBulkOrder = TryGetOpeningField(SqlProcurementField.OrderRef, out var bulkOrders);
+        var hasBulkNote = TryGetOpeningField(SqlProcurementField.Note, out var bulkNotes);
+        var hasBulkReplacement = TryGetOpeningField(SqlProcurementField.Replacement, out var bulkReplacements);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         var hasReceipt = CanOpenScopedReceipt(selection);
