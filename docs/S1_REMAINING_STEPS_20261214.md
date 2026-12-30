@@ -112,7 +112,7 @@
 - [ ] **P2.2.** Провести выдачу на объект, возврат с объекта и возврат поставщику. Нужен подтверждаемый реестр движений и связанной выдачи: прежняя команда ещё использует общую ревизию, штатная запись первого прихода эти движения не покрывает. [R33](#s01-queue-r33)
 - [ ] **P2.4.** Изменять и удалять движения из истории с защищённым пересчётом остатков. [R33](#s01-queue-r33)
 - [ ] **P2.5.** Довести импорт контроля оборудования из Excel для остальных сочетаний полей. Для статусов прихода и выдачи нужны защищённые движения. Заданные поля не заменять. [R46](#s01-queue-r46)
-- [ ] **P2.6.** Ведомость: ввод количества, «Весь остаток» вне точного selected-only маршрута и прочие filtered variants. Обычный selected-only draft Add/Remove [A2060](S1_COMPLETED.md#s01-accept-a2060) и штатное «Отметить всё, что на складе» в точном текущем фильтре [A2062](S1_COMPLETED.md#s01-accept-a2062) приняты; не включать непроверенные команды. [R34](#s01-queue-r34)
+- [ ] **P2.6.** Ведомость: оставшийся ввод количества и прочие filtered/historical variants. Штатный «Весь остаток» без выделения в точном текущем фильтре принят [A2075](S1_COMPLETED.md#s01-accept-a2075). Обычный selected-only draft Add/Remove [A2060](S1_COMPLETED.md#s01-accept-a2060) и штатное «Отметить всё, что на складе» в точном текущем фильтре [A2062](S1_COMPLETED.md#s01-accept-a2062) приняты; не включать непроверенные команды. [R34](#s01-queue-r34)
 - [ ] **P2.7.** Фиксировать ведомость и снимать фиксацию: нужен защищённый реестр выдачи. [R34](#s01-queue-r34)
 - [ ] **P2.8.** Порционная отрисовка закупок/выдачи: BuyGrid adaptive, PrepareBuyRows сейчас готовит весь список; применить общий viewport+4 с сохранением факта, редактирования и фильтров. Это не прежний NaN-gate Сводной. Не назначать без отдельного поручения (P2).
 
@@ -254,7 +254,7 @@
 ### R34 · №023 · [Исходная карточка](https://github.com/xBonkx/CsharpGMC/blob/b3b0831d1a6fc87d8427b00052035e84e77b8048/docs/S1_R34.md)
 
 - [ ] R34 **(№ 023)** ([S-1.28](S1_SQL_4.md#sql-28)) — **P2** (исходно P1; вкладки отложены владельцем) · Перенести действующую выдачу remaining all-filtered AddRows / broader RemoveRows / Fix/Unfix с атомарным реестром и подтверждением.
-  - [ ] R34.01 - Remaining all-filtered/other variants outside exact selected ordinary draft [A2060](S1_COMPLETED.md#s01-accept-a2060) and witnessed filtered stock [A2062](S1_COMPLETED.md#s01-accept-a2062).
+  - [ ] R34.01 - Remaining quantity and broader historical/fixed variants outside exact selected ordinary draft [A2060](S1_COMPLETED.md#s01-accept-a2060), witnessed filtered stock [A2062](S1_COMPLETED.md#s01-accept-a2062) and exact all-filtered whole remainder [A2075](S1_COMPLETED.md#s01-accept-a2075).
   - [ ] R34.02 - RemoveRows wider protected/other draft variants; exact selected ordinary draft removal [A2060](S1_COMPLETED.md#s01-accept-a2060).
   - [ ] R34.03 — Fix с точным составом реестра.
   - [ ] R34.04 — Unfix с защитой зависимостей.
