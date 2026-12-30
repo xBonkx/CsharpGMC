@@ -261,14 +261,22 @@ public sealed class LettersWindowLifecycleTests
         AssertBefore(sql, "private void SaveOnce(", "original.AcceptSaved(document);", "markCommitStarted();");
 
         var archive = Source("LettersArchive.cs");
-        AssertBefore(archive, "public LetterAttachment AddFile(", "File.Move(temporary, dest);",
-            "try { Sql.Save(letter); }");
-        AssertBefore(archive, "public LetterAttachment AddFile(", "catch (LetterCommitUncertainException ex)",
-            "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(dest));");
-        AssertBefore(archive, "public string Build(", "Directory.Move(staging, destination);", "Sql.Save(letter, new LetterRelease(");
-        AssertBefore(archive, "public string Build(", "using (var ms = File.OpenRead(Path.Combine(destination,", "Sql.Save(letter, new LetterRelease(");
-        AssertBefore(archive, "public string Build(", "catch (LetterCommitUncertainException ex)",
-            "DeleteProfileTree(destination);");
+        // Publication is now shared with the scoped append. Prove the move and
+        // returned receipt inside that helper, not a later unrelated method.
+        var publish = ArchiveSection(archive, "private static ArchivePublication PublishOriginal(", "public LetterAttachment AddFile(");
+        AssertBefore(publish, "private static ArchivePublication PublishOriginal(", "File.Move(temporary,dest);", "return new(file,dest);");
+        Assert.DoesNotContain("Sql.Save(", publish);
+        var add = ArchiveSection(archive, "public LetterAttachment AddFile(", "internal sealed class ScopedPublishedAppend");
+        AssertBefore(add, "public LetterAttachment AddFile(", "var publication=PublishOriginal(Root,letter,input,kind,false);", "var item=publication.File;");
+        AssertBefore(add, "public LetterAttachment AddFile(", "var item=publication.File;", "letter.Files.Add(item);");
+        AssertBefore(add, "public LetterAttachment AddFile(", "letter.Files.Add(item);", "try { Sql.Save(letter); }");
+        // The inner uncertain catch must rethrow without removing membership.
+        AssertBefore(add, "try { Sql.Save(letter);", "catch(LetterCommitUncertainException){throw;}", "catch {letter.Files.Remove(item);throw;}");
+        AssertUnknownArchiveAttemptBeforeCleanup(add, "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));");
+        var build = ArchiveSection(archive, "public string Build(", "public string ReleasePath(");
+        AssertBefore(build, "public string Build(", "Directory.Move(staging, destination);", "Sql.Save(letter, new LetterRelease(");
+        AssertBefore(build, "public string Build(", "using (var ms = File.OpenRead(Path.Combine(destination,", "Sql.Save(letter, new LetterRelease(");
+        AssertUnknownArchiveAttemptBeforeCleanup(build, "DeleteProfileTree(destination);");
     }
 
     [Fact]
@@ -289,7 +297,11 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("WITH (READCOMMITTEDLOCK)", sql);
         Assert.Contains("ReadHistory(id, null).Versions", sql);
         Assert.Contains("return (list, matched);", sql);
-        Assert.Equal(2, Source("LettersArchive.cs").Split("SaveAttempt = ex.SaveAttempt").Length - 1);
+        var archive = Source("LettersArchive.cs");
+        var attachment = ArchiveSection(archive, "public LetterAttachment AddFile(", "internal sealed class ScopedPublishedAppend");
+        var release = ArchiveSection(archive, "public string Build(", "public string ReleasePath(");
+        AssertUnknownArchiveAttemptBeforeCleanup(attachment, "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));");
+        AssertUnknownArchiveAttemptBeforeCleanup(release, "DeleteProfileTree(destination);");
         Assert.DoesNotContain("Sql.Save(", history);
         Assert.DoesNotContain("TrySaveAsync()", history);
         Assert.DoesNotContain("_commitUncertain = false", history);
@@ -358,6 +370,28 @@ public sealed class LettersWindowLifecycleTests
         AssertBefore(scoped, "private async Task<bool> ResolveDraftAsync()", "SqlWriteReceipt.IsConfirmed(draft.Session,pending.Command.Intent,result)",
             "pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default)");
         AssertBefore(scoped, "pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default)", "if(!EditorWriteAdmissionCurrent)", "_letter=confirmed.Basis.Document();");
+    }
+
+    private static string ArchiveSection(string archive, string start, string end)
+    {
+        var first = archive.IndexOf(start, StringComparison.Ordinal);
+        Assert.True(first >= 0, $"Missing archive section {start}.");
+        var last = archive.IndexOf(end, first + start.Length, StringComparison.Ordinal);
+        Assert.True(last > first, $"Missing archive section end {end}.");
+        return archive[first..last];
+    }
+
+    private static void AssertUnknownArchiveAttemptBeforeCleanup(string route, string cleanup)
+    {
+        // The unknown handler may only wrap/rethrow with the very same attempt;
+        // the adjacent generic failure handler owns cleanup instead. Whitespace
+        // in either initializer is not a change to the recovery contract.
+        var uncertain = System.Text.RegularExpressions.Regex.Match(route,
+            @"catch\s*\(\s*LetterCommitUncertainException\s+ex\s*\)\s*\{\s*throw\s+new\s+LetterCommitUncertainException\([^;]*,\s*ex\s*\)\s*\{\s*SaveAttempt\s*=\s*ex\.SaveAttempt\s*\}\s*;\s*\}\s*catch\s*\{");
+        Assert.True(uncertain.Success, "Unknown archive result must preserve the exact attempt and not clean up published files.");
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(route, @"SaveAttempt\s*=\s*ex\.SaveAttempt").Cast<System.Text.RegularExpressions.Match>());
+        var cleanupAt = route.IndexOf(cleanup, uncertain.Index + uncertain.Length, StringComparison.Ordinal);
+        Assert.True(cleanupAt >= uncertain.Index + uncertain.Length, "Only the adjacent generic failure handler may clean up the publication.");
     }
 
     private static void AssertBefore(string source, string anchor, string first, string second)
