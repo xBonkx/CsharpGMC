@@ -34,7 +34,7 @@ public static partial class SqlServerProcurement
 
         internal bool MatchesScreen(string nonce,ScopedBuySnapshot displayed,SqlWriteFeedCursor cursor,long position)=>
             Volatile.Read(ref consumed)==0 && this.nonce==nonce && ReferenceEquals(basis,displayed) &&
-            ReferenceEquals(observed,cursor) && original.PositionId==position;
+            ReferenceEquals(observed,cursor) && original.PositionId==position && CanSelectThirdReceipt(displayed,position);
 
         internal OwnedFirstReceipt CreateCommand(string nonce,ScopedBuySnapshot displayed,SqlWriteFeedCursor cursor,
             MovementInput row,DateTime? date,string doc,string note,Guid session)
