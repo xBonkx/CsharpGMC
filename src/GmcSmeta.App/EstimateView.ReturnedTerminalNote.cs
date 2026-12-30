@@ -6,13 +6,15 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
-// One terminal text reservation after the exact four linked numeric inputs.
+// One terminal text reservation after an exact, bounded four- or thirty-input
+// linked numeric prefix (the actual native anchor plus its owned tail).
 // It is not a second writer, a mixed generic queue, or permission to edit
 // another text after this terminal one. The final numeric receipt, not A's
 // receipt, owns the later fresh native note capture.
 public partial class EstimateView
 {
-    private sealed record ReturnedTerminalNote(DeferredLinkedNoteTail Tail,DeferredLinkedNavigation Navigation);
+    private sealed record ReturnedTerminalNote(DeferredLinkedNoteTail Tail,DeferredLinkedNavigation Navigation,
+        IReadOnlyList<DeferredFinancialTail> NumericEntries);
     private sealed record ReturnedTerminalNoteHandoff(ReturnedTerminalNote Reservation,DeferredFinancialDrain Drain,
         DeferredDrainPublication Final,EditableEstimateRow Row,EstimateRow Source,object? Items,long Visit)
     {
@@ -31,7 +33,7 @@ public partial class EstimateView
         origin=null;note=null;copy=0;
         bool Refuse(string reason){StartupTrace.Mark("returned_terminal_note_offer_refused_"+reason);return false;}
         if(_deferredLinkedNavigation is not {Mode:"estimate"} nav||!DeferredReturnedParentQuantityCurrent(nav)||
-            ReturnedTerminalNotePending||nav.Origin.Following.Count!=2||
+            ReturnedTerminalNotePending||nav.Origin.Following.Count is not (2 or 28)||
             _scopedCellBurst is not {Running:true,Accepted:[var prior],DeferredFinancial:{} head,DeferredLinkedNote:null,
                 DeferredLinkedLabel:null,ReverseNoteQty:null,ReverseLabelQty:null,LinkedQuantities:{} series} burst||
             !ReferenceEquals(head,nav.Origin)||head.Reservation is not {Offer.FixedRootOnly:false}||
@@ -120,10 +122,20 @@ public partial class EstimateView
         {
             var desired=note!.DesiredFromInput(input);
             if(desired.Equals(note.OriginalNote))return true;
+            // Freeze the exact accepted tail objects, in FIFO order. The
+            // anchor is not a tail entry; its existing receipt owner remains
+            // mandatory. Later collection may not substitute, append or drop
+            // a numeric slot before handing this single note to its writer.
+            var entries=origin.Ordered().ToArray();
+            if(entries.Length is not (3 or 29)||!ReferenceEquals(entries[0],origin)||
+                entries.Distinct(ReferenceEqualityComparer.Instance).Count()!=entries.Length||
+                !TryReturnedTerminalNote(row,out var exactOrigin,out var exactNote,out var exactCopy)||
+                !ReferenceEquals(exactOrigin,origin)||!ReferenceEquals(exactNote,note)||exactCopy!=copy||
+                !entries.SequenceEqual(origin.Ordered(),ReferenceEqualityComparer.Instance))return false;
             var burst=origin.Burst;
             var tail=new DeferredLinkedNoteTail(burst,origin.Basis,identity,burst.Accepted.Single(),row,row.Source,copy,note,
                 EstimateGrid.ItemsSource,_scopedEstimateVisit,_scopedSession,input,desired,_cellRecovery.Begin([row.Id],"note",input,row.Source.Name));
-            origin.TerminalNote=new(tail,nav); // no ticket; normal WPF note binding still owns its accepted preview
+            origin.TerminalNote=new(tail,nav,Array.AsReadOnly(entries)); // no ticket; normal WPF note binding still owns its accepted preview
             StartupTrace.Mark("returned_terminal_note_reserved");
             return true;
         }
@@ -182,7 +194,9 @@ public partial class EstimateView
     private void StageReturnedTerminalNote(DeferredFinancialDrain drain)
     {
         if(drain.Origin.TerminalNote is not {} reservation)return;
-        if(_returnedTerminalNoteHandoff is not null||drain.Next!=drain.Entries.Count-1||drain.Entries.Count!=3||
+        if(_returnedTerminalNoteHandoff is not null||drain.Next!=drain.Entries.Count-1||
+            !ReferenceEquals(reservation.Navigation.Origin,drain.Origin)||reservation.NumericEntries.Count is not (3 or 29)||
+            !drain.Entries.SequenceEqual(reservation.NumericEntries,ReferenceEqualityComparer.Instance)||
             _scopedEstimateFinancial is not {} basis||!DeferredDrainPublishedCurrent(drain,basis)||
             drain.Published is not {} final||!ReferenceEquals(final.Load.Financial,basis)||
             ReturnedTerminalNoteDisplay(reservation,basis) is not {} row||row.Note!=reservation.Tail.Input||

@@ -9,16 +9,21 @@ public sealed class ReturnedTerminalNoteSourceTests
         return File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App",file));
     }
     [Fact]
-    public void ReturnedTerminalNoteOwnsOnlyExactFourNumericPrefixAndFreshFinalNativeReceipt()
+    public void ReturnedTerminalNoteOwnsOnlyExactFourOrThirtyNumericPrefixAndFreshFinalNativeReceipt()
     {
         var note=Source("EstimateView.ReturnedTerminalNote.cs");
-        foreach(var fence in new[]{"DeferredReturnedParentQuantityCurrent(nav)", "nav.Origin.Following.Count!=2",
+        foreach(var fence in new[]{"DeferredReturnedParentQuantityCurrent(nav)", "nav.Origin.Following.Count is not (2 or 28)",
             "head.Ordered().Any", "topology.Incoming(prior.Id) is not [var priorCopy]",
             "displayed.IsIndependentCompanyRootNote", "displayed.NoteOwner!=head.Basis.Original.Identity",
             "ReferenceEquals(edit.Original,note)", "note!.DesiredFromInput(input)",
-            "origin.TerminalNote=new(tail,nav)", "SqlPlainPositionRead.SameIdentity(current,tail.Note)",
+            "var entries=origin.Ordered().ToArray()", "entries.Length is not (3 or 29)",
+            "ReferenceEquals(entries[0],origin)", "entries.Distinct(ReferenceEqualityComparer.Instance).Count()!=entries.Length",
+            "ReferenceEquals(exactOrigin,origin)", "ReferenceEquals(exactNote,note)", "exactCopy!=copy",
+            "entries.SequenceEqual(origin.Ordered(),ReferenceEqualityComparer.Instance)",
+            "origin.TerminalNote=new(tail,nav,Array.AsReadOnly(entries))", "SqlPlainPositionRead.SameIdentity(current,tail.Note)",
             "current.OriginalNote.Equals(tail.Note.OriginalNote)", "DeferredDrainPublishedCurrent(drain,basis)",
-            "drain.Next!=drain.Entries.Count-1||drain.Entries.Count!=3", "ReferenceEquals(_scopedUndo[^1].Command,h.Final.Command)",
+            "drain.Next!=drain.Entries.Count-1", "ReferenceEquals(reservation.Navigation.Origin,drain.Origin)",
+            "reservation.NumericEntries.Count is not (3 or 29)", "drain.Entries.SequenceEqual(reservation.NumericEntries,ReferenceEqualityComparer.Instance)", "ReferenceEquals(_scopedUndo[^1].Command,h.Final.Command)",
             "ReferenceEquals(_scopedUndo[^1].Result.Receipt,h.Final.Receipt)",
             "checkpoint.Cursor.IsSameCompletedCheckpoint(cursor)", "SqlLinkedFinancialGraph.Same(fresh.Graph,basis.Original.Graph)",
             "proof.MatchesNoteNative(fresh,note)", "reader.GetInt64(0)==tail.Copy&&!reader.Read()",
