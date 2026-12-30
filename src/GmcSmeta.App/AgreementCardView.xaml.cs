@@ -256,9 +256,15 @@ public partial class AgreementCardView : UserControl
         }
     }
 
+    // A legacy card without legal schema, or an explicit new legal card,
+    // retains its old admission. Existing legal cards must match the selector.
+    private bool LegacyCardSelectionCurrent(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        !snapshot.LegalEnabled || Equals(LegalSelector.SelectedValue, snapshot.SelectedLegal?.Id);
+
     // Use the same admission policy on publication and after a read-only PDF dialog.
     private bool CanSaveCard(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>
+        (_scopedNonce is not null || LegacyCardSelectionCurrent(snapshot)) &&
         !snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||
             CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf) || CanEditOwnedDate(snapshot,resolvedPdf));
 
@@ -370,6 +376,11 @@ public partial class AgreementCardView : UserControl
         }
         var visit = _cardVisit;
         if (!CardVisitCurrent(visit) || _saving || _loadingCard || _snapshot is not { } snapshot || snapshot.RequiresLegalSelection || !SaveButton.IsEnabled) return;
+        if (!LegacyCardSelectionCurrent(snapshot))
+        {
+            StatusText.Text = "Выбор договора изменился. Откройте карточку заново.";
+            return;
+        }
         var properties = ReadProperties();
         var print = ReadPrint(snapshot.Print);
         var legal = ReadLegal(print);
@@ -387,6 +398,11 @@ public partial class AgreementCardView : UserControl
         try
         {
             if (!CardVisitCurrent(visit) || !ReferenceEquals(snapshot, _snapshot)) return;
+            if (!LegacyCardSelectionCurrent(snapshot))
+            {
+                StatusText.Text = "Выбор договора изменился. Откройте карточку заново.";
+                return;
+            }
             savedLegalId = await Task.Run(() => SqlServerWorkspace.SaveAgreementCard(_connection, _objectId, properties, print, snapshot.Revision, legal, snapshot));
         }
         catch (System.Data.DBConcurrencyException ex)

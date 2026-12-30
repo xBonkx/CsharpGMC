@@ -137,6 +137,18 @@ public sealed class AgreementCardReadRoundtripSourceTests
             card.IndexOf("private bool HasUnsavedChanges", StringComparison.Ordinal)];
         Assert.Contains("var visit = _cardVisit;", save);
         Assert.Contains("!CardVisitCurrent(visit) || !ReferenceEquals(snapshot, _snapshot)", save);
+        var selection = card[card.IndexOf("private bool LegacyCardSelectionCurrent(", StringComparison.Ordinal)..
+            card.IndexOf("private bool CanEditOwnedSubject(", StringComparison.Ordinal)];
+        Assert.Contains("!snapshot.LegalEnabled || Equals(LegalSelector.SelectedValue, snapshot.SelectedLegal?.Id)", selection);
+        Assert.Contains("(_scopedNonce is not null || LegacyCardSelectionCurrent(snapshot)) &&", selection);
+        var beforeRead = save.IndexOf("if (!LegacyCardSelectionCurrent(snapshot))", StringComparison.Ordinal);
+        var read = save.IndexOf("var properties = ReadProperties();", StringComparison.Ordinal);
+        var disable = save.IndexOf("Fields.IsEnabled = SaveButton.IsEnabled = false;", StringComparison.Ordinal);
+        var afterDisable = save.IndexOf("if (!LegacyCardSelectionCurrent(snapshot))", beforeRead + 1, StringComparison.Ordinal);
+        var dispatch = save.IndexOf("savedLegalId = await Task.Run", StringComparison.Ordinal);
+        Assert.True(beforeRead >= 0 && read > beforeRead && disable > read && afterDisable > disable && dispatch > afterDisable);
+        Assert.Contains("Выбор договора изменился", save[beforeRead..read]);
+        Assert.Contains("Выбор договора изменился", save[afterDisable..dispatch]);
         Assert.Contains("if (!CardVisitCurrent(visit)) return;\n        if (await LoadCard(savedLegalId))", save.Replace("\r\n", "\n"));
         Assert.Contains("if (CardVisitCurrent(visit)) Saved?.Invoke();", save);
         Assert.Contains("dialog.ShowDialog(Window.GetWindow(this)) == true && CardVisitCurrent(visit)", card);

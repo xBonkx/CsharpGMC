@@ -38,7 +38,9 @@ internal static class AgreementCardRowActionChecks
     private static void Check(string kind)
     {
         bool scoped = kind.StartsWith("scoped-", StringComparison.Ordinal);
-        bool hasLegal = kind != "legacy-schema-disabled";
+        bool legacySave = kind.StartsWith("legacy-save-", StringComparison.Ordinal);
+        bool hasLegal = kind is not ("legacy-schema-disabled" or "legacy-save-schema-disabled");
+        bool newLegal = kind == "legacy-save-new";
         bool admitted = true;
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 10, 2, 1);
         var liveFloor = cursor;
@@ -55,7 +57,7 @@ internal static class AgreementCardRowActionChecks
         var snapshot = new SqlServerWorkspace.AgreementCardSnapshot(new ObjectProperties("Synthetic"), print, null, "", [], "displayed")
         {
             LegalEnabled = hasLegal, LegalCards = hasLegal ? [legal, otherLegal] : [],
-            SelectedLegal = hasLegal ? legal : null, Documents = [source], ScopedCursor = scoped ? cursor : null
+            SelectedLegal = hasLegal && !newLegal ? legal : null, Documents = newLegal ? [] : [source], ScopedCursor = scoped ? cursor : null
         };
 
         var constructor = typeof(AgreementCardView).GetConstructor(Members, null,
@@ -83,6 +85,72 @@ internal static class AgreementCardRowActionChecks
             grid.ItemsSource = snapshot.Documents;
             ((Expander)page.FindName("SourceExpander")).IsExpanded = true;
             fields.IsEnabled = true;
+            if (legacySave)
+            {
+                var selector = (ComboBox)page.FindName("LegalSelector");
+                var save = (Button)page.FindName("SaveButton");
+                var status = (TextBlock)page.FindName("StatusText");
+                var canSave = typeof(AgreementCardView).GetMethod("CanSaveCard", Members)!;
+                var busy = typeof(AgreementCardView).GetField("_saving", Members)!;
+                var retained = typeof(AgreementCardView).GetField("_snapshot", Members)!;
+                bool CanSave() => (bool)canSave.Invoke(page, [snapshot, null])!;
+                Need(CanSave(), "matching legacy, explicit new or schema-disabled must admit Save: " + kind);
+                if (newLegal || !hasLegal)
+                {
+                    Need(selector.SelectedValue is null, "new or schema-disabled card has a selected legal ID");
+                    return; // Availability only; never dispatch an admitted Save to SQL.
+                }
+                Need(Equals(selector.SelectedValue, legal.Id), "initial visible agreement mismatch");
+                if (kind == "legacy-save-cleared")
+                    selector.SelectedIndex = -1;
+                else
+                {
+                    busy.SetValue(page, true);
+                    try { selector.SelectedValue = otherLegal.Id; }
+                    finally { busy.SetValue(page, false); }
+                }
+                Need(ReferenceEquals(retained.GetValue(page), snapshot) && !Equals(selector.SelectedValue, legal.Id),
+                    "legacy selector change did not retain the old card snapshot");
+                // Exact baseline RED happens here, before any forced event could send SQL.
+                Need(!CanSave(), "legacy Save context admitted a cleared or different legal selection");
+                save.IsEnabled = true; // Exercise a retained enabled command despite the stale selector.
+                status.Text = "unchanged";
+                save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Need(!(bool)busy.GetValue(page)! && fields.IsEnabled &&
+                    ReferenceEquals(retained.GetValue(page), snapshot) &&
+                    status.Text.Contains("Выбор договора изменился", StringComparison.Ordinal),
+                    "forced stale Save did not refuse before reading or disabling fields");
+                busy.SetValue(page, true);
+                try { selector.SelectedValue = legal.Id; }
+                finally { busy.SetValue(page, false); }
+                Need(CanSave(), "restoring the exact legal selection did not restore Save admission");
+                if (kind == "legacy-save-changed")
+                {
+                    // Candidate-only: a real field-disable event changes the selection
+                    // while Save owns _saving, so the selector cannot load another card.
+                    // The pre-dispatch recheck must refuse the newly stale input.
+                    bool reentered = false;
+                    DependencyPropertyChangedEventHandler change = (_, _) =>
+                    {
+                        if (fields.IsEnabled) return;
+                        reentered = true;
+                        selector.SelectedValue = otherLegal.Id;
+                    };
+                    fields.IsEnabledChanged += change;
+                    try
+                    {
+                        save.IsEnabled = true;
+                        status.Text = "unchanged";
+                        save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    finally { fields.IsEnabledChanged -= change; }
+                    Need(reentered && Equals(selector.SelectedValue, otherLegal.Id) && !(bool)busy.GetValue(page)! &&
+                        ReferenceEquals(retained.GetValue(page), snapshot) &&
+                        status.Text.Contains("Выбор договора изменился", StringComparison.Ordinal),
+                        "legacy Save did not stop after field-disable selection reentry before SQL");
+                }
+                return;
+            }
             grid.BringIntoView();
             Button? action = null;
             Program.PumpUntil(() => (action = Descendants<Button>(grid)
@@ -156,5 +224,18 @@ internal static class AgreementCardRowActionChecks
             Console.WriteLine("PASS CARD ROW ACTION " + kind);
         }
         Console.WriteLine($"CARD_ROW_ACTION_RESULT {cases.Length}/{cases.Length} actual template clicks; exact handoff or refusal; no SQL/editor launch");
+        var saveFailures = new List<string>();
+        string[] saveCases = ["legacy-save-cleared", "legacy-save-changed", "legacy-save-new", "legacy-save-schema-disabled"];
+        foreach (var kind in saveCases)
+        {
+            try { Check(kind); Console.WriteLine("PASS CARD LEGACY SAVE " + kind); }
+            catch (Exception ex)
+            {
+                saveFailures.Add(kind + ": " + ex.Message);
+                Console.WriteLine("FAIL CARD LEGACY SAVE " + kind + ": " + ex.Message);
+            }
+        }
+        Need(saveFailures.Count == 0, string.Join("; ", saveFailures));
+        Console.WriteLine($"CARD_LEGACY_SAVE_RESULT {saveCases.Length}/{saveCases.Length} actual selection/forced Save cases; no SQL");
     }
 }
