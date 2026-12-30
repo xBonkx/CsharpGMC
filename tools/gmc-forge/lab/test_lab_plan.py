@@ -337,6 +337,14 @@ class NaturalTwinPlanTests(unittest.TestCase):
                 self.blocked("CONSUMED_TWIN_A_FIXTURE")
                 self.data["identity"][key] = original
 
+    def test_consumed_d_any_identity_pin_never_replay_other_modes(self):
+        for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_D):
+            with self.subTest(key=key):
+                original = self.data["identity"][key]
+                self.data["identity"][key] = old
+                self.blocked("CONSUMED_NATURAL_D_FIXTURE")
+                self.data["identity"][key] = original
+
     def test_consumed_bc_any_identity_pin_never_replay(self):
         for consumed in lab.CONSUMED_BC:
             for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), consumed):
@@ -633,6 +641,14 @@ class NaturalFivePlanTests(unittest.TestCase):
                          [tuple(r[k] for k in ("role","documentId","ownerId","positionId","field")) for r in result["roles"]])
         self.assertFalse(result["executionAllowed"])
         self.assertEqual(0,result["wpfProcessesStarted"])
+
+    def test_consumed_d_any_identity_pin_never_replay_five_mode(self):
+        for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_D):
+            with self.subTest(key=key):
+                original = self.data["identity"][key]
+                self.data["identity"][key] = old
+                self.blocked("CONSUMED_NATURAL_D_FIXTURE")
+                self.data["identity"][key] = original
 
     def test_unreviewed_pin_and_wrong_second_doc(self):
         with mock.patch.object(lab,"FIVE_REVIEWED",None):

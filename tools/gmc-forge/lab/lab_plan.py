@@ -111,6 +111,11 @@ CONSUMED_BC = (
     ("GmcSmetaPilot_Test_Dot_ForgeTwinTriple_20261230C", "30e55c4d-636c-4eb4-b611-ccb00539c5bb",
      "6bfa33fb98524dc68699e5bcdf6ce8b2", "d786b352-70b5-4e66-a695-2c22e4af6a59"),
 )
+# D attempted the five-client run and reached J1 (not accepted). Retain
+# the reviewed J0 provenance above as history only. Permanent refusal is
+# independent of any surviving attempt markers, directories or database files.
+CONSUMED_D = ("GmcSmetaPilot_Test_Dot_ForgeFive_20261231D", "e52480f5-adcf-4888-8b28-a3ee32cd471a",
+              "434469f6470f4415839c2e16c46d9368", "d3375fcd-e1ec-4c6d-aaf6-d41828436267")
 MAX_METADATA = 64 * 1024
 MAX_EVIDENCE = 16 * 1024 * 1024
 MAX_BINARY = 256 * 1024 * 1024
@@ -595,6 +600,8 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     for old in CONSUMED_BC:
         need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), old)),
              "CONSUMED_NATURAL_BC_FIXTURE")
+    need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), CONSUMED_D)),
+         "CONSUMED_NATURAL_D_FIXTURE")
     if case == FIVE_CASE:
         need(db == FIVE_DB and identity["databaseGuid"] == FIVE_GUID, "FIVE_EXACT_FIXTURE_REQUIRED")
         pins = _natural_pins(case)
