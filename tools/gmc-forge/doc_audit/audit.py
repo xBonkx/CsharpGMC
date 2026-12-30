@@ -21,6 +21,7 @@ ACTIVE = ("AGENTS.md", "CURRENT_TASK.md", "docs/DEVTOOLS_TODO.md", "docs/MASTER_
 FORGE = "docs/DEVTOOLS_TODO.md"
 MASTER = "docs/MASTER_TODO.md"
 TODO_PARSER = TOOLS / "local-qa" / "todo_queue.py"
+SCENARIO_CATALOG = HERE.parent / "scenarios" / "reference_catalog.py"
 QUEUE = "docs/S1_REMAINING_STEPS_20261214.md"
 SHA = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 TASK = re.compile(r"DEV-[A-Z][A-Z0-9-]*-\d+\Z")
@@ -59,6 +60,15 @@ def master_totals(text):
     mod=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.audit_master_totals(text)
+
+
+def scenario_audit(repo,limit):
+    spec=importlib.util.spec_from_file_location("_forge_doc_scenarios",SCENARIO_CATALOG)
+    if spec is None or spec.loader is None:
+        raise ValueError("scenario reference catalog unavailable")
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.audit_references(repo,limit)
 
 
 def visible(text):
@@ -148,7 +158,9 @@ class Pinned:
         return self.cache[path]
 
 
-def audit(repo, limit=30, *, _git=None):
+def audit(repo, limit=30, *, _git=None, scenarios=False):
+    if type(scenarios) is not bool:
+        raise ValueError("scenarios must be boolean")
     if type(limit) is not int or not 1<=limit<=50:
         raise ValueError("limit must be 1..50")
     git,cell_list,norm_id=shared()
@@ -266,6 +278,12 @@ def audit(repo, limit=30, *, _git=None):
             "issues":issues,"totalIssues":sum(counters[k] for k in ("duplicate_primary_task","missing_relative_path","missing_explicit_queue_anchor","stale_master_total")),
             "limits":{"files":MAX_BLOBS,"decodedBytes":MAX_BYTES,"targets":MAX_TARGETS,"links":MAX_LINKS},
             "limitations":"No deletion; only exact canonical MASTER aggregate mismatches are reported, not unverified fragments or historical/cross-authority status mirrors. No remote fetch or runtime/test inference."}
+    if scenarios:
+        scenario_result=scenario_audit(state.repo,limit)
+        if scenario_result["repoSha"]!=state.sha:
+            raise ValueError("HEAD changed between documentation and scenario audits; retry")
+        result["scenarioAudit"]=scenario_result
+        state.ensure()
     while issues and len(json.dumps(result,ensure_ascii=False,separators=(",",":")).encode())>MAX_OUTPUT-1024:
         issues.pop()
     result["truncated"]=len(issues)<result["totalIssues"] or incomplete
@@ -276,10 +294,11 @@ def main():
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--repo",required=True)
     cli.add_argument("--limit",type=int,default=30)
+    cli.add_argument("--scenarios",action="store_true",help="also check exact registered current scenario pointers")
     opt=cli.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     try:
-        print(json.dumps(audit(opt.repo,opt.limit),ensure_ascii=False,separators=(",",":")))
+        print(json.dumps(audit(opt.repo,opt.limit,scenarios=opt.scenarios),ensure_ascii=False,separators=(",",":")))
         return 0
     except (ValueError,OSError) as exc:
         print(json.dumps({"error":str(exc)[:180]}))

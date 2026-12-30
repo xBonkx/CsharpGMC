@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import audit as a
 
@@ -122,6 +123,21 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(hits[0]["target"],"status_total.Всего")
         self.assertEqual(r["counts"]["master_summary_fields_checked"],17)
         self.assertEqual(r["totalIssues"],4)
+
+    def test_optional_scenario_audit_pinned_and_nonexecuting(self):
+        report={"repoSha":self.sha,"counts":{"staleCurrentPointers":1},
+                "stalePointers":[],"executionAllowed":False,"currentPass":False}
+        with patch.object(a,"scenario_audit",return_value=report) as extra:
+            baseline=a.audit(self.root, _git=self.observe)
+            self.assertNotIn("scenarioAudit",baseline)
+            extra.assert_not_called()
+            combined=a.audit(self.root, _git=self.observe,scenarios=True)
+            self.assertEqual(combined["scenarioAudit"],report)
+            self.assertEqual(combined["issues"],baseline["issues"])
+            extra.assert_called_once()
+            extra.return_value=dict(report,repoSha="0"*40)
+            with self.assertRaisesRegex(ValueError,"HEAD changed"):
+                a.audit(self.root,_git=self.observe,scenarios=True)
 
     def test_exact_findings_and_no_unknown_false_positive(self):
         r=a.audit(self.root, _git=self.observe)

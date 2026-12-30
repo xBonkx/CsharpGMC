@@ -278,3 +278,42 @@ def lookup_references(repo, task_id, limit=8):
         raise ValueError("HEAD changed while reading scenario references; retry")
     return {"repoSha":root.sha,"scope":"registered Git pointers only; not full task context",
             "scenarioReferences":refs,"executionAllowed":False,"currentPass":False}
+
+
+def audit_references(repo, limit=12, *, catalog=None):
+    """Check all registered current pointers; unavailable historical evidence is unknown."""
+    if type(limit) is not int or not 1<=limit<=50:
+        raise ValueError("limit must be 1..50")
+    root=Pinned(repo)
+    if catalog is None:
+        catalog=load_catalog()
+    counts={"registeredVariants":len(catalog["scenarios"]),"resolvedVariants":0,
+            "resolvedCurrentPointers":0,"staleCurrentPointers":0,"unverifiedCurrentPointers":0,
+            "unverifiedHistoricalVariants":0,"dirtyVariants":0}
+    findings=[]
+    for ref in catalog["scenarios"]:
+        resolved=resolve_references(root,ref)
+        counts["resolvedVariants"]+=resolved["status"]=="POINTERS_RESOLVED"
+        counts["dirtyVariants"]+=bool(resolved["changedSourcePaths"])
+        counts["unverifiedHistoricalVariants"]+=resolved["historicalReference"]["resolution"]!="resolved"
+        pairs=[("task",resolved["taskReference"]),("test",resolved["testReference"]),
+               ("runner",resolved["runnerReference"])]
+        pairs.extend(("entry",p) for p in resolved["entryReferences"])
+        for role,pointer in pairs:
+            if pointer["resolution"]=="resolved":
+                counts["resolvedCurrentPointers"]+=1
+                continue
+            if pointer.get("reason")=="exact locator missing or ambiguous":
+                counts["staleCurrentPointers"]+=1
+                if len(findings)<min(limit,12):
+                    findings.append({"variantId":ref["variantId"],"role":role,
+                                     "file":pointer["file"],"matches":pointer["matches"],
+                                     "reason":pointer["reason"]})
+            else:
+                counts["unverifiedCurrentPointers"]+=1
+    if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
+        raise ValueError("HEAD changed while auditing scenario references; retry")
+    return {"repoSha":root.sha,"scope":"registered committed pointers only; historic gaps are unknown",
+            "counts":counts,"stalePointers":findings,
+            "truncated":len(findings)<counts["staleCurrentPointers"],
+            "executionAllowed":False,"currentPass":False}

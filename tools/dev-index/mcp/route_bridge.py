@@ -61,10 +61,10 @@ def invoke_mechanism(store, args, check):
     return _load("_gmc_forge_mechanisms", MECHANISMS).find_mechanism(store, **args, check=check)
 
 
-def invoke_doc_audit(repo, limit):
+def invoke_doc_audit(repo, limit, scenarios=False):
     if not available("audit_docs"):
         raise ValueError("The optional local documentation audit is not installed.")
-    return _load("_gmc_forge_doc_audit", DOC_AUDIT).audit(repo, limit)
+    return _load("_gmc_forge_doc_audit", DOC_AUDIT).audit(repo, limit,scenarios=scenarios)
 
 
 def invoke_scenario_refs(repo, task_id, limit):

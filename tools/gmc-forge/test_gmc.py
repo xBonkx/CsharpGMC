@@ -58,6 +58,7 @@ class TranslationTests(unittest.TestCase):
     def test_audit_docs_delegates_only_read_only_options(self):
         opts = ["--repo", "R path", "--limit", "3"]
         self.assert_launch(["audit", "--docs", *opts], gmc.DOC_AUDIT_CLI, opts)
+        self.assert_launch(["audit", "--docs", *opts, "--scenarios"], gmc.DOC_AUDIT_CLI, [*opts,"--scenarios"])
         self.assert_launch(["audit", "--repo", "R", "--docs"], gmc.DOC_AUDIT_CLI, ["--repo", "R"])
         for args in (["--docs", *opts, "--", "python"], ["--docs", "--"]):
             with self.subTest(args=args), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):

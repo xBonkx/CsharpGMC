@@ -25,7 +25,7 @@ DESCRIPTIONS = {
     "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
     "context_pack": "Read an exact task ID, status, residual, selected rules and semantic evidence; brief=true omits repeated raw records.",
     "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
-    "audit_docs": "Audit committed active documentation for exact broken paths and duplicate IDs; bounded evidence, no index rebuild or file edits.",
+    "audit_docs": "Audit committed docs, exact broken paths, duplicate IDs and MASTER totals; scenarios=true also audits registered current pointers. No index or edits.",
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
     "todo_queue": "Discover bounded development or CODE READY acceptance candidates from the committed four product TODO sections. No graph, no task claims or execution.",
@@ -58,7 +58,7 @@ def tool_spec(name):
         if name == "xaml_routes":
             props["depth"] = {"type": "integer", "minimum": 1, "maximum": 3, "default": 3}
     elif name == "audit_docs":
-        props, req = {"limit": LIMIT}, []
+        props, req = {"limit": LIMIT, "scenarios":{"type":"boolean","default":False}}, []
     elif name == "scenario_refs":
         props, req = {"task_id": {"type":"string","minLength":1,"maxLength":120},
                       "limit": {"type":"integer","minimum":1,"maximum":8,"default":8}}, ["task_id"]
@@ -237,7 +237,7 @@ def execute(store, name, args, check=lambda: None):
         # configured store, while documentation/scenario pointers need no graph.
         check()
         if name == "audit_docs":
-            result = route_bridge.invoke_doc_audit(store.repo, args.get("limit", 20))
+            result = route_bridge.invoke_doc_audit(store.repo, args.get("limit", 20),args.get("scenarios",False))
         elif name == "scenario_refs":
             result = route_bridge.invoke_scenario_refs(store.repo, args["task_id"], args.get("limit", 8))
         elif name == "todo_queue":
