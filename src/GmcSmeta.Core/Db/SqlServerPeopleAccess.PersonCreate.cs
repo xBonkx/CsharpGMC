@@ -274,7 +274,7 @@ public sealed partial class SqlServerPeopleAccess
         ReadDirectoryHistory(conn,tx,person,hold:false,strictDelete:true,token);
 
     internal static DirectoryHistoryProof LockDirectoryDeleteHistory(SqlConnection conn,SqlTransaction tx,bool person)=>
-        ReadDirectoryHistory(conn,tx,person,hold:true,strictDelete:true).For(person);
+        ReadDirectoryHistory(conn,tx,person,hold:true,strictDelete:true,default).For(person);
 
     private static DirectoryHistoryPair ReadDirectoryHistory(SqlConnection conn,SqlTransaction tx,bool person,bool hold,bool strictDelete,CancellationToken token)
     {
