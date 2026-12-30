@@ -166,6 +166,28 @@ public sealed class EstimateReloadSchedulingSourceTests
     }
 
     [Fact]
+    public void RepeatedRequestsKeepThePostedReadbackButDetachedCleanPagesStillStopIt()
+    {
+        var source = ReadEditor();
+        var request = source.Split("internal void RequestRefresh()")[1]
+            .Split("private void RetryEstimatePublication()")[0];
+        // Stop is still necessary when detaching a clean editor. In any
+        // attached/mandatory-write case, allow the scheduler to coalesce.
+        Assert.Matches(@"CancelEarlyLinkedTabRequest\(\);\s*if \(_detached && !HasUnsettledCacheWrites\)\s*\{\s*_reloadTimer\.Stop\(\);\s*_reloadAfterAttach = true;\s*return;\s*\}", request);
+        var afterDetached = request.Split("return;")[1];
+        Assert.DoesNotContain("_reloadTimer.Stop()", afterDetached);
+        Assert.Contains("_reloadTimer.Start();", afterDetached);
+        var scheduler = ReadApp("EstimateRefreshScheduler.cs");
+        var start = scheduler.Split("internal void Start()")[1].Split("internal void Defer(")[0];
+        Assert.Matches(@"if \(_dispatch is not null\) return;\s*_retry\.Stop\(\);", start);
+        // The pending callback is argument-free and takes the latest state at
+        // dispatch. Once it executes, a later request must be able to post again.
+        Assert.Matches(@"_dispatch = null;\s*_refresh\(\);", start);
+        Assert.Contains("new EstimateRefreshScheduler(Dispatcher, () => RefreshAfterSave(this, EventArgs.Empty))", source);
+        Assert.Contains("await ReloadDocumentAsync();", source.Split("private async void RefreshAfterSave(")[1].Split("private async Task ReloadDocumentAsync(")[0]);
+    }
+
+    [Fact]
     public void ABlockedRefreshStaysPendingWithoutRepostingAndWakesWhenReadOrEditorFinishes()
     {
         var source = ReadEditor();

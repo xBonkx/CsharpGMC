@@ -2911,8 +2911,15 @@ public partial class EstimateView : UserControl
     internal void RequestRefresh()
     {
         CancelEarlyLinkedTabRequest();
-        _reloadTimer.Stop();
-        if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
+        if (_detached && !HasUnsettledCacheWrites)
+        {
+            _reloadTimer.Stop();
+            _reloadAfterAttach = true;
+            return;
+        }
+        // A posted callback reads the current state when dispatched, not the
+        // state of the request that posted it. Keep that one pending readback.
+        // Start also promotes a watchdog-only retry to a fresh dispatcher turn.
         _reloadTimer.Start();
     }
 
