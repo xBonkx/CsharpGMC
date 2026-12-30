@@ -11,6 +11,7 @@ internal static class Program
         {
             if (args.SequenceEqual(new[]{"self-test-relations"})) { RelationsTests.Run(); return 0; }
             if (args.SequenceEqual(new[]{"self-test-cache"})) { CacheProofTests.Run(); return 0; }
+            if (args.SequenceEqual(new[]{"self-test-incremental"})) { CoreWalkReuseTests.Run(); return 0; }
             if (args.Length==5 && args[0]=="verify-cache" && args[1]=="--repo" && args[3]=="--index")
             {
                 CacheProof.Verify(args[2],args[4]);return 0;
@@ -24,11 +25,14 @@ internal static class Program
                 Console.WriteLine(JsonSerializer.Serialize(new{m.GraphKey,m.WorktreeId,m.SourceFingerprint,m.IndexedAtSha,inputs=m.Inputs.Length},Json));
                 return 0;
             }
-            if (args.Length != 5 || args[0] != "build" || !args.Contains("--repo") || !args.Contains("--out"))
-                throw new ArgumentException("Usage: GmcSmeta.DevIndex.dll build --repo <checkoutRoot> --out <indexJson>");
-            var output = Path.GetFullPath(args[Array.IndexOf(args,"--out")+1]);
+            if(args.Length is not (5 or 7)||args[0]!="build")
+                throw new ArgumentException("Usage: GmcSmeta.DevIndex.dll build --repo <checkoutRoot> --out <indexJson> [--reuse-core <priorIndexJson>]");
+            var flags=Enumerable.Range(0,(args.Length-1)/2).ToDictionary(i=>args[2*i+1],i=>args[2*i+2],StringComparer.Ordinal);
+            if(!flags.ContainsKey("--repo")||!flags.ContainsKey("--out")||(flags.Count==3&&!flags.ContainsKey("--reuse-core")))
+                throw new ArgumentException("Only --repo, --out and optional --reuse-core are supported.");
+            var output=Path.GetFullPath(flags["--out"]);
             PathSafety.RequireLocalPath(output,allowMissing:true);
-            var repo = RepoSnapshot.Capture(args[Array.IndexOf(args,"--repo")+1],true);
+            var repo=RepoSnapshot.Capture(flags["--repo"],true);
             var rel = Path.GetRelativePath(repo.Root,output).Replace('\\','/');
             if (!output.EndsWith(".json",StringComparison.OrdinalIgnoreCase) || new[]{"src/","docs/","tests/",".git/"}.Any(p => rel.StartsWith(p,StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("Use an index JSON path outside product, test, documentation and Git internals.");
@@ -65,8 +69,16 @@ internal static class Program
                     CacheProof.ReadProof(priorProof);
                 }
             }
+            string reuseReason="not_requested";
+            var reuseRequested=flags.TryGetValue("--reuse-core",out var prior);
+            var reuse=reuseRequested?CoreWalkReuse.TryRead(prior!,repo,manifest,plan,out reuseReason):null;
             var projects = Projects.Load(repo,plan);
-            result.Run(projects);
+            result.Run(projects,reuse);
+            if(result.CoreWalkReused)reuseReason="verified_core_walker";
+            else if(reuse is not null)reuseReason="current_core_partition_validation_failed";
+            var incremental=new{requested=reuseRequested,reused=result.CoreWalkReused,reason=reuseReason,
+                reusedReferences=result.CoreWalkReused?result.CoreWalkPartition!.ReferenceCount:0,
+                reusedCalls=result.CoreWalkReused?result.CoreWalkPartition!.CallCount:0};
             var data = new{
                 schemaVersion=1, repoSha=repo.Sha, sourceFingerprint=repo.Fingerprint, generatedAt=DateTimeOffset.UtcNow.ToString("O"),
                 provenance=manifest is null?null:new{schemaVersion=1,indexedAtSha=manifest.IndexedAtSha,graphKey=manifest.GraphKey,worktreeId=manifest.WorktreeId},
@@ -80,6 +92,8 @@ internal static class Program
                     projects=result.ProjectDiagnostics,
                     unresolvedNames=result.UnresolvedNames,ambiguousNames=result.AmbiguousNames,unresolvedCalls=result.UnresolvedCalls,ambiguousCalls=result.AmbiguousCalls,unattributedSourceCalls=result.UnattributedCalls
                 },
+                coreWalkPartition=result.CoreWalkPartition,
+                incremental,
                 definitions=result.Definitions.Distinct().OrderBy(x=>x.File,StringComparer.Ordinal).ThenBy(x=>x.Line).ThenBy(x=>x.Column).ThenBy(x=>x.Id,StringComparer.Ordinal),
                 references=result.References,calls=result.Calls,relations=result.Relations,files=repo.Files
             };
@@ -117,7 +131,7 @@ internal static class Program
                 if(File.Exists(staging))File.Delete(staging);
                 if(File.Exists(proofStaging))File.Delete(proofStaging);
             }
-            Console.WriteLine(JsonSerializer.Serialize(new{repoSha=repo.Sha,sourceFingerprint=repo.Fingerprint,definitions=result.Definitions.Count,references=result.References.Count,calls=result.Calls.Count,relations=result.Relations.Count,graphKey=manifest?.GraphKey,cacheProofBlocked=cacheBlocked,completeness="partial"},Json));
+            Console.WriteLine(JsonSerializer.Serialize(new{repoSha=repo.Sha,sourceFingerprint=repo.Fingerprint,definitions=result.Definitions.Count,references=result.References.Count,calls=result.Calls.Count,relations=result.Relations.Count,graphKey=manifest?.GraphKey,cacheProofBlocked=cacheBlocked,incremental,completeness="partial"},Json));
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("dev-index: " + e.Message); return 1; }

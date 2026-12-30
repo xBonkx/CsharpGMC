@@ -14,7 +14,15 @@ internal sealed partial class SemanticIndex
     internal List<Ref> References { get; } = [];
     internal List<Call> Calls { get; } = [];
     internal int UnresolvedNames, UnresolvedCalls, AmbiguousNames, AmbiguousCalls, UnattributedCalls;
-    internal List<object> ProjectDiagnostics { get; } = [];
+    internal List<ProjectDiagnostic> ProjectDiagnostics { get; } = [];
+    internal CoreWalkMetadata? CoreWalkPartition { get; private set; }
+    internal bool CoreWalkReused { get; private set; }
+    internal WalkStatistics Statistics=>new(UnresolvedNames,UnresolvedCalls,AmbiguousNames,AmbiguousCalls,UnattributedCalls);
+    private void AddStatistics(WalkStatistics value)
+    {
+        UnresolvedNames+=value.UnresolvedNames;UnresolvedCalls+=value.UnresolvedCalls;
+        AmbiguousNames+=value.AmbiguousNames;AmbiguousCalls+=value.AmbiguousCalls;UnattributedCalls+=value.UnattributedCalls;
+    }
     private readonly Dictionary<string,string> ids = new(StringComparer.Ordinal);
     private readonly Dictionary<ISymbol,string?> lookup = new(SymbolEqualityComparer.Default);
     private readonly HashSet<string> assemblies = new(StringComparer.Ordinal);
@@ -65,7 +73,7 @@ internal sealed partial class SemanticIndex
         Definitions.Add(new(stable,s.Name,s.Kind.ToString(),container,display,n.SyntaxTree.FilePath,pos.Line+1,pos.Character+1,s.ContainingAssembly.Identity.Name));
     }
 
-    internal void Run(GraphProject[] projects)
+    internal void Run(GraphProject[] projects,CoreWalkPartition? reusableCore=null)
     {
         foreach (var p in projects)
         {
@@ -86,21 +94,42 @@ internal sealed partial class SemanticIndex
                 }
             }
         }
+        // Always gather current declarations and recompute ALL relations, including Core->Core
+        // implementations whose witness exists only on a changed App-derived type.
         BuildRelations();
-        foreach (var p in projects)
+        for(var i=0;i<projects.Length;i++)
         {
-            var assembly = p.Compilation.AssemblyName;
-            Console.Error.WriteLine("Resolving source references: " + assembly);
-            foreach (var tree in p.SourceTrees)
+            var p=projects[i];
+            var assembly=p.Compilation.AssemblyName!;
+            var before=Statistics;
+            ProjectDiagnostic diag;
+            if(i==0&&projects.Length==2&&reusableCore is not null&&CoreWalkReuse.MatchesCurrent(reusableCore,p,projects[1],Definitions))
             {
-                var walker = new Walker(this,p.Compilation.GetSemanticModel(tree));
-                walker.Visit(tree.GetRoot());
-                References.AddRange(walker.Refs.OrderBy(x => x.Line).ThenBy(x => x.Column).ThenBy(x => x.Kind,StringComparer.Ordinal).ThenBy(x => x.SymbolId,StringComparer.Ordinal));
-                Calls.AddRange(walker.Edges.OrderBy(x => x.Line).ThenBy(x => x.Column).ThenBy(x => x.Kind,StringComparer.Ordinal).ThenBy(x => x.CalleeId,StringComparer.Ordinal));
+                References.AddRange(reusableCore.References);
+                Calls.AddRange(reusableCore.Calls);
+                AddStatistics(reusableCore.Metadata.Statistics);
+                diag=reusableCore.Diagnostic;
+                CoreWalkReused=true;
+                CoreWalkPartition=reusableCore.Metadata;
+                Console.Error.WriteLine("Reusing verified Core source references/calls/diagnostics: "+assembly);
             }
-            var diagnostics = p.Compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)
-                .GroupBy(d => d.Id).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => new{code=g.Key,count=g.Count()}).ToArray();
-            ProjectDiagnostics.Add(new{ assembly,tfm=p.Target,sourceFiles=p.SourceTrees.Count,compilerErrorCount=diagnostics.Sum(e => e.count),compilerErrors=diagnostics,declaredPackages=p.DeclaredPackages,missingPackages=p.MissingPackages });
+            else
+            {
+                Console.Error.WriteLine("Resolving source references: "+assembly);
+                foreach(var tree in p.SourceTrees)
+                {
+                    var walker=new Walker(this,p.Compilation.GetSemanticModel(tree));
+                    walker.Visit(tree.GetRoot());
+                    References.AddRange(walker.Refs.OrderBy(x=>x.Line).ThenBy(x=>x.Column).ThenBy(x=>x.Kind,StringComparer.Ordinal).ThenBy(x=>x.SymbolId,StringComparer.Ordinal));
+                    Calls.AddRange(walker.Edges.OrderBy(x=>x.Line).ThenBy(x=>x.Column).ThenBy(x=>x.Kind,StringComparer.Ordinal).ThenBy(x=>x.CalleeId,StringComparer.Ordinal));
+                }
+                var diagnostics=p.Compilation.GetDiagnostics().Where(d=>d.Severity==DiagnosticSeverity.Error)
+                    .GroupBy(d=>d.Id).OrderBy(g=>g.Key,StringComparer.Ordinal).Select(g=>new CompilerError(g.Key,g.Count())).ToArray();
+                diag=new(assembly,p.Target,p.SourceTrees.Count,diagnostics.Sum(e=>e.Count),diagnostics,p.DeclaredPackages,p.MissingPackages);
+                if(i==0&&projects.Length==2)
+                    CoreWalkPartition=CoreWalkReuse.Describe(p,Definitions.Where(d=>d.Assembly==assembly),References,Calls,diag,Statistics.Minus(before));
+            }
+            ProjectDiagnostics.Add(diag);
         }
     }
 
