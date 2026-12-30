@@ -17,10 +17,11 @@ public sealed class GitHubReleaseMetadataFaultTests
     }
 
     private static ReleaseInfo? Read(HttpClient client, string? etag,
-        out string? responseEtag, out bool unchanged, out string? error, TimeSpan? timeout = null)
+        out string? responseEtag, out bool unchanged, out string? error, TimeSpan? timeout = null,
+        CancellationToken cancellation = default)
         => GitHubReleaseMetadata.TryGetLatest(client, "test/fixture",
             (method, url, accept) => new HttpRequestMessage(method, url),
-            timeout ?? TimeSpan.FromSeconds(2), etag, out responseEtag, out unchanged, out error);
+            timeout ?? TimeSpan.FromSeconds(2), etag, out responseEtag, out unchanged, out error, cancellation);
 
     [Fact]
     public void FreshCacheStillDiscoversReleasePublishedImmediatelyAfterPreviousCheck()
@@ -38,10 +39,12 @@ public sealed class GitHubReleaseMetadataFaultTests
                 Assert.Equal("\"old-release\"", Assert.Single(request.Headers.IfNoneMatch).ToString());
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"tag_name":"v1.28.0","draft":false,"assets":[]}""")
+                    Content = new StringContent("""{"tag_name":"v1.28.0","draft":false,"assets":[]}"""),
+                    Headers = { ETag = new EntityTagHeaderValue("\"new-release\"") }
                 };
             }));
-            var next = Read(client, cached.ETag, out _, out var unchanged, out var error);
+            var next = Read(client, cached.ETag, out var responseEtag, out var unchanged, out var error);
+            Assert.Equal("\"new-release\"", responseEtag);
             Assert.Equal(1, calls);
             Assert.Equal("1.28.0", next!.Version);
             Assert.False(unchanged);
@@ -113,6 +116,77 @@ public sealed class GitHubReleaseMetadataFaultTests
         using var client = new HttpClient(new ControlledTransport((_, _) =>
             new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) }));
         Assert.Null(Read(client, null, out _, out var unchanged, out var error));
+        Assert.False(unchanged);
+        Assert.NotNull(error);
+    }
+
+    [Theory]
+    [InlineData(304)]
+    [InlineData(200)]
+    public void LateResponseAfterDeadlineCannotPublishMetadata(int status)
+    {
+        var calls = 0;
+        using var client = new HttpClient(new ControlledTransport((_, token) =>
+        {
+            Assert.True(token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)));
+            calls++;
+            // Deliberately model a transport that returns a response despite cancellation.
+            var response = new HttpResponseMessage((HttpStatusCode)status);
+            response.Headers.ETag = new EntityTagHeaderValue("\"late\"");
+            if (status == 200)
+                response.Content = new StringContent("""{"tag_name":"v1.2.3","draft":false,"assets":[]}""");
+            return response;
+        })) { Timeout = Timeout.InfiniteTimeSpan };
+        var release = Read(client, "\"prior\"", out var etag, out var unchanged, out var error,
+            TimeSpan.FromMilliseconds(100));
+        Assert.Equal(1, calls);
+        Assert.True(release is null && etag is null && !unchanged && error is not null,
+            $"Late result escaped deadline: release={release?.Version}, etag={etag}, unchanged={unchanged}, error={error}");
+        Assert.Contains("истекло время", error);
+    }
+
+    [Fact]
+    public void CancelledConditionalResponseCannotPublishMetadata()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var calls = 0;
+        using var client = new HttpClient(new ControlledTransport((_, token) =>
+        {
+            calls++;
+            cancellation.Cancel();
+            Assert.True(token.IsCancellationRequested);
+            return new HttpResponseMessage(HttpStatusCode.NotModified)
+            {
+                Headers = { ETag = new EntityTagHeaderValue("\"late\"") }
+            };
+        }));
+        Assert.Null(Read(client, "\"old\"", out var etag, out var unchanged, out var error,
+            cancellation: cancellation.Token));
+        Assert.Null(etag);
+        Assert.False(unchanged);
+        Assert.Contains("отменена", error);
+        Assert.Null(Read(client, "\"old\"", out etag, out unchanged, out error,
+            cancellation: cancellation.Token));
+        Assert.Equal(1, calls); // Already cancelled: no second network call.
+        Assert.Null(etag);
+        Assert.False(unchanged);
+        Assert.Contains("отменена", error);
+    }
+
+    [Theory]
+    [InlineData("{broken")]
+    [InlineData("{}")]
+    [InlineData("{\"tag_name\":\"v1.2.3\",\"draft\":true}")]
+    public void FailedMetadataDoesNotPublishResponseEtag(string body)
+    {
+        using var client = new HttpClient(new ControlledTransport((_, _) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body),
+                Headers = { ETag = new EntityTagHeaderValue("\"unvalidated\"") }
+            }));
+        Assert.Null(Read(client, "\"old\"", out var etag, out var unchanged, out var error));
+        Assert.Null(etag);
         Assert.False(unchanged);
         Assert.NotNull(error);
     }
