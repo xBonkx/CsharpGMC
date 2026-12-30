@@ -32,7 +32,7 @@ public static partial class SqlServerProcurement
         MatchesFirstReceiptLedger(ReadReceiptStock(conn,tx,position,lockRows,firstReceipt:true),expected);
 
     // Keep the exact same shipment exclusion and native index selection for both
-    // cases. Only the explicit third proof may request a bounded triple.
+    // cases. Only the explicit third-arrival or independent-return proof may request a bounded triple.
     private static IReadOnlyList<IndependentMovementLedgerRow>? ReadReceiptStock(
         SqlConnection conn,SqlTransaction tx,long position,bool lockRows,bool firstReceipt,bool thirdReceipt=false)
     {

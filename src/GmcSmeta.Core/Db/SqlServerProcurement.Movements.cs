@@ -425,11 +425,11 @@ public static partial class SqlServerProcurement
         (long? ParentId, long? StageSource, long? Outside, long? QuantityBits) PositionBasis);
 
     private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
-        int contractId, long positionId, long movementId, bool lockRows = true) =>
-        ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, false, out _, lockRows);
+        int contractId, long positionId, long movementId, bool lockRows = true,bool boundedText=false) =>
+        ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, false, out _, lockRows,boundedText);
 
     private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
-        int contractId, long positionId, long movementId, bool findLedgerIndex, out string? indexName, bool lockRows = true)
+        int contractId, long positionId, long movementId, bool findLedgerIndex, out string? indexName, bool lockRows = true,bool boundedText=false)
     {
         indexName = null;
         const string originalSql = """
@@ -455,6 +455,11 @@ public static partial class SqlServerProcurement
         {
             if (!findLedgerIndex && reader.NextResult()) throw new InvalidDataException("Unexpected movement read result.");
             return null;
+        }
+        if(boundedText)
+        {
+            var budget=new SqlFeedProjectionBudget();
+            foreach(var ordinal in new[]{2,5,6,7,9})budget.Charge(reader,ordinal);
         }
         string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
         var basis = ReadIndependentMovementBasis(reader, 13);

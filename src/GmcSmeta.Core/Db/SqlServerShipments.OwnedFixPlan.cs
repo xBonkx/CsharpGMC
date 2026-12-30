@@ -63,26 +63,34 @@ public static partial class SqlServerShipments
     internal sealed record DraftFixIndexes(SqlShipmentDraftAdditionRanges.Indexes Common,
         IReadOnlyDictionary<int,string> OwnerRanges);
 
-    private static DraftFixIndexes RequireDraftFixIndexes(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
+    private static DraftFixIndexes RequireDraftFixIndexes(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)=>
+        new(SqlShipmentDraftAdditionRanges.Require(conn,tx,token),RequireOrdinaryMovementOwnerRanges(conn,tx,token));
+
+    internal static IReadOnlyDictionary<int,string> RequireOrdinaryMovementOwnerRanges(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
-        var common=SqlShipmentDraftAdditionRanges.Require(conn,tx,token);
         var ranges=SqlCatalogFillWorkRanges.IndexNames(conn,tx,DraftFixOwnerRangeProof,token);
         var missing=Enumerable.Range(1,DraftFixOwnerRanges.Count).Where(slot=>!ranges.ContainsKey(slot))
             .Select(slot=>DraftFixOwnerRanges[slot-1]).Select(field=>$"dbo.{field.Table}({field.Key})").ToArray();
         if(missing.Length!=0)
             throw new SqlWriteDependencyException("Нет проверенных диапазонов выдачи: "+string.Join(", ",missing));
-        return new(common,ranges);
+        return ranges;
     }
 
-    internal static string DraftFixOwnerSql(DraftFixIndexes indexes,int count,bool hold)
+    internal static string DraftFixOwnerSql(DraftFixIndexes indexes,int count,bool hold)=>
+        OrdinaryMovementOwnerSql(indexes.OwnerRanges,count,hold,standaloneKp:false);
+
+    internal static string OrdinaryMovementOwnerSql(IReadOnlyDictionary<int,string> ranges,int count,bool hold,bool standaloneKp)
     {
         if(count is <=0 or >MaxOwnedDraftFixLines)throw new ArgumentOutOfRangeException(nameof(count));
         var pk=hold?" WITH (HOLDLOCK,ROWLOCK,FORCESEEK)":" WITH (FORCESEEK)";
-        string Seek(int slot)=>SqlCatalogFillWorkRanges.Seek(indexes.OwnerRanges[slot],DraftFixOwnerRanges[slot-1].Key,hold);
+        string Seek(int slot)=>SqlCatalogFillWorkRanges.Seek(ranges[slot],DraftFixOwnerRanges[slot-1].Key,hold);
         var wanted=string.Join(",",Enumerable.Range(0,count).Select(i=>$"(@p{i})"));
-        // Unbound ordinary MAIN/DOP only, no signed/legal owner, stage/source
-        // or reverse copy/child/act history. Retain the five absence ranges
+        // Fix remains unbound ordinary MAIN/DOP only. The separate independent
+        // return explicitly selects standalone KP; no signed/legal owner,
+        // stage/source or reverse copy/child/act history. Retain the five absence ranges
         // during the writer transaction; no broad contract/position scan.
+        var kind=standaloneKp?"CONVERT(varbinary(128),c.kind)=CONVERT(varbinary(128),N'kp')":
+            "CONVERT(varbinary(128),c.kind) IN(CONVERT(varbinary(128),N'main'),CONVERT(varbinary(128),N'dop'))";
         return $"""
             SELECT p.id
             FROM (VALUES {wanted}) wanted(id)
@@ -91,7 +99,7 @@ public static partial class SqlServerShipments
             INNER LOOP JOIN dbo.contracts c{pk} ON c.id=sy.contract_id
             INNER LOOP JOIN dbo.objects o{pk} ON o.id=c.object_id
             WHERE c.object_id=@obj AND ISNULL(o.archived,0)=0
-                AND CONVERT(varbinary(128),c.kind) IN(CONVERT(varbinary(128),N'main'),CONVERT(varbinary(128),N'dop'))
+                AND {kind}
                 AND {DraftQuantityOrdinaryPositionSql} AND c.agreement_id IS NULL AND c.locked=0
                 AND NOT EXISTS(SELECT 1 FROM dbo.contracts x {Seek(1)} WHERE x.stage_of=c.id)
                 AND NOT EXISTS(SELECT 1 FROM dbo.positions x {Seek(2)} WHERE x.stage_src=p.id)
@@ -103,9 +111,16 @@ public static partial class SqlServerShipments
     }
 
     private static void RequireDraftFixOwners(SqlConnection conn,SqlTransaction tx,long objectId,
-        IReadOnlyList<long> positions,DraftFixIndexes indexes,bool hold,CancellationToken token=default)
+        IReadOnlyList<long> positions,DraftFixIndexes indexes,bool hold,CancellationToken token=default)=>
+        RequireOrdinaryMovementOwners(conn,tx,objectId,positions,indexes.OwnerRanges,hold,standaloneKp:false,token);
+
+    internal static void RequireStandaloneMovementOwner(SqlConnection conn,SqlTransaction tx,long objectId,long position,bool hold,CancellationToken token=default)=>
+        RequireOrdinaryMovementOwners(conn,tx,objectId,[position],RequireOrdinaryMovementOwnerRanges(conn,tx,token),hold,standaloneKp:true,token);
+
+    private static void RequireOrdinaryMovementOwners(SqlConnection conn,SqlTransaction tx,long objectId,IReadOnlyList<long> positions,
+        IReadOnlyDictionary<int,string> ranges,bool hold,bool standaloneKp,CancellationToken token)
     {
-        using var cmd=new SqlCommand(DraftFixOwnerSql(indexes,positions.Count,hold),conn,tx);
+        using var cmd=new SqlCommand(OrdinaryMovementOwnerSql(ranges,positions.Count,hold,standaloneKp),conn,tx);
         cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=objectId;
         AddPositionParameters(cmd,positions);
         using var cancel=SqlReadCancellation.Register(cmd,token);

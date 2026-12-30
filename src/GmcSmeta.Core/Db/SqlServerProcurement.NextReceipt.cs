@@ -156,6 +156,7 @@ public static partial class SqlServerProcurement
 
         internal bool MatchesReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own,bool lockRows)
         {
+            if(objectIssue is not null)return IsObjectReturnEnabled(conn,tx) && objectIssue.MatchesCurrent(conn,tx,own,lockRows);
             if(retainedPair is not null)
                 return IsThirdEnabled(conn,tx) &&
                     retainedPair.MatchesLedger(ReadReceiptStock(conn,tx,PositionId,lockRows,firstReceipt:false,thirdReceipt:true),own) &&
@@ -168,6 +169,12 @@ public static partial class SqlServerProcurement
 
         private void RequireReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own)
         {
+            if(objectIssue is not null)
+            {
+                if(tx.Connection!=conn || tx.IsolationLevel!=IsolationLevel.ReadCommitted || !MatchesReceiptStock(conn,tx,own,lockRows:true))
+                    throw ObjectReturnUnavailable();
+                return;
+            }
             if(retained is null && retainedPair is null)
             {
                 RequireFirstReceiptStock(conn,tx,PositionId,own);
