@@ -77,7 +77,14 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)",predicate);
         Assert.Equal(74, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
         Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
-        Assert.Contains(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
+        if(kind=="fixture32_procurement_third_receipt")
+        {
+            Assert.Contains(" + CASE WHEN "+ExactRuntimeFlag(predicate,"@manifestFirstReceiptKind")+
+                " AND "+ExactRuntimeFlag(predicate,"@manifestNextReceiptKind")+
+                " AND "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
+            Assert.DoesNotContain(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
+        }
+        else Assert.Contains(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
         using var fixture = new SqlCommand();
         var fixturePredicate = SqlWriteProtocolAdmission.BindAdapterManifest(
             fixture, SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(), requireDisabled: false);
