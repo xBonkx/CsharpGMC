@@ -196,6 +196,12 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlDirectoryReorderCommand.FixtureKind,
             (c,t)=>SqlServerPeopleAccess.ReviewedDirectoryReorderShape(c,t,person:false));
 
+    // Explicit deletion permission and closed native reference shape only.
+    // No implicit active/create/reorder registration or permission grants.
+    internal static bool EnablePersonDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlPersonDeleteCommand.FixtureKind,
+            SqlServerPeopleAccess.ReviewedPersonDeleteShape);
+
     internal static bool EnableCompanyDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyDeleteCommand.FixtureKind,SqlCompanyDeleteCommand.ReviewedShape,

@@ -117,11 +117,12 @@ public sealed partial class SqlWriteIntent
         if (HasGuidTargets && !(NativeLetterDraft && SqlRuntimeAdmission.GuidReaderReady))
             throw new SqlWriteDependencyException("Native GUID addresses are not admitted by the durable v2 protocol.");
         // Person remains a closed domain: only the existing active toggle or
-        // its exact standalone creation or bounded physical reorder is durable.
-        var personKind=Kind is SqlCarActiveCommand.PersonFixtureKind or SqlPersonCreateCommand.FixtureKind or SqlDirectoryReorderCommand.PersonFixtureKind;
+        // exact standalone creation, bounded physical reorder or positively
+        // unreferenced single-employee deletion is durable.
+        var personKind=Kind is SqlCarActiveCommand.PersonFixtureKind or SqlPersonCreateCommand.FixtureKind or SqlDirectoryReorderCommand.PersonFixtureKind or SqlPersonDeleteCommand.FixtureKind;
         if (HasPersonTargets!=personKind || HasPersonTargets &&
             !SqlCarActiveCommand.HasExactPersonIntentShape(this) && !SqlPersonCreateCommand.HasExactIntentShape(this) &&
-            !SqlDirectoryReorderCommand.HasExactIntentShape(this))
+            !SqlDirectoryReorderCommand.HasExactIntentShape(this) && !SqlPersonDeleteCommand.HasExactIntentShape(this))
             throw new SqlWriteDependencyException("Employee addresses require an exact reviewed directory command.");
         if (Kind==SqlCarCreateCommand.FixtureKind && !SqlCarCreateCommand.HasExactIntentShape(this))
             throw new SqlWriteDependencyException("Car creation requires its exact creation intent.");
