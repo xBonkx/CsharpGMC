@@ -122,7 +122,7 @@ public sealed class SqlPersonDeleteTests
         var tools=Path.Combine(app,"..","..","tools","runtime-setup","GmcSmeta.RuntimeSetup");
         var internals=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));
         var activation=internals[internals.IndexOf("internal static bool EnablePersonDelete",StringComparison.Ordinal)..
-            internals.IndexOf("internal static bool EnableCompanyDelete",StringComparison.Ordinal)];
+            internals.IndexOf("internal static bool EnableCarDelete",StringComparison.Ordinal)];
         Assert.Contains("SqlPersonDeleteCommand.FixtureKind",activation);
         Assert.Contains("SqlServerPeopleAccess.ReviewedPersonDeleteShape",activation);
         Assert.DoesNotContain("EnablePersonCreate",activation);Assert.DoesNotContain("GRANT",activation);Assert.DoesNotContain("HasExactGeneratedIdentitySlot",activation);
@@ -131,13 +131,13 @@ public sealed class SqlPersonDeleteTests
         var setup=File.ReadAllText(Path.Combine(tools,"Program.cs"));
         Assert.Contains("--enable-person-delete",setup);
         Assert.Contains("Inspect --person-delete-status; do not retry an uncertain activation.",setup);
-        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus || personDeleteStatus)",StringComparison.Ordinal)..
+        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus || personDeleteStatus || carDeleteStatus)",StringComparison.Ordinal)..
             setup.IndexOf("using var conn = new SqlConnection(target.ConnectionString)",StringComparison.Ordinal)];
         Assert.Contains("SqlRuntimeOptionalAdapterStatus.Read",status);
         Assert.Contains("entry.Kind==SqlPersonDeleteCommand.FixtureKind",status);
         Assert.DoesNotContain("Backup(",status);Assert.DoesNotContain("EnableKind",status);
         var preparation=File.ReadAllText(Path.Combine(db,"SqlWritePreparation.cs"));
-        Assert.Contains("or SqlPersonDeleteCommand.FixtureKind)",preparation);
+        Assert.Contains("or SqlPersonDeleteCommand.FixtureKind or SqlCarDeleteCommand.FixtureKind)",preparation);
         Assert.Contains("SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command, intent.Kind)",preparation);
     }
 

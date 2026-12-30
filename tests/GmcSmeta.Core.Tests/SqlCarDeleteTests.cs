@@ -1,6 +1,7 @@
 using System.Text.Json;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -35,6 +36,64 @@ public sealed class SqlCarDeleteTests
         Assert.False(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(cmd.Kind));
         Assert.DoesNotContain(cmd.Kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.DoesNotContain(cmd.Kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+    }
+
+    [Fact]
+    public void ExactCarAdapterRegistrationIsIndependentNonGeneratedAndRejectsForgedPreparedIdentity()
+    {
+        var cmd=Make();var intent=cmd.Intent;var c=intent.Changes.Single();intent.RequireDurableTargets();
+        var prepared=SqlWriteExecutor.Prepare(intent,cmd);
+        Assert.True(SqlDirectoryDeleteCommand.OwnsIntent(cmd,intent,nonce));Assert.Equal(nonce,prepared.FixtureNonce);
+        Assert.Equal(nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(cmd.Kind,cmd));
+        var other=Make();Assert.False(SqlDirectoryDeleteCommand.OwnsIntent(other,intent,nonce));Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.Prepare(intent,other));
+        var forgedOther=new SqlWritePreparedCommand(intent,other,prepared.DomainScope,prepared.ExecutionScope,nonce);
+        Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.ExecutePrepared("never open SQL",forgedOther));
+        var forgedNonce=new SqlWritePreparedCommand(intent,cmd,prepared.DomainScope,prepared.ExecutionScope,Guid.NewGuid().ToString("N"));
+        Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.ExecutePrepared("never open SQL",forgedNonce));
+        var personBasis=Basis() with {PersonDeletion=new(new Dictionary<long,DateTime>{{1,Created}},History(2))};
+        var person=new SqlPersonDeleteCommand(nonce,personBasis,1,Guid.NewGuid(),session);
+        Assert.False(SqlDirectoryDeleteCommand.OwnsIntent(person,intent,nonce));Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.Prepare(intent,person));
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlWriteIntent(Guid.NewGuid(),session,cmd.Kind,[c with {Desired=SqlWriteValue.From(false)}],protocolEpoch:floor.ProtocolEpoch).RequireDurableTargets());
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlWriteIntent(Guid.NewGuid(),session,cmd.Kind,[c with {Target=new(SqlWriteEntity.Person,1,SqlCarDeleteCommand.DeleteField)}],protocolEpoch:floor.ProtocolEpoch).RequireDurableTargets());
+        using var entry=new SqlCommand();SqlWriteProtocolAdmission.AppendEnter(entry,intent,schema32FixtureNonce:nonce);
+        Assert.Equal(cmd.Kind,entry.Parameters["@kind"].Value);Assert.Contains("DATALENGTH(kind)=DATALENGTH(@kind)",entry.CommandText);
+        Assert.DoesNotContain(SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql,entry.CommandText);
+        using var fence=new SqlCommand();SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(fence,intent.Kind);
+        Assert.Equal(cmd.Kind,fence.Parameters["@catalogFenceKind"].Value);Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate,fence.CommandText);
+        Assert.Contains("protocol_version=2 AND enabled=1",fence.CommandText);Assert.False(fence.Parameters.Contains("@generatedFenceKind"));
+    }
+
+    [Fact]
+    public void OptionalCarReadinessCannotBeInheritedFromPersonOrCreateKindAndDoesNotChangeDefaults()
+    {
+        var kind=SqlCarDeleteCommand.FixtureKind;var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==kind);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
+        Assert.False(capability.RequiresGeneratedIdentity);Assert.False(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        Assert.Equal("MISSING",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,0,true,false,personDeleteShape:true,directoryCreateShape:true).Status);
+        Assert.Equal("ADAPTER_DISABLED",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,2,true,false,carDeleteShape:true).Reason);
+        Assert.Equal("CAR_DELETE_NATIVE_SHAPE_OR_RIGHTS_NOT_VERIFIED",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false,personDeleteShape:true,directoryCreateShape:true).Reason);
+        Assert.Equal("INCOMPATIBLE",SqlRuntimeOptionalAdapterStatus.Classify(capability,false,1,true,false,carDeleteShape:true).Status);
+        Assert.Equal("READY",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false,carDeleteShape:true).Status);
+        using var legacy=new SqlCommand();using var guidRuntime=new SqlCommand();var proof=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(legacy,false);var guidProof=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(guidRuntime,true);
+        const string parameter="@manifestCarDeleteKind";Assert.Equal(kind,legacy.Parameters[parameter].Value);Assert.Equal(kind,guidRuntime.Parameters[parameter].Value);
+        Assert.Contains("DATALENGTH("+parameter+")",proof);Assert.Contains("DATALENGTH("+parameter+")",guidProof);
+        Assert.Contains(" + CASE WHEN flags.k56=1 THEN 1 ELSE 0 END",proof);Assert.Contains(" + CASE WHEN flags.k59=1 THEN 1 ELSE 0 END",guidProof);
+        Assert.Contains(" + CASE WHEN flags.k53=1 THEN 1 ELSE 0 END",proof);Assert.Contains(" + CASE WHEN flags.k34=1 AND flags.k47=1 AND flags.k54=1 THEN 1 ELSE 0 END",proof);
+        Assert.Contains(" + CASE WHEN flags.k55=1 AND flags.k45=1 AND flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 1 ELSE 0 END",proof);
+    }
+
+    [Fact]
+    public void ExplicitCarActivationAndReadOnlyInspectionDoNotChangeOfficeOrDefaultInstaller()
+    {
+        var app=AppResourceSource.AppDirectory();var db=Path.Combine(app,"..","GmcSmeta.Core","Db");var tools=Path.Combine(app,"..","..","tools","runtime-setup","GmcSmeta.RuntimeSetup");
+        var internals=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));var activation=internals[internals.IndexOf("internal static bool EnableCarDelete",StringComparison.Ordinal)..internals.IndexOf("internal static bool EnableCompanyDelete",StringComparison.Ordinal)];
+        Assert.Contains("SqlCarDeleteCommand.FixtureKind",activation);Assert.Contains("SqlServerPeopleAccess.ReviewedCarDeleteShape",activation);
+        Assert.DoesNotContain("EnablePersonDelete",activation);Assert.DoesNotContain("EnableCarCreate",activation);Assert.DoesNotContain("GRANT",activation);Assert.DoesNotContain("HasExactGeneratedIdentitySlot",activation);
+        Assert.DoesNotContain("EnableCarDelete",File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs")));Assert.DoesNotContain("EnableCarDelete",File.ReadAllText(Path.Combine(tools,"RuntimeOfficeProtocolApply.cs")));
+        var setup=File.ReadAllText(Path.Combine(tools,"Program.cs"));Assert.Contains("--enable-car-delete",setup);Assert.Contains("Inspect --car-delete-status; do not retry an uncertain activation.",setup);
+        var status=setup[setup.IndexOf("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus || directoryReorderStatus || personDeleteStatus || carDeleteStatus)",StringComparison.Ordinal)..setup.IndexOf("using var conn = new SqlConnection(target.ConnectionString)",StringComparison.Ordinal)];
+        Assert.Contains("entry.Kind==SqlCarDeleteCommand.FixtureKind",status);Assert.Contains("SqlRuntimeOptionalAdapterStatus.Read",status);Assert.DoesNotContain("Backup(",status);Assert.DoesNotContain("EnableKind",status);
+        var preparation=File.ReadAllText(Path.Combine(db,"SqlWritePreparation.cs"));Assert.Contains("or SqlCarDeleteCommand.FixtureKind)",preparation);Assert.Contains("SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command, intent.Kind)",preparation);
     }
 
     [Fact]
