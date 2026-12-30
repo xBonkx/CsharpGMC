@@ -270,11 +270,13 @@ def compact_primary_records(records):
     return count
 
 
-def todo_card(repo,task_id,limit=8):
-    """Exact committed TODO record only, without Roslyn, route inference or execution."""
-    query=clean_query(task_id)
-    if not TASK_ID.fullmatch(norm_id(query)):
-        raise ValueError("one exact task ID required")
+def _todo_snapshot(repo, task_ids, limit):
+    if type(task_ids) is not list or not 1<=len(task_ids)<=5:
+        raise ValueError("one to five exact task IDs required")
+    queries=[clean_query(task) for task in task_ids]
+    keys=[norm_id(query) for query in queries]
+    if any(not TASK_ID.fullmatch(key) for key in keys) or len(set(keys))!=len(keys):
+        raise ValueError("distinct exact task IDs required")
     if type(limit) is not int or not 1<=limit<=30:
         raise ValueError("limit must be 1..30")
     root=installed_reference_catalog().Pinned(repo)
@@ -286,19 +288,36 @@ def todo_card(repo,task_id,limit=8):
             skipped.append(path)
         else:
             docs.append((path,"\n".join(lines).encode("utf-8")))
-    # Same Git-tree ordering as the full context reader, including conflicting records.
-    records,links,details,warnings=parse_primary_records(sorted(docs),query,limit)
-    task=summary(query,records,clipped=bool(skipped) or "exact task records capped" in warnings)
-    omissions=compact_primary_records(records)
-    result={"repoSha":root.sha,"scope":"committed task records only; no semantic route or current acceptance",
-            "task":task,"records":records,"linkedReferences":links,"sectionDetails":details,
-            "sourceDocsMissing":skipped,"dirtyDocs":sorted(root.dirty(TODOS)),
-            "workingTreeAudited":False,"notes":warnings,"truncated":bool(skipped or warnings),
-            "presentation":{"rawRecordsOmitted":omissions,"fullContextAvailable":True},
+    docs.sort()
+    shared={"repoSha":root.sha,"scope":"committed task records only; no semantic route or current acceptance",
+            "sourceDocsMissing":skipped,"dirtyDocs":sorted(root.dirty(TODOS)),"workingTreeAudited":False,
             "executionAllowed":False,"currentPass":False}
+    cards=[]
+    for query in queries:
+        # Same parser, ordering and per-card budget as an individual read.
+        records,links,details,warnings=parse_primary_records(docs,query,limit)
+        task=summary(query,records,clipped=bool(skipped) or "exact task records capped" in warnings)
+        omissions=compact_primary_records(records)
+        card=dict(shared,task=task,records=records,linkedReferences=links,sectionDetails=details,
+                  notes=warnings,truncated=bool(skipped or warnings),
+                  presentation={"rawRecordsOmitted":omissions,"fullContextAvailable":True})
+        cards.append(fit(card,("records","linkedReferences","sectionDetails")))
     if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
-        raise ValueError("HEAD changed while reading TODO card; retry")
-    return fit(result,("records","linkedReferences","sectionDetails"))
+        raise ValueError("HEAD changed while reading TODO cards; retry")
+    return shared,cards
+
+
+def todo_card(repo,task_id,limit=8):
+    """Exact committed TODO record only, without Roslyn, route inference or execution."""
+    _, cards=_todo_snapshot(repo,[task_id],limit)
+    return cards[0]
+
+
+def todo_cards(repo,task_ids,limit=8):
+    """One pinned Git read for several distinct IDs, with exact individual card payloads."""
+    shared,cards=_todo_snapshot(repo,task_ids,limit)
+    return dict(shared,cards=[{k:v for k,v in card.items() if k not in shared} for card in cards],
+                sharedFields=list(shared),count=len(cards),truncated=any(card["truncated"] for card in cards))
 
 
 def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=False):

@@ -214,6 +214,27 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("error",self.query("todo_card",{"task_id":"PERF-014","workspace":str(self.home)},True))
         self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_card","arguments":{"task_id":"PERF-014"}}]},True))
 
+    def test_todo_card_batch_does_not_load_graph(self):
+        self.index.unlink()
+        ids=["PERF-014","R34.01"]
+        batch=self.query("todo_card",{"task_ids":ids})
+        self.assertEqual(batch["count"],2)
+        shared={key:batch[key] for key in batch["sharedFields"]}
+        shared["workspace"]=batch["workspace"]
+        self.assertEqual([dict(shared,**r) for r in batch["cards"]],
+                         [self.query("todo_card",{"task_id":key}) for key in ids])
+        for args in ({},{"task_ids":[]},{"task_ids":["R34","r34"]},{"task_ids":[1]},
+                     {"task_ids":["R34"],"task_id":"R34"},{"task_ids":["R34"]*6},
+                     {"task_ids":ids,"workspace":str(self.home)}):
+            self.assertIn("error",self.query("todo_card",args,True))
+        self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_card","arguments":{"task_ids":ids}}]},True))
+        spec=next(t for t in tools() if t["name"]=="todo_card")["inputSchema"]
+        self.assertEqual(spec["oneOf"],[{"required":["task_id"]},{"required":["task_ids"]}])
+        store=IndexStore(self.repo,self.index)
+        with patch("route_bridge.invoke_todo_card",return_value={"cards":[{"record":"X"*33000}]}):
+            with self.assertRaisesRegex(ValueError,"context budget"):
+                execute(store,"todo_card",{"task_ids":ids,"workspace":str(self.repo)})
+
     def test_affected_uses_configured_store_and_not_batch(self):
         store=IndexStore(self.repo,self.index)
         args={"workspace":str(self.repo.resolve()),"base":self.data["repoSha"]}

@@ -229,6 +229,35 @@ class PackTest(unittest.TestCase):
         conflict=cp.todo_card(self.repo,"R34")
         self.assertEqual(conflict["task"],self.pack("R34")["task"])
 
+    def test_multiple_cards_share_exact_committed_snapshot(self):
+        ids=["PERF-014","R34","PERF-999","DEV-LONG-01"]
+        expected=[cp.todo_card(self.repo,key) for key in ids]
+        module=cp.installed_reference_catalog()
+        original_blob=module.Pinned.blob
+        original_dirty=module.Pinned.dirty
+        with patch.object(module.Pinned,"blob",autospec=True,side_effect=original_blob) as blob, \
+             patch.object(module.Pinned,"dirty",autospec=True,side_effect=original_dirty) as dirty, \
+             patch.object(cp,"task_context",side_effect=AssertionError("no graph route expected")):
+            batch=cp.todo_cards(self.repo,ids)
+            self.assertEqual(blob.call_count,len(cp.TODOS))
+            dirty.assert_called_once()
+        shared={key:batch[key] for key in batch["sharedFields"]}
+        self.assertEqual([dict(shared,**card) for card in batch["cards"]],expected)
+        self.assertEqual(batch["count"],4)
+        self.assertFalse(batch["executionAllowed"] or batch["currentPass"])
+        for bad in ([],["PERF-014","perf-014"],["not an ID"],[None],ids+ids):
+            with self.assertRaises(ValueError):
+                cp.todo_cards(self.repo,bad)
+        root=module.Pinned(self.repo)
+        original_git=root.git
+        def changed(repo,*args):
+            if args==("rev-parse","--verify","HEAD"):
+                return "0"*40
+            return original_git(repo,*args)
+        with patch.object(module,"Pinned",return_value=root), patch.object(root,"git",side_effect=changed):
+            with self.assertRaisesRegex(ValueError,"HEAD changed"):
+                cp.todo_cards(self.repo,ids)
+
     def test_primary_task_gets_criterion_and_references_not_acceptance(self):
         r=self.pack("DEV-TEST-02")
         row=r["records"][0]
