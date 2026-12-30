@@ -25,12 +25,12 @@ public sealed class ReverseLinkedNoteQuantitySourceTests
         Assert.DoesNotContain("new ContractCellSaveQueue",source);
         Assert.DoesNotContain("SqlWriteExecutor.Execute",source);
         var cells=Source("EstimateView.ScopedCells.cs");
-        Assert.Contains("if(ReverseNoteQtyPending)return false;",cells);
+        Assert.Contains("if(ReverseNoteQtyPending||ReverseLabelQtyPending)return false;",cells);
         Assert.Contains("field==\"qty\"&&ReverseNoteQtyEditorReady(row)",cells);
         Assert.Contains("ReserveReverseNoteQty(row,input,",cells);
         Assert.Contains("RejectReverseNoteQtyTail(burst,",cells);
-        Assert.Contains("ReverseNoteQtyPending||_deferredFinancialReadback",Source("EstimateView.DeferredFinancialCell.cs"));
-        Assert.Contains("!ReverseNoteQtyPending && _scopedCellBurst?.DeferredLinkedNoteTransfer is null",Source("EstimateView.CompanyQuantityQueue.cs"));
+        Assert.Contains("ReverseNoteQtyPending||ReverseLabelQtyPending||_deferredFinancialReadback",Source("EstimateView.DeferredFinancialCell.cs"));
+        Assert.Contains("!ReverseNoteQtyPending && !ReverseLabelQtyPending && _scopedCellBurst?.DeferredLinkedNoteTransfer is null",Source("EstimateView.CompanyQuantityQueue.cs"));
     }
     [Fact]
     public void NativeOwnNoteAndFreshSealedPairThenExistingTypedQuantityWriterOnly()
@@ -55,7 +55,7 @@ public sealed class ReverseLinkedNoteQuantitySourceTests
         Assert.Contains("ConfirmReverseNoteQtyNative(reverseNoteQtyOpening,conn,tx,checkpoint,financialBasis,identityCells,document,cells,ct)",ready);
         Assert.Contains("!ReverseNoteQtyPending || deferredOwner is null && linkedWorkDispatch is null && OwnsReverseNoteQtyDispatch(deferredQuantityOwner)",ready);
         Assert.Contains("deferredQuantityOwner.MatchesPrepared(qtyBasis,_scopedEstimateIdentity,prepared)",ready);
-        Assert.Contains("OwnsReverseNoteQtyDispatch(reservation)||reservation is not null",Source("EstimateView.DeferredLinkedQuantity.cs"));
+        Assert.Contains("OwnsReverseNoteQtyDispatch(reservation)||OwnsReverseLabelQtyDispatch(reservation)||reservation is not null",Source("EstimateView.DeferredLinkedQuantity.cs"));
         var reload=Source("EstimateView.xaml.cs");
         Assert.Contains("StageReverseNoteQtyReadback(loaded,scopedContinuation,request)",reload);
         Assert.Contains("MarkReverseNoteQtyPublished(loaded,request)",reload);

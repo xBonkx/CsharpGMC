@@ -479,7 +479,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)",parent);
         Assert.Contains("if(companySparse is { } verified)",parent);
         Assert.Contains("document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;",parent);
-        Assert.Contains("if (companySparse is null && checkCells",parent);
+        Assert.Contains("if (reverseLabelQtyOpening is null && companySparse is null && checkCells",parent);
         Assert.Contains("SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity",parent);
         // The separate mixed-supplier receipt is a guarded later fallback,
         // not a replacement for the verified company scalar's exact basis.

@@ -2602,6 +2602,7 @@ public partial class EstimateView : UserControl
                 StageDeferredFinancialReadback(loaded,scopedContinuation,request);
                 StageDeferredLinkedNoteReadback(loaded,scopedContinuation,request);
                 StageReverseNoteQtyReadback(loaded,scopedContinuation,request);
+            StageReverseLabelQtyReadback(loaded,scopedContinuation,request);
                 StageDeferredLinkedLabelReadback(loaded,scopedContinuation,request);
                 if (loaded.ScopedCursor is not null)
                 {
@@ -2765,6 +2766,7 @@ public partial class EstimateView : UserControl
                 MarkDeferredFinancialPublished(loaded,request);
                 MarkDeferredLinkedNotePublished(loaded,request);
                 MarkReverseNoteQtyPublished(loaded,request);
+                MarkReverseLabelQtyPublished(loaded,request);
                 MarkDeferredLinkedLabelPublished(loaded,request);
                 CompleteInitialEstimateViewport(request, loaded.Estimate, loaded.ScopedCursor);
                 if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
@@ -2814,7 +2816,7 @@ public partial class EstimateView : UserControl
                         if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingNoteBurst)
                             RejectDeferredLinkedNoteTail(pendingNoteBurst,"Deferred note not sent after preceding readback failure.");
                         if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingReverseBurst)
-                            RejectReverseNoteQtyTail(pendingReverseBurst,"Deferred quantity not sent after preceding note readback failure.");
+                            {RejectReverseNoteQtyTail(pendingReverseBurst,"Deferred quantity not sent after preceding note readback failure.");RejectReverseLabelQtyTail(pendingReverseBurst,"Deferred quantity not sent after preceding name readback failure.");}
                         if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingLabelBurst)
                             RejectDeferredLinkedLabelTail(pendingLabelBurst,"Deferred spelling not sent after preceding quantity readback failure.");
                         if(!readbackPublicationBegun && confirmedReadbackFailure is {} sameOwner &&
@@ -2867,6 +2869,7 @@ public partial class EstimateView : UserControl
             if (_reloadCancellation is null) _reloadTimer.Wake();
             TraceRequiredReadback("reload_finally",forced:traceMandatoryRead);
             FinishReverseNoteQtyReadback(request,token);
+            FinishReverseLabelQtyReadback(request,token);
             FinishDeferredLinkedLabelReadback(request,token);
         }
 
