@@ -395,7 +395,6 @@
   - [ ] R49.02 — Служебные записи метаданных рабочего пространства.
   - [ ] R49.03 — Остальные активные служебные writer-маршруты по матрице.
     - [ ] R49.20 — Один действующий writer архива писем, не повторяя R49.04.
-    - [ ] R49.22 — Одна оставшаяся штатная операция служебного списка по R50; люди/авто остаются R43.02. XLSX access-list registration still legacy: missing typed list_issue, selected people/cars and legal owner/file witness, own receipt/recovery; existing order adapter not interchangeable.
   - [ ] R49.04 — Точные связи, права и журнал без legacy fallback.
 
 Открытие архива без транзакции не доказывает запись при восстановлении. Списки людей/допуска остаются P1; письма — [P2](#s01-mail-p2).
