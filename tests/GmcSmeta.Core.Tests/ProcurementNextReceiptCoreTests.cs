@@ -235,6 +235,7 @@ public sealed class ProcurementNextReceiptCoreTests
         Assert.False(Accepted(journal with { Generated=ReplaceAt(offset+4,w=>w.Write(3u)) })); // version
         Assert.False(Accepted(journal with { Generated=ReplaceAt(offset+8,w=>w.Write(99L)) })); // contract
         Assert.False(Accepted(journal with { Generated=ReplaceAt(offset+8+5*8,w=>w.Write(6.25m)) })); // same SQL value, different scale
+        Assert.False(Accepted(journal with { Generated=ReplaceAt(offset+8+5*8+12,w=>w.Write(int.MaxValue)) })); // invalid decimal flags
         Assert.False(Accepted(journal with { Generated=ReplaceAt(journal.Generated.Length-8,w=>w.Write(-2L)) }));
         Assert.False(Accepted(journal with { Generated=ReplaceAt(journal.Generated.Length-8,w=>w.Write(Day.Ticks+1)) }));
         Assert.False(Accepted(journal with { Generated=ReplaceAt(journal.Generated.Length-8,w=>w.Write(Day.Ticks)) }));
