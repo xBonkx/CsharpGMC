@@ -11,17 +11,18 @@ using Microsoft.Data.SqlClient;
 // Test-only replay of the real compiled office transaction helpers. This is
 // NOT --office-protocol-apply acceptance: that command requires the actual
 // approved production identity and immutable office finance/parity evidence.
-// Do not modify that production guard, impersonate its source, or replay E.
+// Do not modify that production guard, impersonate its source, or replay a consumed fixture. E is retired; F has its independently proven local dbo owner.
 internal static class Program
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\office-availability-fixture-3012e";
-    private const string Server="WIN-03810OJ4GLM",Database="GmcSmetaPilot_Test_Dot_OfficeAvailability_20261230E";
-    private static readonly Guid DatabaseId=Guid.Parse("9714caf5-3856-4a7d-9885-ad3bb1d5af4f");
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\office-availability-fixture-3012f";
+    private const string Server="WIN-03810OJ4GLM",Database="GmcSmetaPilot_Test_Dot_OfficeAvailability_20261230F";
+    private static readonly Guid DatabaseId=Guid.Parse("389d1933-d218-4038-9a1e-2ff136f46c51");
     private static readonly Guid SourceFamily=Guid.Parse("08a212a1-d988-486c-8e18-78ff07663fab"),
         SourceBackupSet=Guid.Parse("7c0f33e0-34d7-4971-80b7-46d1c2e54bc7");
     private const string SourceSha="77037B2893060389DDC8CAEB0C584305150EB3DEBB5D7835DB281369E6EC6EFA",
         SourceBackup=@"C:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER\MSSQL\Backup\GmcSmetaPilot_Test_Dot_EmptyObjectTrash_20261229AN_before_s01_ef1935e1eafc4361b8b9e87344248a41.bak";
     private const string RevHash="0B984AB6D80923274049C4A38E4DD6DDDFB5177D4792C387E82A38EF79298014";
+    private const string OwnerRawFingerprint="B929A28325E063F98F79E562E58A67F53CB3624A4EB93B3B7A84200D879271E8";
     private const int ContractVersion=1;
     private const BindingFlags Static=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
     private const BindingFlags Instance=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
@@ -52,11 +53,14 @@ internal static class Program
               AND EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID()
                 AND database_guid='{DatabaseId:D}' AND family_guid='{SourceFamily:D}')
               AND CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT value FROM dbo.meta WHERE [key]=N'rev'))),2)=N'{RevHash}'
+              AND EXISTS(SELECT 1 FROM sys.databases d JOIN sys.database_principals dp ON dp.principal_id=1
+                WHERE d.database_id=DB_ID() AND d.owner_sid=dp.sid AND dp.sid=SUSER_SID(ORIGINAL_LOGIN())
+                AND SUSER_SNAME(dp.sid)=ORIGINAL_LOGIN())
               AND (SELECT COUNT_BIG(*) FROM dbo.positions)=20979 AND (SELECT COUNT_BIG(*) FROM dbo.contracts)=53
               AND (SELECT COUNT_BIG(*) FROM dbo.acts)=55 AND (SELECT COUNT_BIG(*) FROM dbo.access_lists)=13
               AND (SELECT COUNT_BIG(*) FROM dbo.shipment_lines)=0 AND (SELECT COUNT_BIG(*) FROM dbo.movements)=2
               THEN 1 ELSE 0 END;
-            """),1),"isolated native E identity or immutable baseline differs");
+            """),1),"isolated native F identity or immutable baseline differs");
         if(installed)
             Need(Equals(Scalar(conn,tx,"SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;"),0L),"J0 not preserved");
         else
@@ -108,7 +112,7 @@ internal static class Program
         {
             Need(args is [_,_,_] && Environment.GetEnvironmentVariable("GMC_OFFICE_AVAILABILITY_TEST_ONLY")=="YES" &&
                 Environment.MachineName==Server && Path.GetFullPath(args[0])==Path.Combine(Root,"approved-target.json") &&
-                !File.Exists(Path.Combine(Root,"replay-attempt.json")),"exact private one-shot test E approval required");
+                !File.Exists(Path.Combine(Root,"replay-attempt.json")),"exact private one-shot test F approval required");
             var commit=args[1];var runtimeDll=Path.GetFullPath(args[2]);
             Need(commit.Length==40&&commit.All(char.IsAsciiHexDigit)&&Path.GetFileName(runtimeDll)=="GmcSmeta.RuntimeSetup.dll","exact built candidate source pin required");
             var runtime=Assembly.LoadFrom(runtimeDll);
@@ -117,12 +121,23 @@ internal static class Program
                     "compiled RuntimeSetup/Core source differs from the common candidate");
             using var approval=JsonDocument.Parse(File.ReadAllText(args[0]));
             using var restore=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"restore-proof.json")));
+            using var ownerProof=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"owner-normalization-proof.json")));
+            var o=ownerProof.RootElement;
+            Need(o.GetProperty("Database").GetString()==Database&&o.GetProperty("DatabaseGuid").GetGuid()==DatabaseId&&
+                o.GetProperty("BeforeRawFingerprint").GetString()==OwnerRawFingerprint&&
+                o.GetProperty("AfterRawFingerprint").GetString()==OwnerRawFingerprint&&
+                o.GetProperty("Tables").GetInt32()==40&&o.GetProperty("ExactRowsIncludingMetaMarker").GetInt32()==72712&&
+                o.GetProperty("OwnerSidMatchesDboAndAuthenticatedLocalPrincipal").GetBoolean()&&
+                o.GetProperty("NoRuntimeInstall").GetBoolean()&&o.GetProperty("Pristine").GetBoolean()&&
+                FileSha(Path.Combine(Root,"owner-before-native-sha256.log"))==OwnerRawFingerprint&&
+                FileSha(Path.Combine(Root,"owner-after-native-sha256.log"))==OwnerRawFingerprint,
+                "F disposable owner proof or unchanged full native baseline differs");
             var a=approval.RootElement;var r=restore.RootElement;
             Need(a.GetProperty("Database").GetString()==Database&&a.GetProperty("Server").GetString()==Server&&
                 a.GetProperty("DatabaseGuid").GetGuid()==DatabaseId&&a.GetProperty("PrepareLegacyStorage").GetBoolean()&&
                 r.GetProperty("DatabaseGuid").GetGuid()==DatabaseId&&r.GetProperty("BackupSetGuid").GetGuid()==SourceBackupSet&&
                 r.GetProperty("FamilyGuid").GetGuid()==SourceFamily&&r.GetProperty("BackupSha256").GetString()==SourceSha&&
-                r.GetProperty("Pristine").GetBoolean()&&FileSha(SourceBackup)==SourceSha,"fresh E backup binding differs");
+                r.GetProperty("Pristine").GetBoolean()&&FileSha(SourceBackup)==SourceSha,"fresh F backup binding differs");
             var cs=a.GetProperty("ConnectionString").GetString()!;
             var targetType=CoreType("SqlRuntimeInstallTarget");
             var target=Activator.CreateInstance(targetType,Instance,null,[cs,Server,Database,DatabaseId],null)!;
@@ -173,7 +188,7 @@ internal static class Program
                 // account, no production principal). A fixture-only WITHOUT
                 // LOGIN principal permits an effective-role probe later.
                 Call(access,"Install",conn,tx,target,deployment,epoch);
-                Execute(conn,tx,"CREATE USER gmc_s01_qa_availability_e WITHOUT LOGIN; ALTER ROLE gmc_s01_client ADD MEMBER gmc_s01_qa_availability_e;");
+                Execute(conn,tx,"CREATE USER gmc_s01_qa_availability_f WITHOUT LOGIN; ALTER ROLE gmc_s01_client ADD MEMBER gmc_s01_qa_availability_f;");
                 Call(fingerprint,"RequireSame",before,Call(fingerprint,"Read",conn,originals,false,tx,allowed,canonical,legacy),
                     "fixture original values before office metadata COMMIT");
                 Identity(tx);PinnedNative(conn,tx,true);
@@ -213,7 +228,7 @@ internal static class Program
             SaveNew(Path.Combine(Root,"role-probe-attempt.json"),new{Database,DatabaseId,deployment,epoch});
             using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
-                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_e';");
+                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_f';");
                 try
                 {
                     using var grant=new SqlCommand("EXEC dbo.gmc_s01_ensure_access @nonce,@epoch,@version;",conn,tx);
@@ -232,7 +247,7 @@ internal static class Program
                 Identity(tx);PinnedNative(conn,tx,true);
                 var actual=(IReadOnlySet<string>)Call(CoreType("SqlFeedSnapshot"),"ReadEnabledSchema32Kinds",conn,tx,CancellationToken.None)!;
                 IReadOnlySet<string> role;
-                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_e';");
+                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_f';");
                 try{role=(IReadOnlySet<string>)Call(CoreType("SqlFeedSnapshot"),"ReadEnabledSchema32Kinds",conn,tx,CancellationToken.None)!;}
                 finally{Execute(conn,tx,"REVERT;");}
                 Need(role.SetEquals(actual),"effective non-admin capability inventory differs");
@@ -243,10 +258,11 @@ internal static class Program
                 tx.Commit();
             }
             SaveNew(Path.Combine(Root,"replay-result.json"),new{Status="PASS_DISPOSABLE_METADATA_REPLAY_ONLY",decisions,undoSchema,Database,DatabaseId,deployment,epoch,
-                JournalRows=0,OriginalValuesVerified=true,ActualOfficeCliWrongTargetRefused=true,RoleImpersonationVerified=true,ActualWindowsGuestNotTested=true,ProductionOfficeNotApplied=true});
-            Console.WriteLine("PASS disposable E metadata replay, exact original values/J0, four per-kind decisions, old 11, launch export, effective role. Actual office CLI refused wrong target; no production/guest release acceptance.");
+                JournalRows=0,OriginalValuesVerified=true,ActualOfficeCliWrongTargetRefused=true,RoleImpersonationVerified=true,
+                ValidLocalFixtureOwnerVerified=true,ActualWindowsGuestNotTested=true,ProductionOfficeNotApplied=true});
+            Console.WriteLine("PASS disposable F metadata replay, exact original values/J0, four per-kind decisions, old 11, launch export, effective role. Actual office CLI refused wrong target; no production/guest release acceptance.");
             return 0;
         }
-        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.WriteLine("QA E STOP: never retry a consumed fixture or assume COMMIT outcome.");return 1;}
+        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.WriteLine("QA F STOP: never retry a consumed fixture or assume COMMIT outcome.");return 1;}
     }
 }
