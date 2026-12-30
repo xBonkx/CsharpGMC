@@ -174,6 +174,18 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlSupplierDirectoryCreateCommand.FixtureKind,
             SqlSupplierDirectoryCreateCommand.ReviewedShape);
 
+    // Independent optional directory insertions. No implicit person-active
+    // enable, no permission grant, schema change or initial data mutation.
+    internal static bool EnablePersonCreate(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlPersonCreateCommand.FixtureKind,
+            (c,t)=>SqlServerPeopleAccess.ReviewedPersonCreateShape(c,t));
+
+    internal static bool EnableCarCreate(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlCarCreateCommand.FixtureKind,
+            SqlServerPeopleAccess.ReviewedCarCreateShape);
+
     internal static bool EnableCompanyDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyDeleteCommand.FixtureKind,SqlCompanyDeleteCommand.ReviewedShape,

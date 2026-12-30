@@ -41,6 +41,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,true),
         new(SqlServerLetters.DraftCreateCommand.FixtureKind,true),
         new(SqlSupplierDirectoryCreateCommand.FixtureKind,true),
+        new(SqlPersonCreateCommand.FixtureKind,true),
+        new(SqlCarCreateCommand.FixtureKind,true),
         new(SqlServerProcurement.OwnedFirstReceipt.FixtureKind,true)
     ]);
 
@@ -111,6 +113,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             var nextReceiptShape = false;
             var letterCreateShape = false;
             var supplierDirectoryShape=false;
+            var directoryCreateShape=false;
             var firstReceiptShape = false;
             int dopPair = -1;
             bool dopShape = false;
@@ -169,12 +172,16 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     letterCreateShape=SqlServerLetters.ReviewedDraftCreatePrerequisites(conn,tx);
                 if (state==1 && generated && capability.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind)
                     supplierDirectoryShape=SqlSupplierDirectoryCreateCommand.ReviewedShape(conn,tx);
+                if (state==1 && generated && capability.Kind==SqlPersonCreateCommand.FixtureKind)
+                    directoryCreateShape=SqlServerPeopleAccess.ReviewedPersonCreateShape(conn,tx);
+                if (state==1 && generated && capability.Kind==SqlCarCreateCommand.FixtureKind)
+                    directoryCreateShape=SqlServerPeopleAccess.ReviewedCarCreateShape(conn,tx);
                 if (state == 1 && generated && capability.Kind == SqlServerProcurement.OwnedFirstReceipt.FixtureKind)
                     firstReceiptShape = SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(conn,tx);
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape, firstReceiptShape);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape, firstReceiptShape, directoryCreateShape);
         }
         return entries;
     }
@@ -205,7 +212,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
         int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false,
-        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false, bool firstReceiptShape=false)
+        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false, bool firstReceiptShape=false, bool directoryCreateShape=false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         bool dop = SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind);
@@ -250,6 +257,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind,"INCOMPATIBLE","GUID_DRAFT_OR_NATIVE_LEGAL_RANGES_NOT_VERIFIED",true),
             _ when capability.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind && !supplierDirectoryShape =>
                 new(capability.Kind,"INCOMPATIBLE","SUPPLIER_DIRECTORY_NATIVE_KEY_OR_RANGE_NOT_VERIFIED",true),
+            _ when (capability.Kind is SqlPersonCreateCommand.FixtureKind or SqlCarCreateCommand.FixtureKind) && !directoryCreateShape =>
+                new(capability.Kind,"INCOMPATIBLE","DIRECTORY_CREATE_NATIVE_SHAPE_OR_RIGHTS_NOT_VERIFIED",true),
             _ when capability.Kind == SqlAccessListIssueCommand.FixtureKind && !listIssueShape =>
                 new(capability.Kind, "INCOMPATIBLE", "LIST_ISSUE_NATIVE_RANGE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerProcurement.OwnedFirstReceipt.FixtureKind && !firstReceiptShape =>

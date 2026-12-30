@@ -75,6 +75,14 @@ public static class SqlWriteExecutor
             (adapter is not SqlSupplierDirectoryCreateCommand supplierDirectory || !ReferenceEquals(supplierDirectory.Intent,intent) ||
              fixtureNonce!=supplierDirectory.FixtureNonce))
             throw new InvalidOperationException("The exact supplier directory creation command is required.");
+        if (intent.Kind==SqlPersonCreateCommand.FixtureKind &&
+            (adapter is not SqlPersonCreateCommand personCreate || !ReferenceEquals(personCreate.Intent,intent) ||
+             fixtureNonce!=personCreate.FixtureNonce || !SqlPersonCreateCommand.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact employee creation command is required.");
+        if (intent.Kind==SqlCarCreateCommand.FixtureKind &&
+            (adapter is not SqlCarCreateCommand carCreate || !ReferenceEquals(carCreate.Intent,intent) ||
+             fixtureNonce!=carCreate.FixtureNonce || !SqlCarCreateCommand.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact car creation command is required.");
         if (intent.Kind == SqlAccessListIssueCommand.FixtureKind &&
             (adapter is not SqlAccessListIssueCommand listIssue || !ReferenceEquals(listIssue.Intent,intent) || fixtureNonce != listIssue.FixtureNonce))
             throw new InvalidOperationException("List issue requires the exact published plan adapter.");
@@ -137,6 +145,14 @@ public static class SqlWriteExecutor
             (adapter is not SqlCarActiveCommand { IsPerson:true } personActive ||
              !ReferenceEquals(personActive.Intent,intent) || personActive.FixtureNonce!=prepared.FixtureNonce))
             throw new InvalidOperationException("The exact registered employee active command is required.");
+        if (intent.Kind==SqlPersonCreateCommand.FixtureKind &&
+            (adapter is not SqlPersonCreateCommand personCreate || !ReferenceEquals(personCreate.Intent,intent) ||
+             personCreate.FixtureNonce!=prepared.FixtureNonce || !SqlPersonCreateCommand.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact employee creation command is required.");
+        if (intent.Kind==SqlCarCreateCommand.FixtureKind &&
+            (adapter is not SqlCarCreateCommand carCreate || !ReferenceEquals(carCreate.Intent,intent) ||
+             carCreate.FixtureNonce!=prepared.FixtureNonce || !SqlCarCreateCommand.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact car creation command is required.");
         if (intent.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentRemoveRows shipmentRemoval ||
              !ReferenceEquals(shipmentRemoval.Intent,intent) || shipmentRemoval.FixtureNonce!=prepared.FixtureNonce))
@@ -372,6 +388,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(companyCreate.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlSupplierDirectoryCreateCommand supplierDirectoryCreate)
                 return (SqlWriteJournalResult.Recorded(supplierDirectoryCreate.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlPersonCreateCommand personCreationWrite)
+                return (SqlWriteJournalResult.Recorded(personCreationWrite.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlCarCreateCommand carCreationWrite)
+                return (SqlWriteJournalResult.Recorded(carCreationWrite.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyMetadataCommand companyMetadata)
                 return (SqlWriteJournalResult.Recorded(companyMetadata.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyDeleteCommand companyDeletion)
