@@ -235,6 +235,24 @@ class LocalMcp(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"context budget"):
                 execute(store,"todo_card",{"task_ids":ids,"workspace":str(self.repo)})
 
+    def test_todo_scenarios_without_graph_and_strict_opt_in(self):
+        self.index.unlink()
+        ids=["07.3","A2064","PERF-014"]
+        batch=self.query("todo_card",{"task_ids":ids,"scenarios":True})
+        shared={key:batch[key] for key in batch["sharedFields"]}
+        shared["workspace"]=batch["workspace"]
+        self.assertEqual([dict(shared,**r) for r in batch["cards"]],
+                         [self.query("todo_card",{"task_id":key,"scenarios":True}) for key in ids])
+        self.assertEqual(batch["cards"][0]["scenarioReferences"]["status"],"VARIANTS_AVAILABLE")
+        self.assertEqual(batch["cards"][1]["task"]["id"],"07.3")
+        self.assertEqual(batch["cards"][1]["scenarioReferences"],
+                         self.query("scenario_refs",{"task_id":"A2064"})["scenarioReferences"])
+        self.assertFalse(batch["currentPass"] or batch["executionAllowed"])
+        self.assertNotIn("scenarioReferences",self.query("todo_card",{"task_id":"07.3"}))
+        self.assertIn("error",self.query("todo_card",{"task_id":"07.3","scenarios":"true"},True))
+        self.assertIn("error",self.query("todo_card",{"task_id":"A2064.letter-draft-main"},True))
+        self.assertIn("error",self.query("todo_card",{"task_id":"unknown text","scenarios":True},True))
+
     def test_affected_uses_configured_store_and_not_batch(self):
         store=IndexStore(self.repo,self.index)
         args={"workspace":str(self.repo.resolve()),"base":self.data["repoSha"]}

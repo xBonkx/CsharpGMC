@@ -270,16 +270,20 @@ def compact_primary_records(records):
     return count
 
 
-def _todo_snapshot(repo, task_ids, limit):
+def _todo_snapshot(repo, task_ids, limit, *, scenarios=False):
+    if type(scenarios) is not bool:
+        raise ValueError("scenarios must be boolean")
     if type(task_ids) is not list or not 1<=len(task_ids)<=5:
         raise ValueError("one to five exact task IDs required")
     queries=[clean_query(task) for task in task_ids]
-    keys=[norm_id(query) for query in queries]
-    if any(not TASK_ID.fullmatch(key) for key in keys) or len(set(keys))!=len(keys):
+    module=installed_reference_catalog()
+    keys=[module.key(query) if scenarios else norm_id(query) for query in queries]
+    if len(set(keys))!=len(keys) or (not scenarios and any(not TASK_ID.fullmatch(key) for key in keys)):
         raise ValueError("distinct exact task IDs required")
     if type(limit) is not int or not 1<=limit<=30:
         raise ValueError("limit must be 1..30")
-    root=installed_reference_catalog().Pinned(repo)
+    root=module.Pinned(repo)
+    catalog=module.load_catalog() if scenarios else None
     docs=[]
     skipped=[]
     for path in TODOS:
@@ -289,11 +293,15 @@ def _todo_snapshot(repo, task_ids, limit):
         else:
             docs.append((path,"\n".join(lines).encode("utf-8")))
     docs.sort()
-    shared={"repoSha":root.sha,"scope":"committed task records only; no semantic route or current acceptance",
+    shared={"repoSha":root.sha,"scope":("committed task records and registered Git pointers; no semantic route or current acceptance"
+                                       if scenarios else "committed task records only; no semantic route or current acceptance"),
             "sourceDocsMissing":skipped,"dirtyDocs":sorted(root.dirty(TODOS)),"workingTreeAudited":False,
             "executionAllowed":False,"currentPass":False}
     cards=[]
-    for query in queries:
+    for requested in queries:
+        query,refs=module.lookup_at(root,catalog,requested,min(limit,8)) if scenarios else (requested,None)
+        if not TASK_ID.fullmatch(norm_id(query)):
+            raise ValueError("exact task ID or uniquely registered scenario variant required")
         # Same parser, ordering and per-card budget as an individual read.
         records,links,details,warnings=parse_primary_records(docs,query,limit)
         task=summary(query,records,clipped=bool(skipped) or "exact task records capped" in warnings)
@@ -301,21 +309,26 @@ def _todo_snapshot(repo, task_ids, limit):
         card=dict(shared,task=task,records=records,linkedReferences=links,sectionDetails=details,
                   notes=warnings,truncated=bool(skipped or warnings),
                   presentation={"rawRecordsOmitted":omissions,"fullContextAvailable":True})
+        if refs is not None:
+            card["scenarioReferences"]=refs
+            if requested!=query:
+                card["requestedTaskId"]=requested
+            card["truncated"] |= any(refs.get(k,False) for k in ("entryReferencesTruncated","variantCandidatesTruncated","candidateIdsTruncated"))
         cards.append(fit(card,("records","linkedReferences","sectionDetails")))
     if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
         raise ValueError("HEAD changed while reading TODO cards; retry")
     return shared,cards
 
 
-def todo_card(repo,task_id,limit=8):
-    """Exact committed TODO record only, without Roslyn, route inference or execution."""
-    _, cards=_todo_snapshot(repo,[task_id],limit)
+def todo_card(repo,task_id,limit=8,*,scenarios=False):
+    """Exact committed TODO record, optionally with registered pointers; no graph or execution."""
+    _, cards=_todo_snapshot(repo,[task_id],limit,scenarios=scenarios)
     return cards[0]
 
 
-def todo_cards(repo,task_ids,limit=8):
+def todo_cards(repo,task_ids,limit=8,*,scenarios=False):
     """One pinned Git read for several distinct IDs, with exact individual card payloads."""
-    shared,cards=_todo_snapshot(repo,task_ids,limit)
+    shared,cards=_todo_snapshot(repo,task_ids,limit,scenarios=scenarios)
     return dict(shared,cards=[{k:v for k,v in card.items() if k not in shared} for card in cards],
                 sharedFields=list(shared),count=len(cards),truncated=any(card["truncated"] for card in cards))
 

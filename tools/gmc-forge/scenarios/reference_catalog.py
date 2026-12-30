@@ -279,15 +279,15 @@ def resolve_references(root, ref, *, compact=False, limit=8):
             "evidence":"exact pinned Git literal pointers; no current test/SQL/acceptance execution"}
 
 
-def lookup_references(repo, task_id, limit=8):
-    """Pinned Git-only scenario evidence; no Roslyn dependency, no runtime admission."""
+def lookup_at(root, catalog, task_id, limit=8):
+    """Resolve one exact ID on an existing pinned snapshot; never choose a runner from a parent-only discovery list."""
     if type(limit) is not int or not 1<=limit<=8:
         raise ValueError("limit must be 1..8")
     key(task_id)
-    root=Pinned(repo)
-    catalog=load_catalog()
     matches=select(catalog,task_id)
+    canonical=task_id
     if len(matches)==1:
+        canonical=matches[0]["contextId"]
         refs=resolve_references(root,matches[0],compact=True,limit=limit)
     elif len(matches)>1:
         refs={"status":"AMBIGUOUS_VARIANT","candidateCount":len(matches),
@@ -297,6 +297,16 @@ def lookup_references(repo, task_id, limit=8):
     else:
         refs=describe_context_variants(catalog,task_id,limit) or {
             "status":"UNKNOWN_SCENARIO","executionAllowed":False,"currentPass":False}
+    return canonical,refs
+
+
+def lookup_references(repo, task_id, limit=8):
+    """Pinned Git-only scenario evidence; no Roslyn dependency, no runtime admission."""
+    if type(limit) is not int or not 1<=limit<=8:
+        raise ValueError("limit must be 1..8")
+    key(task_id)
+    root=Pinned(repo)
+    _,refs=lookup_at(root,load_catalog(),task_id,limit)
     if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
         raise ValueError("HEAD changed while reading scenario references; retry")
     return {"repoSha":root.sha,"scope":"registered Git pointers only; not full task context",
