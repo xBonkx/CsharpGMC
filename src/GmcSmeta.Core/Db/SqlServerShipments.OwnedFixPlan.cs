@@ -65,8 +65,10 @@ public static partial class SqlServerShipments
     {
         var common=SqlShipmentDraftAdditionRanges.Require(conn,tx,token);
         var ranges=SqlCatalogFillWorkRanges.IndexNames(conn,tx,DraftFixOwnerRangeProof,token);
-        if(Enumerable.Range(1,DraftFixOwnerRanges.Count).Any(slot=>!ranges.ContainsKey(slot)))
-            throw new SqlWriteDependencyException("Нет проверенных диапазонов подписанных актов и стадийных связей выдачи.");
+        var missing=Enumerable.Range(1,DraftFixOwnerRanges.Count).Where(slot=>!ranges.ContainsKey(slot))
+            .Select(slot=>DraftFixOwnerRanges[slot-1]).Select(field=>$"dbo.{field.Table}({field.Key})").ToArray();
+        if(missing.Length!=0)
+            throw new SqlWriteDependencyException("Нет проверенных диапазонов выдачи: "+string.Join(", ",missing));
         return new(common,ranges);
     }
 

@@ -99,6 +99,16 @@ public static partial class SqlServerShipments
         if(!Equals(shape.ExecuteScalar(),1))throw new SqlWriteDependencyException("Не подтверждена нативная форма движения, фиксации или аудита.");
     }
 
+    // One read-only admission probe for later explicit pair setup and status.
+    // No implicit index creation, no adapter activation and no office default.
+    internal static void RequireOwnedFixNativeRanges(SqlConnection conn,SqlTransaction tx)
+    {
+        if(!SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx))
+            throw new SqlWriteDependencyException("Сначала необходимы принятые Add/Remove и штатные реквизиты черновика.");
+        _=RequireDraftFixIndexes(conn,tx);
+        RequireDraftFixNativeShape(conn,tx);
+    }
+
     internal const string ScopedFixMovementSql="""
         DECLARE @created TABLE(position_id bigint,id bigint,kind nvarchar(max),qty float,[date] datetime2(7),
             doc nvarchar(max),note nvarchar(max),[user] nvarchar(max),created_at datetime2(7),shipment_id bigint);
