@@ -80,7 +80,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // Reuse an unchanged authoritative row without retaining optimistic text
     // from a cancelled, rejected or no-op edit. Source equality includes all
     // structural fields, amounts and area metadata.
-    internal bool TryReuseAuthoritative(EstimateRow row,OrdinarySaleEvidence? ordinarySale=null,PendingCellDisplay.Edit? retainedPrice=null,string retainedField="price")
+    internal bool TryReuseAuthoritative(EstimateRow row,OrdinarySaleEvidence? ordinarySale=null,PendingCellDisplay.Edit? retainedPrice=null,string retainedField="price",bool renumbered=false)
     {
         // An addressed authoritative read retains the same immutable source
         // for untouched rows. Do not recalculate their display amounts or
@@ -89,12 +89,20 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             ReferenceEquals(_ordinarySaleDisplay, ordinarySale) && UneditedRootMoney &&
             _manualAreaPreview?.Current is null && _colorPreview?.Current is null &&
             _name==row.Name && _unit==row.Unit && _note==row.Note && _basis==row.Basis) return true;
-        if (IsVirtual || IsAmountPending || Source != row || !Source.SameNativeSaleInputs(row) ||
+        if (IsVirtual || IsAmountPending ||
+            (renumbered ? Source with { SortKey=row.SortKey, Num=row.Num } : Source) != row ||
+            !Source.SameNativeSaleInputs(row) ||
             retainedPrice is not null&&!OwnsPendingNumericEdit(retainedField,retainedPrice)) return false;
         // Reuse the visual container, not the previous authoritative snapshot.
         var hadOrdinary=_ordinarySaleDisplay is not null;
+        var numberChanged=Source.Num!=row.Num;
         Source=row;
         _ordinarySaleDisplay=ordinarySale;
+        if (numberChanged)
+        {
+            OnPropertyChanged(nameof(Num));
+            OnPropertyChanged(nameof(DisplayNum));
+        }
         ClearPricePreview(retainedPrice,retainedField);
         ClearColorPreview();
         Name = row.Name;

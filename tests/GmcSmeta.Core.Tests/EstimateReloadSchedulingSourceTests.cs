@@ -22,7 +22,8 @@ public sealed class EstimateReloadSchedulingSourceTests
     public void Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher()
     {
         var grid = ReadApp("EstimateView.xaml.cs");
-        Assert.Contains("Reconcile(previousRows, est.Rows, allowReuse: true,\n                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est),\n                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request))", grid);
+        Assert.Contains("Reconcile(previousRows, est.Rows, allowReuse: true,\n                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est),\n                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request), insertedSlot:insertedSlot)", grid);
+        Assert.Contains("var insertedSlot = ConfirmedSectionSlot(est,previousRows.Count);",grid);
         var deferred=ReadApp("EstimateView.DeferredFinancialCell.cs");
         Assert.Contains("!ReferenceEquals(read.Estimate,document)",deferred);
         Assert.Contains("!ReferenceEquals(read.ScopedCursor,_scopedCursor)",deferred);

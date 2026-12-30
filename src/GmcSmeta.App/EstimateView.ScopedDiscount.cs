@@ -1888,6 +1888,7 @@ public partial class EstimateView
 
     private bool ScopedHistoryReady(bool undo, bool areaMenuNavigation = false)
     {
+        if (_blankBurst is { StartsWithSection:true }) return false;
         if (HasHistoryInput) return false;
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedCursor is not { IsPartial: false } cursor ||

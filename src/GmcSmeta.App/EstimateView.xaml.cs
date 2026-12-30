@@ -354,13 +354,15 @@ public partial class EstimateView : UserControl
         _draftDeleteConfirmedIds.Clear();
         // Full authoritative readback stays mandatory. Reuse only equal
         // source records, never infer a committed value from the editor.
+        if (_blankBurst is { StartsWithSection:true } sections) PublishSectionStep(sections,scopedInsert);
+        var insertedSlot = ConfirmedSectionSlot(est,previousRows.Count);
         List<EditableEstimateRow> nextRows;
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
         using (GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_document_row_reconcile"))
             nextRows = initialRows is not null && previousRows.Count == 0
                 ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, allowReuse: true,
                     ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est),
-                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request));
+                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request), insertedSlot:insertedSlot);
         if (initialProjection is not null && ReferenceEquals(initialProjection.Index.Rows, nextRows))
             _rowViewIndex = initialProjection.Index;
         else if (_rowViewIndex is { } index &&
@@ -377,7 +379,7 @@ public partial class EstimateView : UserControl
             _reloadGate.IsLatest(request) && !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
             ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor) &&
             (focusCursor is null || MeetsScopedEstimateReadFloor(focusCursor));
-        PrepareBlankPublication(scopedInsert);
+        if (_blankBurst is not { StartsWithSection:true }) PrepareBlankPublication(scopedInsert);
         using (StartupTrace.Measure("estimate_ui_projection"))
             if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback,
                 initialProjection: initialOwnerCurrent ? initialProjection : null)) return false;
@@ -1610,7 +1612,7 @@ public partial class EstimateView : UserControl
         Group("Системы");
         Add("Систему (П1, В3, К1…)", AddSection_Click, shortcut: "Ctrl+Shift+Insert", glyph: "Layers", scopedGuard: CanStartScopedSystemCreate);
         Add("Подраздел в систему («отм. +0,000», «1 этаж»)", AddSubsection_Click,
-            row?.IsVirtual != true, "Ctrl+Alt+Insert", "Indent", scopedGuard: CanStartScopedSubsectionCreate);
+            row?.IsVirtual != true || nonce is not null && row is { IsSystem:true, IsPendingInsert:true }, "Ctrl+Alt+Insert", "Indent", scopedGuard: CanStartScopedSubsectionCreate);
         Add("Копию системы («П2 как П1»)…", CopySection_Click,
             CopySourceSystem(row) is not null, glyph: "Copy", scopedGuard: () => CanStartScopedSystemCopy(row));
         Group("Готовые позиции");
@@ -1994,7 +1996,8 @@ public partial class EstimateView : UserControl
             if (deleteReadback || _deletePreview is not null || moving || bulk) _estimateMeasuredMinimums = null;
             bool attempted = false;
             var patched = !moving && !bulk &&
-                (EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, out attempted, allowSortKeyChange: deleteReadback) ||
+                (EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, out attempted, allowSortKeyChange: deleteReadback,
+                    confirmedInsert: ConfirmedSectionStep()) ||
                     !attempted && _deletePreview is not null && EstimateGridRowUpdates.TryRemove(EstimateGrid, visible, out attempted));
             // An interrupted delta is not a request for a full reset of a newer
             // source/editor. Defer the authoritative projection at its owner.

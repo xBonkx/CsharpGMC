@@ -1,5 +1,6 @@
 # Текущая работа S‑01
 
+- 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
 - 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN claims CLI/API CODE READY, 54/54 tests, [инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md); real host deployment/MCP и полный generated inventory ещё открыты.
 
 - 31.12 — [Параллельные TODO](docs/EXECUTION_TODO_20261128.md): PERF-060.01 (выбор при отказе), CTX-008.03 (повтор AddExtra), PERF-053.05 (raw clocks), PERF-007.02 (ненужный snapshot), PERF-050.05 (history batch) — интегрированная адресная проверка Core 104/104, App.Checks build 0 ошибок, WPF grid-unification exit0 (без SQL); native live приёмка отдельно.

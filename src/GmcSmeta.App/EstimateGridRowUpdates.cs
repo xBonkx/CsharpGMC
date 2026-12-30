@@ -56,7 +56,8 @@ internal static class EstimateGridRowUpdates
         TryReplace(grid, next, out _, allowSortKeyChange);
 
     internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next,
-        out bool attempted, bool allowSortKeyChange = false,bool allowSameGroupHeaders=false)
+        out bool attempted, bool allowSortKeyChange = false,bool allowSameGroupHeaders=false,
+        (EditableEstimateRow Draft, EditableEstimateRow Native)? confirmedInsert=null)
     {
         attempted = false;
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
@@ -74,7 +75,9 @@ internal static class EstimateGridRowUpdates
             var old = existing[i];
             var row = next[i];
             if (ReferenceEquals(old, row)) continue;
-            if (!SameIdentity(old, row, allowSortKeyChange) && !(allowSameGroupHeaders && SameGroupHeaderIdentity(old,row))) return false;
+            if (!(confirmedInsert is {} pair && ReferenceEquals(old,pair.Draft) && ReferenceEquals(row,pair.Native) &&
+                old.IsPendingInsert && !row.IsVirtual && old.IsSystem==row.IsSystem) &&
+                !SameIdentity(old, row, allowSortKeyChange) && !(allowSameGroupHeaders && SameGroupHeaderIdentity(old,row))) return false;
             changed ??= new List<int>();
             changed.Add(i);
             if (changed.Count > MaxReplacements) return false;

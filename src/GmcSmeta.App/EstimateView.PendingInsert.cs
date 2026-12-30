@@ -187,6 +187,8 @@ public partial class EstimateView
     private sealed record BlankRequest(Guid Operation,long? After,EditableEstimateRow Draft);
     private sealed class BlankBurst(int? fixedAnchor,int section,Func<bool> current)
     {
+        internal bool StartsWithSection => Entries.Count != 0 && Entries[0].Draft.IsSystem;
+        internal TaskCompletionSource? Prompt;
         internal readonly int? Anchor = fixedAnchor;
         internal readonly int Section = section;
         internal readonly Func<bool> Current = current;
@@ -200,6 +202,7 @@ public partial class EstimateView
     private BlankBurst? _blankBurst;
 
     private bool CanBufferBlank(EditableEstimateRow? target,BlankBurst b) =>
+        b.StartsWithSection ? CanExtendSection(b,target,false) :
         target is not null && b.Entries.Count < SqlWriteQueueMode.MaxPendingCommands && b.Current() &&
         !_estimateReadbackPublicationPending && ReferenceEquals(b.PaintDocument,_estimate) && !target.IsCollapsed &&
         EstimateGrid.Items.Contains(b.Entries[^1].Draft) &&
@@ -227,6 +230,11 @@ public partial class EstimateView
 
     private void BufferBlank(EditableEstimateRow target,BlankBurst b)
     {
+        if (b.StartsWithSection)
+        {
+            AppendSectionDraft(b,target,null);
+            return;
+        }
         if (EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible ||
             visible.FirstOrDefault(r => r.IsSystem && r.Source.SystemId == b.Section) is not { IsCollapsed:false } section) return;
         int? anchor = target.IsSystem ? null : target.Id;
@@ -236,6 +244,16 @@ public partial class EstimateView
         b.Entries.Add(new(Guid.NewGuid(),anchor,draft));
         _scopedInsertFocus = null; // intermediate readbacks must not start a name editor
         visible.Insert(index,draft);
+    }
+
+    private void FinishBlankBurst(BlankBurst burst)
+    {
+        if (!ReferenceEquals(burst,_blankBurst)) return;
+        _blankBurst=null;
+        if (burst.Entries.Count<=1 && !burst.StartsWithSection) return;
+        RemoveOwnedInsertDrafts(burst.Entries.Select(e=>e.Draft).ToArray());
+        if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
+        UpdateUndoButtons();
     }
 
     private void PrepareBlankPublication(EstimateLoad? loaded)
@@ -305,6 +323,12 @@ public partial class EstimateView
 
     private static void PaintBlankTail(BlankBurst b,int first,IList<EditableEstimateRow> rows)
     {
+        if (b.StartsWithSection)
+        {
+            foreach (var step in b.Entries.Skip(first))
+                if (!rows.Contains(step.Draft)) PaintSectionStep(b,step,rows);
+            return;
+        }
         if (first >= b.Entries.Count || !rows.Any(r=>r.IsSystem && !r.IsCollapsed && r.Source.SystemId==b.Section)) return;
         foreach (var e in b.Entries.Skip(first).ToArray())
         {

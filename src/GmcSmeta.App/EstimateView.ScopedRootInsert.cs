@@ -278,16 +278,7 @@ public partial class EstimateView
         {
             if (ownPreparation) _scopedBlankInsertPreparing=false;
             if (!visualSettled) settleVisual?.Invoke(PendingCellOutcome.Rejected);
-            if (burst is not null && ReferenceEquals(burst,_blankBurst))
-            {
-                _blankBurst = null;
-                if (burst.Entries.Count > 1)
-                {
-                    RemoveOwnedInsertDrafts(burst.Entries.Select(e=>e.Draft).ToArray());
-                    if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
-                    UpdateUndoButtons();
-                }
-            }
+            if (burst is not null) FinishBlankBurst(burst);
         }
     }
 

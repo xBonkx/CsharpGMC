@@ -18,13 +18,14 @@ internal static class RuntimeInputBurstChecks
     const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
     const double Budget=50;
     sealed record Edit(long Id,string Field,string? NativeField,string Text,double EnterMs,double NextMs,int Attempts,string Before,string Result);
-    internal static int Run()
+    internal static int Run(string? sectionScenario=null)
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         Application? app=null; MainWindow? window=null;
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
+            if (sectionScenario is not null) RuntimeSectionStepsChecks.RequireTarget();
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateParentJoinSelector();
@@ -610,7 +611,7 @@ internal static class RuntimeInputBurstChecks
             if(RuntimeComputedRestChecks.SetupRequested)return RuntimeComputedRestChecks.Setup(cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ESTIMATE_OPEN_WHOLE_EQUIVALENCE")=="1") return RuntimeEstimateOpeningProjectionEquivalenceChecks.Run(cs,lease.Nonce,document);
             bool paletteOpening=RuntimePaletteWorktablePlanChecks.OpeningRequested;
-            bool openingOnly=paletteOpening||Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
+            bool openingOnly=sectionScenario is not null||paletteOpening||Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             bool largeOrdinary=Environment.GetEnvironmentVariable("GMC_INPUT_LARGE_ORDINARY_BURST")=="1";
             if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
             // The real footer check owns its own UI preferences; never make
@@ -659,6 +660,7 @@ internal static class RuntimeInputBurstChecks
             Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || kpHeaderCostTabs || childStageRename || positionOrderWpf || documentCompare || standaloneDiscount || finalQaRateTransfer || finalQaEmptyTrash || finalQaKpArchive || finalQaArea || finalQaDel || finalQaSmrTransfer || finalQaPositionTransfer || finalQaSystemCopy || finalQaPositionFamilyDuplicate || finalQaCatalogOffers || finalQaTvinsWork || finalQaTvinsMissingWork || materialsSameQty || finalQaTvinsSupplier || twinFact || twinTransport || twinFormula || twinLocale || twinInvalid || twinHistoryPeer || finalQaMaterialsColor || finalQaMaterialsPlanClear || finalQaBlankInsert ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
+            if(sectionScenario is not null)return RuntimeSectionStepsChecks.Run(page,cs,document,sectionScenario);
             if(linkedTrace is not null)return RuntimePhysicalInputChecks.RunLinkedTrace(page,cs,lease.Nonce,linkedTrace);
             if(leafStage)return RuntimeLeafStageReadbackChecks.Run(page,cs,lease.Nonce,document);
             if(RuntimeInlineGroupedStageChecks.RunRequested)return RuntimeInlineGroupedStageChecks.Run(page,cs,lease.Nonce,document);

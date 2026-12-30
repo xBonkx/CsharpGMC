@@ -54,6 +54,8 @@ public partial class EstimateView
 
     private bool CanStartScopedSectionCreate(bool subsection)
     {
+        if (_blankBurst is { StartsWithSection:true } burst)
+            return subsection && CanExtendSection(burst,EstimateGrid.SelectedItem as EditableEstimateRow,true);
         if (_scopedSystemCreatePrompt || _estimate is not { } snapshot ||
             _scopedSystemCreateOriginal is not { } original || original.Identity != _scopedStructureIdentity ||
             original.Sections.Count >= SqlSectionOrderOriginal.MaxSections ||
@@ -69,6 +71,11 @@ public partial class EstimateView
 
     private async Task CreateScopedSystemAsync(bool subsection)
     {
+        if (subsection && _blankBurst is { StartsWithSection:true } active)
+        {
+            PromptDependentSection(active);
+            return;
+        }
         if (!CanStartScopedSectionCreate(subsection) || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { IsPartial: false } cursor || _scopedSystemCreateOriginal is not { } original ||
             CaptureScopedSystemSelection(EstimateGrid.SelectedItem as EditableEstimateRow) is not { } selection)
@@ -89,6 +96,7 @@ public partial class EstimateView
         long? anchor = selectedSource?.SystemId;
         var action = subsection ? "Создание подраздела" : "Создание системы";
         string? submittedName = null;
+        BlankBurst? burst = null;
         bool SameOwner() => ReferenceEquals(snapshot, _estimate) && _scopedSession == owner &&
             _scopedReadNonce == nonce && _sqlConnectionString == connection &&
             _scopedCursor?.IsCompletedContinuationOf(cursor) == true;
@@ -140,6 +148,15 @@ public partial class EstimateView
                     false,"",submittedName.Trim(),"",0,0,0,null,false,"") { SystemId = local, ParentSystemId = parent })
                     { IsPendingInsert = true, DisplayNum = "…" };
                 displayedDraft = draft;
+                bool VisitCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled && !_serverConflict &&
+                    _saveError is null && _scopedUnresolved is null && !_inlineStagesOn &&
+                    _scopedEstimateVisit == visit && ReferenceEquals(window, Window.GetWindow(this)) &&
+                    EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && CanShowPendingInsert &&
+                    _scopedSession == owner && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+                    _scopedCursor?.IsCompletedContinuationOf(cursor) == true && _scopedStructureIdentity == original.Identity &&
+                    _estimate?.Locked == false && EstimateWriteStateCurrent() && !HasActiveEstimateEdit();
+                burst = _blankBurst = new(null,local,VisitCurrent) { PaintDocument=snapshot };
+                burst.Entries.Add(new(command.Intent.OperationId,anchor,draft));
                 // Pin the original selection before the collection Add can
                 // synchronously move WPF's current item (especially an empty КП).
                 // This projection only runs after the exact FIFO admission.
@@ -172,15 +189,21 @@ public partial class EstimateView
                     EstimateGrid.ScrollIntoView(draft,NameColumn);
                 }, cellOutcome: outcome =>
                 {
-                    // A rejected heading can restore its original real anchor,
-                    // but only if the user was still on this exact local draft.
+                    // Only a selection still owned by this chain may return to its original anchor.
                     var source = EstimateGrid.ItemsSource;
                     bool RestoreOwner() => SameOwner() && visit == _scopedEstimateVisit &&
                         ReferenceEquals(window, Window.GetWindow(this)) && ReferenceEquals(source, EstimateGrid.ItemsSource) &&
                         ScopedInsertEditorMayFocus;
                     var restore = outcome != PendingCellOutcome.Confirmed && selection.Rows.Length == 1 && displayedDraft is { } draft &&
                         selected is not null && RestoreOwner() && EstimateGrid.SelectedItems.Count == 1 &&
-                        ReferenceEquals(EstimateGrid.SelectedItem,draft) && ReferenceEquals(EstimateGrid.CurrentCell.Item,draft);
+                        ReferenceEquals(EstimateGrid.SelectedItem,EstimateGrid.CurrentCell.Item) &&
+                        (ReferenceEquals(EstimateGrid.SelectedItem,draft) ||
+                            burst?.Entries.Any(e=>ReferenceEquals(e.Draft,EstimateGrid.SelectedItem))==true);
+                    if (outcome!=PendingCellOutcome.Confirmed && burst is not null)
+                    {
+                        burst.PaintDocument=null;
+                        RemoveOwnedInsertDrafts(burst.Entries.Skip(1).Select(e=>e.Draft).ToArray());
+                    }
                     if (outcome != PendingCellOutcome.Confirmed && _scopedInsertFocus?.Operation == command.Intent.OperationId)
                         _scopedInsertFocus = null;
                     display.Settle(outcome);
@@ -190,16 +213,22 @@ public partial class EstimateView
                         ReferenceEquals(EstimateGrid.SelectedItem,selected) && EstimateGrid.SelectedItems.Count == 1)
                         GridSelectionScope.RestoreCurrentCell(EstimateGrid,selected,selectedColumn);
                 });
+            if (burst is not null) await DrainSectionStepsAsync(burst,nonce,owner);
         }
         catch (Exception ex)
         {
-            if (submittedName is not null)
+            if (submittedName is not null && burst is null)
             {
                 _cellRecovery.RecordFailure(_cellRecovery.BeginContract(checked((int)original.Identity.ContractId),
                     SqlSectionCreateCommand.CreationField, submittedName, action), false, ex.Message);
                 ScheduleCellRecoveryReport();
             }
-            if (SameOwner()) SetStatus(ex.Message, true);
+            if (SameOwner() || burst?.Current() == true) SetStatus(ex.Message, true);
+        }
+        finally
+        {
+            if (burst is not null && ReferenceEquals(burst,_blankBurst))
+                FinishSectionSteps(burst);
         }
     }
 
@@ -219,8 +248,15 @@ public partial class EstimateView
             !proof.Matches(loaded.Estimate, pending.Receipt, pending.Command.Intent.OperationId) ||
             pending.Command.Intent.ClientSessionId != _scopedSession ||
             command.FixtureNonce != _scopedReadNonce || loaded.ScopedCursor?.ProtocolEpoch != command.Intent.ProtocolEpoch ||
-            loaded.Estimate?.ContractId != _contractId || !pending.HistoryOwnerCurrent ||
-            !TakeScopedInsertFocus(pending.Command.Intent.OperationId))
+            loaded.Estimate?.ContractId != _contractId || !pending.HistoryOwnerCurrent)
+            return false;
+        if (_blankBurst is { StartsWithSection:true } b && b.Entries[b.Active].Operation == pending.Command.Intent.OperationId)
+            b.JustRead = (b.Entries[b.Active].Draft.Id,proof.Id);
+        // Returning to the original anchor after selecting a draft is a new choice.
+        if (!TakeScopedInsertFocus(pending.Command.Intent.OperationId) ||
+            _blankBurst is { StartsWithSection:true } active &&
+            (!ReferenceEquals(EstimateGrid.SelectedItem,active.Entries[active.Active].Draft) ||
+             !ReferenceEquals(EstimateGrid.CurrentCell.Column,NameColumn)))
             return false;
         _focusSystemAfterReload = (int)proof.Id;
         _focusAfterReload = null;
