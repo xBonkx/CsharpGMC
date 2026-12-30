@@ -43,7 +43,10 @@ public static class Navigation
             if (obj.Archived && mode != NavigationMode.Archive) continue;
             var all = byObject[obj.Id];
             var visible = VisibleDocuments(obj, all, mode).ToList();
+            // Moving the last application must not hide an otherwise empty
+            // active legal card. Keep its actual Contracts owner accessible.
             if (visible.Count == 0 && !(mode == obj.EmptyMode && !all.Any() && !obj.Archived) &&
+                !(mode == NavigationMode.Contracts && obj.HasActiveLegalCard && !obj.Archived) &&
                 !(mode == NavigationMode.Archive && obj.Archived)) continue;
             if (unmatched is not null && !NavigationSearchIndex.Matches(words, unmatched, obj.Name,
                 visible, static d => d.NavigationTip)) continue;

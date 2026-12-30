@@ -11,6 +11,8 @@ public sealed record ObjectRow(int Id, string Name, string Customer, string Addr
     public string CreatedAt { get; init; } = "";
     public string Folder { get; init; } = "";
     public NavigationMode EmptyMode { get; init; } = NavigationMode.Kp;
+    // Visibility only, never permission to edit or assume an agreement ID.
+    internal bool HasActiveLegalCard { get; init; }
     internal bool EmptyModeOriginalKnown { get; init; }
     internal string? EmptyModeOriginal { get; init; }
 }
@@ -108,7 +110,8 @@ public static class Workspace
 
     public static List<ObjectRow> Objects(DbConnection conn) => ReadObjects(conn, null);
 
-    private static string ObjectQuery(int? objectId, bool sqlServer = false, bool nativeEmptyMode = false)
+    private static string ObjectQuery(int? objectId, bool sqlServer = false, bool nativeEmptyMode = false,
+        bool legalOwner = false)
     {
         const string key="N'gmc_empty_object_mode:' + CONVERT(nvarchar(32),objects.id)";
         return "SELECT id, name, customer, address, archived, archived_on, created_at, folder" +
@@ -117,6 +120,10 @@ public static class Workspace
                 "AND DATALENGTH(em.mode_key)=DATALENGTH("+key+") AND DATALENGTH(em.mode_value)<=2000000) THEN 1 ELSE 0 END),"+
                 "CASE WHEN DATALENGTH(em.mode_value)<=2000000 THEN em.mode_value END" :
                 sqlServer ? ",(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]="+key+")" : "") +
+            // Only the already-admitted native scoped legal schema projects this bit.
+            // One EXISTS in the existing object batch, no card/member materialization.
+            (sqlServer && nativeEmptyMode && legalOwner ?
+                ",CONVERT(bit,CASE WHEN objects.archived=0 AND EXISTS(SELECT 1 FROM dbo.agreements a WHERE a.object_id=objects.id AND a.archived=0) THEN 1 ELSE 0 END)" : "") +
             " FROM objects " + (nativeEmptyMode ?
                 "OUTER APPLY (SELECT m.[key] AS mode_key,m.[value] AS mode_value FROM dbo.meta m WHERE m.[key]="+key+") em " : "") +
             (objectId.HasValue ? "WHERE id=@object " : "") + "ORDER BY archived, name";
@@ -147,7 +154,8 @@ public static class Workspace
                 Str(r, 5)) { CreatedAt = Str(r, 6), Folder = Str(r, 7),
                     EmptyMode = r.FieldCount > 8 && Str(r, 8) == "contracts" ? NavigationMode.Contracts : NavigationMode.Kp,
                     EmptyModeOriginalKnown = r.FieldCount > 10 && r.GetBoolean(9),
-                    EmptyModeOriginal = r.FieldCount > 10 && r.GetBoolean(9) && !r.IsDBNull(10) ? r.GetString(10) : null });
+                    EmptyModeOriginal = r.FieldCount > 10 && r.GetBoolean(9) && !r.IsDBNull(10) ? r.GetString(10) : null,
+                    HasActiveLegalCard = r.FieldCount > 11 && r.GetBoolean(11) });
         }
         token.ThrowIfCancellationRequested();
         return list;
@@ -438,9 +446,10 @@ public static class Workspace
         var includeFull = objectId.HasValue && contractId.HasValue && fullId is > 0 && fullId != contractId;
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = ObjectQuery(objectId, sqlServer: true, nativeEmptyMode: tx?.IsolationLevel==System.Data.IsolationLevel.Snapshot) + ";" +
-            DocumentQuery(objectId, contractId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
-                SqlServerAgreements.Enabled(conn, tx, token), sqlServer: true, includeFull: includeFull);
+        var legal = tx is null ? LegalMetadataEnabled(conn, token) : SqlServerAgreements.Enabled(conn, tx, token);
+        cmd.CommandText = ObjectQuery(objectId, sqlServer: true,
+            nativeEmptyMode: tx?.IsolationLevel == System.Data.IsolationLevel.Snapshot, legalOwner: legal) + ";" +
+            DocumentQuery(objectId, contractId, legal: legal, sqlServer: true, includeFull: includeFull);
         if (objectId is int id) AddObjectParameter(cmd, id);
         if (contractId is int selected)
             cmd.Parameters.Add("@contract", System.Data.SqlDbType.Int).Value = selected;
