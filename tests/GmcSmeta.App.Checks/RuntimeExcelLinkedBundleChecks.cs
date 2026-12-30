@@ -17,8 +17,8 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimeExcelQuantityReviewChecks
 {
-    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012b",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230B",BundleServer="WIN-03810OJ4GLM";
-    private static readonly Guid BundleGuid=Guid.Parse("D1F88A42-28F9-4E2E-A1C5-AB4909EC1917");
+    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012c",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230C",BundleServer="WIN-03810OJ4GLM";
+    private static readonly Guid BundleGuid=Guid.Parse("B1DF8E2C-66A3-4992-9756-5E1004B83D28");
     private const string BundleSha="F9DDED29FE82B957D9F4B3A9C196EB019086CE0C841F37B7D0332DC249C5073B",BundleObject="S01 QA965 Linked Bundle 3012A",BundleFile="linked-annex-ds-965.xlsx";
     private const string BundleDate="30.12.2026",BundleAgreement="QA965-3012",BundleConfirmation="\u0421\u043e\u0437\u0434\u0430\u043d\u0438\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u0430 \u0438 \u0434\u043e\u0433\u043e\u0432\u043e\u0440\u0430";
     private static readonly string[] BundleSheets=["ANNEX-A","ANNEX-B","DOP-A","DOP-B"],BundleKinds=["main","main","dop","dop"],BundleNumbers=[BundleAgreement,BundleAgreement,"QA965-D1","QA965-D2"];
@@ -216,6 +216,22 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 int stage=0;Exception? failure=null;ExcelImportPreviewWindow? preview=null;var reported=new HashSet<string>();
                 var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
                 bool Summary(string text)=>text.Contains(BundleObject,StringComparison.Ordinal)&&text.Contains(BundleAgreement,StringComparison.Ordinal)&&text.Contains("\u041f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0439 \u2014 2, \u0414\u0421 \u2014 2",StringComparison.Ordinal)&&text.Contains("\u043b\u0438\u0441\u0442 \u00abANNEX-B\u00bb",StringComparison.Ordinal);
+                // A preview Confirm opens a nested modal synchronously. Posting
+                // the real WPF button invocation lets this timer return before
+                // the dialog opens, as in the actual legal-transfer QA driver.
+                void InvokePreview(Button action)
+                {
+                    Need(action.IsEnabled&&action.IsVisible,"unavailable actual preview button");
+                    var invoke=new ButtonAutomationPeer(action).GetPattern(PatternInterface.Invoke) as IInvokeProvider;
+                    Need(invoke is not null,"actual preview button invocation unavailable");invoke!.Invoke();
+                }
+                bool OwnedQuestionClosed()=>preview is not null&&preview.IsEnabled&&
+                    !Application.Current.Windows.OfType<Window>().Any(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,preview));
+                void CheckOwnedQuestion()
+                {
+                    var owned=Application.Current.Windows.OfType<Window>().Where(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,preview)).ToArray();
+                    Need(owned.Length<=1&&owned.All(w=>w.Title==BundleConfirmation),"unexpected actual preview modal: "+string.Join(";",owned.Select(w=>w.Title)));
+                }
                 timer.Tick+=(_,_)=>
                 {
                     try
@@ -232,22 +248,30 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                             Need(baseDocs.Items.Count==2&&baseDocs.SelectedIndex==-1&&!confirm.IsEnabled,"linked import silently selected a base or enabled before explicit base");
                             var second=baseDocs.Items.Cast<object>().Single(x=>Member(x,"Row") is ExcelImportPreviewWindow.PreviewRow {Sheet:"ANNEX-B"});baseDocs.SelectedItem=second;
                             var choices=preview.Choices.ToArray();Need(confirm.IsEnabled&&choices.Select(c=>c.Block.Sheet).SequenceEqual(BundleOrderedSheets)&&SqlExcelCreateCommand.IsFirstMain(choices,actualBasis.CompanyId)&&choices.Count(c=>c.UseFirstImportedMain)==2,"actual second application base and DOP choices not exact");
-                            if(!submit){stage=6;Click(Visuals<Button>(preview).Single(b=>b.IsCancel));return;}
-                            stage=2;phase="actual linked bundle default No";Click(confirm);return;
+                            if(!submit){stage=6;InvokePreview(Visuals<Button>(preview).Single(b=>b.IsCancel));return;}
+                            Console.WriteLine($"R44.965 actual explicit second MAIN, preview confirm via UIA, current_cell={Field<DataGrid>(preview,"_table").CurrentCell.IsValid}");
+                            stage=2;phase="actual linked bundle default No";InvokePreview(confirm);return;
                         }
-                        if(stage==2&&preview is not null&&ApproveText(thread,preview,BundleConfirmation,Summary,approve:false)){stage=3;return;}
+                        if(stage==2&&preview is not null)
+                        {
+                            CheckOwnedQuestion();
+                            if(ApproveText(thread,preview,BundleConfirmation,Summary,approve:false)){stage=3;Console.WriteLine("R44.965 actual exact owned default No selected");}
+                            return;
+                        }
                         if(stage==3&&preview is {IsVisible:true})
                         {
-                            var confirm=Field<Button>(preview,"_confirm");if(!confirm.IsEnabled||!confirm.IsVisible)return;
+                            var confirm=Field<Button>(preview,"_confirm");if(!OwnedQuestionClosed()||!confirm.IsEnabled||!confirm.IsVisible)return;
                             Need(JournalCount(cs,nonce)==0&&preview.Choices.Select(c=>c.Block.Sheet).SequenceEqual(BundleOrderedSheets),"No changed native journal or chosen base");
-                            stage=4;phase="actual compound Yes";Click(confirm);return;
+                            Console.WriteLine("R44.965_NO_PASS actual question closed and J0 unchanged, explicit base retained");
+                            stage=4;phase="actual compound Yes";InvokePreview(confirm);return;
                         }
+                        if(stage==4&&preview is not null)CheckOwnedQuestion();
                         if(stage==4&&preview is not null&&ApproveText(thread,preview,BundleConfirmation,Summary,()=>
                         {
                             Need(JournalCount(cs,nonce)==0&&preview.ObjectId is null&&preview.NewObjectName==BundleObject,"compound submit not exact J0");
                             submittedBasis=Field<SqlExcelCreateCommand.Basis>(preview,"_ownedBasis").ForNewObject();submittedChoices=preview.Choices.ToArray();
                             Need(SqlExcelCreateCommand.IsFirstMain(submittedChoices,submittedBasis.CompanyId)&&submittedChoices.Select(c=>c.Block.Sheet).SequenceEqual(BundleOrderedSheets),"actual compound Yes changed frozen base");
-                        })) {stage=5;phase="compound native receipt and publication";return;}
+                        })) {stage=5;phase="compound native receipt and publication";Console.WriteLine("R44.965 actual exact owned Yes selected once");return;}
                     }
                     catch(Exception ex){failure=ex;timer.Stop();Console.Error.WriteLine("R44.965 modal stage="+stage+" "+ex);Console.Error.Flush();Environment.Exit(1);}
                 };
