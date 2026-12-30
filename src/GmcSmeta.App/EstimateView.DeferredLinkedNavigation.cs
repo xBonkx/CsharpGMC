@@ -76,6 +76,18 @@ public partial class EstimateView
         _deferredLinkedNavigation is {} nav&&ReferenceEquals(nav.Origin,tail)&&nav.SourceVisit==tail.Visit&&
         DeferredLinkedNavigationCurrent(tail.Burst);
 
+    // The local anchor literal is not yet a native ticket while its
+    // dispatcher Background preparation owns the visible parent visit.
+    // Moving before that transfer would invalidate the writer itself.
+    private bool DeferredLinkedAnchorTicketCurrent(DeferredFinancialTail origin,ScopedCellBurst burst)=>
+        origin.Reservation is {} head&&burst.LinkedQuantities is {} series&&
+        burst.Accepted is [var prior]&&prior.Id==head.Offer.PriorRoot&&prior.Field=="qty"&&
+        !prior.Completion.IsCompleted&&prior.ConfirmedReceipt is null&&
+        prior.Command.Adapter is SqlEstimateIdentityCommand {IsLinkedRestCopyQuantity:true} writer&&
+        ReferenceEquals(prior.Command.Intent,writer.Intent)&&_scopedEstimateIdentity is {} identity&&
+        series.MatchesForwardCommand(writer,identity,prior.Id)&&
+        ScopedQueueIntentCurrent(prior.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch);
+
     // This first handoff is before the initial own quantity ACK, to one
     // already prepared sibling at the same completed native cursor. No cold
     // reader, active editor, foreign owner or unknown receipt is transferred.
@@ -84,7 +96,11 @@ public partial class EstimateView
         _deferredLinkedNavigation is null&&_financialRootPassive is null&&_financialRootPassiveCover is null&&
         _deferredFinancialReadback is null&&_deferredFinancialDrain is null&&
         _scopedCellBurst is {Running:true,LinkedQuantities:{},DeferredFinancial:{} origin} burst&&
-        !origin.FixedRootOnly&&origin.Ordered().All(e=>e.Quantity is null)&&ReferenceEquals(origin.Burst,burst)&&
+        !origin.FixedRootOnly&&ReferenceEquals(origin.Burst,burst)&&
+        DeferredLinkedAnchorTicketCurrent(origin,burst)&&
+        origin.Ordered().All(e=>e.Quantity is null||ReferenceEquals(e.Basis,origin.Basis)&&ReferenceEquals(e.Burst,burst)&&
+            e.Session==origin.Session&&e.Visit==origin.Visit&&ReferenceEquals(e.Items,origin.Items)&&
+            e.PriceToken is {} token&&e.Row.OwnsPendingNumericEdit(e.Field,token))&&
         origin.Visit==_scopedEstimateVisit&&ReferenceEquals(origin.Items,EstimateGrid.ItemsSource)&&
         origin.Session==_scopedSession&&ScopedCellBurstCurrent(burst)&&_scopedConfirmedReadback is null&&
         !_refreshing&&_reloadCancellation is null&&!_estimateReadbackPublicationPending&&

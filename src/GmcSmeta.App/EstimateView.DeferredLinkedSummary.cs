@@ -151,7 +151,7 @@ public partial class EstimateView
         nav.Cost=cost;nav.Summary=new(data,baseline,CaptureSummaryProjectionOptions(),client.Basis,seed,_summaryMissingIndex,rows,cursor,seen,
             _summaryFeedVisit,_summaryLoadVersion,_summaryTransportFilterVersion,_summaryViewRestoreGeneration);
         nav.Active=true;
-        foreach(var change in new[]{qty}.Concat(nav.Origin.Ordered().Select(t=>t.Reservation.Change)))
+        foreach(var change in new[]{qty}.Concat(nav.Origin.Ordered().Select(t=>t.Change)))
         {
             if(PrepareDeferredSummaryStep(nav,change) is not {} step||!PaintDeferredSummaryStep(nav,step))
             {StartupTrace.Mark("deferred_linked_summary_no_exact_step_"+change.Target.Field);SealDeferredLinkedSummary(nav);return;}

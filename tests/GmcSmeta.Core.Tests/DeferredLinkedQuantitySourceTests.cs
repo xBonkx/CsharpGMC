@@ -26,7 +26,18 @@ public sealed class DeferredLinkedQuantitySourceTests
         Assert.DoesNotContain("new ContractCellSaveQueue",qty);
         Assert.DoesNotContain("SqlFinancialGraphCommand.CreateCells",qty);
         Assert.DoesNotContain("ExecutePrepared",qty);
-        Assert.Contains("!origin.FixedRootOnly&&origin.Ordered().All(e=>e.Quantity is null)",Source("EstimateView.DeferredLinkedNavigation.cs"));
+        var navigation=Source("EstimateView.DeferredLinkedNavigation.cs");
+        Assert.DoesNotContain("origin.Ordered().All(e=>e.Quantity is null)",navigation);
+        Assert.Contains("e.Session==origin.Session&&e.Visit==origin.Visit&&ReferenceEquals(e.Items,origin.Items)",navigation);
+        Assert.Contains("DeferredLinkedAnchorTicketCurrent(origin,burst)&&",navigation);
+        Assert.Contains("burst.Accepted is [var prior]&&prior.Id==head.Offer.PriorRoot&&prior.Field==\"qty\"",navigation);
+        Assert.Contains("!prior.Completion.IsCompleted&&prior.ConfirmedReceipt is null",navigation);
+        Assert.Contains("series.MatchesForwardCommand(writer,identity,prior.Id)",navigation);
+        Assert.Contains("ScopedQueueIntentCurrent(prior.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch)",navigation);
+        Assert.Contains("e.PriceToken is {} token&&e.Row.OwnsPendingNumericEdit(e.Field,token)",navigation);
+        Assert.Contains("nav.Origin.Ordered().Select(t=>t.Change)",navigation);
+        Assert.Contains("nav.Origin.Ordered().Select(t=>t.Change)",Source("EstimateView.DeferredLinkedSummary.cs"));
+        Assert.Contains("if(_deferredLinkedNavigation is not null||_deferredFinancialReadback is not null||_deferredFinancialDrain is not null||",qty);
     }
 
     [Fact]
