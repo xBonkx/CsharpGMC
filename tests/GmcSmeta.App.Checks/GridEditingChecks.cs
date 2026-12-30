@@ -20,6 +20,7 @@ internal static class GridEditingChecks
         RunSupplierPromptAndLateNames();
         RunProcurementOrderSupplierList();
         RunProcurementOrderSupplierPickerModes();
+        RunProcurementExtraCostIntent();
         RunProcurementMovementVisibleDate();
         Console.WriteLine("PASS supplier completion checks");
     }
@@ -138,6 +139,98 @@ internal static class GridEditingChecks
             TableColumnMenu.TestProfileDirectory=priorProfile;
             if(System.IO.Directory.Exists(profile))System.IO.Directory.Delete(profile,recursive:true);
         }
+    }
+
+    private static void RunProcurementExtraCostIntent()
+    {
+        const string Save = "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c";
+        const string Cancel = "\u041e\u0442\u043c\u0435\u043d\u0430";
+        const string WarningTitle = "\u0414\u043e\u043a\u0443\u043f\u043b\u0435\u043d\u043d\u043e\u0435";
+        const string WarningText = "\u0417\u0430\u043a\u0443\u043f\u043e\u0447\u043d\u0430\u044f \u0446\u0435\u043d\u0430 \u0434\u043e\u043b\u0436\u043d\u0430 \u0431\u044b\u0442\u044c \u043d\u0435\u043e\u0442\u0440\u0438\u0446\u0430\u0442\u0435\u043b\u044c\u043d\u043e\u0439.";
+        var owner = new Window {Title="Detached extra purchase cost intent", Width=300, Height=180, ShowInTaskbar=false};
+        try
+        {
+            owner.Show();
+            foreach(var (editing,cost,expected,expectedCost) in new (bool Editing,string Cost,bool Accepted,decimal? ExpectedCost)[]
+                { (true,"1000000001",true,null), (true,"-1",true,null), (false,"-1",false,null),
+                  (false,"1000000001",false,null), (false,"17.25",true,17.25m) })
+            {
+                var item = editing ? new ProcurementPreviewRow {PositionId=1, Name="Original", BuyName="Original", Unit="pc",
+                    Qty="1", QuantityValue=1m, CostPrice=cost, OutOfKp=true} : null;
+                var dialog = new ProcurementExtraDialog(item) {Owner=owner,ShowInTaskbar=false};
+                TextBox Field(string name) => (TextBox)typeof(ProcurementExtraDialog)
+                    .GetField(name,System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.GetValue(dialog)!;
+                var price = Field("_cost");
+                string phase = "show "+editing+" "+cost, warningText = "";
+                Exception? failure = null;
+                bool warned = false;
+                var warningTimer = new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+                warningTimer.Tick += (_,_) =>
+                {
+                    var warning = Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsVisible&&ReferenceEquals(w.Owner,dialog));
+                    if(warning is null)return;
+                    warningText=string.Join(" | ",Descendants<TextBlock>(warning).Select(t=>t.Text));
+                    phase="owned warning "+warning.Title+": "+warningText;
+                    try
+                    {
+                        Require(!warned&&warning.Title==WarningTitle&&Descendants<TextBlock>(warning).Any(t=>t.Text==WarningText),
+                            "Unexpected extra purchase warning: "+warningText);
+                        warned=true;
+                        Descendants<Button>(warning).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    catch(Exception ex){failure=ex;warning.DialogResult=false;}
+                };
+                dialog.Loaded+=(_,_)=>dialog.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
+                {
+                    try
+                    {
+                        phase="edit visible fields";
+                        Require(price.IsEnabled!=editing,"Price editor must only be available on create.");
+                        Field("_name").Text="Extra edited";
+                        Field("_unit").Text="pc";
+                        Field("_quantity").Text="2.123456";
+                        if(editing)Require(price.Text==cost,"Original disabled price was not shown.");
+                        else price.Text=cost;
+                        var save=Descendants<Button>(dialog).Single(b=>Equals(b.Content,Save));
+                        phase="save "+editing+" "+cost;
+                        warningTimer.Start();
+                        try{save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+                        finally{warningTimer.Stop();}
+                        if(failure is not null)throw new InvalidOperationException("Warning mismatch: "+warningText,failure);
+                        if(expected)
+                            Require(!dialog.IsVisible&&dialog.DialogResult==true&&!warned,"Expected acceptance: "+warningText);
+                        else
+                        {
+                            Require(dialog.IsVisible&&dialog.DialogResult!=true&&warned&&dialog.Quantity==0m&&dialog.PurchaseCost is null,
+                                "Invalid create price returned purchase intent or closed prematurely.");
+                            var cancel=Descendants<Button>(dialog).Single(b=>Equals(b.Content,Cancel));
+                            Require(cancel.IsCancel,"Actual extra purchase Cancel is not a WPF cancel action.");
+                            var peer=new System.Windows.Automation.Peers.ButtonAutomationPeer(cancel);
+                            var invoke=peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                                as System.Windows.Automation.Provider.IInvokeProvider;
+                            Require(invoke is not null,"Actual Cancel lacks invoke provider.");
+                            phase="cancel after rejection";
+                            invoke!.Invoke();
+                        }
+                    }
+                    catch(Exception ex){failure=ex;phase="failed "+phase; if(dialog.IsVisible)dialog.DialogResult=false;}
+                }));
+                using var watchdog=new System.Threading.Timer(_=>
+                {
+                    Console.Error.WriteLine("Detached extra purchase cost modal timed out at "+phase+"; no external prompt touched.");
+                    Environment.Exit(1);
+                },null,TimeSpan.FromSeconds(15),Timeout.InfiniteTimeSpan);
+                var result=dialog.ShowDialog();
+                if(failure is not null)throw new InvalidOperationException("Extra purchase cost fixture failed at "+phase,failure);
+                if(expected)
+                    Require(result==true&&dialog.PositionName=="Extra edited"&&dialog.Unit=="pc"&&dialog.Quantity==2.123456m&&
+                        dialog.PurchaseCost==expectedCost&&!warned,"Extra purchase accepted result lost precise fields or returned unsolicited cost.");
+                else
+                    Require(result!=true&&warned&&dialog.Quantity==0m&&dialog.PurchaseCost is null,"Cancel returned an invalid create intent.");
+            }
+            Console.WriteLine("PASS actual extra purchase cost intent: two disabled edit prices do not block exact unrelated fields, invalid create rejected/Cancel, valid cost preserved (no SQL).");
+        }
+        finally {owner.Close();}
     }
 
     private static void RunProcurementOrderSupplierPickerModes()

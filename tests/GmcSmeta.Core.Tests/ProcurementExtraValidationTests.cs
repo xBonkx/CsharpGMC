@@ -30,6 +30,25 @@ public sealed class ProcurementExtraValidationTests
     }
 
     [Fact]
+    public void CreateOnlyCostValidationDoesNotBlockIndependentExtraEdit()
+    {
+        Assert.Null(SqlServerProcurement.ValidateExtra("Extra", "pc", 2.123456m));
+        Assert.NotNull(SqlServerProcurement.ValidateExtra("Extra", "pc", 2.123456m, -1m));
+        Assert.NotNull(SqlServerProcurement.ValidateExtra("Extra", "pc", 2.123456m, 1_000_000_001m));
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App","ProcurementExtraDialog.cs"))) root = root.Parent;
+        var app = Path.Combine(root!.FullName,"src","GmcSmeta.App");
+        var dialog = File.ReadAllText(Path.Combine(app,"ProcurementExtraDialog.cs"));
+        Assert.Contains("_editing = item is not null;",dialog);
+        Assert.Contains("if (!_editing && !string.IsNullOrWhiteSpace(_cost.Text))",dialog);
+        Assert.Contains("SqlServerProcurement.ValidateExtra(PositionName, Unit, qty, cost)",dialog);
+        var consumers = File.ReadAllText(Path.Combine(app,"ProcurementPane.Extras.cs"));
+        var edit = consumers[consumers.IndexOf("var dialog = new ProcurementExtraDialog(row)",StringComparison.Ordinal)..];
+        Assert.DoesNotContain("PurchaseCost",edit);
+        Assert.Contains("dialog.PositionName, dialog.Unit, dialog.Quantity",edit);
+    }
+
+    [Fact]
     public void OversizedNamesAndUnitsAreRejectedBeforeSql()
     {
         Assert.NotNull(SqlServerProcurement.ValidateExtra(new string('А', 256), "шт", 1m));

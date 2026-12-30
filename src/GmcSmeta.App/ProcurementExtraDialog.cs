@@ -12,6 +12,7 @@ public sealed class ProcurementExtraDialog : Window
     private readonly TextBox _unit;
     private readonly TextBox _quantity;
     private readonly TextBox _cost;
+    private readonly bool _editing;
 
     public string PositionName => _name.Text.Trim();
     public string Unit => _unit.Text.Trim();
@@ -20,6 +21,7 @@ public sealed class ProcurementExtraDialog : Window
 
     public ProcurementExtraDialog(ProcurementPreviewRow? item = null, string? originalPositionName = null)
     {
+        _editing = item is not null;
         Title = item is null ? "Добавить докупленное (вне КП)" :
             "Редактировать дополнительную закупку";
         Width = 540;
@@ -63,7 +65,7 @@ public sealed class ProcurementExtraDialog : Window
         pane.Children.Add(row);
         _cost = Field(pane, "Фактическая цена закупки (можно пусто)", item?.CostPrice ?? "");
         _cost.TextAlignment = TextAlignment.Right;
-        if (item is not null)
+        if (_editing)
         {
             _cost.IsEnabled = false;
             _cost.ToolTip = "Закупочная цена редактируется непосредственно в таблице.";
@@ -99,7 +101,8 @@ public sealed class ProcurementExtraDialog : Window
             return;
         }
         decimal? cost = null;
-        if (!string.IsNullOrWhiteSpace(_cost.Text))
+        // Editing never sends a purchase-cost intent; the displayed price is read-only.
+        if (!_editing && !string.IsNullOrWhiteSpace(_cost.Text))
         {
             if (!Parse(_cost.Text, out var parsed))
             {
