@@ -347,6 +347,11 @@ public partial class EstimateView
         // expectations, including extra_json, the opposite text field, roles
         // and owner. Preserve every one, substituting only our own after value.
         var position=command.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.Position).ToArray();
+        if(text.IsLinkedRetainedCatalogText)
+        {
+            if(!text.MatchesLinkedRetainedCatalogIntent(original)||!text.MatchesLinkedRetainedCatalogArtifact(receipt))return false;
+            position=position.Where(e=>e.Target.Field is not ("estimate_linked_retained_catalog" or "estimate_linked_retained_pair")).ToArray();
+        }
         if(position.Any(e=>e.Target.Id!=target.Id)) return false;
         var expected=position.ToDictionary(e=>e.Target.Field,e=>e.Expected,StringComparer.Ordinal);
         var terminal=new (string Field,SqlWriteValue Value)[]

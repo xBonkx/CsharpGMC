@@ -129,6 +129,7 @@ public partial class EstimateView
         internal SqlEstimateIdentityCommand.LinkedQuantitySeries? LinkedQuantities;
         internal DeferredFinancialTail? DeferredFinancial;
         internal DeferredLinkedNoteTail? DeferredLinkedNote;
+        internal DeferredLinkedLabelTail? DeferredLinkedLabel;
         internal ReverseNoteQtyTail? ReverseNoteQty;
         internal DeferredLinkedNoteTransfer? DeferredLinkedNoteTransfer;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
@@ -2272,6 +2273,8 @@ public partial class EstimateView
             if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
                 RejectDeferredFinancialTail(burst,"Предыдущая правка не подтверждена; отложенная цена не отправлена.");
             if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
+                RejectDeferredLinkedLabelTail(burst,"Deferred spelling not sent after preceding quantity failure.");
+            if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
                 RejectReverseNoteQtyTail(burst,"Deferred quantity not sent after preceding note failure.");
             if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
                 RejectDeferredLinkedNoteTail(burst,"Deferred note not sent after preceding quantity failure.");
@@ -3069,6 +3072,8 @@ public partial class EstimateView
     {
         if(DeferredLinkedNotePending||_scopedCellBurst?.DeferredLinkedNoteTransfer is not null)return false;
         if(ReverseNoteQtyPending)return false;
+        if(DeferredLinkedLabelPending)return false;
+        if(field is ("name" or "unit")&&DeferredLinkedLabelEditorReady(row,field))return true;
         if(field=="qty"&&ReverseNoteQtyEditorReady(row))return true;
         if(field=="note"&&DeferredLinkedNoteEditorReady(row))return true;
         if (DeferredFinancialPending) return field=="qty"?DeferredLinkedQuantityEditorReady(row):field is ("price" or "purchase_price")&&DeferredFinancialEditorReady(row,out _,field);
@@ -3261,6 +3266,8 @@ public partial class EstimateView
         if(StartupTrace.LiveInputEnabled && row.IsGroup && field is ("price" or "purchase_price" or "work_price"))
             StartupTrace.LiveMark("live_ui_estimate_group_member_count_"+row.GroupMemberIds.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (!CanEditScopedCell(row, field,_scopedFormulaEdit?.GroupFifo) || _scopedReadNonce is not { } nonce) return false;
+        if(field is ("name" or "unit")&&DeferredLinkedLabelEditorReady(row,field))
+            return ReserveDeferredLinkedLabel(row,field,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()==true);
         if(field=="qty"&&ReverseNoteQtyEditorReady(row))
             return ReserveReverseNoteQty(row,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted);
         if(field=="note"&&_scopedCellBurst?.LinkedQuantities is not null)
@@ -3530,7 +3537,7 @@ public partial class EstimateView
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
         Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         CellEditRecoveryLedger.Attempt? preparedRecovery=null,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,
-        DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null)
+        DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null,DeferredLinkedLabelHandoff? linkedLabelDispatch=null)
     {
         var outcomePublished = false;
         void PublishOutcome(PendingCellOutcome outcome)
@@ -3542,7 +3549,7 @@ public partial class EstimateView
         {
             await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids,
                 ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome,
-                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery,deferredOwner:deferredOwner,deferredQuantityOwner:deferredQuantityOwner,linkedWorkDispatch:linkedWorkDispatch);
+                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery,deferredOwner:deferredOwner,deferredQuantityOwner:deferredQuantityOwner,linkedWorkDispatch:linkedWorkDispatch,linkedLabelDispatch:linkedLabelDispatch);
         }
         catch (Exception ex)
         {

@@ -2602,6 +2602,7 @@ public partial class EstimateView : UserControl
                 StageDeferredFinancialReadback(loaded,scopedContinuation,request);
                 StageDeferredLinkedNoteReadback(loaded,scopedContinuation,request);
                 StageReverseNoteQtyReadback(loaded,scopedContinuation,request);
+                StageDeferredLinkedLabelReadback(loaded,scopedContinuation,request);
                 if (loaded.ScopedCursor is not null)
                 {
                     if (!scopedContinuation)
@@ -2764,6 +2765,7 @@ public partial class EstimateView : UserControl
                 MarkDeferredFinancialPublished(loaded,request);
                 MarkDeferredLinkedNotePublished(loaded,request);
                 MarkReverseNoteQtyPublished(loaded,request);
+                MarkDeferredLinkedLabelPublished(loaded,request);
                 CompleteInitialEstimateViewport(request, loaded.Estimate, loaded.ScopedCursor);
                 if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
                 ScheduleCellRecoveryReport();
@@ -2813,6 +2815,8 @@ public partial class EstimateView : UserControl
                             RejectDeferredLinkedNoteTail(pendingNoteBurst,"Deferred note not sent after preceding readback failure.");
                         if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingReverseBurst)
                             RejectReverseNoteQtyTail(pendingReverseBurst,"Deferred quantity not sent after preceding note readback failure.");
+                        if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingLabelBurst)
+                            RejectDeferredLinkedLabelTail(pendingLabelBurst,"Deferred spelling not sent after preceding quantity readback failure.");
                         if(!readbackPublicationBegun && confirmedReadbackFailure is {} sameOwner &&
                             ex is not (SqlWriteDependencyException or OperationCanceledException))
                             TryRetainConfirmedReadbackFailure(sameOwner,request,cancellation);
@@ -2863,6 +2867,7 @@ public partial class EstimateView : UserControl
             if (_reloadCancellation is null) _reloadTimer.Wake();
             TraceRequiredReadback("reload_finally",forced:traceMandatoryRead);
             FinishReverseNoteQtyReadback(request,token);
+            FinishDeferredLinkedLabelReadback(request,token);
         }
 
         // Only a fully published, exact own readback can move the shell.

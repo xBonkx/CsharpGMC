@@ -107,6 +107,26 @@ internal sealed partial class SqlEstimateIdentityCommand
             yield return new(Target(C,RestStage,"base_contract_id"),SqlWriteValue.From(null));
         }
 
+        internal IEnumerable<SqlWriteExpectation> RetainedLabelDependencies(string field)
+        {
+            if(field is not ("name" or "unit"))throw new ArgumentOutOfRangeException(nameof(field));
+            foreach(var pair in NativeValues)
+                if(pair.Key!=Target(P,Root,field))yield return new(pair.Key,pair.Value);
+            foreach(var dependency in NegativeDependencies())yield return dependency;
+        }
+        internal bool CheckRetainedLabelNative(SqlConnection conn,SqlTransaction tx,string field,SqlWriteValue expected,CancellationToken token)
+        {
+            if(indexes is null||field is not ("name" or "unit")||!ReferenceEquals(conn,tx.Connection)||
+                tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Snapshot)||expected.Value is not (null or string))return false;
+            if(tx.IsolationLevel==IsolationLevel.Snapshot)SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(NativeValues);
+            var key=Target(P,Root,field);
+            if(!values.ContainsKey(key))return false;
+            values[key]=expected;
+            return MatchCurrent(conn,tx,basis,floor,[new Candidate(Root,Copy,RestStage,FixedStage,FixedSum,values)],indexes,token,
+                lockRanges:tx.IsolationLevel==IsolationLevel.ReadCommitted);
+        }
+
         internal IEnumerable<SqlWriteScopeRequest> SharedScopes()=>NativeValues.Keys.Select(k=>(k.Entity,k.Id)).Distinct()
             .SelectMany(k=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Identity}
                 .Select(role=>new SqlWriteScopeRequest(new(k.Entity,k.Id,role),SqlWriteLockMode.Shared)));

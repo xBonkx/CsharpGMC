@@ -1717,10 +1717,11 @@ public partial class EstimateView
 
     private bool ScopedEstimateReady(EstimateDocument estimate) => ScopedEstimateReadyForDeferred(estimate,null);
 
-    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null) =>
+    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null,DeferredLinkedLabelHandoff? linkedLabelDispatch=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
         ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null && !DeferredLinkedNotePending &&
         (!ReverseNoteQtyPending || deferredOwner is null && linkedWorkDispatch is null && OwnsReverseNoteQtyDispatch(deferredQuantityOwner)) &&
+        (!DeferredLinkedLabelPending || deferredOwner is null && deferredQuantityOwner is null && linkedWorkDispatch is null && OwnsDeferredLinkedLabelDispatch(linkedLabelDispatch)) &&
         (linkedWorkDispatch is null ? !LinkedSummaryWorkPending : deferredOwner is null && deferredQuantityOwner is null && OwnsLinkedSummaryWorkDispatch(linkedWorkDispatch)) &&
         (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner) || OwnsDeferredQuantityDrain(deferredQuantityOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
@@ -2396,6 +2397,7 @@ public partial class EstimateView
         if(_scopedCellBurst is {} burst)RejectDeferredFinancialTail(burst,"Отложенная цена не получила подтверждённый новый снимок.");
         if(_scopedCellBurst is {} noteBurst)RejectDeferredLinkedNoteTail(noteBurst,"Deferred note not sent before queue owner changed.");
         if(_scopedCellBurst is {} reverseBurst)RejectReverseNoteQtyTail(reverseBurst,"Deferred quantity not sent before queue owner changed.");
+        if(_scopedCellBurst is {} labelBurst)RejectDeferredLinkedLabelTail(labelBurst,"Deferred spelling not sent before queue owner changed.");
         _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }
@@ -2473,11 +2475,13 @@ public partial class EstimateView
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null,
         Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
-        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null)
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null,DeferredLinkedLabelHandoff? linkedLabelDispatch=null)
     {
         var trace = IdentityQuantityTrace(prepared);
         using var submission = trace?.Phase("identity_qty_submit");
-        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner,deferredQuantityOwner,linkedWorkDispatch) ||
+        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner,deferredQuantityOwner,linkedWorkDispatch,linkedLabelDispatch) ||
+            linkedLabelDispatch is not null&&(historyDirection!=0||deferredOwner is not null||deferredQuantityOwner is not null||linkedWorkDispatch is not null||
+                !DeferredLinkedLabelPreparedCurrent(linkedLabelDispatch,prepared)) ||
             linkedWorkDispatch is not null && (historyDirection!=0 || !LinkedSummaryWorkPreparedCurrent(linkedWorkDispatch,prepared)) ||
             deferredOwner is not null && (!OwnsDeferredFinancialDrain(deferredOwner)||prepared.Adapter is not SqlFinancialGraphCommand deferredGraph||
                 _scopedEstimateFinancial is not {} deferredBasis||!deferredOwner.MatchesPrepared(deferredBasis.Original,deferredGraph)) ||
