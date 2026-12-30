@@ -1,7 +1,9 @@
 # Текущая работа S‑01
 
 - 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
-- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN claims CLI/API CODE READY, 54/54 tests, [инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md); real host deployment/MCP и полный generated inventory ещё открыты.
+- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): действующие LAN claims/MCP, 5 реальных броней через MCP; rebind нового pin без нового токена, 122/122 MCP+dispatcher+CLI; физический PC2 и полнота inventory отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
+
+- 31.12 — [Седьмая параллельная волна](docs/EXECUTION_TODO_20261128.md): PERF-063.01, PERF-062.01, CTX-008.01, CTX-045.01, GRAND-KS-01.04; integrated Core175/175, App.Checks build и actual letter metadata/offline WPF PASS без SQL. Отдельно существующий keyboard oracle 17/18 (CTX-041.05), native live acceptance открыта.
 
 - 31.12 — [Параллельные TODO](docs/EXECUTION_TODO_20261128.md): PERF-060.01 (выбор при отказе), CTX-008.03 (повтор AddExtra), PERF-053.05 (raw clocks), PERF-007.02 (ненужный snapshot), PERF-050.05 (history batch) — интегрированная адресная проверка Core 104/104, App.Checks build 0 ошибок, WPF grid-unification exit0 (без SQL); native live приёмка отдельно.
 
