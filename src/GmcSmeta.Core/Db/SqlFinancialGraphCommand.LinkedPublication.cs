@@ -45,7 +45,7 @@ internal sealed partial class SqlFinancialGraphCommand
             owner is not {Schema32Fixture:true,Kind:"kp",Locked:false,AgreementId:null,BaseContractId:null} || owner.CompanyId is <=0 ||
             nonce!=FixtureNonce || displayed.FixtureNonce!=nonce || displayed.SummaryLink is not null || original.SummaryLink is not null ||
             historical is not null || addressedPurchase is not null || addressedLinkedSale is not null ||
-            addressedFinancialRoot is not null || linkedSale is not null || group is not null ||
+            addressedFinancialRoot is not null || restCopyWork is not null || linkedSale is not null || group is not null ||
             (estimateRootQuantity is null ? externalGuard is not null || extraDependencies.Length!=0 :
                 directCompanyQuantity || externalGuard is null || extraDependencies.Length!=2) ||
             materialMarkup is not null || PriceDiscountSmrMode is not null || materialsPlannedPurchase is not null ||

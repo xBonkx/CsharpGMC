@@ -2363,6 +2363,9 @@ public partial class EstimateView
             if (native is null && basis is null || !Current())
                 throw new SqlWriteDependencyException("Изменился исходный снимок цены Сводной.");
             if(native is null)selected=CaptureCostCurrentLiteralPrice(edit,input);
+            var addressedPlanningWork = native is null && selected is null && quantity is null && ids.Length==1 &&
+                !edit.IsComplexGroup && edit.SinglePlanOriginal is null && field is ("work_cost" or "work_sell")
+                ? CaptureLinkedSummaryWorkNativeOffer(edit,input,linkedWorkDispatch?.Tail.Change):null;
             if(quantity is not null)
             {
                 if(selected is not {} exact || basis is null ||
@@ -2383,6 +2386,11 @@ public partial class EstimateView
             var (prepared, money, rates, groupDraft, groupMoney) = await Task.Run(async () =>
             {
                 SqlFinancialGraphCommand? rest=null;
+                if(addressedPlanningWork is {} work)
+                {
+                    rest=await TryPrepareLinkedSummaryWorkNativeAsync(work,edit.Nonce,edit.Connection,input,session);
+                    if(rest is not null)StartupTrace.Mark("summary_addressed_rest_copy_planning_work");
+                }
                 if(native is null && selected is null && quantity is null && field=="price" &&
                     edit.SinglePlanOriginal is null && !edit.IsComplexGroup && ids.Length==1)
                 {

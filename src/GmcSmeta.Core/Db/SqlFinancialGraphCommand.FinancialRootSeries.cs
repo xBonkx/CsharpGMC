@@ -794,7 +794,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(!ReferenceEquals(displayed,basis) || !basis.EstimateCells || !terminal.EstimateCells || !command.original.EstimateCells ||
                 terminal.SummaryLink is not null || terminal.HistoricalSale is not null ||
                 command.original.SummaryLink is not null || command.addressedFinancialRoot is not null ||
-                command.addressedPurchase is not null || command.addressedLinkedSale is not null || command.restCopySale is not null || command.historical is not null || command.linkedSale is not null ||
+                command.addressedPurchase is not null || command.addressedLinkedSale is not null || command.restCopySale is not null || command.restCopyWork is not null || command.historical is not null || command.linkedSale is not null ||
                 terminal.Identity!=basis.Identity || command.original.Identity!=basis.Identity ||
                 terminal.FixtureNonce!=basis.FixtureNonce || command.FixtureNonce!=basis.FixtureNonce ||
                 !ReferenceEquals(command.original.Graph,basis.Graph) || !ReferenceEquals(terminal.Graph,command.expected) ||

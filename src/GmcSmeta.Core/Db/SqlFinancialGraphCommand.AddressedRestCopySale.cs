@@ -104,11 +104,26 @@ internal sealed partial class SqlFinancialGraphCommand
         private static SqlWriteDependencyException Invalid()=>new("Addressed rest-copy sale native proof changed.");
 
         internal static AddressedRestCopySale? Capture(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
-            long root,long copy,CancellationToken token,string field="price")
+            long root,long copy,CancellationToken token,string field="price") =>
+            field is "price" or "purchase_price" ? CapturePair(conn,tx,basis,root,copy,token,field,planningWork:false):null;
+
+        // The shared native pair/range reader is not a new sale authority.
+        // Its Work-only caller is the separate typed proof below; no old sale
+        // or purchase factory may obtain a Work proof or use its CanApply.
+        internal static AddressedRestCopySale? CapturePlanningWork(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
+            SqlEstimateIdentityCommand.LinkedRestCopyWitness parentWitness,string field,CancellationToken token)
+        {
+            if(field is not ("work_cost" or "work_sell") || basis.EstimateCells || !SupportsSummaryWork(basis,parentWitness.Root,field))return null;
+            var proof=CapturePair(conn,tx,basis,parentWitness.Root,parentWitness.Copy,token,field,planningWork:true);
+            return proof?.MatchesPlanningWorkWitness(parentWitness)==true?proof:null;
+        }
+
+        private static AddressedRestCopySale? CapturePair(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
+            long root,long copy,CancellationToken token,string field,bool planningWork)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             var owner=basis.Identity;var graph=basis.Graph;
-            if(field is not ("price" or "purchase_price") || basis is not {SummaryLink:null,HistoricalSale:null} ||
+            if((planningWork ? field is not ("work_cost" or "work_sell") : field is not ("price" or "purchase_price")) || basis is not {SummaryLink:null,HistoricalSale:null} ||
                 owner is not {Schema32Fixture:true,Kind:"kp",CompanyId:>0,AgreementId:null,BaseContractId:null,
                     StageOf:null,Locked:false,Form:"" or "kp",AnnexNumber:""} ||
                 graph.OwnerId!=owner.ContractId || !graph.HasOtherContract || root<=0 || copy<=0 || root==copy ||
@@ -126,7 +141,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 !Is(S,sy,"contract_id",owner.ContractId)||!Is(S,sy,"stage_sys_src",null)||!Is(S,cs,"stage_sys_src",sy)||
                 !Is(P,root,"parent_id",null)||!Is(P,copy,"parent_id",null)||!Is(P,root,"stage_src",null)||
                 !Is(P,copy,"stage_src",root)||!Is(P,root,"out_of_kp",false)||!Is(P,copy,"out_of_kp",false)||
-                V(P,root,"price") is not {Value:double amount} rate || amount<0 || !rate.Equals(V(P,copy,"price"))||
+                !planningWork && (V(P,root,"price") is not {Value:double amount} rate || amount<0 || !rate.Equals(V(P,copy,"price"))) ||
                 !Is(C,owner.ContractId,"smr_mode","sum")||!Is(C,owner.ContractId,"stage_rest",false)||
                 !Is(C,rest,"object_id",owner.ObjectId)||!Is(C,rest,"kind","kp")||!Is(C,rest,"stage_of",owner.ContractId)||
                 !Is(C,rest,"stage_rest",true)||!Is(C,rest,"stage_sum",null)||!Is(C,rest,"locked",false)||
@@ -219,7 +234,7 @@ internal sealed partial class SqlFinancialGraphCommand
             long? procurement=null;
             if(reader.Read())
             {
-                if(!Cell(1).MatchesNative(Root)||!reader.IsDBNull(2)||!reader.IsDBNull(3))throw Invalid();
+                if(Field is ("work_cost" or "work_sell") || !Cell(1).MatchesNative(Root)||!reader.IsDBNull(2)||!reader.IsDBNull(3))throw Invalid();
                 procurement=SqlInteger.ReadInt64(reader,0);
                 if(procurement<=0)throw Invalid();
                 Take(SqlWriteEntity.Procurement,procurement.Value,"position_id",1,extra:true);
@@ -299,6 +314,15 @@ internal sealed partial class SqlFinancialGraphCommand
                 (inverse||SqlFormulaKeyEvidence.Read(map.Expected,"price").Value is null&&SqlFormulaKeyEvidence.Read(map.Desired,"price").Value is null)&&
                 changes.All(c=>expected.Cells.TryGetValue(c.Target,out var value)&&value.Equals(c.Desired));
         }
+
+        internal bool MatchesPlanningWorkWitness(SqlEstimateIdentityCommand.LinkedRestCopyWitness parent)=>
+            Field is ("work_cost" or "work_sell") && Root==parent.Root && Copy==parent.Copy && RestStage==parent.RestStage &&
+            Stages.Contains(parent.FixedStage) && native.GetValueOrDefault(Target(P,Root,"rest_sale_procurement_id"))?.MatchesNative(null)==true &&
+            native.GetValueOrDefault(Target(P,Copy,"rest_sale_procurement_id"))?.MatchesNative(null)==true &&
+            parent.NativeValues.All(p=>native.TryGetValue(p.Key,out var value)&&value.Equals(p.Value));
+
+        internal bool MatchesPlanningWorkChange(SqlWriteChange change)=>Field is ("work_cost" or "work_sell") &&
+            change.Target==Target(P,Root,Field) && native.TryGetValue(change.Target,out var before) && before.Equals(change.Expected);
 
         internal bool MatchesCostPlan(SqlMaterialMarkupOriginal row)=>Field=="purchase_price" && !basis.EstimateCells &&
             row.PositionId==Root && row.ProcurementId is >0 && row.Fact.Value is null &&

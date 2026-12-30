@@ -213,6 +213,17 @@ internal sealed partial class SqlEstimateIdentityCommand
             ReferenceEquals(original,identity) && ReferenceEquals(basis,financial) && ReferenceEquals(displayed,document) &&
             ReferenceEquals(cursor,floor) && roots.TryGetValue(row.Id,out var confirmed) && ReferenceEquals(confirmed,row);
 
+        // Return only an exact already-native rest-copy witness bound to the
+        // real mounted parent row, not a graph-local guessed copy identity.
+        internal LinkedRestCopyWitness? PlanningWorkWitness(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal basis,
+            EstimateDocument displayed,SqlWriteFeedCursor cursor,EstimateRow row,string field)
+        {
+            if(field is not ("work_cost" or "work_sell") || !CanReserve(original,basis,displayed,cursor,row) ||
+                restCopies?.GetValueOrDefault(row.Id) is not {} proof || !proof.IsNativeFor(basis,cursor,row.Id) ||
+                !original.Rows.TryGetValue(row.Id,out var identityRow) || !proof.MatchesIdentity(identityRow))return null;
+            return proof;
+        }
+
         internal bool TryLiteral(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal basis,
             EstimateDocument displayed,SqlWriteFeedCursor cursor,EstimateRow row,string input,
             [NotNullWhen(true)] out SqlWriteChange? change)

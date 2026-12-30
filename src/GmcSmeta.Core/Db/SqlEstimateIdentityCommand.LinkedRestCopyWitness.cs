@@ -81,6 +81,21 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             foreach(var pair in NativeValues)
                 if(pair.Key!=Target(P,Root,"qty"))yield return new(pair.Key,pair.Value);
+            foreach(var dependency in NegativeDependencies())yield return dependency;
+        }
+
+        // The planning-work writer consumes every other native operand,
+        // including the root quantity intentionally omitted by the qty writer.
+        internal IEnumerable<SqlWriteExpectation> PlanningWorkDependencies(string field)
+        {
+            if(field is not ("work_cost" or "work_sell"))throw new ArgumentOutOfRangeException(nameof(field));
+            foreach(var pair in NativeValues)
+                if(pair.Key!=Target(P,Root,field))yield return new(pair.Key,pair.Value);
+            foreach(var dependency in NegativeDependencies())yield return dependency;
+        }
+
+        private IEnumerable<SqlWriteExpectation> NegativeDependencies()
+        {
             foreach(var (id,count) in new[]{(Root,1L),(Copy,0L)})
             {
                 yield return new(Target(P,id,"linked_qty_global_incoming"),SqlWriteValue.From(count));
@@ -308,6 +323,33 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(indexes is null||!ReferenceEquals(conn,tx.Connection)||tx.IsolationLevel!=IsolationLevel.ReadCommitted||
                 expectedQuantity.Value is not double quantity||!double.IsFinite(quantity)||quantity<0)return false;
             return MatchCurrent(conn,tx,basis,floor,[CurrentCandidate(expectedQuantity)],indexes,token);
+        }
+
+        // This is a separate planning-work target, never quantity or a
+        // generic arbitrary field replacement. Preserve native NULL, zero,
+        // and finite negative planning values in both owned directions.
+        internal bool CheckNativePlanningWork(SqlConnection conn,SqlTransaction tx,string field,SqlWriteValue expectedWork,CancellationToken token)
+        {
+            if(indexes is null || field is not ("work_cost" or "work_sell") || !ReferenceEquals(conn,tx.Connection) ||
+                tx.IsolationLevel!=IsolationLevel.ReadCommitted || expectedWork.Value is not (null or double) ||
+                expectedWork.Value is double amount && !double.IsFinite(amount))return false;
+            var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(NativeValues);
+            var key=Target(P,Root,field);
+            if(!values.ContainsKey(key))return false;
+            values[key]=expectedWork;
+            var candidate=new Candidate(Root,Copy,RestStage,FixedStage,FixedSum,values);
+            return MatchCurrent(conn,tx,basis,floor,[candidate],indexes,token);
+        }
+
+        internal bool PlanningWorkOpeningMatches(SqlFinancialGraphOriginal parent,SqlWriteFeedCursor parentCursor,
+            SqlFinancialGraphOriginal tab,SqlWriteFeedCursor tabCursor,long root,string field)
+        {
+            if(!IsNativeFor(parent,parentCursor,root) || field is not ("work_cost" or "work_sell") ||
+                !parentCursor.IsSameCompletedCheckpoint(tabCursor) || tab.Identity!=parent.Identity || tab.FixtureNonce!=parent.FixtureNonce ||
+                tab is not {EstimateCells:false,SummaryLink:null,HistoricalSale:null} || !tab.Graph.HasCompleteNativeSnapshot ||
+                !parent.Graph.HasCompleteNativeSnapshot || !SqlLinkedFinancialGraph.Same(parent.Graph,tab.Graph))return false;
+            return NativeValues.All(p=>p.Key.Entity==P && p.Key.Field is ("area_manual" or "extra_json") ||
+                tab.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value));
         }
 
         // A confirmed receipt can be read in the canonical full Snapshot

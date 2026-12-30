@@ -249,4 +249,48 @@ public sealed class LinkedRestCopyWitnessTests
         var wrong=new SqlWriteFeedCursor(Guid.NewGuid(),10,1,7);
         Assert.Null(Decode(basis,wrong));
     }
+
+    [Theory]
+    [InlineData("work_cost","work_sell")]
+    [InlineData("work_sell","work_cost")]
+    public void PlanningWorkDependenciesKeepQuantityAndOppositeRateWithoutMintingNativeAuthority(string field,string opposite)
+    {
+        var (basis,floor)=Basis();var witness=Decode(basis,floor)!.Single(w=>w.Root==A);
+        var deps=witness.PlanningWorkDependencies(field).ToDictionary(d=>d.Target,d=>d.Expected);
+        Assert.DoesNotContain(P(A,field),deps.Keys);
+        Assert.Equal(V(1d),deps[P(A,"qty")]);
+        Assert.Equal(V(null),deps[P(A,opposite)]);
+        Assert.Equal(V(null),deps[P(AC,field)]);
+        Assert.Equal(V(1L),deps[P(A,"linked_qty_global_incoming")]);
+        Assert.Equal(V(0L),deps[P(AC,"linked_qty_global_incoming")]);
+        Assert.Equal(V(true),deps[P(A,"linked_qty_protected_refs_absent")]);
+        Assert.Equal(V(true),deps[P(AC,"linked_qty_protected_refs_absent")]);
+        Assert.Throws<ArgumentOutOfRangeException>(()=>witness.PlanningWorkDependencies("qty").ToArray());
+        // Decoder-only rows have no native index seal. Even identical raw data
+        // cannot become the live addressed Work authority.
+        var tab=basis with {EstimateCells=false};
+        Assert.False(witness.PlanningWorkOpeningMatches(basis,floor,tab,floor,A,field));
+    }
+
+    [Theory]
+    [InlineData("work_cost")]
+    [InlineData("work_sell")]
+    public void PlanningWorkShapeAllowsOnlyExactScalarAndOwnRawNullInverse(string field)
+    {
+        var (parent,_)=Basis();var tab=parent with {EstimateCells=false};
+        var change=new SqlWriteChange(P(A,field),V(null),V(-1d));
+        var after=tab.Graph.ProjectCell(change);
+        Assert.True(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(tab,after,A,field,[change],inverse:false));
+        var inverse=new SqlWriteChange(change.Target,change.Desired,change.Expected);
+        Assert.True(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(tab with {Graph=after},tab.Graph,A,field,[inverse],inverse:true));
+        Assert.False(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(tab with {Graph=after},tab.Graph,A,field,[inverse],inverse:false));
+        Assert.False(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(parent,after,A,field,[change],inverse:false));
+        Assert.False(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(tab,after,AC,field,[change],inverse:false));
+        var copy=new SqlWriteChange(P(AC,field),V(null),V(-1d));
+        Assert.False(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(tab,tab.Graph.ProjectCells([change,copy]),A,field,[change,copy],inverse:false));
+        var wrong=new SqlWriteChange(P(A,"price"),V(1325d),V(1d));
+        Assert.False(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(tab,tab.Graph.ProjectCell(wrong),A,"price",[wrong],inverse:false));
+        var full=new SqlLinkedFinancialGraph.Snapshot(tab.Graph.OwnerId,after.Cells.ToDictionary());
+        Assert.False(SqlFinancialGraphCommand.IsExactAddressedPlanningWorkChange(tab,full,A,field,[change],inverse:false));
+    }
 }
