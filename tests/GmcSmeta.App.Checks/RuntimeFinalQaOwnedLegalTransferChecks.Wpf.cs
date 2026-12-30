@@ -111,11 +111,32 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             bool Opened(int id,int owner)=>Idle()&&F(main,"_openDocumentId") is int current&&current==id&&
                 ((IEnumerable<DocRow>)F(main,"_docs")!).Any(x=>x.Id==id&&x.ObjectId==owner)&&
                 host.Content is EstimateView page&&page.CanTransferDocument&&F(page,"_estimate") is EstimateDocument d&&d.ContractId==id;
+            void ExpandParents(TreeViewItem node)
+            {
+                for(var parent=ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;parent is not null;
+                    parent=ItemsControl.ItemsControlFromItemContainer(parent) as TreeViewItem)
+                    if(!parent.IsExpanded)parent.IsExpanded=true;
+            }
             void SelectDocument(int id,int owner)
             {
-                Program.PumpUntil(()=>Idle()&&DocumentNode(id) is not null,"actual tree document "+id);
-                var node=DocumentNode(id)!;node.IsSelected=true;node.BringIntoView();tree.UpdateLayout();node.Focus();
+                Program.PumpUntil(()=>Idle()&&Equals(F(main,"CurrentMode"),NavigationMode.Contracts)&&ObjectNode(owner) is not null,
+                    "actual contract owner branch "+owner);
+                var branch=ObjectNode(owner)!;
+                Need(branch.Tag is ObjectRow objectRow&&objectRow.Id==owner&&!objectRow.Archived,"wrong current exact owner branch");
+                // Fresh profiles deliberately create only lazy placeholders. Expand the actual
+                // year/object controls first; ObjectNavigation_Expanded builds the documents.
+                ExpandParents(branch);branch.IsExpanded=true;branch.BringIntoView();tree.UpdateLayout();
+                Console.WriteLine($"LEGAL_TRANSFER_WPF_NAV owner={owner} expanded={branch.IsExpanded}");
+                Program.PumpUntil(()=>Idle()&&DocumentNode(id) is not null,"actual expanded tree document "+id);
+                var node=DocumentNode(id)!;
+                Need(node.Tag is DocRow shown&&shown.Id==id&&shown.ObjectId==owner&&!shown.Locked,"wrong actual current document member");
+                ExpandParents(node);node.BringIntoView();tree.UpdateLayout();
+                var select=new System.Windows.Automation.Peers.TreeViewItemAutomationPeer(node).GetPattern(
+                    System.Windows.Automation.Peers.PatternInterface.SelectionItem) as System.Windows.Automation.Provider.ISelectionItemProvider;
+                Need(select is not null&&node.IsVisible,"actual visible document selection unavailable");
+                select!.Select();node.Focus();
                 Program.PumpUntil(()=>Opened(id,owner)&&DocumentNode(id) is {IsSelected:true},"actual document open "+id);
+                Console.WriteLine($"LEGAL_TRANSFER_WPF_NAV opened={id} owner={owner}");
             }
             MenuItem OpenTransfer()
             {
