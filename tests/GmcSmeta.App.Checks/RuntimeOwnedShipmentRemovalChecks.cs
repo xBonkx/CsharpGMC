@@ -53,7 +53,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     private static bool HeaderEdit=>fixture.HeaderEdit;
     private static bool CreateDraft=>fixture.CreateDraft;
     private static bool FixedHeaderEdit=>fixture.FixedHeaderEdit;
-    private static bool StockFiltered=>Database==StockFilteredDatabase;
+    private static bool FilteredAddition=>Database==StockFilteredDatabase||Database==AllFilteredDatabase;
     private static string Manifest=>fixture.Manifest;
     private static string Attempt=>fixture.Attempt;
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
@@ -114,7 +114,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             (FullDelete||HeaderEdit||CreateDraft?!kinds.Contains(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind):
                 kinds.Contains(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind)&&SqlShipmentDraftRemovalRanges.ReviewedShape(conn,tx)),
             "native capability differs from exact fixture mode");
-        if(Database==AddDatabase||StockFiltered)Need(kinds.Contains(SqlServerShipments.OwnedShipmentAddRows.FixtureKind)&&
+        if(Database==AddDatabase||FilteredAddition)Need(kinds.Contains(SqlServerShipments.OwnedShipmentAddRows.FixtureKind)&&
             SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx),"Add native capability/ranges mismatch");
         var shipments=SqlServerShipments.ShipmentsOf(conn,ObjectId,transaction:tx).ToArray();
         Need(!CreateDraft||kinds.Contains(SqlServerShipments.OwnedShipmentCreate.FixtureKind)&&
@@ -144,7 +144,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations ORDER BY operation_id;
             SELECT COUNT(*) FROM dbo.shipment_lines WHERE id IN (@lineA,@lineB) OR (@full=1 AND id=@lineC);
             """,conn,tx);
-        cmd.Parameters.Add("@allMovements",SqlDbType.Bit).Value=Database==AddDatabase||StockFiltered;
+        cmd.Parameters.Add("@allMovements",SqlDbType.Bit).Value=Database==AddDatabase||FilteredAddition;
         cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;
         cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=SystemId;
@@ -313,7 +313,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived),
                 "exact active synthetic document owner not admitted");
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,Deployment);
-            var before=Read(cs,Deployment,lease.Cursor);if(StockFiltered)CheckStockFilteredBaseline(before);else if(addition)CheckAddBaseline(before);else CheckBaseline(before);
+            var before=Read(cs,Deployment,lease.Cursor);if(FilteredAddition)CheckStockFilteredBaseline(before);else if(addition)CheckAddBaseline(before);else CheckBaseline(before);
             using(var marker=new FileStream(Attempt,FileMode.CreateNew,FileAccess.Write))
                 JsonSerializer.Serialize(marker,new{Database,DatabaseId,Deployment,Epoch,ObjectId,Positive,StartedUtc=DateTime.UtcNow});
             if(!addition&&!HeaderEdit&&!CreateDraft&&!FixedHeaderEdit)StalePreparation(cs,Deployment,before);
@@ -324,8 +324,8 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             app=Program.CreateApplication();GridEditInteraction.Install();
             window=Open(lease,before.Cursor);
-            if(addition){var addWindow=window;window=null;return StockFiltered?
-                RunStockFiltered(addWindow,lease,before,guard.ReportPath):RunAddition(addWindow,lease,before,guard.ReportPath);}
+            if(addition){var addWindow=window;window=null;return FilteredAddition?
+                RunFilteredAddition(addWindow,lease,before,guard.ReportPath):RunAddition(addWindow,lease,before,guard.ReportPath);}
             var pane=Pane(window);
             Program.PumpUntil(()=>Ready(pane,3),"actual admitted draft opening");
             Need(Ready(pane,3),"draft window did not settle");
@@ -756,7 +756,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     // The modal dispatcher admits exactly one fresh own confirmation, whose
     // complete detail, title, explicit default No and actual Yes control are
     // checked before invoking its click. No native/global input fallback.
-    internal static void ConfirmAction(Window owner,Action click,string title,string body,bool answerYes=true,bool deferred=false,bool warning=false)
+    internal static void ConfirmAction(Window owner,Action click,string title,string body,bool answerYes=true,bool deferred=false,bool warning=false,Action? beforeAnswer=null)
     {
         Need(owner.IsLoaded&&owner.IsVisible&&PresentationSource.FromVisual(owner) is not null,
             "exact actual WPF owner not mounted");
@@ -792,6 +792,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
                 var yes=buttons.Single(b=>Equals(b.Content,"Да"));
                 Need(no.IsEnabled&&yes.IsEnabled&&no.IsDefault&&!yes.IsDefault,"exact default-No confirmation required; no answer sent");
                 timer.Stop();answered=true;
+                beforeAnswer?.Invoke();
                 Console.WriteLine($"OWNED_SHIPMENT_CONFIRM exact owned WPF default No; actual {(answerYes ? "Yes" : "No")} invoked");
                 var answer=answerYes?yes:no;answer.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,answer));
             }

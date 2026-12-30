@@ -20,7 +20,8 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     private static Fixture AddFixtureFromEvidence(string manifest)
     {
         var path=Path.GetFullPath(manifest);
-        if(path==Path.Combine(StockFilteredRoot,"approved-target.json"))return StockFilteredFixtureFromEvidence(path);
+        if(path==Path.Combine(StockFilteredRoot,"approved-target.json")||path==Path.Combine(AllFilteredRoot,"approved-target.json"))
+            return FilteredFixtureFromEvidence(path);
         Need(path==Path.Combine(AddRoot,"approved-target.json"),"unknown Add manifest");
         using var e=JsonDocument.Parse(File.ReadAllText(Path.Combine(AddRoot,"runtime-evidence","installation-status.json")));
         using var a=JsonDocument.Parse(File.ReadAllText(Path.Combine(AddRoot,"activation-add.log")));
@@ -122,19 +123,20 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
         return final;
     }
 
-    private static long[] ReadGenerated(string cs,SqlWriteIntent intent,bool expectPresent)
+    private static long[] ReadGenerated(string cs,SqlWriteIntent intent,bool expectPresent,int expectedCount=2)
     {
+        Need(expectedCount is 2 or 3 && intent.Changes.Count==expectedCount,"exact fixture generated identity count required");
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,Deployment);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,Deployment);
-        var payload=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(intent),SqlWriteGeneratedIds.PayloadBytes(2),default)
-            ??throw new InvalidDataException("missing two generated shipment line IDs");
-        var ids=SqlWriteGeneratedIds.Decode(payload,intent,Deployment,2);
-        Need(ids.Length==2&&ids[0]!=ids[1]&&ids.All(id=>id>LineC),"unexpected generated IDs");
-        using var check=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE id IN (@a,@d)",conn,tx);
-        check.Parameters.Add("@a",SqlDbType.BigInt).Value=ids[0];
-        check.Parameters.Add("@d",SqlDbType.BigInt).Value=ids[1];
-        Need(Convert.ToInt64(check.ExecuteScalar())==(expectPresent?2:0),"global generated line presence mismatch");
+        var payload=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(intent),SqlWriteGeneratedIds.PayloadBytes(expectedCount),default)
+            ??throw new InvalidDataException("missing exact generated shipment line IDs");
+        var ids=SqlWriteGeneratedIds.Decode(payload,intent,Deployment,expectedCount);
+        Need(ids.Length==expectedCount&&ids.Distinct().Count()==expectedCount&&ids.All(id=>id>LineC),"unexpected generated IDs");
+        var parameters=Enumerable.Range(0,expectedCount).Select(i=>$"@id{i}").ToArray();
+        using var check=new SqlCommand($"SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE id IN ({string.Join(',',parameters)})",conn,tx);
+        for(var i=0;i<ids.Length;i++)check.Parameters.Add(parameters[i],SqlDbType.BigInt).Value=ids[i];
+        Need(Convert.ToInt64(check.ExecuteScalar())==(expectPresent?expectedCount:0),"global generated line presence mismatch");
         tx.Commit();return ids;
     }
 
@@ -146,10 +148,10 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
         {
             var pane=Pane(first);Program.PumpUntil(()=>Ready(pane,1),"actual positive opening");
             var add=Named<Button>(pane,"AddRowsButton");
-            Need(add.IsVisible&&add.IsLoaded&&Equals(add.Content,"Добавить выбранные"),"scoped Add button not mounted");
+            Need(add.IsVisible&&add.IsLoaded&&Equals(add.Content,"Весь остаток"),"scoped Add button not mounted");
             Named<DataGrid>(pane,"LinesGrid").UnselectAllCells();
-            Need(GridSelectionScope.Rows(Named<DataGrid>(pane,"LinesGrid")).Length==0&&!add.IsEnabled,
-                "no selection unexpectedly admits all filtered rows");
+            Need(GridSelectionScope.Rows(Named<DataGrid>(pane,"LinesGrid")).Length==0&&add.IsEnabled,
+                "bounded whole remainder route should be offered, but this test uses only explicit selection");
             _=SelectAddRows(pane,PositionA,PositionC);
             Need(!add.IsEnabled&&!Named<Button>(pane,"StockRowsButton").IsEnabled&&!Named<CheckBox>(pane,"FixedCheck").IsEnabled,
                 "mixed selection or unrestricted actions admitted");
@@ -231,7 +233,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             var reopened=Read(cs,Deployment,terminal.Cursor);
             Need(SameJournal(terminal,reopened)&&Digest(reopened)==Digest(before)&&!File.Exists(guardReport),
                 "reopen changed graph or forbidden SQL called");
-            Console.WriteLine($"PASS R34 WPF selected-only Add A/D 10,13 line IDs {ids[0]},{ids[1]}, J2={j2.Operation}; explicit own Remove J3={j3.Operation}; C/peer/native movements preserved; reopen/meta.rev0. No automatic Undo, all-filtered or Fix claimed.");
+            Console.WriteLine($"PASS R34 WPF selected-only Add A/D 10,13 line IDs {ids[0]},{ids[1]}, J2={j2.Operation}; explicit own Remove J3={j3.Operation}; C/peer/native movements preserved; reopen/meta.rev0. No automatic Undo, all-filtered acceptance or Fix claimed.");
             return 0;
         }
         finally{owner?.Close();}

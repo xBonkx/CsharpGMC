@@ -4,8 +4,8 @@
 SET NOCOUNT ON; SET XACT_ABORT ON;
 DECLARE @expected uniqueidentifier=TRY_CONVERT(uniqueidentifier,N'$(FixtureGuid)');
 IF CONVERT(nvarchar(128),SERVERPROPERTY('ServerName'))<>N'WIN-03810OJ4GLM'
- OR DB_NAME()<>N'GmcSmetaPilot_Test_Dot_ShipmentStockFiltered_20261230A'
- OR @expected IS NULL OR @expected IN ('A5D1E1EB-8254-4574-A2C3-87009D6B2A54','B4098A5B-DCCB-4D75-B4F6-59ECB8E1D456')
+ OR DB_NAME() NOT IN(N'GmcSmetaPilot_Test_Dot_ShipmentStockFiltered_20261230A',N'GmcSmetaPilot_Test_Dot_ShipmentAllFiltered_20261230B')
+ OR @expected IS NULL OR @expected IN ('A5D1E1EB-8254-4574-A2C3-87009D6B2A54','B4098A5B-DCCB-4D75-B4F6-59ECB8E1D456','C7C48C97-9AE5-4399-91E6-1B7249EA0D6C')
  OR NOT EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid=@expected)
  OR OBJECT_ID('dbo.gmc_write_runtime') IS NOT NULL OR OBJECT_ID('dbo.gmc_write_operations') IS NOT NULL
  THROW 51000,'Wrong or used isolated preinstall fixture.',1;
