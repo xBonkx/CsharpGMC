@@ -352,6 +352,11 @@ public partial class EstimateView
             if(!text.MatchesLinkedRetainedCatalogIntent(original)||!text.MatchesLinkedRetainedCatalogArtifact(receipt))return false;
             position=position.Where(e=>e.Target.Field is not ("estimate_linked_retained_catalog" or "estimate_linked_retained_pair")).ToArray();
         }
+        else if(text.IsLinkedExistingKeyText)
+        {
+            if(!text.MatchesLinkedExistingKeyIntent(original)||!text.MatchesLinkedExistingKeyArtifact(receipt))return false;
+            position=position.Where(e=>e.Target.Field is not ("estimate_linked_existing_old_catalog" or "estimate_linked_existing_new_catalog" or "estimate_linked_existing_pair")).ToArray();
+        }
         if(position.Any(e=>e.Target.Id!=target.Id)) return false;
         var expected=position.ToDictionary(e=>e.Target.Field,e=>e.Expected,StringComparer.Ordinal);
         var terminal=new (string Field,SqlWriteValue Value)[]

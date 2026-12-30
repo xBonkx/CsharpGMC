@@ -27,6 +27,9 @@ internal sealed partial class SqlEstimateIdentityCommand
             : new CatalogDelta(prior[id].After, prior[id].Before));
         if(linkedRetainedLabel is {} retained && (!catalogs.TryGetValue(retained.Root,out var bound)||bound.Before!=retained.Bound||bound.After!=retained.Bound))
             throw new SqlWriteDependencyException("Exact retained spelling catalog history required.");
+        if(linkedExistingKeyLabel is {} existingKey&&(!catalogs.TryGetValue(existingKey.Root,out var existingDelta)||
+            !existingKey.MatchesCatalogs(before[existingKey.Root],after[existingKey.Root],existingDelta,beforeDml:true,inverse:previous is not null)))
+            throw new SqlWriteDependencyException("Exact existing-key name catalog history required.");
         RequireCurrent(conn, tx, before, catalogs.ToDictionary(p => p.Key, p => p.Value.Before), default);
         RequireAreaProtection(conn, tx);
         if (groupKey is not null || summaryGroupKey is not null) RequireGroup(conn, tx, terminal: false);
@@ -58,7 +61,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                     var input = after[id].Name.Value as string ?? "";
                     if (field == "unit") input = after[id].Unit.Value as string ?? "";
                     saved = SqlServerDatabase.SaveCellCore(conn, tx, id, original.Owner.ContractId, field,
-                        input, false, input, null, "", out _, assignedCatalogs: assigned, assignedCatalogKeys: catalogKeys, requiredCatalogId:RetainedCatalogId);
+                        input, false, input, null, "", out _, assignedCatalogs: assigned, assignedCatalogKeys: catalogKeys, requiredCatalogId:RequiredExistingKeyForwardCatalogId??RetainedCatalogId);
                 }
                 if (!saved.Saved) throw new SqlWriteDependencyException(saved.Error ?? "Правка КП отклонена.");
             }
@@ -66,6 +69,9 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         if(linkedRetainedLabel is {} retainedTerminal && (!catalogs.TryGetValue(retainedTerminal.Root,out var boundTerminal)||boundTerminal.Before!=retainedTerminal.Bound||boundTerminal.After!=retainedTerminal.Bound))
             throw new SqlWriteDependencyException("Exact retained spelling terminal catalog required.");
+        if(linkedExistingKeyLabel is {} existingTerminal&&(!catalogs.TryGetValue(existingTerminal.Root,out var terminalDelta)||
+            !existingTerminal.MatchesCatalogs(before[existingTerminal.Root],after[existingTerminal.Root],terminalDelta)))
+            throw new SqlWriteDependencyException("Exact existing-key name terminal catalog required.");
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
             { GeneratedIdentity = EncodeProof(catalogs) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
@@ -240,6 +246,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(linkedQuantity?.HasRestCopies==true)
             linkedQuantity.RequireRestCopyCurrent(conn,tx,selected[0],expected[selected[0]].Quantity,token);
         if(linkedRetainedLabel is {} retained)retained.RequireCurrent(conn,tx,expected[selected[0]],token);
+        if(linkedExistingKeyLabel is {} existingKey)
+            existingKey.RequireCurrent(conn,tx,expected[selected[0]],catalogs.GetValueOrDefault(selected[0]),token);
         if (RequiresCompanyCostTabLeaf)
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token);
         else if (RequiresStandaloneCostTabLeaf)
@@ -594,7 +602,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             EvidenceFields(row.Id).All(f=>Value(row,f).Equals(Value(after[row.Id],f)));
     }
 
-    private bool IsIndependentRootText => !IsLinkedRetainedCatalogText && !IsCostTabFamilyText && previous is null && groupKey is null && selected.Length == 1 && Intent.Changes.Count == 1 &&
+    private bool IsIndependentRootText => !IsLinkedRetainedCatalogText && !IsLinkedExistingKeyText && !IsCostTabFamilyText && previous is null && groupKey is null && selected.Length == 1 && Intent.Changes.Count == 1 &&
         (IsCostTabRootText ? SupportsCostTabRootText(original, selected[0], this.field) && !original.HasChildren(selected[0])
                           : SupportsEstimateTextBurst(original, selected[0], this.field));
 
@@ -687,6 +695,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             var proof = ReadProof(conn, tx, new(Intent), token);
             if(linkedRetainedLabel is {} retained && (!proof.TryGetValue(retained.Root,out var bound)||bound.Before!=retained.Bound||bound.After!=retained.Bound))return null;
+            if(linkedExistingKeyLabel is {} existingKey&&(!proof.TryGetValue(existingKey.Root,out var existingDelta)||
+                !existingKey.MatchesCatalogs(before[existingKey.Root],after[existingKey.Root],existingDelta)))return null;
             try
             {
                 RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
@@ -708,14 +718,14 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (linkedQuantity?.HasRestCopies==true || IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || IsSummaryGroupText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf || IsLinkedRetainedCatalogText)
+        catch (SqlWriteDependencyException) when (linkedQuantity?.HasRestCopies==true || IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || IsSummaryGroupText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf || IsLinkedRetainedCatalogText || IsLinkedExistingKeyText)
         {
             // An authentic copied receipt may have a superseded postimage.
             // Keep the full canonical Snapshot readable, but don't retain
             // this history or derive an inverse from a mismatched root/copy.
             return null;
         }
-        catch (SqlException error) when ((IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || IsLinkedRetainedCatalogText) && error.Number is 51007 or 8622)
+        catch (SqlException error) when ((IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || IsLinkedRetainedCatalogText || IsLinkedExistingKeyText) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let
             // canonical readback retire this history rather than retrying SQL.
