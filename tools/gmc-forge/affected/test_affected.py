@@ -132,6 +132,48 @@ class AffectedTests(unittest.TestCase):
         self.assertNotIn(O, seen)  # same name alone is not a dependency
         self.assertFalse(cap)
 
+    def test_exact_changed_pointer_distinguishes_neighbouring_runner_and_task_lines(self):
+        self.write(TEST_FILE,"static int Run() => 1;\n")
+        self.catalog["scenarios"][0]["testReference"]["signature"]="static int Run() => 1;"
+        first=self.catalog["scenarios"][0]
+        second=dict(first,variantId="aaa.file-review",testReference={"path":RUNNER,"signature":first["runner"]["signature"]})
+        self.catalog["scenarios"].append(second)
+        self.write(RUNNER,'if (arg == "--fixture") return Check.Run();\n// unrelated runner change\n')
+        self.write(DOC,"fixture-anchor\nnew unrelated line\n")
+        self.commit("test declaration and unrelated neighbours")
+        self.graph()
+        result=self.analyze()
+        row,review=result["scenarioCandidates"]
+        self.assertEqual(row["variantId"],"fixture.save")
+        self.assertEqual(review["variantId"],"aaa.file-review")
+        self.assertTrue(review["directTestOrTaskChange"])
+        evidence={p["role"]:p for p in row["directPointerEvidence"]}
+        self.assertEqual(evidence["test"]["evidence"],"exact_changed_locator_line")
+        self.assertEqual(evidence["test"]["line"],1)
+        self.assertEqual(evidence["runner"]["evidence"],"changed_file_review")
+        self.assertEqual(evidence["task"]["evidence"],"changed_file_review")
+        self.assertTrue(row["directTestOrTaskChange"] and row["runnerResolved"])
+        self.assertFalse(result["safeToSkip"] or row["executionAllowed"] or row["currentPass"])
+        self.assertIn("full_release_regression",result["requiredChecks"])
+        # A stale registered declaration is not counted as an exact changed test.
+        self.catalog["scenarios"][0]["testReference"]["signature"]="static int Run() => 0;"
+        stale=next(r for r in self.analyze()["scenarioCandidates"] if r["variantId"]=="fixture.save")
+        self.assertFalse(stale["runnerResolved"])
+        self.assertEqual(stale["directPointerEvidence"][0]["evidence"],"unresolved_current_pointer")
+
+    def test_pointer_deletion_only_keeps_file_review(self):
+        self.write(RUNNER,'if (arg == "--fixture") return Check.Run();\n// removable\n')
+        self.commit("before deletion")
+        base=self.head()
+        self.write(RUNNER,'if (arg == "--fixture") return Check.Run();\n')
+        self.commit("delete neighbour")
+        self.graph()
+        row,=self.analyze(base=base)["scenarioCandidates"]
+        evidence,=row["directPointerEvidence"]
+        self.assertEqual(evidence["role"],"runner")
+        self.assertEqual(evidence["evidence"],"changed_file_review")
+        self.assertTrue(row["directTestOrTaskChange"])
+
     def test_existing_store_parity_and_local_git_scope(self):
         self.changed_core()
         baseline=self.analyze()

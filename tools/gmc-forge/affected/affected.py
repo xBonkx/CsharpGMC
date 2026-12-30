@@ -263,7 +263,84 @@ def walk(store, data, changed, unknown, *, symbol_cap=MAX_SYMBOLS, depth_cap=MAX
     return seen, hits, chain, len(seeds), capped
 
 
-def scenario_candidates(pinned, catalog, store, seen, hits, chain, changed, broaden, unknown):
+class ChangedPointerEvidence:
+    """Literal current-locator changes, never an assertion of test coverage."""
+    HUNK=re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@(?:.*)$")
+    MAX_PATHS=32
+    MAX_MATCHES=128
+
+    def __init__(self,pinned,base,changes,catalog):
+        self.pinned=pinned
+        self.base=base
+        self.status={r["file"]:r["status"] for r in changes}
+        self._added={}
+        self.anchors={}
+        for variant in catalog["scenarios"]:
+            for field,key in (("testReference","signature"),("runner","signature"),("taskReference","locator")):
+                ref=variant[field]
+                self.anchors.setdefault(ref["path"],set()).add(ref[key])
+
+    def added_lines(self,path,source):
+        if path in self._added:
+            return self._added[path]
+        if len(self._added)>=self.MAX_PATHS:
+            return set()
+        lines=set()
+        self._added[path]=lines
+        status=self.status[path]
+        if status not in {"A","M"}:
+            return lines
+        # Bound both blobs before reading a zero-context diff. Missing old
+        # history, nonregular files or oversized inputs remain file-level review.
+        if self.pinned.blob(self.pinned.sha,path,source) is None or (status=="M" and self.pinned.blob(self.base,path,source) is None):
+            return lines
+        try:
+            raw=self.pinned.git(self.pinned.root,"diff","--no-color","--no-ext-diff","--no-textconv","--no-renames",
+                                "--unified=0",self.base,self.pinned.sha,"--",":(literal)"+path)
+        except (ValueError,OSError,UnicodeError):
+            return lines
+        current=None
+        anchors=self.anchors[path]
+        for line in raw.split("\n"):
+            line=line.rstrip("\r")
+            hunk=self.HUNK.fullmatch(line)
+            if hunk:
+                current=int(hunk[1]) if int(hunk[2] or 1)>0 else None
+            elif line.startswith("diff --git "):
+                current=None
+            elif current is not None and line.startswith("+"):
+                added=line[1:]
+                for anchor in anchors:
+                    if (added.strip()==anchor if source else anchor in added):
+                        lines.add((current,anchor))
+                if len(lines)>self.MAX_MATCHES:
+                    lines.clear()
+                    return lines
+                current+=1
+            elif current is not None and line.startswith(" "):
+                current+=1
+        return lines
+
+    def pointer(self,role,reference,resolved):
+        path=resolved["file"]
+        if path not in self.status:
+            return None
+        row={"role":role,"file":path,"changeStatus":self.status[path],
+             "evidence":"changed_file_review"}
+        if resolved["resolution"]!="resolved":
+            row["evidence"]="unresolved_current_pointer"
+            return row
+        row["line"]=resolved["line"]
+        source=role!="task"
+        anchor=reference["signature" if source else "locator"]
+        # Require both the exact committed locator and its literal added line.
+        # Body-only changes, line-number shifts and deletion-only hunks stay file-level.
+        if (row["line"],anchor) in self.added_lines(path,source):
+            row["evidence"]="exact_changed_locator_line"
+        return row
+
+
+def scenario_candidates(pinned, catalog, store, seen, hits, chain, changed, broaden, unknown, pointer_evidence):
     by_id = store.by_id
     result = []
     for scenario in catalog["scenarios"]:
@@ -287,17 +364,22 @@ def scenario_candidates(pinned, catalog, store, seen, hits, chain, changed, broa
         task = pinned.locate(scenario["taskReference"], "locator")
         if unresolved or any(x["resolution"] != "resolved" for x in (test, runner, task)):
             unknown.add("unresolved_scenario_locator")
-        direct_test = test["file"] in changed or runner["file"] in changed or task["file"] in changed
+        direct_pointers=[row for row in (pointer_evidence.pointer("test",scenario["testReference"],test),
+                      pointer_evidence.pointer("runner",scenario["runner"],runner),
+                      pointer_evidence.pointer("task",scenario["taskReference"],task)) if row is not None]
+        direct_test=bool(direct_pointers)
         if not entry_hits and not direct_test and not broaden:
             continue
         ready = not unresolved and all(x["resolution"] == "resolved" for x in (test, runner, task))
         result.append({"variantId": scenario["variantId"], "contextId": scenario["contextId"],
                        "selection": "direct_or_graph_candidate" if entry_hits or direct_test else "fallback_review",
                        "entries": entry_hits[:3], "directTestOrTaskChange": direct_test,
+                       "directPointerEvidence":direct_pointers,
                        "testFile": test["file"], "testLine": test.get("line"), "runnerFlag": scenario["runner"]["flag"],
                        "runnerResolved": ready, "executionAllowed": False, "currentPass": False,
                        "next": "review_existing_verify_plan" if ready else "repair_pinned_locator_before_run"})
-    return sorted(result, key=lambda x: (x["selection"] == "fallback_review", x["variantId"]))
+    return sorted(result, key=lambda x: (x["selection"] == "fallback_review",
+                    not any(p["evidence"]=="exact_changed_locator_line" for p in x["directPointerEvidence"]),x["variantId"]))
 
 
 def cap_payload(result, limit):
@@ -404,7 +486,7 @@ def _affected_store(store, base, limit=30, *, catalog=None, check=lambda: None):
     if catalog is None:
         catalog = load_catalog()
     scenarios = scenario_candidates(pinned, catalog, store, seen, hits, chain, changed,
-                                    broaden or bool(product and unknown), unknown)
+                                    broaden or bool(product and unknown), unknown,ChangedPointerEvidence(pinned,base,changes,catalog))
     # Verify a stable clean checkout/diff again; do not return a mixed revision result.
     check()
     clean_checkout(root)
