@@ -515,6 +515,7 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
                 }
                 FinancialCrossEdgeMark(crossEdgeSequence,"live_ui_cross_edge_admitted");
+                if(linkedQty is not null&&mode=="estimate")CompleteEarlyLinkedTabAfterTicket(burst,prepared);
                 // The preceding KP command now has its exact prepared intent.
                 // A warm target may project it without waiting for SQL ACK.
                 if(financialRoot && !HasFinancialRootNotes(burst) && mode=="estimate")TryStartFinancialRootCrossPaint();

@@ -1136,6 +1136,10 @@ public partial class EstimateView : UserControl
         // A radio receives focus before Checked and can otherwise commit the
         // draft via LostFocus. The same guard handles direct Checked events.
         if (sender is not RadioButton tab || PinnedEditorTab(tab) is null) return;
+        // Focus alone is not consent to navigate. Only a left click can
+        // retain a denied tab choice at this preview entry.
+        if(e is System.Windows.Input.MouseButtonEventArgs {ChangedButton:System.Windows.Input.MouseButton.Left})
+            TryCaptureEarlyLinkedTab(tab);
         e.Handled = true;
         if (!HasPendingTabWrite(tab))
             SetStatus("Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите вкладку.", false);
@@ -1158,7 +1162,12 @@ public partial class EstimateView : UserControl
     private void ViewMode_Checked(object sender, RoutedEventArgs e)
     {
         // Radio buttons can fire Checked before all named controls exist.
-        if (_isContract || sender is not RadioButton tab || RestorePinnedEditorTab(tab) || tab.IsChecked != true) return;
+        if (_isContract || sender is not RadioButton tab || _restoringEditorTab) return;
+        CancelEarlyLinkedTabRequest(); // a later actual selection supersedes the earlier one
+        bool wasChecked=tab.IsChecked==true;
+        if (RestorePinnedEditorTab(tab) || tab.IsChecked != true)
+        {if(wasChecked)TryCaptureEarlyLinkedTab(tab);return;}
+        // Normal non-deferred selection below.
         ApplyEstimateMode(tab.Tag as string ?? "estimate");
     }
 
@@ -1213,6 +1222,7 @@ public partial class EstimateView : UserControl
     // Exercise the same lazy read/cancellation paths without simulating global input.
     internal void RetentionCostMode(string mode)
     {
+        CancelEarlyLinkedTabRequest();
         var target = mode switch
         {
             "estimate" => _isContract ? ContractEstimateTab : EstimateModeTab,
@@ -2012,6 +2022,7 @@ public partial class EstimateView : UserControl
 
     private void SetStatus(string message, bool error)
     {
+        if(error)CancelEarlyLinkedTabRequest();
         if (_serverConflict || _scopedUnresolved is not null || _saveError is not null) RetireAcceptedCellTab();
         if(error && _financialRootPassiveCover is not null)PassiveFinancialReadbackFailed();
         SyncTotalsEditAvailability();
@@ -2874,6 +2885,7 @@ public partial class EstimateView : UserControl
 
     internal void RequestRefresh()
     {
+        CancelEarlyLinkedTabRequest();
         _reloadTimer.Stop();
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
         _reloadTimer.Start();
@@ -3112,6 +3124,7 @@ public partial class EstimateView : UserControl
 
     private void EstimateView_Unloaded(object sender, RoutedEventArgs e)
     {
+        CancelEarlyLinkedTabRequest();
         // A cached view can unload while its accepted burst still owns readback.
         if (!HasUnsettledCacheWrites) ResetScopedQueue();
         SaveEstimateUiSettings();

@@ -29,7 +29,7 @@ public sealed class DeferredLinkedQuantitySourceTests
         var navigation=Source("EstimateView.DeferredLinkedNavigation.cs");
         Assert.DoesNotContain("origin.Ordered().All(e=>e.Quantity is null)",navigation);
         Assert.Contains("e.Session==origin.Session&&e.Visit==origin.Visit&&ReferenceEquals(e.Items,origin.Items)",navigation);
-        Assert.Contains("DeferredLinkedAnchorTicketCurrent(origin,burst)&&",navigation);
+        Assert.Contains("(requireTicket?DeferredLinkedAnchorTicketCurrent(origin,burst):burst.Accepted.Count==0)&&",navigation);
         Assert.Contains("burst.Accepted is [var prior]&&prior.Id==head.Offer.PriorRoot&&prior.Field==\"qty\"",navigation);
         Assert.Contains("!prior.Completion.IsCompleted&&prior.ConfirmedReceipt is null",navigation);
         Assert.Contains("series.MatchesForwardCommand(writer,identity,prior.Id)",navigation);

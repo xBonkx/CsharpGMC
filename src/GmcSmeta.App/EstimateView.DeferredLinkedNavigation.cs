@@ -92,12 +92,15 @@ public partial class EstimateView
     // already prepared sibling at the same completed native cursor. No cold
     // reader, active editor, foreign owner or unknown receipt is transferred.
     private bool CanNavigateDeferredLinkedPassive(string? mode)=>CanReturnDeferredLinkedParent(mode)||CanMoveDeferredLinkedCost(mode)||
+        CanStartDeferredLinkedNavigation(mode,requireTicket:true);
+
+    private bool CanStartDeferredLinkedNavigation(string? mode,bool requireTicket)=>
         mode is ("materials" or "summary")&&_isKp&&_visibleEstimateMode=="estimate"&&EstimateTablePanel.IsVisible&&
         _deferredLinkedNavigation is null&&_financialRootPassive is null&&_financialRootPassiveCover is null&&
         _deferredFinancialReadback is null&&_deferredFinancialDrain is null&&
         _scopedCellBurst is {Running:true,LinkedQuantities:{},DeferredFinancial:{} origin} burst&&
         !origin.FixedRootOnly&&ReferenceEquals(origin.Burst,burst)&&
-        DeferredLinkedAnchorTicketCurrent(origin,burst)&&
+        (requireTicket?DeferredLinkedAnchorTicketCurrent(origin,burst):burst.Accepted.Count==0)&&
         origin.Ordered().All(e=>e.Quantity is null||ReferenceEquals(e.Basis,origin.Basis)&&ReferenceEquals(e.Burst,burst)&&
             e.Session==origin.Session&&e.Visit==origin.Visit&&ReferenceEquals(e.Items,origin.Items)&&
             e.PriceToken is {} token&&e.Row.OwnsPendingNumericEdit(e.Field,token))&&

@@ -2380,6 +2380,7 @@ public partial class EstimateView
     // must never inherit an earlier burst policy, block or epoch.
     private void ResetScopedQueue()
     {
+        CancelEarlyLinkedTabRequest();
         var queue = _scopedQueue;
         _scopedQueue = null;
         _clearPreparedGroupPricePreview?.Invoke();

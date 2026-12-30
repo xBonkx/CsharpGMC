@@ -17,15 +17,19 @@ public partial class MainWindow
     {
         // Any subsequent explicit user action cancels the last click before the
         // navigation tree can replace it with a new eligible header click.
-        PreviewMouseDown+=(_,_)=>CancelDeferredDocumentSelection();
-        PreviewKeyDown+=(_,_)=>CancelDeferredDocumentSelection();
+        void CancelLinked()=> (PageHost?.Content as EstimateView)?.CancelEarlyLinkedTabRequest();
+        PreviewMouseDown+=(_,_)=>{CancelDeferredDocumentSelection();CancelLinked();};
+        PreviewKeyDown+=(_,_)=>{CancelDeferredDocumentSelection();CancelLinked();};
+        PreviewMouseWheel+=(_,_)=>CancelLinked();
+        PreviewTextInput+=(_,_)=>CancelLinked();
         PreviewGotKeyboardFocus+=(_,e)=>
         {
             if(_deferredDocumentSelection is {} pending&&!ReferenceEquals(e.NewFocus,pending.Focus))
                 CancelDeferredDocumentSelection();
+            (PageHost?.Content as EstimateView)?.CancelEarlyLinkedTabOnFocus(e.NewFocus);
         };
-        Deactivated+=(_,_)=>CancelDeferredDocumentSelection();
-        Closing+=(_,_)=>CancelDeferredDocumentSelection();
+        Deactivated+=(_,_)=>{CancelDeferredDocumentSelection();CancelLinked();};
+        Closing+=(_,_)=>{CancelDeferredDocumentSelection();CancelLinked();};
     }
 
     private void CancelDeferredDocumentSelection(EstimateView? editor=null)
