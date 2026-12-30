@@ -282,7 +282,7 @@ SQL-фаза не включает WPF и undo-снимок. Старые оце
 - MainWindow.ShowObject: чтение карточек в Task.Run и generation guard. ContractActsWorkspace: сводка частично в фоне; редактор отдельного акта всё ещё синхронный.
 - XAML EstimateView, ProcurementPane, ShipmentsPane, ActsEditorView, CostSummaryPane: включена виртуализация строк/столбцов, Recycling в основных гридах; закупки/выдача — IsVirtualizingWhenGrouping. Не утверждать, что все строки визуально создаются; фактическую виртуализацию проверять.
 
-Карточки 27 закрытых PERF не повторяются в списке ниже. Статусы и подтверждение по ID: [реестр](MASTER_DONE.md#быстродействие), [приёмка](ACCEPTANCE_DONE.md#производительность). [Исходные формулировки и замеры](https://github.com/xBonkx/CsharpGMC/blob/709144e3e072442fb540d47b300334336f498712/docs/PERFORMANCE_TODO_20261124.md#L285-L376).
+Карточки 27 закрытых PERF не повторяются в списке ниже. Статусы и подтверждение по ID: [реестр](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/MASTER_DONE.md#быстродействие), [приёмка](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md#производительность). [Исходные формулировки и замеры](https://github.com/xBonkx/CsharpGMC/blob/709144e3e072442fb540d47b300334336f498712/docs/PERFORMANCE_TODO_20261124.md#L285-L376).
 
 ## A. Запуск, лаунчер, подключение — P0
 

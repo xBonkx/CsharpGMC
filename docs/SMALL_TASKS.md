@@ -2,7 +2,7 @@
 
 Это журнал 22–26 ноября 2026 года, не очередь S‑01. Статусы ниже приведены на дату записи. Очередь S‑01 находится в [S1_START](S1_START.md).
 
-23 задачи со статусом DONE по историческому журналу перечислены в [MASTER_DONE](MASTER_DONE.md#мелкие-задачи-исторический-учёт-не-суммировать). [Полный снимок карточек, исходных критериев и проверок](https://github.com/xBonkx/CsharpGMC/blob/08818b07b5cedf10627aa1ef6c050145784573ac/docs/SMALL_TASKS.md).
+23 задачи со статусом DONE по историческому журналу перечислены в [MASTER_DONE](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/MASTER_DONE.md#мелкие-задачи-исторический-учёт-не-суммировать). [Полный снимок карточек, исходных критериев и проверок](https://github.com/xBonkx/CsharpGMC/blob/08818b07b5cedf10627aa1ef6c050145784573ac/docs/SMALL_TASKS.md).
 
 Связанные ноябрьские реестры: [паритет UI](UI_PARITY_AUDIT_20261122.md), [аудит UI, включая NAV-01/18–21 и ICON-16](UI_VISUAL_TODO_20261124.md), [производительность](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERFORMANCE_OPEN_20261122.md), [направления F01–F12](ROADMAP.md).
 

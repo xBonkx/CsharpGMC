@@ -122,8 +122,6 @@ def main():
     docs = args.root / "docs"
     try:
         source = (docs / "MASTER_TODO.md").read_text(encoding="utf-8-sig")
-        if "](MASTER_DONE.md)" in source:
-            source += "\n" + (docs / "MASTER_DONE.md").read_text(encoding="utf-8-sig")
         rows = read_master(source)
         groups = read_groups((docs / "EXECUTION_TODO_20261128.md").read_text(encoding="utf-8-sig"))
         result = summarize(rows, groups, args.family.upper() if args.family else None)

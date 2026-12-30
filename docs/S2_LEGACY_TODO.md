@@ -23,8 +23,8 @@ P2 · 28.12.2026: владелец поручил параллельную бе�
 
 28.12, b6e98ac24: удалены обе недостижимые private перегрузки MaterialsSystemLabel (−6 строк), общая MaterialsProjection.SystemLabels и подготовленная карта сохранены; git grep без ссылок, адресные Core PASS. Остальные активные S2 маршруты открыты.
 
-28.12, 9bd14b7a8: S2-03 plain Сводная без лишних четырёх денежных сложений на видимый вклад, общий CostSummaryAmounts; +13/−10, [A1995](S1_COMPLETED.md#s01-accept-a1995) exact controlled WPF 3300 PASS. Native скорость отдельно.
+28.12, 9bd14b7a8: S2-03 plain Сводная без лишних четырёх денежных сложений на видимый вклад, общий CostSummaryAmounts; +13/−10, [A1995](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a1995) exact controlled WPF 3300 PASS. Native скорость отдельно.
 
-28.12, 3d2f6f660: S2-03 shared raw leaf label formatter, 1–2 discarded formats removed, +12/−20; [A2000](S1_COMPLETED.md#s01-accept-a2000) controlled WPF parity PASS. Native speed separately.
+28.12, 3d2f6f660: S2-03 shared raw leaf label formatter, 1–2 discarded formats removed, +12/−20; [A2000](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a2000) controlled WPF parity PASS. Native speed separately.
 
-28.12, 0e68c9e7f: S2-03 shared search/missing index одно перечисление вместо двух, 2500 visits вместо5000; 16 masks + duplicate/cancel, [A2002](S1_COMPLETED.md#s01-accept-a2002) controlled actual parity. Native SQL/ms отдельно.
+28.12, 0e68c9e7f: S2-03 shared search/missing index одно перечисление вместо двух, 2500 visits вместо5000; 16 masks + duplicate/cancel, [A2002](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a2002) controlled actual parity. Native SQL/ms отдельно.

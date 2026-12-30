@@ -437,7 +437,7 @@
 
 <a id="s01-accept-777"></a>
 
-- [ ] **№777 · исходный №08 · Первый раздел и несколько позиций из каталога.** В пустом обычном КП выбрать несколько позиций, проверить одну операцию, допустимое одинаковое число ID раздела и позиции, отказ при изменении исходной цены/владельца или подмене порядка; свою отмену/повтор только в неизменном КП без зависимых строк. Pass38 (9b2aee6a7, common e66c6ffc4): prior post-journal rollback isolated to mandatory dynamic generated-ID read, replaced by existing static ReadRequiredPayload (2 sites; guards unchanged). Actual new KP40075 J1, default No J1, Yes settled and independent SQL proves confirmed J2 with section52991, rows81362/81363, exact catalog/qty/prices and protected receipt202B/IDs128B. Pass39 fixed only QA Dispatcher wait and fresh actual [A2055](S1_COMPLETED.md#s01-accept-a2055): exact J2-J5 own Undo/Redo/final Undo, generated IDs retired, donors and totals exact. Single + existing expense passed [No838 / A2059](S1_COMPLETED.md#s01-accept-838). Remaining peer negative variants separate.
+- [ ] **№777 · исходный №08 · Первый раздел и несколько позиций из каталога.** В пустом обычном КП выбрать несколько позиций, проверить одну операцию, допустимое одинаковое число ID раздела и позиции, отказ при изменении исходной цены/владельца или подмене порядка; свою отмену/повтор только в неизменном КП без зависимых строк. Pass38 (9b2aee6a7, common e66c6ffc4): prior post-journal rollback isolated to mandatory dynamic generated-ID read, replaced by existing static ReadRequiredPayload (2 sites; guards unchanged). Actual new KP40075 J1, default No J1, Yes settled and independent SQL proves confirmed J2 with section52991, rows81362/81363, exact catalog/qty/prices and protected receipt202B/IDs128B. Pass39 fixed only QA Dispatcher wait and fresh actual [A2055](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a2055): exact J2-J5 own Undo/Redo/final Undo, generated IDs retired, donors and totals exact. Single + existing expense passed [No838 / A2059](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-838). Remaining peer negative variants separate.
 
 <a id="s01-accept-779"></a>
 
@@ -492,7 +492,7 @@
 
 <a id="s01-accept-791"></a>
 
-- [ ] **№791 · R40 — «Превратить в раздел», оставшиеся отказные формы.** [A2005](S1_COMPLETED.md#s01-accept-a2005): actual positive row set from different root sections including direct component, default No, conversion/own Undo/Redo exact PASS. При чужой правке, входящей связи, этапной/чужих связях или более глубокой вложенности весь пакет отклоняется; эти живые отрицательные формы отдельно. Самостоятельная блокировка Ctrl+Z после «Добавить комплектующее» — 01.4.14, вне данного сценария.
+- [ ] **№791 · R40 — «Превратить в раздел», оставшиеся отказные формы.** [A2005](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a2005): actual positive row set from different root sections including direct component, default No, conversion/own Undo/Redo exact PASS. При чужой правке, входящей связи, этапной/чужих связях или более глубокой вложенности весь пакет отклоняется; эти живые отрицательные формы отдельно. Самостоятельная блокировка Ctrl+Z после «Добавить комплектующее» — 01.4.14, вне данного сценария.
 
 <a id="s01-accept-792"></a>
 
@@ -676,7 +676,7 @@ Windows Release `dotnet build GmcSmeta.slnx`: 453 предупреждения /
 
 <a id="s01-accept-838"></a>
 
-See [No838 / A2059](S1_COMPLETED.md#s01-accept-838).
+See [No838 / A2059](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-838).
 
 <a id="s01-accept-839"></a>
 

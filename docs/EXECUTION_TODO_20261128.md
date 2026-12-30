@@ -1,6 +1,6 @@
 # Рабочие задачи TODO — 28.11.2026
 
-[Архив завершённых задач](EXECUTION_DONE.md). Для сводки учитывать строки обоих файлов один раз.
+[История завершённых задач до очистки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/EXECUTION_DONE.md). Сводка учитывает только оставшиеся рабочие строки.
 
 [Прежние отчёты](https://github.com/xBonkx/CsharpGMC/blob/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs/EXECUTION_TODO_20261128.md#L1-L566). Обновлять соответствующую задачу, без журнала перед заголовком.
 
@@ -30,18 +30,18 @@
 
 ## Текущий учёт
 
-Актуальный подсчёт всех уникальных строк ID в рабочих таблицах и их архиве, включая добавленные после первоначальной декомпозиции. Исходный срез 181 строки — исторический, не текущий остаток. Прямой STAGE-UNDO-01.01 DONE вне таблиц; не суммировать с родителями.
+Актуальный подсчёт всех уникальных строк ID в рабочих таблицах, включая добавленные после первоначальной декомпозиции. Исходный срез 181 строки — исторический, не текущий остаток. Прямой STAGE-UNDO-01.01 DONE вне таблиц; не суммировать с родителями.
 
 | Тип | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| CODE TODO (C, функциональные) | 108 | 2 | 20 | 76 | 6 | 2 | 1 | 1 |
+| CODE TODO (C, функциональные) | 102 | 2 | 21 | 76 | 0 | 1 | 1 | 1 |
 | CODE TODO (D, дизайн) | 7 | 1 | 0 | 6 | 0 | 0 | 0 | 0 |
-| TEST TODO (T) | 7 | 1 | 3 | 0 | 2 | 1 | 0 | 0 |
-| ACCEPTANCE TODO (A) | 55 | 48 | 2 | 0 | 1 | 1 | 3 | 0 |
+| TEST TODO (T) | 5 | 1 | 3 | 0 | 0 | 1 | 0 | 0 |
+| ACCEPTANCE TODO (A) | 54 | 48 | 2 | 0 | 0 | 1 | 3 | 0 |
 | BACKLOG (B) | 18 | 0 | 8 | 0 | 0 | 10 | 0 | 0 |
-| **Всего** | 195 | 52 | 33 | 82 | 9 | 14 | 4 | 1 |
+| **Всего** | 186 | 52 | 34 | 82 | 0 | 13 | 4 | 1 |
 
-Из 195 рабочих строк: 9 DONE, 82 CODE READY, 104 в остальных статусах. Остаток до DONE — 186; это не количество глобальных TODO и не количество обязательных правок кода. CODE READY требует приёмки родителя, BACKLOG выделен отдельно. GRID-UNIFY-01 и S‑01 живут в профильных списках, не прибавлять к этим строкам.
+Из 186 рабочих строк: 82 CODE READY, 104 в остальных статусах. Остаток до DONE — 186; это не количество глобальных TODO и не количество обязательных правок кода. CODE READY требует приёмки родителя, BACKLOG выделен отдельно. GRID-UNIFY-01 и S‑01 живут в профильных списках, не прибавлять к этим строкам.
 
 ## Функциональные дефекты
 
@@ -322,7 +322,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 
 Актуальная сводка без ручного пересчёта: `python tools/local-qa/todo_queue.py`. Для первого прогона: `python tools/local-qa/todo_queue.py --group 7 --family NAV`. Команда показывает до трёх связанных CODE READY из выбранной серии, приоритеты, остаток приёмки и новые ID без группы; ничего не записывает. Старые числа в заголовках групп — только срез.
 
-Из исходных [134 пакетов](https://github.com/xBonkx/CsharpGMC/blob/124db5806bfdd85efe0e8981e3d1a77a45189b67/docs/EXECUTION_TODO_20261128.md) ниже оставлены 56 с незакрытыми или не перенесёнными в DONE ID (112 ссылок); 223 закрытых ID из [архива приёмки](ACCEPTANCE_DONE.md) больше не дублируются. У полностью принятых пакетов сохранены отдельные ссылки на доказательства и упомянутые номера. Числа в заголовках — исходные размеры групп. Берите один пакет, пропуская уже закрытые ID; если по свежим критериям какой-то ID не подходит к фактическому прогону, оставьте его открытым. Одиночные пункты не объединялись искусственно. Приоритеты и статусы всегда брать из свежего MASTER. Пакеты дерева **07.01 и 07.04 приняты**. Не запускать повторно; физический DPI по QA-14 и недостающие доказательства QA-19 остаются отдельно.
+Из исходных [134 пакетов](https://github.com/xBonkx/CsharpGMC/blob/124db5806bfdd85efe0e8981e3d1a77a45189b67/docs/EXECUTION_TODO_20261128.md) ниже оставлены 54 пакета с открытыми ID (109 ссылок); завершённые ID исключены из рабочей очереди. [Доказательства прежних закрытых проверок](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) доступны в Git. Числа в заголовках — оставшиеся открытые ID в группах. Берите один пакет, пропуская уже закрытые ID; если по свежим критериям какой-то ID не подходит к фактическому прогону, оставьте его открытым. Одиночные пункты не объединялись искусственно. Приоритеты и статусы всегда брать из свежего MASTER. Пакеты дерева **07.01 и 07.04 приняты**. Не запускать повторно; физический DPI по QA-14 и недостающие доказательства QA-19 остаются отдельно.
 
 ### Короткий режим для рабочего чата
 
@@ -343,7 +343,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 
 Переиспользовать [стенд и материалы приёмки дерева](DESIGN_SCANNER_QA_20261201.md#приёмка-иконок-и-дерева-03122026): дерево с родителем, несколькими этапами, вложенным этапом и остатком. На одном запуске WPF/Qt проверить видимые границы гамбургера (WPF viewport 20, Qt-виджет 16; сравнивать штрих, не рамку кнопки), двойную стрелку при сворачивании и повторном раскрытии, оригинальные SVG 24×24 и отсутствие обрезания при требуемом DPI. Сохранить парные кадры, SHA, DPI и результаты по каждому ID. Изолированный прогон, без SQL. 04.12: пакет 07.01 принят; [доказательства](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/NAV_SURFACE_ACCEPTANCE_20261204.md). 05.12: пакет 07.04 принят (NAV-12/20; NAV-13 был DONE ранее); [доказательства](https://github.com/xBonkx/CsharpGMC/blob/3ca8de51692d71f4b5ba06337714d86dfd9226ff/docs/NAV_PAIRED_ACCEPTANCE_20261205.md).
 
-### 1. Фоновая запись сметы и этапов (9)
+### 1. Фоновая запись сметы и этапов (8)
 
 Pilot: одиночное/пакетное редактирование, потеря связи, повтор, Undo/Redo, зависимые суммы; не считать один smoke-проход полной приёмкой.
 
@@ -360,7 +360,7 @@ Pilot: ревизии, подписанная/чужая запись, удал�
 - Пакет 02.02: [CTX-008](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L708), [CTX-009](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L709).
 - Пакет 02.03: [BUG-F26](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L780).
 
-### 3. КС (8)
+### 3. КС (7)
 
 Переключение актов без поздних данных, подпись, выбор под ПКМ, экспорт КС-2/3 и фактический отклик.
 
@@ -384,7 +384,7 @@ Pilot: ревизии, подписанная/чужая запись, удал�
 - Пакет 05.02: [PERF-053](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L683), [PERF-054](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L684), [PERF-058](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L688).
 - Пакет 05.03: [S-27](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L626).
 
-### 6. Объекты, карточки и открытие сметы (10)
+### 6. Объекты, карточки и открытие сметы (9)
 
 Дерево и карточки: cold/warm, архив, два клиента, A→B→A, выбор строки под ПКМ.
 
@@ -394,20 +394,19 @@ Pilot: ревизии, подписанная/чужая запись, удал�
 - Пакет 06.04: [BUG-F50](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L797).
 - Пакет 06.05: [PERF-007](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L637).
 
-### 7. Приёмка навигации и главной (53)
+### 7. Приёмка навигации и главной (1)
 
 Первый короткий пакет NAV-02/03/04; затем те же окна, но критерии карточек/поиска/выбора проверять отдельно.
 
-- Пакет 07.01: [архив приёмки](ACCEPTANCE_DONE.md).
-- Пакет 07.04: [архив приёмки](ACCEPTANCE_DONE.md).
+- Пакет 07.01: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md).
+- Пакет 07.04: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md).
 - Пакет 07.13: [HOME-03](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L479).
 
-### 8. Редактор сметы и этапы (86)
+### 8. Редактор сметы и этапы (16)
 
 Узкое/широкое окно, большая смета, число созданных строк, поиск, формулы, клавиатура и ПКМ; изменения через Pilot.
 
 - Пакет 08.03: [CTX-001](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L701), [CTX-005](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L705), [CTX-015](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L715).
-- Пакет 08.08: [BAR-05](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L414), [BAR-06](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L415).
 - Пакет 08.19: [PERF-045](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L675).
 - Пакет 08.20: [CTX-016](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L716), [CTX-017](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L717), [CTX-019](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L719).
 - Пакет 08.21: [CTX-020](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L720), [CTX-021](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L721).
@@ -416,7 +415,7 @@ Pilot: ревизии, подписанная/чужая запись, удал�
 - Пакет 08.24: [PERF-042](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L672), [PERF-044](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L674).
 - Пакет 08.25: [CTX-022](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L722), [CTX-034](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L734).
 
-### 9. Себестоимость, материалы и итоги (47)
+### 9. Себестоимость, материалы и итоги (8)
 
 Одинаковые данные в Python/WPF, отдельно суммы и разнесение, скрытые системы, группировка, большой объём и свежесть.
 
@@ -426,18 +425,18 @@ Pilot: ревизии, подписанная/чужая запись, удал�
 - Пакет 09.13: [PERF-050](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L680).
 - Пакет 09.14: [CTX-027](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L727).
 
-### 10. Закупки (11)
+### 10. Закупки (6)
 
 Тестовая закупка и общий справочник, выбор строки, холодная/повторная загрузка, инкрементальное обновление.
 
 - Пакет 10.01: [CTX-004](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L704), [CTX-028](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L728), [CTX-029](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L729).
 - Пакет 10.04: [PERF-030](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L660), [PERF-032](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L662), [PERF-033](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L663).
 
-### 11. Выдача (10)
+### 11. Выдача (3)
 
 Pilot: ведомости, остатки и движения; отдельно до/после и объём запросов.
 
-- Пакет 11.01: [архив приёмки](ACCEPTANCE_DONE.md) — DONE 13.12.2026, [приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md).
+- Пакет 11.01: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) — DONE 13.12.2026, [приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md).
 - Пакет 11.04: [PERF-029](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L659), [PERF-036](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L666).
 - Пакет 11.05: [CTX-030](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L730).
 
@@ -449,20 +448,19 @@ Pilot: ведомости, остатки и движения; отдельно 
 - Пакет 12.02: [BUG-F48](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L795), [BUG-F49](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L796).
 - Пакет 12.03: [PERF-047](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L677).
 
-### 13. Общие стили и меню (64)
+### 13. Общие стили и меню (14)
 
 Одна матрица DPI/размеров и парных кадров; инвентарь маршрутов, клавиатура и действия проверяются отдельно от вида.
 
-- Пакет 13.01: [архив приёмки](ACCEPTANCE_DONE.md) — DONE, [Приёмка ICON-09](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/TOOLBAR_ICONS_ACCEPTANCE_20261204.md#icon-09).
-- Пакет 13.04: [архив приёмки](ACCEPTANCE_DONE.md). **SPACE-02 DONE 08.12.2026:** отдельные роли страницы `24,18,24,14`, встроенной страницы `24,6,24,14`, диалога `22,18,22,16`, формы `22,18,22,18`, карточки `18,14,18,14`, тулбара `10,4,10,4`, ячейки `4,3,4,3`, поля формы `0,0,0,9`; каждая потребляется только своей поверхностью, ни одно `Window` не берёт страничную роль; `TextAndIconBaselineSourceTests`, 56/56 профильных xUnit; **SPACE-03 DONE 08.12.2026:** `PageHost.Padding=0`, `ObjectPage` ровно `24/18/24/14` DIP, пейн затрат — один отступ 24 DIP на всех 4 вкладках, хосты встроенных пейнов без отступа; 27/27 xUnit — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/SPACE_03_04_PAGE_INSET_OWNERSHIP_ACCEPTANCE_20261208.md).
-- Пакет 13.05: [архив приёмки](ACCEPTANCE_DONE.md). **SPACE-04 DONE 08.12.2026:** `setContentsMargins` Python сверены с XAML-ancestor, ни один контейнер с отступом ≥ 20 DIP не вложен в такой же, смысловые и составные отступы сохранены (составной `LayoutSummaryPageMargin` `36,14,44,30` зафиксирован в матрице и тестом), контрольная мутация валит тест — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/SPACE_03_04_PAGE_INSET_OWNERSHIP_ACCEPTANCE_20261208.md).
-- Пакет 13.08: [SPACE-18](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L568).
-- Пакет 13.10: [архив приёмки](ACCEPTANCE_DONE.md) — FONT-01–FONT-03 DONE 07.12.2026: [FONT-01/02](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_FAMILY_AND_PT_CONVERSION_ACCEPTANCE_20261207.md), [FONT-03](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md).
-- Пакет 13.11: [архив приёмки](ACCEPTANCE_DONE.md) — FONT-06 DONE 07.12.2026: [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md). **FONT-07 DONE 08.12.2026:** Qt `_money_edit` 12 pt/600/right/`2px 6px`, C# `6,2` в обоих редакторах; 69/69 xUnit, `--visual-audit` exit 0 — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_MONEY_FIELDS_AND_WEIGHTS_ACCEPTANCE_20261208.md). **FONT-08 DONE 08.12.2026:** все веса `qss()` и кода Python совпадают с WPF-ролями. **FONT-09 DONE 08.12.2026:** в `qss()` нет `line-height`, `UiWrappedHeading` = Wrap + MaxHeight без `LineHeight`/`Height`, многострочный H1 измерен как целое число строковых высот без обрезки — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_LINE_SPACING_AND_CONTRAST_ACCEPTANCE_20261208.md). **FONT-10 DONE 08.12.2026:** muted/disabled ≥ 4.5 : 1 на девяти поверхностях, selection `#1A365D` на `#C9DBFB` 8.68 : 1, отключённые подписи без opacity.
-- Пакет 13.12: [архив приёмки](ACCEPTANCE_DONE.md) — FONT-12 DONE 07.12.2026, FONT-04 DONE 07.12.2026 (H1 18 pt/24 DIP уточнён), FONT-05 DONE 07.12.2026; [FONT-04](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md), [FONT-05](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md).
+- Пакет 13.01: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) — DONE, [Приёмка ICON-09](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/TOOLBAR_ICONS_ACCEPTANCE_20261204.md#icon-09).
+- Пакет 13.04: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md). **SPACE-02 DONE 08.12.2026:** отдельные роли страницы `24,18,24,14`, встроенной страницы `24,6,24,14`, диалога `22,18,22,16`, формы `22,18,22,18`, карточки `18,14,18,14`, тулбара `10,4,10,4`, ячейки `4,3,4,3`, поля формы `0,0,0,9`; каждая потребляется только своей поверхностью, ни одно `Window` не берёт страничную роль; `TextAndIconBaselineSourceTests`, 56/56 профильных xUnit; **SPACE-03 DONE 08.12.2026:** `PageHost.Padding=0`, `ObjectPage` ровно `24/18/24/14` DIP, пейн затрат — один отступ 24 DIP на всех 4 вкладках, хосты встроенных пейнов без отступа; 27/27 xUnit — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/SPACE_03_04_PAGE_INSET_OWNERSHIP_ACCEPTANCE_20261208.md).
+- Пакет 13.05: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md). **SPACE-04 DONE 08.12.2026:** `setContentsMargins` Python сверены с XAML-ancestor, ни один контейнер с отступом ≥ 20 DIP не вложен в такой же, смысловые и составные отступы сохранены (составной `LayoutSummaryPageMargin` `36,14,44,30` зафиксирован в матрице и тестом), контрольная мутация валит тест — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/SPACE_03_04_PAGE_INSET_OWNERSHIP_ACCEPTANCE_20261208.md).
+- Пакет 13.10: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) — FONT-01–FONT-03 DONE 07.12.2026: [FONT-01/02](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_FAMILY_AND_PT_CONVERSION_ACCEPTANCE_20261207.md), [FONT-03](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md).
+- Пакет 13.11: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) — FONT-06 DONE 07.12.2026: [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md). **FONT-07 DONE 08.12.2026:** Qt `_money_edit` 12 pt/600/right/`2px 6px`, C# `6,2` в обоих редакторах; 69/69 xUnit, `--visual-audit` exit 0 — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_MONEY_FIELDS_AND_WEIGHTS_ACCEPTANCE_20261208.md). **FONT-08 DONE 08.12.2026:** все веса `qss()` и кода Python совпадают с WPF-ролями. **FONT-09 DONE 08.12.2026:** в `qss()` нет `line-height`, `UiWrappedHeading` = Wrap + MaxHeight без `LineHeight`/`Height`, многострочный H1 измерен как целое число строковых высот без обрезки — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_LINE_SPACING_AND_CONTRAST_ACCEPTANCE_20261208.md). **FONT-10 DONE 08.12.2026:** muted/disabled ≥ 4.5 : 1 на девяти поверхностях, selection `#1A365D` на `#C9DBFB` 8.68 : 1, отключённые подписи без opacity.
+- Пакет 13.12: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) — FONT-12 DONE 07.12.2026, FONT-04 DONE 07.12.2026 (H1 18 pt/24 DIP уточнён), FONT-05 DONE 07.12.2026; [FONT-04](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_TABLE_AND_HEADING_SIZES_ACCEPTANCE_20261207.md), [FONT-05](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_SECONDARY_AND_CARDS_ACCEPTANCE_20261207.md).
 - Пакет 13.14: [CTX-041](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L741), [CTX-044](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L744), [CTX-045](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L745).
 - Пакет 13.15: [CTX-047](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L747), [CTX-048](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L748), [CTX-049](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L749).
-- Пакет 13.20: [архив приёмки](ACCEPTANCE_DONE.md). **FONT-13 DONE 08.12.2026:** иконка и подпись совпадают по центру в тулбаре (32 DIP), дереве (30 DIP), меню (32 DIP) и chip шапки (20 DIP) — 0.00 DIP на живом WPF-дереве, отрицательных `Margin`/`Padding` нет; контрольная мутация 7.02 DIP валит аудит; `--visual-audit` exit 0 — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_BASELINE_AND_LAYOUT_METRICS_ACCEPTANCE_20261208.md).
+- Пакет 13.20: [архив приёмки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md). **FONT-13 DONE 08.12.2026:** иконка и подпись совпадают по центру в тулбаре (32 DIP), дереве (30 DIP), меню (32 DIP) и chip шапки (20 DIP) — 0.00 DIP на живом WPF-дереве, отрицательных `Margin`/`Padding` нет; контрольная мутация 7.02 DIP валит аудит; `--visual-audit` exit 0 — [Приёмка](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/FONT_BASELINE_AND_LAYOUT_METRICS_ACCEPTANCE_20261208.md).
 - Пакет 13.22: [CTX-037](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L737).
 - Пакет 13.23: [CTX-036](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L736), [CTX-038](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L738), [CTX-039](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L739).
 - Пакет 13.24: [CTX-040](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L740), [CTX-042](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L742).

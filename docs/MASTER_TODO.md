@@ -2,7 +2,7 @@
 
 Сначала сверь актуальный main. [Рабочие пакеты](EXECUTION_TODO_20261128.md) · [Приёмка CODE READY](ACCEPTANCE_TODO.md) · [Очередь S‑01](S1_START.md) · [Карта документации](README.md).
 
-В реестре обновлять строку задачи, не добавлять журналы проходов. Завершённые ID — в [MASTER_DONE](MASTER_DONE.md); считать каждый ID один раз. [Полный реестр до сокращения](https://github.com/xBonkx/CsharpGMC/blob/4063159a15230a5057e7ea6651a087c31c9cb21b/docs/MASTER_TODO.md); прежние отчёты: [7c26a7f](https://github.com/xBonkx/CsharpGMC/blob/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs/MASTER_TODO.md#L1-L1427), [c00f4c3](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md).
+В реестре обновлять строку задачи, не добавлять журналы проходов. Полностью завершённые ID удалять из рабочих таблиц без отдельного архива; считать только оставшиеся ID. [История до очистки](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/MASTER_DONE.md). [Полный реестр до сокращения](https://github.com/xBonkx/CsharpGMC/blob/4063159a15230a5057e7ea6651a087c31c9cb21b/docs/MASTER_TODO.md); прежние отчёты: [7c26a7f](https://github.com/xBonkx/CsharpGMC/blob/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs/MASTER_TODO.md#L1-L1427), [c00f4c3](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md).
 
 ## Исполнимая очередь — рабочий вход с 28.11.2026
 
@@ -12,12 +12,12 @@ STAGE-UNDO-01 — DONE: [отмена в открытом этапе](https://gi
 
 ## S-1 — самостоятельная инициатива P0: независимое сохранение и скорость SQL
 
-[Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43) · [Изолированный стенд](../tools/f61-lab/README.md)
+[Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43) · [Изолированный стенд](../tools/f61-lab/README.md)
 25.12.2026 · [Новые возможности после S‑01](S1_FUTURE_FEATURES.md) — отдельная очередь по решению владельца; не суммировать с S‑01. Старый функционал, оптимизация и безопасность в S1_START.
 
 S‑01, прежние проходы: живая приёмка отдельно — [R27 / прежний №04 (A1123)](S1_ACCEPT_A1000.md#s01-accept-a1123), [прежние №02–05 (A1768–A1771, Code Done)](S1_ACCEPT_A1000.md#s01-accept-a1768), [договорные суммы (A1772)](S1_ACCEPT_A1000.md#s01-accept-a1772). 24.12.2026, №09 (ранее №11) PARTIAL: [A1120](S1_ACCEPT_A1000.md#s01-accept-a1120), [Enter в КП с организацией](S1_IMPLEMENTATION.md#s01-enter-company); остальные поля и межвкладочный ввод открыты.
 
-S‑01, остаток R18/R38 и R24: [КП из остатка этапов (964)](S1_ACCEPT_662.md#s01-accept-964), [закуп из справочника (885)](S1_ACCEPT_662.md#s01-accept-885), [копирование системы и первый экран КП (882–884)](S1_ACCEPT_662.md#s01-accept-882); остальные задачи R18/R24/R38 открыты. 25-й проход (22.12, прежние №07/12/19–22): [876 — PASS](S1_COMPLETED.md#s01-accept-876), [877–881 — CODE READY, приёмка отдельно](S1_ACCEPT_662.md#s01-accept-877). Родитель S-1 остаётся IN PROGRESS.
+S‑01, остаток R18/R38 и R24: [КП из остатка этапов (964)](S1_ACCEPT_662.md#s01-accept-964), [закуп из справочника (885)](S1_ACCEPT_662.md#s01-accept-885), [копирование системы и первый экран КП (882–884)](S1_ACCEPT_662.md#s01-accept-882); остальные задачи R18/R24/R38 открыты. 25-й проход (22.12, прежние №07/12/19–22): [876 — PASS](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-876), [877–881 — CODE READY, приёмка отдельно](S1_ACCEPT_662.md#s01-accept-877). Родитель S-1 остаётся IN PROGRESS.
 
 **S-1 (SQL-CONCUR-01) · IN PROGRESS.** [Отдельный TODO: 54 конечные подзадачи](SQL_CONCURRENCY_TODO_20261213.md). Независимые поля и строки одной сметы должны сохраняться без общей блокировки программы/сметы; полный охват действующих writers, Undo, уведомлений, пакетирования и приёмки. Продолжает BUG-F61; единая рабочая очередь — S1_START. Собственный учёт: 12 NOT STARTED, 42 PARTIAL, 0 DONE; не включать в четыре канонические таблицы основных замечаний. Прежние критерии совместной работы перенесены в №01.4–01.5.
 
@@ -71,17 +71,17 @@ GRID-UNIFY-01 — PARTIAL, дочерний UNIFY-01; 12 PARTIAL / 0 DONE, не 
 
 ## Сводка по четырём основным спискам
 
-Единый источник для текущего количества — строки четырёх разделов MASTER и их продолжений в архиве (уникальные ID). Исторические журналы, отдельные инициативы и дочерние пакеты не суммировать с ними.
+Единый источник для текущего количества — оставшиеся строки четырёх разделов MASTER (уникальные ID). Исторические журналы, отдельные инициативы и дочерние пакеты не суммировать с ними.
 
 | Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 253 | 0 | 2 | 11 | 235 | 0 | 2 | 0 | 0 | 3 |
-| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 65 | 0 | 17 | 21 | 27 | 0 | 0 | 0 | 0 | 0 |
+| [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 15 | 0 | 2 | 11 | 0 | 0 | 2 | 0 | 0 | 0 |
+| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 38 | 0 | 17 | 21 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 49 | 0 | 18 | 31 | 0 | 0 | 0 | 0 | 0 | 0 |
-| [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 53 | 0 | 0 | 8 | 45 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 420 | 0 | 37 | 71 | 307 | 0 | 2 | 0 | 0 | 3 |
+| [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 8 | 0 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| **Всего** | 110 | 0 | 37 | 71 | 0 | 0 | 2 | 0 | 0 | 0 |
 
-**Из 417 применимых задач завершено 307. Открыто 110, из них 71 CODE READY и 39 в других статусах.** N/A/DUPLICATE не входят в активный знаменатель. CODE READY не означает DONE. Семь ID отключённых модулей вынесены в [DEFERRED_PTO_METAL](DEFERRED_PTO_METAL_20261201.md); исключение не является закрытием.
+**Открыто 110, из них 71 CODE READY и 39 в других статусах.** Завершённые записи исключены из текущего реестра. N/A/DUPLICATE не входят в активный знаменатель. CODE READY не означает DONE. Семь ID отключённых модулей вынесены в [DEFERRED_PTO_METAL](DEFERRED_PTO_METAL_20261201.md); исключение не является закрытием.
 
 | Раздел | P0 открыто | P1 открыто | P2 открыто | Осталось |
 |---|---:|---:|---:|---:|
