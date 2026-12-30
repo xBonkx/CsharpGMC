@@ -356,6 +356,7 @@ internal static class Program
         if (args is ["--runtime-procurement-next-v1-refusal-check",var nextV1RefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunLegacyRefusal(nextV1RefusalManifest);
         if (args is ["--runtime-procurement-manufactured-next-check",var manufacturedNextManifest]) return RuntimeProcurementFirstReceiptChecks.RunManufactured(manufacturedNextManifest);
         if (args is ["--runtime-procurement-third-receipt-check",var thirdReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.RunThird(thirdReceiptManifest);
+        if (args is ["--runtime-procurement-object-return-check",var returnManifest]) return RuntimeProcurementFirstReceiptChecks.RunObjectReturn(returnManifest);
         if (args is ["--runtime-procurement-third-old-setup-check",var thirdOldSetupManifest]) return RuntimeProcurementFirstReceiptChecks.RunThirdOldSetup(thirdOldSetupManifest);
         if (args is ["--runtime-procurement-third-old-refusal-check",var thirdOldRefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunThirdOldRefusal(thirdOldRefusalManifest);
         if (args is ["--runtime-procurement-third-redo-refusal-check",var thirdRedoRefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunThirdRedoRefusal(thirdRedoRefusalManifest);

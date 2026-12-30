@@ -5,6 +5,8 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using GmcSmeta.App;
@@ -209,7 +211,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
     private sealed record Journal(Guid Operation,Guid Session,byte[] Hash,byte[] Payload,byte[] Generated,byte[] Notification);
     private sealed record Native(string Graph,SqlWriteValue[][] Movements,SqlWriteValue[][] Audit,Journal[] Journal);
     private sealed record NativeScope(int Object,int Contract,int System,bool WholeDocument=false,
-        long? AuditProcurementPosition=null,long? ExcludedProcurement=null,bool AllowScalarJournal=false);
+        long? AuditProcurementPosition=null,long? ExcludedProcurement=null,bool AllowScalarJournal=false,bool ObjectReturn=false);
     private static Native Read(string cs,string nonce,NativeScope? scope=null)
     {
         scope??=new(ObjectId,DocumentId,SystemId);
@@ -219,12 +221,21 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-        Need(SqlServerProcurement.OwnedFirstReceipt.IsEnabled(conn,tx)&&SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(conn,tx),
-            "native reviewed first-receipt adapter/ranges absent");
-        Need(SqlServerProcurement.OwnedFirstReceipt.IsNextEnabled(conn,tx)==FixtureForRun.Next,
-            "native exact first-only/next capability mismatch");
-        Need(SqlServerProcurement.OwnedFirstReceipt.IsThirdEnabled(conn,tx)==FixtureForRun.Third,
-            "native exact third capability mismatch");
+        if(scope.ObjectReturn)
+        {
+            Need(SqlServerProcurement.OwnedFirstReceipt.IsObjectReturnEnabled(conn,tx)&&
+                SqlServerProcurement.OwnedFirstReceipt.ReviewedObjectReturnShape(conn,tx),
+                "native reviewed standalone return adapter/ranges absent");
+        }
+        else
+        {
+            Need(SqlServerProcurement.OwnedFirstReceipt.IsEnabled(conn,tx)&&SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(conn,tx),
+                "native reviewed first-receipt adapter/ranges absent");
+            Need(SqlServerProcurement.OwnedFirstReceipt.IsNextEnabled(conn,tx)==FixtureForRun.Next,
+                "native exact first-only/next capability mismatch");
+            Need(SqlServerProcurement.OwnedFirstReceipt.IsThirdEnabled(conn,tx)==FixtureForRun.Third,
+                "native exact third capability mismatch");
+        }
         using var cmd=new SqlCommand($"""
             SELECT * FROM dbo.objects WHERE id=@obj ORDER BY id;
             SELECT * FROM dbo.contracts WHERE id=@doc ORDER BY id;
@@ -341,15 +352,15 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
     }
 
     private static SqlServerProcurement.OwnedFirstReceipt.Acknowledgement VerifyReceipt(string cs,string nonce,Guid session,
-        object entry,Native state,bool undo,bool next=false,long position=Position,bool third=false,bool versionedNext=false)
+        object entry,Native state,bool undo,bool next=false,long position=Position,bool third=false,bool versionedNext=false,bool objectReturn=false)
     {
         var prepared=Member<SqlWritePreparedCommand>(entry,"Command");
         var result=Member<SqlWriteExecutionResult>(entry,"Result");
-        Need(prepared.Adapter is SqlServerProcurement.OwnedFirstReceipt command&&command.PositionId==position&&command.IsUndo==undo,
+        Need(prepared.Adapter is SqlServerProcurement.OwnedFirstReceipt command&&command.PositionId==position&&command.IsUndo==undo&&command.MovementKind==(objectReturn?"back":"in"),
             "wrong exact own history adapter");
         var owned=(SqlServerProcurement.OwnedFirstReceipt)prepared.Adapter;
         var receipt=SqlWriteReceipt.RequireConfirmed(session,prepared.Intent,result);
-        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,position,third?"procurement_third_receipt":next?"procurement_next_receipt":"procurement_first_receipt"),
+        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,position,objectReturn?"procurement_object_return":third?"procurement_third_receipt":next?"procurement_next_receipt":"procurement_first_receipt"),
             "wrong owned transition target");
         var evidence=state.Journal.Single(j=>j.Operation==prepared.Intent.OperationId);
         Need(evidence.Session==session&&evidence.Hash.SequenceEqual(Convert.FromHexString(prepared.Intent.RequestFingerprint)),
@@ -361,7 +372,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
         var ack=Member<SqlServerProcurement.OwnedFirstReceipt.Acknowledgement>(entry,"FirstReceipt");
         var proof=owned.VerifyGeneratedProof(evidence.Generated,new(prepared.Intent));
         var oldBytes=SqlServerProcurement.OwnedFirstReceipt.EncodeProof(prepared.Intent,nonce,proof);
-        var expectedLength=FixtureForRun.Next&&!next&&!third&&!undo?224:versionedNext&&!undo?248:152;
+        var expectedLength=objectReturn?152:FixtureForRun.Next&&!next&&!third&&!undo?224:versionedNext&&!undo?248:152;
         Need(evidence.Generated.Length==expectedLength&&(expectedLength==152?evidence.Generated.SequenceEqual(oldBytes):
             evidence.Generated.AsSpan(0,oldBytes.Length).SequenceEqual(oldBytes)),
             "unexpected original/inverse generated-proof format");
@@ -373,7 +384,8 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
     }
     private static void FillMovement(ProcurementWindow owner,Action activate,DateTime day,decimal received=0m,
         decimal? editedQuantity=null,bool cancel=false,Action? whileHeld=null,long position=Position,decimal planned=15m,
-        string? defaultDocument=null,string? documentOverride=null,string? noteOverride=null)
+        string? defaultDocument=null,string? documentOverride=null,string? noteOverride=null,
+        bool objectReturn=false,decimal issued=0m,string? warningText=null,string warningTitle="Проверка")
     {
         bool confirmed=false;Exception? failure=null;
         using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("exact owned first arrival dialog timeout; never retry");Environment.Exit(3);},
@@ -387,16 +399,17 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
             try
             {
                 Need(fresh.Length==1&&fresh[0] is ProcurementMovementDialog&&ReferenceEquals(fresh[0].Owner,owner)&&
-                    fresh[0].Title==SqlServerProcurement.MovementKindLabel("in"),"unexpected own arrival modal; no answer");
+                    fresh[0].Title==SqlServerProcurement.MovementKindLabel(objectReturn?"back":"in"),"unexpected own arrival modal; no answer");
                 var dialog=(ProcurementMovementDialog)fresh[0];
                 var document=Member<TextBox>(dialog,"_document");var note=Member<TextBox>(dialog,"_note");
                 var grid=Member<DataGrid>(dialog,"_grid");var date=Member<DatePicker>(dialog,"_date");
                 Need(document.IsVisible&&document.IsEnabled&&!document.IsReadOnly&&document.Text==(defaultDocument??(FixtureForRun.Partial?"":"из цеха"))&&
                     date.SelectedDate?.Date==day&&grid.Items.OfType<ProcurementMovementDialog.Line>().Single() is
-                    {Issued:0m} current&&current.PositionId==position&&current.Planned==planned&&current.Received==received&&current.Quantity==planned-received&&
+                    { } current&&current.Issued==issued&&current.PositionId==position&&current.Planned==planned&&current.Received==received&&
+                    current.Quantity==(objectReturn?0m:planned-received)&&
                     !dialog.DirectToSite,"actual default shop document/quantity did not match");
                 var quantity=editedQuantity??ReceiptQuantity;
-                if(FixtureForRun.Partial)
+                if(FixtureForRun.Partial||objectReturn)
                 {
                     // A real editable Quantity cell, not a direct change to
                     // the Line model. WPF binding and the existing commit path
@@ -416,7 +429,21 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                 var noteText=noteOverride??(received==0m?Note:NextNote);
                 document.Text=documentText;note.Text=noteText;
                 Need(dialog.Document==documentText&&dialog.Note==noteText,"document/note not editable");
-                if(cancel){confirmed=true;timer.Stop();dialog.DialogResult=false;return;}
+                void CancelActual()
+                {
+                    var cancelButton=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Отмена"));
+                    Need(cancelButton.IsCancel&&cancelButton.IsEnabled&&cancelButton.IsVisible,"actual movement cancel unavailable");
+                    // IsCancel uses WPF Button.OnClick/DialogCancelCommand.
+                    // Raising only the routed Click event cannot execute it.
+                    ((IInvokeProvider)new ButtonAutomationPeer(cancelButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+                }
+                if(cancel)
+                {
+                    confirmed=true;timer.Stop();
+                    if(objectReturn)CancelActual();
+                    else dialog.DialogResult=false;
+                    return;
+                }
                 if(whileHeld is not null)
                 {
                     Need(dialog.IsLoaded&&dialog.IsVisible&&ReferenceEquals(dialog.Owner,owner),"peer requires actual held B modal");
@@ -433,7 +460,16 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                         "OWNED_NEXT_RECEIPT actual held B grid values preserved; invoking Conduct once");
                 }
                 var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Провести"));
-                timer.Stop();confirmed=true;Click(button);
+                timer.Stop();confirmed=true;
+                if(warningText is not null)
+                {
+                    Need(objectReturn,"warning scenario only admitted for object return");
+                    RuntimeOwnedShipmentRemovalChecks.ConfirmAction(dialog,()=>Click(button),warningTitle,warningText,warning:true);
+                    Need(dialog.IsVisible&&dialog.IsLoaded,"invalid return closed the actual movement editor");
+                    CancelActual();
+                    return;
+                }
+                Click(button);
             }
             catch(Exception ex)
             {

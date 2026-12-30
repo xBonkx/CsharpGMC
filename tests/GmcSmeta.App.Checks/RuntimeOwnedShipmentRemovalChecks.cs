@@ -761,7 +761,8 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     // The modal dispatcher admits exactly one fresh own confirmation, whose
     // complete detail, title, explicit default No and actual Yes control are
     // checked before invoking its click. No native/global input fallback.
-    internal static void ConfirmAction(Window owner,Action click,string title,string body,bool answerYes=true,bool deferred=false,bool warning=false,Action? beforeAnswer=null)
+    internal static void ConfirmAction(Window owner,Action click,string title,string body,bool answerYes=true,bool deferred=false,bool warning=false,Action? beforeAnswer=null,
+        Func<Window,bool>? expectedIntermediate=null)
     {
         Need(owner.IsLoaded&&owner.IsVisible&&PresentationSource.FromVisual(owner) is not null,
             "exact actual WPF owner not mounted");
@@ -778,6 +779,10 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
                 if(dialogs.Length==0)return;
                 Need(dialogs.Length==1,"ambiguous fresh WPF modal; no answer sent");
                 var dialog=dialogs[0];
+                // A caller may explicitly identify its one actual movement
+                // editor before the later confirmation. All other windows
+                // still fail closed, and no choice is invoked in the editor.
+                if(expectedIntermediate?.Invoke(dialog)==true)return;
                 var texts=CostTabToolbarChecks.Walk<TextBlock>(dialog).Where(t=>t.IsVisible).Select(t=>t.Text).ToArray();
                 var buttons=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible&&b.IsLoaded).ToArray();
                 var titleMatch=dialog.Title==title&&texts.Contains(title,StringComparer.Ordinal);
