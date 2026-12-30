@@ -17,7 +17,10 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
 {
     private const string ReturnRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-object-return-fixture-3012a";
     private const string ReturnDatabase="GmcSmetaPilot_Test_Dot_ProcurementObjectReturn_20261230A";
-    private static readonly Guid ReturnDatabaseId=Guid.Empty; // intentionally unpinned; no run until independent restore and review
+    // Exact fresh A, independently restored from the checksummed source,
+    // with 40 original native table hashes before any seed/runtime write.
+    private static readonly Guid ReturnDatabaseId=Guid.Parse("99253671-18ee-4915-9346-42aa97247665");
+    private const string ReturnOriginalCanonicalSha="DEA16E397BA04701456EA296D727DCBCA545437A917E49110A7E2D4DFE478714";
     private const string ReturnSourceBackupSha="018C4420EF316C37C77345A41126FBE99FA464536D7381CF3124D15D4C4CCF72";
     private const string ReturnDoc="QA independent object return R33",ReturnNote="QA own return note";
     private const string PeerReturnDoc="QA stale independent peer return",PeerReturnNote="QA peer return only";
@@ -36,6 +39,19 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
             Environment.MachineName=="WIN-03810OJ4GLM"&&Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&!File.Exists(Path.Combine(ReturnRoot,"wpf-attempt.json")),
             "R33 exact fresh private fixture not pinned or used; no replay");
+        using var original=JsonDocument.Parse(File.ReadAllText(Path.Combine(ReturnRoot,"fresh-original-evidence.json")));
+        var originalProof=original.RootElement;
+        using(var stream=File.OpenRead(Path.Combine(ReturnRoot,"native-original40.log")))
+            Need(originalProof.GetProperty("DatabaseGuid").GetGuid()==ReturnDatabaseId&&
+                originalProof.GetProperty("Database").GetString()==ReturnDatabase&&
+                originalProof.GetProperty("SourceBackupSha256").GetString()==ReturnSourceBackupSha&&
+                originalProof.GetProperty("OriginalCanonicalSha256").GetString()==ReturnOriginalCanonicalSha&&
+                originalProof.GetProperty("NativeTableCount").GetInt32()==40&&originalProof.GetProperty("RuntimeEmpty").GetBoolean()&&
+                originalProof.GetProperty("JournalTableAbsent").GetBoolean()&&
+                originalProof.GetProperty("NativeDocumentMovements").GetInt32()==0&&
+                originalProof.GetProperty("NativeShipmentLines").GetInt32()==0&&originalProof.GetProperty("NativeDocumentAudit").GetInt32()==0&&
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream))==ReturnOriginalCanonicalSha,
+                "R33 exact fresh 40-table preinstall native proof changed");
         using var target=JsonDocument.Parse(File.ReadAllText(manifest));
         using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(ReturnRoot,"runtime-evidence","installation-status.json")));
         using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(ReturnRoot,"return-activation.log")));
