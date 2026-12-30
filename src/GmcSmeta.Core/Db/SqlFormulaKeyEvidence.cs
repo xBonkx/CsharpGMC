@@ -68,6 +68,15 @@ internal static class SqlFormulaKeyEvidence
         return SqlWriteValue.From(result);
     }
 
+    // Retention metadata only: native literal writing can canonicalize the
+    // raw map. Require precisely the same JSON object and absent literal key
+    // on each side, while actual SQL receipt/inverse retain the exact raw maps.
+    internal static bool SameLiteralMap(SqlWriteValue before,SqlWriteValue after,string field)
+    {
+        var old=Parse(before);var next=Parse(after);
+        return Read(old,field).Value is null&&Read(next,field).Value is null&&JsonNode.DeepEquals(old,next);
+    }
+
     private static JsonObject Parse(SqlWriteValue map)
     {
         ArgumentNullException.ThrowIfNull(map);

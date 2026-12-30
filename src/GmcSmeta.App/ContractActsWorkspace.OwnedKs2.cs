@@ -195,20 +195,42 @@ public partial class ContractActsWorkspace
         }
     }
 
+    internal sealed record OwnedDraftTarget(int ContractId,long AgreementId,long ActId,SqlWriteFeedCursor Cursor);
+
     // This is the explicitly admitted owned schema32 mode only. It must not
     // mount the legacy overview, settings, or progress readers alongside KS2.
     internal void BindOwnedKs2(string connection, string nonce, int contractId, string title,
-        SqlWriteFeedCursor launchCursor, Func<ProgressExportBinding?> readProgressExportOwner)
+        SqlWriteFeedCursor launchCursor, Func<ProgressExportBinding?> readProgressExportOwner,
+        OwnedDraftTarget? draft=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
         ArgumentNullException.ThrowIfNull(launchCursor);
         if (launchCursor.IsPartial || contractId <= 0) throw new ArgumentException("Требуется исходный снимок договора КС-2.");
+        if (draft is not null && (draft.ContractId!=contractId || draft.AgreementId<=0 || draft.ActId<=0 ||
+            !launchCursor.IsCompletedContinuationOf(draft.Cursor)))
+            throw new SqlWriteDependencyException("Изменился исходный владелец КС-2.");
         if (_bound)
         {
             if (_ownedKs2Nonce != nonce || _contractId != contractId || _connectionString != connection ||
                 _ownedKs2LaunchCursor is not { } prior ||
                 !prior.IsCompletedContinuationOf(launchCursor) && !launchCursor.IsCompletedContinuationOf(prior))
                 throw new InvalidOperationException("Контекст КС-2 изменился. Откройте договор заново.");
+            if(draft is not null)
+            {
+                // The exact destination may be cached, including its own
+                // history. Retire only a clean report/previous passive read.
+                if(_creatingAct || _treeCommandPending || _allActs?.IsMutating==true || HasDetachedActTabWrite)
+                    throw new SqlWriteDependencyException("Завершите текущую команду КС-2.");
+                var visit=++_groupPresentationVersion;
+                ClearPendingGroup();
+                CloseEditorGroupReport(visit,refresh:false);
+                var floor=launchCursor.IsCompletedContinuationOf(prior)?launchCursor:prior;
+                if(visit!=_groupPresentationVersion || EditorGroupHost.Content is not null ||
+                    !EmbeddedEditor.TryStartOwnedTreeDraft(connection,nonce,contractId,title,draft.ActId,draft.AgreementId,floor,
+                        supersedeCleanRead:true))
+                    throw new SqlWriteDependencyException("Не удалось открыть выбранную КС-2. Повторите выбор акта.");
+                ActSourceCombo.SelectedValue=(long)contractId;
+            }
             if (launchCursor.Version > prior.Version)
             {
                 // The host can own a command before the editor reserves its FIFO ticket.
@@ -217,7 +239,7 @@ public partial class ContractActsWorkspace
                     throw new InvalidOperationException("Завершите текущую команду КС перед обновлением договора.");
                 // Both consumers must admit the same owner generation before
                 // the host advances its floor. A busy editor keeps its input.
-                EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
+                if(draft is null)EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
                 _ownedKs2LaunchCursor = launchCursor;
                 // The tree consumes this same launch floor; a prior displayed
                 // legal scope must not authorize navigation after rebinding.
@@ -230,7 +252,8 @@ public partial class ContractActsWorkspace
                 }
             }
             _readProgressExportOwner = readProgressExportOwner;
-            if (ActsPage.IsVisible) EmbeddedEditor.RefreshOnTabReturn();
+            if (ActsPage.IsVisible)
+            { if(draft is null)EmbeddedEditor.RefreshOnTabReturn(); }
             else ResumeSummaryIfNeeded();
             return;
         }
@@ -258,7 +281,8 @@ public partial class ContractActsWorkspace
 
         // The editor obtains its own authoritative Snapshot and verified
         // cursor before exposing writes; no revision is synthesized here.
-        _ = EmbeddedEditor.BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0, launchCursor);
+        _ = EmbeddedEditor.BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, draft?.ActId??0,
+            launchCursor,draft?.AgreementId);
     }
 
     private void EnsureOwnedKs3(string nonce)
@@ -358,6 +382,14 @@ public partial class ContractActsWorkspace
             return EmbeddedEditor.TryStartOwnedTreeDraft(target.Connection, target.Nonce,
                 target.OverviewDocumentId, _title, target.Act.Id, target.AgreementId, readFloor) &&
                 !StaleTarget() && visit == _groupPresentationVersion && EditorGroupHost.Content is null;
+        }
+        if(target.FromTree && target.ReportLines is null && target.Act.ContractId!=_contractId && !target.Act.Signed)
+        {
+            // An unsigned sibling belongs to its own editable document, not
+            // to a second writer in the currently open agreement host.
+            if(_creatingAct || _treeCommandPending || overview.IsBusy)return false;
+            return Window.GetWindow(this) is MainWindow shell && shell.TryNavigateToOwnedKs2Draft(target,readFloor,
+                () => !StaleTarget() && visit==_groupPresentationVersion && EditorGroupHost.Content is null);
         }
         var editor = new ActsEditorView();
         editor.ShowActSelector(false);

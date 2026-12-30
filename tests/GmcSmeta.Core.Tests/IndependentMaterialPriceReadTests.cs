@@ -7,6 +7,72 @@ namespace GmcSmeta.Core.Tests;
 public sealed class IndependentMaterialPriceReadTests
 {
     [Fact]
+    public void CompanyMissingWorkPacketKeepsOwnerRootAndEveryHistoryExclusion()
+    {
+        var sql=SqlPlainPositionRead.CompanyMissingWorkPacketSql();
+        Assert.Contains("OPENJSON(@palette)",sql);
+        Assert.Contains(SqlPlainPositionRead.CompanyWorkOwnerPredicate,sql);
+        Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)",sql);
+        Assert.Contains("p.work_cost,c.name,sy.name,c.form,requested.ordinal,p.work_sell",sql);
+        Assert.DoesNotContain("{{",sql);
+        Assert.DoesNotContain("HOLDLOCK",sql);
+        Assert.EndsWith("ORDER BY requested.ordinal;",sql.TrimEnd());
+    }
+
+    [Fact]
+    public void CompanyDirectMaterialPacketChangesOnlyTransportOfTheExactOriginalPredicate()
+    {
+        var sql=SqlPlainPositionRead.CompanyMaterialPriceDirectPacketSql();
+        Assert.Contains("OPENJSON(@palette)",sql);
+        Assert.Equal(SqlPlainPositionRead.IndependentMaterialPriceReadSql(true,false),
+            sql.Replace("FROM "+SqlPlainPositionRead.EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",
+                "FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}}) JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal));
+        Assert.DoesNotContain("{{",sql);
+    }
+
+    [Theory]
+    [InlineData(257)]
+    [InlineData(1024)]
+    public void CompanyPacketChangesOnlyTheKeySourceAndKeepsExactOrdinals(int count)
+    {
+        var sql=SqlPlainPositionRead.CompanyMaterialPricePacketSql();
+        Assert.Contains("OPENJSON(@palette)",sql);
+        Assert.Equal(SqlPlainPositionRead.IndependentMaterialPriceReadSql(true,true),
+            sql.Replace(SqlPlainPositionRead.EstimatePaletteJsonSource,
+                "(VALUES {{targets}}) requested(contract_id,position_id,ordinal)",StringComparison.Ordinal));
+        using var command=new SqlCommand();
+        var ids=Enumerable.Range(0,count).Select(i=>(20066L,long.MaxValue-i)).ToArray();
+        SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,ids);
+        Assert.Equal(20066L,command.Parameters["@contract"].Value);
+        using var json=System.Text.Json.JsonDocument.Parse((string)command.Parameters["@palette"].Value);
+        Assert.Equal(count,json.RootElement.GetArrayLength());
+        for(int i=0;i<count;i++)
+        {
+            Assert.Equal(i,json.RootElement[i].GetProperty("ordinal").GetInt32());
+            Assert.Equal(ids[i].Item2,json.RootElement[i].GetProperty("position_id").GetInt64());
+        }
+    }
+
+    [Fact]
+    public void CompanyPacketRejectsUnboundedMixedOrRepeatedKeysBeforeBinding()
+    {
+        using var command=new SqlCommand();
+        var keys=Enumerable.Range(1,1025).Select(i=>(20066L,(long)i)).ToArray();
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,keys[..256]));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,keys));
+        foreach(var bad in new[]{keys[0],(20067L,257L),(20066L,0L)})
+            Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.BindCompanyMaterialPricePacket(command,keys[..256].Append(bad).ToArray()));
+        Assert.Empty(command.Parameters);
+    }
+
+    [Fact]
     public void CompanyMapKeepsExactOriginalOwnerAndNativeColumnOrder()
     {
         var old = SqlPlainPositionRead.IndependentMaterialPriceReadSql(true, false);

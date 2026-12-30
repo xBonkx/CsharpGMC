@@ -9,7 +9,7 @@ namespace GmcSmeta.App;
 public sealed class ResponsiveToolbarPanel : Panel
 {
     public static readonly DependencyProperty KeepInputColorProperty = DependencyProperty.RegisterAttached(
-        "KeepInputColor", typeof(bool), typeof(ResponsiveToolbarPanel), new PropertyMetadata(false));
+        "KeepInputColor", typeof(bool), typeof(ResponsiveToolbarPanel), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
     public static bool GetKeepInputColor(DependencyObject target) => (bool)target.GetValue(KeepInputColorProperty);
     public static void SetKeepInputColor(DependencyObject target, bool value) =>
         target.SetValue(KeepInputColorProperty, value);

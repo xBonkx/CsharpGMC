@@ -26,8 +26,12 @@ public sealed class EstimatePriceReadbackNoticeTests
     {
         var cells = App("EstimateView.ScopedCells.cs");
         var view = App("EstimateView.xaml.cs");
-        var confirm = cells.IndexOf("RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true)", StringComparison.Ordinal);
-        Assert.True(confirm >= 0 && cells.IndexOf("ShowPendingKpPriceReadback();", confirm, StringComparison.Ordinal) > confirm);
+        var saved = cells.IndexOf("var saved = !unknown && confirmed is not null &&", StringComparison.Ordinal);
+        var receipt = cells.IndexOf("SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed);", saved, StringComparison.Ordinal);
+        var confirm = cells.IndexOf("RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true,recovered:uncertainPaint,historyBurst:burst,historyItem:item)", receipt, StringComparison.Ordinal);
+        var own = cells.IndexOf("item.ConfirmedReceipt = confirmed.Receipt;", confirm, StringComparison.Ordinal);
+        var notice = cells.IndexOf("ShowPendingKpPriceReadback();", own, StringComparison.Ordinal);
+        Assert.True(saved >= 0 && receipt > saved && confirm > receipt && own > confirm && notice > own);
         Assert.Contains("_scopedCellReadbacks.Count == 1", view);
         Assert.Contains("Field: SqlPositionNumericField.SalePrice", view);
         Assert.Contains("Цена записана · ожидает сверки", view);

@@ -1,8 +1,10 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$PackageDirectory)
+param([Parameter(Mandatory=$true)][string]$PackageDirectory,
+      [Parameter(Mandatory=$true)][string]$OfficeRuntimeBinding)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
+$bindingSha = (Get-FileHash -LiteralPath $OfficeRuntimeBinding -Algorithm SHA256).Hash
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('gmc-single-package-' + [guid]::NewGuid().ToString('N') + ' with spaces')
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $bootstrap = Join-Path $package 'GmcSmeta.Launcher.exe'
@@ -78,7 +80,8 @@ try {
         try {
             foreach ($name in @('GmcSmeta.Launcher.exe','GmcSmeta.Launcher.dll','GmcSmeta.Launcher.deps.json','GmcSmeta.Launcher.runtimeconfig.json',
                                 'GMC-Smeta-Next.exe','GMC-Smeta-Next.dll','GMC-Smeta-Next.deps.json','GMC-Smeta-Next.runtimeconfig.json','GmcSmeta.Core.dll',
-                                'GMC-Smeta-CSharp-Start.exe','gmc-package-version.txt','gmc-package-schema.txt','s01-runtime-capability.txt')) {
+                                'GmcSmeta.RuntimeSetup.exe','GmcSmeta.RuntimeSetup.dll','GmcSmeta.RuntimeSetup.deps.json','GmcSmeta.RuntimeSetup.runtimeconfig.json','OFFICE-LAUNCH-CONFIG.md',
+                                'GMC-Smeta-CSharp-Start.exe','gmc-package-version.txt','gmc-package-schema.txt','s01-runtime-capability.txt','s01-office-runtime-required.txt')) {
                 Check ($null -ne $archive.GetEntry($name)) ("$flavor contains $name")
             }
             Check ((EntryHash $archive 'GmcSmeta.Launcher.exe') -eq (EntryHash $archive 'GMC-Smeta-CSharp-Start.exe')) "$flavor inner entry points are identical"
@@ -87,17 +90,23 @@ try {
             $marker = (Read-EntryText $archive 's01-runtime-capability.txt').Trim() -replace '\r?\n', ';'
             Check ($version -match '^\d+\.\d+\.\d+(\.\d+)?$' -and $schema -match '^\d+$') "$flavor valid version and schema metadata"
             Check ($marker -ceq "GMC-S01-RUNTIME-1;schema=$schema;contracts=1,2") "$flavor runtime capability matches package schema"
+            Check ((Read-EntryText $archive 's01-office-runtime-required.txt').Trim() -ceq 'GMC-S01-OFFICE-RUNTIME-REQUIRED-1') "$flavor requires approved Office runtime binding"
             foreach ($runtime in @('hostfxr.dll','hostpolicy.dll','coreclr.dll','PresentationFramework.dll','System.Private.CoreLib.dll')) {
                 $count = @($archive.Entries | Where-Object FullName -match ('(^|[/\\])' + [regex]::Escape($runtime) + '$')).Count
                 Check ($count -eq $(if ($flavor -eq 'sc') { 1 } else { 0 })) "$flavor has expected runtime copy count of $runtime"
             }
-            foreach ($name in @('GMC-Smeta-Next.runtimeconfig.json','GmcSmeta.Launcher.runtimeconfig.json')) {
+            # The packaged administrative tool uses the same desktop runtime
+            # as the two ordinary entry points; its standalone CLI remains separate.
+            $sharedFrameworks = $null
+            foreach ($name in @('GMC-Smeta-Next.runtimeconfig.json','GmcSmeta.Launcher.runtimeconfig.json','GmcSmeta.RuntimeSetup.runtimeconfig.json')) {
                 $config = (Read-EntryText $archive $name | ConvertFrom-Json).runtimeOptions
-                if ($flavor -eq 'sc') {
-                    Check (@($config.includedFrameworks | Where-Object name -eq 'Microsoft.WindowsDesktop.App').Count -eq 1) "$flavor $name includes Desktop runtime"
-                } else {
-                    Check (@($config.frameworks | Where-Object { $_.name -eq 'Microsoft.WindowsDesktop.App' -and $_.version -match '^10\.' }).Count -eq 1) "$flavor $name references Desktop 10 runtime"
-                }
+                $frameworks = @(if ($flavor -eq 'sc') { $config.includedFrameworks } else { $config.frameworks })
+                Check ($config.tfm -ceq 'net10.0' -and $frameworks.Count -eq 2) "$flavor $name uses the exact shared .NET 10 framework pair"
+                Check (@($frameworks | Where-Object { $_.name -ceq 'Microsoft.NETCore.App' -and $_.version -match '^10\.\d+\.\d+$' }).Count -eq 1) "$flavor $name uses stable Core 10"
+                Check (@($frameworks | Where-Object { $_.name -ceq 'Microsoft.WindowsDesktop.App' -and $_.version -match '^10\.\d+\.\d+$' }).Count -eq 1) "$flavor $name uses stable Desktop 10"
+                $frameworkKey = ($frameworks | Sort-Object name | ForEach-Object { "$($_.name)=$($_.version)" }) -join ';'
+                if ($null -eq $sharedFrameworks) { $sharedFrameworks = $frameworkKey }
+                Check ($frameworkKey -ceq $sharedFrameworks) "$flavor $name matches the exact shared framework versions"
             }
             if ($flavor -eq 'sc') {
                 $fullVersion = $version
@@ -109,6 +118,15 @@ try {
     }
     $entryPointVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($bootstrap).ProductVersion
     Check ($entryPointVersion -ceq "$fullVersion+$sourceHash") 'actual bootstrap PE ProductVersion matches package version and launcher source fingerprint'
+    # Exercise the actual managed host's explicit-runtime process
+    # contract on both verified archives. The check never launches WPF,
+    # RuntimeSetup, SQL, a real profile or a network request.
+    $managedCheck = Join-Path $fixture 'compiled-managed-host'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($fullZip.FullName,$managedCheck)
+    $managed = Join-Path $managedCheck 'GmcSmeta.Launcher.exe'
+    $process = Start-Process -FilePath $managed -ArgumentList @('--office-runtime-package-check',('"' + $package + '"'),$bindingSha) -WindowStyle Hidden -Wait -PassThru
+    Check ($process.ExitCode -eq 0) 'compiled managed host verifies both sealed RuntimeSetup tools, exact embedded bindings and explicit runtime process contracts'
     Write-Output 'RESULT both release package variants PASS; no network, SQL or installation performed'
 } finally {
     $absolute = [IO.Path]::GetFullPath($fixture)

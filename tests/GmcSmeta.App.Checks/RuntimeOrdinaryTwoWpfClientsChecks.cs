@@ -370,6 +370,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             {
                 // A foreground peer poll uses the existing real Window.IsActive
                 // guard. Both processes take turns; never change that guard.
+                var elapsed=Stopwatch.StartNew();
                 if(!Exact(a,b,groupedVersion:groupedVersion,c:c)||!Idle())window.Activate();
                 try{WaitFor(()=>Unsafe()||Idle()&&Exact(a,b,groupedVersion:groupedVersion,c:c),phase,20,cleanup);}
                 catch
@@ -382,6 +383,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 if(grouped)DescribeGroupedObservation(a,b,phase,groupedVersion);
                 if(company&&(!Exact(a,b)||Unsafe()||!Idle()))Console.WriteLine($"WPF_COMPANY_PEER_OBSERVE phase={phase} exact={Exact(a,b)} idle={Idle()} serverConflict={State("_serverConflict")} saveError={State("_saveError")} unresolved={State("_scopedUnresolved") is not null} history={History("_scopedUndo").Length}");
                 Need(!Unsafe()&&Exact(a,b,groupedVersion:groupedVersion,c:c)&&Idle(),phase+" local authoritative peer values differ");
+                Console.WriteLine($"WPF_PEER_OBSERVED role={role} wait_ms={elapsed.Elapsed.TotalMilliseconds:F1} phase={phase}");
             }
             void DescribeLinkedObservation(decimal? a,decimal? b,string phase)
             {
@@ -399,6 +401,9 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 Console.WriteLine($"WPF_GROUP_OPEN role={role} graph_cells={baseline.Cells.Count} full_groups=2 members=8 raw_digest={groupedRawDigest}");
             }
             Need(Exact(aBefore,bBefore,c:three?RuntimeTwinThreeWpfClientsChecks.CBefore:null),"opening canonical UI differs");
+            Need(State("_scopedEstimatePollTimer") is DispatcherTimer {IsEnabled:true} feedTimer &&
+                feedTimer.Interval>TimeSpan.Zero && feedTimer.Interval<=TimeSpan.FromSeconds(2),
+                "active estimate must observe peer changes on the shared two-second timer");
             Mark("ready",session.ToString("N")+"|"+Environment.ProcessId+"|"+opening.Version);
             var peerReadies=peers.ToDictionary(owner=>owner,owner=>WaitFrom(owner,"ready").Split('|'));
             var peerSessions=new Dictionary<string,Guid>();var pids=new HashSet<int>{Environment.ProcessId};

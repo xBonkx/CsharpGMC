@@ -15,6 +15,126 @@ public sealed class EstimateOrdinarySalesTests
             new(3,"kp","A",0,2.675m,0,2.675m,2.675m,0,1)) { RoundRows=false,SmrMode="sum" };
 
     [Fact]
+    public void ExactUnchangedNativeSaleReadbackDoesNotNotifyUntouchedRows()
+    {
+        const double raw = 2.67499951d;
+        var notifications = 0;
+        for (int id = 1; id <= 1000; id++)
+        {
+            var source = (Row(raw) with { Id = id }).CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d, raw, null));
+            var proof = OrdinarySaleEvidence.Capture(3, 7, id, false, 1d, raw)!;
+            var shown = new EditableEstimateRow(source, proof);
+            shown.PropertyChanged += (_, _) => notifications++;
+            Assert.True(shown.TryReuseAuthoritative(source, proof));
+            Assert.Same(source, shown.Source);
+            Assert.Equal(EstimateVisualPolicy.AmountText(2.67m), shown.DisplayAmountText);
+            Assert.Equal(2.68m, shown.DisplayAmount);
+        }
+        Assert.Equal(0, notifications);
+
+        // The preexisting no-native-proof fast path is unchanged.
+        var plainSource = Row(raw);
+        var plain = new EditableEstimateRow(plainSource);
+        plain.PropertyChanged += (_, _) => notifications++;
+        Assert.True(plain.TryReuseAuthoritative(plainSource));
+        Assert.Equal(0, notifications);
+    }
+
+    [Fact]
+    public void NativeSaleReadbackStillRefreshesDifferentProofOrSource()
+    {
+        const double lower = 2.67499951d, higher = 2.67500049d;
+        var source = Row(lower).CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d, lower, null));
+        var proof = OrdinarySaleEvidence.Capture(3, 7, source.Id, false, 1d, lower)!;
+        var nextProof = OrdinarySaleEvidence.Capture(3, 7, source.Id, false, 1d, lower)!;
+        Assert.NotSame(proof, nextProof);
+        var shown = new EditableEstimateRow(source, proof);
+        var notifications = new List<string?>();
+        shown.PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        Assert.True(shown.TryReuseAuthoritative(source, nextProof));
+        Assert.Contains(nameof(EditableEstimateRow.DisplayAmountText), notifications);
+        notifications.Clear();
+        Assert.True(shown.TryReuseAuthoritative(source));
+        Assert.Contains(nameof(EditableEstimateRow.DisplayAmountText), notifications);
+        Assert.Equal(EstimateVisualPolicy.AmountText(2.68m), shown.DisplayAmountText);
+        notifications.Clear();
+        Assert.True(shown.TryReuseAuthoritative(source, proof));
+        Assert.Contains(nameof(EditableEstimateRow.DisplayAmountText), notifications);
+        Assert.Equal(EstimateVisualPolicy.AmountText(2.67m), shown.DisplayAmountText);
+
+        var clone = Row(lower).CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d, lower, null));
+        Assert.NotSame(source, clone);
+        notifications.Clear();
+        Assert.True(shown.TryReuseAuthoritative(clone, proof));
+        Assert.Same(clone, shown.Source);
+        Assert.Contains(nameof(EditableEstimateRow.DisplayAmountText), notifications);
+        var changed = Row(higher).CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d, higher, null));
+        var changedProof = OrdinarySaleEvidence.Capture(3, 7, changed.Id, false, 1d, higher)!;
+        Assert.Equal(clone, changed); // canonical decimal equal, native operands not equal
+        Assert.False(shown.TryReuseAuthoritative(changed, changedProof));
+        Assert.Same(clone, shown.Source);
+        Assert.Equal(EstimateVisualPolicy.AmountText(2.68m), new EditableEstimateRow(changed, changedProof).DisplayAmountText);
+        Assert.False(shown.TryReuseAuthoritative(clone with { SortKey = clone.SortKey + 1 }, proof));
+    }
+
+    [Fact]
+    public void SameNativeSaleProofDoesNotBypassAnyActivePreviewOrDirtyText()
+    {
+        const double raw = 2.67499951d;
+        var source = (Row(raw) with { CostColor = "#FFF1A8", WorkPrice = 4m })
+            .CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d, raw, null));
+        var proof = OrdinarySaleEvidence.Capture(3, 7, source.Id, false, 1d, raw)!;
+        var clean = new EditableEstimateRow(source, proof);
+        clean.FillArea();
+        void Check(Action<EditableEstimateRow> edit)
+        {
+            var row = new EditableEstimateRow(source, proof);
+            row.FillArea();
+            edit(row);
+            var events = new List<string?>();
+            row.PropertyChanged += (_, e) => events.Add(e.PropertyName);
+            Assert.True(row.TryReuseAuthoritative(source, proof));
+            Assert.Contains(nameof(EditableEstimateRow.DisplayAmountText), events);
+            Assert.True(row.UneditedRootMoney);
+            Assert.Equal(clean.DisplayAmountText, row.DisplayAmountText);
+            Assert.Equal(clean.DisplayWorkAmount, row.DisplayWorkAmount);
+            Assert.Equal(clean.Name, row.Name);
+            Assert.Equal(clean.QtyText, row.QtyText);
+            Assert.Equal(clean.PriceText, row.PriceText);
+            Assert.Equal(clean.PreviewQtyText, row.PreviewQtyText);
+            Assert.Equal(clean.PreviewPriceText, row.PreviewPriceText);
+            Assert.Equal(clean.PreviewWorkText, row.PreviewWorkText);
+            Assert.Equal(clean.PreviewPriceStatus, row.PreviewPriceStatus);
+            Assert.Equal(clean.RowColor, row.RowColor);
+            Assert.Equal(clean.AreaUnitEditText, row.AreaUnitEditText);
+            Assert.Equal(clean.AreaManualFlag, row.AreaManualFlag);
+        }
+        Check(row => { row.Name = "changed"; row.QtyText = "8"; row.PriceText = "9"; row.WorkText = "10"; });
+        Check(row => row.BeginNumericPreview("qty", "8", 8m)(PendingCellOutcome.Confirmed));
+        Check(row => row.BeginPricePreview("9", 9m)(PendingCellOutcome.Uncertain));
+        Check(row => row.BeginColorPreview("#D4F0C8")(PendingCellOutcome.Confirmed));
+        Check(row => row.BeginManualAreaPreview(6d)(PendingCellOutcome.Confirmed));
+        Check(row => { _ = row.ShareCostPrice(null, () => true, source with { Price = 9m }); });
+
+        var retained = new EditableEstimateRow(source, proof);
+        PendingCellDisplay.Edit? token = null;
+        retained.BeginPricePreview("9", 9m, capturePriceEdit: edit => token = edit);
+        var retainedEvents = new List<string?>();
+        retained.PropertyChanged += (_, e) => retainedEvents.Add(e.PropertyName);
+        Assert.True(retained.TryReuseAuthoritative(source, proof, token));
+        Assert.True(retained.OwnsPendingPriceEdit(token!));
+        Assert.Equal("9", retained.PreviewPriceText);
+        Assert.Contains(nameof(EditableEstimateRow.DisplayAmountText), retainedEvents);
+        Assert.False(new EditableEstimateRow(source, proof) { GroupMemberIds = [1L, 2L] }.TryReuseAuthoritative(source, proof));
+
+        var systemSource = Row(raw) with { Kind = RowKind.System, Id = 7, Qty = 0m, Price = 0m };
+        var system = new EditableEstimateRow(systemSource);
+        system.SetEditAmountPreview(false, 123m);
+        Assert.False(system.UneditedRootMoney);
+        Assert.True(system.TryReuseAuthoritative(systemSource));
+        Assert.Equal(EstimateVisualPolicy.AmountText(123m), system.DisplayAmountText);
+    }
+    [Fact]
     public void ApprovedNativeLineBelongsToTheExactDisplayedSnapshotNotItsDecimalLookalike()
     {
         const double lower=2.67499951, higher=2.67500049;

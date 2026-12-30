@@ -155,9 +155,9 @@ public partial class EstimateView
             return;
         }
         var index = CurrentMoneyRowIndex;
-        var mounted = dirty.OfType<EditableEstimateRow>().Where(r => index is null ? _rows.Contains(r) :
+        var mounted = dirty.OfType<EditableEstimateRow>().Where(r => index is null ? ContainsEstimateRow(r) :
             (r.IsSystem ? ReferenceEquals(index.FindSection(r.Source.SystemId), r) :
-                ReferenceEquals(index.MountedPosition(r.Id), r) || _rows.Contains(r))).ToArray();
+                ReferenceEquals(index.MountedPosition(r.Id), r) || ContainsEstimateRow(r))).ToArray();
         if (mounted.Length == 0) return;
         var visible = _defaultEstimateColumns.Concat(_inlineStageColumns)
             .Where(c => c.Visibility == Visibility.Visible).ToArray();

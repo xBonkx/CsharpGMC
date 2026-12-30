@@ -294,15 +294,26 @@ public partial class EstimateView
     private async void PasteRows_Click(object sender, RoutedEventArgs e) =>
         await PasteRowsAsync();
 
-    private async Task PasteRowsAsync(ClipboardMenuAvailability? menuClipboard = null)
+    // Same native admission as the cell context menu and Ctrl+V, without
+    // requiring keyboard focus to remain in the grid after a toolbar click.
+    private bool ScopedClipboardLocationReady(EditableEstimateRow? anchor, DataGridCellInfo cell,
+        ClipboardMenuAvailability clipboard) => clipboard.Kind != ClipboardMenuKind.Unavailable &&
+        (anchor is null
+            ? !cell.IsValid && EstimateGrid.Items.Count == 0 && _rows.Count == 0 && FirstClipboardShortcutReady()
+            : GridSelectionScope.IsCurrentVisibleCell(EstimateGrid, cell) && ReferenceEquals(cell.Item, anchor) &&
+                ReferenceEquals(EstimateGrid.SelectedItem, anchor) && CommandSelectionCurrent([anchor]) &&
+                (clipboard.Kind == ClipboardMenuKind.InternalHint ? CanStartScopedClipboardRoot(anchor) :
+                    CanPasteScopedNumber(anchor, Field(cell.Column)) || CanStartScopedExcelTablePaste(anchor)));
+
+    private async Task PasteRowsAsync(ClipboardMenuAvailability? menuClipboard = null, Func<bool>? menuOwnerCurrent = null)
     {
-        if (_estimate?.Locked != false) return;
+        if (_estimate?.Locked != false || menuOwnerCurrent?.Invoke() == false) return;
         var clipboardDocument = _estimate;
         var clipboardOwner = _scopedReadNonce;
         var expectedClipboardSequence = clipboardOwner is null ? 0u : ClipboardMenuMetadata.Sequence;
         var clipboardAnchor = EstimateGrid.SelectedItem as EditableEstimateRow;
         var anchorSource = clipboardAnchor?.Source;
-        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || _scopedReadNonce != clipboardOwner) return;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || _scopedReadNonce != clipboardOwner || menuOwnerCurrent?.Invoke() == false) return;
         var revision = _serverRevision;
         var scoped = _scopedReadNonce is not null;
         var baseline = scoped ? null : MoveWriteBaseline(revision);
@@ -311,7 +322,7 @@ public partial class EstimateView
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
             return;
         }
-        if (!TryReadRowsClipboard(menuClipboard, "вставку", out var snapshotRead)) return;
+        if (!TryReadRowsClipboard(menuClipboard, "вставку", out var snapshotRead) || menuOwnerCurrent?.Invoke() == false) return;
         var (systemText, clipboardToken) = snapshotRead;
         var isInternal = EstimateClipboardPolicy.IsOwned(
             ClipboardIsOurs, ClipboardTextAtCopy, systemText, ClipboardTokenAtCopy, clipboardToken);

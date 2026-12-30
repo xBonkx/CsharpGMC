@@ -191,7 +191,20 @@ public sealed class EstimateRootSalePreviewTests
             [new(row.Id,"qty","4.125"),new(row.Id,"price","7.255"),new(row.Id,"purchase_price","5"),new(row.Id,"qty","3")]));
         var firstEdit=new EstimateEditPreview.Edit(row.Id,"qty","3"){FinancialReservation=formulaOnly};
         var nativeFallback=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,[firstEdit,q,sell,new(row.Id,"purchase_price","5"),repeated]));
-        Assert.Equal(expected.Rows.ToArray(),nativeFallback.Rows.ToArray());
+        // Literal qty removes its own formula, not the unrelated native work formula.
+        // The untyped arithmetic reference has no native formula evidence.
+        const string unrelatedNativeFormula="{\"work_price\":\"=5*2\"}";
+        Assert.Equal(unrelatedNativeFormula, formulaOnly!.After.Plan.Formulas.Value);
+        Assert.Equal(unrelatedNativeFormula, qty!.After.Plan.Formulas.Value);
+        Assert.Equal(unrelatedNativeFormula, sale!.After.Plan.Formulas.Value);
+        Assert.Equal(unrelatedNativeFormula, purchase!.After.Plan.Formulas.Value);
+        Assert.Equal(unrelatedNativeFormula, repeat!.After.Plan.Formulas.Value);
+        var expectedNativeRows=expected.Rows.Select(r=>r.Id==row.Id?r with {Formulas=unrelatedNativeFormula}:r).ToArray();
+        var expectedNativePositions=expected.PositionsInOrder.Select(r=>r.Id==row.Id?r with {Formulas=unrelatedNativeFormula}:r).ToArray();
+        Assert.Equal(expectedNativeRows,nativeFallback.Rows.ToArray());
+        Assert.Equal(expectedNativePositions,nativeFallback.PositionsInOrder.ToArray());
+        Assert.Equal(expected.Totals,nativeFallback.Totals);
+        Assert.Equal(expected.Statistics,nativeFallback.Statistics);
         Assert.Null(EstimateEditPreview.TryCreate(source,[q])); // missing the admitted no-op native predecessor
         var staleRow=(row with {}).CaptureNativeSaleInputs(Totals.NativeClientValues.Read(Math.BitIncrement((double)row.Qty),(double)row.Price,null));
         var staleSource=source with {Rows=source.Rows.Select(r=>ReferenceEquals(r,row)?staleRow:r).ToArray(),
@@ -201,8 +214,9 @@ public sealed class EstimateRootSalePreviewTests
         Assert.Null(EstimateEditPreview.TryCreate(staleSource,[firstEdit]));
         Assert.Equal(expected.Totals,final.Document.Totals);
         Assert.Equal(expected.Statistics,final.Document.Statistics);
-        Assert.Equal(expected.Rows.ToArray(),final.Document.Rows.ToArray());
-        Assert.Equal(source.Rows[1].Formulas,final.Document.Rows[1].Formulas); // not a native formula original
+        Assert.Equal(expectedNativeRows,final.Document.Rows.ToArray());
+        Assert.Equal(expectedNativePositions,final.Document.PositionsInOrder.ToArray());
+        Assert.Equal(unrelatedNativeFormula,final.Document.Rows[1].Formulas); // actual native postimage retains unrelated work formula
         Assert.Null(final.Append(q)); // stale native Before even when input is otherwise valid
         Assert.Null(final.Append(new(row.Id,"qty","7"){FinancialReservation=repeat}));
     }

@@ -169,44 +169,116 @@ public static partial class SqlServerWorkspace
         return ids.ToArray();
     }
 
-    internal static void RequireDeletionScope(SqlConnection conn, SqlTransaction tx, long id,
-        bool wholeObject, long? expectedObjectId = null, bool typedDependency = false)
+    private static (string Contracts, string Systems, string Positions) DeletionScopeMembership(bool wholeObject)
     {
-        InvalidOperationException Dependency(string message) => typedDependency ?
-            new SqlWriteDependencyException(message) : new InvalidOperationException(message);
+        var contracts = wholeObject ? "SELECT id FROM dbo.contracts WHERE object_id=@id" : "SELECT id FROM dbo.contracts WHERE id=@id";
+        var systems = $"SELECT id FROM dbo.systems WHERE contract_id IN ({contracts})";
+        var positions = $"SELECT id FROM dbo.positions WHERE system_id IN ({systems})";
+        return (contracts, systems, positions);
+    }
+
+    private static string ForeignPositionsScopePrefix(string positions) =>
+        $"SELECT 1 FROM dbo.positions WHERE id NOT IN ({positions}) AND ";
+
+    private static string ForeignPositionsCombinedScope(string positions) =>
+        ForeignPositionsScopePrefix(positions) + $"(parent_id IN ({positions}) OR stage_src IN ({positions}))";
+
+    // The entire ordinary-populated packet uses the exact same root and
+    // incoming relation predicates as the established six-command route.
+    internal static (string Root, string[] Checks) DeletionScopeStatements(bool wholeObject)
+    {
         var root = wholeObject
             ? "SELECT COUNT_BIG(*) FROM dbo.objects WHERE id=@id AND archived=0"
             : "SELECT COUNT_BIG(*) FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
               "WHERE c.id=@id AND o.archived=0 AND c.locked=0 AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0 " +
               "AND (@object IS NULL OR c.object_id=@object)";
-        using (var cmd = new SqlCommand(root, conn, tx))
-        {
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            if (!wholeObject) cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = (object?)expectedObjectId ?? DBNull.Value;
-            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
-                throw Dependency("Карточка архивная, документ заблокирован, является этапом или не принадлежит выбранной карточке.");
-        }
 
         // These inbound references are not part of a standalone trash snapshot.
         // Reject them even if a future SQL FK uses SET NULL or CASCADE.
-        var contracts = wholeObject ? "SELECT id FROM dbo.contracts WHERE object_id=@id" : "SELECT id FROM dbo.contracts WHERE id=@id";
-        var systems = $"SELECT id FROM dbo.systems WHERE contract_id IN ({contracts})";
-        var positions = $"SELECT id FROM dbo.positions WHERE system_id IN ({systems})";
+        var (contracts, systems, positions) = DeletionScopeMembership(wholeObject);
         var checks = new[]
         {
             $"SELECT 1 FROM dbo.contracts WHERE id NOT IN ({contracts}) AND stage_of IN ({contracts})",
             $"SELECT 1 FROM dbo.contracts linked JOIN dbo.contracts source ON source.id=linked.base_contract_id " +
                 $"WHERE source.id IN ({contracts}) AND linked.id NOT IN ({contracts}) AND NOT ({SqlServerTrash.SafeKpSourceLinkPredicate})",
             $"SELECT 1 FROM dbo.systems WHERE id NOT IN ({systems}) AND (parent_id IN ({systems}) OR stage_sys_src IN ({systems}))",
-            $"SELECT 1 FROM dbo.positions WHERE id NOT IN ({positions}) AND (parent_id IN ({positions}) OR stage_src IN ({positions}))",
+            ForeignPositionsCombinedScope(positions),
             $"SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id NOT IN ({contracts}) AND al.position_id IN ({positions})"
         };
+        return (root, checks);
+    }
+
+    internal static string OrdinaryPopulatedDeletionScopeBatchSql()
+    {
+        var (root, checks) = DeletionScopeStatements(wholeObject: false);
+        var (_, _, positions) = DeletionScopeMembership(wholeObject: false);
+        // Distribute EXISTS over the two nullable relation predicates at the
+        // SAME ordered slot. Each branch retains the identical outer NOT IN
+        // and original positions membership query. SQL can seek parent_id
+        // and stage_src independently instead of scanning the clustered PK.
+        // One IF condition: no extra inter-statement visibility gap.
+        var combined = ForeignPositionsCombinedScope(positions);
+        var prefix = ForeignPositionsScopePrefix(positions);
+        var split = $"EXISTS({prefix}parent_id IN ({positions})) OR EXISTS({prefix}stage_src IN ({positions}))";
+        // Refuse to silently replace a different or duplicated future guard.
+        if (checks.Length != 5 || checks[3] != combined || checks.Count(check => check == combined) != 1)
+            throw new InvalidDataException("Invalid ordinary populated foreign positions scope order.");
+        // Same early-stop and typed code, no native rows or temp objects.
+        return "DECLARE @scope_result int=0;\nIF (" + root + ")<>1 BEGIN SET @scope_result=1; END\n" +
+            string.Concat(checks.Select(check => check == combined
+                ? "ELSE IF (" + split + ") BEGIN SET @scope_result=2; END\n"
+                : "ELSE IF EXISTS(" + check + ") BEGIN SET @scope_result=2; END\n")) +
+            "SELECT @scope_result;";
+    }
+
+    internal static void RequireDeletionScope(SqlConnection conn, SqlTransaction tx, long id,
+        bool wholeObject, long? expectedObjectId = null, bool typedDependency = false, bool batchOrdinaryPopulated = false)
+    {
+        InvalidOperationException Dependency(string message) => typedDependency ?
+            new SqlWriteDependencyException(message) : new InvalidOperationException(message);
+        const string rootError = "Карточка архивная, документ заблокирован, является этапом или не принадлежит выбранной карточке.";
+        const string linkError = "Есть ссылки из других документов. Удаление без потери связей невозможно.";
+        if (batchOrdinaryPopulated)
+        {
+            // Same admitted transaction and exact owner. Other calls retain
+            // the existing per-predicate queries and exception timing.
+            if (wholeObject || id<=0 || expectedObjectId is not > 0 || !typedDependency ||
+                !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
+                throw new SqlWriteDependencyException("Ordinary populated deletion scope requires the admitted owner and transaction.");
+            using var batch = new SqlCommand(OrdinaryPopulatedDeletionScopeBatchSql(), conn, tx);
+            batch.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            batch.Parameters.Add("@object", SqlDbType.BigInt).Value = expectedObjectId.Value;
+            // Exactly one result from the closed batch, not a row with
+            // missing/unexpected status. Keep the provider's default timeout.
+            using var reader = batch.ExecuteReader();
+            if (reader.FieldCount != 1 || !reader.Read())
+                throw new InvalidDataException("Invalid ordinary populated deletion scope result.");
+            var status = SqlInteger.ReadInt64(reader, 0);
+            if (reader.Read() || reader.NextResult())
+                throw new InvalidDataException("Invalid ordinary populated deletion scope result.");
+            switch (status)
+            {
+                case 0: return;
+                case 1: throw Dependency(rootError);
+                case 2: throw Dependency(linkError);
+                default: throw new InvalidDataException("Invalid ordinary populated deletion scope result.");
+            }
+        }
+        var (root, checks) = DeletionScopeStatements(wholeObject);
+        using (var cmd = new SqlCommand(root, conn, tx))
+        {
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            if (!wholeObject) cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = (object?)expectedObjectId ?? DBNull.Value;
+            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
+                throw Dependency(rootError);
+        }
+
         foreach (var check in checks)
         {
             using var cmd = new SqlCommand("SELECT CASE WHEN EXISTS(" + check + ") THEN 1 ELSE 0 END", conn, tx);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             if (checked((int)SqlInteger.RequireInt64(cmd.ExecuteScalar())) != 0)
-                throw Dependency("Есть ссылки из других документов. Удаление без потери связей невозможно.");
+                throw Dependency(linkError);
         }
     }
 

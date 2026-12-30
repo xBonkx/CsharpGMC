@@ -502,7 +502,7 @@ public sealed class SqlScopedFormulaPostJournalTests
         var proof = physical.IndexOf("cmd.CommandText = terminalGroup is null ? replay + finalRead", StringComparison.Ordinal);
         Assert.True(journal >= 0 && proof > journal);
         var summaryWork = physical.IndexOf("else if (independentSummaryMarkup || summaryWorkDirect || summarySaleGroup && field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))",StringComparison.Ordinal);
-        var directRoot = physical.IndexOf("else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)",StringComparison.Ordinal);
+        var directRoot = physical.IndexOf("else if (preparedPurchaseGroup || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)",StringComparison.Ordinal);
         var directMaterials = physical.IndexOf("else if (directMaterialsPrice)",directRoot,StringComparison.Ordinal);
         Assert.True(summaryWork >= 0 && directRoot > summaryWork && directMaterials > directRoot && directMaterials < journal);
         Assert.Contains("SqlPlainPositionRead.IndependentSummaryWorkReceiptEligibility", physical[summaryWork..directRoot]);

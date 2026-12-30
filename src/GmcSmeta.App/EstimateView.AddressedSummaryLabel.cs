@@ -10,28 +10,33 @@ public partial class EstimateView
     private sealed record SummaryLabelProjection(IReadOnlyDictionary<long,CostSummaryRow> Rows,
         IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? Suppliers);
 
-    // The existing group-label writer is a single standalone atomic command,
-    // not an ordinary row burst. Keep the actual mounted Summary role and
-    // exact receipt attached to the same parent selected-label packet.
-    private AddressedCostRead? CaptureSummaryGroupLabelCostRead(EstimateGroupLabelRead offer,SqlWriteFeedCursor floor)
+    // One atomic receipt for all members. Capture the mounted cost tab at
+    // the same completed checkpoint as the estimate before leaving the UI.
+    private AddressedCostRead? CaptureGroupLabelCostRead(EstimateGroupLabelRead offer,SqlWriteFeedCursor floor)
     {
-        var tab=_scopedSummaryFinancial;var cursor=_scopedSummaryCursor;
-        if(!offer.Command.IsSummaryGroupText || _visibleEstimateMode!="summary" || _summaryMode!="same" ||
+        bool summary=offer.Command.IsSummaryGroupText;
+        var tab=summary?_scopedSummaryFinancial:_scopedMaterialsFinancial;
+        var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
+        if((summary ? _visibleEstimateMode!="summary" || _summaryMode!="same" || !ReferenceEquals(floor,_scopedSummaryOwner)
+                    : _visibleEstimateMode!="materials" || _materialsMode!="same" || _materialsFilterDeferred) ||
             !ReferenceEquals(offer.Document,_estimate) || !ReferenceEquals(offer.Basis.Cursor,floor) ||
             !ReferenceEquals(floor,_scopedCursor) || !ReferenceEquals(floor,_scopedIdentityCursor) ||
-            !ReferenceEquals(offer.Identity,_scopedEstimateIdentity) || !ReferenceEquals(floor,_scopedSummaryOwner) ||
-            cursor is not {IsPartial:false} || !ReferenceEquals(cursor,_summaryFeedBasis) || !cursor.IsSameCompletedCheckpoint(floor) ||
-            _summaryFeedObserved?.IsSameCompletedCheckpoint(floor)!=true || tab is not {Original.EstimateCells:false,FinancialRoots:{} roots} ||
+            !ReferenceEquals(offer.Identity,_scopedEstimateIdentity) ||
+            cursor is not {IsPartial:false} || !ReferenceEquals(cursor,summary?_summaryFeedBasis:_materialsFeedBasis) ||
+            !cursor.IsSameCompletedCheckpoint(floor) ||
+            (summary?_summaryFeedObserved:_materialsFeedObserved)?.IsSameCompletedCheckpoint(floor)!=true ||
+            tab is not {Original.EstimateCells:false,FinancialRoots:{} roots} ||
             !FinancialBasisCurrent(tab,cursor) || tab.Original.Identity!=offer.Identity.Owner ||
             tab.Original.FixtureNonce!=offer.Identity.Nonce || tab.Original.Graph.HasOtherContract || tab.Original.SummaryLink is not null ||
-            _scopedFeedKinds is not {} kinds || _summaryFeedKinds?.SetEquals(kinds)!=true ||
+            _scopedFeedKinds is not {} kinds || (summary?_summaryFeedKinds:_materialsFeedKinds)?.SetEquals(kinds)!=true ||
             offer.Members.Any(id=>!roots.Operands.TryGetValue(id,out var operand) || operand.ProcurementId is not null || operand.Fact.Value is not null))return null;
         var nonce=_scopedReadNonce;var session=_scopedSession;var connection=_sqlConnectionString;var contract=_contractId;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && session==_scopedSession && connection==_sqlConnectionString &&
             contract==_contractId && !_serverConflict && _scopedUnresolved is null;
         var read=new CellReadback(offer.Document,offer.Cells,[(offer.Command,offer.Receipt)],
             FinancialRootOriginal:tab.Original,FinancialNoteSeries:roots,FinancialIdentitySource:offer.Identity);
-        return CaptureAddressedSummaryRead(offer.Basis,read,floor,session,Owner,labelOnly:true);
+        return summary ? CaptureAddressedSummaryRead(offer.Basis,read,floor,session,Owner,labelOnly:true)
+            : CaptureAddressedMaterialsRead(offer.Basis,read,session,Owner,labelOnly:true,groupLabel:offer);
     }
 
     // Both pure labels and a disjoint label/numeric FIFO use the same actual

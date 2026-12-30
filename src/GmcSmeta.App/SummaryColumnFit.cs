@@ -132,7 +132,7 @@ internal sealed class SummaryColumnFit
             (!GridEditInteraction.HasLayoutBlockingEdit(_grid)||!dirty.Any(r=>ReferenceEquals(r,_grid.CurrentCell.Item)));
         _dirtyMeasuring=true;
         Dictionary<DataGridColumn,double>? measured;
-        try { measured=await ReadMinimumsInSlicesAsync(_grid,input.PixelsPerDip,Current,dirty.ToArray()); }
+        try { measured=await ReadMinimumsInSlicesAsync(_grid,input.PixelsPerDip,Current,dirty.ToArray(),measureHeaders:false); }
         finally { _dirtyMeasuring=false; }
         if(measured is null || !Current())
         {
@@ -295,16 +295,16 @@ internal sealed class SummaryColumnFit
         private readonly double[] _maximums;
         private readonly IEnumerator<EstimateView.SummaryRow>? _rows;
 
-        internal MinimumScan(DataGrid grid, double dpi, IEnumerable<EstimateView.SummaryRow>? visible = null)
+        internal MinimumScan(DataGrid grid, double dpi, IEnumerable<EstimateView.SummaryRow>? visible = null, bool measureHeaders = true)
         {
             _measure = new GridDisplayWidthMeasure(grid, dpi);
             var columns = grid.Columns.ToArray();
             _result = columns.ToDictionary(c => c, c => BaseMinimum(c.SortMemberPath));
-            foreach (var column in columns)
-            {
-                foreach (var line in HeaderText(column).Split('\n'))
-                    _result[column] = Math.Max(_result[column], Math.Ceiling(_measure.Text(line.TrimEnd('\r')) + 10));
-            }
+            // A grow-only scan merges into validated minima that already include these headers.
+            if (measureHeaders)
+                foreach (var column in columns)
+                    foreach (var line in HeaderText(column).Split('\n'))
+                        _result[column] = Math.Max(_result[column], Math.Ceiling(_measure.Text(line.TrimEnd('\r')) + 10));
             _columns = columns.Where(c => c.SortMemberPath is not ("name" or "supplier"))
                 .Select(c => (Column: c, Key: c.SortMemberPath)).ToArray();
             _maximums = _columns.Select(c => _result[c.Column]).ToArray();
@@ -351,10 +351,10 @@ internal sealed class SummaryColumnFit
     }
 
     internal static async Task<Dictionary<DataGridColumn, double>?> ReadMinimumsInSlicesAsync(
-        DataGrid grid, double dpi, Func<bool> current, IReadOnlyList<EstimateView.SummaryRow>? visible = null)
+        DataGrid grid, double dpi, Func<bool> current, IReadOnlyList<EstimateView.SummaryRow>? visible = null, bool measureHeaders = true)
     {
         if (!current()) return null;
-        using var scan = new MinimumScan(grid, dpi, visible);
+        using var scan = new MinimumScan(grid, dpi, visible, measureHeaders);
         while (current())
         {
             if (scan.Advance(64, 8))

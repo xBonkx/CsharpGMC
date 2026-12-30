@@ -69,7 +69,8 @@ public partial class EstimateView
     private static MaterialsPalette? ReadMaterialsPalette(SqlConnection conn, SqlTransaction tx,
         int contract, string kind, CostMaterialsData data, ScopedCells? cells, SqlWriteFeedCursor cursor,
         IReadOnlySet<string> enabledKinds, CancellationToken token, bool isPhysicalStage,
-        MaterialsPaletteLoan? loan = null, SqlLinkedFinancialGraph.Snapshot? graph = null)
+        MaterialsPaletteLoan? loan = null, SqlLinkedFinancialGraph.Snapshot? graph = null,
+        SqlPlainPositionRead.CompanyRootExclusion? company = null)
     {
         if (kind != "kp" || isPhysicalStage || data.Locked || cursor.IsPartial ||
             !enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) ||
@@ -108,9 +109,10 @@ public partial class EstimateView
                     else unresolved.Add(row.Id);
                 }
                 int borrowed=originals.Count;
-                foreach (var chunk in unresolved.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                if (unresolved.Count != 0)
                     foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
-                        chunk.Select(id => ((long)contract, id)).ToArray(), missingNotes, budget, token))
+                        unresolved.Select(id => ((long)contract, id)).ToArray(), missingNotes, budget, token,
+                        company, cursor.ProtocolEpoch, materialsPalette:true))
                     {
                         var color = pair.Color;
                         if (color.ProtocolEpoch != cursor.ProtocolEpoch || color.ContractId != contract ||

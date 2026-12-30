@@ -105,7 +105,9 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     public void SparseMaterialsKeepsExistingPublicationAndFullFallback()
     {
         var main = Source("EstimateView.Materials.cs");
-        Assert.Contains("preserveRows && isKp && prepared is null && TryPatchMaterialsKp", main);
+        Assert.Contains("preserveRows && isKp && (prepared is null || preparedKp is not null)", main);
+        Assert.Contains("ReferenceEquals(exactKp.Source,data.Positions)?exactKp:null", main);
+        Assert.Contains("TryPatchMaterialsKp(data, out var patchedCounts,preparedKp)", main);
         Assert.Contains("PublishMaterialsRows(patchedCounts, preserveRows)", main);
         var sparse = Source("EstimateView.Materials.KpPatch.cs");
         Assert.Contains("_materialsKpRowIndex?.Matches(_materialsBuilt)", sparse);
@@ -247,7 +249,11 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("row.PositionId==id && groupWorkLeaves.Contains(id)", projection);
         var aggregate = Source("EstimateView.CostSummary.Aggregates.cs");
         Assert.Contains("candidate is {Complete:true,Text:false,",aggregate);
-        Assert.Contains("DisplayWriter:{Adapter:SqlPurchasePriceKeyCommand {IsIndependentSummaryNumericGroup:true} command} groupWriter",aggregate);
+        Assert.Contains("DisplayWriter:{} groupWriter",aggregate);
+        Assert.Contains("groupWriter.Adapter is SqlPurchasePriceKeyCommand command",aggregate);
+        Assert.Contains("command.IsIndependentSummaryNumericGroup || command.IsIndependentSummaryLaneScalar",aggregate);
+        Assert.Contains("exactMixedGroupOrder && candidate.RootReservation is not null",aggregate);
+        Assert.Contains("groupWriter.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} graph && ReferenceEquals(graph.Intent,groupWriter.Intent)",aggregate);
         Assert.Contains("ReferenceEquals(command.Intent,groupWriter.Intent)",aggregate);
         Assert.Contains("ReferenceEquals(candidate.Inputs,groupWriter.Intent.Changes)",aggregate);
         Assert.Contains("var groupWorkDrafts=OrdinaryEstimateMoneyOwner && SameContractBasis()",aggregate);
@@ -260,9 +266,10 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("_publishedEstimateRevision == _serverRevision",basis);
         Assert.Contains("ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(owner, _scopedSummaryOwner)",basis);
         Assert.Contains("summaryCursor.IsCompletedContinuationOf(owner) && summaryCursor.Version == owner!.Version",basis);
-        Assert.Contains("exact.Rows.Count==0 || !groupWork.MatchesOwnedGroupComposition(exact.Rows.Keys)",aggregate);
-        Assert.Contains("SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) &&",aggregate);
-        Assert.Contains("!SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract)",aggregate);
+        Assert.Contains("exact.Rows.Count==0",aggregate);
+        Assert.Contains("groupWork.MatchesOwnedGroupComposition(exact.Rows.Keys)",aggregate);
+        Assert.Contains("exact.Rows.Count==1 && exact.Rows.ContainsKey(native.Position)",aggregate);
+        Assert.Contains("!SqlPositionNumericPolicy.RequiresUnsigned(groupWork.Field) || SqlServerCostSummary.UnsignedMaterialOwner(exactWriter,groupWorkContract)",aggregate);
         Assert.Contains("ProcurementIdentityKnown:true,ComponentCost:0m",aggregate);
         Assert.Contains("proved.UnionWith(exact.Rows.Keys)",aggregate);
         Assert.Contains("if(exactLeaves && proved.SetEquals(touched))groupWorkLeaves=touched;",aggregate);

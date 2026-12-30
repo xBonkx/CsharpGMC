@@ -2,6 +2,29 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class EstimateDocumentActionsSourceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FullNativeCompanyKpSkipsOnlyImpossiblePlainArticleRead(bool transportNote)
+    {
+        var plain = GmcSmeta.Core.Db.SqlTotalsArticleOriginal.ReadSql(true, transportNote);
+        var extended = GmcSmeta.Core.Db.SqlTotalsArticleOriginal.ReadSql(true, transportNote, stageGroup: true);
+        Assert.Contains("c.company_id IS NULL", plain);
+        Assert.DoesNotContain("c.company_id IS NULL", extended);
+        Assert.Contains("AGR10-expand-1", plain);
+        Assert.Contains("AGR10-expand-1", extended);
+
+        var scoped = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("bool freshCompanyArticleOwner = false;", scoped);
+        var fullRead = scoped.Split("(document, metadata) = EstimateReader.ReadSqlDocumentAsync", 2)[1]
+            .Split("metadata ??= Workspace.ReadDocumentMetadata", 2)[0];
+        Assert.Contains("withMetadata: true", fullRead);
+        Assert.Contains("freshCompanyArticleOwner = metadata is { Kind: \"kp\", CompanyId: > 0 }", fullRead);
+        Assert.Contains("metadata.Id == _contractId && document.ContractId == _contractId;", fullRead);
+        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages || freshCompanyArticleOwner,", scoped);
+        Assert.Contains("smrOwnerHint: document.SmrMode == \"systems\"", scoped);
+    }
+
     [Fact]
     public void PendingDocumentActionsKeepTheirVisitAndRequireExplicitResolution()
     {
@@ -140,8 +163,15 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
         var tree = Source("MainWindow.xaml.cs");
         var delete = tree.IndexOf("DeleteSqlServerContractFlow(doc));", StringComparison.Ordinal);
-        Assert.Contains("ScopedShellNonce is null && activeWrite", tree[(delete - 640)..delete]);
-        Assert.Contains("delete.ToolTip = ScopedDocumentDeleteUnavailable", tree[(delete - 640)..delete]);
+        Assert.True(delete >= 0);
+        var deleteStart = tree.LastIndexOf("var delete = ContextMenuIcons.Create(", delete, StringComparison.Ordinal);
+        var deleteEnd = tree.IndexOf("menu.Items.Add(delete);",delete,StringComparison.Ordinal);
+        Assert.True(deleteStart >= 0 && deleteEnd > delete);
+        var deleteMenu=tree[deleteStart..deleteEnd];
+        Assert.Contains("ScopedShellNonce is null && activeWrite", deleteMenu);
+        Assert.Contains("delete.ToolTip = LocalRefusal() ?? ScopedDocumentDeleteUnavailable", deleteMenu);
+        Assert.Contains("if (menuNonce is null) delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));",deleteMenu);
+        Assert.Contains("BindOwnedEmptyDopTrash(menu, delete, doc, ValidDocumentTarget);",deleteMenu);
 
         var deletion = Source("MainWindow.Deletion.cs");
         var flow = deletion[deletion.IndexOf("private async void DeleteSqlServerContractFlow", StringComparison.Ordinal)..];
@@ -150,6 +180,84 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.True(guard >= 0 && read > guard);
         Assert.Contains("StatusText.Text = ScopedDocumentDeleteUnavailable", flow[guard..read]);
         Assert.Contains("return;", flow[guard..read]);
+    }
+
+    [Fact]
+    public void NormalKpTrashHasTaskLocalVisibleProgressAndFixedRefusalDiagnostics()
+    {
+        var markup=Source("MainWindow.xaml");
+        // Preserve the deliberately collapsed global diagnostic status;
+        // the transaction alone temporarily shows its own dismissible notice.
+        Assert.Contains("<Grid Visibility=\"Collapsed\">\n            <TextBlock x:Name=\"StatusText\"/>",markup.ReplaceLineEndings("\n"));
+        Assert.Contains("x:Name=\"KpTrashNotice\" DockPanel.Dock=\"Bottom\" Visibility=\"Collapsed\"",markup);
+        Assert.Contains("x:Name=\"KpTrashNoticeProgress\"",markup);
+        Assert.Contains("x:Name=\"KpTrashNoticeText\"",markup);
+        Assert.Contains("Click=\"DismissKpTrashNotice_Click\"",markup);
+        var flow=Source("MainWindow.EmptyKpTrash.cs");
+        Assert.Contains("KpTrashNoticeText.Text=message;",flow);
+        Assert.Contains("KpTrashNotice.Visibility=Visibility.Visible;",flow);
+        Assert.Contains("KpTrashNoticeProgress.Visibility=readingOrWriting?Visibility.Visible:Visibility.Collapsed;",flow);
+        Assert.Contains("if(!_emptyKpTrashBusy && _kpTrashProgress is null)KpTrashNotice.Visibility=Visibility.Collapsed;",flow);
+        var menu=flow[flow.IndexOf("internal void AddKpTrashToMenu",StringComparison.Ordinal)..
+            flow.IndexOf("internal static bool IsKpTrashCandidate",StringComparison.Ordinal)];
+        Assert.Contains("var refusal=KpTrashLocalRefusal(doc);",menu);
+        Assert.Contains("item.IsEnabled=refusal is null;",menu);
+        Assert.Contains("ToolTipService.SetShowOnDisabled(item,true);",menu);
+        Assert.DoesNotContain("CaptureEmptyTrashAsync",menu);
+        Assert.Contains("live_ui_kp_trash_target_refused",menu);
+        var run=flow[flow.IndexOf("private async Task RunOwnedEmptyTrashAsync",StringComparison.Ordinal)..
+            flow.IndexOf("private void InstallEmptyKpTrashCloseGuard",StringComparison.Ordinal)];
+        var visible=run.IndexOf("live_ui_kp_trash_capture_begin",StringComparison.Ordinal);
+        var capture=run.IndexOf("await CaptureEmptyTrashAsync",StringComparison.Ordinal);
+        var page=run.IndexOf("() => { if (_openDocumentId==doc.Id) ShowEmptyPage(); }",StringComparison.Ordinal);
+        var submit=run.IndexOf("private async Task SubmitForwardTrashAsync",StringComparison.Ordinal);
+        var callback=run.IndexOf("if (ticket.HasQueueAdmission) onAdmission?.Invoke();",StringComparison.Ordinal);
+        var progress=run.IndexOf("live_ui_kp_trash_queue_admitted",StringComparison.Ordinal);
+        var ack=run.IndexOf("ack = await completion;",StringComparison.Ordinal);
+        Assert.True(visible>=0&&capture>visible&&page>capture&&submit>page&&callback>submit&&progress>callback&&ack>progress);
+        var common=run[submit..];
+        Assert.Contains("bool kp=command.Adapter is TrashCommand;",common);
+        Assert.Contains("if(kp && ticket.HasQueueAdmission)",common);
+        Assert.Contains("if(!dop)",run);
+        Assert.Contains("live_ui_kp_trash_confirmation_cancel",run);
+        Assert.Contains("live_ui_kp_trash_confirmation_details_cancel",run);
+        Assert.Contains("ReportEmptyKpTrashFailure(ex,kp:!dop)",run);
+        Assert.Contains("if(!dop)ClearUnsettledKpTrashNotice();",run);
+        var recovery=flow[flow.IndexOf("private async Task RecoverEmptyKpTrashAsync",StringComparison.Ordinal)..
+            flow.IndexOf("private void ReportEmptyKpTrashFailure",StringComparison.Ordinal)];
+        Assert.Contains("if(kp)ClearUnsettledKpTrashNotice();",recovery);
+        var cleanup=flow[flow.IndexOf("private void ClearUnsettledKpTrashNotice",StringComparison.Ordinal)..
+            flow.IndexOf("private void ReportKpTrashLocalRefusal",StringComparison.Ordinal)];
+        Assert.Contains("if(_kpTrashProgress is null)return;",cleanup);
+        Assert.Contains("KpTrashNoticeProgress.Visibility=Visibility.Collapsed;",cleanup);
+        Assert.Contains("KpTrashNoticeDismiss.Visibility=Visibility.Visible;",cleanup);
+        Assert.Contains("KpTrashNotice.Visibility=Visibility.Collapsed;",cleanup);
+        Assert.DoesNotContain("_emptyKpTrashPending",cleanup);
+        Assert.DoesNotContain("StatusText.Text",cleanup);
+        var close=flow[flow.IndexOf("private void InstallEmptyKpTrashCloseGuard",StringComparison.Ordinal)..
+            flow.IndexOf("private async Task RecoverEmptyKpTrashAsync",StringComparison.Ordinal)];
+        Assert.Contains("if(_kpTrashProgress is not null)ShowKpTrashBusyOnRefresh(closing:true);",close);
+        Assert.Contains("else if(_emptyKpTrashPending?.Command.Adapter is TrashCommand)ShowKpTrashNotice(message);",close);
+        Assert.Contains("else StatusText.Text=message;",close);
+        Assert.Contains("if(kp)ShowKpTrashNotice(message);",flow);
+        Assert.Contains("if (_emptyKpTrashBusy) { ShowKpTrashBusyOnRefresh(); return; }",Source("MainWindow.Navigation.cs"));
+        var refresh=flow[flow.IndexOf("private void ShowKpTrashBusyOnRefresh",StringComparison.Ordinal)..
+            flow.IndexOf("private void ReportKpTrashLocalRefusal",StringComparison.Ordinal)];
+        Assert.DoesNotContain("ExecutePrepared",refresh);
+        Assert.DoesNotContain("EnqueueScoped",refresh);
+        var core=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.EmptyKpTrash.cs");
+        var native=core[core.IndexOf("internal static Task<Original> CaptureOfferedAsync",StringComparison.Ordinal)..
+            core.IndexOf("private static (Original Original",StringComparison.Ordinal)];
+        var cp=native.IndexOf("capture_checkpoint_refused",StringComparison.Ordinal);
+        var restore=native.IndexOf("capture_restore_kind_refused",StringComparison.Ordinal);
+        var generated=native.IndexOf("capture_generated_slot_refused",StringComparison.Ordinal);
+        var shape=native.IndexOf("capture_shape_kind",StringComparison.Ordinal);
+        var populated=native.IndexOf("capture_populated_kind_refused",StringComparison.Ordinal);
+        var command=native.IndexOf("return Capture(conn,tx,checkpoint.Cursor",StringComparison.Ordinal);
+        Assert.True(cp>=0&&restore>cp&&generated>restore&&shape>generated&&populated>shape&&command>populated);
+        Assert.Contains("capture_empty_kind_refused",native);
+        Assert.Contains("capture_procurement_kind_refused",native);
+        Assert.Contains("capture_legacy_area_kind_refused",native);
     }
 
     [Fact]
@@ -208,7 +316,23 @@ public sealed class EstimateDocumentActionsSourceTests
         var run = flow[flow.IndexOf("private async Task RunOwnedEmptyTrashAsync",StringComparison.Ordinal)..
             flow.IndexOf("private void InstallEmptyKpTrashCloseGuard",StringComparison.Ordinal)];
         Assert.Contains("!(dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc))",run);
-        Assert.Contains("!CanStartDocumentMutation(doc) || !CanLeaveScopedEstimate()",run);
+        Assert.Contains("!CanStartDocumentMutation(doc) ||",run);
+        Assert.Contains("(!CanLeaveScopedEstimate() && (dop || !CanKeepIndependentEstimateForKpTrash(doc)))",run);
+        var independent = flow.Split("private bool CanKeepIndependentEstimateForKpTrash(",2)[1]
+            .Split("private async Task RunOwnedEmptyTrashAsync",2)[0];
+        Assert.Contains("IsKpTrashCandidate(target)",independent);
+        Assert.Contains("open != target.Id",independent);
+        Assert.Contains("current.ObjectId != target.ObjectId",independent);
+        Assert.Contains("owner.MatchesDocumentIdentity(current) && IsCurrentEstimatePage(open, current.ObjectId, owner)",independent);
+        Assert.Contains("owner.ScopedNonce == ScopedShellNonce && owner.CanKeepMountedDuringIndependentKpTrash",independent);
+        var owner=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var allow=owner.Split("internal bool CanKeepMountedDuringIndependentKpTrash",2)[1]
+            .Split("internal bool CanLeaveCleanOpening",2)[0];
+        Assert.Contains("!HasCellRecovery && !_serverConflict && _saveError is null",allow);
+        Assert.Contains("_scopedUnresolved is null && !HasActiveEstimateEdit() && _scopedQueue is { Blocked: false }",allow);
+        Assert.Contains("Accepted.Count: > 0",allow);
+        Assert.Contains("input.Field == \"price\" && input.Command.Intent.AtomicGroupId is null",allow);
+        Assert.Contains("ScopedQueuePending > 0",allow);
         Assert.Contains("bool ReviewCurrent() => Current() && (review is null || review.Current(this, doc))",run);
         var capture=run.IndexOf("command=review?.Command??await CaptureEmptyTrashAsync(connection,nonce,shown,doc,dop);",StringComparison.Ordinal);
         var confirm=run.IndexOf("MessageBoxResult.No",StringComparison.Ordinal);
@@ -226,8 +350,9 @@ public sealed class EstimateDocumentActionsSourceTests
         var finish = flow[flow.IndexOf("private async Task FinishEmptyKpTrashAsync",StringComparison.Ordinal)..];
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)",finish);
         Assert.Contains("if (!SameShell()) throw new SqlWriteDependencyException",finish);
-        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpTrashSession, command.Intent, result, journalOnly: true)",finish);
-        Assert.Contains("SqlWriteReceipt.RequireConfirmed(_emptyKpTrashSession, command.Intent, result)",finish);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(session, command.Intent, result, journalOnly: true)",finish);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(session, command.Intent, result)",finish);
+        Assert.Contains("var session=pending.Session;",finish);
         Assert.DoesNotContain("ExecutePrepared",finish);
         Assert.DoesNotContain("EnqueueScoped",finish);
         Assert.True(finish.IndexOf("ReadConfirmedEntry",StringComparison.Ordinal)<finish.IndexOf("PublishScopedObjectRows",StringComparison.Ordinal));
@@ -480,7 +605,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("var enabled = checkpoint.EnabledKinds;", scoped);
         Assert.Contains("pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand", scoped);
         Assert.Contains("SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,", scoped);
-        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages", scoped);
+        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages || freshCompanyArticleOwner,", scoped);
         Assert.Contains("!articleCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("change.Target.Field == \"smr_mode\" && modeCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("discountCommand.MatchesReadback(discount, pending.Receipt)", scoped);

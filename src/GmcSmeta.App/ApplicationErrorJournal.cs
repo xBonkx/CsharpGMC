@@ -33,6 +33,9 @@ internal sealed class ApplicationErrorJournal : IDisposable
     private void OnTask(object? sender, UnobservedTaskExceptionEventArgs args) =>
         _journal.Record(CrashOrigin.UnobservedTask, args.Exception, terminating: false);
 
+    internal void RecordHandledRead(CrashOrigin phase, Exception error) =>
+        _journal.Record(phase, error, terminating: false);
+
     public void Dispose()
     {
         _app.DispatcherUnhandledException -= OnDispatcher;

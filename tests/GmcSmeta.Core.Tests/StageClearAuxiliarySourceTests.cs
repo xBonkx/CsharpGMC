@@ -130,7 +130,7 @@ public sealed class StageClearAuxiliarySourceTests
 
         var executor = File.ReadAllText(Path.Combine(Path.GetDirectoryName(path)!, "SqlWriteExecutor.cs"));
         var dispatch = executor.IndexOf("if (adapter is SqlStageAllocationCommand allocation)", StringComparison.Ordinal);
-        var generic = executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal);
+        var generic = executor.IndexOf("receipt = adapter.Apply(", StringComparison.Ordinal);
         Assert.InRange(dispatch, 0, generic - 1);
         Assert.Contains("allocation.ApplyAndRecord(conn, tx, intent)", executor[dispatch..generic]);
     }

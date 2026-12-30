@@ -80,22 +80,22 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // Reuse an unchanged authoritative row without retaining optimistic text
     // from a cancelled, rejected or no-op edit. Source equality includes all
     // structural fields, amounts and area metadata.
-    internal bool TryReuseAuthoritative(EstimateRow row,OrdinarySaleEvidence? ordinarySale=null,PendingCellDisplay.Edit? retainedPrice=null)
+    internal bool TryReuseAuthoritative(EstimateRow row,OrdinarySaleEvidence? ordinarySale=null,PendingCellDisplay.Edit? retainedPrice=null,string retainedField="price")
     {
         // An addressed authoritative read retains the same immutable source
         // for untouched rows. Do not recalculate their display amounts or
         // walk their preview slots again when there is nothing to reconcile.
         if (!IsVirtual && ReferenceEquals(Source,row) && retainedPrice is null &&
-            _ordinarySaleDisplay is null && ordinarySale is null && UneditedRootMoney &&
+            ReferenceEquals(_ordinarySaleDisplay, ordinarySale) && UneditedRootMoney &&
             _manualAreaPreview?.Current is null && _colorPreview?.Current is null &&
             _name==row.Name && _unit==row.Unit && _note==row.Note && _basis==row.Basis) return true;
         if (IsVirtual || IsAmountPending || Source != row || !Source.SameNativeSaleInputs(row) ||
-            retainedPrice is not null&&!OwnsPendingPriceEdit(retainedPrice)) return false;
+            retainedPrice is not null&&!OwnsPendingNumericEdit(retainedField,retainedPrice)) return false;
         // Reuse the visual container, not the previous authoritative snapshot.
         var hadOrdinary=_ordinarySaleDisplay is not null;
         Source=row;
         _ordinarySaleDisplay=ordinarySale;
-        ClearPricePreview(retainedPrice);
+        ClearPricePreview(retainedPrice,retainedField);
         ClearColorPreview();
         Name = row.Name;
         Unit = row.Unit;
@@ -258,6 +258,18 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             case "work_price" when _work == input:
                 ChangeNumeric(ref _work, EstimateVisualPolicy.Money(Source.WorkPrice), DirtyText.Work, true, nameof(WorkText)); break;
         }
+    }
+    // Only the actual pending ordinary scalar may withdraw its committed WPF
+    // raw text. A different token or a later dirty value is not ours to reset.
+    internal bool RestoreRejectedOwnedNumericText(string field,string input,PendingCellDisplay.Edit token)
+    {
+        var flag=field=="qty"?DirtyText.Qty:field=="price"?DirtyText.Price:DirtyText.None;
+        var slot=field=="price"?_pricePreview:_numericPreviews?.GetValueOrDefault(field);
+        if(flag==DirtyText.None || slot?.OwnsPaint(token,false)!=true)return false;
+        if((_dirtyText&flag)==0)return true;
+        if((field=="qty"?_qty:_price)!=input)return false;
+        RestoreRejectedNumericText(field,input);
+        return true;
     }
     private string? _sectionDiscountNote;
     public string DisplayNote => _sectionDiscountNote ?? Note;
@@ -478,6 +490,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         _numericPreviews ??= new();
         if (!_numericPreviews.TryGetValue(field, out var slot)) _numericPreviews[field] = slot = new();
         var token = slot.Begin(text, number, ordinarySale);
+        capturePriceEdit?.Invoke(token); // exact quantity token before WPF notifications too
         try
         {
             using var notify=MeasureEstimateRowInputPhase("estimate_row_numeric_notify");
@@ -538,19 +551,29 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     internal bool OwnsPendingPriceEdit(PendingCellDisplay.Edit token)=>_pricePreview?.OwnsPaint(token,false)==true;
 
+    internal bool OwnsPendingNumericEdit(string field,PendingCellDisplay.Edit token)=>field=="price" ?
+        OwnsPendingPriceEdit(token) : _numericPreviews?.TryGetValue(field,out var slot)==true&&slot.OwnsPaint(token,false);
+
+    internal void CompletePendingNumericEdit(string field,PendingCellDisplay.Edit token,PendingCellOutcome outcome)
+    {
+        if(field=="price"){CompletePendingPriceEdit(token,outcome);return;}
+        if(_numericPreviews?.TryGetValue(field,out var slot)==true&&slot.Complete(token,outcome))NotifyNumericPreviews(field);
+    }
+
     internal void CompletePendingPriceEdit(PendingCellDisplay.Edit token,PendingCellOutcome outcome)
     {
         if(_pricePreview?.Complete(token,outcome)==true)NotifyPricePreview();
     }
 
-    internal void ClearPricePreview(PendingCellDisplay.Edit? retainedPrice=null)
+    internal void ClearPricePreview(PendingCellDisplay.Edit? retainedPrice=null,string retainedField="price")
     {
         if (_sharedPrice is {} previous) { _sharedPrice = null; NotifySharedPrice(previous); }
-        if ((retainedPrice is null||!OwnsPendingPriceEdit(retainedPrice))&&_pricePreview?.Clear() == true) NotifyPricePreview();
+        if ((retainedField!="price"||retainedPrice is null||!OwnsPendingPriceEdit(retainedPrice))&&_pricePreview?.Clear() == true) NotifyPricePreview();
         ClearManualAreaPreview();
         if (_numericPreviews is null) return;
         var cleared = false;
-        foreach (var slot in _numericPreviews.Values) cleared |= slot.Clear();
+        foreach (var (field,slot) in _numericPreviews)
+            if(field!=retainedField||retainedPrice is null||!slot.OwnsPaint(retainedPrice,false))cleared |= slot.Clear();
         if (cleared) NotifyNumericPreviews();
     }
 

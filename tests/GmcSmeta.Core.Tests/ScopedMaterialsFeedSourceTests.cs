@@ -105,7 +105,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         var publication = route[publishStart..publishEnd];
         var fence = publication.IndexOf("_materialsRevision = \"\";", StringComparison.Ordinal);
         var cache = publication.IndexOf("MaterialsPrepareCache();", StringComparison.Ordinal);
-        var rebuild = publication.IndexOf("MaterialsRebuild(preserveRows: true);", StringComparison.Ordinal);
+        var rebuild = publication.IndexOf("MaterialsRebuild(preserveRows: true,preferAddressedGroupPatch:preferAddressedGroupPatch);", StringComparison.Ordinal);
         var evidence = publication.IndexOf("PublishScopedMaterialsEvidence(scoped);", StringComparison.Ordinal);
         var admit = publication.IndexOf("_materialsRevision = localRevision;", StringComparison.Ordinal);
         Assert.True(fence >= 0 && cache > fence && rebuild > cache && evidence > rebuild && admit > evidence);
@@ -192,7 +192,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", publication);
         Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved)", publication);
         Assert.Contains("ReferenceEquals(scoped.Data, _materialsData)", publication);
-        var rebuild = publication.IndexOf("MaterialsRebuild(preserveRows: true);", StringComparison.Ordinal);
+        var rebuild = publication.IndexOf("MaterialsRebuild(preserveRows: true,preferAddressedGroupPatch:preferAddressedGroupPatch);", StringComparison.Ordinal);
         var guard = publication.IndexOf("if (!PublicationCurrent()) return;", rebuild, StringComparison.Ordinal);
         var evidence = publication.IndexOf("PublishScopedMaterialsEvidence(scoped);", StringComparison.Ordinal);
         Assert.True(rebuild >= 0 && guard > rebuild && evidence > guard);
@@ -301,15 +301,22 @@ public sealed class ScopedMaterialsFeedSourceTests
     public void AllScopedMaterialsEditorsRequireOriginalVisitAndSnapshot()
     {
         var route = Source("EstimateView.Materials.cs");
-        var begin = route[route.IndexOf("_scopedMaterialsEditor = new(", StringComparison.Ordinal)..
-            route.IndexOf("if (!MaterialsCellReady", StringComparison.Ordinal)];
-        Assert.Contains("_materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor)", begin);
+        var start=route.IndexOf("private ScopedMaterialsEditor? CaptureMaterialsEdit(",StringComparison.Ordinal);
+        var end=route.IndexOf("// Read only the original from the route",start,StringComparison.Ordinal);
+        Assert.True(start>=0 && end>start);
+        var capture=route[start..end];
+        Assert.Contains("_materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor)",capture);
+        Assert.Contains("_scopedMaterialsEditor=CaptureMaterialsEdit(scopedRow,e.Column,field,cursor,nonce,ids,groupPrice);",route);
+        Assert.Contains("CaptureMaterialsEdit(row,e.Column,field,cursor,nonce,[id],null)",route);
         var submit = route[route.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
             route.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", StringComparison.Ordinal)];
         var guard = submit.IndexOf("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", StringComparison.Ordinal);
         Assert.True(guard >= 0);
-        var noOp=submit.IndexOf("if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)", StringComparison.Ordinal);
+        var noOp=submit.IndexOf("if ((field==\"purchase_price\" && editor.FinancialRoot is {} planRoot", StringComparison.Ordinal);
         Assert.True(noOp>guard);
+        Assert.Contains("MaterialsEditorUnchanged(editor,input) && FinancialRootInputUnchanged(planRoot.Financial,row.PositionId,field,input)",submit[noOp..]);
+        Assert.Contains("CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)",route);
+        Assert.Contains("editor.PreserveUntouchedRetail && NativeSaleEditorUnchanged(sale,input)",route);
         Assert.Contains("editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce", submit[guard..noOp]);
         Assert.Contains("editor.Contract != _contractId", submit[guard..noOp]);
         Assert.Contains("!ids.SequenceEqual(editor.Ids))", submit[guard..noOp]);

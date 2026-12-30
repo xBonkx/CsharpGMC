@@ -72,6 +72,29 @@ public sealed class KsContractScopeTests
     }
 
     [Fact]
+    public void TwoMainApplicationsOfSameLegalNumberRetainEachExactActAndBase()
+    {
+        var sibling=Other with { Number=" A-123 " };
+        var annex=Ds with { Id=4, BaseContractId=sibling.Id };
+        var all=new[] { Main, Ds, sibling, annex };
+        var docs=SqlServerKsContractScope.ResolveDocuments(annex.Id,all);
+        Assert.Equal(new long[] {1,2,3,4},docs.Select(d=>d.Id));
+        Assert.Equal("A-123",SqlServerKsContractScope.EffectiveNumber(annex,all));
+        var date=new DateTime(2026,12,29);
+        var acts=docs.Select(d=>new SqlServerActs.ActInfo(100+d.Id,"1",date,date,date,
+            d.Id==Main.Id,1,100m,ContractId:d.Id)).ToArray();
+        var scope=new SqlServerKsContractScope.Scope(annex.Id,"A-123",docs,acts) { LegalAgreementId=50 };
+        var owners=docs.ToDictionary(d=>d.Id,_=>50L);
+        KsLegalScopePolicy.RequireOverview(scope,owners);
+        Assert.Equal(3L,scope.Documents.Single(d=>d.Id==annex.Id).BaseContractId);
+        owners[sibling.Id]=51;
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(scope,owners));
+        owners[sibling.Id]=50;
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(
+            scope with {Documents=docs.Where(d=>d.Id!=sibling.Id).ToArray()},owners));
+    }
+
+    [Fact]
     public void NeverLeaksContractsAcrossObjectsEvenWithMatchingNumbers()
     {
         var foreign = Main with { Id = 44, ObjectId = 99 };

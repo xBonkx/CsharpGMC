@@ -75,7 +75,21 @@ public sealed class DisabledTextContrastSourceTests
     {
         var doc = AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
         var style = Assert.Single(doc.Descendants(W + "Style").Where(e => (string?)e.Attribute(X + "Key") == key));
-        var disabled = Assert.Single(style.Descendants(W + "Trigger").Where(e =>
+        XElement disabled;
+        if(key is "PythonToolbarPrimary" or "PrimaryButton")
+        {
+            disabled=Assert.Single(style.Descendants(W+"MultiTrigger").Where(e=>
+                e.Descendants(W+"Condition").Any(c=>(string?)c.Attribute("Property")=="IsEnabled" && (string?)c.Attribute("Value")=="False")));
+            var conditions=disabled.Descendants(W+"Condition").ToArray();
+            Assert.Equal(2,conditions.Length);
+            Assert.Contains(conditions,c=>(string?)c.Attribute("Property")=="local:ResponsiveToolbarPanel.KeepInputColor" && (string?)c.Attribute("Value")=="False");
+            var header=AppResourceSource.ReadSource("EstimateView.Header.cs");
+            Assert.Contains("bool keep = !canExecute && _estimate is not null && !_serverConflict && _saveError is null",header);
+            Assert.Contains("_scopedUnresolved is null && !HasCellRecovery",header);
+            Assert.Contains("ResponsiveToolbarPanel.SetKeepInputColor(button, keep)",header);
+            Assert.Contains("new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits)",AppResourceSource.ReadSource("ResponsiveToolbarPanel.cs"));
+        }
+        else disabled = Assert.Single(style.Descendants(W + "Trigger").Where(e =>
             (string?)e.Attribute("Property") == "IsEnabled" && (string?)e.Attribute("Value") == "False"));
         Assert.Contains(disabled.Elements(W + "Setter"), e => (string?)e.Attribute("Property") == "Foreground" &&
             (string?)e.Attribute("Value") == "{StaticResource UiDisabledTextBrush}");

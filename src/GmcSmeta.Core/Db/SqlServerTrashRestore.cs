@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -151,6 +152,26 @@ public static partial class SqlServerTrash
             return (List(conn, ct, tx, fullId, includeStandalone), cursor);
         }, token);
 
+    // These are display classification flags, not restore authorization.
+    // Parse each retained native payload once for the four top-level marker
+    // existence tests. MAX over the key predicate preserves duplicates and
+    // key/value presence (including JSON null); empty/invalid payloads remain
+    // false via the original checked_data expression and outer CASE tests.
+    // The protected object marker intentionally retains its original
+    // collation-only comparison (no additional DATALENGTH constraint).
+    internal static string ScopedTrashMarkerFlagsSql => $$"""
+        CROSS APPLY (
+            SELECT MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'empty_legal_dop'
+                    AND DATALENGTH(marker.[key])=DATALENGTH(N'empty_legal_dop') THEN 1 ELSE 0 END) AS paired_dop,
+                MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'{{TrashRestoreSafety.ProcurementKpMarker}}'
+                    AND DATALENGTH(marker.[key])=DATALENGTH(N'{{TrashRestoreSafety.ProcurementKpMarker}}') THEN 1 ELSE 0 END) AS procurement_kp,
+                MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'{{TrashRestoreSafety.LegacyAreaKpMarker}}'
+                    AND DATALENGTH(marker.[key])=DATALENGTH(N'{{TrashRestoreSafety.LegacyAreaKpMarker}}') THEN 1 ELSE 0 END) AS legacy_area_kp,
+                MAX(CASE WHEN marker.[key] COLLATE Latin1_General_100_CI_AS=N'{{EmptyObjectMarker}}' THEN 1 ELSE 0 END) AS protected_object
+            FROM OPENJSON(checked_data.payload) marker
+        ) marker_flags
+        """ + " ";
+
     private static IReadOnlyList<TrashEntry> List(SqlConnection conn, CancellationToken token = default,
         SqlTransaction? tx = null, long? fullId = null, bool includeStandalone = false)
     {
@@ -159,10 +180,7 @@ public static partial class SqlServerTrash
         using var cmd = new SqlCommand(
             "SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by" +
             (scoped ? """
-                ,stage.parent_id,CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(
-                    SELECT 1 FROM OPENJSON(checked_data.payload) marker
-                    WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'empty_legal_dop'
-                    AND DATALENGTH(marker.[key])=DATALENGTH(N'empty_legal_dop')) THEN 1 ELSE 0 END)
+                ,stage.parent_id,CONVERT(bit,CASE WHEN kind=N'contract' AND marker_flags.paired_dop=1 THEN 1 ELSE 0 END)
                 ,CONVERT(bit,CASE WHEN kind=N'contract' AND stage.parent_id>0 AND [rows]>=0
                     AND JSON_VALUE(checked_data.payload,'$.contracts[0].form') IN(N'',N'kp')
                     AND JSON_VALUE(checked_data.payload,'$.contracts[0].smr_mode')=N'sum'
@@ -173,17 +191,13 @@ public static partial class SqlServerTrash
                             COLLATE Latin1_General_100_BIN2=N':trash:'+CONVERT(nvarchar(32),t.id)) THEN 1 ELSE 0 END)
                 """ + ",CONVERT(bit,CASE WHEN JSON_VALUE(checked_data.payload,'$." + TrashRestoreSafety.EmptyRestMarker +
                 "') IS NOT NULL THEN 1 ELSE 0 END)" +
-                ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
-                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.ProcurementKpMarker+"' " +
-                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.ProcurementKpMarker+"')) THEN 1 ELSE 0 END)" +
-                ",CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
-                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+TrashRestoreSafety.LegacyAreaKpMarker+"' " +
-                "AND DATALENGTH(marker.[key])=DATALENGTH(N'"+TrashRestoreSafety.LegacyAreaKpMarker+"')) THEN 1 ELSE 0 END)" +
-                ",CONVERT(bit,CASE WHEN kind=N'object' AND EXISTS(SELECT 1 FROM OPENJSON(checked_data.payload) marker " +
-                "WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'"+EmptyObjectMarker+"') THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
+                ",CONVERT(bit,CASE WHEN kind=N'contract' AND marker_flags.procurement_kp=1 THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'contract' AND marker_flags.legacy_area_kp=1 THEN 1 ELSE 0 END)" +
+                ",CONVERT(bit,CASE WHEN kind=N'object' AND marker_flags.protected_object=1 THEN 1 ELSE 0 END)" : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
+                """ + " " + ScopedTrashMarkerFlagsSql + """
                 WHERE (kind=N'contract' AND stage.parent_id>0 AND (@full=0 OR stage.parent_id=@full))
                 """ + (includeStandalone ? " OR (kind IN(N'object',N'contract') AND stage.parent_id IS NULL) " : " ") : "") +
             "ORDER BY deleted_at DESC, id DESC", conn, tx);
@@ -427,8 +441,11 @@ public static partial class SqlServerTrash
         Action<long,long,long>? recordStage = null, string? emptyRestSource = null, bool procurementRestore=false,bool legacyAreaRestore=false)
     {
         var scoped = scopedStageOperation is not null;
+        bool traceOrdinary=recordStandalone is not null && kind=="contract" && !procurementRestore && !legacyAreaRestore;
+        using var remapTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_insert_remap"):null;
         var remapped=InsertRemappedSnapshot(conn,tx,kind,objectName,rowCount,root,intoObjectId,scoped,
             recordStandalone is not null,recordStage is not null,emptyRestSource,procurementRestore,legacyAreaRestore);
+        remapTiming?.Dispose();
         var (restoredId,stageParent,decoded,columns)=
             (remapped.RootId,remapped.StageParent,remapped.Decoded,remapped.Columns);
         long auditId = 0;
@@ -464,14 +481,19 @@ public static partial class SqlServerTrash
                 distribution: scoped ? rows : null, afterRefresh: scoped ? CompleteRestore : null);
         }
 
+        using var completionTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_audit_receipt"):null;
         if (!scoped || stageParent is null)
             CompleteRestore();
         // This callback records the provisional standalone receipt, never commits.
         // Keep the existing exact remapped-row proof after both the audit and receipt.
         if (recordStandalone is not null)
             recordStandalone(restoredId, RestoredObjectId(), auditId);
+        completionTiming?.Dispose();
         if (scoped)
+        {
+            using var verifyTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_verify_native_rows"):null;
             VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns, procurementRestore);
+        }
         return new RestoredItem(kind, restoredId) { FolderMode = remapped.FolderMode };
 
         void CompleteRestore()
@@ -512,7 +534,9 @@ public static partial class SqlServerTrash
                 procurementRestore && legacyAreaRestore)
                 throw new SqlWriteDependencyException("Проверяемое восстановление требует точной самостоятельной квитанции КП.");
             TrashRestoreSafety.ValidatePopulatedKpCapture(root,withProcurement:procurementRestore,marked:true,legacyArea:legacyAreaRestore);
-            if (legacyAreaRestore)
+            if (procurementRestore)
+                legacyAreaProof=LegacyAreaTrashProof.CaptureCopied(root,root.GetProperty("contracts")[0].GetProperty("id").GetInt64());
+            else if (legacyAreaRestore)
                 legacyAreaProof=LegacyAreaTrashProof.Capture(root,root.GetProperty("contracts")[0].GetProperty("id").GetInt64()) ??
                     throw new SqlWriteDependencyException("Не подтверждены сохранённые старые свёрнутые группы м².");
         }
@@ -523,8 +547,11 @@ public static partial class SqlServerTrash
             TrashRestoreSafety.ValidateEmptyRestSnapshot(root, emptyRestSource);
         }
         else TrashRestoreSafety.ValidateSnapshot(root, kind, allowStage: true, allowStageAgreement: scoped);
+        bool traceOrdinary=standaloneReceipt && kind=="contract" && !procurementRestore && !legacyAreaRestore;
+        using var dependenciesTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_external_dependencies"):null;
         ValidateCurrentKpSourceLinks(conn, tx, root, restoring: true);
         var verifiedReferences = RequireNoExternalDependencies(conn, tx, root);
+        dependenciesTiming?.Dispose();
         // Only transaction-local, exact keys. The directory preflight retains
         // read protection until commit; stage sources are fenced by the
         // existing stage group scope (legacy uses SERIALIZABLE).
@@ -534,7 +561,10 @@ public static partial class SqlServerTrash
         var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
         TrashRestoreSafety.ValidateLegalSchema(root, legalEnabled);
         var restoreOrder = RestoreOrder.Where(t => t != "agreements" || legalEnabled).ToArray();
+        using var columnTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_schema_columns"):null;
         var columns = LoadColumns(conn, tx, restoreOrder);
+        columnTiming?.Dispose();
+        using var decodeTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_decode_validate"):null;
         if (legalEnabled)
             TrashRestoreSafety.ValidateLegalColumns(root, columns["agreements"].Select(c => c.Name));
         var decoded = restoreOrder.ToDictionary(t => t, t => SnapshotRows(root, t, columns[t]));
@@ -565,6 +595,7 @@ public static partial class SqlServerTrash
 
         // trash.restore: одиночный документ остаётся на живом объекте; иначе — объект назначения
         // или новый объект с названием из записи корзины.
+        decodeTiming?.Dispose();
         if (kind == "contract" && decoded["objects"].Count == 0)
         {
             var oldObjectId = RequiredId(decoded["contracts"][0], "object_id");
@@ -588,8 +619,10 @@ public static partial class SqlServerTrash
 
         // Отложенные ссылки: цель в копии, но ещё не вставлена — NULL сейчас, UPDATE после всех вставок.
         var pending = new List<(string Table, long OldId, Dictionary<string, (string Target, long Ref)> Links)>();
+        using var insertTiming=traceOrdinary && StartupTrace.LiveInputEnabled?new RestoreInsertTiming():null;
         foreach (var table in restoreOrder)
         {
+            using var positionLoopTiming=traceOrdinary && table=="positions"?StartupTrace.LiveMeasure("live_ui_trash_restore_position_loop"):null;
             var rows = decoded[table];
             if (legacyAreaProof is not null && table == "positions")
                 rows = legacyAreaProof.OrderForRestore(rows,r=>RequiredId(r,"id"));
@@ -602,7 +635,8 @@ public static partial class SqlServerTrash
             {
                 var oldId = RequiredId(row, "id");
                 if (table == "positions" && row.TryGetValue("extra_json", out var areaMetadata) && areaMetadata is string areaJson)
-                    row["extra_json"] = AreaCollapsePlan.RemapOriginalLocation(areaJson, maps["systems"]);
+                    row["extra_json"] = legacyAreaProof?.RemapLocation(areaJson, maps["systems"]) ??
+                        AreaCollapsePlan.RemapOriginalLocation(areaJson, maps["systems"]);
                 if(table=="acts"&&row.TryGetValue("section_amounts_json",out var allocation)&&allocation is string json)
                 {
                     var originalContract=RequiredId(row,"contract_id");
@@ -648,7 +682,7 @@ public static partial class SqlServerTrash
                     && formula is string text && text.Contains('@', StringComparison.Ordinal))
                     row["qty_formula"] = ActQuantityFormulas.RemapIds(text, maps["positions"]);
 
-                maps[table][oldId] = InsertRow(conn, tx, table, columns[table], row);
+                maps[table][oldId] = InsertRow(conn, tx, table, columns[table], row,insertTiming);
                 if ((procurementRestore || legacyAreaRestore) && copied[table].Contains(maps[table][oldId]))
                     throw new DBConcurrencyException("Повторно использован исходный ID КП или закупки.");
                 if (scoped)
@@ -661,6 +695,7 @@ public static partial class SqlServerTrash
             }
         }
 
+        insertTiming?.Dispose();
         foreach (var (table, oldId, delayed) in pending)
             foreach (var (column, (target, oldRef)) in delayed)
             {
@@ -1199,9 +1234,47 @@ public static partial class SqlServerTrash
     }
 
     /// <summary>Вставить строку с НОВЫМ id (IDENTITY) и вернуть его.</summary>
-    private static long InsertRow(SqlConnection conn, SqlTransaction tx, string table,
-        IReadOnlyList<ColumnMeta> columns, Dictionary<string, object?> row)
+    // Aggregate timings on the SQL worker only when live diagnostics are
+    // enabled. No generated keys, names, field values, or per-row events.
+    private sealed class RestoreInsertTiming : IDisposable
     {
+        private bool disposed;
+        private long positionBind,positionExecute,otherBind,otherExecute;
+        private int positions,others;
+
+        internal void Record(bool position,long bind,long execute)
+        {
+            if(position)
+            {
+                positionBind+=bind;
+                positionExecute+=execute;
+                positions++;
+            }
+            else
+            {
+                otherBind+=bind;
+                otherExecute+=execute;
+                others++;
+            }
+        }
+
+        public void Dispose()
+        {
+            if(disposed)return;
+            disposed=true;
+            static double Ms(long ticks)=>ticks*1000d/Stopwatch.Frequency;
+            StartupTrace.LiveMark("live_ui_trash_restore_position_bind_sum",duration:Ms(positionBind));
+            StartupTrace.LiveMark("live_ui_trash_restore_position_execute_sum",duration:Ms(positionExecute));
+            StartupTrace.LiveMark("live_ui_trash_restore_other_bind_sum",duration:Ms(otherBind));
+            StartupTrace.LiveMark("live_ui_trash_restore_other_execute_sum",duration:Ms(otherExecute));
+            StartupTrace.Sample("trash_restore_insert_attempt_counts",positions,others);
+        }
+    }
+
+    private static long InsertRow(SqlConnection conn, SqlTransaction tx, string table,
+        IReadOnlyList<ColumnMeta> columns, Dictionary<string, object?> row,RestoreInsertTiming? timing=null)
+    {
+        long bindingStarted=timing is null?0:Stopwatch.GetTimestamp();
         var names = new List<string>();
         var values = new List<string>();
         var parameters = new List<(string Name, ColumnMeta Meta, object? Value)>();
@@ -1223,7 +1296,10 @@ public static partial class SqlServerTrash
             $"VALUES ({string.Join(", ", values)}); SELECT id FROM @created;", conn, tx);
         foreach (var (name, meta, value) in parameters)
             insert.Parameters.Add(name, SqlDbTypeFor(meta.DataType)).Value = value ?? DBNull.Value;
-        return SqlInteger.RequireInt64(insert.ExecuteScalar());
+        if(timing is null)return SqlInteger.RequireInt64(insert.ExecuteScalar());
+        var executeStarted=Stopwatch.GetTimestamp();
+        try { return SqlInteger.RequireInt64(insert.ExecuteScalar()); }
+        finally { timing.Record(table=="positions",executeStarted-bindingStarted,Stopwatch.GetTimestamp()-executeStarted); }
     }
 
     private static SqlDbType SqlDbTypeFor(string dataType) => dataType switch

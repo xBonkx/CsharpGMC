@@ -184,10 +184,11 @@ internal sealed class DocumentColumnFit
     }
 
     internal static double[] ReadWidths(DataGrid grid, Input[] inputs, IEnumerable<object>? visibleFrame = null,
-        GridDisplayWidthMeasure? measure = null)
+        GridDisplayWidthMeasure? measure = null, double[]? knownMinimums = null)
     {
         measure ??= new GridDisplayWidthMeasure(grid);
-        var widths = inputs.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray();
+        // A validated grow-only scan already owns all preferred and header widths.
+        var widths = knownMinimums?.ToArray() ?? inputs.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray();
         if (inputs.Length == 0) return widths;
         // Cache public scalar property descriptors by type for this pass only.
         // The metadata is an explicit opt-in on each column; never walk a
@@ -257,7 +258,7 @@ internal sealed class DocumentColumnFit
             _schedule.Request(DispatcherPriority.Background);
             return;
         }
-        var needed=ReadWidths(_grid,inputs,rows,measure);
+        var needed=ReadWidths(_grid,inputs,rows,measure,knownMinimums:minima);
         for(int i=0;i<needed.Length;i++)
         {
             if(needed[i]<=minima[i])continue;

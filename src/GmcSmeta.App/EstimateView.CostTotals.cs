@@ -435,12 +435,27 @@ public partial class EstimateView
                     else
                     {
                         financial=null;
+                        // An ordinary Summary may have borrowed this very completed Totals opening.
+                        // Keep its exact native article result, but never wait for an unfinished loan.
+                        var ordinaryPrewarm = pendingDisplay is null && _totalsPendingDisplay is null &&
+                            summarySource is {} warmSummary && ordinaryOpeningSource is {} warmGraph &&
+                            warmGraph.Original.Graph is {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false,HasOtherContract:false} &&
+                            ReferenceEquals(warmGraph.Cursor,displayed) &&
+                            SqlFinancialGraphOriginal.SupportsWarmNativeSummary(warmGraph.Original) &&
+                            _costOpeningPrewarm is {CompanyOwner:null} candidate && MatchCostOpeningPrewarm(candidate) is {} packet &&
+                            packet.Original is {Schema32Fixture:true,LegalOwner:null,StageGroup:false,Locked.Value:false} nativeArticle &&
+                            nativeArticle.ContractId==contract && nativeArticle.ObjectId==_objectId && nativeArticle.ProtocolEpoch==packet.Cursor.ProtocolEpoch &&
+                            packet.Opening is {} native && ReferenceEquals(warmSummary.Summary,native.SameOpeningAmounts) &&
+                            ReferenceEquals(warmSummary.Rules,native.Rules) &&
+                            warmSummary.Published.IsSameCompletedCheckpoint(packet.Cursor) && warmSummary.Observed.IsSameCompletedCheckpoint(packet.Cursor) &&
+                            warmSummary.EnabledKinds.SetEquals(packet.EnabledKinds) && warmGraph.EnabledKinds.SetEquals(packet.EnabledKinds)
+                            ? packet:null;
                         var prewarm=expense is null && observedHistory is null && published is null &&
-                            (summarySource is null || _costOpeningPrewarm?.CompanyOwner is not null &&
+                            (summarySource is null || ordinaryPrewarm is not null || _costOpeningPrewarm?.CompanyOwner is not null &&
                                 summarySource.Published.IsSameCompletedCheckpoint(displayed))
                             ? await AwaitCostOpeningPrewarmAsync(document,displayed,token):null;
                         if(!ScopedContextCurrent())return;
-                        if(prewarm is {} held && held.Current() && (summarySource is null ||
+                        if(prewarm is {} held && held.Current() && (summarySource is null || ReferenceEquals(ordinaryPrewarm,held.Packet) ||
                             held.Packet.Opening is {} loanOpening && loanOpening.SameOpeningAmounts is {} fold &&
                             ReferenceEquals(summarySource.Summary,fold) &&
                             summarySource.HeaderClient is {} loanClient && loanClient.Nonce==nonce &&
@@ -455,7 +470,9 @@ public partial class EstimateView
                                 throw new InvalidOperationException("Изменилось поколение истории итогов S-01.");
                             financial=checkedOpening.Data;
                             if(financial is null && held.Current() && checkedOpening.Checkpoint.Unchanged &&
-                                checkedOpening.Checkpoint.MatchesDisplayFloor(held.Packet.Cursor,held.Packet.EnabledKinds))
+                                checkedOpening.Checkpoint.MatchesDisplayFloor(held.Packet.Cursor,held.Packet.EnabledKinds) &&
+                                (!ReferenceEquals(ordinaryPrewarm,held.Packet) ||
+                                    SqlFinancialGraphOriginal.MatchesWarmNativeSummary(ordinaryOpeningSource!,nonce,contract,checkedOpening.Checkpoint)))
                             {
                                 financial=held.Packet;
                                 StartupTrace.Mark("totals_native_opening_prewarm_reused");

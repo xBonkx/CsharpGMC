@@ -68,6 +68,20 @@ jobs:
           "VERSION=$version" >> $env:GITHUB_ENV
           Write-Host "Релиз $tag, версия сборки $version"
 
+      - name: Require separately approved Office runtime binding
+        shell: pwsh
+        env:
+          GMC_APPROVED_BINDING_BASE64: ${{ secrets.GMC_APPROVED_OFFICE_RUNTIME_BINDING_BASE64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GMC_APPROVED_BINDING_BASE64)) {
+            throw 'No separately approved Office runtime binding supplied; release refused.'
+          }
+          $binding = Join-Path $env:RUNNER_TEMP ("gmc-approved-office-binding-" + [guid]::NewGuid().ToString("N") + ".json")
+          $bytes = [Convert]::FromBase64String($env:GMC_APPROVED_BINDING_BASE64)
+          if ($bytes.Length -le 0 -or $bytes.Length -gt 16384) { throw 'Invalid Office binding length.' }
+          [IO.File]::WriteAllBytes($binding,$bytes)
+          "GMC_SMETA_OFFICE_RUNTIME_BINDING_PATH=$binding" >> $env:GITHUB_ENV
+
       - name: Restore
         run: dotnet restore GmcSmeta.slnx
 
@@ -100,12 +114,12 @@ jobs:
         shell: pwsh
         run: |
           & ./tools/Build-ReleasePackage.ps1 -Version $env:VERSION -SchemaVersion ([int]$env:SQL_SCHEMA_VERSION) `
-            -WorkDirectory 'artifacts/build' -OutputDirectory 'artifacts/release'
+            -WorkDirectory 'artifacts/build' -OutputDirectory 'artifacts/release' -OfficeRuntimeBinding $env:GMC_SMETA_OFFICE_RUNTIME_BINDING_PATH
 
       - name: Verify both package variants
         shell: pwsh
         run: |
-          & ./tools/local-qa/Test-SingleReleasePackage.ps1 -PackageDirectory 'artifacts/release'
+          & ./tools/local-qa/Test-SingleReleasePackage.ps1 -PackageDirectory 'artifacts/release' -OfficeRuntimeBinding $env:GMC_SMETA_OFFICE_RUNTIME_BINDING_PATH
 
       - name: Upload build artifacts (diagnostics)
         uses: actions/upload-artifact@v4

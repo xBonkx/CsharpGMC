@@ -23,7 +23,7 @@ public sealed class SqlStageDeleteTerminalTests
         Assert.Contains(hook, source[write..check]);
         Assert.Single(source[apply..check].Split("SqlWriteReceiptStore.Record(").Skip(1));
         var executor = File.ReadAllText(Path.Combine(path, "SqlWriteExecutor.cs"));
-        Assert.Contains(dispatch, executor[..executor.IndexOf("var receipt = adapter.Apply", StringComparison.Ordinal)]);
+        Assert.Contains(dispatch, executor[..executor.IndexOf("receipt = adapter.Apply", StringComparison.Ordinal)]);
     }
 
     [Fact]
@@ -32,7 +32,7 @@ public sealed class SqlStageDeleteTerminalTests
         var path = Path.GetDirectoryName(Source())!;
         var restore = File.ReadAllText(Path.Combine(path, "SqlServerTrashRestore.cs")).Replace("\r\n", "\n");
         var refresh = restore.IndexOf("afterRefresh: scoped ? CompleteRestore : null", StringComparison.Ordinal);
-        var verify = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns)", refresh, StringComparison.Ordinal);
+        var verify = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns, procurementRestore)", refresh, StringComparison.Ordinal);
         var complete = restore.IndexOf("void CompleteRestore()", verify, StringComparison.Ordinal);
         var finalize = restore.IndexOf("auditId=CompleteRemappedSnapshot(",complete,StringComparison.Ordinal);
         var record = restore.IndexOf("recordStage?.Invoke(restoredId, RestoredObjectId(), auditId);",finalize,StringComparison.Ordinal);
@@ -41,6 +41,7 @@ public sealed class SqlStageDeleteTerminalTests
         var audit = restore.IndexOf("return Log(",trash,StringComparison.Ordinal);
         Assert.True(refresh>=0&&verify>refresh&&complete>verify&&finalize>complete&&record>finalize&&kernel>record&&trash>kernel&&audit>trash);
         Assert.Contains("if (recordStandalone is not null)\n            recordStandalone(", restore[refresh..verify]);
+        Assert.Contains("captureId:recordStandalone is not null || recordStage is not null",restore[finalize..record]);
     }
 
     [Fact]

@@ -63,6 +63,46 @@ public static class SqlWriteScopeLocks
         if (reader.NextResult()) throw new InvalidDataException("Unexpected trailing scope acquisition result.");
     }
 
+    // Administrative installation/upgrade is not an ordinary application
+    // writer. Only the exact reviewed admin target may acquire this SINGLE
+    // protocol barrier; reuse the standard lock SQL and result decoder and
+    // never relax RequireScopedPilot for any normal read or write.
+    internal static void AcquireAdministrativeProtocol(SqlConnection connection,SqlTransaction transaction,
+        SqlRuntimeInstallTarget target)
+    {
+        RequireAdministrativeTransaction(connection,transaction);
+        target.RequireIdentity(connection,transaction);
+        SqlRuntimeInstaller.RequireIdle(connection,transaction);
+        AcquireAdministrativeProtocolCore(connection,transaction);
+    }
+
+    // A separately approved existing office access-role repair proves the
+    // exact admin identity without yielding a capability to install anything.
+    internal static void AcquireApprovedOfficeAccessProtocol(SqlConnection connection,SqlTransaction transaction,
+        string server,string database,Guid databaseGuid)
+    {
+        RequireAdministrativeTransaction(connection,transaction);
+        SqlRuntimeInstallTarget.RequireApprovedOfficeAccessIdentity(connection,transaction,server,database,databaseGuid);
+        AcquireAdministrativeProtocolCore(connection,transaction);
+    }
+
+    private static void RequireAdministrativeTransaction(SqlConnection connection,SqlTransaction transaction)
+    {
+        if(connection.State!=ConnectionState.Open || !ReferenceEquals(transaction.Connection,connection) ||
+            transaction.IsolationLevel!=IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Exact administrative transaction required.");
+    }
+
+    private static void AcquireAdministrativeProtocolCore(SqlConnection connection,SqlTransaction transaction)
+    {
+        var plan=new SqlWriteScopePlan([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]);
+        using var command=new SqlCommand { Connection=connection,Transaction=transaction,CommandTimeout=30 };
+        BindAcquisition(command,plan,0);
+        using var reader=command.ExecuteReader();
+        ReadAcquisition(reader,0,plan.Requests.Count);
+        if(reader.NextResult())throw new InvalidDataException("Unexpected trailing administrative protocol lock result.");
+    }
+
     internal static void AppendAcquisition(SqlCommand command, SqlWriteScopePlan plan, int lockTimeoutMs = 15000,
         int? prefixCount = null, SqlKpCopyCommand? kpCopy = null)
     {
@@ -146,7 +186,18 @@ public static class SqlWriteScopeLocks
                 !StringComparer.Ordinal.Equals(actual, plan.Requests[index].Key.Resource))
                 throw new ArgumentException("Scope continuation does not match the bound resource keys.", nameof(plan));
         }
-        command.CommandText += plan.Requests.Count - prefixCount >= CompactTransportThreshold
+        // The approved runtime already requires SQL compatibility >=130.
+        // Large financial full-graph plans only: same lock keys, validation,
+        // order/modes and transaction, use cheaper JSON row transport. All
+        // legacy, small and palette plans retain their reviewed XML/range path.
+        int remaining=plan.Requests.Count-prefixCount;
+        if(SqlRuntimeAdmission.Active && plan.IsFinancialSelection && remaining>=10000)
+        {
+            StartupTrace.LiveMark("s01_sql_prep_financial_scope_json");
+            StartupTrace.Sample("financial_scope_json_count",remaining);
+            command.CommandText+=SqlWriteScopeBatch.BindJson(command,plan,prefixCount,plan.Requests.Count);
+        }
+        else command.CommandText += remaining >= CompactTransportThreshold
             ? SqlWriteScopeBatch.Bind(command, plan, prefixCount, plan.Requests.Count)
             : BindRange(command, plan, prefixCount, plan.Requests.Count);
     }

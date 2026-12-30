@@ -33,7 +33,7 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
         var replay = source.IndexOf("if (prior.State != SqlWriteJournalState.NotRecorded)", StringComparison.Ordinal);
         var dispatch = source.IndexOf("deletion.ApplyAndRecord(conn, tx, intent)", StringComparison.Ordinal);
-        var fallback = source.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var fallback = source.IndexOf("receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
         Assert.True(replay >= 0 && dispatch > replay && fallback > dispatch);
 
         var deletion = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraDelete.cs"));

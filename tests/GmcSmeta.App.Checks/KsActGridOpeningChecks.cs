@@ -255,7 +255,7 @@ internal static class KsActGridOpeningChecks
         {
             var words = GridSearchQuery.Words(query);
             var sort = new[] { new SortDescription(property, ListSortDirection.Descending) };
-            var culture = CultureInfo.CurrentCulture;
+            var culture = new CultureInfo("ru-RU");
             var old = new CountedRows<KsRowVm>(all);
             var filter = ActsEditorView.BuildActRowFilter(old, sheet.Systems, words, true, true, false);
             var hierarchyVisits = old.Visits;
@@ -274,7 +274,8 @@ internal static class KsActGridOpeningChecks
             var counted = new CountedRows<KsRowVm>(all);
             var actual = ActsEditorView.PrepareOpeningActView(counted, sheet, words, true, true, false,
                 sort, culture, budget, anchor is long top ? new ActsEditorView.RowKey(false, top) : null);
-            if (!actual.Ordinals.Select(i => all[i]).SequenceEqual(expected) ||
+            if (!ReferenceEquals(actual.Culture, culture) ||
+                !actual.Ordinals.Select(i => all[i]).SequenceEqual(expected) ||
                 all.Any(row => actual.Filter(row) != filter(row)) ||
                 counted.Visits != hierarchyVisits || old.Visits - counted.Visits < all.Count)
                 throw new Exception($"KS filtered sort: wrong exact page or repeated canonical visits ({old.Visits} -> {counted.Visits}).");
@@ -312,7 +313,9 @@ internal static class KsActGridOpeningChecks
             var words=GridSearchQuery.Words(outside ? "Раздел" : "позиция 2");
             var projection = ActsEditorView.PrepareOpeningActView(all, sheet, words, !outside, !outside, outside,
                 naturalAnchor is null ? [new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending)] : [],
-                CultureInfo.CurrentCulture, 50, naturalAnchor is long id ? new ActsEditorView.RowKey(false,id) : null);
+                grid.Items.Culture, 50, naturalAnchor is long id ? new ActsEditorView.RowKey(false,id) : null);
+            if (!Equals(projection.Culture, grid.Items.Culture ?? CultureInfo.CurrentCulture))
+                throw new Exception("КС: неверная культура первого отображения акта.");
             // Independently enumerate the full synthetic one-section fixture. The production
             // opening projection deliberately contains only the bounded initial page.
             var expected = all.Where(row => row.IsSection || (outside

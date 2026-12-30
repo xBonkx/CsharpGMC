@@ -106,6 +106,7 @@ public partial class EstimateView
         SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null,bool ordinaryHint=false,
         (long ObjectId,long CompanyId)? companyMetadataOwner=null)
     {
+        using var nativeTotalTiming=StartupTrace.MeasureElapsed("summary_native_snapshot_total");
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var source = retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint);
@@ -114,6 +115,7 @@ public partial class EstimateView
         var headersRead=false;
         void ReadHeaders(string kind)
         {
+            using var timing=StartupTrace.MeasureElapsed("summary_native_headers");
             headersRead=true;
             var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
             if (!locked && enabledKinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
@@ -190,6 +192,7 @@ public partial class EstimateView
         var openingSales=source?.OrdinarySales ?? OrdinarySalePublication<CostSummaryRow>.OpeningPublicationFor(summary,cursor);
         var raw=openingSales is null?null:new SummaryRawProjection(summary,summary,cursor,openingSales);
         displayReady?.Invoke(summary,borrowedAmounts,raw);
+        using var scalarTiming=StartupTrace.MeasureElapsed("summary_native_scalars_and_supplier_work");
         // Plan the same supplier groups first so a no-fact group can share
         // the ordinary large opening proof's single SQL round trip.
         var (keys,factKeys)=SqlServerCostSummary.SummarySupplierWorkTargets(summary,suppliers,contract,locked,enabledKinds);
@@ -199,12 +202,20 @@ public partial class EstimateView
             ? plainProbe?.ForSupplierWork(conn,tx,contract,supplierTargets,suppliers,keys.Length) : null;
         // Only fields actually editable on this tab. The same Snapshot
         // supplies exact native values, including NULL, and the financial view.
+        // Both plain root probes require c.company_id IS NULL. A complete unchanged
+        // native company owner disproves them; keep the supplier path independent.
+        var companyPlainImpossible = !locked && document.Kind=="kp" && supplierTargets.Length==0 &&
+            companyMetadataOwner is {} companyHint && retainedFinancial is {Original:{Identity:var warmPlainOwner,
+                Graph:{HasCompleteNativeSnapshot:true,HasOtherContract:false,HasLinkedWarmTerms:false}}} &&
+            SqlNoteWriteBaseline.IsIndependentNumericOwner(warmPlainOwner) &&
+            companyHint.ObjectId==warmPlainOwner.ObjectId && companyHint.CompanyId==warmPlainOwner.CompanyId &&
+            SqlFinancialGraphOriginal.MatchesWarmNativeSummary(retainedFinancial,nonce,contract,checkpoint);
         var stagedNumbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
             ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
                 summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => borrowedNegatives is null ? row.Id :
                     SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(row, borrowedNegatives)),
                 locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind,
-                supplierTargets, supplierRaw, keys.Length, out openedSupplier)
+                supplierTargets, supplierRaw, keys.Length, out openedSupplier,nativePlainOwnerIneligible:companyPlainImpossible)
             : null;
         var workProjectionAdmitted=stagedNumbers is not null;
         if(supplierTargets.Length!=0)
@@ -215,7 +226,9 @@ public partial class EstimateView
         }
         ScopedCells? numbers = stagedNumbers is null ? null : new(new Dictionary<long, SqlNoteWriteBaseline>(),
             stagedNumbers, new Dictionary<(long, string), SqlNoteWriteBaseline>());
+        scalarTiming?.Dispose();
         if(!headersRead)ReadHeaders(document.Kind);
+        using var graphTiming=StartupTrace.MeasureElapsed("summary_native_financial_graph");
         var planCandidates=SummaryPlanCandidates(summary,numbers,locked,document.Kind,cursor,enabledKinds);
         var sharedPlans = !checkpoint.HistoryLost && planCandidates.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null or > 0) &&
@@ -286,12 +299,16 @@ public partial class EstimateView
                 LegalAddendumSummaryPlanProven = planBasis.Original.SummaryLink?.BaseAnnex == "" &&
                     SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(planBasis.Original)
             };
+        graphTiming?.Dispose();
+        using var plansTiming=StartupTrace.MeasureElapsed("summary_native_plans_and_series");
         // The markup operands and financial graph were proved in this same
         // Snapshot. The ready literal-root lane uses them without another read.
         var plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, cursor, token);
         // This is a new, complete graph and native operand set; expired
         // *previous* history cannot disable its own fresh ordinary writer.
         financial = WithFinancialRootSeries(financial, plans, token);
+        plansTiming?.Dispose();
+        using var workTiming=StartupTrace.MeasureElapsed("summary_native_missing_work");
         // The missing-work readers have mutually exclusive native owner
         // predicates. Resolve the same Snapshot's actual owner before choosing
         // one; a NULL-company probe cannot return a current company root.
@@ -309,6 +326,8 @@ public partial class EstimateView
         }
         else
             AppendIndependentSummaryWorkNumbers(conn,tx,summary,locked,document.Kind,stagedNumbers,contract,cursor.ProtocolEpoch,token);
+        workTiming?.Dispose();
+        using var groupTiming=StartupTrace.MeasureElapsed("summary_native_group_prices");
         if(!locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             financial is {} materialPrices && ReferenceEquals(materialPrices.Cursor,cursor) &&
             materialPrices.Original.Identity is {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
@@ -318,6 +337,7 @@ public partial class EstimateView
             AppendSummaryGroupMaterialPrices(conn,tx,nonce,summary,materialPrices,stagedNumbers,workProjectionAdmitted,token);
             numbers=new(new Dictionary<long,SqlNoteWriteBaseline>(),stagedNumbers,new Dictionary<(long,string),SqlNoteWriteBaseline>());
         }
+        groupTiming?.Dispose();
         // Native ordinary identity (not only the UI hint) and same completed
         // financial owner are mandatory for the first Totals display loan.
         var displayMetadata=totalsMetadata?.Value is {Locked:false,StageOf:null,FromStages:false,Form:"" or "kp"} metadata &&
@@ -400,11 +420,14 @@ public partial class EstimateView
             var budget=new SqlFeedProjectionBudget();
             // Procurement/fact do not own these cells; only the independent
             // native owner and link/act/root predicates bound the remaining set.
-            foreach(var chunk in missing.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            // The larger JSON parameter is transport only for the complete
+            // uniquely addressed set. Keep the prior <=256 path otherwise.
+            int packetSize=missing.Distinct().Count()==missing.Count ? SqlPlainPositionRead.EstimatePaletteLargePacket : SqlNoteWriteBaseline.MaxRefreshPositions;
+            foreach(var chunk in missing.Chunk(packetSize))
             {
-                var native=SqlPlainPositionRead.ReadSummarySupplierWork(conn,tx,chunk,token,budget,allowIneligible:true,
-                    independentWork:true,numericOwner:owner);
-                SqlServerCostSummary.AppendSupplierWorkNumbers(additional,native,owner.ContractId,owner.ProtocolEpoch,token);
+                var native=SqlPlainPositionRead.ReadCompanyMissingWork(conn,tx,chunk,budget,token,owner);
+                SqlServerCostSummary.AppendCompanyMissingWorkNumbers(additional,native,chunk,owner,token);
+                StartupTrace.Sample("company_summary_missing_work_pairs_admitted",native.Count/2,chunk.Length);
             }
             foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);
         }
@@ -430,13 +453,13 @@ public partial class EstimateView
     {
         var basis=financial.Original;var owner=basis.Identity;
         var numericOwner=owner.CompanyId.HasValue?owner:null;
-        if(!projectionAdmitted && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.SalePrice|SqlPositionFeedFields.PurchasePrice,token))return;
         var candidates=rows.Where(row=>row.NativeSaleValues is not null &&
             row.NativeCostValues is not null && (!numbers.ContainsKey((row.Id,"price")) ||
                 !row.HasFact && !numbers.ContainsKey((row.Id,"purchase_price"))))
             .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+1).ToArray();
         if(candidates.Length>SqlPurchasePriceKeyCommand.MaxOwnedPositions || candidates.Length==0 ||
             candidates.Select(row=>row.Id).Distinct().Count()!=candidates.Length)return;
+        if(!projectionAdmitted && !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.SalePrice|SqlPositionFeedFields.PurchasePrice,token))return;
         if(!projectionAdmitted)SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce,token);
         var additional=new Dictionary<(long,string),SqlScopedNumericCell>();
         var missing=new List<(long ContractId,long PositionId)>();
@@ -458,7 +481,8 @@ public partial class EstimateView
                 else missing.Add((owner.ContractId,row.Id));
             }
             var budget=new SqlFeedProjectionBudget();
-            foreach(var chunk in missing.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            int packetSize=numericOwner is null ? SqlNoteWriteBaseline.MaxRefreshPositions : SqlPlainPositionRead.EstimatePaletteLargePacket;
+            foreach(var chunk in missing.Chunk(packetSize))
                 foreach(var native in SqlPlainPositionRead.ReadIndependentMaterialPrices(conn,tx,chunk,budget,token,numericOwner))
                     Add(byId[native.PositionId],native);
             foreach(var pair in additional)numbers.Add(pair.Key,pair.Value);
@@ -513,7 +537,7 @@ public partial class EstimateView
         SqlServerCostSummary.PlainProbeExclusions? plainProbe, string documentKind,
         IReadOnlyList<(long ContractId,long PositionId)> supplierTargets,
         IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,int noFactCount,
-        out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier)
+        out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier,bool nativePlainOwnerIneligible=false)
     {
         openedSupplier=null;
         var ids = candidates.Distinct().Take(EstimateDragPlan.MaxPositions + 1).ToArray();
@@ -528,7 +552,7 @@ public partial class EstimateView
         try
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
-            if (ids.Length == 0) return numbers; // no material-plain roots; independent work may still be present
+            if (ids.Length == 0 || nativePlainOwnerIneligible) return numbers; // no material-plain roots; independent work may still be present
             // Keep the original cap/ID validation, manifest and nonce checks above,
             // even when ALL native candidates were already proved ineligible.
             ids = plainProbe?.Remaining(ids, documentKind) ?? ids;
@@ -650,7 +674,7 @@ public partial class EstimateView
         _summaryIndexedData = data;
         try
         {
-            if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
+            if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = !LinkedSummaryWorkPending && _summaryExcelCancellation is null;
             if (!ContinuePublication()) return;
             SummaryFillSystemFilter();
             if (!ContinuePublication()) return;
@@ -709,7 +733,7 @@ public partial class EstimateView
         (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } or
             SqlFinancialGraphCommand { IsSummaryPlanClear: true } or
             SqlFinancialGraphCommand { IsSummaryWorkClear: true } or
-            SqlFinancialGraphCommand { IsSummaryMainSaleClear: true } ||
+            SqlFinancialGraphCommand { IsSummaryMainSaleClear: true } or SqlFinancialGraphCommand { IsLinkedSystemWorkGroup:true } ||
          command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
@@ -744,6 +768,9 @@ public partial class EstimateView
         var numbered = _scopedSummaryNumberedPlan;
         bool PlanCurrent()
         {
+            if(previous.Command.Adapter is SqlFinancialGraphCommand {IsLinkedSystemWorkGroup:true} systemWork)
+                return ReferenceEquals(financial,_scopedSummaryFinancial)&&FinancialBasisCurrent(financial,displayed)&&
+                    data is not null&&financial is not null&&systemWork.MatchesReadback(financial.Original)&&systemWork.MatchesLinkedSystemWorkSummary(data);
             if (previous.Command.Adapter is SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } group)
             {
                 if (group.IsSummaryPlanClear && (group.Original.IsNumberedMain || group.Original.SummaryLink is not null))
@@ -834,8 +861,7 @@ public partial class EstimateView
         var visit = _summaryFeedVisit;
         var revision = _serverRevision;
         var initialRevision = _summaryRevision;
-        var options = CaptureSummaryProjectionOptions();
-        var cache = CaptureSummaryPreparationCache();
+        var viewAtStart = (_summaryMode, _summarySort, _summaryTransportFilterVersion, _summaryViewRestoreGeneration);
         var published = canProbe && ReferenceEquals(_summaryIndexedData, previous) &&
             ReferenceEquals(_summaryPublishedAmounts?.Data, previous);
         var retained = _summaryFeedObserved;
@@ -874,6 +900,11 @@ public partial class EstimateView
             }
             if (result.Snapshot is { } snapshot)
             {
+                // An unchanged journal needs only its checkpoint, not copies of view sets.
+                // As in Materials, capture current view options only after the SQL read still owns the view.
+                if (viewAtStart != (_summaryMode, _summarySort, _summaryTransportFilterVersion, _summaryViewRestoreGeneration)) return;
+                var options = CaptureSummaryProjectionOptions();
+                var cache = CaptureSummaryPreparationCache();
                 var data = snapshot.Data;
                 var raw=snapshot.OrdinarySales is {} sales
                     ? new SummaryRawProjection(data,data,result.Checkpoint.Cursor,sales.Publication):null;

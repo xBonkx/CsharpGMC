@@ -190,11 +190,13 @@ public sealed class PendingEstimatePriceTests
         Assert.Contains("row.GroupMemberIds.SequenceEqual(ids)", preview);
         Assert.Contains("ScopedIdentityHandoffReady()", preview);
         Assert.Contains("displayAccepted:", preview);
-        Assert.Contains("group?.ClearPricePreview()", preview);
+        Assert.Contains("if(group is not null && !groups.Contains(group,ReferenceEqualityComparer.Instance))ClearGroup(group)",preview);
+        Assert.Contains("foreach(var header in groups) ClearGroup(header)",preview);
+        Assert.Contains("header.ClearPricePreview()",preview);
 
         var cells = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCells.cs"));
         var graph = File.ReadAllText(Path.Combine(app, "EstimateView.FinancialGraph.cs"));
-        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney)", graph);
+        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney,preparedRecovery)", graph);
         var groupDisplay = preview.Split("private Task SubmitScopedGroupedPriceAsync(")[1]
             .Split("private Action<PendingCellOutcome> BeginScopedColorPreview(")[0];
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(metadata, _doc)",groupDisplay);
@@ -255,7 +257,7 @@ public sealed class PendingEstimatePriceTests
         Assert.Contains("return SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,",groupDisplay);
         Assert.Contains("displayAccepted: () =>",groupDisplay);
         Assert.Contains("if (!groupWork)", price);
-        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney);", price);
+        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney,preparedRecovery);", price);
         Assert.Contains("linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids) is {} client",price);
         Assert.Contains("linkedMoney=client.Parent;",price);
         var accepted = groupDisplay.IndexOf("displayAccepted: () =>",StringComparison.Ordinal);

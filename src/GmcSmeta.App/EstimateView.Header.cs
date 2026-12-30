@@ -448,7 +448,6 @@ public partial class EstimateView
         CommandBindings.Add(new CommandBinding(KpExportMenuCommand, ExportExcelPdf_Click, (_, e) =>
         {
             e.CanExecute = CanOpenKpExportMenu();
-            KeepInputColor(ExportButton, e.CanExecute);
             e.Handled = true;
         }));
         ExportButton.Command = KpExportMenuCommand;

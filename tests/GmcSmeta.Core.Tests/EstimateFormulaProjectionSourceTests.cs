@@ -75,15 +75,21 @@ public sealed class EstimateFormulaProjectionSourceTests
         var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs"));
         var activation = code[code.IndexOf("private void BeginEstimateFormulaEdit(", StringComparison.Ordinal)..
             code.IndexOf("private void EstimateFormula_PreviewTextInput(", StringComparison.Ordinal)];
-        var text = activation.IndexOf("editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText);", StringComparison.Ordinal);
-        var select = activation.IndexOf("editor.SelectAll();", StringComparison.Ordinal);
+        var native = activation.IndexOf("var nativeText=row.IsGroup?(groupFormulaText??repeatedLiteral)!:originals[0].InputText;", StringComparison.Ordinal);
+        var open = activation.IndexOf("if(!OpenNativeNumericEditor(e,editor,nativeText,ScopedActivationCurrent))return;", StringComparison.Ordinal);
         var publish = activation.IndexOf("_scopedFormulaEdit = new(", StringComparison.Ordinal);
-        const string guard = "if (!ScopedActivationCurrent()) return;";
-        Assert.True(text >= 0 && select > text && publish > select);
-        Assert.Contains(guard, activation[text..select]);
-        Assert.Contains(guard, activation[select..publish]);
-        Assert.Contains("generation == _formulaEditGeneration", activation[..text]);
-        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", activation[..text]);
+        Assert.True(native >= 0 && open > native && publish > open);
+        Assert.Contains("generation == _formulaEditGeneration", activation[..native]);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", activation[..native]);
+        var preview = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.PricePreview.cs"));
+        var shared = preview.Split("private static bool OpenNativeNumericEditor(")[1].Split("private static bool NativeSaleEditorUnchanged(")[0];
+        Assert.Contains("ReferenceEquals(GridEditInteraction.FindTextEditor(e.EditingElement),box) && (current?.Invoke()??true)", shared);
+        var text = shared.IndexOf("box.SetCurrentValue(TextBox.TextProperty,literal);", StringComparison.Ordinal);
+        var select = shared.IndexOf("box.SelectAll();", StringComparison.Ordinal);
+        var end = shared.IndexOf("return Owns();", StringComparison.Ordinal);
+        Assert.True(text >= 0 && select > text && end > select);
+        Assert.Contains("if(!Owns())return false;", shared[..text]);
+        Assert.Contains("if(!Owns())return false;", shared[text..select]);
     }
 
     [Fact]

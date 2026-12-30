@@ -7,9 +7,10 @@ namespace GmcSmeta.Launcher;
 /// <summary>Установленная рядом с пользователем копия WPF-программы.</summary>
 internal sealed partial record InstalledApp
 {
-    public void Launch(string? connectionString = null, bool autoRestart = false, OfficeRuntimeLaunch? runtime = null)
+    public void Launch(string? connectionString = null, bool autoRestart = false, OfficeRuntimeLaunch? runtime = null,
+        bool office=false)
     {
-        var start = CreateStartInfo(connectionString, autoRestart, runtime);
+        var start = CreateStartInfo(connectionString, autoRestart, runtime,office);
         StartupTrace.Mark(Flavor == "fx" ? "launcher_app_flavor_fx" : "launcher_app_flavor_sc");
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить установленный EXE.");
         if (StartupTrace.Enabled)

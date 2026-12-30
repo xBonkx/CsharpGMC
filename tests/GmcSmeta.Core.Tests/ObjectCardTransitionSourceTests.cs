@@ -17,6 +17,9 @@ public sealed class ObjectCardTransitionSourceTests
         Assert.True(read > 0);
         var pending = cards[..read];
         Assert.Contains("PageHost.IsEnabled = false", pending);
+        Assert.Contains("SetKeepInputColor(ObjectPage, true)", pending);
+        Assert.Contains("ResetCardPositionSearch(keepLayout: _objectCardTransitionPending)", pending);
+        Assert.Contains("ObjectPage.ClearValue(ResponsiveToolbarPanel.KeepInputColorProperty)", main);
         Assert.Contains("++_estimateOpenGeneration", pending);
         Assert.Contains("CancelEstimateCacheValidation()", pending);
         Assert.DoesNotContain("ShowPage(ObjectPage)", pending);
@@ -31,7 +34,7 @@ public sealed class ObjectCardTransitionSourceTests
         var paged = success.IndexOf("PresentObjectCardItems(", StringComparison.Ordinal);
         var published = success.IndexOf("ShowPage(ObjectPage)", StringComparison.Ordinal);
         Assert.True(prepared >= 0 && paged > prepared && published > paged);
-        Assert.Contains("documents.Cards, emptyDopParent is not null || CanOfferEmptyKp(o, mode) ||", success);
+        Assert.Contains("documents.Cards, contractActions && !o.Archived || CanOfferEmptyKp(o, mode) ||", success);
         Assert.Contains("SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive", success);
         Assert.Contains("_objectCardTransitionPending = false", main);
         Assert.Contains("PageHost.IsEnabled = true", main);

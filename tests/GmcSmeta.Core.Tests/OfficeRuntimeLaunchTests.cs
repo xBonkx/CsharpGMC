@@ -130,6 +130,20 @@ public sealed class OfficeRuntimeLaunchTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => OfficeRuntimeLaunch.Read(true, _root));
     }
 
+    [Fact]
+    public void ExportedPasswordFreeProfileAcceptsOnlyDisabledPersistSecurityInfo()
+    {
+        var cs=Connection+";Persist Security Info=False";
+        Write(connection:cs, contractVersion:2);
+        var profile=Assert.IsType<OfficeRuntimeLaunch>(OfficeRuntimeLaunch.Read(true,_root));
+        var start=new ProcessStartInfo("not-executed.exe");
+        profile.Apply(start);
+        Assert.Equal(cs,start.Environment["GMC_SMETA_SQL_CONNECTION"]);
+        Assert.Equal(new[]{"--s01-runtime-guid",Deployment,Epoch}, start.ArgumentList.ToArray());
+        Write(connection:Connection+";Persist Security Info=True");
+        Assert.Throws<InvalidOperationException>(()=>OfficeRuntimeLaunch.Read(true,_root));
+    }
+
     [Theory]
     [InlineData("Encrypt=true", "Encrypt=Optional")]
     [InlineData("Encrypt=true", "Encrypt=false")]
@@ -242,6 +256,22 @@ public sealed class OfficeRuntimeLaunchTests : IDisposable
         Assert.Equal(current.Exe,InstalledApp.Read(Apps,Current)!.Exe);
     }
     [Fact]
+    public void OldOfficeRestartEnvelopeIsExactAndDoesNotAuthorizeArbitraryArguments()
+    {
+        bool Is(params string[] args)=>GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.IsOfficeTransitionArguments(args);
+        Assert.True(Is());
+        Assert.True(Is("--restart-after","123","638999000000000000"));
+        Assert.True(Is("--restart-after","123","638999000000000000","--open","42"));
+        Assert.False(Is("--open","42"));
+        Assert.False(Is("--restart-after","0","638999000000000000"));
+        Assert.False(Is("--restart-after","0123","638999000000000000"));
+        Assert.False(Is("--restart-after","123","-1"));
+        Assert.False(Is("--restart-after","123","638999000000000000","--open","0"));
+        Assert.False(Is("--restart-after","123","638999000000000000","--other","42"));
+        Assert.False(Is("--restart-after","123","638999000000000000","--open","42","--demo"));
+    }
+
+    [Fact]
     public void EveryOrdinaryLaunchUsesTheOneRuntimeAwareProcessContract()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -251,15 +281,33 @@ public sealed class OfficeRuntimeLaunchTests : IDisposable
         Assert.Contains("OfficeRuntimeLaunch.Read(office && !options.UpdateOnly && !options.Check && !options.Dev, paths.Root)",program);
         Assert.Equal(6, program.Split("LaunchInstalled(",StringSplitOptions.None).Length-1);
         Assert.DoesNotContain("installed.Launch(",program);
-        Assert.Contains("app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime)",program);
+        Assert.Contains("app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime,office)",program);
         Assert.Contains("InstalledApp.Rollback(paths.Apps, paths.StateFile, paths.PreviousStateFile, runtime)",program);
         Assert.True(program.IndexOf("LauncherSelfUpdate.TryUpdate(releases, release, ui, paths, releaseChecksums)",StringComparison.Ordinal) <
             program.IndexOf("installer.Install(release, allowFramework: allowFramework",StringComparison.Ordinal));
         Assert.Contains("launcherReady && FrameworkReady(selectedReleaseSourceHash)",program);
-        Assert.True(program.IndexOf("OfficeRuntimePackageCheck.Run(packageDirectory)",StringComparison.Ordinal) <
-            program.IndexOf("AppPaths.Create(office)",StringComparison.Ordinal));
+        var packageCheckAt=program.IndexOf("OfficeRuntimePackageCheck.Run(packageDirectory,bindingSha256)",StringComparison.Ordinal);
+        Assert.True(packageCheckAt>=0 && packageCheckAt<program.IndexOf("AppPaths.Create(office)",StringComparison.Ordinal));
         Assert.True(program.IndexOf("DemoReleasePolicy.IsDemoEntry",StringComparison.Ordinal) <
             program.IndexOf("OfficeRuntimeLaunch.Read",StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ApprovedEmbeddedBindingUsesExactOfficeTargetAndNativeGeneration(int generation)
+    {
+        const string connection="Server=tcp:DIMA,1433;Database=GmcSmetaPilot_Cutover_20261125;Integrated Security=true;Encrypt=true;TrustServerCertificate=false";
+        byte[] Bytes(string value,int? version) => JsonSerializer.SerializeToUtf8Bytes(new
+            { ConnectionString=value,Deployment,Epoch,ContractVersion=version });
+        var profile=GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.ReadApprovedBytes(Bytes(connection,generation));
+        Assert.Equal(new[]{generation==2?"--s01-runtime-guid":"--s01-runtime",Deployment,Epoch},profile.Arguments);
+        Assert.Throws<InvalidOperationException>(()=>GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.ReadApprovedBytes(Bytes(connection.Replace("tcp:DIMA,1433","tcp:other.invalid,1433"),generation)));
+        Assert.Throws<InvalidOperationException>(()=>GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.ReadApprovedBytes(Bytes(connection.Replace("GmcSmetaPilot_Cutover_20261125","ReviewedTest"),generation)));
+        Assert.Throws<InvalidOperationException>(()=>GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.ReadApprovedBytes(Bytes(connection+";Application Name=not-approved",generation)));
+        Assert.Throws<InvalidOperationException>(()=>GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.ReadApprovedBytes(Bytes(connection+";Password=invalid",generation)));
+        Assert.Throws<InvalidOperationException>(()=>GmcSmeta.RuntimeLaunch.OfficeRuntimeLaunchProfile.ReadApprovedBytes(JsonSerializer.SerializeToUtf8Bytes(new
+            {ConnectionString=connection,Deployment,Epoch})));
     }
 
     public void Dispose()

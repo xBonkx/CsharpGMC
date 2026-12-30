@@ -17,8 +17,22 @@ internal static class EstimatePhaseChecks
         var doc = new EstimateDocument(41, "КП", "КП", "", "", "", 0, false, false, "", 1,
             rows.Length, rows, rows, new(41, "kp", "", 0, 50020, 0, 50020, 50020, 0, rows.Length));
         using var h = new ScopedEnterHarness(doc);
+        ((HashSet<string>)h.Get("_scopedFeedKinds")!).Add(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
         var label = (TextBlock)h.Page.FindName("PhaseButtonText");
         var button = (Button)h.Page.FindName("PhaseButton");
+        // The preview owns the local value. The routed command also requires a real MainWindow.
+        bool PhaseReady() => button.ReadLocalValue(Button.IsEnabledProperty) is true;
+        var export = (Button)h.Page.FindName("ExportButton");
+        export.ApplyTemplate();
+        var chrome = (Border)export.Template.FindName("PrimaryChrome", export);
+        void CheckExport()
+        {
+            // This isolated host has no MainWindow. Requery must keep export blocked and blue.
+            if (export.Command is not System.Windows.Input.RoutedCommand command ||
+                command.CanExecute(export.CommandParameter, export) || export.IsEnabled ||
+                chrome.Background != export.Background)
+                throw new Exception("Unavailable KP export must keep its primary background during a phase change.");
+        }
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var preview = typeof(EstimateView).GetMethod("PreviewKpPhaseAsync", flags)!;
         var refresh = typeof(EstimateView).GetMethod("UpdatePhaseButton", flags)!;
@@ -32,18 +46,21 @@ internal static class EstimatePhaseChecks
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Func<Task> hold = () => gate.Task;
             var task = (Task)preview.Invoke(h.Page, [owner, phase, hold])!;
-            if (task.IsCompleted || !label.Text.StartsWith(number + " · ") || button.IsEnabled ||
+            CheckExport();
+            if (task.IsCompleted || !label.Text.StartsWith(number + " · ") || PhaseReady() || button.IsEnabled ||
                 !ReferenceEquals(h.Get("_estimate"), owner)) throw new Exception("Late or destructive preview");
             refresh.Invoke(h.Page, null);
             if (!label.Text.StartsWith(number + " · ")) throw new Exception("Refresh erased preview");
             gate.SetException(new InvalidOperationException("fixture refusal"));
             ScopedEnterHarness.Wait(() => task.IsCompleted, "phase rollback");
-            if (task.Exception?.InnerException?.Message != "fixture refusal" || label.Text != prior || !button.IsEnabled)
+            if (task.Exception?.InnerException?.Message != "fixture refusal" || label.Text != prior || !PhaseReady())
                 throw new Exception("Rejected phase retained");
+            CheckExport();
             Func<Task> confirm = () => { h.Set("_estimate", owner with { KpPhase = phase }); return Task.CompletedTask; };
             var accepted = (Task)preview.Invoke(h.Page, [owner, phase, confirm])!;
-            if (!accepted.IsCompletedSuccessfully || !label.Text.StartsWith(number + " · ") || !button.IsEnabled)
+            if (!accepted.IsCompletedSuccessfully || !label.Text.StartsWith(number + " · ") || !PhaseReady())
                 throw new Exception("Confirmed phase lost");
+            CheckExport();
         }
         Console.WriteLine("PASS 2501 rows, phase 1-5 and clear, held write, refresh, rejection and confirmation");
         CheckNamePreview(h, doc);

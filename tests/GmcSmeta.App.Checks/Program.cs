@@ -26,6 +26,14 @@ internal static class Program
         }
         return OwnedS01TabChecks.Run();
 #else
+        if (args is ["--runtime-document-tree-menu-check"]) return RuntimeDocumentTreeMenuChecks.Run();
+        if (args is ["--runtime-estimate-act-graph-scope-check"]) return RuntimeEstimateActGraphScopeChecks.Run();
+        if (args is ["--runtime-live-tab-latency-check"]) return RuntimeLiveTabLatencyChecks.Run();
+        if (args is ["--runtime-company-missing-work-parity-check"]) return RuntimeCompanyMissingWorkParityChecks.Run();
+        if (args is ["--runtime-company-material-direct-parity-check"]) return RuntimeCompanyMaterialDirectParityChecks.Run();
+        if (args is ["--runtime-financial-lock-transport-check"]) return RuntimeFinancialLockTransportChecks.Run();
+        if (args is ["--performance-diagnostics-restart-check",var profile,var phase,var commit]) { var app=CreateApplication(); try { PerformanceDiagnosticsAboutChecks.RunRestart(profile,phase,commit); } finally { app.Shutdown(); } return 0; }
+        if (args is ["--performance-diagnostics-about-check"]) { var app=CreateApplication(); try { PerformanceDiagnosticsAboutChecks.Run(); } finally { app.Shutdown(); } return 0; }
         if (args is ["--final-qa-empty-object-trash-stale-check",var staleFolderManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(staleFolderManifest,stale:true);
         if (args is ["--final-qa-empty-object-trash-check",var folderTrashManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(folderTrashManifest);
         if (args is ["--contract-lock-progress-check"]) { var app=CreateApplication(); try { ContractLockProgressChecks.Run(); } finally { app.Shutdown(); } return 0; }

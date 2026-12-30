@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\GmcSmeta.Core\GmcSmeta.Core.csproj" />
     <Compile Include="..\..\tools\runtime-setup\GmcSmeta.RuntimeSetup\RuntimeLaunchConfig.cs" Link="RuntimeLaunchConfig.cs" />
     <Compile Include="..\..\tools\runtime-setup\GmcSmeta.RuntimeSetup\RuntimeClientAccessSetup.cs" Link="RuntimeClientAccessSetup.cs" />
+    <Compile Include="..\..\tools\runtime-setup\GmcSmeta.RuntimeSetup\RuntimeDatabaseBackup.cs" Link="RuntimeDatabaseBackup.cs" />
     <Compile Include="..\..\src\GmcSmeta.App\PendingCellDisplay.cs" Link="PendingCellDisplay.cs" />
     <Compile Include="..\..\src\GmcSmeta.App\EditableEstimateRow.cs" Link="EditableEstimateRow.cs" />
     <Compile Include="..\..\src\GmcSmeta.App\EstimateRowViewIndex.cs" Link="EstimateRowViewIndex.cs" />
@@ -32,6 +33,7 @@
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\LauncherUpdatePolicy.cs" Link="LauncherUpdatePolicy.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\InstalledApp.cs" Link="LauncherInstalledApp.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\OfficeRuntimeLaunch.cs" Link="OfficeRuntimeLaunch.cs" />
+    <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\OfficeRuntimeLaunchProfile.cs" Link="OfficeRuntimeLaunchProfile.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\RuntimeProbe.cs" Link="LauncherRuntimeProbe.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\OfflineReleasePackage.cs" Link="OfflineReleasePackage.cs" />
     <Compile Include="..\..\tools\launcher\GmcSmeta.Launcher\PackageIntegrity.cs" Link="LauncherPackageIntegrity.cs" />

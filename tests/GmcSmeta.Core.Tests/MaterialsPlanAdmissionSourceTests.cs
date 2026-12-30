@@ -14,7 +14,7 @@ public sealed class MaterialsPlanAdmissionSourceTests
         var end = app.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", start, StringComparison.Ordinal);
         var submit = app[start..end];
         var plan = submit.IndexOf("var componentQuantity = field == \"qty\" && row.IsSub;", StringComparison.Ordinal);
-        var next = submit.IndexOf("if (field == \"supplier\" && row.IsSub", StringComparison.Ordinal);
+        var next = submit.IndexOf("if (field == \"supplier\" && prepared.Adapter is SqlMaterialSupplierCreateCommand)", StringComparison.Ordinal);
         Assert.True(plan >= 0 && plan < next, "Component quantity must reach the same final admission fence as ordinary prices.");
         var route = submit[plan..next];
         Assert.Contains("var allowsFocusHandoff = componentQuantity || invoiceFact || field is \"purchase_price\" or \"cost_note\" or \"price\";", route);

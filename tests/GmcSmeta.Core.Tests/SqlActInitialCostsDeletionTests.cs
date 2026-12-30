@@ -7,6 +7,27 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlActInitialCostsDeletionTests
 {
     [Fact]
+    public void EmptyFinancialSnapshotIsDistinctFromMissingEvidenceAndFromANullValuedKey()
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("key", typeof(string));
+        table.Columns.Add("value", typeof(string));
+        using var empty = table.CreateDataReader();
+        var absent = SqlServerKsContractScope.ReadStorageValues(empty, default);
+        Assert.Empty(absent);
+        Assert.Null(SqlActChargeOriginal.ExtraFinancialStorageFingerprint(absent));
+
+        table.Rows.Add(SqlServerKsInitialCosts.Key(31), DBNull.Value);
+        using var populated = table.CreateDataReader();
+        var present = SqlServerKsContractScope.ReadStorageValues(populated, default);
+        Assert.NotNull(SqlActChargeOriginal.ExtraFinancialStorageFingerprint(present));
+
+        var signature = Source("src/GmcSmeta.Core/Db/SqlActSignatureCommand.cs");
+        Assert.Contains("if(header.ExtraFinancialStorageValues is null)", signature);
+        Assert.DoesNotContain("if(header.ExtraFinancialStorageDigest is null)", signature);
+    }
+
+    [Fact]
     public void OptionalProjectionKeepsNullRowsAbsenceAndPhysicalKeySpelling()
     {
         var optional=SqlServerKsExplicitGroups.OptionalDeductionsKey(31).ToUpperInvariant();

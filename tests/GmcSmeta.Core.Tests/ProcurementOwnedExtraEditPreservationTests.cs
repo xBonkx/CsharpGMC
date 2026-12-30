@@ -62,7 +62,7 @@ public sealed class ProcurementOwnedExtraEditPreservationTests
         Assert.DoesNotContain("ExecuteNonQuery",proof);
         Assert.DoesNotContain("tx.Commit(",extra);
         var executor = File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
-        var route = executor[executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal)..];
+        var route = executor[executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal)..];
         Assert.True(route.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal)<
             route.IndexOf("edit.VerifyTerminalEdit(conn, tx)",StringComparison.Ordinal));
     }

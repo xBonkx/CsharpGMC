@@ -21,7 +21,8 @@ public sealed class ConfirmedReadbackFailureSourceTests
         var native=route.IndexOf("ReadOwnedEstimateSnapshotAsync(scopedNonce, token",start,StringComparison.Ordinal);
         Assert.True(start>=0&&native>start);
         Assert.Contains("prefetchedScoped is not null || ownedMoveReadback || scopedNonce is null",route[start..native]);
-        Assert.Contains("(cellReadback=CaptureRetainedConfirmedReadback(retainedFailure,request,cancellation)) is null",route[start..native]);
+        Assert.Contains("cellReadback is not null ||",route[start..native]);
+        Assert.Contains("!TryCaptureRetainedConfirmedReadback(retainedFailure,request,cancellation,out cellReadback)",route[start..native]);
         Assert.Contains("return;",route[start..native]);
         Assert.Contains("sparse: cellReadback",route[native..]);
         var failure=route.IndexOf("if(!readbackPublicationBegun && confirmedReadbackFailure is {} sameOwner",StringComparison.Ordinal);

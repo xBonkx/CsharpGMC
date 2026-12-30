@@ -222,6 +222,14 @@ public sealed class DesignClosureSourceTests
                 "if (wasVisible && child.Visibility == Visibility.Hidden) child.SetCurrentValue(VisibilityProperty, Visibility.Visible);",
                 "if (wasVisible) child.SetCurrentValue(VisibilityProperty, Visibility.Hidden);"],
             ["EstimateView.CostSummary.cs"] = ["previewView.SummaryOpeningTiles.Visibility = Visibility.Hidden;"],
+            // Fixed header frame: retain the SMR hint's measured space when
+            // provisional/unknown numbers temporarily cannot be presented.
+            ["EstimateView.CellMoneyPreview.cs"] = [
+                "if (SmrHintText.Visibility == Visibility.Visible) SmrHintText.Visibility = Visibility.Hidden;",
+                "if (SmrHintText.Visibility == Visibility.Visible) SmrHintText.Visibility = Visibility.Hidden;"],
+            // Waiting text is a noninteractive overlay of the existing cell;
+            // recycling hides the stale adorner before its next timer tick.
+            ["EstimateView.WaitingText.cs"] = ["Visibility=Visibility.Hidden;"],
             // Refusal text occupies the already-measured title frame; hiding
             // the title must not shrink or move the active Summary viewport.
             ["EstimateSummaryPanel.xaml.cs"] = ["SummaryTitle.Visibility=Visibility.Hidden;"],
@@ -253,6 +261,14 @@ public sealed class DesignClosureSourceTests
         Assert.Contains("lease.Undo.Push(() => previewView.SummaryOpeningTiles.Visibility = visibility)",
             File.ReadAllText(Path.Combine(app, "EstimateView.CostSummary.cs")));
         Assert.Contains("opening.Undo.Push", File.ReadAllText(Path.Combine(app, "ActsEditorView.Viewport.cs")));
+        var waiting = File.ReadAllText(Path.Combine(app, "EstimateView.WaitingText.cs"));
+        Assert.Contains("private class WaitingLabel : Adorner", waiting);
+        Assert.Contains("IsHitTestVisible=false;", waiting);
+        Assert.Contains("return AdornedElement.RenderSize;", waiting);
+        Assert.Matches(@"if\(ReferenceEquals\(item,e.NewValue\)\)return;\s*Visibility=Visibility.Hidden;\s*cell.DataContextChanged-=Recycled;",waiting);
+        var money=File.ReadAllText(Path.Combine(app,"EstimateView.CellMoneyPreview.cs"));
+        Assert.Contains("preserveEditor:true,preserveLayout:true,provisional:true",money);
+        Assert.Contains("if(!Current())return true;",money);
         // Present only an exact current-cell refusal, clear it on displacement,
         // and restore the original title instead of collapsing its reserved frame.
         var refusal = Regex.Replace(File.ReadAllText(Path.Combine(app, "EstimateSummaryPanel.xaml.cs")), @"\s+", " ");

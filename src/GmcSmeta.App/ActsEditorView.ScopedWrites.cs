@@ -290,12 +290,10 @@ public partial class ActsEditorView
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
-        IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token,IReadOnlySet<string> enabled)
+        IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token,IReadOnlySet<string> enabled,
+        SqlKsReadModel readModel,Action<CrashOrigin>? readPhase=null)
     {
-        // The act list already came from the same owned Snapshot. Seed one
-        // read-only native model; the legal readers resolve membership again
-        // only until they possess a complete financial authority.
-        var readModel=new SqlKsReadModel(conn,tx,contractId,acts);
+        readPhase?.Invoke(CrashOrigin.Ks2ReadSignature);
         var extraGrossAdjustment=acts.Single(a=>a.Id==actId).GrossAdjustmentCents;
         var grossAdjustment=sheet.Form.Length!=0 ? extraGrossAdjustment : 0L;
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
@@ -338,6 +336,7 @@ public partial class ActsEditorView
                         FormatException or OverflowException or System.Text.Json.JsonException or ArgumentException)
                     { deletionUnavailable=ex is SqlWriteDependencyException ? ex.Message : null; }
             }
+        readPhase?.Invoke(CrashOrigin.Ks2ReadCharges);
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
         {
             var fields=Enum.GetValues<SqlActChargeField>()
@@ -352,6 +351,7 @@ public partial class ActsEditorView
                 }
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
         }
+        readPhase?.Invoke(CrashOrigin.Ks2ReadQuantities);
         SqlActQuantityCommand.Original? graph=null;
         var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
         var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
@@ -427,6 +427,7 @@ public partial class ActsEditorView
                 }
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
+        readPhase?.Invoke(CrashOrigin.Ks2ReadFullRest);
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
         if(quantityAdapter && graph is {Rows.Length:>0} && enabled.Contains(SqlActChargeCommand.FixtureKind))
             try
@@ -441,11 +442,13 @@ public partial class ActsEditorView
                     fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values);
             }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
+        readPhase?.Invoke(CrashOrigin.Ks2ReadProperties);
         SqlActPropertiesCommand.Native? properties=null;
         if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind) &&
             acts.SingleOrDefault(a=>a.Id==actId) is { } propertiesAct)
             try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token,propertiesAct,sheet.Form,signature??deletion,readModel); }
             catch(SqlWriteDependencyException) { /* unsupported properties scope */ }
+        readPhase?.Invoke(CrashOrigin.Ks2ReadAdjustment);
         SqlActAdjustmentCommand.Original? adjustment=null;
         if(!details.Signed && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))
             try { adjustment=SqlActAdjustmentCommand.FromProjection(conn,tx,contractId,actId,
@@ -456,6 +459,7 @@ public partial class ActsEditorView
         // Extended deletion needs the exact displayed financial and line
         // graph, not the header-only metadata edit capability. Add keeps
         // the original ordinary admission independently of deletion.
+        readPhase?.Invoke(CrashOrigin.Ks2ReadExtras);
         var ordinaryExtraScope=!details.SmrBySystem && details.ManualTotalCents==-1 &&
             string.IsNullOrEmpty(details.SectionAmountsJson) &&
             graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;

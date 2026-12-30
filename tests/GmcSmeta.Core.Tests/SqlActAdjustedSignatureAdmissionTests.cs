@@ -145,11 +145,13 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
     {
         var executor = Source("SqlWriteExecutor");
         var dispatch = executor.IndexOf("adapter is SqlActAdjustmentCommand adjustment", StringComparison.Ordinal);
-        var fallback = executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal);
-        Assert.True(dispatch >= 0 && fallback > dispatch);
-        Assert.Contains("adjustment.ApplyAndRecord(conn, tx, intent)", executor[dispatch..fallback]);
+        var fallback = executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var fallbackJournal = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && fallback > dispatch && fallbackJournal > fallback);
+        Assert.Contains("return (SqlWriteJournalResult.Recorded(adjustment.ApplyAndRecord(conn, tx, intent)), false);", executor[dispatch..fallback]);
 
         var source = Source("SqlActAdjustmentCommand");
+        Assert.Contains("internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>\n        ApplyCore(conn,tx,intent,record:true);", source.Replace("\r\n","\n"));
         var dml = source.IndexOf("SqlServerActs.ApplySmrBySystem(", StringComparison.Ordinal);
         var journal = source.IndexOf("if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", StringComparison.Ordinal);
         var native = source.IndexOf("var persisted=ReadBasis(", StringComparison.Ordinal);
@@ -171,11 +173,13 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var executor = Source("SqlWriteExecutor");
         var dispatch = executor.IndexOf("adapter is SqlActSignatureCommand signature", StringComparison.Ordinal);
         Assert.True(dispatch >= 0);
-        var fallback = executor.IndexOf("var receipt = adapter.Apply(", dispatch, StringComparison.Ordinal);
-        Assert.True(fallback > dispatch);
-        Assert.Contains("signature.ApplyAndRecord(conn, tx, intent)", executor[dispatch..fallback]);
+        var fallback = executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);", dispatch, StringComparison.Ordinal);
+        var fallbackJournal = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
+        Assert.True(fallback > dispatch && fallbackJournal > fallback);
+        Assert.Contains("return (SqlWriteJournalResult.Recorded(signature.ApplyAndRecord(conn, tx, intent)), false);", executor[dispatch..fallback]);
 
         var source = Source("SqlActSignatureCommand");
+        Assert.Contains("internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>\n        ApplyCore(conn,tx,intent,record:true);", source.Replace("\r\n","\n"));
         var dml = source.IndexOf("SqlServerActs.ApplySignature(", StringComparison.Ordinal);
         Assert.True(dml >= 0);
         var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", dml, StringComparison.Ordinal);

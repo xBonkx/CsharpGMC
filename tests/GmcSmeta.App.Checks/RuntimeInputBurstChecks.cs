@@ -625,7 +625,13 @@ internal static class RuntimeInputBurstChecks
             }
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication(); GridEditInteraction.Install();
-            window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
+            // Explicit visibility option only for the existing verified strict
+            // native campaign; no changes to admission or SQL. Do not steal
+            // focus or touch the normal launcher. The disposable target already
+            // passed its exact runtime GUID/deployment/epoch validation above.
+            bool visibleStrict=strict && Environment.GetEnvironmentVariable("GMC_RATE_TEST_VISIBLE_WINDOW")=="1";
+            window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=visibleStrict,
+                Left=visibleStrict?24:-10000,Top=visibleStrict?48:-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");

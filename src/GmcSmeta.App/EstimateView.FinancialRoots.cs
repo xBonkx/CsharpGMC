@@ -223,17 +223,23 @@ public partial class EstimateView
     // to the same parent checkpoint until the common terminal readback.
     private bool CompanyFirstMaterialSourceCurrent(ScopedCellBurst burst,SqlMaterialSupplierCreateCommand.CompanyFirstMaterial supplier,bool readback=false) =>
         ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.CompanyFirstMaterial,supplier) &&
-        _visibleEstimateMode=="materials" && _financialRootPassive is null &&
+        _visibleEstimateMode is ("materials" or "summary") && _financialRootPassive is null &&
         burst is {FinancialRootBasis:{} basis,GroupLane:null,Arrival:null,AddressedPurchaseLane:false,LinkedPriceSeries:null,LinkedQuantities:null,
             FinancialTextReservations:{Count:0},CrossNotesJoined:false,CrossNoteSeries:null,HasCrossTabSale:false} &&
         (burst.ReadbackFailure is null || readback && CanCollectRetainedConfirmedReadback(burst.ReadbackFailure)) &&
-        FinancialRootBasisCurrent(basis,"materials") && !basis.Original.EstimateCells &&
+        FinancialRootBasisCurrent(basis,_visibleEstimateMode) && !basis.Original.EstimateCells &&
         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString && burst.CostTabOwner?.Invoke()==true &&
-        _scopedMaterialsSupplier is {Locked:false,CanCreateSupplierRow:true} source &&
-        ReferenceEquals(source.Cursor,_scopedMaterialsCursor) && source.Cursor.IsSameCompletedCheckpoint(burst.Cursor) &&
-        _materialsFeedObserved?.IsSameCompletedCheckpoint(source.Cursor)==true &&
-        source.Absent.GetValueOrDefault(supplier.Absence.PositionId)==supplier.Absence &&
+        (_visibleEstimateMode=="materials" ? _scopedMaterialsSupplier is {Locked:false,CanCreateSupplierRow:true} source &&
+            ReferenceEquals(source.Cursor,_scopedMaterialsCursor) && source.Cursor.IsSameCompletedCheckpoint(burst.Cursor) &&
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(source.Cursor)==true &&
+            source.Absent.GetValueOrDefault(supplier.Absence.PositionId)==supplier.Absence :
+            _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered &&
+            _scopedSummaryCursor is {} floor && floor.IsSameCompletedCheckpoint(burst.Cursor) &&
+            _summaryFeedObserved?.IsSameCompletedCheckpoint(floor)==true &&
+            _scopedSummarySuppliers?.GetValueOrDefault(supplier.Absence.PositionId) is {} witness &&
+            witness.MatchesAbsence(supplier.Absence,burst.Cursor.ProtocolEpoch,_contractId,supplier.Absence.PositionId) &&
+            supplier.Absence.CompanyCatalog is {} catalog && catalog.MatchesNative(witness.CatalogId)) &&
         ScopedQueueIntentCurrent(supplier.Prepared,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch);
 
     private bool OwnCompanyFirstMaterialReceipt(ScopedCellBurst burst,ScopedCellInput a,bool recorded) =>
@@ -241,11 +247,26 @@ public partial class EstimateView
         a.Id==supplier.Absence.PositionId && a.Field=="supplier" &&
         OwnFinancialRootReceipt(burst,a,recorded,out var own) && supplier.ReceiptProof(own!,_scopedSession) is not null;
 
+    // Both cost views project money only for the actual independent B writer.
+    // Supplier creation A owns no financial operand or synthetic numeric slot.
+    private bool CompanyFirstSupplierPairMoneyCurrent(ScopedCellBurst burst,FinancialReservation number,ScopedCellInput next) =>
+        burst.CompanyFirstMaterial is {} supplier && CompanyFirstMaterialSourceCurrent(burst,supplier) &&
+        burst.FinancialRootBasis is {} finance && finance.FinancialRoots is {} roots &&
+        burst.FinancialReservations is [var ticket] && ReferenceEquals(ticket,number) &&
+        burst.Accepted is [var first,var last] && ReferenceEquals(last,next) &&
+        ReferenceEquals(first.Command,supplier.Prepared) && first.Id==supplier.Absence.PositionId && first.Field=="supplier" &&
+        next.Id==number.Position && next.Field==number.Field && supplier.CanFollow(number) &&
+        ReferenceEquals(burst.LastFinancialReservation?.GetValueOrDefault(number.Position),number) &&
+        PendingOrConfirmedPrice(first) && PendingOrConfirmedPrice(next) &&
+        (!first.Completion.IsCompleted || OwnCompanyFirstMaterialReceipt(burst,first,recorded:first.ConfirmedReceipt is not null)) &&
+        (!next.Completion.IsCompleted || OwnFinancialRootReceipt(burst,next,recorded:next.ConfirmedReceipt is not null,out _)) &&
+        next.Command.Adapter is SqlFinancialGraphCommand graph && roots.OwnsCommand(graph,finance.Original,number.Position,number.Field,number);
+
     // One disjoint native price/plan editor can open while A is pending or
     // during its positive owned read. The issuing series checks B's actual
     // reservation scope at Enter. No same-root, third input, note or borrowed tab.
     private bool CompanyFirstMaterialEditorAvailable(ScopedCellBurst burst,long id,string mode,string? field) =>
-        mode=="materials" && field is ("price" or "purchase_price") &&
+        mode==_visibleEstimateMode && mode is ("materials" or "summary") && field is ("price" or "purchase_price") &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null &&
         burst.CompanyFirstMaterial is {} supplier && id!=supplier.Absence.PositionId &&
         CompanyFirstMaterialSourceCurrent(burst,supplier) && burst.FinancialRootBasis is {} basis &&

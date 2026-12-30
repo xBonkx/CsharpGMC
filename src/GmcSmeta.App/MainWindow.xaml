@@ -372,11 +372,15 @@
                                 <Setter TargetName="DashedOutline" Property="Stroke" Value="#2563EB"/>
                                 <Setter Property="Background" Value="#F9FAFC"/>
                             </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsEnabled" Value="False"/>
+                                    <Condition Property="local:ResponsiveToolbarPanel.KeepInputColor" Value="False"/>
+                                </MultiTrigger.Conditions>
                                 <Setter Property="Foreground" Value="{StaticResource UiDisabledTextBrush}"/>
                                 <Setter TargetName="DashedOutline" Property="Stroke" Value="#94A3B8"/>
                                 <Setter Property="Cursor" Value="Arrow"/>
-                            </Trigger>
+                            </MultiTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -507,6 +511,25 @@
             <TextBlock x:Name="StatusText"/>
             <TextBlock x:Name="DatabaseLabel"/>
         </Grid>
+        <!-- Task-local feedback: normal KP trash only; no permanent status bar. -->
+        <Border x:Name="KpTrashNotice" DockPanel.Dock="Bottom" Visibility="Collapsed"
+                Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="0,1,0,0" Padding="12,7">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ProgressBar x:Name="KpTrashNoticeProgress" Grid.Column="0" Width="80" Height="6"
+                             Margin="0,0,12,0" IsIndeterminate="True" Visibility="Collapsed"
+                             AutomationProperties.Name="Перенос КП в корзину"/>
+                <TextBlock x:Name="KpTrashNoticeText" Grid.Column="1" Foreground="#1E3A8A" TextWrapping="Wrap"
+                           VerticalAlignment="Center" MaxHeight="86" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="KpTrashNoticeDismiss" Grid.Column="2" Content="Закрыть"
+                        Style="{StaticResource PythonToolbarButton}" Margin="12,0,0,0" Visibility="Collapsed"
+                        Click="DismissKpTrashNotice_Click"/>
+            </Grid>
+        </Border>
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="SidebarColumn" Width="300" MinWidth="270"/>
@@ -515,7 +538,7 @@
             </Grid.ColumnDefinitions>
             <Border x:Name="Sidebar" Background="#FBFCFE" BorderThickness="0" Padding="{StaticResource LayoutSidebarPadding}">
                 <DockPanel>
-                    <StackPanel DockPanel.Dock="Top">
+                    <StackPanel x:Name="SidebarHeaderControls" DockPanel.Dock="Top">
                         <DockPanel Margin="{StaticResource LayoutSidebarSectionGap}">
                             <Button x:Name="SidebarCollapseButton" DockPanel.Dock="Right" VerticalAlignment="Center"
                                     Style="{StaticResource SidebarIconButton}" ToolTip="Спрятать панель (Ctrl+B)"
@@ -656,7 +679,7 @@
                     </ControlTemplate>
                 </GridSplitter.Template>
             </GridSplitter>
-            <Grid Grid.Column="2">
+            <Grid x:Name="WorkspaceControls" Grid.Column="2">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <!-- The tab strip switches two retained workspace surfaces; the estimate is not reparented. -->
                 <TabControl x:Name="AuxWorkspaceTabs" Visibility="Collapsed" SelectedIndex="0"
@@ -832,6 +855,17 @@
                 <ContentControl x:Name="PeopleWorkspaceHost" Grid.Row="1" Visibility="Collapsed"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
             </Grid>
+            <!-- Non-modal receipt from independent KP copy; overlay avoids resizing the active grid. -->
+            <Border x:Name="KpCopyNotice" Grid.Column="2" Panel.ZIndex="100" Visibility="Collapsed"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="16" MaxWidth="520"
+                    Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="8" Padding="12,8">
+                <DockPanel LastChildFill="True">
+                    <Button DockPanel.Dock="Right" Content="&#x2715;" Style="{StaticResource PythonToolbarButton}"
+                            Margin="12,0,0,0" Click="DismissKpCopyNotice_Click" AutomationProperties.Name="Скрыть уведомление копирования"/>
+                    <TextBlock x:Name="KpCopyNoticeText" Foreground="#1E3A8A" TextWrapping="Wrap"
+                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+            </Border>
         </Grid>
     </DockPanel>
 </Window>

@@ -234,13 +234,15 @@ internal static class RuntimeFinalQaKpCopyChecks
             using(var c=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce))using(var tx=c.BeginTransaction(IsolationLevel.Serializable))
             {Need(SqlKpCopyDestinationProof.Read(c,tx,fixture.Owner,map)==map.DestinationDigest,"native destination postimage differs");tx.Commit();}
             var published=Wait(expected.ReadConfirmedAsync(cs,session,result),"native confirmed copy readback");
+            var undoSchema=Wait(expected.ReadUndoSchemaEligibilityAsync(cs,session,result,published.Cursor),"native separate Undo schema");
             var doc=published.Navigation?.Documents.SingleOrDefault(d=>d.Id==created);var page=(EstimateView)host.Content;
-            Need(!published.Superseded&&published.Id==created&&published.UndoSchemaEligible==fixture.UndoSchemaEligible&&doc is { Kind:"kp",Locked:false,StageOf:null,IsStage:false,StageRest:false,BaseContractId:null,LegalIdentity.AgreementId:null }&&
+            Need(!published.Superseded&&published.Id==created&&undoSchema==fixture.UndoSchemaEligible&&doc is { Kind:"kp",Locked:false,StageOf:null,IsStage:false,StageRest:false,BaseContractId:null,LegalIdentity.AgreementId:null }&&
                 doc.ObjectId==fixture.Owner&&doc.CompanyId==fixture.Company&&doc.Number==Number&&doc.Date==Date&&doc.Name==Name&&
                 F(page,"_estimate") is EstimateDocument shown&&shown.ContractId==created&&shown.Systems==fixture.Systems&&shown.Positions==fixture.Positions,
                 "actual opened copy or confirmed navigation/Undo schema differs");
-            Console.WriteLine($"FINAL_QA_KP_COPY_CONFIRMED source={fixture.Document} target={created} systems={map.Sections.Count} positions={map.Positions.Count} op={actualJournal.Operation:D} journal=1 source_exact=true native_map=true undo_schema={published.UndoSchemaEligible}");
+            Console.WriteLine($"FINAL_QA_KP_COPY_CONFIRMED source={fixture.Document} target={created} systems={map.Sections.Count} positions={map.Positions.Count} op={actualJournal.Operation:D} journal=1 source_exact=true native_map=true undo_schema={undoSchema}");
             phase="unsupported_undo_negative";
+            Program.PumpUntil(()=>F(main,"_kpCopyUndo") is null,phase);
             Need(!fixture.UndoSchemaEligible&&F(main,"_kpCopyUndo") is null&&!main.CanOfferOwnedKpCopyUndo(doc!),"incompatible inverse offered");
             var button=Named<Button>(page,"MoreActionsButton");var menu=CostTabToolbarChecks.OpenMenu(button,()=>Click(button));
             Need(!menu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"Отменить создание этой копии КП…")&&item.IsEnabled),"actual menu offered an incompatible inverse");menu.IsOpen=false;

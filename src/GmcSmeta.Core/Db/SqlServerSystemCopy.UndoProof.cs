@@ -52,6 +52,20 @@ internal static partial class SqlKpCopyUndoSql
     {
         var source=documentSql is null ? "dbo.positions d LEFT JOIN dbo.systems sy ON sy.id=d.system_id" :
             "dbo.systems sy"+SystemCopyHint+" JOIN dbo.positions d"+SystemCopyHint+" ON d.system_id=sy.id";
+        return BuildAreaOriginProbe(source,targetSystemsSql,documentSql,allowedOwnSql);
+    }
+
+    // Only the ordinary populated live-tree capture which already proved
+    // systems.id unique uses this exact correlated-owner variant. For an own
+    // position, a matching native system and target owner are still required;
+    // missing/NULL/foreign system owners never grant the exemption. Avoid a
+    // global LEFT JOIN while keeping the original JSON and target key probe.
+    internal static string OrdinaryPopulatedAreaOriginProbe() =>
+        BuildAreaOriginProbe("dbo.positions d","SELECT id FROM @systems",null,
+            "SELECT 1 FROM @positions own JOIN dbo.systems sy ON sy.id=d.system_id AND sy.contract_id=@target WHERE own.id=d.id");
+
+    private static string BuildAreaOriginProbe(string source,string targetSystemsSql,string? documentSql,string? allowedOwnSql)
+    {
         return "SELECT 1 FROM "+source+
             " CROSS APPLY OPENJSON(CASE WHEN ISJSON(d.extra_json)=1 THEN d.extra_json ELSE N'{}' END) j"+
             " JOIN ("+targetSystemsSql+") m ON m.id=TRY_CONVERT(bigint,j.value)"+
@@ -70,7 +84,7 @@ internal static partial class SqlKpCopyUndoSql
     // never from a UI/read-only snapshot or once per selected row.
     internal static void RequireSemanticDeletionEdges(SqlConnection conn,SqlTransaction tx,long contract,
         IReadOnlyCollection<long> positions,IReadOnlyCollection<long> systems,bool allowOwnedAreaOrigins,
-        bool requireSchema,CancellationToken token,bool verifyRetiredPositions=false,bool snapshotPreview=false)
+        bool requireSchema,CancellationToken token,bool verifyRetiredPositions=false,bool snapshotPreview=false,bool ordinaryPopulatedAreaCorrelation=false)
     {
         if(contract<=0 || !ReferenceEquals(tx.Connection,conn) ||
             (tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Serializable) &&
@@ -79,10 +93,17 @@ internal static partial class SqlKpCopyUndoSql
             positions.Any(id=>id<=0) || systems.Any(id=>id<=0) ||
             positions.Distinct().Count()!=positions.Count || systems.Distinct().Count()!=systems.Count)
             throw SqlSystemCopyCommand.Changed();
+        if(ordinaryPopulatedAreaCorrelation && (!allowOwnedAreaOrigins || requireSchema || verifyRetiredPositions || systems.Count==0 ||
+            tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted)))
+            throw new SqlWriteDependencyException("Invalid ordinary populated area-origin capture.");
         var sql=MapsSql+(requireSchema ? SchemaSql(systemOnly:true,requireSeekIndexes:false) : "SELECT CONVERT(bit,1);");
         if(systems.Count!=0)
-            sql+="SELECT CONVERT(bit,CASE WHEN EXISTS("+AreaOriginProbe("SELECT id FROM @systems",allowedOwnSql:allowOwnedAreaOrigins ?
-                "SELECT 1 FROM @positions own WHERE own.id=d.id AND sy.contract_id=@target" : null)+") THEN 0 ELSE 1 END);";
+        {
+            var areaProbe=ordinaryPopulatedAreaCorrelation ? OrdinaryPopulatedAreaOriginProbe() :
+                AreaOriginProbe("SELECT id FROM @systems",allowedOwnSql:allowOwnedAreaOrigins ?
+                    "SELECT 1 FROM @positions own WHERE own.id=d.id AND sy.contract_id=@target" : null);
+            sql+="SELECT CONVERT(bit,CASE WHEN EXISTS("+areaProbe+") THEN 0 ELSE 1 END);";
+        }
         if(verifyRetiredPositions)
         {
             // Individual area expansion historically checked this only at

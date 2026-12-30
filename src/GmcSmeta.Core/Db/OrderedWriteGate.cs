@@ -9,15 +9,47 @@ public sealed class OrderedWriteGate
 {
     private readonly object _sync = new();
     private Task _tail = Task.CompletedTask;
+    private bool _lastWildcard = true;
+    private readonly List<(Task Completion, SqlWriteScopePlan? Scope)> _outstanding = [];
     private readonly object _identity = new();
     private long _sequence;
 
-    public Ticket Reserve()
+    public Ticket Reserve() => ReserveCore(null);
+
+    /// <summary>Only callers with a complete immutable native domain plan may
+    /// opt in. Unaddressed reservations remain a wildcard barrier in both
+    /// directions. This orders local admission, never replaces native locks.</summary>
+    internal Ticket Reserve(SqlWriteScopePlan scope) =>
+        ReserveCore(scope ?? throw new ArgumentNullException(nameof(scope)));
+
+    private Ticket ReserveCore(SqlWriteScopePlan? scope)
     {
         lock (_sync)
         {
-            var ticket = new Ticket(_tail, _identity, checked(++_sequence));
+            // Preserve the old allocation/ordering path for the ordinary
+            // unaddressed FIFO (including exact completed predecessor identity).
+            // A prior wildcard itself waits for every older reservation.
+            var predecessor = _tail;
+            if (_lastWildcard && scope is not null && !_tail.IsCompletedSuccessfully)
+                _outstanding.Add((_tail, null));
+            if (!_lastWildcard)
+            {
+                _outstanding.RemoveAll(entry => entry.Completion.IsCompletedSuccessfully);
+                var dependencies = _outstanding.Where(entry => scope is null ||
+                    entry.Scope is null || entry.Scope.ConflictsWith(scope))
+                    .Select(entry => entry.Completion).ToArray();
+                predecessor = dependencies.Length switch
+                {
+                    0 => Task.CompletedTask,
+                    1 => dependencies[0],
+                    _ => Task.WhenAll(dependencies)
+                };
+            }
+            var ticket = new Ticket(predecessor, _identity, checked(++_sequence));
+            if (scope is null) _outstanding.Clear(); // this barrier subsumes every earlier ticket
+            else _outstanding.Add((ticket.Completion, scope));
             _tail = ticket.Completion;
+            _lastWildcard = scope is null;
             return ticket;
         }
     }

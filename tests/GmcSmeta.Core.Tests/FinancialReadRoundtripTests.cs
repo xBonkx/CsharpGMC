@@ -48,13 +48,13 @@ public sealed class FinancialReadRoundtripTests
     {
         var totals = Source("Db/SqlServerCostTotals.cs");
         var summary = Source("Db/SqlServerCostSummary.Read.cs");
-        var owned = totals[totals.IndexOf("private static OwnedTotals ReadOwnedTotals", StringComparison.Ordinal)..
-            totals.IndexOf("// Caller supplies the summary", StringComparison.Ordinal)];
+        var owned = totals[totals.IndexOf("internal static OwnedTotals ReadOwnedTotals", StringComparison.Ordinal)..
+            totals.IndexOf("// The calling mixed FIFO verifier", StringComparison.Ordinal)];
         Assert.Contains("totalsMetadata: capture", owned);
         Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared ?? openingAmounts)", owned);
         Assert.Contains("PrepareOwnedTotalsAmounts(summary", owned);
         var prepare = totals[totals.IndexOf(" PrepareOwnedTotalsAmounts(", StringComparison.Ordinal)..
-            totals.IndexOf("private static OwnedTotals ReadOwnedTotals", StringComparison.Ordinal)];
+            totals.IndexOf("internal static OwnedTotals ReadOwnedTotals", StringComparison.Ordinal)];
         Assert.Contains("rows.IsOwner(summary)",prepare);
         Assert.Equal(1,prepare.Split("CostSummaryAmounts.PrepareSnapshot(").Length-1);
         Assert.Contains("CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token)",prepare);
@@ -211,7 +211,7 @@ public sealed class FinancialReadRoundtripTests
     public void ColdTotalsOffersTheExactFiguresBeforeReadingWriterOriginals()
     {
         var text = Source("Db/SqlServerCostTotals.cs");
-        var full = text.Split("private static OwnedTotals ReadOwnedTotals(")[1]
+        var full = text.Split("internal static OwnedTotals ReadOwnedTotals(")[1]
             .Split("internal static OwnedTotals? TryReadMixedRoot")[0];
         var loan = text.Split("private static OwnedTotals ReadOwnedTotalsFromSummary(")[1]
             .Split("// Shared scalar projection")[0];
@@ -251,7 +251,7 @@ public sealed class FinancialReadRoundtripTests
         var positive=capture.IndexOf("if(loan.Original is not null && cached.RetiredCompanyId is long company)",StringComparison.Ordinal);
         var fallback=capture.IndexOf("retiredArticle:retiredArticle",StringComparison.Ordinal);
         Assert.True(borrow>=0 && refusal>borrow && positive>refusal && fallback>positive);
-        var full=text.Split("private static OwnedTotals ReadOwnedTotals(")[1]
+        var full=text.Split("internal static OwnedTotals ReadOwnedTotals(")[1]
             .Split("internal static OwnedTotals? TryReadMixedRoot")[0];
         Assert.Contains("SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules",full);
         Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata",full);

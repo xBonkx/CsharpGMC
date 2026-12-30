@@ -174,6 +174,25 @@ public partial class EstimateView
         return true;
     }
 
+    // A company material leaf is the same physical procurement in both views.
+    // Only the unfiltered KP-order display can lend its actual native origin.
+    private (ScopedFinancialBasis Basis,SqlEstimateIdentityOriginal Identity)? CompanySummaryFirstSupplierOffer(
+        ScopedSummaryInlineEdit edit,SqlServerCostSummary.SummarySupplierWitness frozen)
+    {
+        var row=edit.Row;var id=row.PositionId;
+        if(_doc.CompanyId is not >0 || !OrdinaryEstimateMoneyOwner || edit.Mode!="kp" || _summarySort!="kp" ||
+            !edit.Unfiltered || !ScopedSummaryUnfiltered || edit.MemberIds is not [var member] || member!=id ||
+            row is not {Kind:"pos",IsMerged:false,IsTransport:false,IsWork:false,HasKids:false,IsFact:false,
+                SupplierMixed:false,SupplierGroupKey:null,SupplierRaw.Length:0} ||
+            !VacantSummarySupplier(frozen) || frozen.Source.Length!=0 || !MatchesScopedSummarySupplierRow(row,frozen) ||
+            _scopedSummaryFinancial is not {} basis || !FinancialRootBasisCurrent(basis,"summary") ||
+            _scopedEstimateIdentity is not {} identity || !ReferenceEquals(edit.Owner,_scopedIdentityCursor) ||
+            edit.Data is not {} data || !ReferenceEquals(data,_costSummaryData) ||
+            !CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,id,SqlServerCostSummary.PreviewRowId,out var native) ||
+            native is null || !frozen.MatchesPublishedRow(native) || !SameFinancialRootNativeParent(basis,id,exactAbsentProcurement:true))return null;
+        return (basis,identity);
+    }
+
     private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input,
         Func<bool>? selectionCurrent = null)
     {
@@ -195,6 +214,7 @@ public partial class EstimateView
             ? new[]{new SqlProcurementFieldCommand.SummaryFactWitness(position,frozen.ProcurementId,frozen.NativeInvoiceFact)}
             : null;
         var creationAdmitted = _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
+        var companyFirst=CompanySummaryFirstSupplierOffer(edit,frozen);
         var peers = CaptureFirstSupplierPeers(edit);
         _summarySupplierReadPending = true;
         Action<PendingCellOutcome>? pending = null;
@@ -214,7 +234,8 @@ public partial class EstimateView
                 if (frozen.IsProcurementAbsent)
                 {
                     foreach (var candidate in SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, edit.Contract,
-                        [position, .. peers.Keys], token, projectFirstAssignment: true))
+                        [position, .. peers.Keys], token, projectFirstAssignment: true,
+                        projectFirstCompanyAssignment:companyFirst is not null))
                     {
                         if (candidate.PositionId == position) absence = candidate;
                         else if (peers.TryGetValue(candidate.PositionId, out var peer) &&
@@ -248,6 +269,48 @@ public partial class EstimateView
             if (result.Original is { } original && !result.CreateByName &&
                 Equals(original.Value.Value, result.Choice?.Id)) return;
             var operation = Guid.NewGuid();
+            if(companyFirst is {} offer && result.Absence is {} vacant && result.Choice is {} directoryChoice &&
+                string.Equals(directoryChoice.Name,proposedName,StringComparison.Ordinal))
+            {
+                // Reuse the actual physical company writer, not the grouped
+                // Summary creation command which owns a different membership scope.
+                var companyWriter=SqlMaterialSupplierCreateCommand.Create(edit.Nonce,vacant,directoryChoice,operation,session);
+                var admitted=SqlWriteExecutor.Prepare(companyWriter.Intent,companyWriter);
+                var companyNative=SqlMaterialSupplierCreateCommand.CompanyFirstMaterial.Capture(admitted,vacant,offer.Identity,
+                    offer.Basis.Original,offer.Basis.FinancialRoots!);
+                if(companyNative is null || vacant.CompanyCatalog?.MatchesNative(frozen.CatalogId)!=true || pending is null || _summarySalePreviewOwner is not {Cells.Count:1} companyLabels ||
+                    _estimate is not {Locked:false} companyDocument || !Current() || _scopedCellBurst is not null ||
+                    !ScopedQueueIntentCurrent(admitted,edit.Connection,edit.Nonce,edit.Owner.ProtocolEpoch))
+                    throw new SqlWriteDependencyException("Exact current company supplier root required.");
+                var companySource=SummaryGrid.ItemsSource;var companySuppliers=_scopedSummarySuppliers;var companyFilter=_summaryTransportFilterVersion;
+                var companyLabelCell=companyLabels.Cells[0];
+                bool CompanyOwner()=>SummaryDisplayOwnerCurrent && OrdinaryEstimateMoneyOwner && _summaryMode=="kp" && _summarySort=="kp" &&
+                    ScopedSummaryUnfiltered && session==_scopedSession && companyFilter==_summaryTransportFilterVersion &&
+                    ReferenceEquals(window,Window.GetWindow(this)) && window is {IsLoaded:true,IsVisible:true} &&
+                    ReferenceEquals(companySource,SummaryGrid.ItemsSource) && ReferenceEquals(companyLabels,_summarySalePreviewOwner) && ReferenceEquals(companySuppliers,_scopedSummarySuppliers) &&
+                    ReferenceEquals(companySuppliers?.GetValueOrDefault(position),frozen) &&
+                    ReferenceEquals(offer.Identity,_scopedEstimateIdentity) && FinancialRootBasisCurrent(offer.Basis,"summary") &&
+                    ScopedSummaryInlineAdmissionCurrent(edit) && _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)==true &&
+                    _summaryFeedKinds.Contains(SqlProcurementFieldCommand.FixtureKind);
+                if(!CompanyOwner())throw new SqlWriteDependencyException("Company supplier owner changed before admission.");
+                var companyBurst=new ScopedCellBurst(companyDocument,edit.Owner,edit.Nonce,edit.Connection,null)
+                {
+                    CostTabOwner=CompanyOwner,CanProjectEstimateMoney=false,CompanyFirstMaterial=companyNative,FinancialRootBasis=offer.Basis,
+                    CompanyRows=new(){position},FinancialReservations=new(),LastFinancialReservation=new(),FinancialTextReservations=new(),SummaryPrices=companyLabels
+                };
+                var companyRecovery=_cellRecovery.Begin([position],"supplier",directoryChoice.Name,row.Name);
+                // A owns only its cell label in this fixed-order, unfiltered
+                // view. Its receipt must not confirm B's later price preview.
+                if(EnqueueScopedBurstInput(companyBurst,position,"supplier",directoryChoice.Name,row.Name,admitted,
+                    ()=>CompanyOwner()?companyLabelCell:null,
+                    CaptureScopedSummaryAckIdleRow(companyDocument,edit.Owner,[position]),preparedRecovery:companyRecovery))pending=null;
+                else
+                {
+                    const string reason="Company supplier owner changed before FIFO admission.";
+                    _cellRecovery.RecordFailure(companyRecovery,false,reason);SetStatus(reason,true);ScheduleCellRecoveryReport();
+                }
+                return; // the existing typed creation is never submitted twice
+            }
             var prepared = result.Absence is { } absence
                 ? PrepareFirstSupplier(absence)
                 : result.CreateByName ? PrepareNewSupplier() : PrepareKnownSupplier();

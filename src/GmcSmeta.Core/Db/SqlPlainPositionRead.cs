@@ -365,17 +365,23 @@ internal static class SqlPlainPositionRead
     internal static IEnumerable<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)> ReadSchema32EstimateColors(
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId,long PositionId)> fullTargets,
         IReadOnlySet<long> missingNotes, SqlFeedProjectionBudget budget, CancellationToken token,
-        CompanyRootExclusion? fullCompany, Guid? expectedEpoch)
+        CompanyRootExclusion? fullCompany, Guid? expectedEpoch, bool materialsPalette=false)
     {
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Snapshot || !ExactPaletteTargets(fullTargets))
             throw new ArgumentException("Exact displayed full-document color Snapshot required.");
         token.ThrowIfCancellationRequested();
-        int packetSize=EstimatePalettePacketSize(conn,tx,expectedEpoch,fullTargets,fullCompany);
+        // Materials has already excluded components. Its remaining roots
+        // can fit in one packet even when the estimate spans several.
+        bool materialPacket=materialsPalette && fullTargets.Count>SqlNoteWriteBaseline.MaxRefreshPositions &&
+            fullCompany?.ExcludesMaterials(conn,tx,expectedEpoch,fullTargets)==true;
+        int packetSize=materialPacket ? EstimatePaletteLargePacket :
+            EstimatePalettePacketSize(conn,tx,expectedEpoch,fullTargets,fullCompany);
         if(packetSize==EstimatePaletteLargePacket)
             GmcSmeta.Core.StartupTrace.Sample("estimate_paired_company_palette_bound",fullTargets.Count,packetSize);
         bool parentKeyProved=packetSize==EstimatePaletteLargePacket &&
-            CanReadEstimatePaletteParentJoin(conn,tx,expectedEpoch,fullTargets,fullCompany) &&
+            (materialPacket ? fullCompany!.ExcludesPaletteParentJoin(conn,tx,expectedEpoch,fullTargets) :
+                CanReadEstimatePaletteParentJoin(conn,tx,expectedEpoch,fullTargets,fullCompany)) &&
             ReadEstimatePaletteParentKey(conn,tx,token);
         foreach(var chunk in fullTargets.Chunk(packetSize))
         {
@@ -979,6 +985,24 @@ internal static class SqlPlainPositionRead
             """;
     }
 
+    // Transport only. Keep the same ordered keys, global incoming-edge map,
+    // owner predicates, native price columns and optional plan bit.
+    internal static string CompanyMaterialPricePacketSql() =>
+        IndependentMaterialPriceReadSql(true,true).Replace(
+            "(VALUES {{targets}}) requested(contract_id,position_id,ordinal)",EstimatePaletteJsonSource,StringComparison.Ordinal);
+
+    // Same exact predicates and result columns as the direct <=256-key
+    // original; evaluate JSON key transport independently of the global map.
+    internal static string CompanyMaterialPriceDirectPacketSql() => IndependentMaterialPriceReadSql(true,false)
+        .Replace(KeyedPositions,"FROM "+EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal);
+
+    internal static void BindCompanyMaterialPricePacket(SqlCommand command,IReadOnlyList<(long ContractId,long PositionId)> targets)
+    {
+        if(targets.Count<=SqlNoteWriteBaseline.MaxRefreshPositions || targets.Count>EstimatePaletteLargePacket)
+            throw new ArgumentOutOfRangeException(nameof(targets));
+        BindPositionMaskJson(command,targets,new int[targets.Count]);
+    }
+
     // One Snapshot query for both missing material price operands (the same
     // CandidateSql identity and logical map, no supplier join). The optional
     // plan is emitted only where the physical fact is absent.
@@ -991,8 +1015,25 @@ internal static class SqlPlainPositionRead
                 targets.Any(t=>t.ContractId!=numericOwner.ContractId)))
             throw new SqlWriteDependencyException("Exact displayed material-price owner required.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if(targets.Count>SqlNoteWriteBaseline.MaxRefreshPositions)
+        {
+            if(numericOwner is null)
+                throw new ArgumentException("Expected a bounded set of unique company material prices.",nameof(targets));
+            token.ThrowIfCancellationRequested();
+            using var command=new SqlCommand(CompanyMaterialPriceDirectPacketSql(),conn,tx);
+            BindCompanyMaterialPricePacket(command,targets);
+            BindCompanyWorkOwner(command,numericOwner);
+            using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("company_material_prices_json_sql");
+            using var cancellation=SqlReadCancellation.Register(command,token);
+            using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
+            if(reader.FieldCount!=16)throw new InvalidDataException("Unexpected material price projection.");
+            return DecodeEligibleRows(reader,targets,Project,token).SelectMany(rows=>rows).ToArray();
+        }
         var sql=IndependentMaterialPriceReadSql(numericOwner is not null,targets.Count>64);
-        return ReadCore(conn,tx,targets,sql,(reader,contract,position)=>
+        return ReadCore(conn,tx,targets,sql,Project,null,token,allowIneligible:true,numericOwner:numericOwner)
+            .SelectMany(rows=>rows).ToArray();
+
+        SqlPurchasePriceOriginal[] Project(SqlDataReader reader,long contract,long position)
         {
             budget.ChargeIdentity(reader);budget.Charge(reader,13);
             if(!SqlPurchasePriceOriginal.IsPlainManualArea(reader,15,budget))return Array.Empty<SqlPurchasePriceOriginal>();
@@ -1004,7 +1045,7 @@ internal static class SqlPlainPositionRead
             return reader.GetBoolean(14)
                 ? new[]{sale,new SqlPurchasePriceOriginal(identity,Number(12),map,SqlPositionNumericField.PurchasePrice)}
                 : new[]{sale};
-        },null,token,allowIneligible:true,numericOwner:numericOwner).SelectMany(rows=>rows).ToArray();
+        }
     }
 
     // Only the standalone actual-cost markup path changes this one admission
@@ -1159,6 +1200,42 @@ internal static class SqlPlainPositionRead
                 : new[] { Read(6, primary, includeMarkupCost ? Native(11) : null) };
         }, prefix is null ? null : Enumerable.Range(0,targets.Count).Select(prefix.Mask).ToArray(), token, allowIneligible,numericOwner:numericOwner);
         return (prefix?.Complete(rows) ?? rows).SelectMany(row => row).ToArray();
+    }
+
+    // Only the fresh company Summary missing-work pair reads may use the
+    // bounded set-based packet. Existing supplier/receipt/locking paths keep
+    // ReadSummarySupplierWork and its original <=256-key transport unchanged.
+    internal static string CompanyMissingWorkPacketSql() =>
+        SplitIndependentIncomingEdges(SupplierWorkSql(null,false,false,false,independentWork:true)
+            .Replace("c.company_id IS NULL",CompanyWorkOwnerPredicate,StringComparison.Ordinal))
+            .Replace(KeyedPositions,"FROM "+EstimatePaletteJsonSource+" JOIN dbo.positions p ON p.id=requested.position_id",StringComparison.Ordinal);
+
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadCompanyMissingWork(
+        SqlConnection conn,SqlTransaction tx,IReadOnlyList<(long ContractId,long PositionId)> targets,
+        SqlFeedProjectionBudget budget,CancellationToken token,SqlSectionIdentity owner)
+    {
+        if(targets.Count<=SqlNoteWriteBaseline.MaxRefreshPositions)
+            return ReadSummarySupplierWork(conn,tx,targets,token,budget,allowIneligible:true,independentWork:true,numericOwner:owner);
+        if(tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(tx.Connection,conn) ||
+            !SqlNoteWriteBaseline.IsIndependentNumericOwner(owner) || !ExactPaletteTargets(targets) ||
+            targets.Any(t=>t.ContractId!=owner.ContractId) || targets.Count>EstimatePaletteLargePacket)
+            throw new SqlWriteDependencyException("Exact company missing-work Snapshot selection required.");
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        token.ThrowIfCancellationRequested();
+        using var cmd=new SqlCommand(CompanyMissingWorkPacketSql(),conn,tx);
+        BindPositionMaskJson(cmd,targets,new int[targets.Count]);
+        BindCompanyWorkOwner(cmd,owner);
+        using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("company_summary_missing_work_json_sql");
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
+        if(reader.FieldCount!=12)throw new InvalidDataException("Unexpected company missing-work projection.");
+        return DecodeEligibleRows(reader,targets,(r,contract,position)=>
+        {
+            budget.ChargeIdentity(r);
+            var identity=new SqlNoteWriteBaseline(r,contract,position,schema32Fixture:true).WithNumericOwner(owner);
+            SqlWriteValue Native(int ordinal)=>SqlWriteValue.From(r.IsDBNull(ordinal)?null:r.GetDouble(ordinal));
+            return SupplierWorkPair(identity,Native(6),Native(11));
+        },token).SelectMany(rows=>rows).ToArray();
     }
 
     private static string SupplierWorkSql(SqlPositionNumericField? field,bool includeMarkupCost,bool allowProcurementFact,
@@ -1519,6 +1596,32 @@ internal static class SqlPlainPositionRead
         ExactPaletteTargets(targets) && company?.ExcludesMaterials(conn,tx,epoch,targets)==true
             ? EstimatePaletteLargePacket : SqlNoteWriteBaseline.MaxRefreshPositions;
 
+    // Native negative evidence only, from this same Materials Snapshot. For
+    // the proved independent company KP, the ordinary SQL-NULL company
+    // branch, linked-stage branch and legal main/dop branches are impossible.
+    // Its separate first-creation owner requires p.parent_id IS NULL. Thus
+    // confirmed ordinary components cannot return an absence original at all.
+    // Scope to the large opening; preserve every original SQL/decoder check
+    // on retained roots, and the original full packet whenever proof differs.
+    internal static IReadOnlyList<long> CompanyMaterialSupplierAbsenceRootTargets(
+        System.Data.Common.DbConnection conn,System.Data.Common.DbTransaction tx,long contract,Guid? epoch,
+        IReadOnlyList<long> positions,IReadOnlyDictionary<long,CostMaterialsPosition> nativeRows,
+        CompanyRootExclusion? company,bool projectFirstAssignment,bool projectFirstCompanyAssignment)
+    {
+        if(!projectFirstAssignment||!projectFirstCompanyAssignment||positions.Count<=SqlNoteWriteBaseline.MaxRefreshPositions||
+            positions.Count>SqlFeedSnapshot.MaxLargeRows||company is null)return positions;
+        var targets=positions.Select(id=>(ContractId:contract,PositionId:id)).ToArray();
+        if(!ExactPaletteTargets(targets)||!company.ExcludesMaterials(conn,tx,epoch,targets))return positions;
+        var rootIds=new List<long>();
+        foreach(var id in positions)
+        {
+            if(!nativeRows.TryGetValue(id,out var row)||row.Id!=id||row.IsAreaSummary||row.NativeProcurementId is not null||row.Supplier.Length!=0)return positions;
+            if(row.ParentId is null){rootIds.Add(id);continue;}
+            if(row.Work||row.ParentId is not >0||!nativeRows.TryGetValue(row.ParentId.Value,out var root)||
+                root.Id!=row.ParentId.Value||root.ParentId is not null||root.SystemId!=row.SystemId)return positions;
+        }
+        return rootIds.Count==positions.Count?positions:rootIds.ToArray();
+    }
     internal static IEnumerable<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsenceOpening(SqlConnection conn,SqlTransaction tx,
         long contractId,IReadOnlyList<long> positions,CancellationToken token,SqlFeedProjectionBudget budget,
         bool projectFirstAssignment,bool projectFirstComponentAssignment,bool projectFirstCompanyAssignment,

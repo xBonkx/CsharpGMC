@@ -46,6 +46,6 @@ public sealed class ScopedDialogKeyboardSourceTests
         Assert.Contains("if (SelectedSectionId is not null) DialogResult = true", source);
         Assert.Contains("IsCancel = true, TabIndex = 2", source);
         Assert.DoesNotContain("IsDefault = true", source);
-        Assert.Contains("Loaded += (_, _) => _sections.Focus()", source);
+        Assert.Contains("Loaded += (_, _) => { if (_sections.IsEnabled) _sections.Focus(); else create?.Focus(); }", source);
     }
 }

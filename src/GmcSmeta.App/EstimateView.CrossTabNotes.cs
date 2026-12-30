@@ -16,7 +16,8 @@ public partial class EstimateView
     }
     private sealed record CrossNoteAdmission(CrossNoteOffer Offer,long Position,string Field,SqlNoteWriteBaseline? Note,
         SqlScopedNumericCell? Number,Func<bool> Current);
-    private sealed record CrossNoteSeries(CrossNoteOffer Origin,SqlEstimateIdentityCommand.IndependentRootInput Target);
+    private sealed record CrossNoteSeries(CrossNoteOffer Origin,SqlEstimateIdentityCommand.IndependentRootInput Target,
+        (long Estimate,long Materials,long Summary)? EstimateNoteVisit=null);
 
     // An actual unit command may have no monetary operand. Prove only the
     // exact ordinary KP -> warm Materials root, with unchanged kind/area and
@@ -456,7 +457,7 @@ public partial class EstimateView
         {
             if(mode=="estimate")return EstimateTablePanel.IsVisible && row is EditableEstimateRow estimate && estimate.Id==id &&
                 !estimate.IsVirtual && !estimate.IsGroup && !estimate.IsSystem && !estimate.IsSub && !estimate.IsAreaSummary && !estimate.OutOfKp &&
-                ReferenceEquals(RowViewIndex.MountedPosition(estimate.Id),estimate) && ContainsCrossTabEstimateRow(estimate) &&
+                ReferenceEquals(RowViewIndex.MountedPosition(estimate.Id),estimate) && ContainsEstimateRow(estimate) &&
                 (note is null || estimate.Source.Note==((string?)note.OriginalNote.Value??""));
             if(mode=="materials")return MaterialsPanel.IsVisible && row is MaterialsRow material && material.PositionId==id &&
                 !material.IsGroup && !material.IsSub && !material.IsSystemHeader && !material.HasChildren && !material.HasFact &&
@@ -564,26 +565,26 @@ public partial class EstimateView
 
     // The published estimate normally retains the reader's row ordinals.
     // Check the actual object in the current list, not just its ID or sort key.
-    private bool ContainsCrossTabEstimateRow(EditableEstimateRow row)
+    private bool ContainsEstimateRow(EditableEstimateRow row)
     {
         var index=row.SortKey;
         return (uint)index<(uint)_rows.Count && ReferenceEquals(_rows[index],row) || _rows.Contains(row);
     }
 
     private Action<PendingCellOutcome>? BeginCrossTabEstimateNote(ScopedCellBurst burst,EditableEstimateRow row,
-        CrossNoteAdmission admission,SqlWritePreparedCommand prepared)
+        SqlNoteWriteBaseline note,SqlWritePreparedCommand prepared)
     {
-        if(admission.Note is not {Field:"note"} note || prepared.Adapter is not SqlSchema32NoteCommand ||
+        if(note.Field!="note" || prepared.Adapter is not SqlSchema32NoteCommand ||
             prepared.Intent.Changes is not [var change] || change.Target.Id!=row.Id || change.Target.Field!="note" ||
             !change.Expected.Equals(note.OriginalNote) || !ReferenceEquals(burst.Document,_estimate) ||
-            !ReferenceEquals(burst.Cursor,_scopedCursor) || !ContainsCrossTabEstimateRow(row))return null;
+            !ReferenceEquals(burst.Cursor,_scopedCursor) || !ContainsEstimateRow(row))return null;
         var source=row.Source;var before=(string?)note.OriginalNote.Value??"";var text=(string?)change.Desired.Value??"";
         if(source.Note!=before)return null;
         row.Note=text;
         return outcome=>
         {
             if(outcome!=PendingCellOutcome.Confirmed && ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
-                ReferenceEquals(row.Source,source) && ContainsCrossTabEstimateRow(row) && string.Equals(row.Note,text,StringComparison.Ordinal))row.Note=before;
+                ReferenceEquals(row.Source,source) && ContainsEstimateRow(row) && string.Equals(row.Note,text,StringComparison.Ordinal))row.Note=before;
         };
     }
 
@@ -595,22 +596,65 @@ public partial class EstimateView
         pair.Target.Command.Adapter is SqlSchema32NoteCommand && ReferenceEquals(row.Source,source) &&
         ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row);
 
-    // The historical cross-tab pair remains a visit marker, not a two-slot
-    // queue. Only the actual KP note -> Materials note pair is widened here.
-    private static CrossNoteSeries? KpMaterialNoteSeries(ScopedCellBurst burst) =>
-        burst.CrossNotesJoined && burst.CrossNoteSeries is {Origin.Tab.Mode:"estimate"} pair &&
+    // The historical cross-tab pair is a visit marker, not a two-slot queue.
+    // The actual slots and their retained native prefix remain the authority.
+    private static CrossNoteSeries? JoinedNoteSeries(ScopedCellBurst burst,string originMode) =>
+        burst.CrossNotesJoined && burst.CrossNoteSeries is {} pair && pair.Origin.Tab.Mode==originMode &&
         burst.Accepted.Count>=2 && ReferenceEquals(pair.Origin.First,burst.Accepted[0]) &&
-        burst.Accepted[0] is {Field:"note",Command.Adapter:SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}} &&
-        burst.Accepted[1] is {Field:"cost_note",Command.Adapter:SqlSchema32NoteCommand {IsSingleMaterialNote:true}} &&
         ReferenceEquals(pair.Origin.Native.Command,burst.Accepted[0].Command) &&
-        ReferenceEquals(pair.Target.Command,burst.Accepted[1].Command) ? pair:null;
+        ReferenceEquals(pair.Target.Command,burst.Accepted[1].Command) &&
+        (originMode=="estimate" ?
+            burst.Accepted[0] is {Field:"note",Command.Adapter:SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}} &&
+            burst.Accepted[1] is {Field:"cost_note",Command.Adapter:SqlSchema32NoteCommand {IsSingleMaterialNote:true}} :
+            originMode=="materials" && pair.EstimateNoteVisit is not null &&
+            burst.Accepted[0] is {Field:"cost_note",Command.Adapter:SqlSchema32NoteCommand {IsSingleMaterialNote:true}} &&
+            burst.Accepted[1] is {Field:"note",Command.Adapter:SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}}) ? pair:null;
+
+    private static CrossNoteSeries? KpMaterialNoteSeries(ScopedCellBurst burst) => JoinedNoteSeries(burst,"estimate");
+
+    private static CrossNoteSeries? MaterialKpNoteSeries(ScopedCellBurst burst) =>
+        JoinedNoteSeries(burst,"materials") is {} pair && burst.Accepted.Skip(1).All(item=>
+            item is {Field:"note",Command.Adapter:SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}} &&
+            item.Command.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"note",Id:var id}}] && id==item.Id) ? pair:null;
 
     private SqlEstimateIdentityCommand.IndependentRootInput.Prefix? CurrentKpMaterialNotePrefix(ScopedCellBurst burst,bool confirmed=false) =>
-        KpMaterialNoteSeries(burst) is {} pair && burst.GroupLane is null && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+        KpMaterialNoteSeries(burst) is {} pair?CurrentJoinedNotePrefix(burst,pair,confirmed):null;
+
+    private SqlEstimateIdentityCommand.IndependentRootInput.Prefix? CurrentJoinedNotePrefix(ScopedCellBurst burst,CrossNoteSeries pair,bool confirmed=false) =>
+        burst.GroupLane is null && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
         ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString && !_detached && !_serverConflict && _scopedUnresolved is null &&
         _saveError is null && _scopedQueue?.Blocked!=true && CurrentAcceptedRootProof(burst,pair.Origin.Identity,confirmed) is {} prefix &&
         ReferenceEquals(prefix.Inputs[0].Command,pair.Origin.Native.Command) && ReferenceEquals(prefix.Inputs[1],pair.Target) ? prefix:null;
+
+    // Materials A -> KP B may append distinct native KP notes while that
+    // exact destination visit still owns the complete actual FIFO prefix.
+    // A changed visit, peer checkpoint, overlapping root or retired reader
+    // cannot lend this admission to another field, source or editor.
+    private SqlNoteWriteBaseline? CrossNoteEstimateEditor(ScopedCellBurst burst,EditableEstimateRow row,string? field)
+    {
+        if(field!="note" || !burst.Running || burst.SupersededOwnRead is not null ||
+            burst.Accepted.Count>=SqlWriteQueueMode.MaxPendingCommands || MaterialKpNoteSeries(burst) is not {} pair)return null;
+        var last=burst.Accepted[^1];
+        if(pair.EstimateNoteVisit!=(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit) ||
+            !OrdinaryMixedRootLane(burst,pair.Origin.Identity,"estimate") || !ScopedCellBurstCurrent(burst) ||
+            (_scopedFeedCursor??burst.Cursor).IsSameCompletedCheckpoint(burst.Cursor)!=true ||
+            _scopedMaterialsCursor?.IsSameCompletedCheckpoint(burst.Cursor)!=true ||
+            !ReferenceEquals(_scopedMaterialsCursor,_materialsFeedBasis) ||
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(burst.Cursor)!=true ||
+            NavigableCellTab is not {Mode:"estimate",PreviousMode:"materials",Row:EditableEstimateRow previous} tab ||
+            !ReferenceEquals(tab.Burst,burst) || !ReferenceEquals(tab.Rows,EstimateGrid.ItemsSource) || !EstimateTablePanel.IsVisible ||
+            previous.Id!=last.Id || !ReferenceEquals(RowViewIndex.MountedPosition(previous.Id),previous) || !ContainsEstimateRow(previous) ||
+            last.Command.Intent.Changes is not [var before] || MixedRootNote("estimate",last.Id) is not {} opening ||
+            !opening.OriginalNote.Equals(before.Expected) || previous.Source.Note!=((string?)before.Expected.Value??"") ||
+            previous.Note!=((string?)before.Desired.Value??"") ||
+            CurrentJoinedNotePrefix(burst,pair) is null ||
+            row.IsVirtual || row.IsGroup || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
+            !ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row) || !ContainsEstimateRow(row) ||
+            !IndependentRootCandidate(burst,row.Id,field,"estimate") || MixedRootNote("estimate",row.Id) is not {} original ||
+            row.Source.Note!=((string?)original.OriginalNote.Value??""))return null;
+        return original;
+    }
 
     private ScopedCellInput[]? ExactJoinedNoteMoneyInputs(ScopedCellBurst burst)
     {
@@ -635,7 +679,7 @@ public partial class EstimateView
 
     private void WithdrawSkippedCrossNote(ScopedCellBurst burst,ScopedCellInput failed)
     {
-        if(KpMaterialNoteSeries(burst) is not null)
+        if(KpMaterialNoteSeries(burst) is not null || burst.Accepted.Count>2 && MaterialKpNoteSeries(burst) is not null)
         {
             // A confirmed isolated rollback may still let a disjoint queued
             // edit drain. Withdraw only an exact already rejected suffix,

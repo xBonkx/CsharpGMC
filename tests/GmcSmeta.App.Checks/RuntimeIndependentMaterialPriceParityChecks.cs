@@ -61,6 +61,9 @@ internal static class RuntimeIndependentMaterialPriceParityChecks
                 // Must enter the large map branch with an exact foreign key
                 // under the approved owner, duplicate IDs at different ordinals.
                 Compare(ids.Take(65).Append(ids[0]).Append(foreign).ToArray(),true);
+                foreach(var chunk in ids.Chunk(SqlPlainPositionRead.EstimatePaletteLargePacket))
+                    if(chunk.Length>SqlNoteWriteBaseline.MaxRefreshPositions)ComparePacket(chunk);
+                ComparePacket(ids.Take(SqlNoteWriteBaseline.MaxRefreshPositions).Append(foreign).ToArray());
                 var after=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
                 Need(after.Cursor.IsSameCompletedCheckpoint(checkpoint.Cursor)&&!after.HistoryLost&&Journal()==journal,"checkpoint/journal changed during read-only comparison");
                 Need(matched>0&&columns==16&&foreignRows==0,"nonempty exact native differential and foreign absence required");
@@ -77,12 +80,40 @@ internal static class RuntimeIndependentMaterialPriceParityChecks
                     columns=a.Columns.Length;matched+=a.Rows.Count;packets++;
                     oldReads+=a.Reads;newReads+=b.Reads;oldMs+=a.Milliseconds;newMs+=b.Milliseconds;
                 }
-                Image Read(long[] selection,bool optimized)
+                void ComparePacket(long[] selection)
+                {
+                    var packet=Read(selection,true,json:true);
+                    int offset=0,index=0;
+                    double referenceMs=0;
+                    foreach(var chunk in selection.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    {
+                        var reference=Read(chunk,chunk.Length>64);
+                        referenceMs+=reference.Milliseconds;
+                        Need(reference.Columns.SequenceEqual(packet.Columns),"packet column mismatch");
+                        foreach(var expected in reference.Rows)
+                        {
+                            Need(index<packet.Rows.Count,"packet lost eligible row");
+                            var actual=packet.Rows[index++];
+                            for(int j=0;j<expected.Length;j++)
+                                Need(Same(j==10 ? (int)expected[j]+offset : expected[j],actual[j]),"packet value mismatch");
+                            Need(selection[(int)actual[10]]!=foreign,"foreign price in packet");
+                        }
+                        offset+=chunk.Length;
+                    }
+                    Need(index==packet.Rows.Count,"extra packet rows");
+                    Console.WriteLine($"MATERIAL_PRICE_PACKET targets={selection.Length} eligible={index} reference_ms={referenceMs:F2} packet_ms={packet.Milliseconds:F2}");
+                }
+                Image Read(long[] selection,bool optimized,bool json=false)
                 {
                     var before=Reads();var sw=Stopwatch.StartNew();
                     using var cmd=new SqlCommand{Connection=conn,Transaction=tx,CommandTimeout=120};
                     var keys=selection.Select(id=>(ContractId:(long)Document,PositionId:id)).ToArray();
-                    cmd.CommandText=SqlPlainPositionRead.IndependentMaterialPriceReadSql(true,optimized)
+                    if(json)
+                    {
+                        cmd.CommandText=SqlPlainPositionRead.CompanyMaterialPricePacketSql();
+                        SqlPlainPositionRead.BindCompanyMaterialPricePacket(cmd,keys);
+                    }
+                    else cmd.CommandText=SqlPlainPositionRead.IndependentMaterialPriceReadSql(true,optimized)
                         .Replace("{{targets}}",SqlPlainPositionRead.BindTargets(cmd,keys,null),StringComparison.Ordinal)
                         .Replace("{{maskColumn}}","",StringComparison.Ordinal);
                     SqlPlainPositionRead.BindCompanyWorkOwner(cmd,owner);

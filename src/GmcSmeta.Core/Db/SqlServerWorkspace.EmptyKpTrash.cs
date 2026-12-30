@@ -91,12 +91,23 @@ public static partial class SqlServerWorkspace
             long document, long owner, CancellationToken token = default) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
+                using var checkpointTiming=StartupTrace.LiveMeasure("live_ui_kp_trash_capture_checkpoint");
                 var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed: displayed);
+                checkpointTiming?.Dispose();
                 var enabled = checkpoint.EnabledKinds;
-                if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
-                    !enabled.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind) ||
-                    !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
+                // Same ordered short-circuit proof; distinguish only the
+                // fixed rejection stage, never log actual IDs or SQL values.
+                static void RestoreRefused(string phase)
+                {
+                    StartupTrace.LiveMark(phase);
                     throw new SqlWriteDependencyException("Не подтверждён допуск восстановления КП.");
+                }
+                if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed))
+                    RestoreRefused("live_ui_kp_trash_capture_checkpoint_refused");
+                if (!enabled.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind))
+                    RestoreRefused("live_ui_kp_trash_capture_restore_kind_refused");
+                if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
+                    RestoreRefused("live_ui_kp_trash_capture_generated_slot_refused");
                 using var members = new SqlCommand("""
                     SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@id AND DATALENGTH(c.m2_mode)>0) THEN 3
                         WHEN EXISTS(SELECT 1 FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id
@@ -104,38 +115,82 @@ public static partial class SqlServerWorkspace
                         WHEN EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@id) THEN 1 ELSE 0 END;
                     """,conn,tx);
                 members.Parameters.Add("@id",SqlDbType.BigInt).Value=document;
+                using var shapeTiming=StartupTrace.LiveMeasure("live_ui_kp_trash_capture_shape_kind");
                 var shape=SqlInteger.RequireInt64(SqlReadCancellation.Scalar(members,ct));
+                shapeTiming?.Dispose();
                 var populated=shape>0;
                 var procurement=shape==2;
                 var legacyArea=shape==3;
                 if (!enabled.Contains(legacyArea ? LegacyAreaFixtureKind : procurement ? ProcurementFixtureKind : populated ? PopulatedFixtureKind : FixtureKind))
+                {
+                    StartupTrace.LiveMark(legacyArea?"live_ui_kp_trash_capture_legacy_area_kind_refused":
+                        procurement?"live_ui_kp_trash_capture_procurement_kind_refused":
+                        populated?"live_ui_kp_trash_capture_populated_kind_refused":"live_ui_kp_trash_capture_empty_kind_refused");
                     throw new SqlWriteDependencyException(legacyArea ?
                         "Перенос старого свёрнутого КП м² в корзину не включён в этой установке S-01." : procurement ?
                         "Перенос КП с закупками в корзину не включён в этой установке S-01." : populated ?
                         "Перенос заполненного КП в корзину не включён в этой установке S-01." : NotRegistered);
+                }
+                using var ordinaryDetails=StartupTrace.TraceOrdinaryKpTrashDetails(populated && !procurement && !legacyArea,forWrite:false);
                 return Capture(conn,tx,checkpoint.Cursor,document,owner,forWrite:false,ct,populated,procurement,legacyArea).Original;
             },token);
 
+        internal static bool UseOrdinaryPopulatedScopeBatch(bool populated, bool procurement, bool legacyArea, bool procurementReduction) =>
+            populated && !procurement && !legacyArea && !procurementReduction;
+
         private static (Original Original, Dictionary<string, object?> Dump) Capture(SqlConnection conn,
             SqlTransaction tx, SqlWriteFeedCursor cursor, long document, long owner, bool forWrite,
-            CancellationToken token, bool populated = false, bool procurement = false, bool legacyArea = false)
+            CancellationToken token, bool populated = false, bool procurement = false, bool legacyArea = false,
+            bool procurementReduction = false)
         {
-            RequireShape(conn, tx, document, owner, forWrite, present: true, token, populated);
-            SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, document);
-            var info = DescribeContractForDelete(conn, tx, document);
-            SqlServerTrash.RetiredTrashRows? tree = null;
-            if (legacyArea) RequireLegacyAreaActivationPrerequisites(conn,tx,token);
-            else if (procurement) RequireProcurementActivationPrerequisites(conn,tx,token);
-            else if (populated) RequirePopulatedActivationPrerequisites(conn,tx,token);
-            var dump = populated ? SqlServerTrash.CapturePopulatedKpPayload(conn,tx,document,owner,out tree,procurement,legacyArea) :
-                SqlServerTrash.CaptureEmptyKpPayload(conn, tx, document, owner);
-            if (tree is not null)
-                SqlKpCopyUndoSql.RequireTreeEdges(conn,tx,document,tree.Systems,tree.Positions,removed:false,token,
-                    procurement ? tree.Procurement : null);
-            token.ThrowIfCancellationRequested();
-            return (new(cursor, document, owner, info.Title, info.ObjectName, SqlServerTrash.EmptyKpPayloadDigest(dump))
-                { Sections=tree?.Systems.Length??0, Positions=tree?.Positions.Length??0,
-                  ProcurementCount=tree?.Procurement.Length??0,HasLegacyArea=legacyArea }, dump);
+            string Phase(string stage)=>"live_ui_kp_trash_"+(forWrite?"write_":"capture_")+stage;
+            var step="native_shape";
+            try
+            {
+                using(StartupTrace.LiveMeasure(Phase(step)))
+                    RequireShape(conn, tx, document, owner, forWrite, present: true, token, populated);
+                step="ks_dependency";
+                using(StartupTrace.LiveMeasure(Phase(step)))
+                    SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, document);
+                step="description";
+                using var descriptionTiming=StartupTrace.LiveMeasure(Phase(step));
+                var info = DescribeContractForDelete(conn, tx, document);
+                descriptionTiming?.Dispose();
+                SqlServerTrash.RetiredTrashRows? tree = null;
+                step="schema";
+                using(StartupTrace.LiveMeasure(Phase(step)))
+                {
+                    if (legacyArea) RequireLegacyAreaActivationPrerequisites(conn,tx,token);
+                    else if (procurement) RequireProcurementActivationPrerequisites(conn,tx,token);
+                    else if (populated) RequirePopulatedActivationPrerequisites(conn,tx,token);
+                }
+                step="payload";
+                Dictionary<string,object?> dump;
+                using(StartupTrace.LiveMeasure(Phase(step)))
+                    dump = populated ? SqlServerTrash.CapturePopulatedKpPayload(conn,tx,document,owner,out tree,procurement,legacyArea,
+                        batchOrdinaryDeletionScope:UseOrdinaryPopulatedScopeBatch(populated,procurement,legacyArea,procurementReduction),
+                        procurementReduction:procurementReduction) :
+                        SqlServerTrash.CaptureEmptyKpPayload(conn, tx, document, owner);
+                step="tree_edges";
+                if (tree is not null)
+                {
+                    using var treeTiming=StartupTrace.LiveMeasure(Phase(step));
+                    SqlKpCopyUndoSql.RequireTreeEdges(conn,tx,document,tree.Systems,tree.Positions,removed:false,token,
+                        procurement ? tree.Procurement : null,
+                        ordinaryPopulatedAreaCorrelation:UseOrdinaryPopulatedScopeBatch(populated,procurement,legacyArea,procurementReduction));
+                }
+                token.ThrowIfCancellationRequested();
+                step="digest";
+                using var digestTiming=StartupTrace.LiveMeasure(Phase(step));
+                return (new(cursor, document, owner, info.Title, info.ObjectName, SqlServerTrash.EmptyKpPayloadDigest(dump))
+                    { Sections=tree?.Systems.Length??0, Positions=tree?.Positions.Length??0,
+                      ProcurementCount=tree?.Procurement.Length??0,HasLegacyArea=legacyArea }, dump);
+            }
+            catch
+            {
+                StartupTrace.LiveMark(Phase(step)+"_refused");
+                throw;
+            }
         }
 
         // A permitted native cascade is safe only when this very same
@@ -421,8 +476,11 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Не подтверждён журнал ID корзины.");
             RequireRestoreAdapter(conn, tx);
 
+            bool ordinaryDetail=original.IsPopulated && !original.HasProcurement && !original.HasLegacyArea;
+            using var beforeDetails=StartupTrace.TraceOrdinaryKpTrashDetails(ordinaryDetail,forWrite:true);
             var before = Capture(conn, tx, original.Cursor, original.Id, original.ObjectId, forWrite: true, default,
                 original.IsPopulated, original.HasProcurement, original.HasLegacyArea);
+            beforeDetails?.Dispose();
             RequireUnchanged(before.Original);
             var payload = original.HasProcurement || original.HasLegacyArea ?
                 SqlServerTrash.MarkReviewedKpPayload(before.Dump,this,original.HasLegacyArea) : before.Dump;
@@ -431,8 +489,10 @@ public static partial class SqlServerWorkspace
                 original.Title, original.ObjectName, before.Dump);
             // The trash insert's triggers must not change the root or introduce
             // data that this deliberately no-cascade command cannot restore.
+            using var recaptureDetails=StartupTrace.TraceOrdinaryKpTrashDetails(ordinaryDetail,forWrite:true);
             RequireUnchanged(Capture(conn, tx, original.Cursor, original.Id, original.ObjectId,
                 forWrite: true, default, original.IsPopulated, original.HasProcurement,original.HasLegacyArea).Original);
+            recaptureDetails?.Dispose();
             if (original.IsPopulated)
             {
                 long[] Ids(string table) => ((List<Dictionary<string,object?>>)before.Dump[table]!).Select(row =>
@@ -442,7 +502,9 @@ public static partial class SqlServerWorkspace
                     SqlKpCopyUndoSql.RemoveOwnedProcurement(conn,tx,original.Id,Ids("systems"),Ids("positions"),Ids("procurement"));
                     var withoutProcurement=new Dictionary<string,object?>(before.Dump)
                     { ["procurement"]=new List<Dictionary<string,object?>>() };
-                    var reduced=Capture(conn,tx,original.Cursor,original.Id,original.ObjectId,forWrite:true,default,populated:true).Original;
+                    // The protected procurement move remains on its original transport,
+                    // including this reduced (no-procurement) recapture.
+                    var reduced=Capture(conn,tx,original.Cursor,original.Id,original.ObjectId,forWrite:true,default,populated:true,procurementReduction:true).Original;
                     if (reduced != (original with {ProcurementCount=0,Digest=SqlServerTrash.EmptyKpPayloadDigest(withoutProcurement)}))
                         throw new SqlWriteDependencyException("При удалении закупок изменились сохраняемые данные КП.");
                 }

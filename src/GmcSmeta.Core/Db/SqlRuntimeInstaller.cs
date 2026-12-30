@@ -73,8 +73,7 @@ internal static class SqlRuntimeInstaller
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
             throw new InvalidOperationException("Exact deployment and epoch required.");
         target.RequireIdentity(conn, tx); RequireIdle(conn, tx); RequirePristine(conn, tx);
-        SqlWriteScopeLocks.Acquire(conn, tx,
-            new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
+        SqlWriteScopeLocks.AcquireAdministrativeProtocol(conn,tx,target);
         var tables = new List<(int Id, string Name)>();
         using (var command = new SqlCommand("SELECT TOP(513) object_id,name FROM sys.tables " +
             "WHERE is_ms_shipped=0 AND schema_id=SCHEMA_ID(N'dbo') ORDER BY object_id;", conn, tx))

@@ -256,7 +256,7 @@ public sealed class SqlMaterialMarkupHistoryBoundaryTests
         var fast = publish.IndexOf("tryOwnMarkup() is { } ownMarkup",StringComparison.Ordinal);
         Assert.True(fast>=0 && fast < publish.IndexOf("var basis = ReadScopedFinancialBasis(",StringComparison.Ordinal));
         var parent = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedDiscount.cs"));
-        Assert.Contains("probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? requiredDisplayed",parent);
+        Assert.Contains("probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork || checkGroupLabel ? requiredDisplayed",parent);
         Assert.Contains("ownMarkup.TryReadOwnMaterialMarkupPublicationGraph",parent);
         Assert.Contains("ReadMaterialHistoryOperands(conn,tx,materialMarkup!,includeQuantity:true,token:token)",history);
         Assert.Contains("MatchesMaterialMarkupTerminalOperands(expected,rows)",history);

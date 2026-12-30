@@ -43,7 +43,8 @@ internal static class MigrationFingerprint
     }
 
     internal static Dictionary<string,Digest> Read(SqlConnection connection,IReadOnlyList<Table> originals,bool allowAgreementExtension=false,SqlTransaction? transaction=null,
-        IReadOnlySet<string>? allowedAddedTables=null,IReadOnlyDictionary<string,string>? canonicalStorage=null)
+        IReadOnlySet<string>? allowedAddedTables=null,IReadOnlyDictionary<string,string>? canonicalStorage=null,
+        Func<string,string,Column,int?>? canonicalLegacy=null)
     {
         var actual=Describe(connection,transaction).ToDictionary(t=>t.Key,StringComparer.Ordinal);
         if(!allowAgreementExtension && allowedAddedTables is null && actual.Count!=originals.Count)
@@ -57,7 +58,12 @@ internal static class MigrationFingerprint
         {
             Column Canonical(Column c)
             {
-                if(canonicalStorage is null||!canonicalStorage.TryGetValue(table.Key+"."+Id(c.Name),out var type))return c;
+                var key=table.Key+"."+Id(c.Name);
+                if(canonicalStorage is null||!canonicalStorage.TryGetValue(key,out var type))return c;
+                // The runtime installer supplies its exact reviewed native
+                // legacy column rule; no duplicate/general nullable map here.
+                if(c.KeyOrdinal==0 && canonicalLegacy?.Invoke(key,type,c) is int length)
+                    return c with {Nullable=false,MaxLength=length};
                 return type switch
                 {
                     "int" when c is { Type:"int",MaxLength:4,Precision:10,Scale:0 } or { Type:"bigint",MaxLength:8,Precision:19,Scale:0 }

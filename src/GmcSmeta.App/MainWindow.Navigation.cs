@@ -249,7 +249,7 @@ public partial class MainWindow
 
     private void WorkspaceNavigationKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Handled || _startupClosed) return;
+        if (e.Handled || _startupClosed || RefuseReverseCopyOnlyKeyboard(e)) return;
         if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control)
         {
             RunNavigationAction("Найти везде", OpenGlobalSearch);
@@ -381,7 +381,7 @@ public partial class MainWindow
     // synchronous post-write reload path, and never publish an obsolete result.
     private async void RefreshWorkspaceNavigation()
     {
-        if (_emptyKpTrashBusy) return;
+        if (_emptyKpTrashBusy) { ShowKpTrashBusyOnRefresh(); return; }
         if (_emptyKpTrashPending is not null) { await RecoverEmptyKpTrashAsync(); return; }
         if (HasKpApplicationToSettle) { await RecoverKpApplicationAsync(); return; }
         if (HasLegalTransferToSettle) { await RecoverOwnedLegalTransferAsync(); return; }

@@ -10,8 +10,8 @@ public sealed class SharedEstimateInteractionSourceTests
     {
         var source = AppResourceSource.ReadSource(file);
         var route = source[source.IndexOf(" void " + method + "(", StringComparison.Ordinal)..];
-        Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid, e,", route);
-        Assert.Contains("visit == " + visit, route);
+        Assert.Matches(@"GridEditInteraction\.FinishRowAfterCellEdit\(grid,\s*e,", route);
+        Assert.Matches(@"visit\s*==\s*"+visit, route);
         Assert.Contains(special, route);
     }
 

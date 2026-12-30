@@ -23,8 +23,11 @@ public sealed class SummaryViewSourceTests
     public void SummaryCacheReopenSettlesEditorBeforeReadbackWithoutReplayingWrites()
     {
         var summary = SummarySource("EstimateView.CostSummary.cs");
-        Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded,", summary);
-        Assert.Contains("visit == _summaryFeedVisit && ReferenceEquals(grid, SummaryGrid)", summary);
+        var end=summary.IndexOf("try { EndSummaryCellEdit(sender,e,endingEditor,exactOrigin); }",StringComparison.Ordinal);
+        var finishAfter=summary.IndexOf("GridEditInteraction.FinishRowAfterCellEdit(grid,e,DispatcherPriority.Loaded,",StringComparison.Ordinal);
+        Assert.True(end>=0 && finishAfter>end);
+        Assert.Contains("visit==_summaryFeedVisit && ReferenceEquals(source,grid.ItemsSource)",summary[end..finishAfter]);
+        Assert.Contains("visit==_summaryFeedVisit && ReferenceEquals(grid,SummaryGrid)",summary[finishAfter..]);
         var interaction = SummarySource("GridEditInteraction.cs");
         var finish = interaction[interaction.IndexOf("internal static void FinishRowAfterCellEdit(", StringComparison.Ordinal)..
             interaction.IndexOf("internal static bool FinishIdleRowEdit(", StringComparison.Ordinal)];
@@ -92,8 +95,11 @@ public sealed class SummaryViewSourceTests
         Assert.True(guard >= 0 && verify > guard && prepare > verify && submit > prepare && legacy > submit);
         Assert.Contains("e.Cancel = true;", ending[verify..prepare]);
         Assert.Contains("CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text)", ending);
-        Assert.Contains("literal is null ? input==displayed : NumberText.SamePlainLiteral(literal,input)",
-            SummarySource("EstimateView.PricePreview.cs"));
+        var unchanged=SummarySource("EstimateView.PricePreview.cs");
+        Assert.Contains("literal is null ? input==displayed : literal.Length==0 ? string.IsNullOrWhiteSpace(input)",unchanged);
+        Assert.Contains("NumberText.FormulaText(literal) is {} formula && NumberText.Parse(literal) is not null",unchanged);
+        Assert.Contains("NumberText.Parse(input) is not null && string.Equals(formula,NumberText.FormulaText(input),StringComparison.Ordinal)",unchanged);
+        Assert.Contains(": NumberText.SamePlainLiteral(literal,input)",unchanged);
     }
 
     [Fact]
@@ -297,7 +303,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("ClearEdit(draft);ResolvedNativeEditor(raw);",resolve);
         Assert.Contains("!ReferenceEquals(draft,exactOrigin) || !draft.IsComplexGroup",resolve);
         Assert.Contains("!ReferenceEquals(terminal.Document,_estimate) || !ReferenceEquals(terminal.Cursor,draft.Owner)",resolve);
-        Assert.Contains("PreserveComplexCostDraft(draft.MemberIds,field,raw,draft.RecoveryLabel,draft.RecoveredDraft,",resolve);
+        Assert.Contains("PreserveComplexCostDraft(draft.MemberIds,column==\"markup\"?\"markup\":field,raw,draft.RecoveryLabel,draft.RecoveredDraft,",resolve);
         Assert.DoesNotContain("SubmitScoped",resolve);
         Assert.DoesNotContain("row.MemberIds",resolve);
         Assert.Contains("e.Cancel=!ResolveUnsubmittedSummaryGroup()",ending);
@@ -325,7 +331,8 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);", replace);
         Assert.Contains("if (!HasGridEdit(grid)) return true;", replace);
         Assert.Contains("if (!orderOnly) _summaryDeferredRows = built;", replace);
-        Assert.Contains("if (!orderOnly && !patch.ApplyPresentation(ContinuePresentation)) return;", replace);
+        Assert.Contains("var presentationOk=orderOnly || patch.ApplyPresentation(ContinuePresentation,patch.Structural?null:Changed);",replace);
+        Assert.Contains("if(!presentationOk)return;",replace);
         Assert.Contains("ReferenceEquals(grid.ItemsSource, expectedSource);", replace);
         var clear = replace.IndexOf("if (!ClearBeforeStructure() || !patch.ApplyStructure", StringComparison.Ordinal);
         var patch = replace.IndexOf("patch.ApplyStructure(source, ContinueStructure)", StringComparison.Ordinal);
@@ -339,7 +346,7 @@ public sealed class SummaryViewSourceTests
         Assert.True(candidates >= 0 && current > candidates && fenced > current);
         Assert.Contains("grid.UnselectAllCells();", replace);
         Assert.Contains("grid.CurrentCell = default;", replace);
-        var guard = replace.IndexOf("if (!ContinueStructure()) return;", replace.IndexOf("if (!orderOnly && !patch.ApplyPresentation", StringComparison.Ordinal), StringComparison.Ordinal);
+        var guard = replace.IndexOf("if (!ContinueStructure()) return;", replace.IndexOf("if(!presentationOk)return;", StringComparison.Ordinal), StringComparison.Ordinal);
         Assert.True(guard >= 0 && guard < clear);
         Assert.Contains("if (HasGridEdit(grid)) return;", replace);
         Assert.Contains("() => IsCurrent() && !HasGridEdit(grid)", replace);
@@ -567,7 +574,9 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("ReferenceEquals(template, grid.Template)",scroll);
         Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)",scroll);
         Assert.Contains("!ReferenceEquals(scroll, FindScrollViewer(grid))",scroll);
-        Assert.Contains("GridSelectionScope.IsCurrentRow(grid, anchor.Item)",scroll);
+        Assert.Contains("currentAnchor is { } current && GridSelectionScope.IsCurrentRow(grid, current.Item) ? current :",scroll);
+        Assert.Contains("topAnchor is { } top && GridSelectionScope.IsCurrentRow(grid, top.Item) ? top :",scroll);
+        Assert.Equal(2, scroll.Split("GridSelectionScope.IsCurrentRow(", StringSplitOptions.None).Length - 1);
         Assert.Contains("VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel",scroll);
         Assert.Contains("ReferenceEquals(row.Item, anchor.Item)",scroll);
         Assert.Contains("SummaryViewportAnchor.Offset(scroll.VerticalOffset, y, anchor.Y",scroll);

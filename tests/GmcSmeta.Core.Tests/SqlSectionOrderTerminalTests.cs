@@ -55,7 +55,7 @@ public sealed class SqlSectionOrderTerminalTests
         Assert.Contains("RequireReparentMembership(conn,tx,parent.Target.Id)",core[terminal..]);
         var executor = Source("SqlWriteExecutor.cs");
         var dispatch = executor.IndexOf("sectionOrder.ApplyAndRecordOwned(conn, tx, intent)", StringComparison.Ordinal);
-        Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal));
+        Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("receipt = adapter.Apply(", StringComparison.Ordinal));
         // The extra signed-act permission belongs only to label/order readers.
         Assert.Contains("SqlSectionOrderOriginal.RenameOrderIdentitySql", Source("SqlSectionRenameCommand.cs"));
         Assert.Contains("SqlSectionOrderOriginal.OwnedIdentitySql", Source("SqlPositionOrderCommand.cs"));
@@ -83,7 +83,7 @@ public sealed class SqlSectionOrderTerminalTests
         Assert.Contains("src.system_id,src.parent_id,src.qty,src.out_of_kp",allocations);
         var executor=Source("SqlWriteExecutor.cs");
         var dispatch=executor.IndexOf("positionOrder.ApplyAndRecordOwned(conn, tx, intent)",StringComparison.Ordinal);
-        Assert.True(dispatch>=0 && dispatch<executor.IndexOf("var receipt = adapter.Apply(",StringComparison.Ordinal));
+        Assert.True(dispatch>=0 && dispatch<executor.IndexOf("receipt = adapter.Apply(",StringComparison.Ordinal));
     }
 
     [Fact]

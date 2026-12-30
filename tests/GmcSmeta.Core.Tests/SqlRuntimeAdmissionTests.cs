@@ -318,7 +318,8 @@ public sealed class SqlRuntimeAdmissionTests
         Assert.True(selector > 0 && selector < entry.IndexOf("TryParseOwnedLaunch(args", StringComparison.Ordinal));
         var runtimeStart = entry[entry.IndexOf("private static int RunRuntimeApplication", StringComparison.Ordinal)..];
         Assert.Contains(".ReadForRuntimeAsync(", runtimeStart);
-        Assert.Contains("return RunApplication(lease);", runtimeStart);
+        Assert.Contains("return RunApplication(lease, officeLaunchArgs, officeInvocationArgs);",runtimeStart);
+        Assert.Contains("else app = new App(lease, officeLaunchArgs, officeInvocationArgs);",runtimeStart);
         Assert.DoesNotContain("ConfigureOwnedProcess", runtimeStart);
         Assert.DoesNotContain("RunApplication();", runtimeStart);
         var admission = Source("GmcSmeta.Core/Db/SqlWorkspaceStartupAdmission.cs");

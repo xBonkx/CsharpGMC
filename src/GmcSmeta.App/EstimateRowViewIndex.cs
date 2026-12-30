@@ -354,11 +354,11 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     // always gets a new model; previously published lists are never mutated.
     // Only an exact separately proven deferred-price owner may retain one
     // pending presentation across its predecessor's authoritative snapshot.
-    internal sealed record RetainedPriceOverlay(EditableEstimateRow Row,EstimateRow Next,PendingCellDisplay.Edit Edit);
+    internal sealed record RetainedPriceOverlay(EditableEstimateRow Row,EstimateRow Next,PendingCellDisplay.Edit Edit,string Field="price");
 
     internal static List<EditableEstimateRow> Reconcile(
         List<EditableEstimateRow> previous, IReadOnlyList<EstimateRow> sources, bool allowReuse,
-        Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null,RetainedPriceOverlay? retainedPrice=null)
+        Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null,IReadOnlyDictionary<int,RetainedPriceOverlay>? retainedPrice=null)
     {
         if (!allowReuse || previous.Count != sources.Count)
             return sources.Select(source => new EditableEstimateRow(source,ordinarySale?.Invoke(source))).ToList();
@@ -366,8 +366,9 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         List<EditableEstimateRow>? next = null;
         for (var i = 0; i < sources.Count; i++)
         {
-            var price=retainedPrice is {} exact&&ReferenceEquals(exact.Row,previous[i])&&ReferenceEquals(exact.Next,sources[i])?exact.Edit:null;
-            if (previous[i].TryReuseAuthoritative(sources[i],ordinarySale?.Invoke(sources[i]),price)) continue;
+            var exact=retainedPrice?.GetValueOrDefault(i);
+            if(exact is not null&&(!ReferenceEquals(exact.Row,previous[i])||!ReferenceEquals(exact.Next,sources[i])))exact=null;
+            if (previous[i].TryReuseAuthoritative(sources[i],ordinarySale?.Invoke(sources[i]),exact?.Edit,exact?.Field??"price")) continue;
             next ??= new List<EditableEstimateRow>(previous);
             next[i] = new EditableEstimateRow(sources[i],ordinarySale?.Invoke(sources[i]));
         }

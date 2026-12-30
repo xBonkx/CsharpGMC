@@ -43,6 +43,75 @@ public sealed class KsMutationAccessSourceTests
     }
 
     [Fact]
+    public void SameNumberMainSiblingsKeepExactOwnerAndMalformedSiblingFences()
+    {
+        var predicate=SqlActChargeOriginal.DocumentOwnerEligibility;
+        Assert.DoesNotContain("AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))",predicate);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 WHERE d.kind COLLATE Latin1_General_100_BIN2=N'main'",predicate);
+        Assert.Contains("d.object_id=c.object_id",predicate);
+        Assert.Contains("d.base_contract_id IS NULL AND d.stage_of IS NULL AND d.stage_rest=0",predicate);
+        Assert.Contains("DATALENGTH(LTRIM(RTRIM(d.number)))=DATALENGTH(LTRIM(RTRIM(COALESCE(b.number,c.number))))",predicate);
+        Assert.Contains("LTRIM(RTRIM(d.number)) COLLATE Latin1_General_100_BIN2=",predicate);
+        Assert.Contains("d.company_id=g.company_id OR (d.company_id IS NULL AND g.company_id IS NULL)",predicate);
+        Assert.Contains("ml.document_id=d.id AND ml.agreement_id<>g.id",predicate);
+        Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id)",predicate);
+        Assert.Contains("d.id NOT IN(c.id,b.id)",SqlActChargeOriginal.OrdinaryInitialLinkedOwner);
+        Assert.Contains("d.id<>c.id",SqlActChargeOriginal.OrdinaryInitialOnlyOwner);
+    }
+
+    [Fact]
+    public void NumberedSupplementNeedsItsExactBlankMainInTheSameCompleteAgreement()
+    {
+        SqlServerKsContractScope.Document main=new(1,7,"main","","first",null,"",22m,"");
+        var other=main with {Id=2};
+        var dop=main with {Id=3,Kind="dop",Number="3",BaseContractId=1};
+        var legal=new SqlServerKsContractScope.Scope(3,"",
+            SqlServerKsContractScope.ResolveDocuments(3,[main,other,dop]),[]) { LegalAgreementId=4 };
+        KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{1,4},{2,4},{3,4}});
+        SqlActChargeOriginal.RequireBlankMainLegalOwner(legal,3,4);
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(legal,
+            new Dictionary<long,long>{{1,5},{2,4},{3,4}}));
+        void Reject(params SqlServerKsContractScope.Document[] docs) =>
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(
+                legal with {Documents=docs},3,4));
+        Reject(other,dop);
+        Reject(main,main,dop);
+        Reject(main with {ObjectId=8},dop);
+        Reject(main with {Number=" "},dop);
+        Reject(main,dop with {BaseContractId=null});
+        Reject(main,dop with {Number=""});
+    }
+
+    [Fact]
+    public void BlankMainKeepsHistoricalGroupingAndRequiresOneCompleteLegalOwner()
+    {
+        var sql=SqlActChargeOriginal.KsDocumentOwnerEligibility;
+        Assert.Contains("DATALENGTH(c.number)=0",sql);
+        Assert.Contains("DATALENGTH(d.number)=0",sql);
+        Assert.Contains("DATALENGTH(b.number)=0",sql);
+        Assert.DoesNotContain("DATALENGTH(b.number)=0",SqlActChargeOriginal.DocumentOwnerEligibility);
+        Assert.Contains("LTRIM(RTRIM(d.number)) COLLATE Latin1_General_100_BIN2=",sql);
+        Assert.Contains("c.company_id=g.company_id",sql);
+        Assert.DoesNotContain("DATALENGTH(c.number)=0",SqlActChargeOriginal.DocumentOwnerEligibility);
+        var documents=new SqlServerKsContractScope.Document[] {
+            new(9,7,"main","","first",null,"dns",20m,""),
+            new(10,7,"main","","second",null,"dns",20m,"")};
+        var legal=new SqlServerKsContractScope.Scope(9,"",SqlServerKsContractScope.ResolveDocuments(9,documents),[]) { LegalAgreementId=4 };
+        Assert.Equal(2,legal.Documents.Count);
+        KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{9,4},{10,4}});
+        SqlActChargeOriginal.RequireBlankMainLegalOwner(legal,9,4);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal with { AgreementNumber="legal-card-number" },9,4));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal,9,5));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal with { Documents=[documents[0] with {Number=" "},documents[1]] },9,4));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(legal with { Documents=[documents[0] with {Number=null!},documents[1]] },9,4));
+        var chargeSource=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
+        Assert.Contains("AND a.signed=@signed",chargeSource);
+        Assert.Contains("""cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned""",chargeSource);
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{9,4},{10,5}}));
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{9,4},{10,4},{11,4}}));
+    }
+
+    [Fact]
     public void OrdinaryCreationProtectedIdentityCannotUseAnotherActOrOperation()
     {
         const string nonce = "11223344556677889900aabbccddeeff";
@@ -161,7 +230,7 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("SqlActChargeOriginal.RequireSpecialForm(form",lifecycle);
         Assert.Contains("scope.Storage is null || !protectedIdentity",lifecycle);
         Assert.Contains("ProjectCreationStorage",lifecycle);
-        Assert.Contains("SqlActChargeOriginal.DocumentOwnerEligibility",lifecycle);
+        Assert.Contains("SqlActChargeOriginal.KsDocumentOwnerEligibility",lifecycle);
         Assert.Contains("@unstaged",lifecycle);
         var owner=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",owner);
@@ -282,9 +351,11 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("if(forms.Count!=0) digest=SqlActSignatureCommand.Digest",lifecycle);
         var executor=Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core");
         var dispatch=executor.IndexOf("SqlActLifecycleCommand { IsCreation: true } actCreation",StringComparison.Ordinal);
-        var terminal=executor.IndexOf("actCreation.ApplyAndRecordCreation(conn, tx, intent)",StringComparison.Ordinal);
-        var fallback=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
-        Assert.True(dispatch>=0 && terminal>dispatch && fallback>terminal);
+        var terminal=executor.IndexOf("return (SqlWriteJournalResult.Recorded(actCreation.ApplyAndRecordCreation(conn, tx, intent)), false);",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var fallbackJournal=executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && terminal>dispatch && fallback>terminal && fallbackJournal>fallback);
+        Assert.Contains("return ApplyCore(conn,tx,intent,recordReceipt:true);", lifecycle[lifecycle.IndexOf("internal SqlWriteReceipt ApplyAndRecordCreation",StringComparison.Ordinal)..lifecycle.IndexOf("internal SqlWriteReceipt ApplyAndRecordDeletion",StringComparison.Ordinal)]);
         Assert.Contains("if(!IsCreation) throw new InvalidOperationException",lifecycle);
         var receiptId=lifecycle.IndexOf("internal long ReadReceiptCreatedId",StringComparison.Ordinal);
         var confirmedId=lifecycle.IndexOf("internal Task<long> ReadConfirmedCreatedIdAsync",StringComparison.Ordinal);

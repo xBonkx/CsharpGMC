@@ -5,6 +5,13 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class AgreementCardTests
 {
+    [Fact]
+    public void CardFilterUsesCalendarDateWithoutInternalKey()
+    {
+        Assert.Equal("Договор № 29-01 от 29.01.2025",
+            WorkspaceSearchPolicy.AgreementFilterTitle(9, "29-01", "2025-01-29 00:00:00"));
+    }
+
     private static SqlServerKsRequisites.Values Print() =>
         new(12, "Договор", "Заказчик", "Стройка", "Организация", "Директор", "Иванов",
             "", "", "", "", "Монтаж", "27.11.2026", "");

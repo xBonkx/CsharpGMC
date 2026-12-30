@@ -9,7 +9,7 @@ public partial class EstimateView
     // real-row rules. Never silently filter a mixed selection into a write.
     private bool IsRealCommandRow(EditableEstimateRow row) =>
         !row.IsVirtual && !row.IsAreaSummary && row.Source.SystemId > 0 &&
-        (row.IsSystem || row.Id > 0) && _rows.Contains(row);
+        (row.IsSystem || row.Id > 0) && ContainsEstimateRow(row);
 
     // Area-summary roots are actual persisted positions. Only insertion anchors and
     // reorder commands may opt in; editing/deletion/clipboard guards stay strict.
@@ -18,14 +18,14 @@ public partial class EstimateView
         row.Source.ParentPositionId is null && row.Id > 0 && row.Source.SystemId > 0;
 
     private bool IsAreaStructuralAnchor(EditableEstimateRow row) =>
-        IsAreaStructuralRoot(row) && _rows.Contains(row);
+        IsAreaStructuralRoot(row) && ContainsEstimateRow(row);
 
     private bool IsRealCommandSelection(IReadOnlyList<EditableEstimateRow> rows, bool allowAreaSummary = false)
     {
         if (rows.Count == 0 || rows.Any(row => row.IsVirtual || (row.IsAreaSummary && (!allowAreaSummary || !IsAreaStructuralRoot(row))) ||
             row.Source.SystemId <= 0 || (!row.IsSystem && row.Id <= 0))) return false;
         // A 2500-row selection should not perform 2500 full-list scans.
-        if (rows.Count <= 32) return rows.All(_rows.Contains);
+        if (rows.Count <= 32) return rows.All(ContainsEstimateRow);
         var current = _rows.ToHashSet(ReferenceEqualityComparer.Instance);
         return rows.All(current.Contains);
     }

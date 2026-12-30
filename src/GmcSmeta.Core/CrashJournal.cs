@@ -5,7 +5,14 @@ using System.Text.Json;
 
 namespace GmcSmeta.Core;
 
-public enum CrashOrigin { Dispatcher, AppDomain, UnobservedTask }
+public enum CrashOrigin
+{
+    Dispatcher, AppDomain, UnobservedTask,
+    Ks2ReadLegacy, Ks2ReadOwner, Ks2ReadActList, Ks2ReadTotals, Ks2ReadSheet,
+    Ks2ReadSignature, Ks2ReadCharges, Ks2ReadQuantities, Ks2ReadFullRest,
+    Ks2ReadProperties, Ks2ReadAdjustment, Ks2ReadExtras, Ks2ReadCreation,
+    Ks2ReadReceipt, Ks2PrepareInput, Ks2PrepareRows, Ks2Publish
+}
 public sealed record CrashJournalReceipt(Guid CorrelationId, bool Saved, string? FilePath);
 
 /// <summary>Local crash evidence, never exception messages, SQL, Data or document values.</summary>
@@ -25,7 +32,7 @@ public sealed class CrashJournal
         DirectoryPath = directory ?? DefaultDirectory;
     }
 
-    // Called at the fatal boundary: diagnostics must not mask the original exception.
+    // Fatal and unexpected handled-read boundaries: never mask the original exception.
     public CrashJournalReceipt Record(CrashOrigin origin, Exception error, bool terminating)
     {
         var id = Guid.NewGuid();

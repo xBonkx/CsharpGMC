@@ -17,7 +17,7 @@ public sealed class SqlStageAllocationBatchBudgetTests
         var db = Path.Combine(root!.FullName, "src/GmcSmeta.Core/Db");
         var cmd = File.ReadAllText(Path.Combine(db, "SqlStageAllocationCommand.cs"));
         var executor = File.ReadAllText(Path.Combine(db, "SqlWriteExecutor.cs"));
-        Assert.Contains("allocation.ApplyAndRecord(conn, tx, intent)", executor[..executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal)]);
+        Assert.Contains("allocation.ApplyAndRecord(conn, tx, intent)", executor[..executor.IndexOf("receipt = adapter.Apply(", StringComparison.Ordinal)]);
         Assert.Contains("request, operation, owner, prune, preserveClearMembership: preserveClearMembership", cmd);
         var apply = cmd[cmd.IndexOf("var moneyPlans = SqlServerStages.ApplyScopedAllocations", StringComparison.Ordinal)..];
         Assert.Contains("afterFinalWrite: recordReceipt", apply[..apply.IndexOf("var after = Read(", StringComparison.Ordinal)]);

@@ -287,7 +287,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("out document, out rules, token", summary);
         Assert.Contains("_scopedSummaryTotalsRules = owned?.Rules;", summary);
         var source = Read("EstimateView.CostTotals.cs");
-        int candidate = source.IndexOf("var firstSummary =", StringComparison.Ordinal);
+        int candidate = source.IndexOf("var firstTotalsVisit=",StringComparison.Ordinal);
         int start = source.IndexOf("_totalsLoading = true;", candidate < 0 ? 0 : candidate, StringComparison.Ordinal);
         Assert.True(candidate >= 0 && start > candidate);
         var cache = source[candidate..start];
@@ -297,8 +297,12 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("_summarySalePreviewOwner is null", cache);
         Assert.Contains("ReferenceEquals(summaryPublished, _summaryFeedBasis)", cache);
         Assert.Contains("ReferenceEquals(amounts.Data, cachedSummary)", cache);
-        Assert.Contains("ReferenceEquals(displayed, _scopedSummaryOwner)", cache);
-        int read = source.IndexOf("published, firstSummary, expense,", start, StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(displayed, _scopedSummaryOwner)",cache);
+        Assert.Contains("(firstTotalsVisit || retiredCompanyId is not null)",cache);
+        Assert.Contains("if(!firstTotalsVisit && summarySource?.CoversRetiredTotals(nonce,displayed!,observedHistory,published)!=true)",cache);
+        Assert.Contains("summarySource=null;",cache);
+        Assert.Contains("priorTotals is null && priorOriginal is null && _totalsPublishedRead is null && _totalsFeedOwner is null",cache);
+        int read = source.IndexOf("published, summarySource, expense,",start,StringComparison.Ordinal);
         int fence = source.IndexOf("!ScopedContextCurrent()", read < 0 ? 0 : read, StringComparison.Ordinal);
         int publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected, pendingDisplay, opening is null ? null : HeldOpening);", StringComparison.Ordinal);
         Assert.True(read > start && fence > read && publish > fence);
@@ -317,7 +321,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
         Assert.Contains("await ReadTotalsWithOpeningAsync(read, offer.Task, view, ColdOwner, displayed, version, token)", source[read..publish]);
         Assert.Contains("bool HeldOpening() => opening is null || ReferenceEquals(opening, _totalsOpening)", source[read..publish]);
-        Assert.Contains("displayed, token, observedHistory, published, firstSummary, expense,", source[read..publish]);
+        Assert.Contains("displayed, token, observedHistory, published, summarySource, expense,",source[read..publish]);
         Assert.Contains("visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved)", source);
         Assert.DoesNotContain("_totalsFeedObserved = null", source);
         Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published, expense,ordinaryHint)", source);

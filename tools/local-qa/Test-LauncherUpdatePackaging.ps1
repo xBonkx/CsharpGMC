@@ -25,11 +25,15 @@ try {
     Put '.gitignore' "bin/`nobj/`n"
     Put 'tools/launcher/GmcSmeta.Launcher/Program.cs' "class Launcher { }`n"
     Put 'src/GmcSmeta.Core/StartupTrace.cs' "class Trace { }`n"
+    Put 'src/GmcSmeta.Core/StartupTrace.LiveInput.cs' "class LiveTrace { }`n"
     Put 'src/GmcSmeta.App/Assets/app.ico' 'synthetic icon bytes'
     & git -C $fixtureRoot add .
     if ($LASTEXITCODE -ne 0) { throw 'Fixture git add failed.' }
     $initial = Fingerprint
     Check ($initial -match '^[0-9a-f]{64}$' -and $initial -eq (Fingerprint)) 'deterministic fingerprint'
+    $bound = & $hashTool -RepositoryRoot $fixtureRoot -OfficeBindingSha256 ('a' * 64)
+    $other = & $hashTool -RepositoryRoot $fixtureRoot -OfficeBindingSha256 ('b' * 64)
+    Check ($bound -ne $initial -and $bound -ne $other) 'changed approved binding changes launcher fingerprint'
     Put 'RELEASE_VERSION' 'v99.0.0'
     Check ($initial -eq (Fingerprint)) 'application version does not force launcher download'
     Put 'tools/launcher/GmcSmeta.Launcher/Program.cs' "class Launcher { }`r`n"
@@ -45,6 +49,9 @@ try {
     Put 'src/GmcSmeta.Core/StartupTrace.cs' 'changed linked trace'
     Check ($initial -ne (Fingerprint)) 'linked source is included'
     Put 'src/GmcSmeta.Core/StartupTrace.cs' "class Trace { }`n"
+    Put 'src/GmcSmeta.Core/StartupTrace.LiveInput.cs' 'changed linked live trace'
+    Check ($initial -ne (Fingerprint)) 'linked live trace is included'
+    Put 'src/GmcSmeta.Core/StartupTrace.LiveInput.cs' "class LiveTrace { }`n"
     Put 'src/GmcSmeta.App/Assets/app.ico' 'changed synthetic icon'
     Check ($initial -ne (Fingerprint)) 'linked icon is included'
     $assets = Join-Path $fixtureRoot 'assets'

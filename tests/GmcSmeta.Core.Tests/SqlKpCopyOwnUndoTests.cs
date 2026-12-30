@@ -105,6 +105,7 @@ public sealed class SqlKpCopyOwnUndoTests
         var owner=forward.Intent.ClientSessionId;
         var operation=Guid.NewGuid();
         var undo=forward.CreateUndo(owner,ack,operation,encoded,78);
+        Assert.Equal(SqlWriteReceiptStore.LookupSql,SqlWriteReceiptStore.LookupSqlForExactCopy(undo,undo.Intent));
         Assert.Throws<SqlWriteDependencyException>(()=>forward.CreateUndo(owner,ack,operation,encoded,77));
         Assert.Throws<SqlWriteDependencyException>(()=>forward.CreateUndo(owner,ack,operation,encoded,79));
         Assert.Equal(78L,undo.Intent.Changes.Single().Target.Id);

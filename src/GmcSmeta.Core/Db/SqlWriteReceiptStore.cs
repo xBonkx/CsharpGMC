@@ -38,29 +38,49 @@ public static class SqlWriteReceiptStore
         return result;
     }
 
-    internal static string LookupSql => RequireOperationLock +
+    private const string LookupProjection = RequireOperationLock +
         "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt) AS receipt_length," +
         // Retain the native length for strict validation, but never transfer an oversized LOB.
         "CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @maxReceiptBytes THEN receipt END AS receipt_payload," +
         // Only a bounded digest crosses the connection, and only for an existing row.
         "DATALENGTH(notification) AS notification_length," +
         "CASE WHEN DATALENGTH(notification) BETWEEN 1 AND @maxReceiptBytes " +
-        "THEN HASHBYTES('SHA2_256',notification) END AS notification_hash " +
+        "THEN HASHBYTES('SHA2_256',notification) END AS notification_hash ";
+
+    internal static string LookupSql => LookupProjection +
         "FROM dbo.gmc_write_operations WHERE operation_id=@operation; ";
+
+    // An ordinary forward KP copy uses Serializable for its native business
+    // graph. Its prior terminal lookup is already under the exact exclusive
+    // operation and shared protocol locks. A missing GUID must not hold a
+    // journal index gap while acquisition of an unrelated business lock waits.
+    // READCOMMITTEDLOCK is only this SELECT, never the business transaction.
+    // Immutable terminal rows, unique PK, exact lock and decoder stay intact.
+    internal static string LookupSqlForExactCopy(SqlKpCopyCommand copy, SqlWriteIntent intent)
+    {
+        ArgumentNullException.ThrowIfNull(copy);
+        if (!copy.OwnsIntent(intent)) throw new ArgumentException("Exact KP copy journal intent required.", nameof(intent));
+        return copy.IsOrdinaryIndependentReceiptCopy ? LookupProjection +
+            "FROM dbo.gmc_write_operations WITH (READCOMMITTEDLOCK) WHERE operation_id=@operation; " : LookupSql;
+    }
 
     internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent, SqlKpCopyCommand? kpCopy = null)
     {
         Validate(command.Connection!, command.Transaction!, intent, kpCopy);
-        BindLookup(command, intent);
+        if (kpCopy is null) BindLookup(command, intent);
+        else BindLookupCore(command, intent, LookupSqlForExactCopy(kpCopy, intent));
     }
 
     // Same exact binding used by the standalone and combined lookup.
     // Keep @resourceN exclusively for ordered scope keys.
-    internal static void BindLookup(SqlCommand command, SqlWriteIntent intent)
+    internal static void BindLookup(SqlCommand command, SqlWriteIntent intent) =>
+        BindLookupCore(command, intent, LookupSql);
+
+    private static void BindLookupCore(SqlCommand command, SqlWriteIntent intent, string lookupSql)
     {
         AddOperationParameters(command, intent);
         command.Parameters.Add("@maxReceiptBytes", SqlDbType.Int).Value = SqlWriteReceiptCodec.MaxPayloadBytes;
-        command.CommandText += LookupSql;
+        command.CommandText += lookupSql;
     }
 
     internal static SqlWriteJournalResult ReadLookup(System.Data.Common.DbDataReader reader, SqlWriteIntent intent,

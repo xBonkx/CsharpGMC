@@ -9,13 +9,16 @@ public sealed class EstimateLinkedNumericEditorSourceTests
     {
         var formula = Read("EstimateView.Formulas.cs");
         Assert.Contains("var financial = EstimateFormulaFinancialBasis(ids,field);", formula);
-        Assert.Contains("TryGetFormulaEditorOriginal(ids[i], field, financial, out var original)", formula);
+        Assert.Contains("TryGetFormulaEditorOriginal(ids[i], field, financial, out var original,groupFifo)", formula);
         Assert.Contains("!ReferenceEquals(pinned.Financial, EstimateFormulaFinancialBasis(", formula);
         Assert.Contains("!original.SameOwner(current)", formula);
+        Assert.Contains("!TryGetFormulaEditorOriginal(pinned.Ids[i], field, pinned.Financial, out var current,pinned.GroupFifo)",formula);
         var graph = Read("EstimateView.FinancialGraph.cs");
         Assert.Contains("NeedsFinancialEditorGraph(ids,field) ? FinancialForEditor(ids,field)", graph);
         Assert.Contains("SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, id, field", graph);
-        Assert.Contains("SqlScopedNumericCell.DisplayEvidence(native, formula)", graph);
+        Assert.Contains("original = new(basis, native, formula);", graph);
+        Assert.Contains("ScopedFormulaOriginal(object Owner, SqlWriteValue Value, SqlWriteValue Formula)",formula);
+        Assert.Contains("internal string InputText => SqlScopedNumericCell.DisplayEvidence(Value, Formula);",formula);
     }
 
     [Fact]
@@ -48,7 +51,10 @@ public sealed class EstimateLinkedNumericEditorSourceTests
         Assert.DoesNotContain("ScopedEstimateReady", handoff);
         Assert.DoesNotContain("CanEditFinancialCell", handoff);
         Assert.Contains("ReferenceEquals(row.GroupMemberIds,displayedMembers)", handoff);
-        Assert.Contains("_rows.Contains(row) && ids.Count == 1 && row.Id == ids[0]", handoff);
+        Assert.Contains("ContainsEstimateRow(row) && ids.Count == 1 && row.Id == ids[0]", handoff);
+        Assert.Contains("return (uint)index<(uint)_rows.Count && ReferenceEquals(_rows[index],row) || _rows.Contains(row);",Read("EstimateView.CrossTabNotes.cs"));
+        Assert.Contains("OwnsDeferredFinancialDrain(deferred)&&",route);
+        Assert.Contains("DeferredWriterVisitCurrent(drain.Origin.Burst,visit)",route);
         Assert.Contains("FinancialBasisCurrent(basis, cursor)", handoff);
         Assert.Contains("visit == _scopedEstimateVisit", route);
         Assert.Contains("await Task.Run", route);

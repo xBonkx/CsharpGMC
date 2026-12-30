@@ -466,7 +466,7 @@ public sealed class SqlStageForgetTests
         Assert.Contains("VerifyStageForgetExternal(conn,tx,proof)",command);
         Assert.DoesNotContain("SqlWriteReceiptStore.Record(",command);
         var executor=File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
-        var apply=executor.IndexOf("var receipt = adapter.Apply",StringComparison.Ordinal);
+        var apply=executor.IndexOf("receipt = adapter.Apply",StringComparison.Ordinal);
         var journal=executor.IndexOf("SqlWriteReceiptStore.Record(",apply,StringComparison.Ordinal);
         var terminal=executor.IndexOf("trashForget.VerifyTerminalForget(conn, tx, default, forWrite: true);",journal,StringComparison.Ordinal);
         Assert.True(apply>=0&&journal>apply&&terminal>journal);

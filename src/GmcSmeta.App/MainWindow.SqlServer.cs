@@ -703,7 +703,8 @@ public partial class MainWindow
     }
 
     private void OpenScopedEstimate(DocRow restored, string connection, string nonce,
-        int? focusPosition = null, bool showStages = false, bool showActs = false, bool rebuildTree = false)
+        int? focusPosition = null, bool showStages = false, bool showActs = false, bool rebuildTree = false,
+        ContractActsWorkspace.OwnedDraftTarget? draftAct=null)
     {
         if (_serverConn is null || ScopedShellNonce != nonce || _sqlConnectionString != connection ||
             _startupClosed) return;
@@ -724,7 +725,7 @@ public partial class MainWindow
         var linkedOpening=restored is {Kind:"kp",StageOf:int full,StageRest:false,Locked:false} &&
             _estimateCache.TryGetValue(full,out var parentPage)?parentPage.CaptureLinkedMoneySource(connection,nonce,cursor,navigation:true):null;
         _pendingEstimateFocus = focusPosition;
-        _pendingEstimateActs = showActs;
+        _pendingEstimateActs = showActs && draftAct is null;
         ActivateDocumentsWorkspace();
         EstimateView page;
         if (cached is not null && cached.ScopedNonce == nonce && cached.ScopedCursor is { } cachedCursor &&
@@ -741,12 +742,88 @@ public partial class MainWindow
             page = new EstimateView(_serverConn, restored, connection, nonce, cursor,linkedOpening);
             CacheEstimate(restored.Id, page);
         }
+        if(draftAct is not null)page.RequestOwnedContractAct(draftAct);
         ShowPage(page);
         _selectedObject = null;
         _openDocumentId = restored.Id;
         SynchronizeNavigation(restored, rebuildTree);
         CompleteEstimateOpen(restored, page, loading: true);
         if (showStages) page.RequestInlineStages();
+    }
+
+    private static bool OwnedKs2DraftDocument(DocRow? document,int id,int objectId,long agreement) =>
+        document is {Kind:"main" or "dop",IsStage:false,StageRest:false,IsKpArchived:false,LegalIdentity:{ActiveCard:true}} &&
+        document.Id==id && document.ObjectId==objectId && document.LegalIdentity.AgreementId==agreement &&
+        document.LegalIdentity.CompanyId==document.CompanyId;
+
+    private static bool OwnedKs2DraftMember(AllContractActsWindow.OwnedReadOnlyActTarget target,SqlServerKsContractScope.Scope scope) =>
+        target.FromTree && target.ReportLines is null && !target.Act.Signed && target.Act.Id>0 && target.AgreementId>0 &&
+        target.Act.ContractId!=target.OverviewDocumentId && scope.SelectedDocumentId==target.OverviewDocumentId &&
+        scope.LegalAgreementId==target.AgreementId && scope.Documents.Any(d=>d.Id==target.OverviewDocumentId) &&
+        scope.Documents.Any(d=>d.Id==target.Act.ContractId) &&
+        scope.Acts.SingleOrDefault(a=>a.Id==target.Act.Id && a.ContractId==target.Act.ContractId) is {Signed:false} actual &&
+        actual.Number==target.Act.Number && actual.Date==target.Act.Date && actual.PeriodFrom==target.Act.PeriodFrom &&
+        actual.PeriodTo==target.Act.PeriodTo;
+
+    // A direct tree draft in another appendix navigates to its actual owner.
+    // Use the ordinary document navigation and editor, not an editable clone
+    // embedded under the other document's current write/session context.
+    internal bool TryNavigateToOwnedKs2Draft(AllContractActsWindow.OwnedReadOnlyActTarget target,
+        SqlWriteFeedCursor readFloor,Func<bool> sourceCurrent)
+    {
+        if(!target.FromTree || target.ReportLines is not null || target.Act.Signed || target.Act.Id<=0 ||
+            target.Act.ContractId is <=0 or >int.MaxValue || target.Act.ContractId==target.OverviewDocumentId ||
+            !readFloor.IsCompletedContinuationOf(target.Cursor) || !sourceCurrent() || _startupClosed || !_ready ||
+            _openDocumentId!=target.OverviewDocumentId || PageHost.Content is not EstimateView source ||
+            _docs.SingleOrDefault(d=>d.Id==target.OverviewDocumentId) is not {} host ||
+            target.Nonce!=ScopedShellNonce || target.Connection!=_sqlConnectionString ||
+            !source.CanOpenOwnedFiles(target.Connection,target.Nonce) || !OwnedKs2DraftDocument(host,host.Id,host.ObjectId,target.AgreementId))return false;
+        var navigation=_estimateOpenGeneration;var dataGeneration=_navigationDataGeneration;var sourceCursor=source.ScopedCursor;
+        if(ScopedShellCursor is not {IsPartial:false} shellFloor)return false;
+        var destination=checked((int)target.Act.ContractId);
+        bool Current()=>!_startupClosed && _ready && navigation==_estimateOpenGeneration && dataGeneration==_navigationDataGeneration &&
+            ReferenceEquals(PageHost.Content,source) && _openDocumentId==host.Id && target.Nonce==ScopedShellNonce &&
+            target.Connection==_sqlConnectionString && ReferenceEquals(sourceCursor,source.ScopedCursor) && sourceCurrent() &&
+            source.CanOpenOwnedFiles(target.Connection,target.Nonce);
+        async Task OpenAsync()
+        {
+            bool publishing=false;
+            try
+            {
+                var floor=SqlFeedSnapshot.RequireRecoveryBasis(readFloor,shellFloor);
+                var fresh=await SqlFeedSnapshot.RunOwnedSchema32Async(target.Connection,target.Nonce,(conn,tx,ct)=>
+                {
+                    var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,floor);
+                    // The existing lightweight legal membership read detects
+                    // deleted/moved/signed acts without recalculating KS sums.
+                    var scope=SqlServerKsContractScope.Read(conn,host.Id,32,ct,tx,requireOverview:true,membershipOnly:true);
+                    if(!OwnedKs2DraftMember(target,scope))throw new SqlWriteDependencyException("Выбранная КС-2 изменилась. Обновите список актов.");
+                    return Workspace.ReadScopedObjectNavigation(conn,tx,host.ObjectId,destination,cursor,ct);
+                },default);
+                if(!Current())return;
+                if(fresh.Object.Id!=host.ObjectId || fresh.Object.Archived ||
+                    !fresh.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
+                    !fresh.Documents.Any(d=>OwnedKs2DraftDocument(d,host.Id,host.ObjectId,target.AgreementId)) ||
+                    fresh.Documents.SingleOrDefault(d=>OwnedKs2DraftDocument(d,destination,host.ObjectId,target.AgreementId)) is not {} owner)
+                    throw new SqlWriteDependencyException("Приложение выбранной КС-2 больше не принадлежит этому договору.");
+                if(!CanLeaveScopedEstimate())return;
+                if(_estimateCache.TryGetValue(destination,out var cached) && !cached.CanTransferDocument)
+                    throw new SqlWriteDependencyException("Приложение содержит незавершённые локальные операции.");
+                RetainScopedShellBinding();
+                publishing=true;
+                PublishScopedObjectRows(fresh);
+                OpenScopedEstimate(owner,target.Connection,target.Nonce,showActs:true,rebuildTree:true,
+                    draftAct:new(destination,target.AgreementId,target.Act.Id,fresh.Cursor));
+            }
+            catch(Exception ex)
+            {
+                if(Current() || publishing && (ReferenceEquals(PageHost.Content,source) && _openDocumentId==host.Id && sourceCurrent() ||
+                    _openDocumentId==destination && target.Nonce==ScopedShellNonce && target.Connection==_sqlConnectionString))
+                { LogError(ex); StatusText.Text="Не удалось открыть приложение КС-2: "+ex.Message; }
+            }
+        }
+        _=OpenAsync();
+        return true;
     }
 
     /// <summary>

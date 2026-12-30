@@ -1,9 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(S01OfficeRelease)' == 'true'">net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Match the desktop runtime already shipped by App and Launcher; keep the standalone CLI unchanged. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" Condition="'$(S01OfficeRelease)' == 'true'" />
     <ProjectReference Include="../../../src/GmcSmeta.Core/GmcSmeta.Core.csproj" />
     <Compile Include="../../sql-migrations/GmcSmeta.SchemaRehearsal/MigrationFingerprint.cs" Link="MigrationFingerprint.cs" />
   </ItemGroup>

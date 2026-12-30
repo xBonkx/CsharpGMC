@@ -274,7 +274,11 @@ public partial class EstimateView
             _estimate is {Locked:false} joinedEstimate && EstimateEditorPolicy.CellAllowed(field,row.IsVirtual,row.IsSystem,row.IsSub,row.IsGroup,row.IsAreaSummary,
                 false,joinedEstimate.SmrMode=="pos",joinedEstimate.BasisAllowed,_serverConflict,0))
             TryContinueJoinedNoteReadback(row,row.Id,field,"estimate");
-        if (_refreshing && (row.IsGroup || _scopedCellBurst?.GroupLane is {Mode:"estimate"}))
+        // The existing group FIFO also adopts one physical leaf of a
+        // different expanded Same group after an exact own pair receipt.
+        if (_refreshing && (row.IsGroup || _scopedCellBurst?.GroupLane is {Mode:"estimate"} ||
+            row.DisplayIndentLevel==1 && _doc.CompanyId is null &&
+            _scopedCellBurst is {PurchasePair:not null,GroupLane:null} && field is ("qty" or "price" or "purchase_price")))
             TryContinueEstimateGroupFifoReadback(row,field);
         if (_refreshing && _scopedCellBurst is {FinancialRootBasis:not null} && (FinancialRootEditorReady(row,field,out _) ||
             field=="note" && FinancialRootNoteEditorReady(row,out _,out _) ||
@@ -291,7 +295,7 @@ public partial class EstimateView
             TryContinueScopedInputReadback("estimate",row.Id);
         // Only a new real editor may interrupt its own read-only ACK snapshot. Never
         // do this in CanExecute or formula/text getters (they also run during layout).
-        if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null, FinancialRootBasis:null } burst &&
+        if (_refreshing && !DeferredFinancialPending && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null, FinancialRootBasis:null } burst &&
             (!burst.Accepted.Any(input=>input.Id==row.Id) || field is "name" or "unit" &&
                 _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(burst,mixed,row.Id,"estimate") ||
                 ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") || ConfirmedMixedNoteEditor(burst,row.Id,field,"estimate")) && _estimate is {Locked:false} &&
@@ -315,7 +319,7 @@ public partial class EstimateView
     {
         if (_scopedReadNonce is not null) return CanEditScopedCell(row, field,groupFifo);
         if (!ActiveEstimateWriter() || _visibleEstimateMode != "estimate" ||
-            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row)) ||
+            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : ContainsEstimateRow(row)) ||
             _cellSaveQueue.Blocked || _saveError is not null)
             return false;
         if (!EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
@@ -479,6 +483,8 @@ public partial class EstimateView
                 }
                 return;
             }
+            if(TryDiscardReturnedTerminalNote(e))return;
+            if(TryDiscardUntouchedReturnedParentQuantity(e,endingBox))return;
             if (TryRestoreCancelledScopedIdentityDraft(e)) return;
             if (TryRestoreCancelledAddressedPurchaseDraft(e)) return;
             _scopedAreaEdit = null;

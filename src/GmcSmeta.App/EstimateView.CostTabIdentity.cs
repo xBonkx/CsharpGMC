@@ -347,6 +347,22 @@ public partial class EstimateView
         // expectations, including extra_json, the opposite text field, roles
         // and owner. Preserve every one, substituting only our own after value.
         var position=command.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.Position).ToArray();
+        if(text.IsLinkedRetainedCatalogText)
+        {
+            if(!text.MatchesLinkedRetainedCatalogIntent(original)||!text.MatchesLinkedRetainedCatalogArtifact(receipt))return false;
+            position=position.Where(e=>e.Target.Field is not ("estimate_linked_retained_catalog" or "estimate_linked_retained_pair")).ToArray();
+        }
+        else if(text.IsLinkedExistingKeyText)
+        {
+            if(!text.MatchesLinkedExistingKeyIntent(original)||!text.MatchesLinkedExistingKeyArtifact(receipt))return false;
+            position=position.Where(e=>e.Target.Field is not ("estimate_linked_existing_old_catalog" or "estimate_linked_existing_new_catalog" or "estimate_linked_existing_pair")).ToArray();
+        }
+        else if(text.IsLinkedNewKeyText)
+        {
+            if(!text.MatchesLinkedNewKeyIntent(original,receipt)||!text.MatchesLinkedNewKeyArtifact(receipt))return false;
+            position=position.Where(e=>e.Target.Field is not ("estimate_linked_new_key_old_catalog" or "estimate_linked_new_key_name" or
+                "estimate_linked_new_key_pair" or "estimate_linked_new_key_absent" or "estimate_linked_new_key_created_catalog")).ToArray();
+        }
         if(position.Any(e=>e.Target.Id!=target.Id)) return false;
         var expected=position.ToDictionary(e=>e.Target.Field,e=>e.Expected,StringComparer.Ordinal);
         var terminal=new (string Field,SqlWriteValue Value)[]

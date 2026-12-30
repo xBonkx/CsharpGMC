@@ -14,6 +14,8 @@ public partial class MainWindow
 {
     private readonly Guid _emptyKpTrashSession = Guid.NewGuid();
     private bool _emptyKpTrashBusy, _emptyKpTrashCloseGuard;
+    // UI-only current phase. Never used as write, owner or recovery authority.
+    private string? _kpTrashProgress;
     private PendingEmptyKpTrash? _emptyKpTrashPending;
 
     private sealed record ForwardTrash(ISqlWriteAdapter Adapter, SqlWriteIntent Intent, SqlWriteFeedCursor Cursor,
@@ -21,7 +23,7 @@ public partial class MainWindow
         Func<SqlConnection, SqlTransaction, Guid, SqlWriteExecutionResult, SqlWriteFeedCursor, CancellationToken, long> ReadConfirmedEntry, long? RetainedMain = null,decimal? ContractTotal=null, int Sections = 0, int Positions = 0, int ProcurementCount = 0, bool HasLegacyArea = false);
 
     private sealed record PendingEmptyKpTrash(string Connection, string Nonce, object Server, ForwardTrash Command,
-        long Visit, long Generation, object? Page, NavigationMode Mode,
+        long Visit, long Generation, object? Page, NavigationMode Mode, Guid Session,
         SqlWriteExecutionResult? Confirmed = null);
 
     internal static string KpTrashCaption(bool hasContents) =>
@@ -36,6 +38,8 @@ public partial class MainWindow
         if(_startupClosed)return "Окно закрывается.";
         if(_emptyKpTrashPending is not null)return "Сначала сверьте предыдущий перенос в корзину через F5; запись не будет повторена.";
         if(_emptyKpTrashBusy)return "Уже выполняется проверка или перенос КП в корзину.";
+        if(HasKpCopyToSettle && !CanJoinClosedOrdinaryShellCopy(doc))
+            return "Дождитесь завершения копирования КП; независимый перенос этого объекта не подтверждён.";
         if(!SqlRuntimeAdmission.Active || !TrashCommand.ClientCanPrepare)return "Перенос КП в корзину не допущен в этой установке S-01.";
         if(ScopedShellNonce is null || _serverConn is null || _sqlConnectionString is null)
             return "Перенос КП в корзину требует активного подключения S-01.";
@@ -49,10 +53,62 @@ public partial class MainWindow
         return CanStartDocumentMutation(doc)?null:"Завершите текущую правку и сверьте запись; затем повторите перенос КП.";
     }
 
-    private void ReportKpTrashLocalRefusal(string reason)
+    private void ShowKpTrashNotice(string message,bool busy=false,bool readingOrWriting=false)
+    {
+        if(_closedOrdinaryTrashPair is {} pair)
+        {
+            pair.FirstNotice=message;pair.FirstBusy=busy;
+            RenderTrashPairNotice(pair);
+            return;
+        }
+        ShowKpTrashNoticeCore(message,busy,readingOrWriting);
+    }
+
+    private void ShowKpTrashNoticeCore(string message,bool busy=false,bool readingOrWriting=false)
+    {
+        if(_startupClosed)return;
+        _kpTrashProgress=busy?message:null;
+        StatusText.Text=message; // diagnostics-only collapsed shell status
+        KpTrashNoticeText.Text=message;
+        KpTrashNoticeProgress.Visibility=readingOrWriting?Visibility.Visible:Visibility.Collapsed;
+        KpTrashNoticeDismiss.Visibility=busy?Visibility.Collapsed:Visibility.Visible;
+        KpTrashNotice.Visibility=Visibility.Visible;
+    }
+
+    private void DismissKpTrashNotice_Click(object sender,RoutedEventArgs e)
+    {
+        if(!_emptyKpTrashBusy && _kpTrashProgress is null)KpTrashNotice.Visibility=Visibility.Collapsed;
+    }
+
+    private void ShowKpTrashBusyOnRefresh(bool closing=false)
+    {
+        if(_kpTrashProgress is not {} current || _startupClosed)return; // paired DOP unchanged
+        StartupTrace.LiveMark(closing?"live_ui_kp_trash_close_busy":"live_ui_kp_trash_refresh_busy");
+        StatusText.Text=current;
+        KpTrashNoticeText.Text=current;
+        KpTrashNotice.Visibility=Visibility.Visible;
+    }
+
+    // A confirmed readback may settle without publishing to a changed shell.
+    // Never leave that old shell's unfinished notice spinning, never overwrite
+    // a terminal notice, and never change pending receipt/owner authority here.
+    private void ClearUnsettledKpTrashNotice()
+    {
+        if(_kpTrashProgress is null)return;
+        _kpTrashProgress=null;
+        if(_startupClosed)return;
+        StartupTrace.LiveMark("live_ui_kp_trash_progress_cleared");
+        KpTrashNoticeProgress.Visibility=Visibility.Collapsed;
+        KpTrashNoticeDismiss.Visibility=Visibility.Visible;
+        KpTrashNotice.Visibility=Visibility.Collapsed;
+    }
+
+    private void ReportKpTrashLocalRefusal(string reason,bool ownsProgress=false)
     {
         StartupTrace.LiveMark("live_ui_kp_trash_local_refused");
-        if(!_startupClosed)StatusText.Text=reason;
+        // A second stale click must not overwrite an admitted operation's UI.
+        if(!ownsProgress && _kpTrashProgress is not null){StartupTrace.LiveMark("live_ui_kp_trash_busy_click_refused");return;}
+        ShowKpTrashNotice(reason);
     }
 
     // All KP menus offer the same command immediately. The exact native capture
@@ -61,7 +117,16 @@ public partial class MainWindow
         Func<bool> current, Func<bool>? ownsMenu = null)
     {
         var item = ContextMenuIcons.Create(KpTrashCaption(hasContents), "Trash", true, danger: true);
-        item.ToolTip = "Проверить и перенести КП в корзину с возможностью восстановления.";
+        void LocalAvailability()
+        {
+            var refusal=KpTrashLocalRefusal(doc);
+            item.IsEnabled=refusal is null;
+            item.ToolTip=refusal??"Проверить и перенести КП в корзину с возможностью восстановления.";
+            ToolTipService.SetShowOnDisabled(item,true);
+            if(refusal is not null)StartupTrace.LiveMark("live_ui_kp_trash_menu_local_unavailable");
+        }
+        LocalAvailability(); // no SQL or prepared write in menu construction
+        menu.Opened+=(_,_)=>LocalAvailability();
         menu.Items.Add(item);
         var page=PageHost.Content;var server=_serverConn;var connection=_sqlConnectionString;
         var nonce=ScopedShellNonce;var shown=ScopedShellCursor;var visit=_estimateOpenGeneration;
@@ -84,6 +149,7 @@ public partial class MainWindow
                     return;
                 }
             }
+            StartupTrace.LiveMark("live_ui_kp_trash_target_refused");
             ReportKpTrashLocalRefusal(KpTrashLocalRefusal(doc)??"Документ или открытый список изменились. Откройте меню снова.");
         };
     }
@@ -159,6 +225,11 @@ public partial class MainWindow
             var review = new EmptyTrashMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command, dop);
             if (probe.IsCancellationRequested || !ReferenceEquals(item.Tag, probe) || !menuCurrent() ||
                 !CanOffer() || !review.Current(this, doc)) return;
+            if(!dop && HasKpCopyToSettle && command.Adapter is not TrashCommand {Kind:TrashCommand.PopulatedFixtureKind})
+            {
+                item.ToolTip="Независимый перенос этого КП не подтверждён.";
+                return;
+            }
             item.Tag = review;
             if (!dop) item.Header = KpTrashCaption(command.Sections > 0);
             item.ToolTip = null;
@@ -178,9 +249,13 @@ public partial class MainWindow
         }
     }
 
-    private bool EmptyKpTrashAffects(int documentId) => _emptyKpTrashPending is { } pending &&
-        pending.Command.Adapter is not SqlServerWorkspace.SqlEmptyObjectTrashCommand && pending.Command.Id == documentId && pending.Nonce == ScopedShellNonce &&
-        pending.Connection == _sqlConnectionString;
+    private bool EmptyKpTrashAffects(int documentId) =>
+        TrashPendingAffects(_emptyKpTrashPending,documentId) || TrashPendingAffects(_closedOrdinaryTrashPair?.Pending,documentId) || TrashPendingAffects(_pairedTrashRecovery,documentId);
+
+    private bool TrashPendingAffects(PendingEmptyKpTrash? pending,int documentId) => pending is not null &&
+        pending.Command.Adapter is not SqlServerWorkspace.SqlEmptyObjectTrashCommand &&
+        pending.Nonce==ScopedShellNonce && pending.Connection==_sqlConnectionString &&
+        pending.Command.Id==documentId;
 
     internal Task RunOwnedEmptyDopTrashAsync(DocRow doc, MenuItem? item = null) => RunReviewedEmptyTrashAsync(doc, dop: true, item);
 
@@ -213,6 +288,15 @@ public partial class MainWindow
             "КП", command.ReadConfirmedEntry, Sections: basis.Sections, Positions: basis.Positions, ProcurementCount: basis.ProcurementCount, HasLegacyArea: basis.HasLegacyArea);
     }
 
+    private bool CanKeepIndependentEstimateForKpTrash(DocRow target) =>
+        IsKpTrashCandidate(target) && PageHost.Content is EstimateView owner &&
+        _openDocumentId is int open && open != target.Id &&
+        _docs.FirstOrDefault(row => row.Id == open) is { } current &&
+        IsKpTrashCandidate(current) && current.ObjectId != target.ObjectId &&
+        owner.MatchesDocumentIdentity(current) && IsCurrentEstimatePage(open, current.ObjectId, owner) &&
+        owner.ScopedNonce == ScopedShellNonce && owner.CanKeepMountedDuringIndependentKpTrash &&
+        owner.CanStartIndependentShellReceipt;
+
     private async Task RunOwnedEmptyTrashAsync(DocRow doc, bool dop, EmptyTrashMenuReview? review = null)
     {
         if (!(dop ? CanOfferOwnedEmptyDopTrash(doc) : CanOfferOwnedEmptyKpTrash(doc)) ||
@@ -236,8 +320,11 @@ public partial class MainWindow
                 ScopedShellCursor?.IsCompletedContinuationOf(shown)!=true || !DocumentLocallyCurrent(doc) ||
                 CurrentMode!=expectedMode || dop && !EmptyDopParentSettled(doc))
                 return "Документ или открытый список изменились. Откройте меню снова.";
-            if(!CanStartDocumentMutation(doc) || !CanLeaveScopedEstimate())
+            if(!CanStartDocumentMutation(doc) ||
+                (!CanLeaveScopedEstimate() && (dop || !CanKeepIndependentEstimateForKpTrash(doc))))
                 return "Завершите текущую правку и сверьте запись; затем повторите перенос.";
+            if(!dop && HasKpCopyToSettle && !CanJoinClosedOrdinaryShellCopy(doc))
+                return "Дождитесь завершения копирования КП; независимый перенос этого объекта не подтверждён.";
             if(ArchiveSharesBusyShell() || _kpArchiveBusy || _kpArchivePending is not null ||
                 _objectArchiveBusy || _objectArchivePending is not null || HasKpApplicationToSettle || _objectCardTransitionPending ||
                 HasLegalTransferToSettle)
@@ -246,24 +333,38 @@ public partial class MainWindow
         }
         bool Current()=>CurrentRefusal() is null;
         bool disabled = false;
+        IDisposable? restricted = null;
+        ClosedOrdinaryShellTrash? first=null;
         _emptyKpTrashBusy = true;
         InstallEmptyKpTrashCloseGuard();
         try
         {
             if(CurrentRefusal() is {} reason)
             {
-                if(!dop)ReportKpTrashLocalRefusal(reason);
+                if(!dop)ReportKpTrashLocalRefusal(reason,ownsProgress:true);
                 return;
+            }
+            if(!dop)
+            {
+                StartupTrace.LiveMark("live_ui_kp_trash_capture_begin");
+                ShowKpTrashNotice("Проверяем КП и возможность восстановления из корзины…",busy:true,readingOrWriting:true);
             }
             ForwardTrash command;
             using(dop?null:StartupTrace.LiveMeasure("live_ui_kp_trash_capture"))
                 command=review?.Command??await CaptureEmptyTrashAsync(connection,nonce,shown,doc,dop);
             bool ReviewCurrent() => Current() && (review is null || review.Current(this, doc)) &&
+                (CanLeaveScopedEstimate() || !dop && command.Adapter is TrashCommand {Kind:TrashCommand.PopulatedFixtureKind} &&
+                    CanKeepIndependentEstimateForKpTrash(doc)) &&
                 command.Cursor.IsCompletedContinuationOf(ScopedShellCursor);
             if (!ReviewCurrent())
             {
-                if(!dop)ReportKpTrashLocalRefusal("Документ изменился во время проверки. Откройте меню снова.");
+                if(!dop){StartupTrace.LiveMark("live_ui_kp_trash_capture_owner_refused");ReportKpTrashLocalRefusal("Документ изменился во время проверки. Откройте меню снова.",ownsProgress:true);}
                 return;
+            }
+            if(!dop)
+            {
+                StartupTrace.LiveMark("live_ui_kp_trash_capture_complete");
+                ShowKpTrashNotice("КП проверено. Подтвердите перенос в корзину.",busy:true);
             }
             var populated = command.Sections > 0;
             var targetCaption = populated ? command.Caption : $"пустое {command.Caption}";
@@ -278,55 +379,101 @@ public partial class MainWindow
             if (command.ProcurementCount > 0) contents.Add($"записи закупок: {command.ProcurementCount}");
             if (command.HasLegacyArea) contents.Add("свёртка м² и исходные строки");
             if (populated) question += "\n\n" + string.Join("\n", contents.Select(line => "• " + line));
-            var confirmed = dop || populated ? WorkspaceDeletionDialog.Confirm(this, title, question) :
-                MessageBox.Show(this, question, title, MessageBoxButton.YesNo, MessageBoxImage.Question,
-                    MessageBoxResult.No) == MessageBoxResult.Yes;
+            bool confirmed;
+            using(dop?null:StartupTrace.LiveMeasure("live_ui_kp_trash_confirmation"))
+                confirmed = dop || populated ? WorkspaceDeletionDialog.Confirm(this, title, question) :
+                    MessageBox.Show(this, question, title, MessageBoxButton.YesNo, MessageBoxImage.Question,
+                        MessageBoxResult.No) == MessageBoxResult.Yes;
+            if(!dop && !confirmed)
+            {
+                StartupTrace.LiveMark("live_ui_kp_trash_confirmation_cancel");
+                ShowKpTrashNotice("Перенос КП отменён. Ничего не изменилось.");
+            }
             if (!confirmed) return;
+            if(!dop)StartupTrace.LiveMark("live_ui_kp_trash_confirmation_accepted");
             if(populated && !ReviewCurrent())
                 throw new SqlWriteDependencyException("Документ изменился после подтверждения. Откройте меню снова.");
+            using var detailsTiming=!dop && populated?StartupTrace.LiveMeasure("live_ui_kp_trash_confirmation_details"):null;
             if(populated && new ConfirmDeleteDialog(
                     WorkspaceDeletePresentation.TargetLabel(command.Title, command.Id), contents, "документ")
-                { Owner = this }.ShowDialog() != true) return;
+                { Owner = this }.ShowDialog() != true)
+            {
+                if(!dop)
+                {
+                    StartupTrace.LiveMark("live_ui_kp_trash_confirmation_details_cancel");
+                    ShowKpTrashNotice("Перенос КП отменён. Ничего не изменилось.");
+                }
+                return;
+            }
+            detailsTiming?.Dispose();
+            if(!dop && populated)StartupTrace.LiveMark("live_ui_kp_trash_confirmation_details_accepted");
             if (!ReviewCurrent()) throw new SqlWriteDependencyException("Документ изменился. Откройте команду снова.");
+            if(!dop)ShowKpTrashNotice("Подготавливаем перенос КП в корзину…",busy:true,readingOrWriting:true);
+            using var prepareTiming=dop?null:StartupTrace.LiveMeasure("live_ui_kp_trash_prepare");
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command.Adapter);
+            prepareTiming?.Dispose();
             CancelNavigationRefresh();
             if (!RootLayout.IsEnabled || !ReviewCurrent())
                 throw new SqlWriteDependencyException("Документ изменился после подтверждения. Обновите список.");
-            disabled = true;
-            RootLayout.IsEnabled = false;
+            first=!dop?PrepareReverseFirstTrash(doc,command,prepared,connection,nonce,server):null;
+            if(first is not null)restricted=EnterReverseCopyOnlyLayout(first);
+            else
+            {
+                disabled = true;
+                RootLayout.IsEnabled = false;
+            }
             if (!ReviewCurrent())
                 throw new SqlWriteDependencyException("Контекст документа изменился перед записью.");
 
             await SubmitForwardTrashAsync(connection,nonce,server,command,prepared,ReviewCurrent,
-                () => { if (_openDocumentId==doc.Id) ShowEmptyPage(); });
+                () => { if (_openDocumentId==doc.Id) ShowEmptyPage(); },first);
         }
         catch (Exception ex)
         {
-            if(!dop && _emptyKpTrashPending is null)StartupTrace.LiveMark("live_ui_kp_trash_refused");
-            ReportEmptyKpTrashFailure(ex);
+            if(!dop)StartupTrace.LiveMark(_emptyKpTrashPending is null?"live_ui_kp_trash_refused":"live_ui_kp_trash_reconcile_required");
+            ReportEmptyKpTrashFailure(ex,kp:!dop);
         }
         finally
         {
+            await JoinTrashPairBeforeReleaseAsync(first);
+            restricted?.Dispose();
             if (disabled && !_startupClosed) RootLayout.IsEnabled = true;
             _emptyKpTrashBusy = false;
+            if(!dop)ClearUnsettledKpTrashNotice();
+            ClearSettledClosedOrdinaryShellCopy();
         }
     }
 
     private async Task SubmitForwardTrashAsync(string connection,string nonce,object server,ForwardTrash command,
-        SqlWritePreparedCommand prepared,Func<bool> ReviewCurrent,Action? onAdmission=null)
+        SqlWritePreparedCommand prepared,Func<bool> ReviewCurrent,Action? onAdmission=null,
+        ClosedOrdinaryShellTrash? first=null)
     {
+        bool kp=command.Adapter is TrashCommand;
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_emptyKpTrashSession,
-            command.Cursor.ProtocolEpoch, input => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, input))));
+            command.Cursor.ProtocolEpoch, input =>
+            {
+                using var nativeTiming=kp?StartupTrace.LiveMeasure("live_ui_kp_trash_native_execute"):null;
+                return Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, input));
+            }));
         var pending = new PendingEmptyKpTrash(connection, nonce, server, command,
-            _estimateOpenGeneration, _navigationDataGeneration, PageHost.Content, CurrentMode);
+            _estimateOpenGeneration, _navigationDataGeneration, PageHost.Content, CurrentMode,_emptyKpTrashSession);
         OrderedWriteGate.Ticket? ticket = null;
         ContractCellSaveQueue.Receipt ack;
         try
         {
             if (!ReviewCurrent()) throw new SqlWriteDependencyException("Документ больше не относится к открытому объекту.");
+            if(first is not null && (!ReverseFirstTrashCurrent(first) || !ReferenceEquals(first.Prepared,prepared)))
+                throw new SqlWriteDependencyException("Рабочая область изменилась перед независимым переносом.");
             _emptyKpTrashPending = pending;
-            ticket = _shellTrashOrder.Reserve();
+            using var queueTiming=kp?StartupTrace.LiveMeasure("live_ui_kp_trash_queue_admission"):null;
+            var overlap=PrepareClosedOrdinaryShellTrash(command,prepared);
+            if(HasKpCopyToSettle && command.Adapter is TrashCommand && overlap is null)
+                throw new SqlWriteDependencyException("Независимый перенос КП не подтверждён. Дождитесь копирования.");
+            ticket = overlap is null && first is null ? _shellTrashOrder.Reserve() : _shellTrashOrder.Reserve(prepared.DomainScope);
             var completion = queue.EnqueueScoped(prepared, ticket);
+            if(overlap is not null && ticket.HasQueueAdmission)overlap.Trash=prepared;
+            if(first is not null)first.NativePending=ticket.HasQueueAdmission;
+            queueTiming?.Dispose();
             if (ticket.HasQueueAdmission) onAdmission?.Invoke();
             if (ticket.HasQueueAdmission)
                 pending = _emptyKpTrashPending = pending with
@@ -336,7 +483,15 @@ public partial class MainWindow
                     Page = PageHost.Content,
                     Mode = CurrentMode
                 };
-            ack = await completion;
+            // onAdmission may show the empty page and reset the hidden status.
+            // Only ordinary KP gets its own visible progress until receipt.
+            if(kp && ticket.HasQueueAdmission)
+            {
+                StartupTrace.LiveMark("live_ui_kp_trash_queue_admitted");
+                ShowKpTrashNotice("Переносим КП в корзину. Ожидаем подтверждения SQL Server…",busy:true,readingOrWriting:true);
+            }
+            using(kp?StartupTrace.LiveMeasure("live_ui_kp_trash_queue_wait"):null)
+                ack = await completion;
         }
         catch
         {
@@ -344,7 +499,13 @@ public partial class MainWindow
             if (ticket is null || !ticket.HasQueueAdmission) _emptyKpTrashPending = null;
             throw;
         }
-        finally { await queue.SealScopedAndDrainAsync(); }
+        finally
+        {
+            if(first is not null)first.NativePending=false;
+            using var drainTiming=kp?StartupTrace.LiveMeasure("live_ui_kp_trash_queue_drain"):null;
+            await queue.SealScopedAndDrainAsync();
+        }
+        if(kp)StartupTrace.LiveMark("live_ui_kp_trash_queue_completed");
 
         if (!ack.RequiresScopedReconciliation(_emptyKpTrashSession, command.Intent) && !ack.Saved)
         {
@@ -364,64 +525,111 @@ public partial class MainWindow
         {
             if (!_emptyKpTrashBusy && _emptyKpTrashPending is null) return;
             args.Cancel = true;
-            StatusText.Text = "Дождитесь переноса в корзину или сверьте результат через F5.";
+            const string message = "Дождитесь переноса в корзину или сверьте результат через F5.";
+            if(_kpTrashProgress is not null)ShowKpTrashBusyOnRefresh(closing:true);
+            else if(_emptyKpTrashPending?.Command.Adapter is TrashCommand)ShowKpTrashNotice(message);
+            else StatusText.Text=message;
         };
     }
 
     private async Task RecoverEmptyKpTrashAsync()
     {
         if (_emptyKpTrashBusy || _emptyKpTrashPending is null) return;
+        bool kp=_emptyKpTrashPending.Command.Adapter is TrashCommand;
+        using var recoveryTrace=kp?StartupTrace.LiveOperation():null;
+        if(kp)StartupTrace.LiveMark("live_ui_kp_trash_refresh_reconcile");
         _emptyKpTrashBusy = true;
         try { await FinishEmptyKpTrashAsync(); }
-        catch (Exception ex) { ReportEmptyKpTrashFailure(ex); }
-        finally { _emptyKpTrashBusy = false; }
+        catch (Exception ex) { ReportEmptyKpTrashFailure(ex,kp); }
+        finally { PromotePairedTrashRecoveryIfReady(); _emptyKpTrashBusy = false; if(kp)ClearUnsettledKpTrashNotice(); ClearSettledClosedOrdinaryShellCopy(); }
     }
 
-    private void ReportEmptyKpTrashFailure(Exception ex)
+    private void ReportEmptyKpTrashFailure(Exception ex,bool kp=false)
     {
         LogError(ex);
-        if (!_startupClosed) StatusText.Text = _emptyKpTrashPending is null ? ex.Message :
+        if (_startupClosed)return;
+        var message=_emptyKpTrashPending is null ? ex.Message :
             "Результат переноса не сверён. Нажмите F5; запись не будет повторена. " + ex.Message;
+        if(kp)ShowKpTrashNotice(message);
+        else StatusText.Text=message;
     }
 
-    private async Task FinishEmptyKpTrashAsync()
+    private async Task FinishEmptyKpTrashAsync(ClosedOrdinaryTrashPair? second=null)
     {
-        var pending = _emptyKpTrashPending!;
+        var pending = (second is null?_emptyKpTrashPending:second.Pending)
+            ?? throw new SqlWriteDependencyException("Нет ожидающего переноса.");
+        void SetPending(PendingEmptyKpTrash? next)
+        {
+            if(second is null)_emptyKpTrashPending=next;
+            else second.Pending=next;
+        }
+        void Notice(string message,bool busy=false,bool readingOrWriting=false)
+        {
+            if(second is null)ShowKpTrashNotice(message,busy,readingOrWriting);
+            else ShowTrashPairSecondNotice(second,message,busy,readingOrWriting);
+        }
+        var session=pending.Session;
         bool SameShell() => !_startupClosed && ReferenceEquals(pending.Server, _serverConn) &&
             pending.Connection == _sqlConnectionString && pending.Nonce == ScopedShellNonce &&
             ScopedShellCursor?.IsCompletedContinuationOf(pending.Command.Cursor) == true;
         if (!SameShell()) throw new SqlWriteDependencyException("Для сверки вернитесь к исходному подключению S-01.");
         var command = pending.Command;
+        bool kp=command.Adapter is TrashCommand;
+        if(kp)
+            Notice("Проверяем результат переноса КП в журнале SQL Server…",busy:true,readingOrWriting:true);
+        using var reconcileTiming=kp && pending.Confirmed is null?StartupTrace.LiveMeasure("live_ui_kp_trash_reconcile"):null;
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent));
+        reconcileTiming?.Dispose();
         // Do not settle or report a recovery result into another shell state.
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после сверки.");
-        if (SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpTrashSession, command.Intent, result, journalOnly: true))
+        if (SqlWriteReceipt.IsConfirmedNonApplication(session, command.Intent, result, journalOnly: true))
         {
-            _emptyKpTrashPending = null;
-            if (SameShell()) StatusText.Text = $"{command.Caption} не перенесено в корзину. Запись не повторялась.";
+            SetPending(null);
+            if (SameShell())
+            {
+                var message=$"{command.Caption} не перенесено в корзину. Запись не повторялась.";
+                if(kp){StartupTrace.LiveMark("live_ui_kp_trash_confirmed_nonapplication");Notice(message);}
+                else StatusText.Text=message;
+            }
             return;
         }
-        _ = SqlWriteReceipt.RequireConfirmed(_emptyKpTrashSession, command.Intent, result);
-        if(command.Adapter is TrashCommand)StartupTrace.LiveMark("live_ui_kp_trash_confirmed");
-        _emptyKpTrashPending = pending with { Confirmed = result };
+        _ = SqlWriteReceipt.RequireConfirmed(session, command.Intent, result);
+        if(kp)
+        {
+            StartupTrace.LiveMark("live_ui_kp_trash_confirmed");
+            Notice("Перенос КП подтверждён. Сверяем запись корзины и обновляем список…",busy:true,readingOrWriting:true);
+        }
+        SetPending(pending with { Confirmed = result });
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после подтверждения.");
         var visit = pending.Visit;
         var generation = pending.Generation;
         var page = pending.Page;
         var mode = pending.Mode;
+        var overlap=OverlappingClosedTrash(command);
+        var pair=ActiveTrashPair(command);
+        if(second is not null&&!ReferenceEquals(second,pair))
+            throw new SqlWriteDependencyException("Владелец второго переноса изменился.");
+        using var publication=pair is null?await EnterClosedOrdinaryPublicationAsync(overlap):
+            await EnterTrashPairPublicationAsync();
+        if(!SameShell())throw new SqlWriteDependencyException("Подключение изменилось после подтверждения.");
         var shown = RequireScopedShellCursor();
         var basis = command;
         bool folder=command.Adapter is SqlServerWorkspace.SqlEmptyObjectTrashCommand;
         (long Entry, SqlWriteFeedCursor Cursor, Workspace.ScopedObjectNavigation? Navigation) loaded;
         try
         {
-            loaded = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, ct) =>
+            using(kp?StartupTrace.LiveMeasure("live_ui_kp_trash_receipt_navigation_snapshot"):null)
+                loaded = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, ct) =>
             {
                 var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown);
-                var entry = command.ReadConfirmedEntry(conn, tx, _emptyKpTrashSession, result, cursor, ct);
+                long entry;
+                using(kp?StartupTrace.LiveMeasure("live_ui_kp_trash_read_confirmed_entry"):null)
+                    entry = command.ReadConfirmedEntry(conn, tx, session, result, cursor, ct);
                 if(folder) return (entry,cursor,(Workspace.ScopedObjectNavigation?)null);
-                var navigation = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)basis.ObjectId), null, cursor, ct, mode);
+                Workspace.ScopedObjectNavigation navigation;
+                using(kp?StartupTrace.LiveMeasure("live_ui_kp_trash_read_navigation"):null)
+                    navigation = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)basis.ObjectId), null, cursor, ct, mode);
                 if (navigation.Documents.Any(d => d.Id == basis.Id))
                     throw new SqlWriteDependencyException("Исходный документ всё ещё в навигации.");
                 return (entry,cursor,navigation);
@@ -430,41 +638,65 @@ public partial class MainWindow
         catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
         {
             LogError(ex);
-            _emptyKpTrashPending = null; // own commit proven; the live projection is not ours to overwrite
+            SetPending(null); // own commit proven; the live projection is not ours to overwrite
+            if(pair is not null)pair.ProjectionInvalid=true;
             if (SameShell())
             {
                 if(!folder) InvalidateDeletedDocuments([basis.Id]);
-                StatusText.Text = "Перенос подтверждён журналом, но состояние изменилось. Нажмите F5; не повторяйте запись.";
+                const string message="Перенос подтверждён журналом, но состояние изменилось. Нажмите F5; не повторяйте запись.";
+                if(kp){StartupTrace.LiveMark("live_ui_kp_trash_projection_refused");Notice(message);}
+                else StatusText.Text=message;
             }
             return;
         }
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после чтения результата.");
-        _emptyKpTrashPending = null;
+        SetPending(null);
+        // Exact typed native read above has already proved B. Retain the
+        // certificate on the still-mounted distinct A before any B publication.
+        if(command.Adapter is TrashCommand independent &&
+            page is EstimateView owner && ReferenceEquals(page,PageHost.Content) &&
+            _openDocumentId is int open && _docs.FirstOrDefault(row=>row.Id==open) is {} current &&
+            current.ObjectId!=basis.ObjectId && owner.MatchesDocumentIdentity(current) &&
+            IsCurrentEstimatePage(open,current.ObjectId,owner) && owner.ScopedNonce==pending.Nonce)
+            StartupTrace.LiveMark(owner.TryRetainIndependentKpTrashReceipt(independent,session,result,loaded.Cursor,loaded.Entry)
+                ?"live_ui_kp_trash_independent_receipt_retained":"live_ui_kp_trash_independent_receipt_refused");
         if(!folder) InvalidateDeletedDocuments([basis.Id]);
-        if (visit != _estimateOpenGeneration || generation != _navigationDataGeneration || mode != CurrentMode ||
-            !ReferenceEquals(page, PageHost.Content) || !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+        if ((pair is not null ? !TrashPairPublicationCurrent(pair,command) :
+            overlap is null ? visit != _estimateOpenGeneration || generation != _navigationDataGeneration || mode != CurrentMode ||
+            !ReferenceEquals(page, PageHost.Content) : !ClosedOrdinaryPublicationCurrent(overlap,copy:false)) ||
+            !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
         {
-            StatusText.Text = $"{command.Caption} перенесено в корзину. Обновите список через F5.";
+            if(pair is not null)pair.ProjectionInvalid=true;
+            var message=$"{command.Caption} перенесено в корзину. Обновите список через F5.";
+            if(kp){StartupTrace.LiveMark("live_ui_kp_trash_publication_owner_refused");Notice(message);}
+            else StatusText.Text=message;
             return;
         }
-        if (folder)
+        using(kp?StartupTrace.LiveMeasure("live_ui_kp_trash_publish_navigation"):null)
         {
-            // Confirmed through the original receipt and native absence, not
-            // by deleting a same-numbered document or clearing unrelated rows.
-            RetainScopedNavigationCursor(loaded.Cursor);
-            ++_navigationDataGeneration;
-            CancelNavigationRefresh();
-            _objects.RemoveAll(o=>o.Id==basis.ObjectId);
-            if(ReferenceEquals(page,ObjectPage) && _selectedObject?.Id==basis.ObjectId) ShowEmptyPage();
+            if (folder)
+            {
+                // Confirmed through the original receipt and native absence, not
+                // by deleting a same-numbered document or clearing unrelated rows.
+                RetainScopedNavigationCursor(loaded.Cursor);
+                ++_navigationDataGeneration;
+                CancelNavigationRefresh();
+                _objects.RemoveAll(o=>o.Id==basis.ObjectId);
+                if(ReferenceEquals(page,ObjectPage) && _selectedObject?.Id==basis.ObjectId) ShowEmptyPage();
+            }
+            else if(loaded.Navigation is { } navigation)
+            {
+                PublishScopedObjectRows(navigation);
+                if (ReferenceEquals(page, ObjectPage) && _selectedObject?.Id == basis.ObjectId)
+                    ShowObject(navigation.Object,navigation);
+            }
+            RefreshNavigation();
+            if(overlap is not null)AdvanceClosedOrdinaryPublication(overlap); if(pair is not null)AdvanceTrashPairPublication(pair);
         }
-        else if(loaded.Navigation is { } navigation)
-        {
-            PublishScopedObjectRows(navigation);
-            if (ReferenceEquals(page, ObjectPage) && _selectedObject?.Id == basis.ObjectId)
-                ShowObject(navigation.Object,navigation);
-        }
-        RefreshNavigation();
-        StatusText.Text = $"{command.Caption} перенесено в корзину и сверено с SQL Server.";
+        var success=$"{command.Caption} перенесено в корзину и сверено с SQL Server.";
+        if(kp){StartupTrace.LiveMark("live_ui_kp_trash_published");Notice(overlap is null && pair is null ? success : $"{success} Запись №{loaded.Entry} в корзине.");}
+        else StatusText.Text=success;
+        if(overlap is not null||pair is not null)return; // independent completion never interrupts the other native owner
         MessageBox.Show(this,
             FormattableString.Invariant($"Запись №{loaded.Entry} в корзине: «{basis.Title}», объект «{basis.ObjectName}».\n") +
             "Для восстановления найдите этот номер в столбце «№ записи» в «Корзине» и нажмите «Вернуть».",

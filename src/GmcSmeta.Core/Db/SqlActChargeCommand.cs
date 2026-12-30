@@ -202,9 +202,25 @@ internal sealed class SqlActChargeOriginal
     // Common legal ownership; changing a contract article does not change
     // the act's form, initial KS-3 costs or deduction settings. The charge
     // writer retains its narrower business eligibility below.
-    internal const string DocumentOwnerEligibility = """
+    internal static readonly string DocumentOwnerEligibility = BuildDocumentOwnerEligibility(allowBlankMain:false);
+    internal static readonly string KsDocumentOwnerEligibility = BuildDocumentOwnerEligibility(allowBlankMain:true);
+
+    private static string BuildDocumentOwnerEligibility(bool allowBlankMain)
+    {
+        // Historical KS groups explicitly permit an empty native MAIN number.
+        // Never substitute the new legal-card number: the opening key and
+        // previous signed report semantics use the original number verbatim.
+        const string blankMain="(c.kind COLLATE Latin1_General_100_BIN2=N'main' AND DATALENGTH(c.kind)=DATALENGTH(N'main') AND DATALENGTH(c.number)=0)";
+        var selectedNumber=allowBlankMain ? "(DATALENGTH(c.number)>0 OR "+blankMain+")" : "DATALENGTH(c.number)>0";
+        // A numbered supplement uses the historical number of its explicit parent.
+        const string blankBase="(c.kind COLLATE Latin1_General_100_BIN2=N'dop' AND DATALENGTH(c.kind)=DATALENGTH(N'dop') AND b.kind COLLATE Latin1_General_100_BIN2=N'main' AND DATALENGTH(b.kind)=DATALENGTH(N'main') AND DATALENGTH(b.number)=0)";
+        var baseNumber=allowBlankMain ? "(DATALENGTH(b.number)>0 OR "+blankBase+")" : "DATALENGTH(b.number)>0";
+        var siblingNumber=allowBlankMain
+            ? "((DATALENGTH(COALESCE(b.number,c.number))>0 AND DATALENGTH(d.number)>0) OR (DATALENGTH(COALESCE(b.number,c.number))=0 AND DATALENGTH(d.number)=0))"
+            : "DATALENGTH(d.number)>0";
+        return $"""
          AND pm.id=1 AND pm.protocol_version=2 AND o.archived=0 AND g.archived=0
-              AND DATALENGTH(c.number)>0 AND c.form IS NOT NULL
+              AND {selectedNumber} AND c.form IS NOT NULL
               AND c.discount_percent BETWEEN 0 AND 100
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
               AND c.stage_of IS NULL AND c.stage_rest=0
@@ -213,12 +229,28 @@ internal sealed class SqlActChargeOriginal
               AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) BETWEEN 0 AND 400)
                 OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
                     AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
-                    AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number) BETWEEN 0 AND 400
+                    AND b.stage_rest=0 AND {baseNumber} AND DATALENGTH(b.annex_number) BETWEEN 0 AND 400
                     AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))
                     AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                         WHERE ml.document_id=b.id AND ml.agreement_id<>g.id)))
+              -- Several numbered MAIN applications of one legal contract are valid.
+              -- Their historical KS number must remain the same; never infer a
+              -- missing base or admit a malformed sibling as an ordinary owner.
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
-                  AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
+                  AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id)
+                  AND NOT EXISTS(SELECT 1 WHERE d.kind COLLATE Latin1_General_100_BIN2=N'main'
+                      AND DATALENGTH(d.kind)=DATALENGTH(N'main') AND d.object_id=c.object_id
+                      AND d.base_contract_id IS NULL AND d.stage_of IS NULL AND d.stage_rest=0
+                      AND d.form IS NOT NULL AND DATALENGTH(d.annex_number) BETWEEN 0 AND 400
+                      AND {siblingNumber}
+                      AND DATALENGTH(LTRIM(RTRIM(d.number)))=DATALENGTH(LTRIM(RTRIM(COALESCE(b.number,c.number))))
+                      AND LTRIM(RTRIM(d.number)) COLLATE Latin1_General_100_BIN2=
+                          LTRIM(RTRIM(COALESCE(b.number,c.number))) COLLATE Latin1_General_100_BIN2
+                      AND (d.company_id=g.company_id OR (d.company_id IS NULL AND g.company_id IS NULL))
+                      AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                          WHERE ml.document_id=d.id AND ml.agreement_id<>g.id)
+                      AND NOT EXISTS(SELECT 1 FROM dbo.meta m
+                          WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id))))
               AND (@unstaged=0 OR NOT EXISTS(SELECT 1 FROM dbo.contracts d
                   WHERE d.stage_of=c.id OR d.stage_of=b.id))
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
@@ -227,14 +259,51 @@ internal sealed class SqlActChargeOriginal
                  (N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id)))
         """;
+    }
 
     // SQL string equality pads trailing spaces; only native empty form is
     // admitted here, never a whitespace-only or otherwise unsupported tag.
-    internal const string DocumentEligibility = DocumentOwnerEligibility + " AND DATALENGTH(c.form)=0 " +
+    // Non-KS article/contract-discount callers retain their old narrow gate.
+    internal static readonly string DocumentEligibility = DocumentOwnerEligibility + " AND DATALENGTH(c.form)=0 " +
         FinancialMetadataEligibility;
-
-    internal const string DirectChargeEligibility = DocumentOwnerEligibility +
+    private static readonly string KsDocumentEligibility = KsDocumentOwnerEligibility + " AND DATALENGTH(c.form)=0 " +
+        FinancialMetadataEligibility;
+    internal static readonly string DirectChargeEligibility = KsDocumentOwnerEligibility +
         " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " + FinancialMetadataEligibility;
+
+    // The usual legal-ID SQL gate is necessary, but an empty historical
+    // grouping key might also select another agreement on the same object.
+    // Reuse the existing number-based overview and its complete ownership
+    // proof, within the caller's Snapshot/locked transaction. No new grouping.
+    internal static SqlServerKsContractScope.Scope ReadBlankMainLegalScope(SqlConnection conn,SqlTransaction tx,
+        long contract,long agreement,CancellationToken token,SqlKsReadModel? readModel=null)
+    {
+        try
+        {
+            var legal=SqlServerKsContractScope.Read(conn,contract,32,token,tx,
+                requireOverview:true,membershipOnly:true,readModel:readModel);
+            RequireBlankMainLegalOwner(legal,contract,agreement);
+            return legal;
+        }
+        catch(Exception ex) when(ex is InvalidOperationException or System.IO.InvalidDataException or
+            System.Text.Json.JsonException or FormatException or ArgumentException)
+        {
+            throw new SqlWriteDependencyException("Не подтверждён полный юридический состав КС с пустым исходным номером.");
+        }
+    }
+
+    internal static void RequireBlankMainLegalOwner(SqlServerKsContractScope.Scope legal,long contract,long agreement)
+    {
+        if(agreement>0 && legal.SelectedDocumentId==contract && legal.LegalAgreementId==agreement &&
+            legal.AgreementNumber.Length==0 && legal.Documents.Where(d=>d.Id==contract).Take(2).ToArray() is [var selected])
+        {
+            if(selected is {Kind:"main",Number.Length:0,BaseContractId:null}) return;
+            if(selected is {Kind:"dop",Number.Length:>0,BaseContractId:long parent} && parent>0 &&
+                legal.Documents.Where(d=>d.Id==parent).Take(2).ToArray() is
+                    [{Kind:"main",Number.Length:0,BaseContractId:null} main] && main.ObjectId==selected.ObjectId) return;
+        }
+        throw new SqlWriteDependencyException("Изменился исходный владелец КС с пустым номером.");
+    }
 
     private const string FinancialMetadataEligibility = """
               AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
@@ -439,22 +508,22 @@ internal sealed class SqlActChargeOriginal
         // Existing-extra writers and their reviewed full-rest constituent
         // may read through KS-3 markers, which are not inputs to this DML.
         var eligibility=allowOrdinaryInitialOnly
-            ? DocumentOwnerEligibility + OrdinaryInitialWorkflowOwner + " AND " + OrdinaryInitialValue +
+            ? KsDocumentOwnerEligibility + OrdinaryInitialWorkflowOwner + " AND " + OrdinaryInitialValue +
                 " AND DATALENGTH(a.section_amounts_json)=0 AND a.manual_total_cents=-1" +
                 " AND a.discount_override=0 AND a.smr_by_system=0 AND a.rows_exact=0"
             : allowExtraFinancialMetadata || captureSignatureLinkedFinancial
-            ? DocumentOwnerEligibility + " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) "
+            ? KsDocumentOwnerEligibility + " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) "
             : linkedInitialNet
-            ? DocumentOwnerEligibility + (allowSpecialForms ? " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " :
+            ? KsDocumentOwnerEligibility + (allowSpecialForms ? " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " :
                 " AND DATALENGTH(c.form)=0 ") + LinkedInitialNetEligibility
-            : allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;
+            : allowSpecialForms ? DirectChargeEligibility : KsDocumentEligibility;
         if(allowSpecialFinancialCharges)
         {
             if(!allowSpecialForms || !allowExtras || fullRestGraph is not null || expectedSigned)
                 throw new ArgumentException("Exact direct financial charge header required.");
             // These markers affect reporting, not the selected native charge
             // assignment. Their exact graph is bound separately below.
-            eligibility=DocumentOwnerEligibility+" AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) ";
+            eligibility=KsDocumentOwnerEligibility+" AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) ";
         }
         if(linkedInitialNet || allowOrdinaryInitialOnly)
             formProjection+=",CASE WHEN DATALENGTH(initial_net.[value])<=@maxTextBytes THEN initial_net.[value] END";
@@ -575,6 +644,8 @@ internal sealed class SqlActChargeOriginal
             token.ThrowIfCancellationRequested();
             return [];
         }
+        var blankOwner=(result[0].Identity.BaseNumber ?? result[0].Identity.DocumentNumber).Length==0
+            ? ReadBlankMainLegalScope(conn,tx,contractId,result[0].Identity.AgreementId,token,readModel) : null;
         if(allowOrdinaryInitialOnly)
         {
             var h=result[0].Identity;
@@ -591,7 +662,7 @@ internal sealed class SqlActChargeOriginal
             {
                 if(currentInTransaction is null)
                 {
-                    var legal=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,
+                    var legal=blankOwner ?? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,
                         requireOverview:true,membershipOnly:true,readModel:readModel);
                     if(legal.LegalAgreementId!=result[0].Identity.AgreementId || legal.Storage?.Ledger!=ledger ||
                         !legal.Acts.Any(a=>a.Id==actId && a.ContractId==contractId))

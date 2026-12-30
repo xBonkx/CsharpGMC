@@ -175,7 +175,9 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
         var workCells=app.Split("private ScopedCells? ReadSummaryWorkCells(")[1].Split("private (ScopedCells Cells,SummaryGroupReceiptProof Proof)? ReadSummaryGroupReceipts(")[0];
         Assert.Contains("HasPlainSummaryWorkParents(basis.Cells,basis.Writes)",workCells);
         Assert.Contains("ReadCellOriginals(conn,tx,nonce,basis,epoch,token,out ids,out _) is {} plain",workCells);
-        Assert.Contains("SqlPurchasePriceKeyCommand {IsIndependentSummaryWork:true} writer",workCells);
+        Assert.Contains("adapter is not SqlPurchasePriceKeyCommand writer",workCells);
+        Assert.Contains("!(writer.IsIndependentSummaryWork || writer.IsOwnedSummarySupplierWorkCost)",workCells);
+        Assert.Contains("target.Field!=SqlPositionNumericPolicy.Column(writer.Field)",workCells);
         Assert.Contains("writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=epoch || writer.Intent.ClientSessionId!=session",workCells);
         Assert.Contains("receipt.GeneratedIdentity is not null || !receipt.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>",workCells);
         Assert.Contains("!writer.MatchesSummaryWorkReadback(conn,tx,receipt,token,out var native) || native is null",workCells);

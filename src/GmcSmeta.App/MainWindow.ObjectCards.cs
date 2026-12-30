@@ -86,7 +86,7 @@ public partial class MainWindow
     private void CancelObjectCardRead()
     {
         _objectCardReadCancellation?.Cancel();
-        ResetCardPositionSearch();
+        ResetCardPositionSearch(keepLayout: _objectCardTransitionPending);
     }
 
     private async void ShowObject(ObjectRow o, Workspace.ScopedObjectNavigation? restored = null)
@@ -113,6 +113,8 @@ public partial class MainWindow
         CancelNavigationRefresh();
         CancelEstimateCacheValidation();
         _objectCardTransitionPending = true;
+        if (ReferenceEquals(PageHost.Content, ObjectPage))
+            ResponsiveToolbarPanel.SetKeepInputColor(ObjectPage, true);
         PageHost.IsEnabled = false;
 
         // Never execute contract scans, totals, finance and card projections
@@ -270,14 +272,11 @@ public partial class MainWindow
         ObjectProgressCard.Visibility = documents.ShowProgress ? Visibility.Visible : Visibility.Collapsed;
         // The final tile is the real Python "Новое КП" action. Financial
         // totals and document count intentionally use documents.Cards only.
-        var emptyDopParent = mode == NavigationMode.Contracts && documents.Cards is [var onlyCard] &&
-            OnlyOwnedDopCardDocument(o) is { } onlyDocument &&
-            DocumentMetadata(onlyDocument) == DocumentMetadata(onlyCard.Document) ? onlyDocument : null;
+        var contractActions = mode == NavigationMode.Contracts && ScopedShellNonce is not null;
         var items = ObjectCardLayout.AppendNewContract(
-            documents.Cards, emptyDopParent is not null || CanOfferEmptyKp(o, mode) ||
+            documents.Cards, contractActions && !o.Archived || CanOfferEmptyKp(o, mode) ||
                 SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive,
-            emptyDopParent is not null ? "Создать допсоглашение…" : mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ",
-            emptyDopParent);
+            mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ", contractActions);
         if (resetScroll) _objectTotalsUserVisible = null;
         PresentObjectCardItems(items, resetScroll ? 0 : _objectCardPage, resetScroll);
         ObjectCardsStatus.Visibility = Visibility.Collapsed;

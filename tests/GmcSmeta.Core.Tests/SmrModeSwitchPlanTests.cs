@@ -393,7 +393,7 @@ public sealed class SmrModeSwitchPlanTests
     }
 
     [Fact]
-    public void ConfirmedOrdinaryWorkSellSharesOnlyFreshSnapshotSmrOwnerAndNotModeTerms()
+    public void ConfirmedOrdinaryWorkSellRetainsOnlyTransferEligibilityWhenModeNeedsFreshNativeOwner()
     {
         var root=AppResourceSource.AppDirectory();
         string Core(string name)=>File.ReadAllText(Path.Combine(root,"..","GmcSmeta.Core","Db",name));
@@ -422,13 +422,16 @@ public sealed class SmrModeSwitchPlanTests
         Assert.Contains("!identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked))",command);
         Assert.Contains("if(reusedOwner)StartupTrace.Mark(\"estimate_scoped_summary_work_smr_owner_reused\");",command);
         var ack=AppResourceSource.ReadSource("EstimateView.ScopedSummaryAckReadback.cs");
-        Assert.Contains("captureModeOwner:requireNoProcurement",ack);
+        Assert.Contains("RetainSummaryTransfer(old,projected,owner,kinds,changes.Values,token)",ack);
+        var transferReadback=AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
+        var retained=transferReadback.Split("private static (SqlSystemSmrTransferOriginal? Transfer,DeferredSummaryTransfer? Deferred) RetainSummaryTransfer(")[1].Split("// Display-only negative hint")[0];
+        Assert.Contains("changes.Where(d=>d.Target.Field is \"qty\" or \"work_sell\" && !d.Before.Equals(d.After))",retained);
+        Assert.Contains("identity.LegalOwner!=owner || identity.ProtocolEpoch!=owner.ProtocolEpoch",retained);
+        Assert.Contains("!SqlSystemSmrTransferOriginal.SupportsDirectOwner(owner)",retained);
+        Assert.Contains("return (null,new(identity,hasSources));",retained);
         var app=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("!ReferenceEquals(freshTransfer,ordinary.Summary?.Original.Transfer)",app);
-        Assert.Contains("ReferenceEquals(selected.Summary.Parent,selected.Parent.Financial) && ReferenceEquals(selected.Parent.Financial.Cursor,cursor)",app);
-        Assert.Contains("freshTransfer.Identity.LegalOwner==selected.Parent.Identity?.Owner && freshTransfer.ProtocolEpoch==cursor.ProtocolEpoch",app);
-        Assert.Contains("ordinary.Readback.Writes.Any(w=>w.Receipt.Changes.Any(c=>c.Target.Field==\"work_sell\"))",app);
-        Assert.Contains("snapshotTransferOwner:selectedWorkTransferOwner",app);
+        Assert.Contains("SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true)",app);
+        Assert.DoesNotContain("snapshotTransferOwner:",app);
     }
 
     [Fact]

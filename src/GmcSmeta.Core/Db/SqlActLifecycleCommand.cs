@@ -154,17 +154,17 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // the original therefore has no row-rounding bit to read from SQL.
     private static (Guid Epoch,long Agreement,string Version,double Discount,long? VatRateBits,
         SqlActChargeOriginal.FormEvidence? Form,long ObjectId,
-        bool MarksOptionalDeductions) ReadIdentity(
+        bool MarksOptionalDeductions,string Number) ReadIdentity(
         SqlConnection conn,SqlTransaction tx,
-        long contractId,CancellationToken token,bool requireEnabled=false)
+        long contractId,CancellationToken token,bool requireEnabled=false,SqlKsReadModel? readModel=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        var eligibility=SqlActChargeOriginal.DocumentOwnerEligibility+
+        var eligibility=SqlActChargeOriginal.KsDocumentOwnerEligibility+
             " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) ";
         using var cmd=new SqlCommand($"""
             SELECT pm.epoch,g.id,{SqlSectionOrderOriginal.AgreementVersionHexSql},c.discount_percent,
                 c.vat_rate,c.form,o.name,ft.id,ft.[key],
-                CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.object_id
+                CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.object_id,COALESCE(b.number,c.number)
             """+" "+"""
             FROM dbo.contracts c
             """+" "+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" "+
@@ -189,9 +189,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             evidence=SqlActChargeOriginal.RequireSpecialForm(form,SqlInteger.ReadInt64(reader,7),
                 reader.GetString(8),reader.GetString(9),reader.GetDouble(4),rowsExact:false);
         }
-        var result=(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),reader.GetString(2),reader.GetDouble(3),
-            NativeVatRateBits(reader,4),evidence,SqlInteger.ReadInt64(reader,10),marksOptionalDeductions);
+        var result=(reader.GetGuid(0),Agreement:SqlInteger.ReadInt64(reader,1),reader.GetString(2),reader.GetDouble(3),
+            NativeVatRateBits(reader,4),evidence,SqlInteger.ReadInt64(reader,10),marksOptionalDeductions,Number:reader.GetString(11));
         if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная принадлежность КС.");
+        reader.Close(); // separate membership read, never MARS or mutable legacy revision
+        if(requireEnabled && result.Number.Length==0)
+            _=SqlActChargeOriginal.ReadBlankMainLegalScope(conn,tx,contractId,result.Agreement,token,readModel);
         return result;
     }
 
@@ -234,11 +237,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     private static long? NativeVatRateBits(System.Data.Common.DbDataReader reader,int ordinal)=>
         reader.IsDBNull(ordinal)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(ordinal));
 
-    internal static bool IsCreationAdmitted(SqlConnection conn,SqlTransaction tx,long contractId,CancellationToken token)
+    internal static bool IsCreationAdmitted(SqlConnection conn,SqlTransaction tx,long contractId,CancellationToken token,
+        SqlKsReadModel? readModel=null)
     {
         try
         {
-            _=ReadIdentity(conn,tx,contractId,token,requireEnabled:true);
+            _=ReadIdentity(conn,tx,contractId,token,requireEnabled:true,readModel:readModel);
             return true;
         }
         catch(SqlWriteDependencyException) { return false; }
@@ -249,6 +253,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     {
         var identity=ReadIdentity(conn,tx,contractId,token);
         var scope=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true);
+        if(identity.Number.Length==0) SqlActChargeOriginal.RequireBlankMainLegalOwner(scope,contractId,identity.Agreement);
         var protectedIdentity=SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token);
         if(scope.LegalAgreementId!=identity.Agreement || scope.Storage is null || !protectedIdentity)
             throw new SqlWriteDependencyException("Нет точного исходного состава и защищённого ID новой КС.");

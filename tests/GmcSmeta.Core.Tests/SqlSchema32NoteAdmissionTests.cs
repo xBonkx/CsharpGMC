@@ -162,7 +162,7 @@ public sealed class SqlSchema32NoteAdmissionTests
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        var apply = source.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var apply = source.IndexOf("receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
         var recorded = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", apply, StringComparison.Ordinal);
         var done = source.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false);", recorded, StringComparison.Ordinal);
         var proof = source[recorded..done];

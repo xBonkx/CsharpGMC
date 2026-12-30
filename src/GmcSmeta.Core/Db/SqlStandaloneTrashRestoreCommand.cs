@@ -335,7 +335,11 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        bool traceOrdinary=original.Entry.Kind=="contract" && original.ProcurementCount==0 && !original.HasLegacyArea;
+        using var readTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_read_record"):null;
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, original.Entry.Id, forWrite: true, allowObject: true);
+        readTiming?.Dispose();
+        using var currentTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_validate_original"):null;
         using var empty=original.HasProtectedEmptyObject ? SqlServerTrash.OpenConfirmedEmptyObject(conn,tx,record,
             FixtureNonce,original.Epoch,true,default) : null;
         var current = Read(conn, tx, record, original.Epoch, FixtureNonce, true, default, empty) with
@@ -343,10 +347,12 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         if (Fingerprint(current) != Fingerprint(original) || current.FolderMode != original.FolderMode ||
             (current.EmptyFolder is null) != (original.EmptyFolder is null))
             throw new SqlWriteDependencyException("Корзина или объект назначения изменились после подтверждения.");
+        currentTiming?.Dispose();
         SqlWriteReceipt? receipt = null;
         NativeRestoreIdentity expected = default;
         // Old snapshots follow the unchanged generic path. A marked one reaches
         // it only with the verified original envelope, never by ignoring a marker.
+        using var coreTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_core"):null;
         var restored = SqlServerTrash.RestoreCore(conn, tx, record,
             original.Entry.Kind == "contract" && original.DestinationExists ? original.ObjectId : null, intent.OperationId,
             recordStandalone: (root, owner, audit) =>
@@ -358,6 +364,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
                 };
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             },procurementRestore:original.ProcurementCount>0,legacyAreaRestore:original.HasLegacyArea,confirmedFolder:empty);
+        coreTiming?.Dispose();
+        using var terminalTiming=traceOrdinary?StartupTrace.LiveMeasure("live_ui_trash_restore_terminal_identity"):null;
         if(original.HasProtectedEmptyObject)
         {
             using var sourceAfter=SqlServerTrash.OpenConfirmedEmptyObject(conn,tx,record,FixtureNonce,

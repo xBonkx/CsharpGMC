@@ -37,7 +37,7 @@ internal sealed partial class SqlFinancialGraphCommand
     // retain that terminal graph; no new writer or linked authority.
     internal SqlFinancialGraphOriginal? AdvanceOwnLinkedRootPublication(string nonce,SqlFinancialGraphOriginal displayed,
         SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteReceipt own,Guid session,
-        Func<SqlLinkedFinancialGraph.Snapshot,IReadOnlySet<long>,bool> terminalCurrent)
+        Func<SqlLinkedFinancialGraph.Snapshot,IReadOnlySet<long>,bool> terminalCurrent,Func<bool>? addressedRestTerminal=null)
     {
         var owner=displayed.Identity;
         bool leafStage=owner.StageOf is not null;
@@ -45,7 +45,7 @@ internal sealed partial class SqlFinancialGraphCommand
             owner is not {Schema32Fixture:true,Kind:"kp",Locked:false,AgreementId:null,BaseContractId:null} || owner.CompanyId is <=0 ||
             nonce!=FixtureNonce || displayed.FixtureNonce!=nonce || displayed.SummaryLink is not null || original.SummaryLink is not null ||
             historical is not null || addressedPurchase is not null || addressedLinkedSale is not null ||
-            addressedFinancialRoot is not null || linkedSale is not null || group is not null ||
+            addressedFinancialRoot is not null || restCopyWork is not null || linkedSale is not null || group is not null ||
             (estimateRootQuantity is null ? externalGuard is not null || extraDependencies.Length!=0 :
                 directCompanyQuantity || externalGuard is null || extraDependencies.Length!=2) ||
             materialMarkup is not null || PriceDiscountSmrMode is not null || materialsPlannedPurchase is not null ||
@@ -66,6 +66,20 @@ internal sealed partial class SqlFinancialGraphCommand
         long? PositionOwner(long id)=>V(SqlWriteEntity.Position,id,"system_id") is long system?SystemOwner(system):null;
         var changes=own.Changes.Where(c=>!c.Before.Equals(c.After)).ToArray();
         if(changes.Length==0 || !changes.Select(c=>c.Target).SequenceEqual(notification.Targets))return null;
+        if(restCopySale is {} addressed)
+        {
+            // A scoped writer does not certify every unrelated position.
+            // Retain only after the actual complete own feed above, the exact
+            // addressed receipt and native pair/guard packet in this Snapshot,
+            // PLUS the existing full non-position/selected-position terminal
+            // reader below. A missing or peer notification falls back to full read.
+            if(leafStage || !original.EstimateCells || estimateRootQuantity is not null ||
+                fullCellSelection is not null || addressedRestTerminal is null ||
+                addressed.Field is not ("price" or "purchase_price") ||
+                !addressed.CanApply(original,expected,Intent.Changes,inverse) ||
+                !addressedRestTerminal() || !terminalCurrent(expected,new HashSet<long>{addressed.Root,addressed.Copy}))return null;
+            return RetainedGraph();
+        }
         if(estimateRootQuantity is long quantityRoot)
         {
             // The existing full-KP root quantity writer guards manual-area
@@ -175,8 +189,10 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         LinkedStageClientMoney.TerminalRead? terminal=null;
         var retained=AdvanceOwnLinkedRootPublication(nonce,displayed,current,floor,page,own,session,
-            (graph,ids)=>(terminal=LinkedStageClientMoney.TerminalRead.Capture(conn,tx,graph,ids,token)) is not null);
+            (graph,ids)=>(terminal=LinkedStageClientMoney.TerminalRead.Capture(conn,tx,graph,ids,token)) is not null,
+            addressedRestTerminal:restCopySale is {} addressed ? ()=>addressed.Advance(expected).MatchesReadSnapshot(conn,tx,token):null);
         if(retained is null)return null;
+        if(restCopySale is not null)StartupTrace.Mark("estimate_scoped_addressed_rest_copy_terminal_graph_retained");
         // The freshly verified direct linked stage already proves the exact
         // exclusion in the independent-company quantity reader. Keep its
         // empty (not missing) result; every other owner keeps the old reader.

@@ -31,6 +31,25 @@ public sealed class CrashJournalTests : IDisposable
     }
 
     [Fact]
+    public void HandledKsReadRecordsFixedPhaseWithoutNativeData()
+    {
+        var journal = new CrashJournal("test", _root);
+        Exception error;
+        try { throw new ArgumentNullException("PRIVATE_PARAMETER", "PRIVATE_SQL_DATA"); }
+        catch (Exception ex) { error = ex; }
+        var receipt = journal.Record(CrashOrigin.Ks2ReadCharges, error, terminating: false);
+        Assert.True(receipt.Saved);
+        var text = File.ReadAllText(receipt.FilePath!);
+        using var report = JsonDocument.Parse(text);
+        Assert.Equal("Ks2ReadCharges", report.RootElement.GetProperty("Origin").GetString());
+        Assert.False(report.RootElement.GetProperty("Terminating").GetBoolean());
+        Assert.Contains("ArgumentNullException", text);
+        Assert.Contains(nameof(HandledKsReadRecordsFixedPhaseWithoutNativeData), text);
+        Assert.DoesNotContain("PRIVATE_PARAMETER", text);
+        Assert.DoesNotContain("PRIVATE_SQL_DATA", text);
+    }
+
+    [Fact]
     public void DispatcherAndDomainDoNotWriteSameFailureTwice()
     {
         var journal = new CrashJournal("test", _root);

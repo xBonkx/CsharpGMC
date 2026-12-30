@@ -23,7 +23,7 @@ public sealed class ProcurementSupplierBatchAfterImageSourceTests
         Assert.Contains("internal bool IsMaterialSupplier => materialSupplier;", source);
         var executor = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs"));
         var dispatch = executor.IndexOf("adapter is SqlProcurementFieldCommand { IsMaterialSupplier: true } materialSupplier", StringComparison.Ordinal);
-        var generic = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent)", StringComparison.Ordinal);
+        var generic = executor.IndexOf("receipt = adapter.Apply(conn, tx, intent)", StringComparison.Ordinal);
         Assert.True(dispatch >= 0 && generic > dispatch);
         Assert.Contains("SqlWriteJournalResult.Recorded(materialSupplier.ApplyAndRecord(conn, tx, intent))", executor[dispatch..generic]);
         var apply = source[coreStart..];
@@ -38,8 +38,11 @@ public sealed class ProcurementSupplierBatchAfterImageSourceTests
         Assert.Single(apply.Split("ReadRequestReceiptValues(", StringSplitOptions.None).Skip(1));
         var native = source[source.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues", StringComparison.Ordinal)..
             source.IndexOf("internal (long ProcurementId, long PositionId)[] ReadbackKeys", StringComparison.Ordinal)];
-        Assert.Contains("materialSupplier: materialSupplier", native);
-        Assert.Contains("SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices)", native);
+        Assert.Contains("materialSupplier: materialSupplier || materialInvoiceFact, materialInvoiceFact: materialInvoiceFact", native);
+        Assert.Contains("if(!soleDirectoryChoiceRead)SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices)", native);
+        Assert.Contains("soleDirectoryChoiceRead=materialSupplier && supplierChoices is [var choice]",native);
+        Assert.Contains("selected.ProtocolEpoch==choice.ProtocolEpoch",native);
+        Assert.Contains("choice.MatchesNative(id,selected.SupplierName)",native);
         Assert.Contains("materialGroup.RequireCurrent(connection, transaction)", native);
         Assert.Contains("!before.SameOwnership(now)", native);
         Assert.Single(apply.Split("SqlSupplierChoice.RequireCurrent(", StringSplitOptions.None).Skip(1));

@@ -9,6 +9,20 @@ internal sealed partial class SqlKpCopyCommand
     private sealed record Inverse(SqlWriteIntent Forward,SqlKpCopyReceiptMap Map,byte[] Payload);
     private readonly Inverse? inverse;
 
+    // Do not hold an already confirmed copy's publication for the optional Undo preview.
+    internal Task<bool> ReadUndoSchemaEligibilityAsync(string connection, Guid owner,
+        SqlWriteExecutionResult result, SqlWriteFeedCursor confirmed, CancellationToken token = default)
+    {
+        if (inverse is not null || !confirmed.IsCompletedContinuationOf(basis.Cursor)) throw Changed();
+        _ = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, FixtureNonce, (conn, tx, ct) =>
+        {
+            using var timing=StartupTrace.LiveMeasure("s01_sql_kp_copy_undo_schema_preview");
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, confirmed);
+            return SqlKpCopyUndoSql.IsSnapshotSchemaEligible(conn, tx, ct);
+        }, token);
+    }
+
     internal Task<SqlKpCopyCommand> PrepareOwnUndoAsync(string connection,Guid owner,
         SqlWriteExecutionResult result,Guid operation,SqlWriteFeedCursor displayed,long expectedTarget,CancellationToken token=default)
     {
@@ -334,18 +348,26 @@ internal static partial class SqlKpCopyUndoSql
     }
 
     internal static void RequireTreeEdges(SqlConnection conn,SqlTransaction tx,long document,long[] systems,
-        long[] positions,bool removed,CancellationToken token,long[]? procurement=null)
+        long[] positions,bool removed,CancellationToken token,long[]? procurement=null,bool ordinaryPopulatedAreaCorrelation=false)
     {
         var preview=tx.IsolationLevel==IsolationLevel.Snapshot;
+        // Only the ordinary live-tree capture has the exact already-proved
+        // systems.id uniqueness and positive allowed-own owner predicate.
+        if(ordinaryPopulatedAreaCorrelation && (removed || procurement is not null || systems.Length==0 ||
+            !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted)))
+            throw new SqlWriteDependencyException("Invalid ordinary populated area-origin capture.");
         using var cmd=BindTargets(conn,tx,document,systems,positions,DependencySql(removed,preview,procurement is not null));
         cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(document);
         if (procurement is not null) BindProcurement(cmd, procurement);
         using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var physicalTiming=StartupTrace.MeasureOrdinaryKpTrashDetail("tree_physical_edges");
         try { cmd.ExecuteNonQuery(); }
         catch (SqlException ex) when (procurement is not null && ex.Number==51007)
         { throw new SqlWriteDependencyException("Не подтверждены точные закупки и входящие связи удаляемого КП."); }
-        RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,
-            requireSchema:false,token:token,snapshotPreview:preview);
+        physicalTiming?.Dispose();
+        using (StartupTrace.MeasureOrdinaryKpTrashDetail("tree_semantic_edges"))
+            RequireSemanticDeletionEdges(conn,tx,document,positions,systems,allowOwnedAreaOrigins:!removed,
+                requireSchema:false,token:token,snapshotPreview:preview,ordinaryPopulatedAreaCorrelation:ordinaryPopulatedAreaCorrelation);
     }
 
     // One NO ACTION delete per table, with explicit mapped rows only. A

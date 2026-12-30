@@ -45,6 +45,39 @@ internal static partial class SqlLinkedFinancialGraph
             return ProjectCheckedCells(changes);
         }
 
+        // A narrowly addressed root/rest-copy SALE may retain three cells from
+        // the independently computed full canonical effect. This is structural
+        // sharing only, never a native read or permission to write a stage.
+        // Exact complete linked System Work group projection only. Does
+        // not widen the ordinary one/two-cell projection.
+        internal Snapshot ProjectLinkedSystemWorkCells(long system,string field,IReadOnlyList<SqlWriteChange> changes)
+        {
+            if(system<=0||field is not ("work_cost" or "work_sell")||changes.Count is <2 or >8||
+                Cells.GetValueOrDefault(new(SqlWriteEntity.System,system,"contract_id"))?.MatchesNative(OwnerId)!=true||
+                Cells.GetValueOrDefault(new(SqlWriteEntity.System,system,"stage_sys_src"))?.MatchesNative(null)!=true||
+                Cells.GetValueOrDefault(new(SqlWriteEntity.Contract,OwnerId,"smr_mode"))?.MatchesNative("sum")!=true||
+                changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position||c.Target.Field!=field||
+                    c.Expected.Value is not (null or double)||c.Desired.Value is not (null or double)||
+                    c.Expected.Value is double old&&!double.IsFinite(old)||c.Desired.Value is double next&&!double.IsFinite(next))||
+                !Cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Field=="system_id"&&p.Value.MatchesNative(system))
+                    .Select(p=>p.Key.Id).ToHashSet().SetEquals(changes.Select(c=>c.Target.Id)))
+                throw new SqlWriteDependencyException("Complete linked System Work projection required.");
+            return ProjectCheckedCells(changes);
+        }
+
+        internal Snapshot ProjectAddressedRestCopyCells(IReadOnlyList<SqlWriteChange> changes)
+        {
+            if(changes.Count!=3 || changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field is not ("price" or "formulas")))
+                throw new SqlWriteDependencyException("Exact rest-copy literal projection required.");
+            var map=changes.SingleOrDefault(c=>c.Target.Field=="formulas");
+            var root=map is null?null:changes.SingleOrDefault(c=>c.Target.Field=="price"&&c.Target.Id==map.Target.Id);
+            var copy=map is null?null:changes.SingleOrDefault(c=>c.Target.Field=="price"&&c.Target.Id!=map.Target.Id);
+            if(root is null || copy is null || !root.Expected.Equals(copy.Expected) ||
+                !root.Desired.Equals(copy.Desired) || root.Expected.Equals(root.Desired))
+                throw new SqlWriteDependencyException("Exact rest-copy literal edge required.");
+            return ProjectCheckedCells(changes);
+        }
+
         // Called only after the standalone system receipt has checked exact
         // current owner, membership and native pre/postimages. A transfer may
         // actually change more than two amounts, but can never alter membership.

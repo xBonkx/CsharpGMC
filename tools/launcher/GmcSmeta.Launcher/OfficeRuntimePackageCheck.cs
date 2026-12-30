@@ -1,4 +1,8 @@
 using System.Text.Json;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
+using GmcSmeta.RuntimeLaunch;
 
 namespace GmcSmeta.Launcher;
 
@@ -12,12 +16,13 @@ internal static class OfficeRuntimePackageCheck
     private const string Deployment = "abcdef1234567890abcdef1234567890";
     private const string Epoch = "1234567890abcdef1234567890abcdef";
 
-    internal static int Run(string packageDirectory)
+    internal static int Run(string packageDirectory, string bindingSha256)
     {
         string? ownedRoot = null;
         int result = 1;
         try
         {
+            if (!PackageIntegrity.IsHash(bindingSha256)) throw new InvalidDataException("Approved binding hash required.");
             var source = RequireLocalDirectory(packageDirectory);
             var temp = RequireLocalDirectory(Path.GetTempPath());
             // Both flavors are now supplied by the release pipeline. Do not silently
@@ -38,25 +43,61 @@ internal static class OfficeRuntimePackageCheck
                 // extracts safely, and seals it. It creates no app/office shortcut.
                 var installed = OfflineReleasePackage.Install(source, apps, hasRuntime);
                 if (installed.Flavor != flavor) throw new InvalidDataException("Wrong archive flavor.");
+                // The exact admin tool is delivered by the same archive seal.
+                // This check reads metadata only; never execute its SQL modes.
+                if (installed.PackageSchema is not int schema ||
+                    !PackageIntegrity.VerifySelectedFiles(installed.Directory,installed.Version,schema,installed.ManifestHash,
+                        ["GmcSmeta.RuntimeSetup.exe","GmcSmeta.RuntimeSetup.dll","GmcSmeta.RuntimeSetup.deps.json",
+                         "GmcSmeta.RuntimeSetup.runtimeconfig.json","GmcSmeta.Core.dll","OFFICE-LAUNCH-CONFIG.md",InstalledApp.OfficeRuntimeRequiredFile,
+                         "GMC-Smeta-Next.dll","GmcSmeta.Launcher.dll"]) ||
+                    System.Reflection.AssemblyName.GetAssemblyName(Path.Combine(installed.Directory,"GmcSmeta.RuntimeSetup.dll"))
+                        is not {Name:"GmcSmeta.RuntimeSetup",Version:{} setupVersion} || setupVersion.ToString(3)!=installed.Version)
+                    throw new InvalidDataException("RuntimeSetup is absent or not the exact sealed release tool.");
+                var appBinding = ReadBinding(Path.Combine(installed.Directory,"GMC-Smeta-Next.dll"));
+                var launcherBinding = ReadBinding(Path.Combine(installed.Directory,"GmcSmeta.Launcher.dll"));
+                if (!appBinding.AsSpan().SequenceEqual(launcherBinding) ||
+                    !string.Equals(Convert.ToHexString(SHA256.HashData(appBinding)),bindingSha256,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Embedded approved binding differs from the release input.");
+                var expectedProfile = OfficeRuntimeLaunchProfile.ReadApprovedBytes(appBinding);
                 foreach (var generation in new[] { 1, 2 })
                 {
                     File.WriteAllText(config, JsonSerializer.Serialize(new
                     { ConnectionString = Connection, Deployment, Epoch, ContractVersion = generation }));
                     var runtime = OfficeRuntimeLaunch.Read(true, ownedRoot) ?? throw new InvalidOperationException("Missing runtime configuration.");
-                    var start = installed.CreateStartInfo("unused legacy connection", true, runtime);
+                    var start = installed.CreateStartInfo("unused legacy connection", true, runtime,office:true);
                     if (start.UseShellExecute || start.FileName != installed.Exe || start.WorkingDirectory != installed.Directory ||
                         !start.ArgumentList.SequenceEqual(new[] { generation == 2 ? "--s01-runtime-guid" : "--s01-runtime", Deployment, Epoch }) ||
                         start.Environment["GMC_SMETA_SQL_CONNECTION"] != Connection ||
                         start.Environment["GMC_SMETA_AUTO_RESTART"] != "0" ||
                         start.Environment.ContainsKey("GMC_S01_STRICT_META_REV") ||
                         start.Environment.ContainsKey("GMC_SMETA_DEMO") ||
-                        start.Environment.ContainsKey("GMC_SMETA_STARTUP_TRACE_DIR"))
+                        start.Environment.ContainsKey("GMC_SMETA_STARTUP_TRACE_DIR") ||
+                        start.Environment.ContainsKey("GMC_SMETA_TEST_DIAGNOSTICS_DIR") ||
+                        start.Environment.ContainsKey("GMC_SMETA_TEST_DIAGNOSTICS_SHA"))
                         throw new InvalidOperationException("Wrong explicit runtime process contract.");
                 }
                 File.Delete(config);
-                if (OfficeRuntimeLaunch.Read(true, ownedRoot) is not null ||
-                    installed.CreateStartInfo("synthetic legacy", true).ArgumentList.Count != 0)
-                    throw new InvalidOperationException("Missing configuration changed legacy mode.");
+                var embedded = OfficeRuntimeLaunch.Read(true,ownedRoot) ?? throw new InvalidOperationException("Approved embedded Office profile missing.");
+                var expectedEnvironment = new Dictionary<string,string?>();
+                expectedProfile.ApplyEnvironment((key,value)=>expectedEnvironment[key]=value);
+                var embeddedStart = installed.CreateStartInfo("unused legacy connection",true,embedded,office:true);
+                if(!embeddedStart.ArgumentList.SequenceEqual(expectedProfile.Arguments) ||
+                    expectedEnvironment.Any(x=>x.Value is null ? embeddedStart.Environment.ContainsKey(x.Key) :
+                        !embeddedStart.Environment.TryGetValue(x.Key,out var value) || value!=x.Value))
+                    throw new InvalidOperationException("Missing local profile did not select the approved embedded binding.");
+                if (OfficeRuntimeLaunch.Read(false,ownedRoot) is not null || installed.CreateStartInfo("synthetic legacy", true).ArgumentList.Count != 0)
+                    throw new InvalidOperationException("Foreign/non-Office launch contract changed.");
+                var missingOfficeRefused=false;
+                try { _ = installed.CreateStartInfo("synthetic legacy",true,office:true); }
+                catch(InvalidOperationException) { missingOfficeRefused=true; }
+                if(!missingOfficeRefused)throw new InvalidOperationException("Missing Office runtime binding fell through to legacy.");
+                // Even an incompatible FX runtime cannot select the previous
+                // legacy package solely because the required binding is absent.
+                missingOfficeRefused=false;
+                try { _ = InstalledApp.SelectLaunchable(installed,apps,Path.Combine(ownedRoot,"missing-previous.txt"),
+                    frameworkReady:false,runtime:null,office:true); }
+                catch(InvalidOperationException) { missingOfficeRefused=true; }
+                if(!missingOfficeRefused)throw new InvalidOperationException("Missing Office runtime binding bypassed selection.");
                 File.WriteAllText(config, "{");
                 var refused = false;
                 try { _ = OfficeRuntimeLaunch.Read(true, ownedRoot); }
@@ -65,7 +106,7 @@ internal static class OfficeRuntimePackageCheck
                 if (OfficeRuntimeLaunch.Read(false, ownedRoot) is not null)
                     throw new InvalidOperationException("Foreign launcher profile read office config.");
                 File.Delete(config);
-                Console.WriteLine("PASS ordinary package " + flavor + ": legacy/explicit runtime v1/v2 process contracts and refusal");
+                Console.WriteLine("PASS ordinary package " + flavor + ": sealed admin tool, explicit runtime v1/v2 process contracts and Office refusal");
             }
             result = 0;
         }
@@ -97,6 +138,25 @@ internal static class OfficeRuntimePackageCheck
             }
         }
         return result;
+    }
+
+    private static byte[] ReadBinding(string assemblyPath)
+    {
+        using var stream=File.OpenRead(assemblyPath);
+        using var pe=new PEReader(stream);
+        var metadata=pe.GetMetadataReader();
+        var resources=pe.PEHeaders.CorHeader?.ResourcesDirectory ?? throw new InvalidDataException("No managed resources.");
+        var matches=metadata.ManifestResources.Select(metadata.GetManifestResource).Where(x=>
+            metadata.GetString(x.Name)==OfficeRuntimeLaunchProfile.ApprovedResource).ToArray();
+        if(resources.Size<4 || matches.Length!=1 || !matches[0].Implementation.IsNil || matches[0].Offset>resources.Size-4)
+            throw new InvalidDataException("Missing or external approved resource.");
+        var offset=checked((int)matches[0].Offset);
+        var reader=pe.GetSectionData(resources.RelativeVirtualAddress).GetReader();
+        reader.Offset=offset;
+        var size=reader.ReadInt32();
+        if(size is <=0 or >OfficeRuntimeLaunchProfile.MaxConfigBytes || size>reader.RemainingBytes || size>resources.Size-offset-4)
+            throw new InvalidDataException("Invalid approved resource size.");
+        return reader.ReadBytes(size);
     }
 
     private static string RequireLocalDirectory(string path)

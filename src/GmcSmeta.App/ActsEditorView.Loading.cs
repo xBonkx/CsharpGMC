@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Data;
 using Microsoft.Data.SqlClient;
 using System.Windows;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -48,11 +49,17 @@ public partial class ActsEditorView
     }
 
     internal bool TryStartOwnedTreeDraft(string connection, string nonce, int contractId, string title,
-        long actId, long agreementId, SqlWriteFeedCursor readFloor)
+        long actId, long agreementId, SqlWriteFeedCursor readFloor,bool supersedeCleanRead=false)
     {
         bool OwnsEditor() => IsLoaded && IsVisible && _scopedEditable && _ownedLinkedAct is null &&
             _connectionString == connection && _scopedReadNonce == nonce && _contractId == contractId;
-        if (actId <= 0 || agreementId <= 0 || readFloor.IsPartial || !OwnsEditor() || !CanNavigateWorkspace ||
+        // Destination navigation may supersede only an ordinary passive read
+        // of the same editor. Never replace a write/readback or active input.
+        bool CanOpen()=>(!supersedeCleanRead || _scopedHistoryReadback is null) &&
+            (CanNavigateWorkspace || supersedeCleanRead && _loadingAct && !_building &&
+                !_actLoadRequired && !ActWritePending && !_exportInProgress && !ScopedActReadBlocked &&
+                !GridEditInteraction.HasLayoutBlockingEdit(ActGrid));
+        if (actId <= 0 || agreementId <= 0 || readFloor.IsPartial || !OwnsEditor() || !CanOpen() ||
             _scopedActAgreementId is long existing && existing != agreementId) return false;
 
         // ReloadAsync claims its exact ID and generation before yielding. A refused,
@@ -266,8 +273,10 @@ public partial class ActsEditorView
         SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null,
         SqlWriteFeedCursor? ownerCursor=null,SqlWriteFeedCursor? requiredDisplayed=null,
         SqlWriteFeedCursor? launchCursor=null, bool requireLinkedReportProof=false,
-        ScopedConfirmedAct? confirmedReadback=null, long? expectedAgreementId=null)
+        ScopedConfirmedAct? confirmedReadback=null, long? expectedAgreementId=null,
+        Action<CrashOrigin>? readPhase=null)
     {
+        readPhase?.Invoke(CrashOrigin.Ks2ReadOwner);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, ownerCursor ?? probeCursor);
@@ -321,10 +330,12 @@ public partial class ActsEditorView
                 return new ActLoadSnapshot(new(),requestedId,"",null,null,null,null,new(),false,
                     ScopedCursor:cursor,EnabledKinds:checkpoint.EnabledKinds,ReusePublished:true,
                     ScopedAgreementId:expectedAgreementId);
+            readPhase?.Invoke(CrashOrigin.Ks2ReadActList);
             var positionTotals=new Dictionary<long,decimal>();
             var openingTags=new SqlKsReadModel.OpeningTags(conn,tx,contractId);
             var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct,positionTotals,openingTags:openingTags);
             var id=ResolveRequestedAct(acts,requestedId,exactRequested);
+            readPhase?.Invoke(CrashOrigin.Ks2ReadTotals);
             ContractTotals? totals; TagRules rules;
             if(openingTags.TakeForTotals(conn,tx,contractId) is {} knownRules)
             {
@@ -338,6 +349,7 @@ public partial class ActsEditorView
                 GmcSmeta.Core.StartupTrace.Mark("ks_open_totals_tags_fallback");
             }
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
+            readPhase?.Invoke(CrashOrigin.Ks2ReadSheet);
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32,positionTotals);
             if (requireLinkedReportProof && linked?.ExpectedReportLines is { } displayedLines)
             {
@@ -345,9 +357,13 @@ public partial class ActsEditorView
                     throw new SqlWriteDependencyException("Строки КС-3 не совпадают с листом КС-2. Откройте КС-3 заново.");
                 linkedReportLinesConfirmed = true;
             }
-            var inputs=editable && sheet is not null && details is { ContractLocked:false }
-                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds) : null;
-            var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
+            // The common native read model also carries a reviewed legal
+            // membership across the blank-number act and creation readers.
+            var readModel=editable ? new SqlKsReadModel(conn,tx,contractId,acts) : null;
+            var inputs=readModel is not null && sheet is not null && details is { ContractLocked:false }
+                ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds,readModel,readPhase) : null;
+            readPhase?.Invoke(CrashOrigin.Ks2ReadCreation);
+            var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct,readModel);
             // The immutable receipt is historical COMMIT evidence; compare
             // its actual targets against the same authoritative Snapshot.
             bool Matches(ScopedConfirmedAct own) => cursor.IsCompletedContinuationOf(own.Pending.Cursor) &&
@@ -355,10 +371,12 @@ public partial class ActsEditorView
                 SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,
                     own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct,inputs?.Quantities,inputs?.Charges.Values,
                     inputs?.FormulaGraph,inputs?.Properties,inputs?.Adjustment,inputs?.Signature??inputs?.Deletion);
+            readPhase?.Invoke(CrashOrigin.Ks2ReadReceipt);
             bool? confirmedTargetsMatch=confirmedReadback is { } proof ? Matches(proof) && proof.Earlier.All(Matches) : null;
             // The context menu and toolbar share this exact native image.
             // Prepare once on the existing worker; a different sheet/readback
             // cannot borrow its index. Keep all write admission checks separate.
+            readPhase?.Invoke(CrashOrigin.Ks2PrepareInput);
             if (inputs is not null && sheet is not null && sheet.NativeOwner == ((long)contractId,id) &&
                 KsBatchSelection.PrepareSheet(sheet, ct) && details?.SmrMode!="pos" &&
                 inputs.Quantities.Values.FirstOrDefault() is {} direct && PlainActCellHeader(direct.Header) &&
@@ -516,6 +534,7 @@ public partial class ActsEditorView
         var cachedContext = reuseList ? CaptureReadContext(connectionString, contractId) : null;
         var exactRequested = _exactOverviewActId == requested || (_scopedReadNonce is not null && requested > 0);
         var scopedNonce = _scopedReadNonce;
+        var readPhase = scopedNonce is null ? CrashOrigin.Ks2ReadLegacy : CrashOrigin.Ks2ReadOwner;
         var scopedEditable = _scopedEditable;
         var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;
         var observedCursor = _scopedActFeedCursor;
@@ -624,6 +643,8 @@ public partial class ActsEditorView
                         own.Pending.ActId==requested && linked is null && publishedCursor is not null &&
                         own.Pending.Cursor.IsCompletedContinuationOf(publishedCursor) && publishedCursor.IsCompletedContinuationOf(own.Pending.Cursor) &&
                         (ownerCursor is null || (_scopedActFeedCursor??own.Pending.Cursor).IsCompletedContinuationOf(ownerCursor));
+                    readPhase = ordinaryReadback ? CrashOrigin.Ks2ReadReceipt :
+                        scopedNonce is null ? CrashOrigin.Ks2ReadLegacy : CrashOrigin.Ks2ReadOwner;
                     loaded = prefetched ?? (ordinaryReadback
                         ? await _readActCellSnapshot(confirmedReadback!.Pending,confirmedReadback!,token)
                         : scopedNonce is null
@@ -633,7 +654,7 @@ public partial class ActsEditorView
                             requiredDisplayed:publishedCursor,launchCursor:launchCursor,
                             requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0,
                             confirmedReadback:confirmedReadback ?? historyReadback,
-                            expectedAgreementId: expectedAgreementId));
+                            expectedAgreementId: expectedAgreementId, readPhase: phase => readPhase = phase));
                 }
                 catch (Exception ex) when (ex is not SqlWriteDependencyException &&
                     LogicalLoadCurrent() && !ConfirmedAttachmentCurrent())
@@ -659,6 +680,7 @@ public partial class ActsEditorView
             // The immutable act list and sheet belong to the same SQL Snapshot,
             // including when the feed prefetched it. Check the original on
             // first publication (and its retries), not on later refreshes.
+            readPhase = CrashOrigin.Ks2PrepareRows;
             var mayCheckOpening = loaded.PreparedRows is null && loaded.Sheet is not null && loaded.Rules is not null &&
                 !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null &&
                 (linked is null || !scopedEditable && _publishedActId == 0) &&
@@ -771,6 +793,7 @@ public partial class ActsEditorView
                     throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
             }
             // Keep the accepted SQL observation even if clearing history or binding the UI fails.
+            readPhase = CrashOrigin.Ks2Publish;
             acceptedCursor = loaded.ScopedCursor;
             _building = true;
             ClearActSheetState();
@@ -851,6 +874,7 @@ public partial class ActsEditorView
             _revision = "";
             _actsRevision = "";
             _loadFailed = true;
+            if (ex is not SqlWriteDependencyException) App.RecordKsReadFailure(readPhase, ex);
             _contractLocked = true;
             _actReadContext = null;
             ScopedReadCursor = null;

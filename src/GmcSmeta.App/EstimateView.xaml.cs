@@ -33,7 +33,7 @@ public partial class EstimateView : UserControl
     internal bool HasUnsettledCacheWrites => _blankBurst is { Entries.Count: > 1 } || _deletePreview is not null || _moveReadbackPending ||
         _bulkInsertPreview is not null || _stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || ScopedQueueBlocked ||
-        _saveAwaitingReadback || _saveError is not null || DeferredFinancialPending;
+        _saveAwaitingReadback || _saveError is not null || DeferredFinancialPending || LinkedSummaryWorkPending;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
     internal bool NestedCacheAsyncInProgress => _summaryBusy || _costTabSavingMode is not null || _materialsBusy ||
@@ -73,6 +73,15 @@ public partial class EstimateView : UserControl
     private bool IsSettledForRead(bool allowHiddenMaterialsPrewarm) => !CacheReadOrWriteInProgress &&
         !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm);
     internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;
+    // A native price FIFO need not be drained to capture another ordinary KP
+    // for trash. The mounted owner stays attached, and unknown outcomes,
+    // active cell editors and non-price/structural proposals remain excluded.
+    internal bool CanKeepMountedDuringIndependentKpTrash => !_detached && _scopedReadNonce is not null &&
+        _estimate is not null && !HasCellRecovery && !_serverConflict && _saveError is null &&
+        _scopedUnresolved is null && !HasActiveEstimateEdit() && _scopedQueue is { Blocked: false } &&
+        _scopedCellBurst is { Running: true, Accepted.Count: > 0 } burst &&
+        burst.Accepted.All(input => input.Field == "price" && input.Command.Intent.AtomicGroupId is null) &&
+        ScopedQueuePending > 0;
     // Only the first passive opening (no published document and no accepted
     // input) may be left while its read is running; Unloaded invalidates and
     // cancels that clean request. This is NOT a write/transfer permission.
@@ -218,6 +227,7 @@ public partial class EstimateView : UserControl
         Unloaded += (_, _) =>
         {
             _detached = true;
+            _ownedDraftNavigation=null;
             RetireCostOpeningPrewarm();
             _ownedDocumentActionAfterRead = null;
             _excelAppendProbeCancellation?.Cancel();
@@ -291,6 +301,9 @@ public partial class EstimateView : UserControl
             // An admitted note may finish while this cached contract is detached.
             // Reuse the same completed parent fence on its next attachment.
             CompleteCoveredContractActs();
+            // Shell navigation can hand off the exact draft before this
+            // cached page receives Loaded. Never redirect a later tab visit.
+            if(_ownedDraftNavigation is not null)RequestContractActs();
         };
         SetStatus("Загрузка сметы из SQL Server…", false);
         _ = ReloadDocumentAsync();
@@ -448,18 +461,22 @@ public partial class EstimateView : UserControl
 
         // Undo snapshot was captured with the estimate on the background thread
         // and applied by ReloadDocumentAsync, after checking the SQL revision.
-        if (_visibleEstimateMode == "summary")
+        if (_visibleEstimateMode == "summary" && !DeferredLinkedNavigationCovered("summary"))
         {
             if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
             {
                 if(retainedSummary)InvalidateCostSummary();
-                if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync();
+                if(scopedInsert?.LinkedSummaryWorkWarmSeed is {} warmSeed)
+                {
+                    if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync(linkedWorkWarmSeed:warmSeed);
+                }
+                else if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync();
             }
             else RetainFinancialRootPassiveTerminal(scopedInsert,"summary");
         }
         if (_visibleEstimateMode == "totals" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&
             !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent) && !PassiveFinancialCovered("totals")) _ = LoadCostTotalsAsync();
-        if (_visibleEstimateMode == "materials")
+        if (_visibleEstimateMode == "materials" && !DeferredLinkedNavigationCovered("materials"))
         {
             if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
             {
@@ -478,7 +495,7 @@ public partial class EstimateView : UserControl
         // snapshot exists. The checked tab is the intent; a later user tab
         // selection supersedes it rather than being overridden by the load.
         if (_isContract && !_detached && ContractActsTab.IsChecked == true &&
-            _activeContractWorkspace != "acts")
+            (_activeContractWorkspace != "acts" || _ownedDraftNavigation is not null))
             SetContractWorkspace("acts");
         return true;
     }
@@ -635,6 +652,17 @@ public partial class EstimateView : UserControl
     private void ContractActs_Checked(object sender, RoutedEventArgs e) =>
         SetContractWorkspace("acts");
 
+    private ContractActsWorkspace.OwnedDraftTarget? _ownedDraftNavigation;
+
+    internal void RequestOwnedContractAct(ContractActsWorkspace.OwnedDraftTarget target)
+    {
+        if(!_isContract || target.ContractId!=_contractId || _scopedReadNonce is null ||
+            target.AgreementId<=0 || target.ActId<=0 || target.Cursor.IsPartial)
+            throw new SqlWriteDependencyException("Исходный владелец КС-2 изменился.");
+        _ownedDraftNavigation=target;
+        if(IsLoaded && !_detached)RequestContractActs();
+    }
+
     internal void RequestContractActs()
     {
         if (!_isContract || _detached || !IsEnabled) return;
@@ -676,11 +704,20 @@ public partial class EstimateView : UserControl
         {
             if (_scopedCursor is not { IsPartial:false } ksCursor)
                 throw new InvalidOperationException("Сначала обновите исходный снимок договора S-01.");
+            var draft=_ownedDraftNavigation;
+            if(draft is not null)
+            {
+                if(!ksCursor.IsCompletedContinuationOf(draft.Cursor) || _refreshing && !_estimateReadbackPublicationPending)
+                    return; // exact destination waits for its own fresh estimate
+                _ownedDraftNavigation=null;
+                if(draft.ContractId!=_contractId || _doc.LegalIdentity?.AgreementId!=draft.AgreementId)
+                    throw new SqlWriteDependencyException("Изменилась принадлежность выбранной КС-2.");
+            }
             ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate!.Title, ksCursor,
                 () => IsLoaded && IsVisible && !_detached && !_serverConflict && !_estimateReadbackPublicationPending &&
                     _scopedReadNonce == ksNonce && _estimate is { } shown &&
                     (_scopedFeedCursor ?? _scopedCursor) is { IsPartial: false } floor
-                    ? new(_doc, shown.Title, floor) : null);
+                    ? new(_doc, shown.Title, floor) : null,draft);
         }
         else
             ks.Bind(_sqlConnectionString, _contractId, _estimate!.Title);
@@ -755,6 +792,7 @@ public partial class EstimateView : UserControl
             _coveredContractActs=null;
             HideFinancialRootPassiveCover();
         }
+        if(page!="acts" && page!=was)_ownedDraftNavigation=null;
         var openingDocument = _estimate;
         var openingCursor = _scopedCursor;
         _contractTabs.SelectPage(page);
@@ -877,6 +915,7 @@ public partial class EstimateView : UserControl
         internal IWarmInput? InputPrefix { get; set; }
         internal CrossNoteOffer? CrossNote { get; set; }
         internal (long Estimate,int Source)? EstimateArrival { get; set; }
+        internal long? EstimateOriginReturnVisit { get; set; }
         internal Func<string,bool>? WarmDiscountTarget;
         internal Func<string,string,Action?>? BeginOwnMove;
         internal CancellationTokenSource? DiscountPreparation;
@@ -1047,6 +1086,14 @@ public partial class EstimateView : UserControl
                 if (!SameAcceptedRow() || !GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)) return source;
             }
             else if(grid is not null && GridEditInteraction.HasPendingEdit(grid) &&
+                CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)))
+            {
+                bool SameDeferredRow()=>Owner()&&CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target))&&
+                    grid.Items is System.ComponentModel.IEditableCollectionView items&&
+                    (!items.IsEditingItem||DeferredLinkedIdleRow(grid,items.CurrentEditItem));
+                if(!SameDeferredRow()||!GridEditInteraction.FinishIdleRowEdit(grid,SameDeferredRow))return source;
+            }
+            else if(grid is not null && GridEditInteraction.HasPendingEdit(grid) &&
                 CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) && _scopedCellBurst is {} financial)
             {
                 bool SameFinancialRow() => Owner() && CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) &&
@@ -1076,7 +1123,7 @@ public partial class EstimateView : UserControl
             target==TotalsModeTab ? "totals" : null;
 
     private bool HasPendingTabWrite(RadioButton target) =>
-        DeferredFinancialPending || HasScopedCloseBarrier && (target == ContractActsTab ? PendingContractActsNote is null :
+        DeferredFinancialPending && !CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)) || HasScopedCloseBarrier && !CanNavigateDeferredLinkedPassive(PassiveFinancialMode(target)) && (target == ContractActsTab ? PendingContractActsNote is null :
             !(target==ContractEstimateTab && _coveredContractActs is {} covered && CoveredContractActsCurrent(covered)) &&
             (NavigableCellTab is null && CompanySummaryDisplayFor(CompanySummaryMode(target)) is null &&
                 !CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) || _coveredContractActs is not null)) ||
@@ -1093,6 +1140,10 @@ public partial class EstimateView : UserControl
         // A radio receives focus before Checked and can otherwise commit the
         // draft via LostFocus. The same guard handles direct Checked events.
         if (sender is not RadioButton tab || PinnedEditorTab(tab) is null) return;
+        // Focus alone is not consent to navigate. Only a left click can
+        // retain a denied tab choice at this preview entry.
+        if(e is System.Windows.Input.MouseButtonEventArgs {ChangedButton:System.Windows.Input.MouseButton.Left})
+            TryCaptureEarlyLinkedTab(tab);
         e.Handled = true;
         if (!HasPendingTabWrite(tab))
             SetStatus("Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите вкладку.", false);
@@ -1115,7 +1166,12 @@ public partial class EstimateView : UserControl
     private void ViewMode_Checked(object sender, RoutedEventArgs e)
     {
         // Radio buttons can fire Checked before all named controls exist.
-        if (_isContract || sender is not RadioButton tab || RestorePinnedEditorTab(tab) || tab.IsChecked != true) return;
+        if (_isContract || sender is not RadioButton tab || _restoringEditorTab) return;
+        CancelEarlyLinkedTabRequest(); // a later actual selection supersedes the earlier one
+        bool wasChecked=tab.IsChecked==true;
+        if (RestorePinnedEditorTab(tab) || tab.IsChecked != true)
+        {if(wasChecked)TryCaptureEarlyLinkedTab(tab);return;}
+        // Normal non-deferred selection below.
         ApplyEstimateMode(tab.Tag as string ?? "estimate");
     }
 
@@ -1170,6 +1226,7 @@ public partial class EstimateView : UserControl
     // Exercise the same lazy read/cancellation paths without simulating global input.
     internal void RetentionCostMode(string mode)
     {
+        CancelEarlyLinkedTabRequest();
         var target = mode switch
         {
             "estimate" => _isContract ? ContractEstimateTab : EstimateModeTab,
@@ -1189,6 +1246,8 @@ public partial class EstimateView : UserControl
             _costTabAfterSaveMode = mode == "totals" ? null : mode;
             return;
         }
+        if(mode!=_visibleEstimateMode&&TryBeginDeferredLinkedNavigation(mode))return;
+        if(mode!=_visibleEstimateMode&&_deferredLinkedNavigation is not null&&!DeferredFinancialPending)ClearDeferredLinkedNavigation();
         FlushCostTabDocumentReadback(mode);
         if (_summaryDocumentReadbackPending && mode == "estimate")
         {
@@ -1203,6 +1262,7 @@ public partial class EstimateView : UserControl
             ClearFinancialRootPassive();
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab ?? CompanySummaryDisplayFor(mode) : null;
         var arrivingFromCost=mode=="estimate" && accepted?.Mode==_visibleEstimateMode && _visibleEstimateMode is ("materials" or "summary");
+        var returningEstimateOrigin=mode=="estimate" && accepted?.Mode=="estimate" && _visibleEstimateMode is ("materials" or "summary");
         if (mode != _visibleEstimateMode)
         {
             if (_acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group, mode)) return;
@@ -1298,6 +1358,8 @@ public partial class EstimateView : UserControl
             if (mode == "materials") EnsureMaterialsView();
             if (mode == "totals") EnsureTotalsView();
             if(arrivingFromCost) accepted.EstimateArrival=CostToEstimateVisit(accepted.Mode);
+            if(returningEstimateOrigin && EstimateTablePanel.IsVisible && ReferenceEquals(accepted,NavigableCellTab))
+                accepted.EstimateOriginReturnVisit=_scopedEstimateVisit;
             ShowAcceptedMoney(accepted);
             return;
         }
@@ -1327,7 +1389,7 @@ public partial class EstimateView : UserControl
     };
 
     private bool PassiveFinancialCovered(string mode) =>
-        _financialRootPassiveCover is not null && _financialRootPassive is not null &&
+        DeferredLinkedNavigationCovered(mode)||_financialRootPassiveCover is not null && _financialRootPassive is not null &&
         ReferenceEquals(_financialRootPassiveCoveredPanel,FinancialRootPanel(mode));
 
     private bool ShowFinancialRootPassiveCover(Border panel)
@@ -1555,7 +1617,37 @@ public partial class EstimateView : UserControl
         Add(_scopedReadNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
             AddFromCatalog_Click,
             shortcut: "Ctrl+K", glyph: "Book", scopedGuard: CanOpenScopedCatalogFromEstimate);
-        Add("Строки из Excel (скопированные)", PasteRows_Click, shortcut: "Ctrl+V", glyph: "Download");
+        // Unlike the legacy import guard, clipboard admission uses the existing
+        // native position/first-section paths. Pin the toolbar's actual cell.
+        var pasteCell = EstimateGrid.CurrentCell;
+        var pasteSource = row?.Source;
+        var pasteCursor = _scopedCursor;
+        var pasteSession = _scopedSession;
+        var pasteDocument = _doc;
+        var pasteConnection = _sqlConnectionString;
+        ClipboardMenuAvailability clipboardPreview = nonce is null ? default : ReadClipboardMenuAvailability();
+        bool ScopedPasteMenuOwnerCurrent() => nonce is not null && nonce == _scopedReadNonce &&
+            visit == _scopedEstimateVisit && pasteSession == _scopedSession && pasteConnection == _sqlConnectionString &&
+            !_detached && IsLoaded && IsEnabled && EstimateTablePanel.IsVisible && EstimateGrid.IsEnabled &&
+            _visibleEstimateMode == "estimate" && ReferenceEquals(snapshot, _estimate) && !snapshot.Locked &&
+            ReferenceEquals(pasteDocument, _doc) && pasteCursor is { IsPartial: false } && ReferenceEquals(pasteCursor, _scopedCursor) &&
+            revision == _serverRevision && ReferenceEquals(row, EstimateGrid.SelectedItem) &&
+            ReferenceEquals(pasteSource, row?.Source) && EstimateGrid.CurrentCell.Equals(pasteCell) &&
+            (row is null ? !GridSelectionScope.HasSelection(EstimateGrid) :
+                ReferenceEquals(row, EstimateGrid.CurrentItem) && ReferenceEquals(pasteCell.Column, EstimateGrid.CurrentColumn) &&
+                GridSelectionScope.IsCurrentVisibleCell(EstimateGrid, pasteCell)) &&
+            EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selected, ReferenceEqualityComparer.Instance) &&
+            Window.GetWindow(this) is MainWindow shell && shell.IsCurrentEstimatePage(_contractId, _objectId, this) &&
+            clipboardPreview.MatchesSequence(ClipboardMenuMetadata.Sequence);
+        bool ScopedPasteMenuReady() => ScopedPasteMenuOwnerCurrent() &&
+            ScopedClipboardLocationReady(row, pasteCell, clipboardPreview) && ScopedPasteMenuOwnerCurrent();
+        async void PasteFromMenu(object menuSender, RoutedEventArgs args)
+        {
+            if (nonce is null) PasteRows_Click(menuSender, args);
+            else await PasteRowsAsync(clipboardPreview, ScopedPasteMenuOwnerCurrent);
+        }
+        Add("Строки из Excel (скопированные)", PasteFromMenu, shortcut: "Ctrl+V", glyph: "Download",
+            scopedGuard: ScopedPasteMenuReady);
         Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload",
             scopedGuard: () => CanRequestScopedExcelAppend(snapshot));
         AddSpecificationUpdateCommand(menu);
@@ -1934,6 +2026,7 @@ public partial class EstimateView : UserControl
 
     private void SetStatus(string message, bool error)
     {
+        if(error)CancelEarlyLinkedTabRequest();
         if (_serverConflict || _scopedUnresolved is not null || _saveError is not null) RetireAcceptedCellTab();
         if(error && _financialRootPassiveCover is not null)PassiveFinancialReadbackFailed();
         SyncTotalsEditAvailability();
@@ -1999,7 +2092,7 @@ public partial class EstimateView : UserControl
             return;
         }
         if (ownedMoveReadback && !_moveOwnedReadback) return;
-        if (ownedMoveReadback) allowUnchanged = false;
+        if (ownedMoveReadback || _ownedDraftNavigation is not null) allowUnchanged = false;
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
         // A direct reload also satisfies an earlier queued refresh. Consume
         // that request now, but do not turn mandatory readback into a cache hit.
@@ -2490,6 +2583,7 @@ public partial class EstimateView : UserControl
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
                     return;
                 }
+                SealDeferredLinkedMaterials();
                 // Close the borrowed cost display before authoritative parent
                 // publication can replace its immutable native owner.
                 if(_financialRootPassive is {Active:true} cross &&
@@ -2506,10 +2600,14 @@ public partial class EstimateView : UserControl
                     loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor) == true &&
                     (_scopedFeedCursor is null || loaded.ScopedCursor.IsCompletedContinuationOf(_scopedFeedCursor));
                 StageDeferredFinancialReadback(loaded,scopedContinuation,request);
+                StageDeferredLinkedNoteReadback(loaded,scopedContinuation,request);
+                StageReverseNoteQtyReadback(loaded,scopedContinuation,request);
+            StageReverseLabelQtyReadback(loaded,scopedContinuation,request);
+                StageDeferredLinkedLabelReadback(loaded,scopedContinuation,request);
                 if (loaded.ScopedCursor is not null)
                 {
                     if (!scopedContinuation)
-                    { _scopedUndo.Clear(); _scopedRedo.Clear(); }
+                    { ClearScopedEstimateHistory(); }
                     _scopedCursor = loaded.ScopedCursor;
                     _scopedFeedCursor = loaded.ScopedCursor;
                     _scopedFeedKinds = loaded.EnabledKinds;
@@ -2666,6 +2764,10 @@ public partial class EstimateView : UserControl
                 if (!PublicationCurrent()) return;
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
                 MarkDeferredFinancialPublished(loaded,request);
+                MarkDeferredLinkedNotePublished(loaded,request);
+                MarkReverseNoteQtyPublished(loaded,request);
+                MarkReverseLabelQtyPublished(loaded,request);
+                MarkDeferredLinkedLabelPublished(loaded,request);
                 CompleteInitialEstimateViewport(request, loaded.Estimate, loaded.ScopedCursor);
                 if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
                 ScheduleCellRecoveryReport();
@@ -2711,6 +2813,12 @@ public partial class EstimateView : UserControl
                         _reloadTimer.Defer(wakeOnProgress:false);
                     else
                     {
+                        if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingNoteBurst)
+                            RejectDeferredLinkedNoteTail(pendingNoteBurst,"Deferred note not sent after preceding readback failure.");
+                        if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingReverseBurst)
+                            {RejectReverseNoteQtyTail(pendingReverseBurst,"Deferred quantity not sent after preceding note readback failure.");RejectReverseLabelQtyTail(pendingReverseBurst,"Deferred quantity not sent after preceding name readback failure.");}
+                        if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingLabelBurst)
+                            RejectDeferredLinkedLabelTail(pendingLabelBurst,"Deferred spelling not sent after preceding quantity readback failure.");
                         if(!readbackPublicationBegun && confirmedReadbackFailure is {} sameOwner &&
                             ex is not (SqlWriteDependencyException or OperationCanceledException))
                             TryRetainConfirmedReadbackFailure(sameOwner,request,cancellation);
@@ -2756,8 +2864,13 @@ public partial class EstimateView : UserControl
             }
             if (acquired) _reloadLock.Release();
             FinishDeferredFinancialReadback(request,token);
+            FinishDeferredLinkedNoteReadback(request,token);
+            CompleteDeferredLinkedNavigation();
             if (_reloadCancellation is null) _reloadTimer.Wake();
             TraceRequiredReadback("reload_finally",forced:traceMandatoryRead);
+            FinishReverseNoteQtyReadback(request,token);
+            FinishReverseLabelQtyReadback(request,token);
+            FinishDeferredLinkedLabelReadback(request,token);
         }
 
         // Only a fully published, exact own readback can move the shell.
@@ -2794,6 +2907,7 @@ public partial class EstimateView : UserControl
 
     internal void RequestRefresh()
     {
+        CancelEarlyLinkedTabRequest();
         _reloadTimer.Stop();
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
         _reloadTimer.Start();
@@ -3032,6 +3146,7 @@ public partial class EstimateView : UserControl
 
     private void EstimateView_Unloaded(object sender, RoutedEventArgs e)
     {
+        CancelEarlyLinkedTabRequest();
         // A cached view can unload while its accepted burst still owns readback.
         if (!HasUnsettledCacheWrites) ResetScopedQueue();
         SaveEstimateUiSettings();

@@ -43,6 +43,53 @@ public sealed class SqlEmptyKpCreateCommandTests
             [new(new(5, "ООО", 20m), 20d), new(new(9, "АО", 22m), 22d)], Cursor);
 
     [Fact]
+    public void EmptyAnnexRequiresTheSelectedAgreementAndAnExactCompanyAndFolder()
+    {
+        var basis = Original() with
+        {
+            Agreement = new(new(12, 15, "52_Н", "26.11.2026", 5, false), new(5, "ООО", 20m), "native") { NativeVat = 20d },
+            LegalMembers = [13]
+        };
+        var input = new SqlServerWorkspace.NewContractData("main", "52_Н", "26.11.2026", "Проект", 5, null)
+            { AgreementId = 12, AnnexNumber = "2" };
+        SqlEmptyKpCreateCommand Create(SqlServerWorkspace.NewContractData value) => new(Nonce, basis, value, Operation, Owner);
+        var command = Create(input);
+        _ = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Equal(5, command.PrepareScope(command.Intent).Requests.Count);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Create(input with { AnnexNumber = "3" }).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(input with { AgreementId = 13 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(input with { Number = "Другой" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(input with { CompanyId = 9 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(input with { BaseContractId = 10 }));
+        Assert.Throws<SqlWriteDependencyException>(() => new SqlEmptyKpCreateCommand(Nonce, Original(), input, Operation, Owner));
+    }
+
+    [Fact]
+    public void CopyAnnexBindsSourceAndLegalMembersWithoutChangingTheOriginal()
+    {
+        var basis = Original() with
+        {
+            Agreement = new(new(12, 15, "52_Н", "26.11.2026", 5, false), new(5, "ООО", 20m), "native") { NativeVat = 20d },
+            LegalMembers = [13]
+        };
+        var doc = new GmcSmeta.Core.Domain.DocRow(13, 15, "main", "Приложение", "№1", "Проект", "52_Н", "26.11.2026", false, 0, 0, 0, 125)
+            { CompanyId = 5, LegalIdentity = new(12, true, "52_Н", "26.11.2026", 5, "1") };
+        var source = new SqlKpCopySourceSnapshot.Evidence(Nonce, 15, 13, Cursor, "source", Annex: SqlKpCopyCommand.AnnexIdentity(doc));
+        var original = new SqlKpCopyCommand.Basis(source, basis, doc);
+        var input = new SqlServerWorkspace.NewContractData("main", "52_Н", "26.11.2026", "Копия", 5, null)
+            { AgreementId = 12, AnnexNumber = "2" };
+        SqlKpCopyCommand Create(SqlKpCopyCommand.Basis data) => new(Nonce, data, input, Operation, Owner);
+        var command = Create(original);
+        _ = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Equal(9, command.PrepareScope(command.Intent).Requests.Count);
+        Assert.NotEqual(command.Intent.RequestFingerprint,
+            Create(original with { Source = source with { NativeDigest = "other" } }).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(original with { Destination = basis with { LegalMembers = [] } }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(original with { SourceDocument = doc with { CompanyId = 9 } }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(original with { Source = source with { FullId = 10 } }));
+    }
+
+    [Fact]
     public void CanConfirmExactOwnGeneratedIdAfterJournalOnlyRecoveryWithoutAckPayload()
     {
         var command = new SqlEmptyKpCreateCommand(Nonce, Original(), Request, Operation, Owner);

@@ -16,6 +16,18 @@ public sealed class DocumentColumnFitSourceTests
         return Path.Combine(root!.FullName, "src", "GmcSmeta.App");
     }
 
+    [Fact]
+    public void ConfirmedDirtyRowsReuseOnlyValidatedMeasuredHeaderMinima()
+    {
+        var source = File.ReadAllText(Path.Combine(App(), "DocumentColumnFit.cs"));
+        Assert.Contains("knownMinimums?.ToArray() ?? inputs.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray()", source);
+        var dirty = source[source.IndexOf("private void MeasureDirtyRows(", StringComparison.Ordinal)..source.IndexOf("private void ApplyWidths(", StringComparison.Ordinal)];
+        var gate = dirty.IndexOf("if(!ScalarCurrent(inputs) || _minimums is not {} minima || _measure is not {} measure)", StringComparison.Ordinal);
+        var reuse = dirty.IndexOf("ReadWidths(_grid,inputs,rows,measure,knownMinimums:minima)", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && reuse > gate);
+        Assert.Contains("if(needed[i]<=minima[i])continue;", dirty);
+    }
+
     [Theory]
     [InlineData("ActsEditorView.xaml", 9)]
     [InlineData("ProcurementPane.xaml", 12)]

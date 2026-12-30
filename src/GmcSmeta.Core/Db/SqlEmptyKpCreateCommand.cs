@@ -7,7 +7,7 @@ using Contract = GmcSmeta.Core.Db.SqlServerWorkspace.NewContractData;
 
 namespace GmcSmeta.Core.Db;
 
-// Only the existing-object, standalone, empty ordinary KP route.
+// Empty document in an existing folder. An annex additionally requires the application capability.
 internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_empty_kp_create";
@@ -20,6 +20,8 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
     internal sealed record Basis(long ObjectId, string Name, string? Form, IReadOnlyList<Member> Members,
         IReadOnlyList<Company> NativeCompanies, SqlWriteFeedCursor Cursor)
     {
+        internal SqlExcelCreateCommand.LegalChoice? Agreement { get; init; }
+        internal IReadOnlyList<long> LegalMembers { get; init; } = [];
         internal bool CanImportExcel { get; init; }
         internal IReadOnlyList<CompanyInfo> Companies => NativeCompanies.Select(c => c.Display).ToArray();
         internal long? DefaultCompanyId => Members.Where(m => m.CompanyId is not null)
@@ -41,12 +43,12 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || original.Cursor.IsPartial ||
             original.ObjectId is <= 0 or > int.MaxValue || original.Members.Count >= MaxMembers ||
-            original.Form is not (null or "") || input.Kind != "kp" || input.BaseContractId.HasValue ||
-            input.AgreementId.HasValue || !string.IsNullOrEmpty(input.AnnexNumber))
+            original.Form is not (null or "") || input.BaseContractId.HasValue ||
+            (original.Agreement is null && (input.Kind != "kp" || input.AgreementId.HasValue || !string.IsNullOrEmpty(input.AnnexNumber))))
             throw new SqlWriteDependencyException("Создание доступно только для пустого обычного КП.");
 
         FixtureNonce = nonce;
-        this.original = original with { Members = Array.AsReadOnly(original.Members.ToArray()) };
+        this.original = original with { Members = Array.AsReadOnly(original.Members.ToArray()), LegalMembers = original.LegalMembers.ToArray() };
         desired = SqlServerWorkspace.ValidateContract(input);
         company = desired.CompanyId is long selected
             ? original.NativeCompanies.SingleOrDefault(entry => entry.Display.Id == selected) : null;
@@ -56,23 +58,28 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         if (company is not null && !double.IsFinite(company.Vat!.Value))
             throw new SqlWriteDependencyException("Ставка НДС не подтверждена.");
 
+        ValidateAgreement(original, desired, company);
+
         // Reject malformed UTF-16 instead of letting the digest normalize it
         // differently from the database text we are comparing.
         foreach (var value in new[] { original.Name, desired.Name, desired.Number, desired.Date, company?.Display.Name })
             if (value is not null) _ = StrictUtf8.GetByteCount(value);
-        var target = new SqlWriteTarget(SqlWriteEntity.Object, original.ObjectId, "empty_kp_create");
+        var target = new SqlWriteTarget(SqlWriteEntity.Object, original.ObjectId, original.Agreement is null ? "empty_kp_create" : "empty_annex_create");
         var fingerprint = SqlActSignatureCommand.Digest(new
         {
             ObjectName = original.Name, original.Form, this.original.Members, Selected = company?.Display,
             Vat = company?.VatBits, desired.Name, desired.Number, desired.Date
         });
+        if (original.Agreement is { } agreement)
+            fingerprint = SqlActSignatureCommand.Digest(new { folder = fingerprint, agreement.Native,
+                this.original.LegalMembers, desired.AgreementId, desired.AnnexNumber });
         Intent = new(operation, owner, FixtureKind,
             [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
             [new(new(SqlWriteEntity.Object, original.ObjectId, "empty_kp_original"), SqlWriteValue.From(fingerprint))],
             protocolEpoch: original.Cursor.ProtocolEpoch);
     }
 
-    internal static Task<Basis> CaptureAsync(string connection, string nonce, long objectId, SqlWriteFeedCursor displayed) =>
+    internal static Task<Basis> CaptureAsync(string connection, string nonce, long objectId, SqlWriteFeedCursor displayed, long? agreementId = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
@@ -90,6 +97,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             }
             if (basis.Members.Count >= MaxMembers)
                 throw new SqlWriteDependencyException("Слишком много документов для независимого создания КП в этом объекте.");
+            basis = CaptureAgreement(conn, tx, basis, enabled, agreementId, token);
             return basis with { NativeCompanies = SqlServerWorkspace.ReadNativeCompanies(conn, tx, token),
                 CanImportExcel = enabled.Contains(SqlExcelCreateCommand.FixtureKind) };
         }, default);
@@ -157,10 +165,68 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireExact(intent);
-        return new([
+        List<SqlWriteScopeRequest> scopes = [
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)
-        ]);
+        ];
+        AddAgreementScopes(scopes, desired);
+        return new(scopes);
+    }
+
+    internal static void ValidateAgreement(Basis original, Contract desired, Company? company)
+    {
+        if (original.Agreement is { } legal)
+        {
+            var card = legal.Target;
+            if (desired.Kind != "main" || card.Id <= 0 || card.Archived || card.ObjectId != original.ObjectId ||
+                desired.AgreementId != card.Id || desired.Number != card.Number || desired.Date != card.Date ||
+                desired.CompanyId != card.CompanyId || company is null || legal.Company.Id != company.Display.Id ||
+                legal.NativeVat is not double native || BitConverter.DoubleToInt64Bits(native) != company.VatBits ||
+                desired.AnnexNumber is not { Length: <= 200 })
+                throw new SqlWriteDependencyException("Реквизиты приложения не совпадают с юридическим договором.");
+            _ = StrictUtf8.GetByteCount(desired.AnnexNumber);
+        }
+    }
+
+    internal static Basis CaptureAgreement(SqlConnection conn, SqlTransaction tx, Basis basis,
+        IReadOnlySet<string> enabled, long? agreementId, CancellationToken token)
+    {
+        if (agreementId is long key)
+        {
+            if (!enabled.Contains(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind) ||
+                !SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, token))
+                throw new SqlWriteDependencyException("Создание приложения не допущено в этой сессии.");
+            basis = basis with
+            {
+                Agreement = SqlExcelCreateCommand.ReadLegal(conn, tx, basis.ObjectId, key, false, token).SingleOrDefault()
+                    ?? throw new SqlWriteDependencyException("Не подтверждён юридический договор."),
+                LegalMembers = SqlExcelCreateCommand.ReadLegalMembers(conn, tx, basis.ObjectId, key, false, null, token)
+            };
+        }
+        return basis;
+    }
+
+    internal static void AddAgreementScopes(List<SqlWriteScopeRequest> scopes, Contract desired)
+    {
+        if (desired.AgreementId is long key)
+        {
+            scopes.Add(new(new(SqlWriteEntity.Agreement, key, SqlWriteScopeRole.State), SqlWriteLockMode.Shared));
+            scopes.Add(new(new(SqlWriteEntity.Agreement, key, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared));
+            scopes.Add(new(new(SqlWriteEntity.Agreement, key, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        }
+    }
+
+    internal static void RequireAgreement(SqlConnection conn, SqlTransaction tx, Basis original, long? generated)
+    {
+        if (original.Agreement is not { } legal) return;
+        using var capability = new SqlCommand(
+            "SELECT 1 FROM dbo.gmc_write_adapters WITH (HOLDLOCK) WHERE protocol_version=2 AND enabled=1 AND kind=@kind", conn, tx);
+        capability.Parameters.AddWithValue("@kind", SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind);
+        var key = legal.Target.Id;
+        if (capability.ExecuteScalar() is not 1 || !SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, default) ||
+            !SqlExcelCreateCommand.MatchesLegal(legal, SqlExcelCreateCommand.ReadLegal(conn, tx, original.ObjectId, key, true, default)) ||
+            !original.LegalMembers.SequenceEqual(SqlExcelCreateCommand.ReadLegalMembers(conn, tx, original.ObjectId, key, true, generated, default)))
+            throw new SqlWriteDependencyException("Изменились договор, состав приложений или допуск записи.");
     }
 
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
@@ -170,6 +236,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             !MatchesMembership(original, Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default)))
             throw new SqlWriteDependencyException("Объект или состав его документов изменились.");
         RequireSelectedCompany(conn, tx);
+        RequireAgreement(conn, tx, original, null);
     }
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
@@ -183,7 +250,12 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         var created = SqlServerWorkspace.InsertEmptyContract(conn, tx, id, desired, vat, original.Form ?? "", verifiedOrder: next);
         if (created.Id > int.MaxValue || created.Order != next)
             throw new DBConcurrencyException("Не подтверждены ID и порядок нового КП.");
-        // The legacy agreement path makes no changes for an unattached KP.
+        if (desired.AgreementId is long key)
+        {
+            if (SqlServerAgreements.AttachNewDocument(conn, tx, created.Id, key, validateNewAnnex: true) != key)
+                throw new DBConcurrencyException("Приложение не привязано к выбранному договору.");
+            SqlServerAgreements.SetAnnexNumber(conn, tx, created.Id, desired.AnnexNumber);
+        }
         var audit = SqlServerWorkspace.LogCreatedEmptyContract(conn, tx, created.Id, id, original.Name, desired, captureExact: true)
             ?? throw new DBConcurrencyException("Не подтверждена запись истории создания КП.");
         var change = intent.Changes.Single();
@@ -192,7 +264,8 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             { GeneratedIdentity = generated };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
 
-        SqlServerWorkspace.VerifyCreatedContract(conn, tx, created, id, desired, (double)vat, original.Form ?? "", agreementId: null);
+        SqlServerWorkspace.VerifyCreatedContract(conn, tx, created, id, desired, (double)vat, original.Form ?? "", agreementId: desired.AgreementId);
+        RequireAgreement(conn, tx, original, created.Id);
         RequireEmptyAndAudit(conn, tx, created.Id, audit);
         RequireSelectedCompany(conn, tx);
         if (!MatchesMembership(original, Read(conn, tx, id, original.Cursor, locked: true, default),
@@ -248,8 +321,17 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             var objectId = checked((int)original.ObjectId);
             // Do not reopen an archived, moved, converted or missing document.
             // These are later changes, not grounds for retrying the INSERT.
-            if (!CanPublish(conn, tx, objectId, id, token)) return new(id, true, cursor);
+            if (desired.AgreementId is null && !CanPublish(conn, tx, objectId, id, token)) return new(id, true, cursor);
             var navigation = Workspace.ReadScopedObjectNavigation(conn, tx, objectId, checked((int)id), cursor, token);
+            if (desired.AgreementId is long key)
+            {
+                var doc = navigation.Documents.SingleOrDefault(d => d.Id == id);
+                return !navigation.Object.Archived && doc is { Kind: "main", IsStage: false, BaseContractId: null,
+                    LegalIdentity: { ActiveCard: true } card } && doc.ObjectId == objectId && card.AgreementId == key &&
+                    card.AnnexNumber == desired.AnnexNumber && card.CompanyId == desired.CompanyId &&
+                    doc.CompanyId == desired.CompanyId && doc.Name == desired.Name && doc.Number == desired.Number && doc.Date == desired.Date
+                    ? new(id, false, cursor, navigation) : new(id, true, cursor);
+            }
             // The navigation reader already handles schemas without legal
             // metadata, and retains the native agreement ID when present.
             return navigation.Documents.Single(d => d.Id == id).LegalIdentity?.AgreementId is not null

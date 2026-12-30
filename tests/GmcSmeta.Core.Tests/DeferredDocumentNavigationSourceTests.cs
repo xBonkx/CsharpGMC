@@ -27,6 +27,11 @@ public sealed class DeferredDocumentNavigationSourceTests
             "burst.Accepted.SequenceEqual(accepted","reservations.Count!=accepted.Length","IsCompletedContinuationOf(cursor)",
             "SqlWriteReceipt.IsConfirmed(session,a.Command.Intent,result)","OwnFinancialRootValue(own,session)","_scopedUndo.Any"})
             Assert.Contains(guard,editor);
+        Assert.Contains("a.Field is (\"price\" or \"qty\" or \"purchase_price\") ||",editor);
+        Assert.Contains("a.Field==\"work_price\" && !string.IsNullOrWhiteSpace(reservations[i].Input) &&",editor);
+        Assert.Contains("NumberText.FormulaText(reservations[i].Input) is null",editor);
+        Assert.Contains("a.Command.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true}",editor);
+        Assert.Contains("series.OwnsCommand(graph,basis.Original,a.Id,a.Field,reservations[i])",editor);
         var collector=Source("EstimateView.ScopedCells.cs");
         var unknown=collector.IndexOf("bool uncertainPaint=unknown",StringComparison.Ordinal);
         Assert.True(unknown>=0);

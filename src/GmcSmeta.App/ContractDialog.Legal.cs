@@ -10,7 +10,18 @@ public partial class ContractDialog
     private (string Number,string Date,long? Company,string Vat)? _independentMetadata;
     private bool _legalFieldsApplied;
     private bool _explicitLegalCards;
-    internal void ConfigureAgreements(IReadOnlyList<SqlServerAgreements.Values> cards,long? selectedId=null,string annexNumber="")
+    private sealed record CardOption(long Id, string Number, string Date, long? CompanyId, string SelectionCaption);
+
+    internal void ConfigureAgreements(IReadOnlyList<SqlServerAgreements.Values> cards,long? selectedId=null,string annexNumber="") =>
+        ConfigureOptions(cards.Select(c => new CardOption(c.Id, c.Number, c.Date, c.CompanyId, c.SelectionCaption)).ToArray(), selectedId, annexNumber);
+
+    internal void ConfigureAnnex(ExcelImportLegalTarget card)
+    {
+        ConfigureOptions([new(card.Id, card.Number, card.Date, card.CompanyId, card.Caption)], card.Id, "");
+        LegalAgreementCombo.IsEnabled = false;
+    }
+
+    private void ConfigureOptions(IReadOnlyList<CardOption> cards, long? selectedId, string annexNumber)
     {
         if (cards.Count == 0) return;
         _explicitLegalCards = true;
@@ -21,7 +32,7 @@ public partial class ContractDialog
         LegalAgreementCombo.ItemsSource = cards;
         void Apply()
         {
-            if (SelectedKind() != "main" || LegalAgreementCombo.SelectedItem is not SqlServerAgreements.Values selected) return;
+            if (SelectedKind() != "main" || LegalAgreementCombo.SelectedItem is not CardOption selected) return;
             if (!_legalFieldsApplied)
                 _independentMetadata = (NumberBox.Text, DateBox.Text, SelectedId(CompanyCombo), VatBox.Text);
             _legalFieldsApplied = true;

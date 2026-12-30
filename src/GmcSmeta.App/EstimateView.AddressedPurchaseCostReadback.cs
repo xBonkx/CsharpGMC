@@ -234,20 +234,25 @@ public partial class EstimateView
 
     private AddressedCostRead? CaptureAddressedMaterialsRead(ScopedFinancialBasis parent,CellReadback read,
         Guid session,Func<bool> Owner,bool cross=false,bool procurement=false,MaterialsSupplierPublication? supplierPublication=null,bool labelOnly=false,bool groupOnly=false,
-        bool sameSingletonSaleHistory=false)
+        bool sameSingletonSaleHistory=false,EstimateGroupLabelRead? groupLabel=null)
     {
         var mode=_materialsMode;
         // The Same offer is label-only and has no group/scalar promotion.
-        // Match every actual receipt to its own existing physical FIFO slot.
+        // A standalone estimate group has one exact receipt. Otherwise each
+        // physical receipt must still match its own existing FIFO slot.
         var exactSameLabels=labelOnly && !cross && mode=="same" && _materialsSort=="kp" &&
             ExportFilter() is {NoCost:false,NoPrice:false,SystemId:null} labelFilter && string.IsNullOrWhiteSpace(labelFilter.Query) &&
             ReferenceEquals(read.FinancialIdentitySource,_scopedEstimateIdentity) &&
+            (groupLabel is not null ?
+                _scopedCellBurst is null && ReferenceEquals(groupLabel.Identity,read.FinancialIdentitySource) &&
+                read.Writes is [(SqlEstimateIdentityCommand command,var receipt)] &&
+                ReferenceEquals(command,groupLabel.Command) && ReferenceEquals(receipt,groupLabel.Receipt) :
             _scopedCellBurst is {FinancialReservations.Count:0,GroupLane:null,FinancialTextReservations:{} labels} &&
             labels.Count==read.Writes.Length && labels.Count>0 && read.Writes.All(w=>
                 w.Adapter is SqlEstimateIdentityCommand && w.Receipt.Changes is [var change] &&
                 change.Target is {Entity:SqlWriteEntity.Position,Field:"name" or "unit"} &&
                 labels.TryGetValue((change.Target.Id,change.Target.Field),out var owned) &&
-                ReferenceEquals(w.Adapter,owned.Command.Adapter) && owned.Command.Intent.OperationId==w.Receipt.OperationId);
+                ReferenceEquals(w.Adapter,owned.Command.Adapter) && owned.Command.Intent.OperationId==w.Receipt.OperationId));
         if(_visibleEstimateMode=="materials" && (procurement || groupOnly ? mode is ("kp" or "same" or "sup" or "sup_same") :
             labelOnly ? mode is ("kp" or "sup") || exactSameLabels : sameSingletonSaleHistory ? mode=="same" : mode=="kp") &&
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
@@ -457,15 +462,20 @@ public partial class EstimateView
                 !ReferenceEquals(group.Proof.Numbers,group.Cells.Numbers) || group.Proof.Writes.Length!=source.Readback.Writes.Length ||
                 !source.Readback.Writes.All(w=>group.Proof.Owns(w.Adapter,w.Receipt,group.Proof.Numbers))))return Refused("group_receipt_scope");
             IReadOnlySet<long> labelIds=mixed?.LabelIds??new HashSet<long>();
+            var materialGroupIds=source.Materials is not null && mixed is not null &&
+                source.Readback.Writes is [(SqlEstimateIdentityCommand {IsSummaryGroupText:false} labelCommand,var labelReceipt)] &&
+                labelCommand.MatchesCompanyFinancialGroupLabelReceipt(labelReceipt,source.Session)
+                ? labelCommand.CompanyFinancialGroupLabelIds(mixed.Source) : null;
             if(mixed is not null && (!financialPlanSeries || financialRead is not null || source.CrossTab ||
                 !ReferenceEquals(mixed.Sparse,verified) || !ReferenceEquals(source.Readback.FinancialIdentitySource,mixed.Source) ||
                 mixed.Native.Original.Identity!=source.Tab.Original.Identity ||
                 !ReferenceEquals(mixed.Native.Original.Graph,after.Graph) || !mixed.Native.Operations.SetEquals(operations) ||
                 labelIds.Count==0 || labelIds.Overlaps(mixed.Effects.Last.Keys) ||
                 !mixed.Operands.Keys.ToHashSet().SetEquals(labelIds.Concat(mixed.Effects.Last.Keys)) ||
-                !labelIds.SetEquals(source.Readback.Writes.Where(w=>w.Adapter is SqlEstimateIdentityCommand).Select(w=>w.Receipt.Changes[0].Target.Id)) ||
                 !mixed.Effects.Operations.SetEquals(source.Readback.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).Select(w=>w.Receipt.OperationId)) ||
-                labelIds.Count+mixed.Effects.Operations.Count!=source.Readback.Writes.Length))return Refused("mixed_receipt_scope");
+                (materialGroupIds is not null ? !labelIds.SetEquals(materialGroupIds) || mixed.Effects.Last.Count!=0 :
+                    !labelIds.SetEquals(source.Readback.Writes.Where(w=>w.Adapter is SqlEstimateIdentityCommand).Select(w=>w.Receipt.Changes[0].Target.Id)) ||
+                    labelIds.Count+mixed.Effects.Operations.Count!=source.Readback.Writes.Length)))return Refused("mixed_receipt_scope");
             if(financialPlanSeries && (oldPlans is null && !companyWork || oldSeries is null || effectValues is null || effectMaps is null || effectIds is null || actualOperands is null ||
                 group is null && !ReferenceEquals(source.Readback.FinancialRootOriginal,source.CrossTab?source.Parent.Original:source.Tab.Original) ||
                 mixed is null && group is null && (financialRead is null || !ReferenceEquals(financialRead.Financial.Cursor,verified.Financial.Cursor) ||
@@ -1225,6 +1235,8 @@ public partial class EstimateView
             if(current() && ReferenceEquals(material.Cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(material.Data,_materialsData) && _materialsRevision==loaded.Revision)
             {
+                if(readback.Source.Readback.Writes is [(SqlEstimateIdentityCommand,{Changes.Count:>1})])
+                    StartupTrace.Mark("p0_native_materials_group_label_published");
                 if(readback.Source.Materials?.Options.Mode=="same" && readback.Source.Readback.GroupSource is null &&
                     readback.Source.Readback.Writes is [(SqlFinancialGraphCommand history,var historyReceipt)] &&
                     history.OwnFinancialSaleHistoryValue(historyReceipt,readback.Source.Session) is not null)

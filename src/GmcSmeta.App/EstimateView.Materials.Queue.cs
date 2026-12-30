@@ -169,7 +169,15 @@ public partial class EstimateView
                 row.IsGroup ? string.Join(",", row.MemberIds.Order()) +
                     (row.IsSystemHeader ? ":supplier" : ":merged") : "");
 
-        var matches = GridRestoreIdentity.MatchUniqueRows(current, next, Key);
+        static bool SameIdentityInputs(MaterialsRow a, MaterialsRow b) =>
+            a.PositionId == b.PositionId && a.SystemId == b.SystemId && a.IsGroup == b.IsGroup &&
+            (!a.IsGroup || a.IsSystemHeader == b.IsSystemHeader && b.MemberIds is not null &&
+                a.MemberIds.AsSpan().SequenceEqual(b.MemberIds));
+        // As in Summary, prove the complete stable order before touching rows.
+        // Freeze the matched references because presentation callbacks can reenter.
+        MaterialsRow?[] matches = GridRestoreIdentity.HasStableUniqueOrder(current, next, Key,
+            sameIdentityInputs: SameIdentityInputs) ? current.ToArray() :
+            GridRestoreIdentity.MatchUniqueRows(current, next, Key);
         var replacedParents = new Dictionary<MaterialsRow, MaterialsRow>(ReferenceEqualityComparer.Instance);
         for (var i = 0; i < next.Count; i++)
         {

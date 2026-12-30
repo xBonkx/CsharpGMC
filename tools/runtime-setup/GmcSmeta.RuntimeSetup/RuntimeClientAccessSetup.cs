@@ -5,6 +5,8 @@ using Microsoft.Data.SqlClient;
 // Administrative installation only. No account creation or implicit enrolment.
 internal static class RuntimeClientAccessSetup
 {
+    internal const string GrantExecuteSql = "GRANT EXECUTE ON OBJECT::dbo.gmc_s01_ensure_access TO gmc_s01_client;";
+
     internal static bool Install(SqlConnection connection, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch)
     {
@@ -35,7 +37,13 @@ internal static class RuntimeClientAccessSetup
             WHERE name=N'gmc_s01_client' AND type='R';
             """;
         var roleSid = (string)command.ExecuteScalar()!;
-        command.CommandText = $"""
+        command.CommandText = ModuleSql(deployment,epoch,version,roleSid);
+        command.ExecuteNonQuery();
+        command.CommandText = GrantExecuteSql;
+        command.ExecuteNonQuery();
+    }
+
+    internal static string ModuleSql(string deployment,Guid epoch,int version,string roleSid) => $"""
             CREATE PROCEDURE dbo.gmc_s01_ensure_access
                 @nonce nvarchar(32), @epoch uniqueidentifier, @version int
             WITH EXECUTE AS OWNER
@@ -89,8 +97,4 @@ internal static class RuntimeClientAccessSetup
                 DEALLOCATE pending;
             END;
             """;
-        command.ExecuteNonQuery();
-        command.CommandText = "GRANT EXECUTE ON OBJECT::dbo.gmc_s01_ensure_access TO gmc_s01_client;";
-        command.ExecuteNonQuery();
-    }
 }

@@ -126,17 +126,13 @@ internal static class SummaryRowSequence
     // Ordinary cell edits leave the row identities in the same order. Prove
     // uniqueness on both sides before changing any live row. In this case
     // there is no need for two identity maps, a target array or move probes.
-    private static bool HasStableOrder(IReadOnlyList<Row> current, IReadOnlyList<Row> next)
-    {
-        if (current.Count != next.Count) return false;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < next.Count; i++)
-        {
-            var key = Identity(current[i]);
-            if (key != Identity(next[i]) || !seen.Add(key)) return false;
-        }
-        return true;
-    }
+    private static bool HasStableOrder(IReadOnlyList<Row> current, IReadOnlyList<Row> next) =>
+        GridRestoreIdentity.HasStableUniqueOrder(current, next, Identity, StringComparer.Ordinal,
+            // Equal raw identity inputs cannot produce different canonical keys.
+            // Keep canonical comparison for reordered members and other aliases.
+            static (a, b) => a.Kind == b.Kind && a.SystemId == b.SystemId && a.SupplierGroupKey == b.SupplierGroupKey &&
+                b.MemberIds is not null && a.MemberIds.AsSpan().SequenceEqual(b.MemberIds) &&
+                (a.MemberIds.Length != 0 || a.Name == b.Name));
 
     // Prepare once, without touching live rows. The caller can capture the
     // selection before changing structure, or skip that work on stable edits.

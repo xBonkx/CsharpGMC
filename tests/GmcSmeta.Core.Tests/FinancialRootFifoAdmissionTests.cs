@@ -61,7 +61,7 @@ public sealed class FinancialRootFifoAdmissionTests
         }
         Ordered(queue,
             "BeginScopedPricePreview(kp,field,input",
-            "var recovery = _cellRecovery.Begin([id],field,input,name);",
+            "var recovery = deferredSale?.Recovery ?? deferredNote?.Tail.Recovery ?? _cellRecovery.Begin([id],field,input,name);",
             "_scopedCellBurst = burst;",
             "burst.CompanyRows!.Add(id);",
             "var precedingPreparation=burst.Preparation;",
@@ -100,14 +100,16 @@ public sealed class FinancialRootFifoAdmissionTests
     {
         var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
         var burst=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
-        Assert.Contains("lease.Mode==mode && ReferenceEquals(lease.Burst,burst)",roots);
-        Assert.Contains("lease.Count==FinancialRootSlotCount(burst) && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst)",roots);
+        Assert.Contains("!FinancialRootReservationSlot(burst,id,field) || _inputReadback is not {} lease || lease.Mode!=mode",roots);
+        Assert.Contains("!ReferenceEquals(lease.Burst,burst) || lease.Count!=FinancialRootSlotCount(burst) || !InputVisitCurrent(lease)",roots);
+        Assert.Contains("return role && (ReferenceEquals(checkedLease,lease) || CanContinueInputReadback(lease.Request,lease.Read,burst))",roots);
+        Assert.Contains("!CanContinueInputReadback(lease.Request,lease.Read,lease.Burst))return false",burst);
         Assert.Contains("(burst.FinancialReservations?.Count??0)+(burst.FinancialTextReservations?.Count??0)",roots);
-        Assert.Contains("FinancialRootReservationSlot(burst,id)",roots);
+        Assert.Contains("FinancialRootReservationSlot(burst,id,field)",roots);
         Assert.Contains("series.OwnsReceipt(graph,own!,_scopedSession)",roots);
         Assert.Contains("FinancialRootOriginal:financialBasis.Original",burst);
         Assert.Contains("burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst)",burst);
-        Assert.Contains("!CanBeginFinancialRootReadback(lease.Burst,financialId,mode)",burst);
+        Assert.Contains("!CanBeginFinancialRootReadback(lease.Burst,financialId,mode,financialField,checkedLease:lease)",burst);
         Assert.Contains("if (_scopedCellBurst?.FinancialRootBasis is not null) return false",burst);
     }
 
@@ -126,7 +128,9 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("!native.Quantity.Equals(quantity)",roots);
         Assert.Contains("!native.Formulas.Equals(map)",roots);
         Assert.Contains("Money.Amount(row.Source.Qty,row.Source.Price)",roots);
-        Assert.Contains("basis.FinancialRoots.CanReserve(basis.Original,id,\"qty\")",roots);
+        Assert.Contains("FinancialRootScalarNativeReady(id,basis,field) &&",roots);
+        Assert.Contains("basis.FinancialRoots?.CanReserve(basis.Original,id,field)==true",roots);
+        Assert.Contains("!identity.HasChildren(id) && !SqlEstimateIdentityOriginal.Summary(native)",roots);
         Assert.Contains("c.Target.Field is \"price\" or \"purchase_price\" or \"qty\"",roots);
         Assert.Contains("field==\"qty\" && ids.Count==1 && NeedsIdentityQuantity(ids[0])",graph);
         Assert.Contains("EstimateFormulaFinancialBasis(pinned.Ids,field)",formulas);

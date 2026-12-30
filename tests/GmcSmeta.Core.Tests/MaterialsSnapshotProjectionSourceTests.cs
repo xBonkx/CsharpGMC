@@ -29,7 +29,13 @@ public sealed class MaterialsSnapshotProjectionSourceTests
             app.IndexOf("private (ScopedFinancialBasis Financial",StringComparison.Ordinal)];
         Assert.Contains("if(source.IsAreaSummary && (_scopedCellBurst is not null || _inputReadback is not null",gate);
         Assert.Contains("!ReferenceEquals(_scopedIdentityCursor,owner)",gate);
-        Assert.Contains("SupportsMaterialsDerivedRootSale(basis.Original,identity,source)",gate);
+        Assert.Contains("SupportsMaterialsDerivedRootSale(basis.Original,identity,source,allowLegacyWithoutProcurement:true)",gate);
+        var derived=Read("Db/SqlFinancialGraphCommand.cs");
+        Assert.Contains("var legacy=allowLegacyWithoutProcurement && source.NativeProcurementId is null",derived);
+        Assert.Contains("source.NativeCostValues is {SupplierKnown:true,SupplierId:null}",derived);
+        Assert.Contains("costs.MatchesBefore(\"cost_price\",SqlWriteValue.From(null))",derived);
+        Assert.Contains("identity.HasChildren(source.Id)",derived);
+        Assert.Contains("legacy ? IsLegacyAreaSummary(root.Extra.Value as string) : SqlEstimateIdentityOriginal.Summary(root)",derived);
         Assert.Contains("""SqlFinancialGraphCommand.CreateCells(editor.FinancialSale!.Original, "price" """.TrimEnd(),app);
         Assert.Contains("Source is not { ParentId: null, NativeProcurementId: null, Fact: null, Work: false, IsAreaSummary: false }",app);
         Assert.Contains("""source.IsAreaSummary) && field != "cost_note" """.TrimEnd(),app);
@@ -414,7 +420,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("ReferenceEquals(active.Row,e.Row.Item) || ReferenceEquals(active.SupplierNote?.Visual,e.Row.Item)",scopedEnd);
         Assert.Contains("if(scoped is not null && ReferenceEquals(scoped,_scopedMaterialsEditor))_scopedMaterialsEditor=null;",scopedEnd);
         Assert.Contains("if(purchase is not null && ReferenceEquals(purchase,_addressedMaterialsPurchase))_addressedMaterialsPurchase=null;",scopedEnd);
-        Assert.Contains("Action? onReserved=ReferenceEquals(scoped,exactOrigin) && MaterialsEditorRecoveryOwner(scoped)?GroupReserved:null;",scopedEnd);
+        Assert.Contains("Action? onReserved=scoped.GroupPriceHandoff && ReferenceEquals(scoped,exactOrigin) && MaterialsEditorRecoveryOwner(scoped)?GroupReserved:",scopedEnd);
+        Assert.Contains("ReferenceEquals(scoped,active) && (TracksMaterialsEditor(scoped) && !scoped.GroupPriceHandoff",scopedEnd);
+        Assert.Contains("_doc.CompanyId is >0 && scoped.Field==\"supplier\")?ScalarReserved:null;",scopedEnd);
         Assert.Contains("if(scoped is null || e.Row.Item is not MaterialsRow scopedRow || endingEditor is null)",scopedEnd);
         Assert.Contains("e.Cancel=!TrySubmitScopedMaterialsCell(scoped,scopedRow,e.Column,raw,onReserved) && !reserved;",scopedEnd);
         var reserve = scopedEnd.IndexOf("void GroupReserved()",StringComparison.Ordinal);
@@ -428,7 +436,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("if(exactOrigin is not null && exactOrigin.RecoveredDraft!=raw)exactOrigin.HandedOffInput=raw;",scopedEnd[clear..]);
         Assert.Contains("ClearEdit();",scopedEnd[clear..]);
         Assert.Contains("if (e.EditAction != DataGridEditAction.Commit)",scopedEnd);
-        Assert.Contains("if(!FinishRetiredMaterialsPriceEditor(exactOrigin,endingEditor.Text)){e.Cancel=true;return;}",scopedEnd);
+        Assert.Contains("if(!FinishRetiredMaterialsEditor(exactOrigin,endingEditor.Text)){e.Cancel=true;return;}",scopedEnd);
         Assert.Contains("ReferenceEquals(editor.Originals, _scopedMaterialsCells)",scoped);
         Assert.Contains("ids.SequenceEqual(editor.Ids)",scoped);
         Assert.Contains("if (active is not null || _scopedReadNonce is not null || _addressedMaterialsPurchase is not null)",scopedEnd);

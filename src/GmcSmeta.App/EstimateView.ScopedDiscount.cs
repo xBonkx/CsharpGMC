@@ -112,7 +112,7 @@ public partial class EstimateView
         SqlSectionCreateCommand.Original? SectionDeleteOriginal=null,SummaryGroupReceiptProof? SummaryGroupProof=null,
         Guid? SummaryIndependentWorkReadbackOperation=null,
         SqlWriteReceipt? VerifiedPaletteReceipt=null,
-        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? VerifiedPaletteFifo=null);
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? VerifiedPaletteFifo=null,LinkedSummaryWorkWarmSeed? LinkedSummaryWorkWarmSeed=null,ReverseNoteQtyNative? ReverseNoteQtyNative=null,ReverseLabelQtyNative? ReverseLabelQtyNative=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -148,12 +148,27 @@ public partial class EstimateView
             StartupTrace.Mark(capturedCost is {CrossTab:true}?"financial_root_cross_cost_capture_exact":"financial_root_cross_cost_capture_refused");
         var displayedIdentity = requiredDisplayed is not null && ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)
             ? _scopedEstimateIdentity : null;
+        var reverseNoteQtyOpening=CaptureReverseNoteQtyOpening(displayedFinancial,displayedIdentity,requiredDisplayed,sparse);
+        var reverseLabelQtyOpening=CaptureReverseLabelQtyOpening(displayedFinancial,displayedIdentity,requiredDisplayed,sparse);
         var literalSession = _scopedSession;
         var confirmedReadback = _scopedConfirmedReadback;
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) :
                 isolatedFirstSupplier ?? isolatedMaterialsScalar;
         var pending = pendingReadback?.Command;
+        var linkedWorkWarmOpening=CaptureLinkedSummaryWorkWarmOpening(displayedFinancial,requiredDisplayed,pendingReadback);
+        // A retained money graph is an exact own publication, but it does not
+        // carry a new Snapshot seal for positive copied-quantity witnesses.
+        // Only this currently confirmed deferred money predecessor with an
+        // accepted copied-qty follower needs a fresh full native basis.
+        bool deferredQuantityNeedsNativeBasis=possibleRestCopyRead&&
+            _deferredFinancialDrain is {} qtyDrain&&qtyDrain.Active.Quantity is null&&
+            qtyDrain.Remaining.Any(e=>e.Quantity is not null)&&displayedFinancial is {} qtyBefore&&
+            ReferenceEquals(qtyDrain.Before,qtyBefore)&&ReferenceEquals(qtyDrain.BeforeIdentity,displayedIdentity)&&
+            ReferenceEquals(qtyBefore.Cursor,requiredDisplayed)&&pendingReadback is {HistoryOwnerCurrent:true} qtyPredecessor&&
+            qtyDrain.Active.MatchesPrepared(qtyBefore,displayedIdentity,qtyPredecessor.Command)&&_scopedUndo.Count>0&&
+            ReferenceEquals(_scopedUndo[^1].Command,qtyPredecessor.Command)&&ReferenceEquals(_scopedUndo[^1].Result.Receipt,qtyPredecessor.Receipt)&&
+            SqlWriteReceipt.IsConfirmed(literalSession,qtyPredecessor.Command.Intent,_scopedUndo[^1].Result);
         var capturedGroupLabel=CaptureEstimateGroupLabelRead(displayedFinancial,requiredDisplayed,displayedIdentity);
         (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)? paletteWrite=null;
         if(pendingReadback is { Command.Adapter:SqlSchema32NoteCommand {IsIndependentEstimatePalette:true} pendingPalette } palettePending)
@@ -332,6 +347,7 @@ public partial class EstimateView
             LiteralSeriesNatives? pairNative = null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
+            bool freshCompanyArticleOwner = false;
             ParentTotalsRead? expenseReadback = null;
             SqlServerCostTotals.OwnedTotals? mixedFinancial = null;
             if (checkCells && pending is null && sparse is { MixedTotals: { Original: { } mixedPrior, Opening: { } opening } source } &&
@@ -554,7 +570,7 @@ public partial class EstimateView
                     StartupTrace.Mark("estimate_scoped_material_group_sparse");
                 }
             }
-            if(document is null && checkCells && pending is null && sparse is {FinancialRootOriginal:not null} rootRead &&
+            if(document is null && checkCells && pending is null && sparse is {FinancialRootOriginal:not null,IndependentShellReceipt:null} rootRead &&
                 requiredDisplayed is {} rootFloor && displayedFinancial is {} rootBasis &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is {} rootPage)
@@ -597,7 +613,7 @@ public partial class EstimateView
             bool addressedNoteHistory=addressedNoteOnly && pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSchema32NoteCommand noteHistory} ownNoteHistory &&
                 sparse?.Writes is [(var noteWrite,var addressedNoteReceipt)] && ReferenceEquals(noteWrite,noteHistory) && ReferenceEquals(addressedNoteReceipt,ownNoteHistory.Receipt);
             if(capturedCost is not null)StartupTrace.Mark($"addressed_cost_worker_{document is null}_{checkCells}_{pending is null}_{!checkpoint.HistoryLost}_{probeKinds is not null && enabled.SetEquals(probeKinds)}_{checkpoint.Window is not null}");
-            if (document is null && checkCells && (pending is null || addressedHistory || addressedNoteHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead &&
+            if (reverseNoteQtyOpening is null && reverseLabelQtyOpening is null && document is null && checkCells && (pending is null || addressedHistory || addressedNoteHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead &&
                 !(addressedRead.SummaryGroupWork && addressedRead.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand)) && requiredDisplayed is {} floor &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 (!addressedRead.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand) || enabled.Contains(SqlSchema32NoteCommand.CommandKind)) &&
@@ -623,7 +639,7 @@ public partial class EstimateView
                         identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
                     _=>false
                 });
-            if (document is null && checkCells && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} companyRead &&
+            if (reverseLabelQtyOpening is null && document is null && checkCells && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} companyRead &&
                 !(companyRead.SummaryGroupWork && companyRead.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand)) && (companySingle || pending is null && (companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands || identityReceipts.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
@@ -638,7 +654,7 @@ public partial class EstimateView
                         "estimate_scoped_company_price_sparse" : "estimate_scoped_company_qty_sparse");
                 }
             }
-            if (companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null,LinkedPriceSeries:null,FinancialRootOriginal:null,SummaryGroupWork:false } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
+            if (reverseLabelQtyOpening is null && companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null,LinkedPriceSeries:null,FinancialRootOriginal:null,SummaryGroupWork:false } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
                 checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Journal ?? sparse.Writes.Select(w => w.Receipt).ToArray(),
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind),
@@ -676,6 +692,10 @@ public partial class EstimateView
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
                     includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,
                     identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult();
+                // This exact Snapshot header rules out the plain NULL-company article reader.
+                // A sparse or previous UI owner cannot choose the extended reader first.
+                freshCompanyArticleOwner = metadata is { Kind: "kp", CompanyId: > 0 } &&
+                    metadata.Id == _contractId && document.ContractId == _contractId;
                 if(metadata is {Kind:"kp",StageRest:false,IsKpArchived:false,Locked:false} && metadata.Id==_contractId)
                     fullParentOrders=new(tx,metadata,document);
             }
@@ -734,7 +754,7 @@ public partial class EstimateView
                 articles = document.SmrMode=="sum" ? mode.OrdinaryDirectArticle ?? mode.Identity : mode.Identity;
             else if (articles is null && !metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
                 try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,
-                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages,
+                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages || freshCompanyArticleOwner,
                     smrOwnerHint: document.SmrMode == "systems"); }
                 catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             Guid? directArticleInverseOperation = null;
@@ -1020,6 +1040,7 @@ public partial class EstimateView
             {
                 try
                 {
+                    using var restoreNavigationTiming=pending is {Adapter:SqlStandaloneTrashRestoreCommand}?StartupTrace.LiveMeasure("live_ui_trash_restore_navigation_read"):null;
                     trashNavigation = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)restored.ObjectId),
                         restored.DocumentId is long id ? checked((int)id) : null, cursor, ct);
                 }
@@ -1211,6 +1232,11 @@ public partial class EstimateView
                         ? new(cursor,advancedMarkup) : null,
                 () =>
                 {
+                    if(deferredQuantityNeedsNativeBasis)
+                    {
+                        StartupTrace.Mark("deferred_qty_fresh_native_graph");
+                        return null; // existing complete sealed reader, never a re-seal of retained graph
+                    }
                     if(pendingReadback is not {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand fullSale} ownSale ||
                         displayedFinancial is not {} linkedBefore || requiredDisplayed is not {} linkedFloor ||
                         structureIdentity is not {} linkedOwner || checkpoint.HistoryLost ||
@@ -1488,7 +1514,8 @@ public partial class EstimateView
                 {
                     if(fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand))
                         identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,
-                            fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot);
+                            fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot,
+                            independentShellReceipt:fullRead.IndependentShellReceipt);
                     else if(fullRead.FinancialIdentitySource is {} identitySource && ReferenceEquals(identitySource,displayedIdentity) &&
                         fullRead.FinancialNoteSeries is {} identitySeries && identityCells is {} currentIdentity &&
                         displayedFinancial is {} textOwner && textOwner.Original.Identity==firstRoot.Identity &&
@@ -1638,6 +1665,10 @@ public partial class EstimateView
                         ownedEstimatePalette:(ownPalette.Command,ownPalette.Receipt)))verifiedPaletteFifo=paletteSeries;
                 }
             }
+            var linkedWorkWarmSeed=PrepareLinkedSummaryWorkWarmSeed(linkedWorkWarmOpening,conn,tx,checkpoint,financialBasis,document,ct);
+            if(linkedWorkWarmOpening is not null && linkedWorkWarmSeed is null)StartupTrace.Mark("linked_summary_work_warm_native_seed_refused");
+            var reverseNoteQtyNative=ConfirmReverseNoteQtyNative(reverseNoteQtyOpening,conn,tx,checkpoint,financialBasis,identityCells,document,cells,ct);
+            var reverseLabelQtyNative=ConfirmReverseLabelQtyNative(reverseLabelQtyOpening,conn,tx,checkpoint,financialBasis,identityCells,document,cells,ct);
             var result = new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
@@ -1674,6 +1705,8 @@ public partial class EstimateView
                     ? purchasePair.Operation : null,
                 SummaryGroupProof:summaryGroupProof,SummaryIndependentWorkReadbackOperation:independentWorkReceipt?.OperationId,
                 VerifiedPaletteReceipt:verifiedPalette,VerifiedPaletteFifo:verifiedPaletteFifo,
+                LinkedSummaryWorkWarmSeed:linkedWorkWarmSeed,
+                ReverseNoteQtyNative:reverseNoteQtyNative,ReverseLabelQtyNative:reverseLabelQtyNative,
                 AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
                 LinkedSaleHistoryOperation: linkedSaleHistoryOperation,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
@@ -1684,9 +1717,18 @@ public partial class EstimateView
         }, token);
     }
 
-    private bool ScopedEstimateReady(EstimateDocument estimate) =>
+    private bool ScopedEstimateReady(EstimateDocument estimate) => ScopedEstimateReadyForDeferred(estimate,null);
+
+    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null,DeferredLinkedLabelHandoff? linkedLabelDispatch=null,DeferredLinkedNoteTransfer? returnedNoteDispatch=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
-        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null &&
+        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null && !DeferredLinkedNotePending &&
+        (_returnedTerminalNoteHandoff is null?returnedNoteDispatch is null:
+            deferredOwner is null&&deferredQuantityOwner is null&&linkedWorkDispatch is null&&linkedLabelDispatch is null&&OwnsReturnedTerminalNoteDispatch(returnedNoteDispatch)) &&
+        (!ReverseNoteQtyPending || deferredOwner is null && linkedWorkDispatch is null && OwnsReverseNoteQtyDispatch(deferredQuantityOwner)) &&
+        (!ReverseLabelQtyPending || deferredOwner is null && linkedWorkDispatch is null && OwnsReverseLabelQtyDispatch(deferredQuantityOwner)) &&
+        (!DeferredLinkedLabelPending || deferredOwner is null && deferredQuantityOwner is null && linkedWorkDispatch is null && OwnsDeferredLinkedLabelDispatch(linkedLabelDispatch)) &&
+        (linkedWorkDispatch is null ? !LinkedSummaryWorkPending : deferredOwner is null && deferredQuantityOwner is null && OwnsLinkedSummaryWorkDispatch(linkedWorkDispatch)) &&
+        (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner) || OwnsDeferredQuantityDrain(deferredQuantityOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&
         _publishedEstimateRevision == _serverRevision &&
@@ -1930,6 +1972,19 @@ public partial class EstimateView
     private async Task ScopedUndoRedoAsync(bool undo)
     {
         if (!ScopedHistoryReady(undo)) return;
+        if (_materialsLoading && _scopedReadNonce is { } prewarmNonce &&
+            CanRetireHiddenMaterialsPrewarm(_sqlConnectionString, prewarmNonce))
+        {
+            var step = (undo ? _scopedUndo : _scopedRedo)[^1].Command;
+            var displayed = _estimate;
+            var cursorBeforeCancel = _scopedCursor;
+            CancelMaterialsRead();
+            if (!CanTransferDocument || _scopedReadNonce != prewarmNonce ||
+                Window.GetWindow(this) is not MainWindow shell || !shell.IsCurrentEstimatePage(_contractId, _objectId, this) ||
+                !ReferenceEquals(displayed, _estimate) ||
+                !ReferenceEquals(cursorBeforeCancel, _scopedCursor) || !ScopedHistoryReady(undo) ||
+                !ReferenceEquals(step, (undo ? _scopedUndo : _scopedRedo)[^1].Command)) return;
+        }
         // The text editor owns local unsent input. Do not commit or cancel it
         // implicitly to make room for a database inverse.
         if (HasActiveEstimateEdit() || HasNestedCacheActivity)
@@ -2188,7 +2243,8 @@ public partial class EstimateView
     }
 
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
-        int direction, bool stageBurst = false, bool cellBurst = false, SqlWritePreparedCommand? historySource = null, TotalsInverseInput? totalsInput = null)
+        int direction, bool stageBurst = false, bool cellBurst = false, SqlWritePreparedCommand? historySource = null, TotalsInverseInput? totalsInput = null,
+        bool recovered=false,ScopedCellBurst? historyBurst=null,ScopedCellInput? historyItem=null)
     {
         var receipt = SqlWriteReceipt.RequireConfirmed(_scopedSession, prepared.Intent, confirmed);
         var source = direction < 0 ? _scopedUndo : _scopedRedo;
@@ -2228,6 +2284,7 @@ public partial class EstimateView
             // delete request as Redo or replace unrelated earlier history.
             source.RemoveAt(source.Count - 1);
             _scopedRedo.Clear();
+            PruneMixedHistoryCertificates();
             return;
         }
         if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true })
@@ -2247,6 +2304,9 @@ public partial class EstimateView
             ClearScopedEstimateHistory();
             return;
         }
+        // Capture the exact source certificate before the original pop. A
+        // metadata refusal does not change the confirmed native history path.
+        var certificate=TryMixedHistoryCertificate(prepared,confirmed,direction,stageBurst,cellBurst,recovered,historyBurst,historyItem,source);
         if (direction != 0)
         {
             source.RemoveAt(source.Count - 1);
@@ -2261,7 +2321,25 @@ public partial class EstimateView
         void Append(List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> history)
         {
             history.Add((prepared, confirmed));
-            if (history.Count > UndoManager.MaxSteps) history.RemoveAt(0);
+            if(certificate is not null)_linkedMixedHistory[prepared]=certificate;
+            // Ordinary history keeps its existing 30-step limit. An actual
+            // linked literal burst may keep up to 100 *contiguous compact*
+            // steps (the anchor quantity plus 99 addressed sparse edges).
+            // Never extend a generic/full-graph or independent legal history.
+            static bool CompactLinked(ISqlWriteAdapter adapter)=>adapter is
+                SqlFinancialGraphCommand {IsCompactAddressedRestCopyHistory:true} or
+                SqlEstimateIdentityCommand {IsLinkedRestCopyQuantity:true};
+            int limit=UndoManager.MaxSteps;
+            if(history.Count>limit && CompactLinked(prepared.Adapter))
+            {
+                int suffix=0;
+                for(int i=history.Count-1;i>=0&&CompactLinked(history[i].Command.Adapter);i--)suffix++;
+                limit=Math.Max(limit,Math.Min(MaxLinkedLiteralBurstSteps,suffix));
+            }
+            if(history.Count>UndoManager.MaxSteps)limit=Math.Max(limit,MixedLinkedHistorySuffixCount(history));
+            while(history.Count>limit)history.RemoveAt(0);
+            while(history.Count>UndoManager.MaxSteps && history.Sum(step=>(long)step.Command.Intent.EncodedPayloadBytes+
+                256L*step.Command.ExecutionScope.Requests.Count)>SqlWriteBinaryCodec.MaxPayloadBytes)history.RemoveAt(0);
             // A large palette retains many immutable scope/intent objects.
             // Keep at least the latest step and a contiguous suffix, not
             // scattered history. Ordinary small history retains 30 steps.
@@ -2272,6 +2350,7 @@ public partial class EstimateView
                    history.Sum(step => (long)step.Command.Intent.EncodedPayloadBytes +
                        256L * step.Command.ExecutionScope.Requests.Count) > SqlWriteBinaryCodec.MaxPayloadBytes)
                 history.RemoveAt(0);
+            PruneMixedHistoryCertificates();
         }
     }
 
@@ -2285,6 +2364,7 @@ public partial class EstimateView
     {
         _scopedUndo.Clear();
         _scopedRedo.Clear();
+        _linkedMixedHistory.Clear();
     }
 
     // Only reconcile the original operation, never submit it again.
@@ -2303,7 +2383,7 @@ public partial class EstimateView
         if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
         {
             RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst,
-                historySource: pending.HistorySource);
+                historySource: pending.HistorySource,recovered:true);
             _saveError = null;
         }
         else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result, journalOnly: true))
@@ -2324,10 +2404,14 @@ public partial class EstimateView
     // must never inherit an earlier burst policy, block or epoch.
     private void ResetScopedQueue()
     {
+        CancelEarlyLinkedTabRequest();
         var queue = _scopedQueue;
         _scopedQueue = null;
         _clearPreparedGroupPricePreview?.Invoke();
         if(_scopedCellBurst is {} burst)RejectDeferredFinancialTail(burst,"Отложенная цена не получила подтверждённый новый снимок.");
+        if(_scopedCellBurst is {} noteBurst)RejectDeferredLinkedNoteTail(noteBurst,"Deferred note not sent before queue owner changed.");
+        if(_scopedCellBurst is {} reverseBurst){RejectReverseNoteQtyTail(reverseBurst,"Deferred quantity not sent before queue owner changed.");RejectReverseLabelQtyTail(reverseBurst,"Deferred quantity not sent before queue owner changed.");}
+        if(_scopedCellBurst is {} labelBurst)RejectDeferredLinkedLabelTail(labelBurst,"Deferred spelling not sent before queue owner changed.");
         _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }
@@ -2404,11 +2488,19 @@ public partial class EstimateView
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null,
-        Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null)
+        Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null,DeferredLinkedLabelHandoff? linkedLabelDispatch=null)
     {
         var trace = IdentityQuantityTrace(prepared);
         using var submission = trace?.Phase("identity_qty_submit");
-        if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
+        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner,deferredQuantityOwner,linkedWorkDispatch,linkedLabelDispatch) ||
+            linkedLabelDispatch is not null&&(historyDirection!=0||deferredOwner is not null||deferredQuantityOwner is not null||linkedWorkDispatch is not null||
+                !DeferredLinkedLabelPreparedCurrent(linkedLabelDispatch,prepared)) ||
+            linkedWorkDispatch is not null && (historyDirection!=0 || !LinkedSummaryWorkPreparedCurrent(linkedWorkDispatch,prepared)) ||
+            deferredOwner is not null && (!OwnsDeferredFinancialDrain(deferredOwner)||prepared.Adapter is not SqlFinancialGraphCommand deferredGraph||
+                _scopedEstimateFinancial is not {} deferredBasis||!deferredOwner.MatchesPrepared(deferredBasis.Original,deferredGraph)) ||
+            deferredQuantityOwner is not null&&(deferredOwner is not null||!OwnsDeferredQuantityDrain(deferredQuantityOwner)||
+                _scopedEstimateFinancial is not {} qtyBasis||!deferredQuantityOwner.MatchesPrepared(qtyBasis,_scopedEstimateIdentity,prepared)) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
         {
@@ -2533,7 +2625,7 @@ public partial class EstimateView
             {
                 if (confirmed is not null)
                 {
-                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource, totalsInput: totalsInput);
+                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource, totalsInput: totalsInput,recovered:uncertainPaint);
                     _saveAwaitingReadback = true;
                     _saveError = null;
                     SyncTotalsEditAvailability();
@@ -2593,6 +2685,8 @@ public partial class EstimateView
                 return;
             }
         }
+        using (prepared.Adapter is SqlStandaloneTrashRestoreCommand restore && !restore.AffectsLiveContract(_contractId)
+            ? StartupTrace.LiveMeasure("live_ui_trash_restore_anchor_reload") : null)
         using (trace?.Phase("identity_qty_readback"))
             await ReloadDocumentAsync();
         trace?.Sample(_scopedConfirmedReadback is null && !_saveAwaitingReadback ? "identity_qty_readback_idle" : "identity_qty_readback_pending");

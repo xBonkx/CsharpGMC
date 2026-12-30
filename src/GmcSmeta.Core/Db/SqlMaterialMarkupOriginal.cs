@@ -378,7 +378,10 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
                 shown.Fact || shown.FactPrice.HasValue || row.Fact.Value is not null ||
                 shown.ProcurementIdentityKnown && shown.NativeProcurementId!=row.ProcurementId ||
                 SummaryPlanDisplay(row.Plan.Price)!=shown.Plan) return null;
-            if(shown.Plan==shown.UCost && supports(row) && !result.TryAdd(shown.Id,row)) return null;
+            if(shown.Plan==shown.UCost && supports(row) &&
+                (!SqlFinancialGraphCommand.SupportsLinkedMaterialsPlannedPurchase(graph,row,token) ||
+                    shown.ProcurementIdentityKnown && SqlFinancialGraphCommand.MatchesLinkedPlanNative(row,shown.NativeProcurementId,shown.NativeReadValues,shown.NativeCostValues)) &&
+                !result.TryAdd(shown.Id,row)) return null;
         }
         return result;
     }

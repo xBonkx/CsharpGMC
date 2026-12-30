@@ -492,7 +492,7 @@ public sealed class PreparedEstimateSaleGroupTests
         Assert.Contains("var preparedSaleGroup = preparedGroupMoney && field == SqlPositionNumericField.SalePrice;",physical);
         var postimage = physical[physical.IndexOf("var finalReadStart = sql.Length;",StringComparison.Ordinal)..
             physical.IndexOf("var verifyTerminalGroup =",StringComparison.Ordinal)];
-        Assert.Contains("else if (preparedBulkPurchase || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)",postimage);
+        Assert.Contains("else if (preparedPurchaseGroup || preparedSaleGroup || summarySaleGroup || directEstimateRoot || clipboardPrice || materialsPriceClear && terminalGroup is null)",postimage);
         Assert.Contains("sql.Append(\" WHERE 1=1 \").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility)",postimage);
         Assert.Contains("var requireUnsigned = SqlPositionNumericPolicy.RequiresUnsigned(field)",postimage);
         Assert.Contains("requireUnsigned, edits[0].Original.Identity.Schema32Fixture",postimage);

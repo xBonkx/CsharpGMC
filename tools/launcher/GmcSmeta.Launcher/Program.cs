@@ -6,12 +6,12 @@ using GmcSmeta.Core;
 // Invalid or mixed arguments cannot fall through to a real application launch.
 if (args.Any(a => a.StartsWith(OfficeRuntimePackageCheck.Switch, StringComparison.OrdinalIgnoreCase)))
 {
-    if (args is not [OfficeRuntimePackageCheck.Switch, var packageDirectory])
+    if (args is not [OfficeRuntimePackageCheck.Switch, var packageDirectory, var bindingSha256])
     {
         Environment.ExitCode = 2;
         return;
     }
-    Environment.ExitCode = OfficeRuntimePackageCheck.Run(packageDirectory);
+    Environment.ExitCode = OfficeRuntimePackageCheck.Run(packageDirectory,bindingSha256);
     return;
 }
 // The test executable must never fall through into the ordinary launcher.
@@ -45,11 +45,11 @@ try
     // Update-only/diagnostic modes still work if the operator must repair config.
     var runtime = OfficeRuntimeLaunch.Read(office && !options.UpdateOnly && !options.Check && !options.Dev, paths.Root);
     void LaunchInstalled(InstalledApp app, bool autoRestart = false) =>
-        app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime);
+        app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime,office);
     bool FrameworkReady(string? sourceHash) => LauncherSelfUpdate.CanAdoptFramework(paths, sourceHash, RuntimeProbe.HasDesktopRuntime10());
     InstalledApp? LaunchCandidate(InstalledApp? current, string? sourceHash = null) =>
         InstalledApp.SelectLaunchable(current, paths.Apps, paths.PreviousStateFile,
-            current?.Flavor != "fx" || FrameworkReady(sourceHash ?? AppVersion.CurrentLauncherSourceHash()), runtime);
+            current?.Flavor != "fx" || FrameworkReady(sourceHash ?? AppVersion.CurrentLauncherSourceHash()), runtime,office);
     var installed = InstalledApp.Load(paths);
     StartupTrace.Mark("launcher_installed_state_read");
 

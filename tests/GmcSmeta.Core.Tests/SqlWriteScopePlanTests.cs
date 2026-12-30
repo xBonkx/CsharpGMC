@@ -238,6 +238,26 @@ public sealed class SqlWriteScopePlanTests
     }
 
     [Fact]
+    public void FinancialJsonRangeHasExactCanonicalOrdinalsResourcesModesAndSameAcquisition()
+    {
+        var plan=new SqlWriteScopePlan(Enumerable.Range(1,1000).Reverse().Select(i=>Field(i)));
+        using var xml=new Microsoft.Data.SqlClient.SqlCommand();using var json=new Microsoft.Data.SqlClient.SqlCommand();
+        var old=SqlWriteScopeBatch.Bind(xml,plan,2,999);var next=SqlWriteScopeBatch.BindJson(json,plan,2,999);
+        Assert.Equal(old[old.IndexOf("IF (SELECT COUNT(*)",StringComparison.Ordinal)..],next[next.IndexOf("IF (SELECT COUNT(*)",StringComparison.Ordinal)..]);
+        Assert.Equal(System.Data.SqlDbType.NVarChar,json.Parameters["@resourceBatch"].SqlDbType);
+        using var payload=System.Text.Json.JsonDocument.Parse((string)json.Parameters["@resourceBatch"].Value);
+        Assert.Equal(997,payload.RootElement.GetArrayLength());
+        for(int i=2;i<999;i++)
+        {
+            var row=payload.RootElement[i-2];Assert.Equal(i,row.GetProperty("i").GetInt32());
+            Assert.Equal(plan.Requests[i].Key.Resource,row.GetProperty("r").GetString());
+            Assert.Equal(plan.Requests[i].Mode==SqlWriteLockMode.Shared?0:1,row.GetProperty("m").GetInt32());
+        }
+        Assert.Contains("OPENJSON(@resourceBatch)",next);
+        Assert.Throws<ArgumentException>(()=>SqlWriteScopeBatch.BindJson(json,plan,2,999));
+    }
+
+    [Fact]
     public void LockBindingPreservesBudgetAndOrderAtMaximumPlan()
     {
         var plan = new SqlWriteScopePlan(Enumerable.Range(1, 1000).Reverse().Select(i => Field(i)));

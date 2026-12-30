@@ -37,7 +37,7 @@ public sealed class SqlActExtraDeleteQuantityTests
         var executor=Read("SqlWriteExecutor.cs");
         var dispatch=executor.IndexOf("SqlActExtraCommand { IsDeletion: true } extraDeletion",StringComparison.Ordinal);
         var terminal=executor.IndexOf("extraDeletion.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
-        var ordinary=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        var ordinary=executor.IndexOf("receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(dispatch>=0 && terminal>dispatch && ordinary>terminal);
     }
 

@@ -91,7 +91,24 @@ public sealed class FinancialSnapshotBasisTests
         var tail=limited.IndexOf("END;\nSELECT a.id",split,StringComparison.Ordinal);
         Assert.True(start>0 && split==start && end>start && tail>split);
         Assert.Equal(canonical[..start],limited[..split]);
-        Assert.Equal(canonical[end..],limited[(tail+4)..]); // every legal/act/line/object/tag set is unchanged
+        // Only the two act-membership statements changed; preserve the
+        // complete native column lists, order, and all later result sets.
+        var canonicalObjects=canonical.IndexOf("SELECT o.id,o.archived",end,StringComparison.Ordinal);
+        var limitedObjects=limited.IndexOf("SELECT o.id,o.archived",tail,StringComparison.Ordinal);
+        Assert.Equal(canonical[canonicalObjects..],limited[limitedObjects..]);
+        var scope=limited[(tail+4)..limitedObjects];
+        Assert.Contains("SELECT a.id,a.contract_id,a.signed,a.smr_amount FROM dbo.acts a",scope);
+        Assert.Contains("SELECT l.id,l.act_id,l.position_id,l.price,l.qty,l.work_price FROM dbo.act_lines l",scope);
+        Assert.Contains("SELECT direct.id FROM dbo.acts direct JOIN @owners o ON o.id=direct.contract_id",scope);
+        Assert.Contains("SELECT l.act_id FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id",scope);
+        Assert.Contains("SELECT direct.id FROM dbo.act_lines direct JOIN dbo.acts a ON a.id=direct.act_id",scope);
+        Assert.Contains("SELECT linked.id FROM dbo.act_lines linked JOIN dbo.positions p ON p.id=linked.position_id",scope);
+        Assert.Equal(2,scope.Split("UNION",StringSplitOptions.None).Length-1);
+        Assert.Contains("scope.id=a.id ORDER BY a.id;",scope);
+        Assert.Contains("scope.id=l.id ORDER BY l.id;",scope);
+        Assert.DoesNotContain("scope.id=a.id",SqlFinancialGraphOriginal.SnapshotBasisSql);
+        Assert.DoesNotContain("scope.id=a.id",SqlFinancialGraphOriginal.SummaryPlanSnapshotBasisSql);
+        Assert.DoesNotContain("scope.id=a.id",SqlMaterialsSnapshotRead.BatchSql);
         var arms=limited[split..(tail+4)].Replace("\r\n","\n",StringComparison.Ordinal);
         var membership=oldSelect[oldSelect.IndexOf("FROM dbo.positions",StringComparison.Ordinal)..oldSelect.IndexOf(" ORDER BY p.id",StringComparison.Ordinal)]
             .Replace("\r\n","\n",StringComparison.Ordinal);

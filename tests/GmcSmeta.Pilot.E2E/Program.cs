@@ -25,6 +25,8 @@ internal static class Program
         Console.Error.WriteLine("S01 package: only isolated provisioning and strict functional cases are allowed.");
         return 2;
 #else
+        if (args is ["--financial-parity-compare", var evidence]) return ReleaseFinanceParity.Run(evidence);
+        if (args is ["--financial-parity-self-check"]) return ReleaseFinanceParity.SelfCheck();
         if (args is ["--s01-order-issue-live"]) return SqlOrderIssueLiveChecks.Run();
         if (args is ["--s01-prepare-owned-order-ui-fixture"]) return SqlOrderIssueLiveChecks.Run(prepareUi:true);
         if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);

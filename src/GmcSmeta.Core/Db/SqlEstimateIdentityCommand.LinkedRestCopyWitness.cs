@@ -81,6 +81,21 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             foreach(var pair in NativeValues)
                 if(pair.Key!=Target(P,Root,"qty"))yield return new(pair.Key,pair.Value);
+            foreach(var dependency in NegativeDependencies())yield return dependency;
+        }
+
+        // The planning-work writer consumes every other native operand,
+        // including the root quantity intentionally omitted by the qty writer.
+        internal IEnumerable<SqlWriteExpectation> PlanningWorkDependencies(string field)
+        {
+            if(field is not ("work_cost" or "work_sell"))throw new ArgumentOutOfRangeException(nameof(field));
+            foreach(var pair in NativeValues)
+                if(pair.Key!=Target(P,Root,field))yield return new(pair.Key,pair.Value);
+            foreach(var dependency in NegativeDependencies())yield return dependency;
+        }
+
+        private IEnumerable<SqlWriteExpectation> NegativeDependencies()
+        {
             foreach(var (id,count) in new[]{(Root,1L),(Copy,0L)})
             {
                 yield return new(Target(P,id,"linked_qty_global_incoming"),SqlWriteValue.From(count));
@@ -90,6 +105,26 @@ internal sealed partial class SqlEstimateIdentityCommand
             yield return new(Target(C,RestStage,"company_id"),SqlWriteValue.From(basis.Identity.CompanyId));
             yield return new(Target(C,RestStage,"agreement_id"),SqlWriteValue.From(null));
             yield return new(Target(C,RestStage,"base_contract_id"),SqlWriteValue.From(null));
+        }
+
+        internal IEnumerable<SqlWriteExpectation> RetainedLabelDependencies(string field)
+        {
+            if(field is not ("name" or "unit"))throw new ArgumentOutOfRangeException(nameof(field));
+            foreach(var pair in NativeValues)
+                if(pair.Key!=Target(P,Root,field))yield return new(pair.Key,pair.Value);
+            foreach(var dependency in NegativeDependencies())yield return dependency;
+        }
+        internal bool CheckRetainedLabelNative(SqlConnection conn,SqlTransaction tx,string field,SqlWriteValue expected,CancellationToken token)
+        {
+            if(indexes is null||field is not ("name" or "unit")||!ReferenceEquals(conn,tx.Connection)||
+                tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Snapshot)||expected.Value is not (null or string))return false;
+            if(tx.IsolationLevel==IsolationLevel.Snapshot)SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(NativeValues);
+            var key=Target(P,Root,field);
+            if(!values.ContainsKey(key))return false;
+            values[key]=expected;
+            return MatchCurrent(conn,tx,basis,floor,[new Candidate(Root,Copy,RestStage,FixedStage,FixedSum,values)],indexes,token,
+                lockRanges:tx.IsolationLevel==IsolationLevel.ReadCommitted);
         }
 
         internal IEnumerable<SqlWriteScopeRequest> SharedScopes()=>NativeValues.Keys.Select(k=>(k.Entity,k.Id)).Distinct()
@@ -310,6 +345,33 @@ internal sealed partial class SqlEstimateIdentityCommand
             return MatchCurrent(conn,tx,basis,floor,[CurrentCandidate(expectedQuantity)],indexes,token);
         }
 
+        // This is a separate planning-work target, never quantity or a
+        // generic arbitrary field replacement. Preserve native NULL, zero,
+        // and finite negative planning values in both owned directions.
+        internal bool CheckNativePlanningWork(SqlConnection conn,SqlTransaction tx,string field,SqlWriteValue expectedWork,CancellationToken token)
+        {
+            if(indexes is null || field is not ("work_cost" or "work_sell") || !ReferenceEquals(conn,tx.Connection) ||
+                tx.IsolationLevel!=IsolationLevel.ReadCommitted || expectedWork.Value is not (null or double) ||
+                expectedWork.Value is double amount && !double.IsFinite(amount))return false;
+            var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(NativeValues);
+            var key=Target(P,Root,field);
+            if(!values.ContainsKey(key))return false;
+            values[key]=expectedWork;
+            var candidate=new Candidate(Root,Copy,RestStage,FixedStage,FixedSum,values);
+            return MatchCurrent(conn,tx,basis,floor,[candidate],indexes,token);
+        }
+
+        internal bool PlanningWorkOpeningMatches(SqlFinancialGraphOriginal parent,SqlWriteFeedCursor parentCursor,
+            SqlFinancialGraphOriginal tab,SqlWriteFeedCursor tabCursor,long root,string field)
+        {
+            if(!IsNativeFor(parent,parentCursor,root) || field is not ("work_cost" or "work_sell") ||
+                !parentCursor.IsSameCompletedCheckpoint(tabCursor) || tab.Identity!=parent.Identity || tab.FixtureNonce!=parent.FixtureNonce ||
+                tab is not {EstimateCells:false,SummaryLink:null,HistoricalSale:null} || !tab.Graph.HasCompleteNativeSnapshot ||
+                !parent.Graph.HasCompleteNativeSnapshot || !SqlLinkedFinancialGraph.Same(parent.Graph,tab.Graph))return false;
+            return NativeValues.All(p=>p.Key.Entity==P && p.Key.Field is ("area_manual" or "extra_json") ||
+                tab.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value));
+        }
+
         // A confirmed receipt can be read in the canonical full Snapshot
         // after another client committed an independent root. This is only
         // a postimage check; it never creates admission or locks write ranges.
@@ -319,6 +381,34 @@ internal sealed partial class SqlEstimateIdentityCommand
                 expectedQuantity.Value is not double quantity||!double.IsFinite(quantity)||quantity<0)return false;
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             return MatchCurrent(conn,tx,basis,floor,[CurrentCandidate(expectedQuantity)],indexes,token,lockRanges:false);
+        }
+
+        // Exact full System Work scalar edge. All copy fields, auxiliary
+        // absence ranges, fixed-stage/owner metadata remain unchanged.
+        internal static bool CheckSystemWorkNativeCurrent(SqlConnection conn,SqlTransaction tx,
+            IReadOnlyList<LinkedRestCopyWitness> proofs,SqlLinkedFinancialGraph.Snapshot graph,long system,string field,bool snapshot,CancellationToken token)
+        {
+            if(field is not ("work_cost" or "work_sell")||!ReferenceEquals(conn,tx.Connection)||
+                tx.IsolationLevel!=(snapshot?IsolationLevel.Snapshot:IsolationLevel.ReadCommitted)||
+                proofs.Count is <2 or >8||proofs[0].indexes is not {} indexes||
+                proofs.Any(p=>!ReferenceEquals(p.basis,proofs[0].basis)||!ReferenceEquals(p.floor,proofs[0].floor)||
+                    !ReferenceEquals(p.indexes,indexes)||p.FixedStage!=proofs[0].FixedStage||p.FixedSum!=proofs[0].FixedSum)||
+                proofs.SelectMany(p=>new[]{p.Root,p.Copy}).Distinct().Count()!=2*proofs.Count)return false;
+            var basis=proofs[0].basis;var floor=proofs[0].floor;
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,basis.FixtureNonce,token);
+            if(snapshot)SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var changes=new List<SqlWriteChange>(proofs.Count);var candidates=new List<Candidate>(proofs.Count);
+            foreach(var p in proofs)
+            {
+                var target=Target(P,p.Root,field);
+                if(!p.NativeValues.TryGetValue(target,out var old)||!graph.Cells.TryGetValue(target,out var next)||
+                    next.Value is not (null or double)||next.Value is double n&&(!double.IsFinite(n)||n<0))return false;
+                var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(p.NativeValues){[target]=next};
+                changes.Add(new(target,old,next));
+                candidates.Add(new(p.Root,p.Copy,p.RestStage,p.FixedStage,p.FixedSum,values));
+            }
+            if(!SqlLinkedFinancialGraph.Same(basis.Graph.ProjectLinkedSystemWorkCells(system,field,changes),graph))return false;
+            return MatchCurrent(conn,tx,basis,floor,candidates.ToArray(),indexes,token,lockRanges:!snapshot);
         }
 
         private Candidate CurrentCandidate(SqlWriteValue? expectedQuantity)

@@ -41,10 +41,31 @@ public sealed class ScopedSummaryNumericRoundtripTests
         var skip = route.IndexOf("plainProbe?.Remaining(ids, documentKind)", StringComparison.Ordinal);
         Assert.True(cap >= 0 && skip > cap && route.IndexOf("SqlPositionFeedProjection.Read(conn, tx", skip, StringComparison.Ordinal) > skip);
         var owned=route.IndexOf("RequireOwnedFixture(conn, tx, nonce, token)",cap,StringComparison.Ordinal);
-        var empty=route.IndexOf("if (ids.Length == 0) return numbers;",cap,StringComparison.Ordinal);
+        var empty=route.IndexOf("if (ids.Length == 0 || nativePlainOwnerIneligible) return numbers;",cap,StringComparison.Ordinal);
         Assert.True(owned>cap&&empty>owned&&skip>empty);
         Assert.Contains("contract <= 0 || ids.Any(id => id <= 0)",route[cap..owned]);
         Assert.Contains("SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)",route[cap..owned]);
+    }
+
+    [Fact]
+    public void CompanyOpeningSkipsOnlyImpossiblePlainRootsAtTheSameCompleteNativeCheckpoint()
+    {
+        var plain = Source("GmcSmeta.Core", "Db/SqlPlainPositionRead.cs");
+        Assert.Contains("AND c.company_id IS NULL AND c.form IN", plain);
+        Assert.Contains("SummaryRootProofSql = WholeOwnerRootProof(CandidateSql)", plain);
+        var route = Source("GmcSmeta.App", "EstimateView.ScopedSummaryFeed.cs");
+        var start=route.IndexOf("var companyPlainImpossible =",StringComparison.Ordinal);
+        var call=route.IndexOf("var stagedNumbers =",start,StringComparison.Ordinal);
+        Assert.True(start>=0&&call>start);
+        var proof=route[start..call];
+        Assert.Contains("!locked && document.Kind==\"kp\" && supplierTargets.Length==0",proof);
+        Assert.Contains("companyMetadataOwner is {} companyHint && retainedFinancial is {Original:{Identity:var warmPlainOwner,",proof);
+        Assert.Contains("Graph:{HasCompleteNativeSnapshot:true,HasOtherContract:false,HasLinkedWarmTerms:false}",proof);
+        Assert.Contains("SqlNoteWriteBaseline.IsIndependentNumericOwner(warmPlainOwner)",proof);
+        Assert.Contains("companyHint.ObjectId==warmPlainOwner.ObjectId && companyHint.CompanyId==warmPlainOwner.CompanyId",proof);
+        Assert.Contains("SqlFinancialGraphOriginal.MatchesWarmNativeSummary(retainedFinancial,nonce,contract,checkpoint)",proof);
+        Assert.Contains("nativePlainOwnerIneligible:companyPlainImpossible",route);
+        Assert.Contains("bool nativePlainOwnerIneligible=false",route);
     }
 
     [Fact]

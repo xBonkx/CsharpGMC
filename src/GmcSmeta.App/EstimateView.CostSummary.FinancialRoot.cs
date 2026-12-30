@@ -699,7 +699,8 @@ public partial class EstimateView
             _scopedSummaryFinancial is not {} basis || !FinancialBasisCurrent(basis,cursor) ||
             field is null || (label?SummaryCostTabIdentity(row,field) is not {} identity ||
                 !FinancialRootIdentityAvailable(id,"summary",basis,identity,field):
-                groupLane is null && (_scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && !held.GroupMaterialPriceOnly &&
+                groupLane is null && (_scopedCellBurst?.CompanyFirstMaterial is null &&
+                    _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is {} held && !held.GroupMaterialPriceOnly &&
                     (!workRate || held.Identity.NumericOwner is null) ||
                 !FinancialRootAvailable(id,"summary",basis,field))) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
@@ -903,9 +904,13 @@ public partial class EstimateView
         // Preserve the established idle-only formula/graph fallback.
         else if(edit.Field=="markup")
         {
-            if(SummaryMarkupInput.Parse(input) is not {} percent ||
-                !writerBasis.FinancialRoots!.TryProjectMarkup(writerBasis.Original,id,percent,offer.Previous,out reservation))
+            if(SummaryMarkupInput.Parse(input) is not {} percent)return _scopedCellBurst is null?null:false;
+            if(!writerBasis.FinancialRoots!.TryProjectMarkup(writerBasis.Original,id,percent,offer.Previous,out reservation,out var unchanged))
+            {
+                // A repeated percentage needs neither a graph write nor a readback.
+                if(unchanged)return Owns();
                 return _scopedCellBurst is null?null:false;
+            }
             input=reservation.Input;
         }
         else if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out reservation) || reservation is null)

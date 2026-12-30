@@ -157,16 +157,15 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
     }
 
     internal void RestoreReferenceAnchorDeferred(DataGrid grid, ReferenceAnchors anchors, Func<bool> isCurrent) =>
-        RestoreAnchor(grid, () => anchors.Current is { } current && GridSelectionScope.IsCurrentRow(grid, current.Item) ? current :
-            anchors.Top is { } top && GridSelectionScope.IsCurrentRow(grid, top.Item) ? top : (ReferenceAnchor?)null,
-            isCurrent, deferred: true);
+        RestoreAnchor(grid, anchors.Current, anchors.Top, isCurrent, deferred: true);
 
     // Semantic-key tables first resolve their own unique current/live row;
     // realizing and correcting its pixel anchor is the same WPF operation.
     internal void RestoreResolvedAnchor(DataGrid grid, ReferenceAnchor? anchor, Func<bool> isCurrent) =>
-        RestoreAnchor(grid, () => anchor, isCurrent, deferred: false);
+        RestoreAnchor(grid, anchor, null, isCurrent, deferred: false);
 
-    private void RestoreAnchor(DataGrid grid, Func<ReferenceAnchor?> resolve, Func<bool> isCurrent, bool deferred)
+    private void RestoreAnchor(DataGrid grid, ReferenceAnchor? currentAnchor, ReferenceAnchor? topAnchor,
+        Func<bool> isCurrent, bool deferred)
     {
         var source = grid.ItemsSource;
         var template = grid.Template;
@@ -180,8 +179,10 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
                 viewer is not null && !ReferenceEquals(viewer, scroll)) return;
             scroll.ScrollToHorizontalOffset(Horizontal);
             if (!Owns() || !ReferenceEquals(scroll, FindScrollViewer(grid))) return;
-            var target = resolve();
-            if (target is not { } anchor || !GridSelectionScope.IsCurrentRow(grid, anchor.Item) || scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
+            // Resolve and validate each candidate once per layout pass, including the fallback top row.
+            var target = currentAnchor is { } current && GridSelectionScope.IsCurrentRow(grid, current.Item) ? current :
+                topAnchor is { } top && GridSelectionScope.IsCurrentRow(grid, top.Item) ? top : (ReferenceAnchor?)null;
+            if (target is not { } anchor || scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
                 FindViewport(scroll) is not { } viewport)
             {
                 scroll.ScrollToVerticalOffset(Vertical);

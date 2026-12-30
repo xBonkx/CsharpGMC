@@ -428,6 +428,7 @@ public partial class MainWindow : Window
 
     private void NavigationTree_PreviewDocumentInput(object sender, RoutedEventArgs e)
     {
+        if (HandleReverseCopyOnlyTreeInput(e)) return;
         if (e.Handled || !_ready || _syncingNavigation ||
             ScopedShellNonce is not { } nonce || PageHost.Content is not EstimateView editing ||
             editing.ScopedNonce != nonce || _openDocumentId is not int sourceId) return;
@@ -471,8 +472,11 @@ public partial class MainWindow : Window
         if (_startupClosed || !_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||
             ReferenceEquals(node.Tag, NavigationPlaceholder) ||
             !ReferenceEquals(NavigationTree.SelectedItem, node)) return;
+        if(RefuseReverseCopyOnlySelection(node))return;
         var owner = CaptureTreeSelectionOwner();
         CommandManager.InvalidateRequerySuggested();
+        if (node.Tag is DocRow destination && destination.Id != _openDocumentId &&
+            !PrepareCleanDocumentDeparture(destination, owner, node)) return;
         if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
         {
             QueueBlockedNavigationSelection(owner);
@@ -564,10 +568,11 @@ public partial class MainWindow : Window
         ++_estimateOpenGeneration; // Invalidate background navigation, including object/home switches.
         CancelNavigationRefresh();
         CancelEstimateCacheValidation();
-        CancelObjectCardRead();
         _objectCardTransitionPending = false;
+        CancelObjectCardRead();
         PageHost.Content = page;
         PageHost.IsEnabled = true;
+        ObjectPage.ClearValue(ResponsiveToolbarPanel.KeepInputColorProperty);
         EmptyPage.Visibility = page is null ? Visibility.Visible : Visibility.Collapsed;
         CommandManager.InvalidateRequerySuggested();
         ScheduleEstimateCacheTrim();
@@ -624,13 +629,9 @@ public partial class MainWindow : Window
         if (_selectedObject is not { } obj) return;
         if (ScopedShellNonce is { } nonce)
         {
-            if (sender is Button { DataContext: NewContractCardItem { EmptyDopParent: { } parent } dopTile } dopButton)
+            if (sender is Button { DataContext: NewContractCardItem { ContractActions: true, CanCreate: true } tileItem } button)
             {
-                bool TileCurrent() => dopButton.IsLoaded && nonce == ScopedShellNonce &&
-                    CanOpenOwnedObjectLegalCard(obj) && ReferenceEquals(dopTile, _objectCardItems.LastOrDefault()) &&
-                    OnlyOwnedDopCardDocument(obj) is { } current && DocumentMetadata(current) == DocumentMetadata(parent);
-                if (TileCurrent()) _ = RunOwnedEmptyDopAsync(parent, nonce, singleDocumentCardCurrent: TileCurrent);
-                else StatusText.Text = "Папка или основание изменились. Откройте карточку заново.";
+                ShowContractActions(obj, nonce, button, tileItem);
                 return;
             }
             if (CanOpenOwnedObjectLegalCard(obj)) OpenAgreementCard(obj);
@@ -1321,7 +1322,7 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (!_ready) return;
+        if (RefuseReverseCopyOnlyKeyboard(e) || !_ready) return;
         if (CanUsePrimaryCreate && e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
         {
             e.Handled = true;
@@ -1400,6 +1401,13 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        var menu = BuildNavigationContextMenu(target);
+        ContextMenuTarget.OpenRowMenu(keyboard ? target! : NavigationTree, e, menu);
+    }
+
+    internal ContextMenu BuildNavigationContextMenu(TreeViewItem? target)
+    {
+        if(ReverseCopyOnlyActive)return BuildReverseCopyOnlyMenu(target);
         var menu = new ContextMenu();
         var menuMode = CurrentMode;
         var menuConnection = _sqlConnectionString;
@@ -1447,8 +1455,7 @@ public partial class MainWindow : Window
             }
             if (CurrentMode == NavigationMode.Archive && !selected.Archived)
             {
-                e.Handled = true;
-                return; // This branch contains only archived KP, not the whole active folder.
+                return menu; // This branch contains only archived KP, not the whole active folder.
             }
             if (menuNonce is not null && menuMode == NavigationMode.Contracts)
             {
@@ -1556,6 +1563,30 @@ public partial class MainWindow : Window
             {
                 if (CanWriteMenu()) RunDocumentCommand(action);
             }
+            // The context menu can open during the exact document's readback.
+            // Re-evaluate only local predicates, without SQL or rebinding to a new row.
+            var refresh = new List<Action>();
+            string? LocalRefusal()
+            {
+                if (!ValidDocumentTarget()) return "Документ изменился. Откройте меню заново.";
+                if (parent is not { Archived: false } || doc.IsKpArchived) return "Документ или папка в архиве.";
+                if (doc.Locked) return "Документ подписан или заблокирован. Изменения запрещены.";
+                if (doc.IsStage || doc.StageRest) return "Для этапа или остатка эта команда недоступна.";
+                if (ScopedShellCursor is not { IsPartial: false }) return "Список ещё не подтверждён. Дождитесь загрузки или нажмите F5.";
+                if (!CanStartDocumentMutation(doc)) return "Дождитесь завершения загрузки, записи или сверки документа.";
+                return null;
+            }
+            void BindScoped(MenuItem item, Func<bool> enabled, Func<string> reason)
+            {
+                void Update()
+                {
+                    item.IsEnabled = ValidDocumentTarget() && enabled();
+                    item.ToolTip = item.IsEnabled ? null : LocalRefusal() ?? reason();
+                }
+                ToolTipService.SetShowOnDisabled(item, true);
+                refresh.Add(Update);
+                Update();
+            }
             var activeWrite = SqlWritesEnabled && parent is { Archived: false } && !doc.IsKpArchived;
             var contractWorkspace = activeWrite && (doc.Kind is "main" or "dop") && !doc.IsStage && !doc.StageRest;
             // Ordinary KP editor already exposes these tools in its document actions.
@@ -1632,6 +1663,9 @@ public partial class MainWindow : Window
             {
                 var dop = ContextMenuIcons.Create("Создать допсоглашение…", "FilePlus",
                     menuNonce is null ? activeWrite && !doc.IsStage : CanOfferOwnedEmptyDop(doc));
+                if (menuNonce is not null)
+                    BindScoped(dop, () => CanOfferOwnedEmptyDop(doc), () =>
+                        "Для нового ДС нужно основное приложение с действующим юридическим договором и организацией.");
                 dop.Click += (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => NewContractFlow(doc.ObjectId, "dop", baseId: doc.Id));
@@ -1641,11 +1675,9 @@ public partial class MainWindow : Window
                 menu.Items.Add(dop);
                 var move = ContextMenuIcons.Create("Перенести в другой договор / группу…", "FilePlus",
                     menuNonce is null ? activeWrite && !doc.IsStage : CanPrepareOwnedLegalTransfer(doc));
-                if (menuNonce is not null && !move.IsEnabled)
-                {
-                    move.ToolTip = "Откройте неподписанное основное приложение и завершите запись. Для переноса нужен допуск на этом подключении S-01.";
-                    ToolTipService.SetShowOnDisabled(move, true);
-                }
+                if (menuNonce is not null)
+                    BindScoped(move, () => CanPrepareOwnedLegalTransfer(doc) && OwnedLegalTransferMenuIssue(doc) is null, () =>
+                        OwnedLegalTransferMenuIssue(doc) ?? "Для переноса требуется основное приложение с действующим договором и доступный маршрут S-01.");
                 move.Click += (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => MoveCurrentContract(doc));
@@ -1724,7 +1756,7 @@ public partial class MainWindow : Window
             menu.Items.Add(link);
             if (!compactKp)
             {
-                var ownedEdit = menuNonce is not null && parent is { Archived: false } &&
+                Func<Task>? CaptureOwnedEdit() => menuNonce is not null && parent is { Archived: false } &&
                     doc is { Kind: "main" or "dop", Locked: false, IsStage: false, StageRest: false } &&
                     PageHost.Content is EstimateView editor && IsCurrentEstimatePage(doc.Id, doc.ObjectId, editor)
                         ? editor.CaptureTreeHeaderEdit(doc, menuConnection, menuNonce,
@@ -1738,11 +1770,14 @@ public partial class MainWindow : Window
                     ValidDocumentTarget() && CanStartDocumentMutation(doc);
                 var props = ContextMenuIcons.Create("Свойства документа…", "Edit", menuNonce is null
                     ? activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest
-                    : ownedEdit is not null || CanPrepareTreeHeader());
+                    : CaptureOwnedEdit() is not null || CanPrepareTreeHeader());
+                if (menuNonce is not null)
+                    BindScoped(props, () => CaptureOwnedEdit() is not null || CanPrepareTreeHeader(), () =>
+                        "Свойства недоступны для текущего состояния документа. Откройте смету и дождитесь её загрузки.");
                 props.Click += async (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => EditContractProperties(doc));
-                    else if (ownedEdit is not null) await ownedEdit();
+                    else if (CaptureOwnedEdit() is { } ownedEdit) await ownedEdit();
                     else if (CanPrepareTreeHeader() && menuConnection is { } connection && menuNonce is { } nonce &&
                         ScopedShellCursor is { IsPartial: false } shown)
                     {
@@ -1775,17 +1810,39 @@ public partial class MainWindow : Window
                         !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
                 if (ScopedShellNonce is not null)
                 {
-                    delete.ToolTip = ScopedDocumentDeleteUnavailable;
-                    ToolTipService.SetShowOnDisabled(delete, true);
+                    if (doc.Kind == "main")
+                        BindScoped(delete, () => false, () => "Перенос основного приложения в корзину с восстановлением ещё не подключён в S-01.");
+                    else
+                    {
+                        delete.ToolTip = LocalRefusal() ?? ScopedDocumentDeleteUnavailable;
+                        ToolTipService.SetShowOnDisabled(delete, true);
+                    }
                 }
                 if (menuNonce is null) delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
                 else if (doc.Kind == "dop")
                     BindOwnedEmptyDopTrash(menu, delete, doc, ValidDocumentTarget);
                 menu.Items.Add(delete);
             }
+            if (refresh.Count > 0)
+            {
+                var pending = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+                void Update()
+                {
+                    if (!menu.IsOpen || !ValidDocumentTarget())
+                    {
+                        pending.Stop();
+                        if (menu.IsOpen) menu.IsOpen = false;
+                        return;
+                    }
+                    foreach (var update in refresh) update();
+                }
+                pending.Tick += (_, _) => Update();
+                menu.Opened += (_, _) => { Update(); if (menu.IsOpen) pending.Start(); };
+                menu.Closed += (_, _) => pending.Stop();
+            }
         }
 
-        ContextMenuTarget.OpenRowMenu(keyboard ? target! : NavigationTree, e, menu);
+        return menu;
     }
 
     private TreeViewItem? NavigationNodeUnderMouse()
@@ -1936,10 +1993,12 @@ public partial class MainWindow : Window
                 if (focusPosition is int position) current.FocusPositionFromSearch(position);
                 return;
             }
+            var target = _docs.FirstOrDefault(d => d.Id == contractId);
+            if (target is not null && focusPosition is null && !showStages && !showActs &&
+                !PrepareCleanDocumentDeparture(target, CaptureTreeSelectionOwner())) return;
             if (!CanLeaveScopedEstimate()) return;
             try
             {
-                var target = _docs.FirstOrDefault(d => d.Id == contractId);
                 if (target is not null)
                     OpenScopedEstimate(target, _sqlConnectionString, nonce, focusPosition, showStages, showActs);
             }
@@ -2329,7 +2388,7 @@ public partial class MainWindow : Window
         var window = new Window
         {
             Title = "О программе", Owner = this, ShowInTaskbar = false,
-            Width = 690, Height = 470, MinWidth = 480, MinHeight = 340,
+            Width = 690, Height = 550, MinWidth = 480, MinHeight = 420,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         DynamicFormLayout.Apply(window);
@@ -2345,6 +2404,45 @@ public partial class MainWindow : Window
         var report = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Text = LaunchReport()+"\n\nНажмите «Проверить работоспособность». Данные и права не изменяются." };
+        var diagnostics = new StackPanel();
+        diagnostics.SetResourceReference(MarginProperty, "LayoutFormGroupSeparatorGap");
+        DockPanel.SetDock(diagnostics, Dock.Top); panel.Children.Add(diagnostics);
+        var diagnosisToggle = new CheckBox
+        {
+            Name = "PerformanceDiagnosticsToggle", Content = "Диагностика производительности",
+            IsChecked = PerformanceDiagnostics.IsEnabled, VerticalAlignment = VerticalAlignment.Center
+        };
+        var diagnosisStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Name = "PerformanceDiagnosticsStatus" };
+        var openLogs = new Button { Content = "Открыть журналы", Name = "PerformanceDiagnosticsOpenLogs" };
+        WorkspaceWindowUi.StyleButton(openLogs);
+        openLogs.SetResourceReference(MarginProperty, "LayoutDialogActionGap");
+        var diagnosisActions = new StackPanel { Orientation = Orientation.Horizontal };
+        diagnosisActions.Children.Add(diagnosisToggle); diagnosisActions.Children.Add(openLogs);
+        diagnostics.Children.Add(diagnosisActions); diagnostics.Children.Add(diagnosisStatus);
+        void RefreshDiagnosticsStatus()
+        {
+            diagnosisToggle.IsChecked = PerformanceDiagnostics.IsEnabled;
+            diagnosisStatus.Text = PerformanceDiagnostics.HasWriteError
+                ? "Не удалось записать журнал. Повторите включение или проверьте доступ к папке."
+                : PerformanceDiagnostics.IsEnabled
+                    ? "Запись включена. Локальные журналы ввода, ожиданий и SQL; без содержимого смет."
+                    : "Запись выключена. Настройка сохраняется на этом компьютере.";
+        }
+        RefreshDiagnosticsStatus();
+        diagnosisToggle.Click += (_, _) =>
+        {
+            try { PerformanceDiagnostics.SetEnabled(diagnosisToggle.IsChecked == true); }
+            catch (Exception)
+            {
+                MessageBox.Show(window, "Не удалось сохранить настройку диагностики. Проверьте доступ к локальной папке.", window.Title);
+            }
+            RefreshDiagnosticsStatus();
+        };
+        openLogs.Click += (_, _) =>
+        {
+            try { PerformanceDiagnostics.OpenLogDirectory(); }
+            catch (Exception) { MessageBox.Show(window, "Не удалось открыть папку журналов.", window.Title); }
+        };
         panel.Children.Add(report);
         Button Action(string caption, bool primary = false)
         {

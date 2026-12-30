@@ -1,5 +1,13 @@
 # S-01 №005 / R08 — общий владелец рабочего пространства КС
 
+<a id="dop-3012"></a>
+## 30.12.2026 · КС номерного ДС без прежнего номера у основания
+
+SqlServerKsContractScope.EffectiveNumber берёт номер явного родителя. В SqlActLifecycleCommand.ReadIdentity и SqlActChargeOriginal используется то же правило для допуска с пустым номером. Для записи обязательно наличие единственного явного родителя main без собственного основания в том же объекте. Подбор по похожему номеру исключён. ReadBlankMainLegalScope проверяет состав через Read(requireOverview: true, membershipOnly: true), RequireBlankMainLegalOwner проверяет выбранный документ и связь. Обычный DocumentOwnerEligibility вне КС остался строгим.
+
+SQL-условие KsDocumentOwnerEligibility из собранного Core на временных таблицах LocalDB приняло пустой и заполненный одинаковый номер приложений. Отклонены разные номера, чужой договор основания, пропущенная связь и архив. В xUnit отдельно проверены полнота группы, отсутствие и дублирование родителя, чужой объект, пробел и пустой номер самого ДС. Это проверка допуска, без записи финансовых данных и без подтверждения конкретной КС-2 № 9.
+
+
 ## Возврат КС во вкладку, 19.12.2026 — карта до правки
 
 Прямое поручение владельца: КС-2 и КС-3 открывать внутри вкладки без отдельных окон. Проверен свежий origin/main `732bfa68a7ee8654bf7f2919cbad6bf4b5987e4b`. Legacy: `ContractActsWorkspace.EnsureAllActs` → `ShowEditorGroupReport` / `EditorGroupHost`, выбор КС-2 → штатный `ActsEditorView`. S-01 до правки: `EnsureOwnedKs3` → `CreateOwnedKsWindow`; `OpenOwnedLinkedKs2` создаёт отдельный read-only редактор. Разница — только размещение и жизненный цикл представления. `BindOwnedLinkedSchema32ReadOnlyAsync`, точные legal/act/group/line witnesses, read floor, прежние расчёты и SQL-чтение переиспользуются; DML/FIFO/COMMIT/Undo не меняются. План: КС-3 подключить к существующему `ShowEditorGroupReport`, связанный КС-2 — к тому же правому host с прежним guard перед Loaded и очисткой при смене представления. Не перепривязывать writable `EmbeddedEditor` к read-only linked документу.

@@ -53,7 +53,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
             "IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "composed=PrepareSummaryBurstPrice(edit,prepared)", "return EnqueueScopedBurstInput");
         Assert.Contains("number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency", gate);
-        AssertOrdered(gate, "return EnqueueScopedBurstInput", "BeginSummaryBurstPrice(burst, edit, prepared, composed)",
+        // The post-return preview is a named callback, not an earlier eager paint.
+        AssertOrdered(gate, "Action<PendingCellOutcome>? BeginPrice()", "BeginSummaryBurstPrice(burst,edit,prepared,composed)",
+            "return complete;", "return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,",
+            "field == \"qty\" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) : BeginPrice()",
+            "CaptureScopedSummaryAckIdleRow(document, edit.Owner, edit.MemberIds)",
             "burst.SummaryPrices = first", "ReferenceEquals(token, _summarySalePreviewOwner)", "token.Cells.Add(complete)");
         var queue = Source("EstimateView.ScopedCells.cs");
         AssertOrdered(gate, "SingleSummaryWorkSupplier(row, column) is not null", "IsProcurementAbsent: false", "number.RequiresOwnedSummaryWorkJournalProof");
@@ -100,7 +104,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
         AssertOrdered(queue, "private bool EnqueueScopedBurstInput(", "_scopedOrder.Reserve()", "queue.EnqueueScoped(prepared, reservation)",
             "burst.Accepted.Add(accepted)", "accepted.PricePreview = beginPreview()", "var receipt = await item.Completion",
             "await queue.SealScopedAndDrainAsync()", "SqlWriteExecutor.ReconcileOwnedSchema32",
-            "RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true)");
+            "var saved = !unknown && confirmed is not null &&", "SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed);",
+            "RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true,recovered:uncertainPaint,historyBurst:burst,historyItem:item)",
+            "item.ConfirmedReceipt = confirmed.Receipt;");
     }
 
     [Fact]
@@ -112,8 +118,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity)", "cell.FormulaEvidence.Equals(reference.FormulaEvidence)",
             """ScopedCellBurstCurrent(burst, "materials")""", "CostRowPriceInputReady(burst,cell)",
             "ReferenceEquals(editor, _scopedMaterialsEditor)", "ScopedQueueIntentCurrent(prepared,", "ReferenceEquals(editor.Snapshot, _materialsData)",
-            "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)", "return EnqueueScopedBurstInput",
-            "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "CaptureCostGridIdleRow(grid, row",
+            "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)", "Action<PendingCellOutcome>? BeginScalar()",
+            "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "return initial?RetainReturnedMaterialsScalarReader", "return EnqueueScopedBurstInput(burst, id, editor.Field, input", "BeginScalar, CaptureCostGridIdleRow(grid, row", "ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)",
             "private bool TrySubmitScopedMaterialsCell(", "!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column)",
             "!ReferenceEquals(editor.Originals, _scopedMaterialsCells)", "editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData)",
             "editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce", "editor.Contract != _contractId",

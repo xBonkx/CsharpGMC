@@ -49,4 +49,50 @@ public sealed class GridRestoreIdentityTests
         var rows = Enumerable.Range(0, 1).Select<int, int>(_ => throw new InvalidOperationException());
         Assert.Empty(GridRestoreIdentity.FindUnique(rows, new HashSet<int>(), row => row));
     }
+
+    [Fact]
+    public void StableUniqueOrderMatchesExactRestoreForSmallShapes()
+    {
+        var shapes = new List<int[]> { Array.Empty<int>() };
+        for (var length = 1; length <= 4; length++)
+            shapes.AddRange(shapes.Where(shape => shape.Length == length - 1)
+                .SelectMany(shape => Enumerable.Range(1, 3).Select(id => shape.Append(id).ToArray())).ToArray());
+        foreach (var oldKeys in shapes)
+        foreach (var newKeys in shapes)
+        {
+            var current = oldKeys.Select(id => new MatchRow(id)).ToArray();
+            var next = newKeys.Select(id => new MatchRow(id)).ToArray();
+            var matches = GridRestoreIdentity.MatchUniqueRows(current, next, row => row.Id);
+            var expected = current.Length == next.Length &&
+                matches.Select((row, i) => row is not null && ReferenceEquals(row, current[i])).All(value => value);
+            Assert.Equal(expected, GridRestoreIdentity.HasStableUniqueOrder(current, next, row => row.Id));
+        }
+    }
+
+    [Fact]
+    public void StableProofSharesRawIdentityAndReferenceWitnessButRejectsNullOrAmbiguity()
+    {
+        var current = new[] { new KeyRow(""), new KeyRow("a"), new KeyRow("B") };
+        var next = current.Select(row => new KeyRow(row.Key)).ToArray();
+        var identityReads = 0;
+        string Key(KeyRow row) { identityReads++; return row.Key!; }
+        Assert.True(GridRestoreIdentity.HasStableUniqueOrder(current, next, Key,
+            StringComparer.Ordinal, (a, b) => a.Key == b.Key));
+        Assert.Equal(current.Length, identityReads);
+        identityReads = 0;
+        Assert.True(GridRestoreIdentity.HasStableUniqueOrder(current, current, Key, StringComparer.Ordinal,
+            (_, _) => throw new InvalidOperationException("Reference identity already proved.")));
+        Assert.Equal(current.Length, identityReads);
+        // Canonical equality remains necessary when a raw witness is absent.
+        var aliased = new[] { new KeyRow(""), new KeyRow("A"), new KeyRow("b") };
+        Assert.False(GridRestoreIdentity.HasStableUniqueOrder(current, aliased, Key, StringComparer.Ordinal));
+        Assert.True(GridRestoreIdentity.HasStableUniqueOrder(current, aliased, Key, StringComparer.OrdinalIgnoreCase));
+        var duplicate = new[] { new KeyRow("a"), new KeyRow("A"), new KeyRow("a") };
+        Assert.False(GridRestoreIdentity.HasStableUniqueOrder(duplicate, duplicate, Key, StringComparer.OrdinalIgnoreCase));
+        Assert.False(GridRestoreIdentity.HasStableUniqueOrder(current, new[] { new KeyRow(null), next[1], next[2] }, Key));
+        var missingKey = new[] { new KeyRow(null) };
+        Assert.False(GridRestoreIdentity.HasStableUniqueOrder(missingKey, missingKey, Key));
+    }
+
+    private sealed record KeyRow(string? Key);
 }
