@@ -170,6 +170,14 @@ public partial class MainWindow
         metadata.Any(d => d.Id == id && d.ObjectId == objectId && !d.IsKpArchived && !d.IsStage && !d.StageRest &&
             (d.Kind is "main" or "kp") && current(d));
 
+    // Existing legacy links may be left untouched even when their base isn't locally editable.
+    // Only a newly confirmed positive base of an effective additional agreement needs this gate.
+    internal static bool LegacyChangedContractBaseCurrent(ContractInfo original, ContractDialogResult value,
+        string effectiveKind, IReadOnlyList<DocRow> metadata, int objectId, Func<DocRow, bool> current) =>
+        effectiveKind != "dop" || value.BaseContractId is not > 0 ||
+        (original.Kind == effectiveKind && original.BaseContractId == value.BaseContractId) ||
+        LegacyNewContractBaseCurrent(value, metadata, objectId, current);
+
     private async void NewSqlServerContractFlow(int objectId, string kind, long? baseId, long? copyFrom,
         string? expectedRevision = null)
     {
@@ -1007,6 +1015,9 @@ public partial class MainWindow
 
             // Python: make_contract при выборе «КП» превращает документ в договор.
             var kind = makeContract && value.Kind == "kp" ? "main" : value.Kind;
+            if (!LegacyChangedContractBaseCurrent(info, value, kind, metadata, doc.ObjectId,
+                    d => DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)))
+                throw new InvalidOperationException("Выбранное основание ДС изменилось или ещё сохраняется. Обновите список.");
             var changed = SqlServerWorkspace.UpdateContract(captured.Connection, doc.Id,
                 new ContractProperties(kind, value.Number, value.Date, value.Name, value.CompanyId,
                     value.BaseContractId, value.VatRate, value.Note, value.Form) { AgreementId = value.AgreementId, AnnexNumber = value.AnnexNumber }, revision, original);

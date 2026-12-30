@@ -297,6 +297,57 @@ internal static class ContractDialogLegalDefaultsChecks
         Console.WriteLine("CONTRACT_CONFIRMED_BASE_RESULT 7/7 actual modal A→B, exact local gate, null unchanged; no SQL");
     }
 
+    private static void CheckEditedAnnexBase()
+    {
+        const int objectId = 13;
+        DocRow a = new(41, objectId, "main", "Main", "A", "A", "", "", false, 0m, 0m, 0m, 0);
+        DocRow b = a with { Id = 42, Kind = "kp", KindTitle = "KP", Title = "B", Name = "B", Locked = true };
+        DocRow[] metadata = [a, b];
+        var original = new ContractInfo(43, objectId, "dop", "DS-1", "02.02.2026", "Before", 1, a.Id,
+            22, "Before note", "", false, null, "sum", 0, 0, 0, "", 0, null, "", "");
+        var dialog = new ContractDialog("Synthetic", original, [new CompanyInfo(1, "Synthetic company", 22m)],
+            [new ObjectTag("", "Synthetic")], metadata.Select(d => ((long)d.Id, d.Title)).ToArray(), makeContract: false,
+            baseCompanies: new Dictionary<long, long?> { [a.Id] = 1, [b.Id] = 1 })
+            { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        Exception? failure = null;
+        dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try
+            {
+                var picker = (ComboBox)dialog.FindName("BaseCombo");
+                Need(picker.IsEnabled && picker.SelectedIndex == 1 && picker.Items.Count == 3, "existing edit base A");
+                picker.SelectedIndex = 2;
+                ((TextBox)dialog.FindName("NameBox")).Text = "Changed base B";
+                ((Button)dialog.FindName("OkButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            catch (Exception ex) { failure = ex; dialog.Close(); }
+        }));
+        var accepted = dialog.ShowDialog();
+        if (failure is not null) throw failure;
+        Need(accepted == true && dialog.Result is { BaseContractId: 42, Kind: "dop", Name: "Changed base B" },
+            "actual existing modal confirmed changed base B");
+        var value = dialog.Result!;
+        var observed = new List<int>();
+        Need(MainWindow.LegacyChangedContractBaseCurrent(original, value, "dop", metadata, objectId, d =>
+            { observed.Add(d.Id); return d.Id == b.Id; }) && observed.SequenceEqual([b.Id]), "happy B, no initial A substitution");
+        Need(!MainWindow.LegacyChangedContractBaseCurrent(original, value, "dop", metadata, objectId, d => d.Id == a.Id),
+            "busy/stale changed B cannot use ready A");
+        Need(!MainWindow.LegacyChangedContractBaseCurrent(original, value, "dop", [a], objectId, _ => true), "missing changed B refused");
+        Need(!MainWindow.LegacyChangedContractBaseCurrent(original, value, "dop", [a, b with { ObjectId = 99 }], objectId, _ => true), "foreign changed B refused");
+        Need(!MainWindow.LegacyChangedContractBaseCurrent(original, value, "dop", [a, b with { StageOf = 41 }], objectId, _ => true), "stage changed B refused");
+        Need(!MainWindow.LegacyChangedContractBaseCurrent(original, value, "dop", [a, b with { KpArchivedOn = "archive" }], objectId, _ => true), "archived changed B refused");
+        Need(!MainWindow.LegacyChangedContractBaseCurrent(original with { Kind = "kp", BaseContractId = b.Id }, value, "dop", metadata, objectId, _ => false),
+            "new effective dop kind needs current B even if ID matches old non-dop metadata");
+        static bool UnexpectedProbe(DocRow _) => throw new InvalidOperationException("untouched base must not probe members");
+        Need(MainWindow.LegacyChangedContractBaseCurrent(original, value with { Name = "Title only", BaseContractId = a.Id }, "dop", metadata, objectId,
+            UnexpectedProbe), "ordinary unchanged base edit preserves behavior");
+        Need(MainWindow.LegacyChangedContractBaseCurrent(original, value with { BaseContractId = null }, "dop", metadata, objectId,
+            UnexpectedProbe), "null changed base keeps native validation");
+        Need(MainWindow.LegacyChangedContractBaseCurrent(original, value, "main", metadata, objectId,
+            UnexpectedProbe), "non-dop effective kind does not check the base");
+        Console.WriteLine("CONTRACT_EDITED_BASE_RESULT 10/10 actual existing modal A to B, current exact B only, unchanged/null/non-dop preserved; no SQL");
+    }
+
     internal static void Run()
     {
         foreach (var kind in new[] {"legacy-empty","explicit-selected","explicit-unselected","explicit-duplicate"})
@@ -306,6 +357,7 @@ internal static class ContractDialogLegalDefaultsChecks
         }
         Console.WriteLine("CONTRACT_LEGAL_DEFAULTS_RESULT 4/4 actual modal, explicit/legacy results and distinct labels; no SQL");
         CheckConfirmedAnnexBase();
+        CheckEditedAnnexBase();
         CheckActualCardAndExcel();
         Console.WriteLine("LEGAL_SELECTION_CAPTION_RESULT 3/3 actual ContractDialog/card/Excel distinct labels and exact selected IDs; no SQL/workbook I/O");
         foreach (var kind in new[] {"existing-unassigned", "existing-assigned", "existing-explicit-assignment", "new-default",

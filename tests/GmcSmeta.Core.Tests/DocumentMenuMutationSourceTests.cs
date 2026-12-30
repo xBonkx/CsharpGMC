@@ -84,6 +84,25 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void ContractPropertiesRechecksOnlyNewlyConfirmedPositiveLegacyBaseBeforeWriting()
+    {
+        var source = Source("GmcSmeta.App", "MainWindow.SqlServer.cs");
+        var helper = source.Split("internal static bool LegacyChangedContractBaseCurrent(", StringSplitOptions.None)[1]
+            .Split("private async void NewSqlServerContractFlow(", StringSplitOptions.None)[0];
+        Assert.Contains("effectiveKind != \"dop\" || value.BaseContractId is not > 0", helper);
+        Assert.Contains("original.Kind == effectiveKind && original.BaseContractId == value.BaseContractId", helper);
+        Assert.Contains("LegacyNewContractBaseCurrent(value, metadata, objectId, current)", helper);
+        var route = source.Split("private void EditSqlServerContractProperties(", StringSplitOptions.None)[1];
+        var guard = route[route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal)..
+            route.IndexOf("SqlServerWorkspace.UpdateContract(", StringComparison.Ordinal)];
+        var previouslyConfirmedOwner = guard.IndexOf("!CanStartDocumentMutation(doc)", StringComparison.Ordinal);
+        var confirmedBase = guard.IndexOf("!LegacyChangedContractBaseCurrent(info, value, kind, metadata, doc.ObjectId,", StringComparison.Ordinal);
+        Assert.True(previouslyConfirmedOwner >= 0 && confirmedBase > previouslyConfirmedOwner);
+        Assert.Contains("d => DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)", guard[confirmedBase..]);
+        Assert.Contains("throw new InvalidOperationException(", guard[confirmedBase..]);
+    }
+
+    [Fact]
     public void ContractPropertiesUsesOneCallerOwnedTransactionKernel()
     {
         var route = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs").Split(
