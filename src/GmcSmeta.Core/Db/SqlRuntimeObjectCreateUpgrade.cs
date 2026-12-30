@@ -302,6 +302,11 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,
             (c,t)=>HasExactGeneratedIdentitySlot(c,t) && SqlServerProcurement.OwnedFirstReceipt.ReviewedNextPrerequisites(c,t));
 
+    internal static bool EnableThirdReceipt(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind,
+            (c,t)=>HasExactGeneratedIdentitySlot(c,t) && SqlServerProcurement.OwnedFirstReceipt.ReviewedThirdPrerequisites(c,t));
+
     internal static bool EnableLetterDraftCreation(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch)=>
         EnableKind(conn,tx,target,deployment,epoch,SqlServerLetters.DraftCreateCommand.FixtureKind,

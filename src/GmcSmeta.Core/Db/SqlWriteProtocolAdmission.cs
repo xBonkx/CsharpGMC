@@ -252,7 +252,7 @@ internal static class SqlWriteProtocolAdmission
             SqlPositionToSectionCommand.FixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind or
-            SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind or
+            SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind or SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind or
             SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or
@@ -383,6 +383,7 @@ internal static class SqlWriteProtocolAdmission
             var shipmentAddRows = BindExtension("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind);
             var listIssue = BindExtension("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind);
             var nextReceipt=BindExtension("@manifestNextReceiptKind",SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
+            var thirdReceipt=BindExtension("@manifestThirdReceiptKind",SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind);
             var supplierDirectoryCreate=BindExtension("@manifestSupplierDirectoryCreateKind",SqlSupplierDirectoryCreateCommand.FixtureKind);
             var personCreate=BindExtension("@manifestPersonCreateKind",SqlPersonCreateCommand.FixtureKind);
             var carCreate=BindExtension("@manifestCarCreateKind",SqlCarCreateCommand.FixtureKind);
@@ -428,6 +429,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + personActive + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + listIssue + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " THEN 1 ELSE 0 END"+
+                " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " AND " + thirdReceipt + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + supplierDirectoryCreate + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + personCreate + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + carCreate + " THEN 1 ELSE 0 END"+
@@ -488,7 +490,7 @@ internal static class SqlWriteProtocolAdmission
                 SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
                     SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind =>
                     adapter is SqlServerWorkspace.SqlEmptyKpTrashCommand trash && trash.Kind==kind ? trash.FixtureNonce : null,
-                SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind =>
+                SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind or SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind =>
                     adapter is SqlServerProcurement.OwnedFirstReceipt receipt && receipt.Kind==kind ? receipt.FixtureNonce : null,
                 SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind =>
                     (adapter as SqlServerWorkspace.SqlOwnedLegalTransfer)?.FixtureNonce,
