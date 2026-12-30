@@ -108,14 +108,7 @@ public static class GrandSmetaKs3Reader
                 issues.Add("Нарушена последовательность итоговых строк.");
         }
         var net = Amount(netRow, "итог без НДС"); var vat = Amount(vatRow, "НДС"); var gross = Amount(grossRow, "всего с НДС");
-        if (net.DecimalValue is {} nAmount && vat.DecimalValue is {} vAmount && gross.DecimalValue is {} gAmount)
-        {
-            try
-            {
-                if (nAmount + vAmount != gAmount) issues.Add("Сохранённые итоги не сходятся: без НДС + НДС ≠ всего.");
-            }
-            catch (OverflowException) { issues.Add("Слишком большие итоговые суммы."); }
-        }
+        ValidateTotals(net, vat, gross, issues);
         // Preserve additional printed cumulative columns as independent evidence. Missing or duplicate
         // cumulative values must not be filled from the current period or selected for group matching.
         var cumulative = new List<GrandSmetaKs3CumulativeEvidence>();
@@ -129,11 +122,13 @@ public static class GrandSmetaKs3Reader
                 var review = new List<string>();
                 if (columns.Count(c => c.Scope == column.Scope) != 1)
                     review.Add("Повтор заголовка накопительной стоимости: требуется ручная сверка колонки.");
+                var columnNet = ReadAmount(netRow, column.Column, "итог без НДС", review);
+                var columnVat = ReadAmount(vatRow, column.Column, "НДС", review);
+                var columnGross = ReadAmount(grossRow, column.Column, "всего с НДС", review);
+                ValidateTotals(columnNet, columnVat, columnGross, review);
                 cumulative.Add(new(column.Scope!.Value, physicalRows[amountHeader], column.Column + 1, column.Cell.Raw,
                     physicalRows[netRow], physicalRows[vatRow], physicalRows[grossRow],
-                    ReadAmount(netRow, column.Column, "итог без НДС", review),
-                    ReadAmount(vatRow, column.Column, "НДС", review),
-                    ReadAmount(grossRow, column.Column, "всего с НДС", review), review.AsReadOnly()));
+                    columnNet, columnVat, columnGross, review.AsReadOnly()));
             }
         }
         return new(sheet, identity, net, vat, gross, issues.AsReadOnly()) { CumulativeColumns = cumulative.AsReadOnly() };
@@ -199,6 +194,19 @@ public static class GrandSmetaKs3Reader
             else if (decimal.Round(value, 2) != value)
                 review.Add($"Сохранённое значение содержит доли копейки: {field}.");
             return scalar;
+        }
+    }
+
+    private static void ValidateTotals(GrandSmetaXmlScalar net, GrandSmetaXmlScalar vat,
+        GrandSmetaXmlScalar gross, List<string> review)
+    {
+        if (net.DecimalValue is {} nAmount && vat.DecimalValue is {} vAmount && gross.DecimalValue is {} gAmount)
+        {
+            try
+            {
+                if (nAmount + vAmount != gAmount) review.Add("Сохранённые итоги не сходятся: без НДС + НДС ≠ всего.");
+            }
+            catch (OverflowException) { review.Add("Слишком большие итоговые суммы."); }
         }
     }
 

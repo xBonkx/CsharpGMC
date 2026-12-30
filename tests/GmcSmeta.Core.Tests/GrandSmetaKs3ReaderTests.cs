@@ -65,6 +65,56 @@ public sealed class GrandSmetaKs3ReaderTests
         Assert.Equal(3997179.83m,preview.Total.DecimalValue);
     }
 
+    [Theory]
+    [InlineData("100.00", "22.00", "122.00", null)]
+    [InlineData("100.00", "22.00", "122.01", "\u043d\u0435 \u0441\u0445\u043e\u0434\u044f\u0442\u0441\u044f")]
+    [InlineData("79228162514264337593543950335", "1", "79228162514264337593543950335", "\u0421\u043b\u0438\u0448\u043a\u043e\u043c \u0431\u043e\u043b\u044c\u0448\u0438\u0435")]
+    public void ReadFile_ReviewsInconsistentCumulativeTotalsWithoutChangingCurrentPeriodCandidates(
+        string net, string vat, string total, string? expectedReview)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gmc-grand-ks3-cumulative-totals-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            var original = GrandSmetaKs3Reader.ReadFile(Fixture("xlsx"));
+            File.Copy(Fixture("xlsx"), path);
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                var old = zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                XDocument sheet;
+                using (var input = old.Open()) sheet = XDocument.Load(input);
+                XNamespace ns = sheet.Root!.Name.Namespace;
+                foreach (var (address, value) in new[] { ("F29", net), ("F30", vat), ("F31", total) })
+                {
+                    var cell = sheet.Descendants(ns + "c").Single(c => (string?)c.Attribute("r") == address);
+                    // Text values preserve the exact decimal input, including decimal.MaxValue.
+                    cell.SetAttributeValue("t", "inlineStr");
+                    cell.ReplaceNodes(new XElement(ns + "is", new XElement(ns + "t", value)));
+                }
+                old.Delete();
+                using var output = zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                sheet.Save(output);
+            }
+            var preview = GrandSmetaKs3Reader.ReadFile(path);
+            var start = Assert.Single(preview.CumulativeColumns.Where(c => c.Scope == GrandSmetaKs3CumulativeScope.SinceStart));
+            Assert.Equal((25, 6, 29, 30, 31), (start.HeaderRow, start.Column, start.NetRow, start.VatRow, start.TotalRow));
+            Assert.Equal((net, vat, total), (start.Net.Raw, start.Vat.Raw, start.Total.Raw));
+            Assert.Equal((GrandSmetaXmlParser.Scalar(net), GrandSmetaXmlParser.Scalar(vat), GrandSmetaXmlParser.Scalar(total)),
+                (start.Net, start.Vat, start.Total));
+            if (expectedReview is null) Assert.Empty(start.ReviewReasons);
+            else Assert.Contains(expectedReview, Assert.Single(start.ReviewReasons));
+            var year = Assert.Single(preview.CumulativeColumns.Where(c => c.Scope == GrandSmetaKs3CumulativeScope.SinceYear));
+            var originalYear = Assert.Single(original.CumulativeColumns.Where(c => c.Scope == GrandSmetaKs3CumulativeScope.SinceYear));
+            Assert.Equal((originalYear.Net, originalYear.Vat, originalYear.Total), (year.Net, year.Vat, year.Total));
+            Assert.Equal(originalYear.ReviewReasons.ToArray(), year.ReviewReasons.ToArray());
+            Assert.Equal(original.Identity, preview.Identity);
+            Assert.Equal((original.Net, original.Vat, original.Total), (preview.Net, preview.Vat, preview.Total));
+            Assert.Empty(preview.ReviewReasons);
+            var known = new GrandSmetaKs2SummaryEvidence(1, original.Identity!, 3276376.91m, 720802.92m, 3997179.83m);
+            Assert.Same(known, Assert.Single(GrandSmetaKs3Reader.FindCandidates(preview, [known])));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void ReadFile_AmbiguousCumulativeHeaderRetainsBothAndDoesNotInventCurrentPeriodMembership()
     {
