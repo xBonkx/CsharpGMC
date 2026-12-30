@@ -181,6 +181,23 @@ public static class LettersRules
 
     public static string NormalizeNumber(string number) => (number ?? "").Trim().ToUpperInvariant();
 
+    // The displayed grid can sort independently of the PDF attachment order.
+    // A move targets the exact retained source row, not its visual ordinal.
+    internal static (int From, int To)? FindAttachmentMove(IReadOnlyList<LetterAttachment> files,
+        LetterAttachment? selected, int offset)
+    {
+        if (selected is null || offset is not (-1 or 1)) return null;
+        var from = -1;
+        for (var i = 0; i < files.Count; i++)
+        {
+            if (!ReferenceEquals(files[i], selected)) continue;
+            if (from >= 0) return null;
+            from = i;
+        }
+        var to = from + offset;
+        return from >= 0 && (uint)to < (uint)files.Count ? (from, to) : null;
+    }
+
     public static void Validate(LetterDocument letter)
     {
         if (letter is null) throw new ArgumentNullException(nameof(letter));

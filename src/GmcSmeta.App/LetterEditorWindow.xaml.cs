@@ -448,14 +448,19 @@ public partial class LetterEditorWindow : Window
             if(moved)FilesGrid.SelectedIndex=to;
             return;
         }
-        var i = FilesGrid.SelectedIndex;
-        var j = i + offset;
-        if (_letter.Sent is not null || i < 0 || j < 0 || j >= _letter.Files.Count) return;
-        (_letter.Files[i], _letter.Files[j]) = (_letter.Files[j], _letter.Files[i]);
+        var letter = _letter;
+        var legacyFile = SelectedFile;
+        if (letter.Sent is not null || !LegacyAdmissionCurrent ||
+            LettersRules.FindAttachmentMove(letter.Files, legacyFile, offset) is not { } move) return;
+        var (i, j) = move;
+        var first = letter.Files[i];
+        var adjacent = letter.Files[j];
+        (letter.Files[i], letter.Files[j]) = (adjacent, first);
         var saved = await TrySaveAsync();
-        if (!saved) (_letter.Files[i], _letter.Files[j]) = (_letter.Files[j], _letter.Files[i]);
+        if (!saved) (letter.Files[i], letter.Files[j]) = (first, adjacent);
+        if (_closed || !ReferenceEquals(letter, _letter)) return;
         RefreshFiles();
-        FilesGrid.SelectedIndex = saved ? j : i;
+        FilesGrid.SelectedItem = first;
     });
 
     private async void Releases_DoubleClick(object sender, MouseButtonEventArgs e)

@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -11,6 +12,72 @@ public sealed class LettersWindowLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+    }
+
+    [Theory]
+    [InlineData(true, -1)]
+    [InlineData(true, 1)]
+    [InlineData(false, -1)]
+    [InlineData(false, 1)]
+    public void AttachmentMoveFindsNativeSelectedRowInSortedOrNativeDisplay(bool sorted, int offset)
+    {
+        var a = new LetterAttachment { Title = "A" };
+        var b = new LetterAttachment { Title = "B" };
+        var c = new LetterAttachment { Title = "C" };
+        LetterAttachment[] native = [b, a, c];
+        var display = sorted ? native.OrderBy(f => f.Title).ToArray() : native.ToArray();
+        var selected = display[sorted ? 0 : 1];
+        Assert.Same(a, selected);
+        var move = LettersRules.FindAttachmentMove(native, selected, offset);
+        Assert.Equal((1, 1 + offset), move!.Value);
+        if (sorted) Assert.NotEqual(Array.IndexOf(display, selected), move.Value.From);
+        var (from, to) = move.Value;
+        var first = native[from];
+        var neighbor = native[to];
+        (native[from], native[to]) = (neighbor, first);
+        Assert.Equal(offset < 0 ? new[] { a, b, c } : new[] { b, c, a }, native);
+        Assert.Same(selected, native[to]);
+        // Refused commit restores these same two source references, not the view ordinals.
+        (native[from], native[to]) = (first, neighbor);
+        Assert.Equal(new[] { b, a, c }, native);
+        Assert.Same(selected, native[from]);
+    }
+
+    [Fact]
+    public void AttachmentMoveRefusesStaleEqualIdAmbiguousAndOutOfBoundsTargets()
+    {
+        var a = new LetterAttachment { Title = "A" };
+        var b = new LetterAttachment { Title = "B" };
+        LetterAttachment[] native = [a, b];
+        var stale = new LetterAttachment { Id = a.Id, Title = a.Title };
+        Assert.Null(LettersRules.FindAttachmentMove(native, stale, 1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, null, 1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, a, -1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, b, 1));
+        Assert.Null(LettersRules.FindAttachmentMove(native, a, 0));
+        Assert.Null(LettersRules.FindAttachmentMove(native, a, 2));
+        Assert.Null(LettersRules.FindAttachmentMove(new[] { a, a, b }, a, 1));
+        Assert.Equal(new[] { a, b }, native);
+    }
+
+    [Fact]
+    public void LegacyAttachmentMoveUsesExactSourcePairAndRestoresSelectionByReference()
+    {
+        var source = Source("LetterEditorWindow.xaml.cs");
+        var move = source.IndexOf("private Task MoveAsync(int offset)", StringComparison.Ordinal);
+        var legacy = source.IndexOf("var letter = _letter;", move, StringComparison.Ordinal);
+        var end = source.IndexOf("private async void Releases_DoubleClick", legacy, StringComparison.Ordinal);
+        Assert.True(move >= 0 && legacy > move && end > legacy);
+        var body = source[legacy..end];
+        Assert.Contains("var legacyFile = SelectedFile;", body);
+        Assert.Contains("letter.Sent is not null || !LegacyAdmissionCurrent", body);
+        Assert.Contains("LettersRules.FindAttachmentMove(letter.Files, legacyFile, offset)", body);
+        Assert.Contains("(letter.Files[i], letter.Files[j]) = (adjacent, first);", body);
+        Assert.Contains("var saved = await TrySaveAsync();", body);
+        Assert.Contains("if (!saved) (letter.Files[i], letter.Files[j]) = (first, adjacent);", body);
+        Assert.Contains("if (_closed || !ReferenceEquals(letter, _letter)) return;", body);
+        Assert.Contains("FilesGrid.SelectedItem = first;", body);
+        Assert.DoesNotContain("SelectedIndex", body);
     }
 
     [Theory]
