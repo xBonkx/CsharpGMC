@@ -25,8 +25,8 @@ internal static class RuntimeProcurementFirstReceiptChecks
     private static readonly Fixture Partial=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812ac","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228AC","173516d4b0ee45749c6eb63e52cd9843",Guid.Parse("4b6fa724-39f3-406c-b3cc-313eada4b236"),Guid.Parse("336972d9-e4fb-4b5b-a41b-ee08e6d523eb"),true);
     private const string NextRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2d";
     private const string NextDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V2D";
-    private const string StaleRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2-stale";
-    private const string StaleDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V2Stale";
+    private const string StaleRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2-stale-d";
+    private const string StaleDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V2StaleD";
     private const string LegacyRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v1";
     private const string LegacyDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V1";
     private static Fixture ReadNextBinding(string manifest,Scenario variant)
@@ -36,7 +36,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
         var (root,database,expected)=variant switch
         {
             Scenario.Positive=>(NextRoot,NextDatabase,Guid.Parse("E7DE6E9F-E695-436A-9BE7-8F281D228E09")),
-            Scenario.Stale=>(StaleRoot,StaleDatabase,Guid.Parse("144AA8D9-0B68-4812-924B-C93ECE0973A6")),
+            Scenario.Stale=>(StaleRoot,StaleDatabase,Guid.Parse("315EE27E-C830-44A5-B6A0-AC972F834483")),
             Scenario.LegacyFirst or Scenario.LegacyRefusal=>(LegacyRoot,LegacyDatabase,Guid.Parse("4E2078E3-D0CB-4445-8BD9-E64E413CCAAA")),
             _=>throw new InvalidOperationException("Explicit receipt fixture variant required")
         };
@@ -340,8 +340,15 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 {
                     Need(dialog.IsLoaded&&dialog.IsVisible&&ReferenceEquals(dialog.Owner,owner),"peer requires actual held B modal");
                     whileHeld();
-                    Need(dialog.IsVisible&&dialog.Items is [var held]&&held.PositionId==Position&&held.Quantity==quantity&&
-                        dialog.Document==documentText&&dialog.Note==noteText,"held B input changed during peer commit");
+                    // Items is deliberately generated only when Conduct is
+                    // clicked. Before that, prove the actual frozen DataGrid
+                    // editor row rather than its not-yet-built output.
+                    Need(dialog.IsVisible&&dialog.Items.Count==0&&
+                        grid.Items.OfType<ProcurementMovementDialog.Line>().ToArray() is [var held]&&
+                        held.PositionId==Position&&held.Planned==15m&&held.Received==received&&held.Issued==0m&&
+                        held.Quantity==quantity&&dialog.MovementDate?.Date==day&&!dialog.DirectToSite&&
+                        dialog.Document==documentText&&dialog.Note==noteText,"held B grid input changed during peer commit");
+                    Console.WriteLine("OWNED_NEXT_RECEIPT actual held B grid values preserved; invoking Conduct once");
                 }
                 var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Провести"));
                 timer.Stop();confirmed=true;Click(button);
