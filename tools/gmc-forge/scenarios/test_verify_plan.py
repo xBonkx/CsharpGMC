@@ -300,5 +300,46 @@ class JournaledSupplierPinTests(unittest.TestCase):
 
 
 
+class CanonicalDispatchPinTests(unittest.TestCase):
+    @staticmethod
+    def entries(alias):
+        from reference_catalog import load_catalog, select
+        row,=select(load_catalog(),alias)
+        return [(x["path"],x["signature"]) for x in row["entryReferences"]]
+
+    def test_native_receipt_supplier_shipment_pins_avoid_metadata_and_legacy_guards(self):
+        writer="internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
+        receipt=("src/GmcSmeta.Core/Db/SqlServerProcurement.FirstReceiptWrite.cs",writer)
+        next_pins=self.entries("A2063")
+        self.assertEqual(next_pins[1:],[
+            ("src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+             "internal static Task<OwnedFirstReceipt> PrepareNextReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"),receipt])
+        supplier=[x for x in self.entries("A2065") if x[0]=="src/GmcSmeta.Core/Db/SqlSupplierDirectoryCreateCommand.cs"]
+        self.assertEqual(supplier,[("src/GmcSmeta.Core/Db/SqlSupplierDirectoryCreateCommand.cs",writer)])
+        for alias,handler in (("A2062","StockRows_Click"),("A2075","AddRows_Click")):
+            with self.subTest(alias=alias):
+                self.assertEqual(self.entries(alias)[:3],[
+                    ("src/GmcSmeta.App/ShipmentsPane.xaml.cs",f"private async void {handler}(object sender, RoutedEventArgs e)"),
+                    ("src/GmcSmeta.App/ShipmentsPane.ScopedWrites.cs","private async Task AddScopedDraftRowsAsync(bool onlyStock = false)"),
+                    ("src/GmcSmeta.Core/Db/SqlServerShipments.OwnedAddRows.cs",writer)])
+                self.assertFalse(any("AddVisibleRows" in sig or "SqlWriteReceipt Apply(" in sig for _,sig in self.entries(alias)))
+
+    def test_third_receipt_uses_real_menu_offer_and_keeps_stale_peer_wrapper(self):
+        path="src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs"
+        capture=(path,"internal static Task<ThirdReceiptOffer> CaptureThirdReceiptOfferAsync(string cs,string nonce,ScopedBuySnapshot displayed,")
+        create=(path,"internal OwnedFirstReceipt CreateCommand(string nonce,ScopedBuySnapshot displayed,SqlWriteFeedCursor cursor,")
+        peer=(path,"internal static Task<OwnedFirstReceipt> PrepareThirdReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,")
+        guard=("src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+               "private void RequireReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own)")
+        writer=("src/GmcSmeta.Core/Db/SqlServerProcurement.FirstReceiptWrite.cs",
+                "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)")
+        self.assertEqual(self.entries("A2077")[1:],[capture,create,writer,guard])
+        self.assertEqual(self.entries("A2083")[1:],[capture,create,peer,guard])
+        # Refusal variants still pin their actual proof checks, rather than a
+        # writer which the refused action must not enter.
+        self.assertEqual(self.entries("A2068")[-1],guard)
+        self.assertTrue(self.entries("A2067")[-1][1].startswith("internal static RetainedFirstArrival ResolvePriorArrival("))
+
+
 if __name__=="__main__":
     unittest.main()

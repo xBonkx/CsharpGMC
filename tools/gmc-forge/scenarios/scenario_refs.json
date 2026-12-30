@@ -67,7 +67,11 @@
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
-          "signature": "internal const string NextFixtureKind=\"fixture32_procurement_next_receipt\";"
+          "signature": "internal static Task<OwnedFirstReceipt> PrepareNextReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.FirstReceiptWrite.cs",
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
         }
       ],
       "testReference": {
@@ -239,7 +243,15 @@
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs",
-          "signature": "internal static Task<OwnedFirstReceipt> PrepareThirdReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+          "signature": "internal static Task<ThirdReceiptOffer> CaptureThirdReceiptOfferAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs",
+          "signature": "internal OwnedFirstReceipt CreateCommand(string nonce,ScopedBuySnapshot displayed,SqlWriteFeedCursor cursor,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.FirstReceiptWrite.cs",
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
@@ -280,6 +292,14 @@
         {
           "path": "src/GmcSmeta.App/ProcurementPane.MovementFlows.cs",
           "signature": "private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs",
+          "signature": "internal static Task<ThirdReceiptOffer> CaptureThirdReceiptOfferAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs",
+          "signature": "internal OwnedFirstReceipt CreateCommand(string nonce,ScopedBuySnapshot displayed,SqlWriteFeedCursor cursor,"
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs",
@@ -331,7 +351,7 @@
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlSupplierDirectoryCreateCommand.cs",
-          "signature": "public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>"
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
         }
       ],
       "testReference": {
@@ -370,12 +390,12 @@
           "signature": "private async void StockRows_Click(object sender, RoutedEventArgs e)"
         },
         {
-          "path": "src/GmcSmeta.App/ShipmentsPane.xaml.cs",
-          "signature": "private async Task AddVisibleRows(bool onlyStock)"
+          "path": "src/GmcSmeta.App/ShipmentsPane.ScopedWrites.cs",
+          "signature": "private async Task AddScopedDraftRowsAsync(bool onlyStock = false)"
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlServerShipments.OwnedAddRows.cs",
-          "signature": "public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>"
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
         },
         {
           "path": "tests/GmcSmeta.App.Checks/RuntimeOwnedShipmentRemovalChecks.StockFiltered.cs",
@@ -418,12 +438,12 @@
           "signature": "private async void AddRows_Click(object sender, RoutedEventArgs e)"
         },
         {
-          "path": "src/GmcSmeta.App/ShipmentsPane.xaml.cs",
-          "signature": "private async Task AddVisibleRows(bool onlyStock)"
+          "path": "src/GmcSmeta.App/ShipmentsPane.ScopedWrites.cs",
+          "signature": "private async Task AddScopedDraftRowsAsync(bool onlyStock = false)"
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlServerShipments.OwnedAddRows.cs",
-          "signature": "public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>"
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)"
         },
         {
           "path": "tests/GmcSmeta.App.Checks/RuntimeOwnedShipmentRemovalChecks.StockFiltered.cs",

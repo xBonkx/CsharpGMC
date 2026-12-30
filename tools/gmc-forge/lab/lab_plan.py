@@ -185,6 +185,11 @@ CONSUMED_E = ("GmcSmetaPilot_Test_Dot_ForgeFive_20261231E", "70425361-98d5-4087-
 # All F identity components are permanently consumed, even without markers.
 CONSUMED_F = ("GmcSmetaPilot_Test_Dot_ForgePerf2500_20261231F", "3244988f-c542-44d5-9683-25e8d850d181",
               "973a72cedcc94ea496b68f70da7b7d11", "d6d88896-5433-4c11-b1f0-252bba559d37")
+# G was attempted once; wrapper timed out and direct app exit was nonzero.
+# No native terminal journal count or acceptance is asserted by this guard.
+# Retire every exact identity component even if all attempt markers are absent.
+CONSUMED_G = ("GmcSmetaPilot_Test_Dot_ForgeDoc27Diagnostic_20261231G", "d5ecd5da-b995-4262-8e0b-d9b494dcde5c",
+              "3dd3e42521484c63afc44fbb21e61170", "8ae2d522-3ea0-40e4-bf77-5fca65f82aef")
 MAX_METADATA = 64 * 1024
 MAX_EVIDENCE = 16 * 1024 * 1024
 MAX_BINARY = 256 * 1024 * 1024
@@ -811,6 +816,8 @@ def _validate_metadata(repo: Path, root: Path, run: Path, exe: Path, case: str, 
          "CONSUMED_NATURAL_E_FIXTURE")
     need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), CONSUMED_F)),
          "CONSUMED_NATURAL_F_FIXTURE")
+    need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), CONSUMED_G)),
+         "CONSUMED_NATURAL_G_FIXTURE")
     if case == DIAGNOSTIC_CASE:
         need(db == DIAGNOSTIC_DB and identity["databaseGuid"] == DIAGNOSTIC_GUID, "DOC27_EXACT_FIXTURE_REQUIRED")
         pins = _natural_pins(case)
