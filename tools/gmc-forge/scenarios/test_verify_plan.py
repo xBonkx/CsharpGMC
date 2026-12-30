@@ -189,6 +189,26 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(for_context(catalog,"R43.01"),[supplier])
         self.assertEqual(supplier["historicalReference"]["passMarker"],"**A2065 / R43.20** - PASS")
 
+    def test_registered_letter_variants_preserve_distinct_fixture_paths(self):
+        from reference_catalog import load_catalog, select, describe_context_variants
+        catalog=load_catalog()
+        main,=select(catalog,"A2064")
+        dop,=select(catalog,"A2070")
+        self.assertEqual(main["contextId"],"07.3")
+        self.assertEqual(dop["contextId"],"07.3")
+        self.assertEqual(main["runner"],dop["runner"])
+        self.assertEqual(main["runner"]["flag"],"--runtime-guid-letter-create-ui-check")
+        self.assertEqual(main["historicalReference"]["acceptanceId"],"A2064")
+        self.assertEqual(dop["historicalReference"]["passMarker"],"**A2070 / 07.3 blank DOP** - PASS")
+        self.assertEqual(dop["entryReferences"][:len(main["entryReferences"])],main["entryReferences"])
+        self.assertEqual([x["signature"] for x in dop["entryReferences"][len(main["entryReferences"]):]],
+                         ["internal static int Prepare()","internal static Letter.Scenario LoadScenario(string cs)"])
+        self.assertEqual(select(catalog,"07.3"),[])
+        parent=describe_context_variants(catalog,"07.3",8)
+        self.assertEqual(parent["candidateCount"],2)
+        self.assertFalse(parent["executionAllowed"] or parent["currentPass"])
+        self.assertNotIn("runnerFlag",parent)
+
     def test_historical_anchor_not_pass_without_exact_id(self):
         ref=dict(self.row["historicalReference"],acceptanceId="A2064",passMarker="**A2064** — PASS")
         with patch.object(v,"query_context",return_value={"resolution":"resolved","records":[{}]}):
