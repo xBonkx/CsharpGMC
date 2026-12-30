@@ -21,6 +21,7 @@
   gmc mutation FORGE-EXIT-01 --repo ROOT --sha FULL_CURRENT_SHA
   gmc dispatch-plan --repo ROOT [--index CACHE] [--verify-cache]  < scope.json
   gmc claims init|serve|rollover|list|acquire|release --help
+  gmc inventory --repo ROOT [--summary] [--output ABS_NEW_FILE_OUTSIDE_REPO]
   gmc index status|ensure --repo ROOT [--cache-home PATH] [--candidate-index PATH] [--mcp-snippet]
   gmc index ensure --repo ROOT --cache-home PATH --reuse-core ABS_PRIOR_INDEX
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
@@ -63,6 +64,7 @@ CHECK_MAIN_CLI = FORGE / "check_main" / "check_main.py"
 MUTATION_CLI = FORGE / "mutation" / "run_mutation.py"
 DISPATCH_CLI = FORGE / "dispatch" / "plan.py"
 CLAIMS_CLI = FORGE / "dispatch" / "claims.py"
+INVENTORY_CLI = FORGE / "inventory" / "inventory.py"
 INDEX_MANAGER_CLI = FORGE / "index_manager" / "manager.py"
 LAB_CLI = FORGE / "lab" / "lab_plan.py"
 LAB_PREFLIGHT = FORGE / "lab" / "launcher_preflight.ps1"
@@ -221,6 +223,7 @@ def _parser() -> argparse.ArgumentParser:
     dispatch = sub.add_parser("dispatch-plan", help="read scope JSON from stdin; propose assignments only", allow_abbrev=False)
     _semantic_options(dispatch)
     sub.add_parser("claims", help="explicit central claim service/client; put claims first")
+    sub.add_parser("inventory", help="pinned committed TODO inventory; put inventory first")
 
     index_manager = sub.add_parser("index", help="explicit local cache status or ensure", allow_abbrev=False)
     index_manager.add_argument("action", choices=["status", "ensure"])
@@ -417,10 +420,12 @@ def main(args: Sequence[str] | None = None) -> int:
         return _output(argv[0], argv[1:])
     if argv and argv[0] == "claims":
         return _launch(CLAIMS_CLI, argv[1:])
+    if argv and argv[0] == "inventory":
+        return _launch(INVENTORY_CLI, argv[1:])
     parser = _parser()
     opt = parser.parse_args(argv)
-    if opt.command == "claims":
-        parser.error("put claims first; use its own explicit arguments")
+    if opt.command in {"claims","inventory"}:
+        parser.error("put claims/inventory first; use its own explicit arguments")
     if opt.command in OUTPUT_KINDS:
         parser.error("put the output command first; use its --log options")
     if opt.command == "verify":

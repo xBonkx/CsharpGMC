@@ -205,6 +205,18 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("error",self.query("todo_queue",{"path":"outside"},True))
         self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_queue","arguments":{}}]},True))
 
+    def test_inventory_summary_does_not_load_graph_or_write_file(self):
+        self.index.unlink()
+        r=self.query("todo_inventory",{"limit":2})
+        self.assertEqual(r["repoSha"],self.data["repoSha"])
+        self.assertEqual(r["coverage"],"REVIEW_REQUIRED")
+        self.assertFalse(r["workingTreeAudited"] or r["executionAllowed"])
+        self.assertGreater(r["coverageIssueCount"],2)
+        self.assertEqual(len(r["coverageIssues"]),2)
+        self.assertIn("error",self.query("todo_inventory",{"output":"arbitrary.json"},True))
+        self.assertIn("error",self.query("todo_inventory",{"limit":31},True))
+        self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_inventory","arguments":{}}]},True))
+
     def test_todo_card_on_missing_graph_is_explicitly_incomplete(self):
         self.index.unlink()
         r=self.query("todo_card",{"task_id":"PERF-014"})
