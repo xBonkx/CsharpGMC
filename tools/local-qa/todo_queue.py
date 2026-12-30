@@ -40,7 +40,7 @@ def read_master(source):
         if not match:
             continue
         task = match[1]
-        fields = line.strip("|").split(" | ")
+        fields = [field.strip() for field in line.strip("|").split(" | ")]
         if len(fields) >= 4 and re.fullmatch(r"DONE \d{2}\.\d{2}\.\d{4}", fields[3]):
             fields[3] = "DONE"
         if len(fields) < 4 or fields[3] not in STATES or fields[1] not in PRIORITY:
@@ -118,6 +118,55 @@ def summarize(rows, groups, requested_family=None, *, mode="acceptance"):
         "groups": details, "unmapped": sorted(active.keys() - mapped),
         "unknown": sorted(mapped - rows.keys()),
     }
+
+
+def audit_master_totals(source):
+    """Compare only explicit, uniquely identified aggregate mirrors with canonical rows."""
+    rows=read_master(source)
+    active={task:data for task,data in rows.items() if data[1] not in CLOSED}
+    states=Counter(data[1] for data in rows.values())
+    priorities=Counter(data[0] for data in active.values())
+    lines=source.splitlines()
+    result={"checked":0,"absent":0,"unverified":0,"issues":[]}
+    def compare(line,field,declared,observed):
+        result["checked"]+=1
+        if declared!=observed:
+            result["issues"].append({"line":line,"field":field,"declared":declared,"observed":observed})
+    prose=re.compile(r"^\*\*Открыто (\d+), из них (\d+) CODE READY и (\d+) в других статусах\.\*\*")
+    matches=[(i,m) for i,l in enumerate(lines,1) if (m:=prose.match(l))]
+    if len(matches)==1:
+        line,m=matches[0]
+        for field,reported,expected in zip(("open","code_ready","other_open"),map(int,m.groups()),
+                (len(active),states["CODE READY"],len(active)-states["CODE READY"])):
+            compare(line,"open_summary."+field,reported,expected)
+    else:
+        result["absent" if not matches else "unverified"]+=1
+    def cells(line):
+        return [v.strip() for v in line.strip("|").split("|")] if line.startswith("|") and line.endswith("|") else []
+    def aggregate(header,expected,name):
+        starts=[i for i,l in enumerate(lines) if cells(l)==header]
+        if len(starts)!=1:
+            result["absent" if not starts else "unverified"]+=1
+            return
+        total=[]
+        for i in range(starts[0]+1,len(lines)):
+            row=cells(lines[i])
+            if not row:
+                break
+            if row[0]=="**Всего**":
+                total.append((i+1,row))
+        if (len(total)!=1 or len(total[0][1])!=len(header) or
+                not all(re.fullmatch(r"\d+",v) for v in total[0][1][1:])):
+            result["unverified"]+=1
+            return
+        line,row=total[0]
+        for field,reported,observed in zip(header[1:],map(int,row[1:]),expected):
+            compare(line,name+"."+field,reported,observed)
+    states_order=["UNVERIFIED","PARTIAL","CODE READY","DONE","NOT STARTED","BLOCKED","IN PROGRESS","DUPLICATE","N/A"]
+    aggregate(["Источник","Всего",*states_order],[len(rows),*(states[s] for s in states_order)],"status_total")
+    aggregate(["Раздел","P0 открыто","P1 открыто","P2 открыто","Осталось"],
+              [priorities["P0"],priorities["P1"],priorities["P2"],len(active)],"priority_total")
+    return result
 
 
 def pinned_summary(root, mode="development", group=None, requested_family=None):

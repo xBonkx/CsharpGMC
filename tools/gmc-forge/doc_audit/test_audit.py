@@ -93,6 +93,36 @@ class AuditTests(unittest.TestCase):
                             for x in args))
         return self.git_reader(repo,*args)
 
+    def test_exact_master_totals_linked_to_canonical_rows(self):
+        text="""## Сводка
+**Открыто 4, из них 1 CODE READY и 3 в других статусах.** Current.
+| Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Всего** | 5 | 0 | 2 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+
+| Раздел | P0 открыто | P1 открыто | P2 открыто | Осталось |
+|---|---|---|---|---|
+| **Всего** | 1 | 2 | 1 | 4 |
+
+## Визуальный паритет
+| [QA-01](Foo.md) | P1 | Ready | CODE READY |
+## Быстродействие
+| [PERF-01](Foo.md) | P0 | Fix | PARTIAL |
+## Контекстные меню
+| [CTX-01](Foo.md) | P1 | Hold | BLOCKED |
+## Функциональные дефекты
+| [BUG-01](Foo.md) | P2 | Fix | PARTIAL |
+"""
+        self.write("docs/MASTER_TODO.md",text)
+        self.run_git("add","--","docs/MASTER_TODO.md")
+        self.run_git("commit","-qm","summary fixture")
+        r=a.audit(self.root, _git=self.observe)
+        hits=[i for i in r["issues"] if i["kind"]=="stale_master_total"]
+        self.assertEqual(len(hits),1)
+        self.assertEqual(hits[0]["target"],"status_total.Всего")
+        self.assertEqual(r["counts"]["master_summary_fields_checked"],17)
+        self.assertEqual(r["totalIssues"],4)
+
     def test_exact_findings_and_no_unknown_false_positive(self):
         r=a.audit(self.root, _git=self.observe)
         self.assertEqual(r["repoSha"],self.sha)

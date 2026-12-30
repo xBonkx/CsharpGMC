@@ -19,6 +19,8 @@ ACTIVE = ("AGENTS.md", "CURRENT_TASK.md", "docs/DEVTOOLS_TODO.md", "docs/MASTER_
           "docs/S1_START.md", "docs/S1_REMAINING_STEPS_20261214.md", "docs/ACCEPTANCE_TODO.md",
           "docs/EXECUTION_TODO_20261128.md")
 FORGE = "docs/DEVTOOLS_TODO.md"
+MASTER = "docs/MASTER_TODO.md"
+TODO_PARSER = TOOLS / "local-qa" / "todo_queue.py"
 QUEUE = "docs/S1_REMAINING_STEPS_20261214.md"
 SHA = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 TASK = re.compile(r"DEV-[A-Z][A-Z0-9-]*-\d+\Z")
@@ -47,6 +49,16 @@ def shared():
     finally:
         sys.path.pop(0)
     return mod.git, cell_list, norm_id
+
+
+def master_totals(text):
+    """Reuse the installed canonical queue parser; optional mirrors may be absent."""
+    spec=importlib.util.spec_from_file_location("_forge_doc_todo_parser",TODO_PARSER)
+    if spec is None or spec.loader is None:
+        raise ValueError("canonical TODO parser unavailable")
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.audit_master_totals(text)
 
 
 def visible(text):
@@ -164,6 +176,17 @@ def audit(repo, limit=30, *, _git=None):
             incomplete=True
             continue
         counters["sources_read"]+=1
+        if path==MASTER:
+            try:
+                totals=master_totals(text)
+                counters["master_summary_fields_checked"]+=totals["checked"]
+                counters["master_summary_optional_absent"]+=totals["absent"]
+                counters["master_summary_unverified"]+=totals["unverified"]
+                for finding in totals["issues"]:
+                    add("stale_master_total",path,finding["line"],finding["field"],
+                        f'Declared {finding["declared"]}; canonical rows {finding["observed"]}.')
+            except (ValueError,OSError,ImportError):
+                counters["master_summary_unverified"]+=1
         table=False
         active_section=False
         for line,content in visible(text):
@@ -240,9 +263,9 @@ def audit(repo, limit=30, *, _git=None):
     result={"scope":"committed active documents only","repoSha":state.sha,
             "dirtyActiveDocs":sorted(state.dirty),"workingTreeAudited":False,
             "coverageComplete":not incomplete,"counts":dict(sorted(counters.items())),
-            "issues":issues,"totalIssues":sum(counters[k] for k in ("duplicate_primary_task","missing_relative_path","missing_explicit_queue_anchor")),
+            "issues":issues,"totalIssues":sum(counters[k] for k in ("duplicate_primary_task","missing_relative_path","missing_explicit_queue_anchor","stale_master_total")),
             "limits":{"files":MAX_BLOBS,"decodedBytes":MAX_BYTES,"targets":MAX_TARGETS,"links":MAX_LINKS},
-            "limitations":"No deletion; unverified fragments, historical references and cross-authority task/status mirrors are not defects. No remote fetch or runtime/test inference."}
+            "limitations":"No deletion; only exact canonical MASTER aggregate mismatches are reported, not unverified fragments or historical/cross-authority status mirrors. No remote fetch or runtime/test inference."}
     while issues and len(json.dumps(result,ensure_ascii=False,separators=(",",":")).encode())>MAX_OUTPUT-1024:
         issues.pop()
     result["truncated"]=len(issues)<result["totalIssues"] or incomplete
