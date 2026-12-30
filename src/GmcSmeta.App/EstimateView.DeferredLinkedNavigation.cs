@@ -140,6 +140,9 @@ public partial class EstimateView
     // while its exact native drain is running. No cost projection or foreign
     // readback is accepted as a parent original; pending row tokens remain.
     private bool CanReturnDeferredLinkedParent(string? mode)=>mode=="estimate"&&
+        (CanReturnDeferredLinkedParentBeforeAck()||CanReturnDeferredLinkedParentDuringDrain());
+
+    private bool CanReturnDeferredLinkedParentDuringDrain()=>
         _deferredLinkedNavigation is {Mode:"materials" or "summary",Active:false,ReturnFromVisit:null} nav&&
         DeferredLinkedNavigationCurrent(nav.Origin.Burst)&&DeferredLinkedNavigationCovered(nav.Mode)&&
         _deferredFinancialDrain is {} drain&&ReferenceEquals(drain.Origin,nav.Origin)&&
@@ -147,6 +150,65 @@ public partial class EstimateView
         DeferredDrainAdmissionCurrent(drain,parent)&&!_estimateReadbackPublicationPending&&!_estimateProjectionPublishing&&
         PhysicalRootMoneyView&&EstimateGrid.ItemsSource is not null&&GridEditInteraction.EditingCellContent(EstimateGrid) is null&&
         !HasGridEdit(nav.Mode=="materials"?MaterialsGrid:SummaryGrid)&&!_detached&&!_serverConflict&&_saveError is null&&_scopedUnresolved is null;
+    // A second, pre-ACK path is presentation-only. Every retained scalar
+    // remains owned by the same native anchor and parent reservation list.
+    // In particular, an idle cost row is legal, but an open editor, waiting
+    // text, cost draft, changed parent source or foreign receipt is not.
+    private bool DeferredLinkedParentPrefixCurrent(DeferredLinkedNavigation nav)
+    {
+        if(nav is not {Mode:"materials" or "summary",ReturnFromVisit:null,Draft:null,SummaryDraft:null}||
+            !DeferredLinkedNavigationCurrent(nav.Origin.Burst)||_deferredFinancialReadback is not null||_deferredFinancialDrain is not null||
+            _financialRootPassive is not null||_scopedCellBurst is not {Running:true,DeferredFinancial:{} origin} burst||
+            !ReferenceEquals(nav.Origin,origin)||!ReferenceEquals(origin.Burst,burst)||
+            !DeferredLinkedAnchorTicketCurrent(origin,burst)||!ScopedCellBurstCurrent(burst)||
+            nav.SourceVisit!=origin.Visit||!DeferredOriginVisitCurrent(origin)||origin.Session!=_scopedSession||
+            !ReferenceEquals(origin.Items,EstimateGrid.ItemsSource)||_scopedConfirmedReadback is not null||
+            _scopedCursor is not {IsPartial:false} cursor||_scopedEstimateFinancial is not {} parent||
+            !ReferenceEquals(parent,origin.Basis)||!ReferenceEquals(cursor,burst.Cursor)||!FinancialBasisCurrent(parent,cursor)||
+            !PhysicalRootMoneyView||_estimateProjectionPublishing||_estimateReadbackPublicationPending||
+            HasCellRecovery||EditingPendingPercentHeader||GridEditInteraction.EditingCellContent(EstimateGrid) is not null||
+            EstimateGrid.GetValue(WaitingTextProperty) is not null||
+            (nav.Mode=="materials"?MaterialsGrid:SummaryGrid) is not {} grid||
+            GridEditInteraction.EditingCellContent(grid) is not null||grid.GetValue(WaitingTextProperty) is not null||
+            burst.Accepted is not [var prior]||prior.PricePreview is null||
+            prior.Id is <=0 or >int.MaxValue||!RowViewIndex.ByPositionId.TryGetValue((int)prior.Id,out var anchor)||
+            !DeferredWriterRowCurrent(burst,anchor)||
+            prior.Command.Intent.Changes.Where(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,prior.Id,"qty")).ToArray() is not [var qty]||
+            !Display(anchor,qty))return false;
+        return origin.Ordered().All(e=>!e.FixedRootOnly&&ReferenceEquals(e.Basis,parent)&&ReferenceEquals(e.Burst,burst)&&
+            e.Session==nav.Session&&ReferenceEquals(e.Items,origin.Items)&&
+            (e.Visit==nav.SourceVisit||e.Visit==_scopedEstimateVisit)&&
+            ReferenceEquals(e.Source,e.Row.Source)&&DeferredWriterRowCurrent(burst,e.Row)&&e.Preview is not null&&
+            e.PriceToken is {} token&&e.Row.OwnsPendingNumericEdit(e.Field,token)&&Display(e.Row,e.Change));
+
+        static bool Display(EditableEstimateRow row,SqlWriteChange change)
+        {
+            if(change.Desired.Value is not double amount||!double.IsFinite(amount)||Math.Abs(amount)>=(double)decimal.MaxValue)return false;
+            decimal value=Money.FromDouble(amount);
+            string price=value>0m?EstimateVisualPolicy.Money(value):"-";
+            return change.Target.Field switch
+            {
+                "qty"=>row.PreviewQtyText==EstimateVisualPolicy.Quantity(value),
+                "price"=>row.PreviewPriceText==price,
+                "purchase_price"=>row.PreviewPurchaseText==price,
+                _=>false
+            };
+        }
+    }
+
+    private bool CanReturnDeferredLinkedParentBeforeAck()
+    {
+        if(_deferredLinkedNavigation is not {Active:true} nav||_financialRootPassiveCover is not null||
+            !DeferredLinkedParentPrefixCurrent(nav))return false;
+        var ids=nav.Origin.Ordered().Select(e=>(long)e.Row.Id).Prepend(nav.Origin.Burst.Accepted.Single().Id).ToArray();
+        if(ids.Distinct().Count()!=ids.Length)return false;
+        return nav.Mode=="materials"?DeferredMaterialsActiveCurrent(nav)&&
+            nav.Paints.Count==ids.Length&&nav.Paints.All(p=>p.Batch.Before.Count==1&&p.Batch.After.Count==1&&
+                p.Batch.Before.Keys.SequenceEqual(p.Batch.After.Keys))&&ids.ToHashSet().SetEquals(nav.Paints.SelectMany(p=>p.Batch.Before.Keys)):
+            DeferredSummaryActiveCurrent(nav)&&nav.Summary is {} f&&f.Paints.Count==ids.Length&&
+            ids.ToHashSet().SetEquals(f.Paints.Keys.Select(r=>r.PositionId));
+    }
+
     private bool DeferredLinkedIdleRow(DataGrid grid,object? current)=>
         ReferenceEquals(grid,EstimateGrid)&&DeferredLinkedAcceptedRow(current)||
         _deferredLinkedNavigation is {Active:false} covered&&CanReturnDeferredLinkedParent("estimate")&&
@@ -202,8 +264,41 @@ public partial class EstimateView
     private bool ReturnDeferredLinkedParent(DeferredLinkedNavigation nav)
     {
         if(!CanReturnDeferredLinkedParent("estimate")||!ReferenceEquals(nav,_deferredLinkedNavigation))return false;
+        bool beforeAck=nav.Active;
+        if(beforeAck)
+        {
+            // Withdraw only this exact cost presentation; do not settle any
+            // parent token. Recheck after UI notifications before the visit.
+            bool StayCovered()
+            {
+                // Consume this attempted navigation instead of falling into
+                // the ordinary tab switch after withdrawing a borrowed view.
+                // Its current covered cost page still owns the native drain.
+                if(ReferenceEquals(nav,_deferredLinkedNavigation)&&_visibleEstimateMode==nav.Mode)
+                {
+                    _restoringEditorTab=true;
+                    try {(nav.Mode=="materials"?MaterialsModeTab:SummaryModeTab).IsChecked=true;}
+                    finally {_restoringEditorTab=false;}
+                }
+                StartupTrace.Mark("deferred_linked_return_parent_preack_retained");
+                return true;
+            }
+            if(FinancialRootPanel(nav.Mode) is not {} costPanel||!ShowFinancialRootPassiveCover(costPanel))
+                return StayCovered();
+            if(!ReferenceEquals(nav,_deferredLinkedNavigation))return StayCovered();
+            SealDeferredLinkedMaterials();
+            if(nav.Active||!DeferredLinkedNavigationCovered(nav.Mode)||!DeferredLinkedParentPrefixCurrent(nav))return StayCovered();
+            var ownFinish=nav.Visits.Begin(nav.Mode,"estimate",()=>DeferredNavigationOriginCurrent(nav));
+            if(ownFinish is null)return StayCovered();
+            return PublishDeferredLinkedParentReturn(nav,ownFinish,beforeAck:true);
+        }
         var finish=nav.Visits.Begin(nav.Mode,"estimate",()=>DeferredNavigationOriginCurrent(nav));
         if(finish is null)return false;
+        return PublishDeferredLinkedParentReturn(nav,finish,beforeAck:false);
+    }
+
+    private bool PublishDeferredLinkedParentReturn(DeferredLinkedNavigation nav,Action finish,bool beforeAck)
+    {
         nav.ReturnFromVisit=_scopedEstimateVisit;
         nav.Mode="estimate";_visibleEstimateMode="estimate";
         RetainingAcceptedCellTab=true;
@@ -222,7 +317,7 @@ public partial class EstimateView
         // until the remaining owned native publications have finished.
         TotalsFooterPanel.Visibility=Visibility.Collapsed;
         UpdateEstimateSearchActivity(_visibleEstimateMode);
-        StartupTrace.Mark("deferred_linked_return_parent_during_drain");
+        StartupTrace.Mark(beforeAck?"deferred_linked_return_parent_before_ack":"deferred_linked_return_parent_during_drain");
         return true;
     }
     private bool MoveDeferredLinkedCost(DeferredLinkedNavigation nav,string mode)

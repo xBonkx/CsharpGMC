@@ -190,6 +190,13 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "nav.Visits.Begin(nav.Mode,\"estimate\",()=>DeferredNavigationOriginCurrent(nav))", "nav.ReturnFromVisit=_scopedEstimateVisit",
             "DeferredLinkedNavigationCurrent(burst)&&ReferenceEquals(nav.Origin.Burst,burst)", "TotalsFooterPanel.Visibility=Visibility.Collapsed"})
             Assert.Contains(fence,route);
+        foreach(var fence in new[]{"CanReturnDeferredLinkedParentBeforeAck()||CanReturnDeferredLinkedParentDuringDrain()",
+            "Mode:\"materials\" or \"summary\",ReturnFromVisit:null,Draft:null,SummaryDraft:null",
+            "DeferredLinkedAnchorTicketCurrent(origin,burst)||!ScopedCellBurstCurrent(burst)", "nav.SourceVisit!=origin.Visit||!DeferredOriginVisitCurrent(origin)",
+            "ReferenceEquals(origin.Items,EstimateGrid.ItemsSource)", "prior.PricePreview is null", "e.Row.OwnsPendingNumericEdit(e.Field,token)&&Display(e.Row,e.Change)",
+            "EstimateGrid.GetValue(WaitingTextProperty) is not null","grid.GetValue(WaitingTextProperty) is not null",
+            "nav.Paints.Count==ids.Length", "f.Paints.Count==ids.Length", "nav.Active||!DeferredLinkedNavigationCovered(nav.Mode)||!DeferredLinkedParentPrefixCurrent(nav)", "return StayCovered()", "PublishDeferredLinkedParentReturn(nav,ownFinish,beforeAck:true)",
+            "deferred_linked_return_parent_before_ack"}) Assert.Contains(fence,route);
         Assert.Contains("DeferredWriterVisitCurrent(tail.Burst,visit)",drain);
         Assert.Contains("DeferredWriterVisitCurrent(entry.Burst,visit)",drain);
         var writer=Read("EstimateView.FinancialGraph.cs");
