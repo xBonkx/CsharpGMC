@@ -162,7 +162,7 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Изменилось поколение квитанции договора.");
         var id=ReadCreatedId(conn,tx,original.ObjectId,Intent.OperationId);
         if(original.RequiresProtectedIdentity || receipt.GeneratedIdentity is not null)
-            id=VerifyProtectedId(SqlWriteGeneratedIds.Read(conn,tx,Intent,count:1,default),receipt.GeneratedIdentity,id);
+            id=VerifyProtectedId(SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),default),receipt.GeneratedIdentity,id);
         // Do not return an ID as a current projection if later writes have
         // superseded the confirmed native values.
         _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,id,desired);
