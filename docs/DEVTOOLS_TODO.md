@@ -31,7 +31,7 @@ DEV-MUTATION-14 — отдельная отложенная проверка р�
 | ID | P | Задача и критерий | Статус |
 |---|---|---|---|
 | DEV-INDEX-01 | P0 | [Рабочий локальный Roslyn/MCP](../tools/dev-index/README.md): 39 016 определений, 380 846 ссылок, 62 248 вызовов, 695 связей. Реальный stdio и новый локальный Codex вызов без запроса (13 конкретных read-only разрешений) PASS; точный checkout/SHA/digest, другой worktree отклоняется. Точные XAML: root StaticResource RoutedCommand/CommandBinding, PreparingCellForEdit и literal ElementName: 3 реальных маршрута, 28/28 PASS; dynamic focus/DataContext/FindName остаются UNKNOWN. Остаток: generated WPF/dynamic и полный SQL→Undo→тест, read-only lab_evidence: опубликованы и проверены B/C (J4/J6, исторический SHA, без raw-логов/SQL и повторного запуска, 8/8 PASS), следующие сценарии ещё не подключены. Обновление индекса — DEV-CACHE-10. Для точных имён rg может быть быстрее; токены не измерены. | PARTIAL |
-| DEV-CONTEXT-06 | P0 | `context_pack` — статус/остаток/маршрут/тест; brief −9,9%. `todo_queue`: продукт 109, Forge 13 ID/2 121 байт, все статусы совпали (29 тестов, 6872460). `todo_card`: 4 старых linked ID 0→1 запись, 5/5 поля равны полной карточке, −74,4% только запись. Остаток: SQL→Undo/Redo→тест и доказательства, холодная приёмка. | IN PROGRESS |
+| DEV-CONTEXT-06 | P0 | `context_pack` — статус/остаток/маршрут/тест; brief −9,9%. `todo_queue`: продукт 109, Forge 13 ID. `todo_card`: 4 linked ID 0→1, 5/5 поля равны, −74,4% только запись. `source_excerpt`: 3/3 точные строки и SHA, 8 601 байт вместо 131 877 полного текста файлов (только фрагменты), 24 теста PASS (41081f4). Остаток: SQL→Undo/Redo→тест и доказательства, холодная приёмка. | IN PROGRESS |
 
 ## В очереди
 

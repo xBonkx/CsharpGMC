@@ -16,6 +16,8 @@ EXTRA = {"src/GmcSmeta.Core/GmcSmeta.Core.csproj", "src/GmcSmeta.App/GmcSmeta.Ap
 RELATION_KINDS = {"implements", "overrides", "inherits"}
 MAX_LIMIT = 50
 MAX_RESULT_BYTES = 32768
+MAX_EXCERPT_SOURCE_BYTES = 4 * 1024 * 1024
+MAX_EXCERPT_TEXT_BYTES = 6000
 
 
 class IndexErrorDetail(ValueError):
@@ -295,7 +297,7 @@ class IndexStore:
                     "diagnostics": diagnostic_summary(diag),
                     **({"graphKey": self.cache_proof["graphKey"], "worktreeId": self.cache_proof["worktreeId"],
                         "graphSha256": self.cache_proof["graphSha256"]} if self.cache_proof else {})}
-        limit = args.get("limit", 20)
+        limit = args.get("limit", 1 if tool=="source_excerpt" else 20)
         if tool in {"xaml_routes", "task_context", "context_pack"}:
             # The internal verified revision is supplied only from the actual
             # engine verification for this query. Never rewrite graph repoSha
@@ -333,6 +335,14 @@ class IndexStore:
         if tool == "definition":
             ds = self.by_id[sid]
             return bounded_result([self.decl(d) for d in ds[:limit]], len(ds), **meta)
+        if tool == "source_excerpt":
+            before,after=args.get("before",3),args.get("after",20)
+            if (type(before) is not int or not 0<=before<=20 or type(after) is not int or
+                    not 0<=after<=40 or type(limit) is not int or not 1<=limit<=3):
+                raise ValueError("Excerpt bounds: before 0..20, after 0..40, limit 1..3.")
+            ds=self.by_id[sid]
+            rows=[self._source_excerpt(d,before,after,check) for d in ds[:limit]]
+            return bounded_result(rows,len(ds),**meta,scope="exact indexed declaration excerpts; UTF-8 lines only")
         if tool == "implementations":
             relations = self._incoming_relations(sid, check)
             return bounded_result(relations[:limit], len(relations), **meta)
@@ -407,6 +417,53 @@ class IndexStore:
         return bounded_result(rows[:limit], len(rows), **meta, scope="direct", complete=False,
                               modules=[modules[k] for k in sorted(modules)],
                               limitations="Exact incoming evidence only; counts overlap, no transitive, XAML, runtime, or test-selection guarantee.")
+
+    def _source_excerpt(self,decl,before,after,check):
+        row=self.decl(decl)
+        name=row["file"]
+        if PurePosixPath(name).suffix.lower()!=".cs":
+            raise IndexErrorDetail("Source excerpts require indexed C# source.")
+        hashes=[f["sha256"] for f in self.data["files"] if f["path"]==name]
+        if len(hashes)!=1:
+            raise IndexErrorDetail("Source excerpt has no exact manifest hash.")
+        check()
+        try:
+            path=(self.repo/name).resolve(strict=True)
+            if not path.is_relative_to(self.repo):
+                raise IndexErrorDetail("Indexed excerpt path left the checkout.")
+            with path.open("rb") as stream:
+                raw=stream.read(MAX_EXCERPT_SOURCE_BYTES+1)
+        except OSError as exc:
+            raise IndexErrorDetail("Indexed excerpt source is missing or unreadable.") from exc
+        if len(raw)>MAX_EXCERPT_SOURCE_BYTES:
+            raise ValueError("Source file exceeds excerpt size limit.")
+        if hashlib.sha256(raw).hexdigest()!=hashes[0]:
+            raise IndexErrorDetail("Stale excerpt: indexed source bytes changed; rebuild before querying.")
+        check()
+        try:
+            body=raw.decode("utf-8-sig","strict")
+        except UnicodeError as exc:
+            raise ValueError("Source excerpt requires UTF-8 text.") from exc
+        # Roslyn coordinates are source lines. Refuse unusual separators rather
+        # than presenting a potentially wrong line number as exact evidence.
+        if any(sep in body for sep in ("\u0085","\u2028","\u2029","\x0b","\x0c")):
+            raise ValueError("Source uses unsupported line separators for exact excerpts.")
+        lines=re.split(r"\r\n|\n|\r",body)
+        line=row["line"]
+        if line>len(lines):
+            raise IndexErrorDetail("Indexed declaration line is outside the verified source.")
+        lo,hi=max(1,line-before),min(len(lines),line+after)
+        wanted=(lo,hi)
+        def excerpt(): return "\n".join(lines[lo-1:hi])
+        while len(excerpt().encode("utf-8"))>MAX_EXCERPT_TEXT_BYTES:
+            if hi>line:
+                hi-=1
+            elif lo<line:
+                lo+=1
+            else:
+                raise ValueError("Declaration line alone exceeds excerpt text budget.")
+        return dict(row,startLine=lo,endLine=hi,text=excerpt(),sourceSha256=hashes[0],
+                    budgetTrimmed=(lo,hi)!=wanted)
 
     def _coordinate(self, row):
         if (row.get("file") not in self.verified_files or type(row.get("line")) is not int or row["line"] < 1

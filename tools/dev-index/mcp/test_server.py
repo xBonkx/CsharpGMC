@@ -83,6 +83,34 @@ class LocalMcp(unittest.TestCase):
         brief=self.query("context_pack", {"task_id": "DEV-CONTEXT-06", "brief": True})
         self.assertEqual(brief["presentation"]["mode"], "brief")
 
+    def test_source_excerpt_exact_and_no_path_or_ambiguity(self):
+        r=self.query("source_excerpt",{"symbol":"One","before":0,"after":3})
+        self.assertEqual(r["total"],1)
+        row=r["rows"][0]
+        self.assertEqual(row["file"],SOURCE)
+        self.assertEqual(row["startLine"],1)
+        self.assertEqual(row["endLine"],1)
+        self.assertEqual(row["text"],self.file.read_text(encoding="utf-8"))
+        self.assertEqual(row["sourceSha256"],hashlib.sha256(self.file.read_bytes()).hexdigest())
+        ambiguity=self.query("source_excerpt",{"symbol":"Test"})
+        self.assertTrue(ambiguity["ambiguous"])
+        self.assertTrue(all("text" not in x for x in ambiguity["rows"]))
+        for bad in ({"symbol":"One","path":"outside"},{"symbol":"One","before":21},{"symbol":"One","limit":4}):
+            self.assertIn("error",self.query("source_excerpt",bad,True))
+        store=IndexStore(self.repo,self.index)
+        fresh=store.fresh
+        def mutate(check):
+            data=fresh(check)
+            self.file.write_bytes(b"changed after preflight")
+            return data
+        original=self.file.read_bytes()
+        try:
+            with patch.object(store,"fresh",side_effect=mutate):
+                with self.assertRaisesRegex(IndexErrorDetail,"Stale excerpt"):
+                    execute(store,"source_excerpt",{"workspace":str(self.repo.resolve()),"symbol":"One"})
+        finally:
+            self.file.write_bytes(original)
+
     def test_dirty_and_scope(self):
         self.file.write_bytes(b"class B { void Two() {} }")
         self.assertIn("Stale", self.query("definition", {"symbol": "One"}, True)["error"])
@@ -412,7 +440,8 @@ class LocalMcp(unittest.TestCase):
     def test_compact_batch_single_shared_identity_and_same_results(self):
         store=IndexStore(self.repo,self.index)
         args=self._batch_args(("definition",{"symbol":"One"}),("status",{}),
-                              ("references",{"symbol":"One"}),("definition",{"symbol":"One","limit":999}))
+                              ("references",{"symbol":"One"}),("source_excerpt",{"symbol":"One"}),
+                              ("definition",{"symbol":"One","limit":999}))
         full=execute(store,"query_batch",args)
         small=execute(store,"query_batch",dict(args,compact=True))
         identity={k:small[k] for k in small["sharedIdentityKeys"]}
