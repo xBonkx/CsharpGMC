@@ -183,4 +183,58 @@ public sealed class SqlCarDeleteTests
         var view=File.ReadAllText(Path.Combine(app,"PeopleWindow.Scoped.cs"));Assert.Contains("CarDeleteButton.IsEnabled=CanDeleteScopedDirectory(false)",view);
         Assert.Contains("entries.Length!=1||!CanDeleteScopedDirectory(person)",view);Assert.Contains("(person?basis.PersonDeletion:basis.CarDeletion)",view);
     }
+
+    [Fact]
+    public void DirectoryContextMenuSharesSingleDeleteAdmissionAndCapturedToolbarRoute()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var window = File.ReadAllText(Path.Combine(app, "PeopleWindow.xaml.cs")).ReplaceLineEndings("\n");
+        var menu = window[window.IndexOf("private void OpenEntryMenu(", StringComparison.Ordinal)..
+            window.IndexOf("private async void ChangeActive(", StringComparison.Ordinal)];
+        var target = menu.IndexOf("ContextMenuTarget.SelectRow<PeoplePerson>(grid, e)", StringComparison.Ordinal);
+        var entries = menu.IndexOf("var entries = SelectedEntries(person);", StringComparison.Ordinal);
+        var active = menu.IndexOf("var canChangeActive = !IsScoped || CanChangeScopedActive(person);", StringComparison.Ordinal);
+        var deletion = menu.IndexOf("var canDelete = !IsScoped || CanDeleteScopedDirectory(person);", StringComparison.Ordinal);
+        var activeMenu = menu.IndexOf("if (canChangeActive)", StringComparison.Ordinal);
+        var deletionMenu = menu.IndexOf("if (canDelete)", StringComparison.Ordinal);
+        Assert.True(target >= 0 && entries > target && active > entries && deletion > active &&
+            activeMenu > deletion && deletionMenu > activeMenu);
+        Assert.Contains("ContextMenuTarget.SelectRow<PeopleCar>(grid, e)", menu);
+        Assert.Contains("if (!canChangeActive && !canDelete) return;", menu);
+        Assert.Contains("if (!_operationBusy && IsMenuSnapshot(person, entries, revision)) action();", menu);
+        Assert.Contains("var revision = _revision;", menu);
+        Assert.Contains("if (menu.Items.Count > 0) menu.Items.Add(new Separator());", menu[deletionMenu..]);
+        Assert.Contains("Add(\"Удалить из базы…\", \"Trash\", () => DeleteEntries(person, entries, revision), danger: true);",
+            menu[deletionMenu..]);
+        Assert.DoesNotContain("DeleteEntries(person, entries, revision)", menu[..deletionMenu]);
+        Assert.DoesNotContain("SqlDirectoryDeleteCommand", menu);
+        Assert.DoesNotContain("DeleteOrDeactivateBatch", menu);
+
+        var delete = window[window.IndexOf("private void PersonDelete_Click(", StringComparison.Ordinal)..
+            window.IndexOf("private async void Move(", StringComparison.Ordinal)];
+        Assert.Contains("DeleteEntries(true, SelectedEntries(true), _revision);", delete);
+        Assert.Contains("DeleteEntries(false, SelectedEntries(false), _revision);", delete);
+        Assert.Contains("if(IsScoped) { await DeleteScopedDirectoryAsync(person,entries,revision); return; }", delete);
+        Assert.True(delete.IndexOf("DeleteScopedDirectoryAsync", StringComparison.Ordinal) <
+            delete.IndexOf("DeleteOrDeactivateBatch", StringComparison.Ordinal));
+
+        var scoped = File.ReadAllText(Path.Combine(app, "PeopleWindow.Scoped.cs")).ReplaceLineEndings("\n");
+        var predicate = scoped[scoped.IndexOf("private bool CanDeleteScopedDirectory(", StringComparison.Ordinal)..
+            scoped.IndexOf("private Task DeleteScopedDirectoryAsync(", StringComparison.Ordinal)];
+        Assert.Contains("!IsAccess&&ScopedAdmissionCurrent&&_scopedBasis", predicate);
+        Assert.Contains("ReferenceEquals(_scopedPeopleSource,_people)&&ReferenceEquals(_scopedCarsSource,_cars)", predicate);
+        Assert.Contains("_pendingCarActive is null&&!_loading&&!_operationBusy&&!_inlinePending", predicate);
+        Assert.Contains("(person?basis.PersonDeletion:basis.CarDeletion) is { } deletion", predicate);
+        Assert.Contains("SelectedItems.Count==1", predicate);
+        Assert.Contains("deletion.Eligible.ContainsKey(id)", predicate);
+        Assert.Contains("PersonDeleteButton.IsEnabled=CanDeleteScopedDirectory(true);", scoped);
+        Assert.Contains("CarDeleteButton.IsEnabled=CanDeleteScopedDirectory(false);", scoped);
+        var submit = scoped[scoped.IndexOf("private Task DeleteScopedDirectoryAsync(", StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task ReloadScopedDirectoryAsync(", StringComparison.Ordinal)];
+        Assert.Contains("entries.Length!=1||!CanDeleteScopedDirectory(person)||!IsMenuSnapshot(person,entries,revision)", submit);
+        Assert.Contains("MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No", submit);
+        Assert.Contains("!ReferenceEquals(basis,_scopedBasis)||!ScopedAdmissionCurrent||!IsMenuSnapshot(person,entries,revision)", submit);
+        Assert.Contains("!proof.Eligible.ContainsKey(id)", submit);
+        Assert.Contains("await SubmitScopedDirectoryAsync(new(null,basis.Cursor,Deletion:command),basis);", submit);
+    }
 }

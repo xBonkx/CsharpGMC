@@ -368,9 +368,14 @@ public sealed class CarActiveWriteSafetyTests
         Assert.Contains("await MutateAsync(expected => _db.SetActiveBatch(person, ids, active, expected));", change);
         var menu = window[window.IndexOf("private void OpenEntryMenu(",StringComparison.Ordinal)..
             window.IndexOf("private async void ChangeActive(",StringComparison.Ordinal)];
-        Assert.Contains("if (IsScoped && (_pendingCarActive is not null || _scopedBasis is null || person && !_scopedBasis.PersonActiveReady)) return;",menu);
+        Assert.Contains("if (IsScoped && (_pendingCarActive is not null || _scopedBasis is null)) return;",menu);
+        Assert.Contains("var canChangeActive = !IsScoped || CanChangeScopedActive(person);",menu);
+        Assert.Contains("var canDelete = !IsScoped || CanDeleteScopedDirectory(person);",menu);
+        Assert.Contains("if (!canChangeActive && !canDelete) return;",menu);
         Assert.Contains("if (!_operationBusy && IsMenuSnapshot(person, entries, revision)) action();",menu);
-        Assert.Contains("if (!IsScoped)",menu);
+        Assert.Contains("if (canChangeActive)",menu);
+        Assert.Contains("if (canDelete)",menu);
+        Assert.DoesNotContain("person && !_scopedBasis.PersonActiveReady",menu);
         Assert.Contains("DeleteEntries(person, entries, revision)",menu);
         Assert.Contains("ChangeActive(person, entries, false, revision)",menu);
         Assert.Contains("ChangeActive(person, entries, true, revision)",menu);

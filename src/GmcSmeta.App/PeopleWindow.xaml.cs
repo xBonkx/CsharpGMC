@@ -491,13 +491,17 @@ public partial class PeopleView : UserControl
     {
         e.Handled = true;
         if (_closed || _loading || _operationBusy || _inlinePending || string.IsNullOrWhiteSpace(_revision)) return;
-        // Optional employee active route requires its admitted snapshot; no legacy fallback.
-        if (IsScoped && (_pendingCarActive is not null || _scopedBasis is null || person && !_scopedBasis.PersonActiveReady)) return;
+        if (IsScoped && (_pendingCarActive is not null || _scopedBasis is null)) return;
         var grid = person ? PeopleGrid : CarsGrid;
         if (person ? ContextMenuTarget.SelectRow<PeoplePerson>(grid, e) is null :
             ContextMenuTarget.SelectRow<PeopleCar>(grid, e) is null) return;
         var entries = SelectedEntries(person);
-        if (entries.Length == 0 || IsScoped && !CanChangeScopedActive(person)) return;
+        if (entries.Length == 0) return;
+        // The two optional scoped actions have independent admissions, shared with their
+        // toolbar buttons. A delete-only snapshot must not inherit the active-toggle gate.
+        var canChangeActive = !IsScoped || CanChangeScopedActive(person);
+        var canDelete = !IsScoped || CanDeleteScopedDirectory(person);
+        if (!canChangeActive && !canDelete) return;
         var revision = _revision;
         var menu = new ContextMenu();
         void Add(string title, string glyph, Action action, bool enabled = true, bool danger = false)
@@ -510,16 +514,19 @@ public partial class PeopleView : UserControl
             };
             menu.Items.Add(item);
         }
-        Add("Не работает у нас (скрыть из новых списков)", "X",
-            () => ChangeActive(person, entries, false, revision),
-            entries.Any(p => p.Active));
-        if (ShowInactive.IsChecked == true)
-            Add("Снова работает", "Check",
-                () => ChangeActive(person, entries, true, revision),
-                entries.Any(p => !p.Active));
-        if (!IsScoped)
+        if (canChangeActive)
         {
-            menu.Items.Add(new Separator());
+            Add("Не работает у нас (скрыть из новых списков)", "X",
+                () => ChangeActive(person, entries, false, revision),
+                entries.Any(p => p.Active));
+            if (ShowInactive.IsChecked == true)
+                Add("Снова работает", "Check",
+                    () => ChangeActive(person, entries, true, revision),
+                    entries.Any(p => !p.Active));
+        }
+        if (canDelete)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             Add("Удалить из базы…", "Trash", () => DeleteEntries(person, entries, revision), danger: true);
         }
         ContextMenuTarget.OpenRowMenu(grid, e, menu);
