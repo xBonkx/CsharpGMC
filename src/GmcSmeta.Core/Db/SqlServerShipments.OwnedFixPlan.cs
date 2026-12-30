@@ -7,9 +7,8 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerShipments
 {
-    // Bounded proposal only. The normal checkbox remains disabled until a
-    // generated Fix writer AND its exact receipt-bound Unfix are registered,
-    // reconciled and accepted together. No legacy revision fallback.
+    // Bounded Fix and its exact receipt-bound Unfix are admitted together.
+    // No legacy revision fallback.
     internal const int MaxOwnedDraftFixLines=MaxOwnedDraftAdditionSelection;
     internal const string DraftFixKind="fixture32_shipment_fix";
     private const string DraftFixMismatch="Не подтверждён точный состав, склад или владелец выдачи. Обновите ведомость.";
@@ -83,7 +82,7 @@ public static partial class SqlServerShipments
         var wanted=string.Join(",",Enumerable.Range(0,count).Select(i=>$"(@p{i})"));
         // Unbound ordinary MAIN/DOP only, no signed/legal owner, stage/source
         // or reverse copy/child/act history. Retain the five absence ranges
-        // during a future writer transaction; no broad contract/position scan.
+        // during the writer transaction; no broad contract/position scan.
         return $"""
             SELECT p.id
             FROM (VALUES {wanted}) wanted(id)
@@ -115,31 +114,6 @@ public static partial class SqlServerShipments
             if(reader.FieldCount!=1 || !reader.Read() || SqlInteger.ReadInt64(reader,0)!=id)
                 throw new SqlWriteDependencyException(DraftFixMismatch);
         if(reader.Read()||reader.NextResult())throw new SqlWriteDependencyException(DraftFixMismatch);
-    }
-
-    // Proposed read-only click preflight. Existing IssuableRows and legacy
-    // writer's remaining check supply arithmetic; the full raw ledger is only
-    // evidence, not a second calculation. A future adapter must re-read these
-    // exact locked ranges and compare the captured plan before the first DML.
-    internal static Task<OwnedDraftFixPlan> PrepareOwnedDraftFixPlanAsync(string connection,string nonce,
-        long objectId,SqlWriteFeedCursor displayed,ShipmentInfo shipment,
-        IReadOnlyList<SqlServerShipmentPrintData.NativeLine> displayedLines,IReadOnlyList<RowWriteEvidence> evidence,string objectName,
-        CancellationToken token=default)
-    {
-        if(objectId<=0 || displayed.IsPartial)throw new SqlWriteDependencyException(DraftFixMismatch);
-        var originals=CaptureDisplayedShipmentLines(shipment,displayedLines);
-        var selected=SelectOwnedDraftFixLines(shipment,originals,evidence);
-        return SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
-        {
-            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
-            if(!checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
-                !SqlShipmentFixAdmission.Enabled(conn,tx) ||
-                !SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx) ||
-                ReadActiveObjectName(conn,tx,objectId,locked:false)!=objectName ||
-                ShipmentsOf(conn,objectId,shipment.Id,ct,tx).SingleOrDefault()!=shipment)
-                throw new SqlWriteDependencyException(DraftFixMismatch);
-            return CaptureOwnedDraftFixPlan(conn,tx,ct,objectId,checkpoint.Cursor,shipment,originals,selected,objectName);
-        },token);
     }
 
     private static OwnedDraftFixPlan CaptureOwnedDraftFixPlan(SqlConnection conn,SqlTransaction tx,CancellationToken ct,
@@ -189,9 +163,9 @@ public static partial class SqlServerShipments
     internal sealed record FixAuditNative(long Id,DateTime Time,string Actor,string Action,long ShipmentId,long ObjectId,string Details);
     internal sealed record FixGeneratedProof(IReadOnlyList<long> MovementIds,long AuditId,string NativeDigest);
 
-    // Not a write adapter. A future Fix must obtain native IDs/timestamps via
-    // OUTPUT (including audit), record this proof in the existing generated
-    // identity slot, and re-read exact graph+stock+owner after the journal.
+    // Fix obtains native IDs/timestamps via OUTPUT (including audit), records
+    // the proof in the existing generated identity slot and re-reads the exact
+    // graph, stock and owner after the journal.
     internal sealed partial class OwnedDraftFixPlan
     {
         private readonly long objectId;
@@ -247,7 +221,7 @@ public static partial class SqlServerShipments
             FixedHeaderWitnessDigest(before)==FixedHeaderWitnessDigest(draft)&&
             draft.RemovedLineIds.Count==0&&draft.RemovedMovementIds.Count==0&&stock.Matches(ledger);
 
-        // Shared locked recheck for a future writer, prior to any DML.
+        // Shared locked recheck for the writer, prior to any DML.
         // Object-name audit evidence must equal the submitted intent; a
         // fresh stock SUM is unnecessary when the full source/ledger match.
         internal DraftFixIndexes RequireLockedBefore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,
@@ -272,9 +246,9 @@ public static partial class SqlServerShipments
         internal string BasisDigest=>SqlWriteFingerprint.ComputeEvidence(writer=>
         {writer.Write(FixedHeaderWitnessDigest(before));writer.Write(stock.Digest());});
 
-        // Exact candidate intent, still unregistered. Its dependencies include
+        // Exact intent. Its dependencies include
         // the immutable preflight, author and audit text's object name, not a
-        // global document revision. The eventual writer must resolve all these
+        // global document revision. The writer resolves all these
         // facts inside one transaction and only publish after ACK/reconcile.
         internal SqlWriteIntent CreateIntent(Guid operation,Guid session,string actor,string objectName)
         {
@@ -313,7 +287,7 @@ public static partial class SqlServerShipments
         }
 
         // Authoritative SQL OUTPUT timestamp and movement IDs are supplied by
-        // a future writer, never inferred from maximum IDs or wall-clock time.
+        // the writer, never inferred from maximum IDs or wall-clock time.
         internal FixGeneratedProof RequireFixedProof(ShipmentRemovalWitness fixedGraph,DraftAdditionNativeWitness after,
             string actor,string objectName,DateTime fixedAt,IReadOnlyList<long> outputIds,FixAuditNative audit)
         {

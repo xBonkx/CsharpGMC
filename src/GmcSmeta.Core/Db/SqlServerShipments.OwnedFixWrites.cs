@@ -8,9 +8,8 @@ public static partial class SqlServerShipments
 {
     internal const string DraftUnfixKind="fixture32_shipment_unfix";
 
-    // The pair is not registered in this candidate. This exact durable
-    // target/expectation shape and count are available for the later single
-    // shared registry writer; no arbitrary generated identity count/fields.
+    // Exact durable target, expectation and generated identity count shared
+    // by admission and both typed writers.
     internal static bool HasExactFixIntentShape(SqlWriteIntent intent,bool inverse)
     {
         if(intent.Kind!=(inverse?DraftUnfixKind:DraftFixKind) || intent.ProtocolEpoch is not Guid epoch || epoch==Guid.Empty ||
@@ -428,30 +427,6 @@ public static partial class SqlServerShipments
             return new Acknowledgement(hydrated,cursor,matches);
         }
 
-        internal Task<Acknowledgement> ConfirmFixAsync(string connection,string nonce,SqlWriteIntent intent,
-            SqlWriteExecutionResult result,SqlWriteFeedCursor observed,string actor,string objectName,CancellationToken token)
-        {
-            _=SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId,intent,result);
-            return SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
-                ReadFixAcknowledgement(conn,tx,nonce,intent,result,
-                    SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed),actor,objectName,ct),token);
-        }
-
-        internal Task<OwnedShipmentUnfix> PrepareUnfixAsync(string connection,string nonce,SqlWriteIntent source,
-            SqlWriteExecutionResult result,SqlWriteFeedCursor displayed,Guid operation,string actor,string objectName,CancellationToken token)
-        {
-            _=SqlWriteReceipt.RequireConfirmed(source.ClientSessionId,source,result);
-            return SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
-            {
-                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
-                if(!checkpoint.Cursor.IsCompletedContinuationOf(displayed) || checkpoint.Cursor.ProtocolEpoch!=source.ProtocolEpoch)throw new SqlWriteDependencyException(DraftFixMismatch);
-                RequirePair(conn,tx);
-                var own=ReadOwnUnfix(conn,tx,RequireDraftFixIndexes(conn,tx,ct),false,source,nonce,result,actor,objectName,ct);
-                return new OwnedShipmentUnfix(this,nonce,source,result,own.Proof,own.Payload,
-                    checkpoint.Cursor,operation,actor,objectName);
-            },token);
-        }
-
         internal Acknowledgement ReadUnfixAcknowledgement(SqlConnection conn,SqlTransaction tx,string nonce,SqlWriteIntent intent,
             SqlWriteExecutionResult result,SqlWriteIntent source,FixGeneratedProof sourceProof,byte[] prior,
             SqlWriteFeedCursor cursor,string actor,string objectName,CancellationToken ct)
@@ -480,29 +455,10 @@ public static partial class SqlServerShipments
             return new Acknowledgement(hydrated,cursor,matches);
         }
 
-        internal Task<Acknowledgement> ConfirmUnfixAsync(string connection,string nonce,SqlWriteIntent intent,SqlWriteExecutionResult result,
-            SqlWriteIntent source,FixGeneratedProof sourceProof,byte[] prior,SqlWriteFeedCursor observed,string actor,string objectName,CancellationToken token)
-        {
-            _=SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId,intent,result);
-            return SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
-                ReadUnfixAcknowledgement(conn,tx,nonce,intent,result,source,sourceProof,prior,
-                    SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed),actor,objectName,ct),token);
-        }
     }
 
-    // Existing common executor supplies one operation/transaction, ACK, and
-    // journal reconciliation. This candidate deliberately has no registration
-    // yet. Apply() cannot take an unprotected alternate route.
-    internal static async Task<OwnedShipmentFix> PrepareOwnedShipmentFixAsync(string connection,string nonce,
-        long objectId,SqlWriteFeedCursor displayed,ShipmentInfo shipment,
-        IReadOnlyList<SqlServerShipmentPrintData.NativeLine> displayedLines,IReadOnlyList<RowWriteEvidence> evidence,
-        Guid operation,Guid session,string actor,string objectName,CancellationToken token=default)
-    {
-        var plan=await PrepareOwnedDraftFixPlanAsync(connection,nonce,objectId,displayed,shipment,displayedLines,evidence,objectName,token)
-            .ConfigureAwait(false);
-        return new OwnedShipmentFix(plan,nonce,operation,session,actor,objectName);
-    }
-
+    // The common executor supplies one transaction, ACK and reconciliation.
+    // Apply() cannot take an unprotected alternate route.
     internal sealed class OwnedShipmentFix:ISqlWriteAdapter
     {
         internal const string FixtureKind=DraftFixKind;
@@ -524,8 +480,6 @@ public static partial class SqlServerShipments
         internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {RequireIntent(intent);return plan.ApplyAndRecordFix(conn,tx,intent,FixtureNonce,actor,objectName);}
         internal int ProofCount=>plan.Count;
-        internal Task<OwnedDraftFixPlan.Acknowledgement> ConfirmAsync(string connection,SqlWriteExecutionResult result,
-            SqlWriteFeedCursor observed,CancellationToken token=default)=>plan.ConfirmFixAsync(connection,FixtureNonce,Intent,result,observed,actor,objectName,token);
         internal OwnedDraftFixPlan.Acknowledgement ReadAcknowledgement(SqlConnection conn,SqlTransaction tx,
             SqlWriteExecutionResult result,SqlWriteFeedCursor cursor,CancellationToken ct)
             =>plan.ReadFixAcknowledgement(conn,tx,FixtureNonce,Intent,result,cursor,actor,objectName,ct);
@@ -545,9 +499,6 @@ public static partial class SqlServerShipments
             return new OwnedShipmentUnfix(plan,FixtureNonce,Intent,ack.Result,proof,payload,displayed,operation,actor,objectName);
         }
 
-        internal Task<OwnedShipmentUnfix> PrepareUnfixAsync(string connection,SqlWriteExecutionResult confirmed,
-            SqlWriteFeedCursor displayed,Guid operation,CancellationToken token=default)
-            =>plan.PrepareUnfixAsync(connection,FixtureNonce,Intent,confirmed,displayed,operation,actor,objectName,token);
     }
 
     internal sealed class OwnedShipmentUnfix:ISqlWriteAdapter
@@ -582,9 +533,6 @@ public static partial class SqlServerShipments
         internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {RequireIntent(intent);return plan.ApplyAndRecordUnfix(conn,tx,intent,FixtureNonce,source,fixResult,proof,prior,actor,objectName,observed);}
         internal int ProofCount=>plan.Count;
-        internal Task<OwnedDraftFixPlan.Acknowledgement> ConfirmAsync(string connection,SqlWriteExecutionResult result,
-            SqlWriteFeedCursor cursor,CancellationToken token=default)
-            =>plan.ConfirmUnfixAsync(connection,FixtureNonce,Intent,result,source,proof,prior,cursor,actor,objectName,token);
         internal OwnedDraftFixPlan.Acknowledgement ReadAcknowledgement(SqlConnection conn,SqlTransaction tx,
             SqlWriteExecutionResult result,SqlWriteFeedCursor cursor,CancellationToken ct)
             =>plan.ReadUnfixAcknowledgement(conn,tx,FixtureNonce,Intent,result,source,proof,prior,cursor,actor,objectName,ct);
