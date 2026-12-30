@@ -11,8 +11,8 @@ public partial class EstimateView
         !row.IsVirtual && !row.IsAreaSummary && row.Source.SystemId > 0 &&
         (row.IsSystem || row.Id > 0) && ContainsEstimateRow(row);
 
-    // Area-summary roots are actual persisted positions. Only insertion anchors and
-    // reorder commands may opt in; editing/deletion/clipboard guards stay strict.
+    // Structural anchors, reorder and the exact V2 removal route opt in.
+    // Editing and clipboard guards stay strict.
     private static bool IsAreaStructuralRoot(EditableEstimateRow row) =>
         row.IsAreaSummary && !row.IsSystem && !row.IsVirtual && !row.IsSub &&
         row.Source.ParentPositionId is null && row.Id > 0 && row.Source.SystemId > 0;

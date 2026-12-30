@@ -6,6 +6,16 @@ namespace GmcSmeta.App;
 /// <summary>A single, non-default destructive confirmation for selected estimate rows.</summary>
 public partial class DeletePositionsDialog : Window
 {
+    internal static DeletePositionsDialog ForArea(string name,int children)
+    {
+        var dialog=new DeletePositionsDialog([name],0){Title="Удаление группы м²"};
+        dialog.Heading.Text="Удалить группу м²?";
+        dialog.Description.Text="Вместе с итоговой строкой будут удалены все исходные позиции и созданный для них служебный раздел.";
+        dialog.ComponentsNote.Text=$"Исходных позиций в группе — {children}.";
+        dialog.DeleteButton.Content="Удалить группу";
+        return dialog;
+    }
+
     public DeletePositionsDialog(IReadOnlyList<string> selectedNames, int additionalComponents)
     {
         if (selectedNames is null || selectedNames.Count == 0)

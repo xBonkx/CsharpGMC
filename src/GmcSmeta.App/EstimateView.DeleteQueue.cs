@@ -18,6 +18,11 @@ public partial class EstimateView
     private bool _scopedPositionRemovalPreparing;
 
     private bool CanRemoveScopedPosition(IReadOnlyList<EditableEstimateRow> selection) =>
+        selection is [{IsAreaSummary:true} row] ?
+        !_scopedPositionRemovalPreparing && _estimate is {} document &&
+        _scopedPublishedArea is {Removal:{} plan} area && plan.Summary==row.Id && plan.Section==row.Source.SystemId &&
+        ReferenceEquals(EstimateGrid.SelectedItem,row) && CommandSelectionCurrent(selection,allowAreaSummary:true) &&
+        ScopedAreaOwnerCurrent(area,document) && ScopedEstimateReady(document) :
         !_scopedPositionRemovalPreparing && selection.Count is >0 and <=EstimateDragPlan.MaxPositions &&
         EstimateGrid.SelectedItem is EditableEstimateRow primary && selection.Any(row=>ReferenceEquals(row,primary)) &&
         _estimate is { MoneyFromStages:false,NativePositionOrders:not null } snapshot &&
@@ -31,7 +36,31 @@ public partial class EstimateView
 
     private async Task RemoveScopedPositionAsync(EditableEstimateRow[] selected)
     {
-        if(!CanRemoveScopedPosition(selected) || _estimate is not {} snapshot ||
+        if(!CanRemoveScopedPosition(selected) || _estimate is not {} snapshot) return;
+        // A scheduled passive Materials read used to start during the worker
+        // await and invalidate Current() before the confirmation was shown.
+        // This is a local Del reentry/prewarm fence, not a document write lock.
+        _scopedPositionRemovalPreparing=true;
+        try
+        {
+            if(selected is [{IsAreaSummary:true}])
+                await RemoveScopedAreaAsync(selected,snapshot);
+            else
+                await RemoveOrdinaryScopedPositionAsync(selected,snapshot);
+        }
+        finally
+        {
+            _scopedPositionRemovalPreparing=false;
+            // Reoffer the one normal idle prewarm if its callback was deferred.
+            // Its original owner/epoch/settled gate still decides whether to read.
+            ScheduleMaterialsPrewarm();
+            UpdateUndoButtons();
+        }
+    }
+
+    private async Task RemoveOrdinaryScopedPositionAsync(EditableEstimateRow[] selected,EstimateDocument snapshot)
+    {
+        if(selected.Any(row=>row.IsAreaSummary) ||
             _scopedReadNonce is not {} nonce || _scopedCursor is not {} cursor || _scopedEstimateIdentity is not {} original ||
             _scopedEstimateFinancial is not {} money || Window.GetWindow(this) is not {} window) return;
         var primary=EstimateGrid.SelectedItem;
@@ -60,10 +89,6 @@ public partial class EstimateView
                 SetStatus("Удаление не начато: выделение или данные изменились. Проверьте строки и повторите команду.",true);
             return false;
         }
-        // A scheduled passive Materials read used to start during the worker
-        // await and invalidate Current() before the confirmation was shown.
-        // This is a local Del reentry/prewarm fence, not a document write lock.
-        _scopedPositionRemovalPreparing=true;
         try
         {
             var command=await SqlEstimateIdentityCommand.PreparePositionRemovalAsync(connection,original,money.Original,snapshot,sources,cursor,session);
@@ -106,13 +131,32 @@ public partial class EstimateView
                 ownerBeforeAdmission:OwnerCurrent,recoveryPositions:physical,displayAccepted:Begin,cellOutcome:Complete);
         }
         catch(Exception ex){if(Current())ShowPositionDeleteError(ex.Message);}
-        finally
+    }
+
+    private async Task RemoveScopedAreaAsync(EditableEstimateRow[] selected,EstimateDocument snapshot)
+    {
+        if(selected is [{IsAreaSummary:true} summary] && _scopedPublishedArea is {Removal:{} plan} area &&
+            Window.GetWindow(this) is {} owner)
         {
-            _scopedPositionRemovalPreparing=false;
-            // Reoffer the one normal idle prewarm if its callback was deferred.
-            // Its original owner/epoch/settled gate still decides whether to read.
-            ScheduleMaterialsPrewarm();
-            UpdateUndoButtons();
+            var current=CaptureScopedAreaOwner(area,snapshot);
+            using var selectionWatch=new ScopedTransferSelectionWatch(EstimateGrid,watchItems:true);
+            var areaSession=_scopedSession;
+            bool StillSelected()=>current() && areaSession==_scopedSession && !selectionWatch.Changed &&
+                ReferenceEquals(EstimateGrid.SelectedItem,summary) && CommandSelectionCurrent(selected,allowAreaSummary:true);
+            try
+            {
+                var prepared=await Task.Run(()=>
+                {
+                    var deletion=SqlAreaBySystemCommand.PrepareRemoval(area.Nonce,plan,Guid.NewGuid(),areaSession);
+                    return SqlWriteExecutor.Prepare(deletion.Intent,deletion);
+                });
+                if(!StillSelected() || !ScopedEstimateReady(snapshot))return;
+                var dialog=DeletePositionsDialog.ForArea(summary.Source.Name,plan.Children.Count);
+                dialog.Owner=owner;
+                if(dialog.ShowDialog()!=true || !StillSelected() || !ScopedEstimateReady(snapshot))return;
+                await SubmitScopedEstimateAsync(prepared,"Удаление группы м²","m2_mode","",ownerBeforeAdmission:StillSelected);
+            }
+            catch(Exception ex){if(StillSelected())ShowPositionDeleteError(ex.Message);}
         }
     }
 

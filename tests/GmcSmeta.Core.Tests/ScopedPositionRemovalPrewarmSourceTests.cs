@@ -20,7 +20,10 @@ public sealed class ScopedPositionRemovalPrewarmSourceTests
         var unwind=remove.IndexOf("finally",StringComparison.Ordinal);
         var release=remove.IndexOf("_scopedPositionRemovalPreparing=false;",StringComparison.Ordinal);
         var prewarmAgain=remove.IndexOf("ScheduleMaterialsPrewarm();",StringComparison.Ordinal);
-        Assert.True(pin>=0 && pin<prepare && prepare<dialog && dialog<submit && submit<unwind && unwind<release && release<prewarmAgain);
+        Assert.True(pin>=0 && pin<unwind && unwind<release && release<prewarmAgain);
+        Assert.Contains("await RemoveOrdinaryScopedPositionAsync(selected,snapshot)",remove[pin..unwind]);
+        Assert.Contains("await RemoveScopedAreaAsync(selected,snapshot)",remove[pin..unwind]);
+        Assert.True(prewarmAgain<prepare && prepare<dialog && dialog<submit);
         Assert.Contains("if(!ConfirmCurrent())return;",remove[prepare..dialog]);
         Assert.Contains("if(!ConfirmCurrent())return;",remove[dialog..submit]);
         Assert.Contains("ownerBeforeAdmission:OwnerCurrent",remove);

@@ -92,6 +92,36 @@ internal sealed partial class SqlAreaBySystemCommand
             (this.nonce,this.original,protectedOriginal,this.source,logicalIds,this.expanded,this.visitSession)=
             (nonce,original,proof,source,ids,expanded,visitSession);
 
+        // Membership only. Live financial/edge checks and inverse availability
+        // are independent prerequisites for dispatch.
+        internal sealed record Removal(long Section,long Summary,IReadOnlyList<long> Children,
+            CellWriteBaseline Deleted,SqlWriteGeneratedIds.RequestIdentity Origin,Original Basis);
+
+        internal static Removal? ResolveRemoval(string nonce,Inspection observed,Guid session,long summary,
+            Func<SqlWriteGeneratedIds.RequestIdentity,int,byte[]?> readCommitted)
+        {
+            if(session==Guid.Empty || string.IsNullOrEmpty(observed.Principal) ||
+                AreaLocator.Find(observed) is not { BeforeHash:null, Group:null, Section:null, Prior:null } key || key.Session!=session)
+                return null;
+            var request=new SqlWriteGeneratedIds.RequestIdentity(key.Operation,session,observed.Identity.ProtocolEpoch,key.Hash);
+            // Require BOTH journal persistence and reconstruction with the current
+            // principal. Explicit Expand alone intentionally accepts peer receipts.
+            if(readCommitted(request,key.Bytes) is not {} bytes ||
+                RecoverSource(nonce,observed,session,key,bytes) is not {} own ||
+                own.original.NewWholeSystemOrder is null || own.expanded.Length!=0 ||
+                own.original.Groups.Count!=1 || own.logicalIds.Length!=2 || own.logicalIds[0]!=summary)
+                return null;
+            var children=own.original.Groups[0].Rows.Select(row=>row.Id).ToArray();
+            var ids=children.ToHashSet();
+            var before=own.original.Image;
+            var snapshot=before.Snapshot;
+            var tables=snapshot.TableNames.ToDictionary(t=>t,t=>snapshot.Rows(t).ToList());
+            if(tables["positions"].RemoveAll(row=>ids.Contains(SqlInteger.RequireInt64(row["id"])))!=children.Length)
+                return null;
+            return new(own.logicalIds[1],summary,Array.AsReadOnly(children),
+                new(new UndoSnapshot(snapshot.ContractId,tables),before.Context),request,own.original);
+        }
+
         internal bool CanExpand(Guid session,long? summary)
         {
             if (session==Guid.Empty || session!=visitSession) return false;
