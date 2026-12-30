@@ -257,6 +257,9 @@ internal static class RuntimeFinalQaPeopleCreateChecks
     internal static void AddSyntheticEmployee(MainWindow shell,PeopleView view,bool cancel,Func<PeopleView,bool> ready)=>
         Edit(shell,view,true,PersonFields,cancel,ready:ready);
 
+    internal static void AddSyntheticCar(MainWindow shell,PeopleView view,bool cancel,Func<PeopleView,bool> ready)=>
+        Edit(shell,view,false,CarFields,cancel,ready:ready);
+
     internal static int Run(string manifestPath)
     {
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;Application? app=null;MainWindow? shell=null;
