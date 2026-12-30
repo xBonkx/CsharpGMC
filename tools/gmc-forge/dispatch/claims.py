@@ -1,0 +1,435 @@
+"""Explicit, authenticated central claims (no agent launch or task completion)."""
+from __future__ import annotations
+
+import argparse
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import ssl
+import sys
+import threading
+import uuid
+from urllib.parse import urlsplit
+
+import plan
+
+REPO_ID="github.com/xbonkx/csharpgmc"
+ROUTE="/v1/claims"
+KEY=re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
+CLAIM_ID=re.compile(r"[a-f0-9]{32}\Z")
+LOOPBACK={"127.0.0.1"}
+REQUEST_LIMIT=plan.MAX_INPUT
+RESPONSE_LIMIT=plan.MAX_CLAIMS*(REQUEST_LIMIT+1024)+1024  # complete list, never partial
+FIELDS={"id","domain","owner","scopeConfirmed","writePaths","readPaths","writeMechanisms",
+        "readMechanisms","writeSymbols","readSymbols","priority","authorization","continuationConfirmed","dependencies"}
+
+
+def hold(reason,**extra):
+    return {"status":"HOLD","reason":reason,**extra}
+
+
+def refuse_unless(value, reason):
+    if not value:
+        plan.fail(reason)
+
+
+def identity(repo,sha):
+    root=Path(repo).resolve(strict=True)
+    refuse_unless(Path(plan.git(root,"rev-parse","--show-toplevel").strip()).resolve(strict=True)==root,"EXACT_CHECKOUT_ROOT_REQUIRED")
+    url=plan.git(root,"config","--get","remote.origin.url").strip().casefold()
+    refuse_unless(url in {"https://"+REPO_ID,"https://"+REPO_ID+".git","git@github.com:xbonkx/csharpgmc.git","git@github.com:xbonkx/csharpgmc","ssh://git@"+REPO_ID+".git","ssh://git@"+REPO_ID},"REPOSITORY_IDENTITY_MISMATCH")
+    refuse_unless(isinstance(sha,str) and plan.SHA.fullmatch(sha) and plan.git(root,"rev-parse","--verify","HEAD").strip()==sha,"STALE_BASE_SHA")
+    return root
+
+
+def outside_repo(path,root,*,secret=False):
+    p=Path(path)
+    refuse_unless(p.is_absolute() and not p.is_symlink() and not getattr(p,"is_junction",lambda:False)(),"ABSOLUTE_UNLINKED_PATH_REQUIRED")
+    p=p.resolve(strict=secret)
+    refuse_unless(not p.is_relative_to(root),"PRIVATE_FILES_MUST_BE_OUTSIDE_REPO")
+    return p
+
+
+def local_db(path,root):
+    p=outside_repo(path,root)
+    refuse_unless(p.parent.is_dir() and not str(p).startswith(("\\\\","//")),"LOCAL_DATABASE_REQUIRED")
+    if os.name=="nt":
+        import ctypes
+        refuse_unless(ctypes.windll.kernel32.GetDriveTypeW(str(p.anchor))==3,"LOCAL_FIXED_DISK_REQUIRED")
+    return p
+
+
+def read_json(raw,limit=REQUEST_LIMIT):
+    refuse_unless(len(raw)<=limit,"INPUT_TOO_LARGE")
+    def unique(pairs):
+        result={}
+        for k,v in pairs:
+            refuse_unless(k not in result,"DUPLICATE_JSON_FIELD")
+            result[k]=v
+        return result
+    value=json.loads(raw,object_pairs_hook=unique,parse_constant=lambda _:plan.fail("INVALID_JSON"))
+    refuse_unless(isinstance(value,dict),"JSON_OBJECT_REQUIRED")
+    return value
+
+
+def file_json(path,root):
+    p=outside_repo(path,root,secret=True)
+    with p.open("rb") as f:
+        return read_json(f.read(REQUEST_LIMIT+1))
+
+
+def owner_key(value):
+    refuse_unless(isinstance(value,str) and plan.OPAQUE.fullmatch(value),"UNKNOWN_OWNER")
+    return value
+
+
+def token(value):
+    refuse_unless(isinstance(value,str) and KEY.fullmatch(value),"INVALID_OWNER_CREDENTIAL")
+    return value
+
+
+def grants(raw):
+    refuse_unless(set(raw)=={"owners"} and isinstance(raw["owners"],dict) and 1<=len(raw["owners"])<=24,"INVALID_OWNER_GRANTS")
+    result={}
+    for owner,row in raw["owners"].items():
+        owner_key(owner)
+        refuse_unless(isinstance(row,dict) and set(row)=={"token","domains"},"INVALID_OWNER_GRANTS")
+        domains=row["domains"]
+        refuse_unless(isinstance(domains,list) and domains and all(isinstance(d,str) and d in plan.DOMAINS for d in domains) and len(set(domains))==len(domains),"INVALID_OWNER_GRANTS")
+        result[owner]=(token(row["token"]),frozenset(domains))
+    refuse_unless(len({k for k,_ in result.values()})==len(result),"SHARED_OWNER_CREDENTIAL_DENIED")
+    return result
+
+
+def canonical(root,index,sha,candidate):
+    # The same exact Git-card + verified graph gates as dispatch-plan. Never
+    # trust client-supplied evidence/proposal, nor load a different workspace.
+    snapshot={"repoSha":sha,"candidates":[candidate],"claims":[],"optimizationState":"released-by-coordinator"}
+    evidence,_=plan.evidence_for(root,index,snapshot,verify_cache=True)
+    proof=evidence.get(candidate["id"],{})
+    return proof.get("ok") is True
+
+
+def verified_index_pin(root,index,sha):
+    store=plan.IndexStore(root,index,verify_cache=True)
+    store.verify_workspace(str(root))
+    with store.batch_snapshot():
+        proof=store.provenance_result()
+        original=store.query("status",{}).get("repoSha")
+        return (isinstance(original,str) and plan.SHA.fullmatch(original) is not None and
+                proof.get("verifiedRepoSha")==sha and proof.get("indexedAtSha")==original)
+
+
+class Claims:
+    def __init__(self,repo,sha,db,index,authorized,*,verify=canonical,index_verify=verified_index_pin):
+        self.sha=sha
+        self.root=identity(repo,sha)
+        self.db=local_db(db,self.root)
+        self.index=outside_repo(index,self.root,secret=True)
+        self.authorized=authorized
+        self.verify=verify
+        self.index_verify=index_verify
+
+    def connect(self):
+        # Do not silently create/reset a registry during an ordinary request.
+        refuse_unless(self.db.is_file(),"CLAIMS_REGISTRY_NOT_INITIALIZED")
+        db=sqlite3.connect(self.db.as_uri()+"?mode=rw",uri=True,timeout=10,isolation_level=None)
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def initialize(self):
+        # Explicit one-time initialization only. Never replace existing state.
+        identity(self.root,self.sha)
+        fd=os.open(self.db,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        os.close(fd)
+        db=sqlite3.connect(self.db,isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE registry (singleton INTEGER PRIMARY KEY CHECK(singleton=1), repo TEXT NOT NULL, sha TEXT NOT NULL, version INTEGER NOT NULL)")
+            db.execute("CREATE TABLE claims (claim_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            db.execute("INSERT INTO registry VALUES (1,?,?,1)",(REPO_ID,self.sha))
+            db.commit()
+        finally:
+            db.close()
+
+    def rollover(self,old_sha):
+        # Host-only, same durable DB. A simultaneous old acquire can either
+        # commit first (then HOLD rollover) or see the new registry pin (HOLD).
+        refuse_unless(isinstance(old_sha,str) and plan.SHA.fullmatch(old_sha) and old_sha!=self.sha,"EXACT_DISTINCT_OLD_SHA_REQUIRED")
+        identity(self.root,self.sha)
+        refuse_unless(self.index_verify(self.root,self.index,self.sha) is True,"NEW_PIN_INDEX_NOT_VERIFIED")
+        db=self.connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            identity(self.root,self.sha)
+            refuse_unless(db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()==[(1,REPO_ID,old_sha,1)],"OLD_REGISTRY_PIN_MISMATCH")
+            refuse_unless(db.execute("SELECT claim_id FROM claims LIMIT 1").fetchone() is None,"ACTIVE_OR_UNKNOWN_CLAIMS_HOLD_ROLLOVER")
+            db.execute("UPDATE registry SET sha=? WHERE singleton=1 AND repo=? AND sha=? AND version=1",(self.sha,REPO_ID,old_sha))
+            db.commit()
+            return {"status":"ROLLED_OVER","previousRepoSha":old_sha,"repoSha":self.sha,"repository":REPO_ID}
+        finally:
+            db.close()
+
+    def authenticate(self,owner,secret):
+        row=self.authorized.get(owner) if isinstance(owner,str) else None
+        if row and isinstance(secret,str) and KEY.fullmatch(secret) and hmac.compare_digest(row[0],secret):
+            return row[1]
+        return None
+
+    def _active(self,db):
+        refuse_unless(db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()==[(1,REPO_ID,self.sha,1)],"REGISTRY_IDENTITY_MISMATCH")
+        rows=db.execute("SELECT claim_id,payload FROM claims ORDER BY claim_id LIMIT ?",(plan.MAX_CLAIMS+1,)).fetchall()
+        refuse_unless(len(rows)<=plan.MAX_CLAIMS,"REGISTRY_CAPACITY_OR_CORRUPTION")
+        result=[]
+        for claim_id,raw in rows:
+            refuse_unless(isinstance(claim_id,str) and CLAIM_ID.fullmatch(claim_id),"REGISTRY_CORRUPTION")
+            value=read_json(raw.encode("utf-8"))
+            checked=plan.scope(self.root,value,claim=True)
+            refuse_unless(value==dict(checked,scopeConfirmed=True),"REGISTRY_CORRUPTION")
+            refuse_unless(not any(plan.conflict(checked,old) for old in result),"REGISTRY_CONFLICT_OR_CORRUPTION")
+            result.append(dict(checked,scopeConfirmed=True,claimId=claim_id,repoSha=self.sha))
+        return result
+
+    def request(self,owner,secret,raw):
+        domains=self.authenticate(owner,secret)
+        if domains is None:
+            return hold("AUTHENTICATION_REQUIRED")
+        try:
+            refuse_unless(isinstance(raw,dict) and raw.get("schemaVersion")==1 and type(raw.get("schemaVersion")) is int,"INVALID_CLAIMS_SCHEMA")
+            refuse_unless(raw.get("repository")==REPO_ID and raw.get("repoSha")==self.sha,"STALE_OR_FOREIGN_REPOSITORY")
+            action=raw.get("action")
+            common={"schemaVersion","repository","repoSha","action"}
+            fields={"acquire":{"candidate"},"list":set(),"release":{"claimId","id"}}
+            refuse_unless(isinstance(action,str) and action in fields and set(raw)==common|fields[action],"INVALID_CLAIMS_REQUEST")
+            identity(self.root,self.sha)
+            candidate=None
+            payload=None
+            if action=="acquire":
+                row=raw["candidate"]
+                refuse_unless(isinstance(row,dict) and set(row)==FIELDS,"INVALID_CLAIM_SCOPE_FIELDS")
+                candidate=plan.scope(self.root,row)
+                refuse_unless(candidate["owner"]==owner and candidate["domain"] in domains and candidate["authorization"]=="confirmed","OWNER_SCOPE_NOT_AUTHORIZED")
+                refuse_unless(not candidate["dependencies"],"DEPENDENCY_REQUIRES_CLEARANCE")
+                stored=dict(plan.scope(self.root,row,claim=True),scopeConfirmed=True)
+                payload=json.dumps(stored,ensure_ascii=True,separators=(",",":"))
+                refuse_unless(len(payload.encode("ascii"))<=REQUEST_LIMIT,"NORMALIZED_SCOPE_TOO_LARGE")
+                refuse_unless(self.verify(self.root,self.index,self.sha,candidate) is True,"CANONICAL_TASK_OR_SEMANTIC_SCOPE_NOT_VERIFIED")
+            elif action=="release":
+                refuse_unless(isinstance(raw["claimId"],str) and CLAIM_ID.fullmatch(raw["claimId"]),"EXACT_CLAIM_ID_REQUIRED")
+                task_id=plan.exact_id(raw["id"])
+            db=self.connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                # The durable registry is the sole authority: even identical
+                # independently generated plans are serialized and rechecked.
+                identity(self.root,self.sha)
+                active=self._active(db)
+                if action=="list":
+                    result={"status":"CLAIMS_COMPLETE","claims":active,"claimsComplete":True,"repoSha":self.sha,"repository":REPO_ID}
+                elif action=="release":
+                    matches=[c for c in active if c["claimId"]==raw["claimId"] and c["id"]==task_id and c["owner"]==owner]
+                    refuse_unless(len(matches)==1,"EXACT_OWNER_CLAIM_NOT_FOUND")
+                    db.execute("DELETE FROM claims WHERE claim_id=?",(raw["claimId"],))
+                    result={"status":"RELEASED","claimId":raw["claimId"],"id":task_id,"repoSha":self.sha}
+                else:
+                    for row in active:
+                        reason=plan.conflict(candidate,row)
+                        if reason:
+                            return hold(reason,conflictsWithId=row["id"])
+                    refuse_unless(len(active)<plan.MAX_CLAIMS,"CLAIM_CAPACITY_REACHED")
+                    claim_id=uuid.uuid4().hex
+                    # Validate again under the transaction in case a scope path
+                    # was replaced by a link while canonical evidence was read.
+                    refuse_unless(plan.scope(self.root,raw["candidate"])==candidate,"SCOPE_CHANGED_DURING_ACQUIRE")
+                    db.execute("INSERT INTO claims VALUES (?,?)",(claim_id,payload))
+                    result={"status":"ACQUIRED","claimId":claim_id,"id":candidate["id"],"owner":owner,"repoSha":self.sha}
+                db.commit()
+                return result
+            finally:
+                db.close()
+        except plan.Refusal as exc:
+            return hold(str(exc))
+        except (ValueError,TypeError,KeyError,OSError,sqlite3.Error,RecursionError):
+            return hold("REGISTRY_OR_CANONICAL_EVIDENCE_UNAVAILABLE")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version="HTTP/1.0"
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+    def log_message(self,*_):
+        pass  # no body, credential, URI or client IP logs
+    def _send(self,result,code=200):
+        body=json.dumps(result,ensure_ascii=True,separators=(",",":")).encode()
+        if len(body)>RESPONSE_LIMIT:
+            body=b'{"status":"HOLD","reason":"COMPLETE_LIST_OUTPUT_BOUND"}'
+        self.send_response(code)
+        self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length",str(len(body)))
+        self.send_header("Cache-Control","no-store")
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        try:
+            if self.path!=ROUTE:
+                self._send(hold("UNKNOWN_ENDPOINT"),404); return
+            if self.headers.get_all("Authorization",[])==[] or len(self.headers.get_all("Authorization"))!=1 or len(self.headers.get_all("X-Forge-Owner",[]))!=1:
+                self._send(hold("AUTHENTICATION_REQUIRED"),401); return
+            owner=self.headers.get("X-Forge-Owner")
+            auth=self.headers.get("Authorization","")
+            secret=auth[7:] if auth.startswith("Bearer ") else ""
+            if self.server.claims.authenticate(owner,secret) is None:
+                self._send(hold("AUTHENTICATION_REQUIRED"),401); return
+            lengths=self.headers.get_all("Content-Length",[])
+            if len(lengths)!=1 or not lengths[0].isdigit() or len(lengths[0])>8 or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type")!="application/json":
+                self._send(hold("INVALID_REQUEST_FRAMING"),400); return
+            size=int(lengths[0]); refuse_unless(0<size<=REQUEST_LIMIT,"INPUT_TOO_LARGE")
+            payload=self.rfile.read(size)
+            refuse_unless(len(payload)==size,"INVALID_REQUEST_FRAMING")
+            self._send(self.server.claims.request(owner,secret,read_json(payload)))
+        except (ValueError,UnicodeError,TimeoutError,RecursionError):
+            self._send(hold("INVALID_OR_UNBOUNDED_REQUEST"),400)
+    def do_GET(self):
+        self._send(hold("POST_REQUIRED"),405)
+
+
+class BoundedServer(ThreadingHTTPServer):
+    # A coordinator cannot flood this process with unlimited worker threads.
+    def __init__(self,*args,**kwargs):
+        self.slots=threading.BoundedSemaphore(12)
+        super().__init__(*args,**kwargs)
+    def get_request(self):
+        client,address=super().get_request()
+        client.settimeout(8)
+        if getattr(self,"tls_context",None):
+            try: client=self.tls_context.wrap_socket(client,server_side=True)
+            except BaseException:
+                client.close(); raise
+        return client,address
+    def process_request(self,request,address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request); return
+        try:
+            super().process_request(request,address)
+        except BaseException:
+            self.slots.release(); raise
+    def process_request_thread(self,request,address):
+        try: super().process_request_thread(request,address)
+        finally: self.slots.release()
+    def handle_error(self,*_):
+        pass
+
+
+def make_server(claims,bind="127.0.0.1",port=8765,cert=None,key=None):
+    refuse_unless((cert is None)==(key is None),"TLS_CERT_AND_KEY_REQUIRED")
+    refuse_unless(bind in LOOPBACK or (cert is not None and key is not None),"LAN_REQUIRES_TLS")
+    context=None
+    if cert is not None:
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version=ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(str(outside_repo(cert,claims.root,secret=True)),str(outside_repo(key,claims.root,secret=True)))
+    server=BoundedServer((bind,port),Handler)
+    server.claims=claims
+    try:
+        server.tls_context=context
+        return server
+    except BaseException:
+        server.server_close(); raise
+
+
+def remote(url,owner,secret,request,ca=None):
+    try:
+        u=urlsplit(url)
+        refuse_unless(u.scheme in {"http","https"} and u.hostname and not u.username and not u.password and u.path in ("",ROUTE) and not u.query and not u.fragment,"INVALID_CLAIMS_ENDPOINT")
+        refuse_unless(u.scheme=="https" or u.hostname in LOOPBACK,"LAN_REQUIRES_TLS")
+        owner_key(owner); token(secret)
+        if u.scheme=="https":
+            context=ssl.create_default_context(cafile=str(ca) if ca else None)
+            context.minimum_version=ssl.TLSVersion.TLSv1_2
+            connection=http.client.HTTPSConnection(u.hostname,u.port or 443,timeout=60,context=context)
+        else:
+            connection=http.client.HTTPConnection(u.hostname,u.port or 80,timeout=60)
+        try:
+            body=json.dumps(request,ensure_ascii=True,separators=(",",":")).encode()
+            refuse_unless(len(body)<=REQUEST_LIMIT,"INPUT_TOO_LARGE")
+            connection.request("POST",ROUTE,body=body,headers={"Content-Type":"application/json","Authorization":"Bearer "+secret,"X-Forge-Owner":owner})
+            response=connection.getresponse(); result=read_json(response.read(RESPONSE_LIMIT+1),RESPONSE_LIMIT)
+            refuse_unless(response.status in (200,400,401,404,405),"UNEXPECTED_CLAIMS_RESPONSE")
+            refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE"),"INVALID_CLAIMS_RESPONSE")
+            if result["status"]!="HOLD":
+                refuse_unless(result.get("repoSha")==request.get("repoSha"),"SERVER_BASE_SHA_MISMATCH")
+                action=request.get("action")
+                if action=="list":
+                    refuse_unless(result["status"]=="CLAIMS_COMPLETE" and result.get("claimsComplete") is True and result.get("repository")==REPO_ID and isinstance(result.get("claims"),list) and len(result["claims"])<=plan.MAX_CLAIMS,"INCOMPLETE_REGISTRY_RESPONSE")
+                else:
+                    expected="ACQUIRED" if action=="acquire" else "RELEASED"
+                    id=request["candidate"]["id"] if action=="acquire" else request["id"]
+                    refuse_unless(result["status"]==expected and result.get("id")==plan.exact_id(id) and isinstance(result.get("claimId"),str) and CLAIM_ID.fullmatch(result["claimId"]),"UNEXPECTED_CLAIM_RECEIPT")
+                    refuse_unless((result.get("owner")==owner if action=="acquire" else result["claimId"]==request["claimId"]),"UNEXPECTED_CLAIM_RECEIPT")
+            return result
+        finally:
+            connection.close()
+    except plan.Refusal as exc:
+        return hold(str(exc))
+    except (OSError,ValueError,TypeError,KeyError,http.client.HTTPException,RecursionError):
+        # A timed-out acquire may already be durable. Reconcile via list;
+        # never retry blindly or proceed with a local fallback.
+        return hold("SERVICE_UNAVAILABLE_OR_OUTCOME_UNKNOWN_RECONCILE_LIST")
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release"])
+    p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
+    p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
+    p.add_argument("--bind",default="127.0.0.1"); p.add_argument("--port",type=int,default=8765)
+    p.add_argument("--cert"); p.add_argument("--key")
+    p.add_argument("--endpoint"); p.add_argument("--auth-file"); p.add_argument("--ca")
+    args=p.parse_args(argv); sys.stdout.reconfigure(encoding="utf-8")
+    if args.action in ("status","check"): args.action="list"
+    try:
+        root=identity(args.repo,args.sha)
+        if args.action in ("init","serve","rollover"):
+            refuse_unless(args.db and args.index and args.grants and not (args.endpoint or args.auth_file or args.ca),"HOST_ARGUMENTS_REQUIRED")
+            registry=Claims(root,args.sha,args.db,args.index,grants(file_json(args.grants,root)))
+            refuse_unless((args.old_sha is not None)==(args.action=="rollover"),"OLD_SHA_ONLY_FOR_ROLLOVER")
+            if args.action=="init":
+                registry.initialize(); result={"status":"INITIALIZED","repoSha":args.sha}
+            elif args.action=="rollover":
+                result=registry.rollover(args.old_sha)
+            else:
+                # Validate existing registry before accepting any network request.
+                db=registry.connect()
+                try: registry._active(db)
+                finally: db.close()
+                with make_server(registry,args.bind,args.port,args.cert,args.key) as server:
+                    print(json.dumps({"status":"SERVING","repoSha":args.sha,"tls":args.cert is not None}),flush=True)
+                    server.serve_forever()
+                return 0
+        else:
+            refuse_unless(args.endpoint and args.auth_file and not (args.db or args.index or args.grants or args.cert or args.key or args.old_sha),"CLIENT_ARGUMENTS_REQUIRED")
+            auth=file_json(args.auth_file,root); refuse_unless(set(auth)=={"owner","token"},"INVALID_CLIENT_AUTH_FILE")
+            request={"schemaVersion":1,"repository":REPO_ID,"repoSha":args.sha,"action":args.action}
+            if args.action!="list":
+                raw=read_json(sys.stdin.buffer.read(REQUEST_LIMIT+1))
+                refuse_unless(set(raw)==({"candidate"} if args.action=="acquire" else {"id","claimId"}),"INVALID_CLIENT_REQUEST")
+                request.update(raw)
+            result=remote(args.endpoint,owner_key(auth["owner"]),token(auth["token"]),request,outside_repo(args.ca,root,secret=True) if args.ca else None)
+    except plan.Refusal as exc:
+        result=hold(str(exc))
+    except (ValueError,TypeError,OSError,sqlite3.Error,RecursionError):
+        result=hold("INVALID_CONFIGURATION_OR_SERVICE_UNAVAILABLE")
+    except KeyboardInterrupt:
+        return 0
+    print(json.dumps(result,ensure_ascii=True,separators=(",",":")))
+    return 2 if result["status"]=="HOLD" else 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
