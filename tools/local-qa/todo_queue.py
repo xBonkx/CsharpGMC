@@ -86,11 +86,39 @@ def family(task):
     return re.sub(r"-?(?:\d+|[A-Z]\d+)$", "", task)
 
 
+def queue_membership(rows, groups):
+    """One authority for active MASTER IDs and their acceptance-group membership."""
+    active = {task: data for task, data in rows.items() if data[1] not in CLOSED}
+    mapped = {task for _, ids in groups.values() for task in ids}
+    return active,mapped
+
+
+def audit_queue_coverage(master, execution, limit=12):
+    """Exact membership review, independent of status mirrors or historical proof."""
+    if type(limit) is not int or not 1<=limit<=50:
+        raise ValueError("limit must be 1..50")
+    rows,groups=read_master(master),read_groups(execution)
+    active,mapped=queue_membership(rows,groups)
+    if any(len(task)>80 for task in rows.keys()|mapped):
+        raise ValueError("unsupported task identifier")
+    unmapped=sorted(active.keys()-mapped)
+    unknown=sorted(mapped-rows.keys())
+    closed=sorted((mapped&rows.keys())-active.keys())
+    cap=min(limit,12)
+    return {"status":"REVIEW_REQUIRED" if unmapped or unknown or closed else "COVERAGE_COMPLETE",
+            "counts":{"groups":len(groups),"open":len(active),"mappedOpen":len(active.keys()&mapped),
+                      "unmappedOpen":len(unmapped),"unknownGroupIds":len(unknown),"closedMapped":len(closed)},
+            "unmappedOpen":[{"id":task,"priority":active[task][0],"status":active[task][1]} for task in unmapped[:cap]],
+            "unknownGroupIds":unknown[:cap],"closedMapped":closed[:cap],
+            "truncated":any(len(items)>cap for items in (unmapped,unknown,closed)),
+            "executionAllowed":False,"currentPass":False,
+            "boundary":"Review exact membership only; no automatic regrouping, deletion, claim or acceptance."}
+
+
 def summarize(rows, groups, requested_family=None, *, mode="acceptance"):
     if mode not in MODES:
         raise ValueError("mode must be acceptance or development")
-    active = {task: data for task, data in rows.items() if data[1] not in CLOSED}
-    mapped = {task for _, ids in groups.values() for task in ids}
+    active,mapped=queue_membership(rows,groups)
     details = []
     for number, (name, ids) in groups.items():
         current = [task for task in ids if task in active]
@@ -113,10 +141,17 @@ def summarize(rows, groups, requested_family=None, *, mode="acceptance"):
                 for task in ready[:3]
             ],
         })
+    unmapped=sorted(active.keys()-mapped)
+    ungrouped=sorted((task for task in unmapped if active[task][1] in MODES[mode]
+                      and (requested_family is None or family(task)==requested_family)),
+                     key=lambda task:(PRIORITY[active[task][0]],task))
     return {
         "mode":mode, "open": len(active), "counts": dict(Counter(data[1] for data in active.values())),
-        "groups": details, "unmapped": sorted(active.keys() - mapped),
+        "groups": details, "unmapped": unmapped,
         "unknown": sorted(mapped - rows.keys()),
+        "unmappedCandidateCount":len(ungrouped),
+        "unmappedCandidates":[{"id":task,"priority":active[task][0],"status":active[task][1]} for task in ungrouped[:3]],
+        "unmappedCandidatesTruncated":len(ungrouped)>3,
     }
 
 
@@ -252,6 +287,9 @@ def main():
                 print(f"    {row['id']}: {row['title']}")
                 if row["remaining"] and row["remaining"] != "—":
                     print(f"      Остаток: {row['remaining']}")
+    if result["unmappedCandidates"]:
+        choices=", ".join(f"{row['id']} ({row['priority']}, {row['status']})" for row in result["unmappedCandidates"])
+        print(f"Кандидаты без группы (обзор, всего {result['unmappedCandidateCount']}): {choices}")
     for key, label in (("unmapped", "Без группы"), ("unknown", "Из группы отсутствуют в MASTER")):
         if result[key]:
             print(f"{label}: {', '.join(result[key])}")

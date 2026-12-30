@@ -124,6 +124,40 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(r["counts"]["master_summary_fields_checked"],17)
         self.assertEqual(r["totalIssues"],4)
 
+    def test_queue_membership_review_uses_committed_canonical_docs(self):
+        baseline=a.audit(self.root,_git=self.observe)
+        self.assertEqual(baseline["queueCoverage"]["status"],"UNVERIFIED")
+        master="""## Визуальный паритет
+| [QA-01](Foo.md) | P1 | Ready | CODE READY |
+## Быстродействие
+| [PERF-01](Foo.md) | P0 | New | PARTIAL |
+## Контекстные меню
+| [CTX-01](Foo.md) | P1 | Hold | BLOCKED |
+## Функциональные дефекты
+| [BUG-01](Foo.md) | P2 | Done | DONE |
+"""
+        groups="""## Очередь совместной приёмки
+### 1. Sample (3)
+[QA-01](MASTER_TODO.md#L1), [CTX-01](MASTER_TODO.md#L2), [BUG-01](MASTER_TODO.md#L3)
+[CTX-99](MASTER_TODO.md#L4)
+"""
+        self.write(a.MASTER,master)
+        self.write("docs/EXECUTION_TODO_20261128.md",groups)
+        self.run_git("add","--",a.MASTER,"docs/EXECUTION_TODO_20261128.md")
+        self.run_git("commit","-qm","coverage fixture")
+        # A dirty worktree cannot hide the committed missing assignment.
+        self.write("docs/EXECUTION_TODO_20261128.md",groups+"[PERF-01](MASTER_TODO.md#L5)\n")
+        r=a.audit(self.root,_git=self.observe)
+        q=r["queueCoverage"]
+        self.assertEqual(q["status"],"REVIEW_REQUIRED")
+        self.assertEqual(q["counts"],{"groups":1,"open":3,"mappedOpen":2,"unmappedOpen":1,"unknownGroupIds":1,"closedMapped":1})
+        self.assertEqual(q["unmappedOpen"],[{"id":"PERF-01","priority":"P0","status":"PARTIAL"}])
+        self.assertEqual(q["unknownGroupIds"],["CTX-99"])
+        self.assertEqual(q["closedMapped"],["BUG-01"])
+        self.assertIn("docs/EXECUTION_TODO_20261128.md",r["dirtyActiveDocs"])
+        self.assertEqual(r["totalIssues"],baseline["totalIssues"])
+        self.assertFalse(q["executionAllowed"] or q["currentPass"])
+
     def test_optional_scenario_audit_pinned_and_nonexecuting(self):
         report={"repoSha":self.sha,"counts":{"staleCurrentPointers":1},
                 "stalePointers":[],"executionAllowed":False,"currentPass":False}
