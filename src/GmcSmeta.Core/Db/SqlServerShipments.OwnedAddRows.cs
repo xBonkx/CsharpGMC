@@ -78,7 +78,7 @@ public static partial class SqlServerShipments
             Ledger.Select(row=>row.ToArray()).ToArray());
     }
 
-    internal static string DraftAdditionNativeSql(string movementIndex,int count,bool hold)
+    internal static string DraftAdditionNativeSql(string movementIndex,int count,bool hold,bool fullLedger=false)
     {
         if(count is <=0 or >MaxOwnedDraftAdditionSelection)throw new ArgumentOutOfRangeException(nameof(count));
         var pk=hold?" WITH (HOLDLOCK,ROWLOCK,FORCESEEK)":" WITH (FORCESEEK)";
@@ -96,7 +96,7 @@ public static partial class SqlServerShipments
             LEFT JOIN dbo.positions parent{pk} ON parent.id=p.parent_id AND parent.system_id=p.system_id
             WHERE c.object_id=@obj AND c.kind IN (N'main',N'dop') AND {IssuableHierarchy}
             ORDER BY p.id OPTION(FORCE ORDER,LOOP JOIN);
-            SELECT TOP(@take) wanted.id,m.id,m.kind,m.shipment_id,m.qty
+            SELECT TOP(@take) wanted.id,m.id,m.kind,m.shipment_id,m.qty{(fullLedger?",m.[date],m.doc,m.note,m.[user],m.created_at":"")}
             FROM (VALUES {values}) wanted(id)
             INNER LOOP JOIN dbo.movements m {SqlCatalogFillWorkRanges.Seek(movementIndex,"position_id",hold)}
                 ON m.position_id=wanted.id
@@ -105,18 +105,18 @@ public static partial class SqlServerShipments
     }
 
     private static DraftAdditionNativeWitness ReadDraftAdditionNativeWitness(SqlConnection conn,SqlTransaction tx,
-        long objectId,IReadOnlyList<long> positionIds,string movementIndex,bool hold,CancellationToken token=default)
+        long objectId,IReadOnlyList<long> positionIds,string movementIndex,bool hold,CancellationToken token=default,bool fullLedger=false)
     {
-        using var command=new SqlCommand(DraftAdditionNativeSql(movementIndex,positionIds.Count,hold),conn,tx);
+        using var command=new SqlCommand(DraftAdditionNativeSql(movementIndex,positionIds.Count,hold,fullLedger),conn,tx);
         command.Parameters.Add("@obj",SqlDbType.BigInt).Value=objectId;
         command.Parameters.Add("@take",SqlDbType.Int).Value=MaxDraftAdditionLedgerRows+1;
         AddPositionParameters(command,positionIds);
         using var cancel=SqlReadCancellation.Register(command,token);
         using var reader=SqlReadCancellation.ExecuteReader(command,token);
-        return CaptureDraftAdditionNativeWitness(reader,positionIds);
+        return CaptureDraftAdditionNativeWitness(reader,positionIds,fullLedger);
     }
 
-    internal static DraftAdditionNativeWitness CaptureDraftAdditionNativeWitness(DbDataReader reader,IReadOnlyList<long> positionIds)
+    internal static DraftAdditionNativeWitness CaptureDraftAdditionNativeWitness(DbDataReader reader,IReadOnlyList<long> positionIds,bool fullLedger=false)
     {
         if(positionIds.Count is <=0 or >MaxOwnedDraftAdditionSelection || reader.FieldCount!=15 ||
             positionIds.Any(id=>id<=0) || !positionIds.SequenceEqual(positionIds.Distinct().Order()))
@@ -136,11 +136,12 @@ public static partial class SqlServerShipments
                 throw new DBConcurrencyException(DraftAdditionMismatch);
             sources.Add(source);
         }
-        if(reader.Read() || !reader.NextResult() || reader.FieldCount!=5)
+        if(reader.Read() || !reader.NextResult() || reader.FieldCount!=(fullLedger?10:5))
             throw new DBConcurrencyException(DraftAdditionMismatch);
         var requested=positionIds.ToHashSet();
         var seen=new HashSet<long>();
         var ledger=new List<SqlWriteValue[]>();
+        var budget=fullLedger?new SqlFeedProjectionBudget():null;
         long priorPosition=0,priorMovement=0;
         while(reader.Read())
         {
@@ -150,7 +151,9 @@ public static partial class SqlServerShipments
                 !seen.Add(movement) || position<priorPosition || position==priorPosition && movement<=priorMovement)
                 throw new DBConcurrencyException(DraftAdditionMismatch);
             priorPosition=position;priorMovement=movement;
-            ledger.Add(ReadNativeRow(reader,5));
+            if(budget is not null)
+                foreach(var ordinal in new[]{2,6,7,8})budget.Charge(reader,ordinal);
+            ledger.Add(ReadNativeRow(reader,fullLedger?10:5));
         }
         if(reader.NextResult())throw new DBConcurrencyException(DraftAdditionMismatch);
         return new(sources.ToArray(),ledger.ToArray());

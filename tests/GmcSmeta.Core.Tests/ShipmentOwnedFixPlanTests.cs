@@ -1,0 +1,163 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Shipment=GmcSmeta.Core.Db.SqlServerShipments;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ShipmentOwnedFixPlanTests
+{
+    private const string Nonce="abcdef0123456789abcdef0123456789";
+    private const long ObjectId=7;
+    private static readonly DateTime Day=new(2026,12,22);
+    private static readonly DateTime FixedAt=Day.AddTicks(1234567);
+    private static readonly DateTime Created=Day.AddTicks(7654321);
+    private static readonly SqlWriteFeedCursor Cursor=new(Guid.Parse("11111111-1111-4111-8111-111111111111"),10,1,42);
+    private static readonly Shipment.ShipmentInfo Draft=new(5,"12",Day,"receiver","issuer",false,2,"header ");
+    private static readonly Shipment.ShipmentLineSnapshot A=new(11,2,BitConverter.DoubleToInt64Bits(2.5d),"keep ",31,41,"main");
+    private static readonly Shipment.ShipmentLineSnapshot B=new(10,9,BitConverter.DoubleToInt64Bits(3.125d),null,32,42,"dop");
+    private static readonly Shipment.IssuableRow SourceA=new(31,2,41,"System","Material A","pcs",15m,2m,10m,0m,false);
+    private static readonly Shipment.IssuableRow SourceB=new(32,9,42,"System2","Material B","pcs",20m,1m,8m,0m,false);
+
+    private static SqlWriteValue[] V(params object?[] values)=>values.Select(SqlWriteValue.From).ToArray();
+    private static Shipment.RowWriteEvidence E(Shipment.ShipmentLineSnapshot line,Shipment.IssuableRow source)=>new(source,
+        new Shipment.ShipmentLineRow(line.LineId,line.PositionId,Draft.Id,source.Name,source.Unit,
+            GmcSmeta.Core.Money.FromDouble(BitConverter.Int64BitsToDouble(line.QtyBits)),source.Price,source.Qty,source.Issued)
+        {ContractId=line.ContractId});
+    private static Shipment.DraftFixLine[] Selected()=>Shipment.SelectOwnedDraftFixLines(Draft,[A,B],[E(A,SourceA),E(B,SourceB)]);
+    private static Shipment.ShipmentRemovalWitness Before()=>new(V(ObjectId,false,null,null,"12",Day,"receiver","issuer","header ",Day),
+        [V(B.PositionId,B.LineId,3.125d,null,B.SystemId,B.ContractId,ObjectId,B.Kind),
+         V(A.PositionId,A.LineId,2.5d,"keep ",A.SystemId,A.ContractId,ObjectId,A.Kind)],[],[],[]);
+    private static Shipment.DraftAdditionNativeWitness Stock()=>new(
+        [new(V(2L,31L,41L,"System","Material A","pcs",15d,2d,false,null,null,"main",null,null,null)),
+         new(V(9L,32L,42L,"System2","Material B","pcs",20d,1d,false,null,null,"dop",null,null,null))],
+        [V(2L,100L,"in",null,10d,Day,"invoice",null,"other",Created),
+         V(9L,101L,"in",null,8d,Day,"invoice"," ","other",Created)]);
+    private static Shipment.OwnedDraftFixPlan Plan()=>new(ObjectId,Draft,Selected(),Before(),Stock(),Cursor);
+    private static Shipment.ShipmentRemovalWitness Fixed()
+    {
+        var before=Before();
+        // Native movements are ID-ordered, whereas generated identity artifact
+        // is input-position ordered: preserve that exact distinction.
+        return before with{Header=V(ObjectId,true,FixedAt,"actor","12",Day,"receiver","issuer","header ",Day),
+            Movements=[V(9L,201L,"out",3.125d,Day,"Ведомость № 12","receiver","actor",Created),
+                       V(2L,202L,"out",2.5d,Day,"Ведомость № 12","receiver","actor",Created)]};
+    }
+    private static Shipment.DraftAdditionNativeWitness After()
+    {
+        var before=Stock();
+        return new(before.Sources,
+            [before.Ledger[0],V(2L,202L,"out",5L,2.5d,Day,"Ведомость № 12","receiver","actor",Created),
+             before.Ledger[1],V(9L,201L,"out",5L,3.125d,Day,"Ведомость № 12","receiver","actor",Created)]);
+    }
+    private static Shipment.FixAuditNative Audit()=>new(303,Created,"actor","fix",5,ObjectId,"Object: Ведомость № 12, строк 2");
+
+    [Fact]
+    public void FullLedgerDecoderPreservesNullAndNativeTimeWithoutChangingDefaultProjection()
+    {
+        static DataTable Table(params Type[] types)
+        {
+            var t=new DataTable();foreach(var type in types)t.Columns.Add("c"+t.Columns.Count,type);return t;
+        }
+        var source=Table(typeof(long),typeof(long),typeof(long),typeof(string),typeof(string),typeof(string),
+            typeof(double),typeof(double),typeof(bool),typeof(long),typeof(long),typeof(string),typeof(long),typeof(long),typeof(long));
+        source.Rows.Add(2L,31L,41L,"System","Material A","pcs",15d,2d,false,
+            DBNull.Value,DBNull.Value,"main",DBNull.Value,DBNull.Value,DBNull.Value);
+        var full=Table(typeof(long),typeof(long),typeof(string),typeof(long),typeof(double),typeof(DateTime),
+            typeof(string),typeof(string),typeof(string),typeof(DateTime));
+        full.Rows.Add(2L,100L,"in",DBNull.Value,10d,Day,"invoice",DBNull.Value,"other",Created);
+        using(var reader=new DataTableReader([source,full]))
+        {
+            var actual=Shipment.CaptureDraftAdditionNativeWitness(reader,[2],fullLedger:true);
+            Assert.Equal(10,actual.Ledger[0].Length);
+            Assert.Null(actual.Ledger[0][7].Value);
+            Assert.Equal(Created,actual.Ledger[0][9].Value);
+        }
+        using(var wrong=new DataTableReader([source,full]))
+            Assert.Throws<DBConcurrencyException>(()=>Shipment.CaptureDraftAdditionNativeWitness(wrong,[2]));
+    }
+
+    [Fact]
+    public void CompleteDisplayedMembershipAndSufficientStockAreRequired()
+    {
+        Assert.Equal(new long[]{2,9},Selected().Select(row=>row.Line.PositionId));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftFixLines(Draft,[A,B],[E(A,SourceA)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftFixLines(Draft,[A,B],[E(A,SourceA),E(A,SourceA)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftFixLines(Draft with{Fixed=true},[A,B],[E(A,SourceA),E(B,SourceB)]));
+        foreach(var bad in new[]{SourceA with{Received=0m},SourceA with{Received=2m},SourceA with{Issued=1m},
+            SourceA with{Qty=2m},SourceA with{IsSub=true}})
+            Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftFixLines(Draft,[A,B],[E(A,bad),E(B,SourceB)]));
+        var old=A with{QtyBits=BitConverter.DoubleToInt64Bits(0.10000000000000002d)};
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftFixLines(Draft,[old,B],[E(old,SourceA),E(B,SourceB)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftFixLines(Draft with{Lines=65},[A,B],[E(A,SourceA),E(B,SourceB)]));
+    }
+
+    [Fact]
+    public void ExactOwnerRangesAndFullLedgerAreAdditionalToAcceptedDraftRoutes()
+    {
+        var indexes=new Shipment.DraftFixIndexes(new(new("lines","shipmoves"),"stock"),
+            new Dictionary<int,string>{{1,"stage_owner"},{2,"stage_source"},{3,"parent"},{4,"act_position"},{5,"act_owner"}});
+        var sql=Shipment.DraftFixOwnerSql(indexes,2,true);
+        Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL AND c.stage_of IS NULL AND c.stage_rest=0",sql);
+        Assert.Contains("c.agreement_id IS NULL AND c.locked=0",sql);
+        foreach(var key in new[]{"[stage_owner] (stage_of)","[stage_source] (stage_src)","[parent] (parent_id)","[act_position] (position_id)","[act_owner] (contract_id)"})
+            Assert.Contains(key,sql);
+        Assert.Contains("x.signed<>0 OR x.signed IS NULL",sql);
+        var original=Shipment.DraftAdditionNativeSql("stock",2,true);
+        var extended=Shipment.DraftAdditionNativeSql("stock",2,true,fullLedger:true);
+        Assert.DoesNotContain("m.created_at",original);
+        Assert.Contains("wanted.id,m.id,m.kind,m.shipment_id,m.qty,m.[date],m.doc,m.note,m.[user],m.created_at",extended);
+        Assert.Equal(original,extended.Replace(",m.[date],m.doc,m.note,m.[user],m.created_at","",StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NativeLedgerCannotBeReplacedByNetStockOrAPriorOutgoingMovement()
+    {
+        var plan=Plan();var changed=Stock();
+        changed.Ledger[0][6]=SqlWriteValue.From("another invoice");
+        Assert.False(plan.MatchesBefore(Before(),changed));
+        changed=Stock();changed.Ledger[0][2]=SqlWriteValue.From("out");
+        Assert.Throws<SqlWriteDependencyException>(()=>new Shipment.OwnedDraftFixPlan(ObjectId,Draft,Selected(),Before(),changed,Cursor));
+        changed=Stock();changed.Ledger[0][3]=SqlWriteValue.From(99L);
+        Assert.Throws<SqlWriteDependencyException>(()=>new Shipment.OwnedDraftFixPlan(ObjectId,Draft,Selected(),Before(),changed,Cursor));
+        Assert.True(plan.MatchesBefore(Before(),Stock()));
+        var scope=plan.CreateScope().Requests;
+        Assert.Equal(4,scope.Count(row=>row.Mode==SqlWriteLockMode.Exclusive));
+        Assert.DoesNotContain(scope,row=>row.Key.Resource.StartsWith("GMC.SqlWrite.v2/Contract/",StringComparison.Ordinal)&&row.Mode==SqlWriteLockMode.Exclusive);
+    }
+
+    [Fact]
+    public void FixProofBindsNativeIdsTimestampsFullStockAndAuditToExactOwnIntent()
+    {
+        var plan=Plan();var session=Guid.NewGuid();
+        var intent=plan.CreateIntent(Guid.NewGuid(),session,"actor","Object");
+        var proof=plan.RequireFixedProof(Fixed(),After(),"actor","Object",FixedAt,[202L,201L],Audit());
+        Assert.Equal(new long[]{202,201},proof.MovementIds);
+        var bytes=Shipment.OwnedDraftFixPlan.EncodeProof(intent,Nonce,proof);
+        var decoded=Shipment.OwnedDraftFixPlan.DecodeProof(bytes,intent,Nonce,2);
+        Assert.Equal(proof.MovementIds.ToArray(),decoded.MovementIds.ToArray());
+        Assert.Equal(proof.NativeDigest,decoded.NativeDigest);
+        Assert.Equal(proof.AuditId,decoded.AuditId);
+        Assert.Throws<InvalidDataException>(()=>Shipment.OwnedDraftFixPlan.DecodeProof(bytes,
+            plan.CreateIntent(Guid.NewGuid(),session,"actor","Object"),Nonce,2));
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=bytes};
+        var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var undo=plan.RequireOwnUnfixPlan(intent,Nonce,session,confirmed,bytes,Fixed(),After(),"actor","Object",FixedAt,Audit());
+        Assert.Equal(new long[]{201,202},undo.RemovedMovementIds);
+        Assert.Empty(undo.Movements);Assert.Empty(undo.RemovedLineIds);
+        Assert.Equal("",undo.Header[3].Value);
+        Assert.True(plan.MatchesUnfixedStock(Stock()));
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.RequireOwnUnfixPlan(intent,Nonce,Guid.NewGuid(),confirmed,
+            bytes,Fixed(),After(),"actor","Object",FixedAt,Audit()));
+        // Full native proof is needed even if every numeric quantity matches.
+        var edited=After();edited.Ledger[0][6]=SqlWriteValue.From("peer invoice changed");
+        Assert.Throws<DBConcurrencyException>(()=>plan.RequireFixedProof(Fixed(),edited,"actor","Object",FixedAt,[202L,201L],Audit()));
+        Assert.Throws<DBConcurrencyException>(()=>plan.RequireFixedProof(Fixed(),After(),"actor","Object",FixedAt.AddTicks(1),[202L,201L],Audit()));
+        Assert.Throws<DBConcurrencyException>(()=>plan.RequireFixedProof(Fixed(),After(),"actor","Object",FixedAt,[201L,202L],Audit()));
+        Assert.Throws<DBConcurrencyException>(()=>plan.RequireFixedProof(Fixed(),After(),"actor","Object",FixedAt,[202L,201L],Audit() with{Action="unfix"}));
+        var altered=Fixed();altered.Movements[0][8]=SqlWriteValue.From(Created.AddTicks(1));
+        var changedAfter=After();changedAfter.Ledger[3][9]=SqlWriteValue.From(Created.AddTicks(1));
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.RequireOwnUnfixPlan(intent,Nonce,session,confirmed,
+            bytes,altered,changedAfter,"actor","Object",FixedAt,Audit()));
+    }
+}
