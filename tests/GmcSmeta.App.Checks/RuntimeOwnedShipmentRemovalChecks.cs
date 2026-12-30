@@ -303,6 +303,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
 
     internal static int Run(string manifest,bool addition=false)
     {
+        if(addition&&Path.GetFullPath(manifest)==Path.Combine(DraftFixRoot,"approved-target.json"))return RunDraftFixFixture(manifest);
         Application? app=null;ShipmentsWindow? window=null;
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
