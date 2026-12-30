@@ -111,6 +111,21 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate, recovery.CommandText);
     }
 
+    [Theory]
+    [InlineData(true,0,true,true,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(true,2,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(true,1,false,true,"INCOMPATIBLE","GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(true,1,true,false,"INCOMPATIBLE","FIRST_RECEIPT_OR_NEXT_NATIVE_SHAPE_NOT_VERIFIED")]
+    [InlineData(false,1,true,true,"INCOMPATIBLE","DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED")]
+    [InlineData(true,1,true,true,"READY","METADATA_ONLY")]
+    public void NextReceiptStatusRequiresFirstAdmissionAndReviewedNativeKeys(bool installation,int state,
+        bool generated,bool shape,string status,string reason)
+    {
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(row=>row.Kind==SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
+        var result=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,true,generated,nextReceiptShape:shape);
+        Assert.Equal(status,result.Status);Assert.Equal(reason,result.Reason);
+    }
+
     [Fact]
     public void MissingGeneratedOperationFenceRequiresTheSameProtectedCapability()
     {

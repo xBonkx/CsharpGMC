@@ -262,6 +262,11 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 EnsureFirstReceiptIndex(c, t, movements: false);
             });
 
+    internal static bool EnableNextReceipt(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,
+            (c,t)=>HasExactGeneratedIdentitySlot(c,t) && SqlServerProcurement.OwnedFirstReceipt.ReviewedNextPrerequisites(c,t));
+
     private static bool HasExactGeneratedIdentitySlot(SqlConnection conn, SqlTransaction tx)
     {
         using var slot = new SqlCommand("SELECT CASE WHEN (" +

@@ -104,11 +104,12 @@ public sealed class SqlFixtureAdapterManifestTests
             ("@manifestPersonActiveKind", SqlCarActiveCommand.PersonFixtureKind),
             ("@manifestEmptyObjectTrashKind",SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind),
             ("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind),
-            ("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind)
+            ("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind),
+            ("@manifestNextReceiptKind",SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind)
         ];
-        Assert.Equal(47, extensions.Length);
-        Assert.Equal(92, command.Parameters.Count); // 44 base keys + one count + 47 named optional extensions.
-        Assert.Equal(47, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(48, extensions.Length);
+        Assert.Equal(93, command.Parameters.Count); // 44 base keys + one count + 48 named optional extensions.
+        Assert.Equal(48, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
         var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
             .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
         Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
@@ -152,6 +153,10 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.DoesNotContain(SqlAccessListIssueCommand.FixtureKind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.DoesNotContain(SqlAccessListIssueCommand.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
         Assert.Contains(" + CASE WHEN flags.k46=1 THEN 1 ELSE 0 END", sql);
+        Assert.Contains(" + CASE WHEN flags.k34=1 AND flags.k47=1 THEN 1 ELSE 0 END",sql);
+        Assert.DoesNotContain(" + CASE WHEN flags.k47=1 THEN 1 ELSE 0 END",sql);
+        Assert.DoesNotContain(SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
     }
 
     [Fact]

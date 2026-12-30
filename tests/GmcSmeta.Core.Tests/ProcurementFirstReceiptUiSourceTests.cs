@@ -130,15 +130,21 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("!displayed.FirstReceiptRegistered", writer);
         Assert.Contains("BindEnabledPredicate(command)", writer);
         var buy = Source("Db/SqlServerProcurement.cs", core);
-        Assert.Equal(2, buy.Split("ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered)", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, buy.Split("ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered)", StringSplitOptions.None).Length - 1);
         Assert.Contains("FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered", buy);
         Assert.Contains("internal bool NextReceiptRegistered { get; init; }",buy);
         Assert.Contains("next.FirstReceiptRegistered == firstReceiptRegistered", buy);
         Assert.Contains("FirstReceiptRegistered = firstReceiptRegistered", buy);
+        Assert.Contains("NextReceiptRegistered = projectionAdmitted && nextReceiptRegistered",buy);
+        Assert.Contains("next.NextReceiptRegistered == nextReceiptRegistered",buy);
+        Assert.Contains("NextReceiptRegistered = nextReceiptRegistered",buy);
         var probe = Source("Db/SqlPositionFeedBootstrap.cs", core);
         var flags = probe[probe.IndexOf("private static int ReadSchema32AdmissionFlags(")..
             probe.IndexOf("public sealed class SqlPositionFeedBootstrap")];
         Assert.Contains("OwnedFirstReceipt.BindEnabledPredicate(command)", flags);
+        Assert.Contains("OwnedFirstReceipt.BindNextEnabledPredicate(command)",flags);
+        Assert.Contains("nextReceiptRegistered = (flags & 7) == 7",probe);
+        Assert.Contains("firstReceiptRegistered = (flags & 3) == 3",probe);
         Assert.Single(flags.Split("SqlReadCancellation.Scalar(", StringSplitOptions.None).Skip(1));
     }
 

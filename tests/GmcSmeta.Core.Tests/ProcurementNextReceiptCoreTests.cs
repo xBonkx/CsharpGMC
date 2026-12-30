@@ -52,6 +52,9 @@ public sealed class ProcurementNextReceiptCoreTests
     public void DistinctOptInRetainsTheOriginalImmutableReceiptAndExistingInsertInverse()
     {
         Assert.NotEqual(OwnedFirstReceipt.FixtureKind,OwnedFirstReceipt.NextFixtureKind);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(OwnedFirstReceipt.NextFixtureKind));
+        Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(OwnedFirstReceipt.NextFixtureKind));
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(OwnedFirstReceipt.NextFixtureKind+" "));
         Assert.DoesNotContain(OwnedFirstReceipt.NextFixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.DoesNotContain(OwnedFirstReceipt.NextFixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
         var next=Source("SqlServerProcurement.NextReceipt.cs");
@@ -61,6 +64,12 @@ public sealed class ProcurementNextReceiptCoreTests
         Assert.Contains("session!=Guid.Empty",next);
         Assert.DoesNotContain("session==previous.Intent.ClientSessionId",next);
         Assert.Contains("i.is_primary_key=1",next);
+        Assert.Contains("NextReceiptAuditKeySql",next);
+        using var recovery=new SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(recovery,OwnedFirstReceipt.NextFixtureKind);
+        Assert.Equal(OwnedFirstReceipt.NextFixtureKind,recovery.Parameters["@generatedFenceKind"].Value);
+        Assert.Equal(OwnedFirstReceipt.NextFixtureKind,recovery.Parameters["@manifestNextReceiptKind"].Value);
+        Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate,recovery.CommandText);
         Assert.Contains("session,Guid.NewGuid(),retained:retained",next);
         var prior=Source("SqlServerProcurement.NextReceipt.Prior.cs");
         Assert.Contains("tx.IsolationLevel!=IsolationLevel.Snapshot",prior);
@@ -249,6 +258,8 @@ public sealed class ProcurementNextReceiptCoreTests
         OwnedFirstReceipt.Acknowledgement Ack(OwnedFirstReceipt command,OwnedFirstReceipt.Proof evidence)=>
             new(command.Intent.OperationId,evidence.MovementId,true,cursor,evidence);
         var undo=add.CreateInverse(owner,Result(add),Ack(add,proof),Guid.NewGuid());
+        Assert.Equal(Nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(OwnedFirstReceipt.FixtureKind,add));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(OwnedFirstReceipt.NextFixtureKind,add));
         var firstBytes=add.EncodeCurrentProof(proof);
         var oldPrefix=OwnedFirstReceipt.EncodeProof(add.Intent,Nonce,proof);
         Assert.True(undo.IsUndo);

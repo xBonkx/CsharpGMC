@@ -511,9 +511,9 @@ public static partial class SqlServerProcurement
         // linked/locked/extra rows. A large view never gets guessed originals.
         var overflow = snapshot.Rows.Count > SqlFeedSnapshot.MaxLargeRows;
         reviewedRows = snapshot.CanWrite && overflow ? reviewedRows?.OnScreen(snapshot.Rows) : null;
-        var firstReceiptRegistered = false;
+        var firstReceiptRegistered = false; bool nextReceiptRegistered = false;
         var nativeAdmitted = snapshot.CanWrite && (!overflow || reviewedRows is not null) &&
-            SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered);
+            SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered);
         var projectionAdmitted = nativeAdmitted && !overflow; // not structural/bulk admission
         if (nativeAdmitted)
         {
@@ -559,7 +559,7 @@ public static partial class SqlServerProcurement
             cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted)
             {
                 HistoryLost = historyLost, LinkedNoteOriginals = linkedNotes, ReviewedRows = overflow ? reviewedRows : null,
-                FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered
+                FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered, NextReceiptRegistered = projectionAdmitted && nextReceiptRegistered
             };
     }
 
@@ -712,9 +712,9 @@ public static partial class SqlServerProcurement
                         ReadLinkedNoteNonce(reader) != basis.Snapshot.LinkedNoteNonce || reader.Read() || reader.NextResult();
                 if (scopeChanged) return Full();
             }
-            var firstReceiptRegistered = false;
+            var firstReceiptRegistered = false; bool nextReceiptRegistered = false;
             var admitted = basis.WriteScope && basis.Snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
-                SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered);
+                SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered);
             if (admitted != basis.ProjectionAdmitted ||
                 (basis.ReviewedRows is not null
                     ? !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct)
@@ -728,8 +728,9 @@ public static partial class SqlServerProcurement
             var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
             if (next is null) return Full();
             return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) && !next.HistoryLost &&
-                next.FirstReceiptRegistered == firstReceiptRegistered ? next :
-                next with { Cursor = page.Cursor, HistoryLost = false, FirstReceiptRegistered = firstReceiptRegistered }, delta)
+                next.FirstReceiptRegistered == firstReceiptRegistered && next.NextReceiptRegistered == nextReceiptRegistered ? next :
+                next with { Cursor = page.Cursor, HistoryLost = false, FirstReceiptRegistered = firstReceiptRegistered,
+                    NextReceiptRegistered = nextReceiptRegistered }, delta)
                 { CompleteWindowFrom = basis.Cursor };
         }, token);
     }

@@ -129,6 +129,16 @@ public static partial class SqlServerProcurement
                          SELECT 1 FROM sys.index_columns z WHERE z.object_id=i.object_id AND z.index_id=i.index_id AND z.key_ordinal>1))
                  """;
 
+        internal static bool ReviewedNextPrerequisites(SqlConnection conn,SqlTransaction tx)
+        {
+            // Installer and status need this proof before activation, without
+            // assuming their own registry row already exists.
+            using var command=new SqlCommand {Connection=conn,Transaction=tx,CommandTimeout=5};
+            command.CommandText="SELECT CASE WHEN "+BindEnabledPredicate(command)+" AND "+NextReceiptAuditKeySql+
+                " THEN 1 ELSE 0 END;";
+            return Equals(command.ExecuteScalar(),1) && ReviewedShape(conn,tx);
+        }
+
         internal static bool IsNextEnabled(SqlConnection conn,SqlTransaction tx)
         {
             // Requires independent activation and its existing first-approval

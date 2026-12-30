@@ -249,7 +249,7 @@ internal static class SqlWriteProtocolAdmission
             SqlPositionToSectionCommand.FixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind or
-            SqlServerProcurement.OwnedFirstReceipt.FixtureKind or
+            SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind or
             SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or
@@ -377,6 +377,7 @@ internal static class SqlWriteProtocolAdmission
             var emptyObjectTrash = BindExtension("@manifestEmptyObjectTrashKind",SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind);
             var shipmentAddRows = BindExtension("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind);
             var listIssue = BindExtension("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind);
+            var nextReceipt=BindExtension("@manifestNextReceiptKind",SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
             var letterDraft=allowLetterDraft?BindExtension("@manifestLetterDraftKind",SqlServerLetters.DraftCommand.FixtureKind):null;
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
@@ -413,6 +414,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + orderIssue + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + personActive + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + listIssue + " THEN 1 ELSE 0 END"+
+                " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " THEN 1 ELSE 0 END"+
                 (letterDraft is null?"":" + CASE WHEN "+letterDraft+" THEN 1 ELSE 0 END")+")";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
                 " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
@@ -456,8 +458,8 @@ internal static class SqlWriteProtocolAdmission
                 SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
                     SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind =>
                     adapter is SqlServerWorkspace.SqlEmptyKpTrashCommand trash && trash.Kind==kind ? trash.FixtureNonce : null,
-                SqlServerProcurement.OwnedFirstReceipt.FixtureKind =>
-                    (adapter as SqlServerProcurement.OwnedFirstReceipt)?.FixtureNonce,
+                SqlServerProcurement.OwnedFirstReceipt.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind =>
+                    adapter is SqlServerProcurement.OwnedFirstReceipt receipt && receipt.Kind==kind ? receipt.FixtureNonce : null,
                 SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind =>
                     (adapter as SqlServerWorkspace.SqlOwnedLegalTransfer)?.FixtureNonce,
                 SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind => (adapter as SqlServerWorkspace.SqlEmptyObjectTrashCommand)?.FixtureNonce,

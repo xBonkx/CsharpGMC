@@ -53,5 +53,15 @@ public sealed class ProcurementFirstReceiptAdmissionTests
         Assert.Contains("OwnedFirstReceipt.ReviewedShape", upgrade);
         Assert.Contains("RequireExactInstallation(conn, tx, deployment, epoch)", upgrade);
         Assert.DoesNotContain("UPDATE dbo.gmc_write_adapters", upgrade);
+        Assert.Contains("\"--enable-procurement-next-receipt\"",program);
+        Assert.True(program.IndexOf("var backupPath = Backup(",StringComparison.Ordinal)<
+            program.IndexOf("SqlRuntimeObjectCreateUpgrade.EnableNextReceipt",StringComparison.Ordinal));
+        var next=upgrade[upgrade.IndexOf("internal static bool EnableNextReceipt",StringComparison.Ordinal)..
+            upgrade.IndexOf("private static bool HasExactGeneratedIdentitySlot",StringComparison.Ordinal)];
+        Assert.Contains("EnableKind(conn,tx,target,deployment,epoch,SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind",next);
+        Assert.Contains("HasExactGeneratedIdentitySlot",next);
+        Assert.Contains("ReviewedNextPrerequisites",next);
+        Assert.DoesNotContain("Ensure",next);
+        Assert.DoesNotContain("prepareMissing",next);
     }
 }
