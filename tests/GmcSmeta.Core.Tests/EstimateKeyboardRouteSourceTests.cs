@@ -351,7 +351,11 @@ public sealed class EstimateKeyboardRouteSourceTests
         var end = source.IndexOf("private static bool IsOneShotEstimateShortcut", start, StringComparison.Ordinal);
         var policy = source[start..end];
         Assert.Contains("ContextMenuTarget.KeyboardCell(EstimateGrid)", policy);
-        Assert.Contains("!CommandSelectionCurrent(selection, allowAreaSummary: reorder)", policy);
+        Assert.Matches(@"var areaDelete\s*=\s*key\s*==\s*Key\.Delete\s*&&\s*_scopedReadNonce is not null\s*&&\s*selection\.Length\s*==\s*1;", policy);
+        Assert.Matches(@"if \(!CommandSelectionCurrent\(selection, allowAreaSummary: reorder \|\| areaDelete\) \|\| !selection\.Any\(row => ReferenceEquals\(row, anchor\)\)\)\s*return false;", policy);
+        Assert.Matches(@"if \(key == Key\.Delete && selection\.All\(row => !row\.IsSystem\)\)\s*return CanQueuePositionDelete\(selection\);", policy);
+        Assert.True(policy.IndexOf("!CommandSelectionCurrent(selection, allowAreaSummary: reorder || areaDelete)", StringComparison.Ordinal) <
+            policy.IndexOf("return CanQueuePositionDelete(selection);", StringComparison.Ordinal));
         Assert.Contains("!CanAppendImport(_serverRevision)", policy);
         var scopedOrder = policy.IndexOf("if (_scopedReadNonce is not null && reorder)", StringComparison.Ordinal);
         Assert.True(scopedOrder >= 0 && scopedOrder < policy.IndexOf("!CanAppendImport(_serverRevision)", StringComparison.Ordinal));
