@@ -329,6 +329,9 @@ internal static class Program
         if (args is ["--runtime-owned-shipment-removal-check",var shipmentRemovalManifest]) return RuntimeOwnedShipmentRemovalChecks.Run(shipmentRemovalManifest);
         if (args is ["--runtime-procurement-first-receipt-check",var firstReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.Run(firstReceiptManifest);
         if (args is ["--runtime-procurement-next-receipt-check",var nextReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.Run(nextReceiptManifest,next:true);
+        if (args is ["--runtime-procurement-next-stale-check",var nextStaleManifest]) return RuntimeProcurementFirstReceiptChecks.RunStale(nextStaleManifest);
+        if (args is ["--runtime-procurement-next-v1-first-check",var nextV1FirstManifest]) return RuntimeProcurementFirstReceiptChecks.RunLegacyFirst(nextV1FirstManifest);
+        if (args is ["--runtime-procurement-next-v1-refusal-check",var nextV1RefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunLegacyRefusal(nextV1RefusalManifest);
         if (args is ["--runtime-procurement-extra-create-check",var extraCreateManifest]) return RuntimeProcurementExtraCreateChecks.Run(extraCreateManifest);
         if (args is ["--runtime-procurement-extra-delete-check",var extraDeleteManifest]) return RuntimeProcurementExtraDeleteChecks.Run(extraDeleteManifest);
         if (args is ["--runtime-procurement-extra-edit-check",var extraEditManifest]) return RuntimeProcurementExtraEditChecks.Run(extraEditManifest);

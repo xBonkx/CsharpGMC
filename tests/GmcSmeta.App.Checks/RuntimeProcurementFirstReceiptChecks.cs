@@ -1,4 +1,5 @@
 using System.Collections;
+using System.ComponentModel;
 using System.Data;
 using System.IO;
 using System.Reflection;
@@ -17,23 +18,44 @@ namespace GmcSmeta.App.Checks;
 // cancellation. Exact installed test copy, no retry after the attempt marker.
 internal static class RuntimeProcurementFirstReceiptChecks
 {
-    private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool Partial,bool Next=false);
+    private enum Scenario { FirstOnly, Positive, Stale, LegacyFirst, LegacyRefusal }
+    private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool Partial,
+        bool Next=false,Scenario Variant=Scenario.FirstOnly);
     private static readonly Fixture Full=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q","2359e7b407d544e3b281d1bc13f54307",Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353"),Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57"),false);
     private static readonly Fixture Partial=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812ac","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228AC","173516d4b0ee45749c6eb63e52cd9843",Guid.Parse("4b6fa724-39f3-406c-b3cc-313eada4b236"),Guid.Parse("336972d9-e4fb-4b5b-a41b-ee08e6d523eb"),true);
     private const string NextRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2d";
     private const string NextDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V2D";
-    private static Fixture ReadNextBinding(string manifest)
+    private const string StaleRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2-stale";
+    private const string StaleDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V2Stale";
+    private const string LegacyRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v1";
+    private const string LegacyDatabase="GmcSmetaPilot_Test_Dot_ProcurementNextReceipt_20261230V1";
+    private static Fixture ReadNextBinding(string manifest,Scenario variant)
     {
-        Need(Path.GetFullPath(manifest)==Path.Combine(NextRoot,"approved-target.json"),"next receipt fixture path mismatch");
-        using var binding=JsonDocument.Parse(File.ReadAllText(Path.Combine(NextRoot,"next-approved-binding.json")));
+        // Each branch is bound to an independently restored GUID; the
+        // consumed positive fixture must not be used by a negative case.
+        var (root,database,expected)=variant switch
+        {
+            Scenario.Positive=>(NextRoot,NextDatabase,Guid.Parse("E7DE6E9F-E695-436A-9BE7-8F281D228E09")),
+            Scenario.Stale=>(StaleRoot,StaleDatabase,Guid.Parse("144AA8D9-0B68-4812-924B-C93ECE0973A6")),
+            Scenario.LegacyFirst or Scenario.LegacyRefusal=>(LegacyRoot,LegacyDatabase,Guid.Parse("4E2078E3-D0CB-4445-8BD9-E64E413CCAAA")),
+            _=>throw new InvalidOperationException("Explicit receipt fixture variant required")
+        };
+        Need(Path.GetFullPath(manifest)==Path.Combine(root,"approved-target.json"),"next receipt fixture path mismatch");
+        using var binding=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"next-approved-binding.json")));
         var b=binding.RootElement;
-        Need(b.GetProperty("Database").GetString()==NextDatabase,"next receipt database binding mismatch");
+        Need(b.GetProperty("Database").GetString()==database,"next receipt database binding mismatch");
         var deployment=b.GetProperty("Deployment").GetString()??"";
         var id=b.GetProperty("DatabaseGuid").GetGuid();var epoch=b.GetProperty("Epoch").GetGuid();
-        Need(id!=Guid.Empty&&epoch!=Guid.Empty&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment),"next receipt pin malformed");
-        return new(NextRoot,NextDatabase,deployment,id,epoch,true,true);
+        Need(id==expected&&epoch!=Guid.Empty&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment),"next receipt pin malformed");
+        return new(root,database,deployment,id,epoch,true,variant!=Scenario.LegacyFirst,variant);
     }
     private static Fixture FixtureForRun=Full;
+    private static string AttemptFile=>FixtureForRun.Variant switch
+    {
+        Scenario.LegacyFirst=>"wpf-v1-first-attempt.json",
+        Scenario.LegacyRefusal=>"wpf-v1-refusal-attempt.json",
+        _=>"wpf-attempt.json"
+    };
     private static string Root=>FixtureForRun.Root;private static string Database=>FixtureForRun.Database;private static string Deployment=>FixtureForRun.Deployment;
     private static Guid DatabaseId=>FixtureForRun.DatabaseId;private static Guid Epoch=>FixtureForRun.Epoch;
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
@@ -88,11 +110,20 @@ internal static class RuntimeProcurementFirstReceiptChecks
     {
         Need(Path.GetFullPath(manifest)==Path.Combine(Root,"approved-target.json")&&
             Environment.MachineName=="WIN-03810OJ4GLM"&&Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
-            Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&!File.Exists(Path.Combine(Root,"wpf-attempt.json")),
+            Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&!File.Exists(Path.Combine(Root,AttemptFile)),
             "fresh exact private fixture required; never replay");
         using var target=JsonDocument.Parse(File.ReadAllText(manifest));
         using var install=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"runtime-evidence","installation-status.json")));
-        using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"activation.log")));
+        if(FixtureForRun.Variant==Scenario.LegacyFirst)
+            Need(!File.Exists(Path.Combine(Root,"activation.log"))&&!File.Exists(Path.Combine(Root,"legacy-first-confirmed.json"))&&
+                !File.Exists(Path.Combine(Root,"wpf-v1-refusal-attempt.json")),"V1 first requires fresh first-only activation");
+        if(FixtureForRun.Variant==Scenario.LegacyRefusal)
+            Need(File.Exists(Path.Combine(Root,"wpf-v1-first-attempt.json"))&&
+                File.Exists(Path.Combine(Root,"legacy-first-confirmed.json"))&&
+                File.ReadAllText(Path.Combine(Root,"wpf-v1-first-exit.txt")).Trim()=="0",
+                "V1 refusal must follow a separately confirmed first-only process, never repeat it");
+        using var activation=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,
+            FixtureForRun.Variant==Scenario.LegacyFirst?"first-activation.log":"activation.log")));
         string Text(JsonElement json,string key)=>json.GetProperty(key).GetString()??"";
         var t=target.RootElement;var i=install.RootElement;var a=activation.RootElement;
         if(FixtureForRun.Next)
@@ -122,7 +153,8 @@ internal static class RuntimeProcurementFirstReceiptChecks
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
         Need(SqlServerProcurement.OwnedFirstReceipt.IsEnabled(conn,tx)&&SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(conn,tx),
             "native reviewed first-receipt adapter/ranges absent");
-        Need(!FixtureForRun.Next||SqlServerProcurement.OwnedFirstReceipt.IsNextEnabled(conn,tx),"native exact next capability absent");
+        Need(SqlServerProcurement.OwnedFirstReceipt.IsNextEnabled(conn,tx)==FixtureForRun.Next,
+            "native exact first-only/next capability mismatch");
         using var cmd=new SqlCommand("""
             SELECT * FROM dbo.objects WHERE id=@obj ORDER BY id;
             SELECT * FROM dbo.contracts WHERE id=@doc ORDER BY id;
@@ -166,6 +198,70 @@ internal static class RuntimeProcurementFirstReceiptChecks
     }
     private static bool SameJournal(Journal a,Journal b)=>a.Operation==b.Operation&&a.Session==b.Session&&
         a.Hash.SequenceEqual(b.Hash)&&a.Payload.SequenceEqual(b.Payload)&&a.Generated.SequenceEqual(b.Generated)&&a.Notification.SequenceEqual(b.Notification);
+    private static string SnapshotDigest(Native native)=>SqlWriteFingerprint.ComputeEvidence(writer=>
+    {
+        SqlWriteBinaryCodec.Text(writer,native.Graph);
+        void Rows(SqlWriteValue[][] rows)
+        {
+            writer.Write(rows.Length);
+            foreach(var row in rows){writer.Write(row.Length);foreach(var scalar in row)SqlWriteBinaryCodec.Scalar(writer,scalar);}
+        }
+        void Bytes(byte[] data){writer.Write(data.Length);writer.Write(data);}
+        Rows(native.Movements);Rows(native.Audit);writer.Write(native.Journal.Length);
+        foreach(var j in native.Journal)
+        {
+            writer.Write(j.Operation.ToByteArray());writer.Write(j.Session.ToByteArray());
+            Bytes(j.Hash);Bytes(j.Payload);Bytes(j.Generated);Bytes(j.Notification);
+        }
+    });
+    private sealed record LegacyFirstEvidence(Guid DatabaseId,Guid Epoch,string Deployment,Guid Operation,Guid Session,
+        long MovementId,long AuditId,string NativeDigest);
+    private static LegacyFirstEvidence RequireLegacyFirst(Native native)
+    {
+        var pin=JsonSerializer.Deserialize<LegacyFirstEvidence>(File.ReadAllText(Path.Combine(Root,"legacy-first-confirmed.json")))
+            ??throw new InvalidOperationException("V1 first confirmation missing");
+        Need(pin.DatabaseId==DatabaseId&&pin.Epoch==Epoch&&pin.Deployment==Deployment&&pin.Session!=Guid.Empty&&
+            pin.Operation!=Guid.Empty&&native.Movements.Length==1&&native.Audit.Length==1&&native.Journal.Length==1&&
+            native.Journal[0].Operation==pin.Operation&&native.Journal[0].Session==pin.Session&&
+            native.Movements[0][0].Equals(SqlWriteValue.From(pin.MovementId))&&
+            native.Movements[0][4].Equals(SqlWriteValue.From(6.25d))&&
+            native.Audit[0][0].Equals(SqlWriteValue.From(pin.AuditId))&&SnapshotDigest(native)==pin.NativeDigest,
+            "V1 original exact J1/native receipt differs; no refusal attempt");
+        var journal=native.Journal[0];
+        var proof=SqlServerProcurement.OwnedFirstReceipt.DecodeProof(journal.Generated,
+            new(journal.Operation,journal.Session,Epoch,Convert.ToHexString(journal.Hash)),Deployment);
+        Need(proof.MovementId==pin.MovementId&&proof.AuditId==pin.AuditId,"V1 original must have exact old envelope only");
+        return pin;
+    }
+
+    private const string ExactNextRefusal="Приход не отправлен: Не подтверждён первый приход без выдач и правок или точный остаток поставки. Обновите список.";
+    private const string ChangedOfferRefusal="Выбор или данные изменились. Приход не отправлен.";
+    private static void ExpectRefusal(ProcurementPane pane,Action activate,bool allowChangedOffer)
+    {
+        // A later peer refresh can replace the footer. Observe the actual
+        // typed terminal refusal without accepting a generic failure or
+        // inferring success from a sleep/no-write.
+        var footer=Named<TextBlock>(pane,"FooterText");
+        var descriptor=DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock))
+            ??throw new InvalidOperationException("actual footer text observer unavailable");
+        string? refusal=null;
+        EventHandler changed=(_,_) =>
+        {
+            var text=footer.Text;
+            if(text==ExactNextRefusal||allowChangedOffer&&text==ChangedOfferRefusal)refusal=text;
+        };
+        descriptor.AddValueChanged(footer,changed);
+        try
+        {
+            activate();
+            Program.PumpUntil(()=>!Member<bool>(pane,"_openingScopedReceipt")&&!pane.HasPendingScopedBuyOutcome&&refusal is not null,
+                "actual terminal next receipt refusal");
+        }
+        finally { descriptor.RemoveValueChanged(footer,changed); }
+        Need(refusal is not null,"missing exact terminal refusal");
+        Console.WriteLine($"OWNED_NEXT_RECEIPT_REFUSAL {(refusal==ExactNextRefusal?"typed source/remainder rejected":"stale UI selection rejected")}");
+    }
+
     private static SqlServerProcurement.OwnedFirstReceipt.Acknowledgement VerifyReceipt(string cs,string nonce,Guid session,
         object entry,Native state,bool undo,bool next=false)
     {
@@ -196,11 +292,11 @@ internal static class RuntimeProcurementFirstReceiptChecks
         return ack;
     }
     private static void FillMovement(ProcurementWindow owner,Action activate,DateTime day,decimal received=0m,
-        decimal? editedQuantity=null,bool cancel=false)
+        decimal? editedQuantity=null,bool cancel=false,Action? whileHeld=null)
     {
         bool confirmed=false;Exception? failure=null;
         using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("exact owned first arrival dialog timeout; never retry");Environment.Exit(3);},
-            null,TimeSpan.FromSeconds(35),Timeout.InfiniteTimeSpan);
+            null,TimeSpan.FromSeconds(whileHeld is null?35:90),Timeout.InfiniteTimeSpan);
         var before=Application.Current.Windows.Cast<Window>().ToHashSet();
         var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
         timer.Tick+=(_,_) =>
@@ -240,6 +336,13 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 document.Text=documentText;note.Text=noteText;
                 Need(dialog.Document==documentText&&dialog.Note==noteText,"document/note not editable");
                 if(cancel){confirmed=true;timer.Stop();dialog.DialogResult=false;return;}
+                if(whileHeld is not null)
+                {
+                    Need(dialog.IsLoaded&&dialog.IsVisible&&ReferenceEquals(dialog.Owner,owner),"peer requires actual held B modal");
+                    whileHeld();
+                    Need(dialog.IsVisible&&dialog.Items is [var held]&&held.PositionId==Position&&held.Quantity==quantity&&
+                        dialog.Document==documentText&&dialog.Note==noteText,"held B input changed during peer commit");
+                }
                 var button=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,"Провести"));
                 timer.Stop();confirmed=true;Click(button);
             }
@@ -289,21 +392,29 @@ internal static class RuntimeProcurementFirstReceiptChecks
         public void Dispose()=>AppDomain.CurrentDomain.FirstChanceException-=OnException;
     }
 
-    internal static int Run(string manifest,bool next=false)
+    internal static int Run(string manifest,bool next=false)=>RunCore(manifest,next?Scenario.Positive:Scenario.FirstOnly);
+    internal static int RunStale(string manifest)=>RunCore(manifest,Scenario.Stale);
+    internal static int RunLegacyFirst(string manifest)=>RunCore(manifest,Scenario.LegacyFirst);
+    internal static int RunLegacyRefusal(string manifest)=>RunCore(manifest,Scenario.LegacyRefusal);
+
+    private static int RunCore(string manifest,Scenario variant)
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         Application? app=null;ProcurementWindow? window=null;var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
-            FixtureForRun=next?ReadNextBinding(manifest):new[]{Full,Partial}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
+            FixtureForRun=variant!=Scenario.FirstOnly?ReadNextBinding(manifest,variant):new[]{Full,Partial}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
             var cs=ExactConnection(manifest);
             using var lease=Wait(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default),"exact admitted runtime");
             Need(lease.Nonce==Deployment&&lease.Cursor.ProtocolEpoch==Epoch&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="kp"&&!d.Locked&&!d.IsStage&&!d.StageRest&&
                     !d.IsKpArchived&&d.BaseContractId is null),"exact ordinary KP owner absent");
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,Deployment);
-            var baseline=Read(cs,Deployment);Need(baseline.Movements.Length==0&&baseline.Audit.Length==0&&baseline.Journal.Length==0,"fresh native J0/no movements required");
-            using(var marker=new FileStream(Path.Combine(Root,"wpf-attempt.json"),FileMode.CreateNew,FileAccess.Write))
+            var baseline=Read(cs,Deployment);
+            var priorLegacy=variant==Scenario.LegacyRefusal?RequireLegacyFirst(baseline):null;
+            if(priorLegacy is null)Need(baseline.Movements.Length==0&&baseline.Audit.Length==0&&baseline.Journal.Length==0,
+                "fresh native J0/no movements required");
+            using(var marker=new FileStream(Path.Combine(Root,AttemptFile),FileMode.CreateNew,FileAccess.Write))
                 JsonSerializer.Serialize(marker,new{Database,DatabaseId,Deployment,Epoch,Position,StartedUtc=DateTime.UtcNow});
             using var diagnostic=new FirstReceiptDiagnostic();
             var profile=Path.Combine(Root,"isolated-wpf-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
@@ -344,10 +455,13 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 }
             }
             Program.PumpUntil(Ready,"complete native procurement pane");
-            Need(Basis().ContractId==DocumentId&&Row(Position) is {ProcurementId:Procurement,Qty:15m,Received:0m,Issued:0m,Stage:"ordered",Work:false,OutOfKp:false}&&
+            Need(Basis().ContractId==DocumentId&&
+                Row(Position) is {ProcurementId:Procurement,Qty:15m,Issued:0m,Stage:"ordered",Work:false,OutOfKp:false}&&
+                Row(Position).Received==(priorLegacy is null?0m:6.25m)&&
                 Row(Peer) is {ProcurementId:PeerProcurement,Received:0m,Issued:0m,Stage:"paid"}&&
-                SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position)&&
-                Basis().NextReceiptRegistered==FixtureForRun.Next,"actual first-receipt owner/peer not admitted");
+                (priorLegacy is null?SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position):
+                    SqlServerProcurement.CanSelectNextReceipt(Basis(),Position)&&!SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position))&&
+                Basis().NextReceiptRegistered==FixtureForRun.Next,"actual receipt owner/peer not admitted");
             var statusBefore=Row(Position).Status;var session=Member<Guid>(pane,"_scopedBuySession");
             var status=Named<Button>(pane,"ProcurementStatusButton");ContextMenu? opened=null;
             EventManager.RegisterClassHandler(typeof(ContextMenu),ContextMenu.OpenedEvent,new RoutedEventHandler((sender,_)=>{
@@ -358,8 +472,31 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 opened=null;Click(status);Program.PumpUntil(()=>opened is {IsOpen:true},"actual procurement status menu");
                 return opened!.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,ReceiptMenu));
             }
-            Select(Position);var item=FirstMenu();Need(item.IsEnabled,"actual first shop arrival unavailable");
+            Select(Position);var item=FirstMenu();Need(item.IsEnabled,"actual stock arrival gesture unavailable");
             var day=DateTime.Today;
+            if(priorLegacy is not null)
+            {
+                Need(session!=priorLegacy.Session&&History(true).Count==0&&History(false).Count==0,
+                    "legacy refusal B must not inherit A history");
+                try
+                {
+                    ExpectRefusal(pane,()=>FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),
+                        day,6.25m,4m),allowChangedOffer:false);
+                }
+                finally{opened!.IsOpen=false;}
+                var unchanged=Read(cs,Deployment);
+                Need(RequireLegacyFirst(unchanged)==priorLegacy&&History(true).Count==0&&History(false).Count==0&&
+                    Row(Position).Received==6.25m&&Shown(Position).ReceivedValue==6.25m&&
+                    Row(Peer).Stage=="paid"&&Row(Peer).Received==0m&&!File.Exists(guard.ReportPath),
+                    "old V1 must remain exactly J1, no peer or history changes");
+                var refusedFloor=Basis().Cursor;CloseForReopen(window,pane,Ready,"V1 refused B");
+                window=Open(refusedFloor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
+                Program.PumpUntil(Ready,"V1 authoritative reopen");
+                Need(RequireLegacyFirst(Read(cs,Deployment))==priorLegacy&&Row(Position).Received==6.25m&&
+                    History(true).Count==0&&History(false).Count==0,"V1 reopen changed first receipt");
+                Console.WriteLine("PASS P2.1 V1 first-only original refused after independent explicit next activation; actual B form; J1 preserved; meta.rev=0");
+                return 0;
+            }
             try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),day);}
             finally{opened!.IsOpen=false;}
             Console.WriteLine("OWNED_FIRST_RECEIPT actual first receipt dialog confirmed; preparing/awaiting one protected write");
@@ -385,6 +522,21 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 applied.Audit[0][4].Equals(SqlWriteValue.From(Position))&&applied.Audit[0][5].Equals(SqlWriteValue.From("in")),
                 "exact first arrival audit mismatch");
             Console.WriteLine($"OWNED_FIRST_RECEIPT actual apply J0->1 movement={proof.MovementId} receipt={proof.OperationId}");
+            if(variant==Scenario.LegacyFirst)
+            {
+                Need(!Basis().NextReceiptRegistered&&!SqlServerProcurement.CanSelectNextReceipt(Basis(),Position)&&
+                    !SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position),"first-only V1 cannot offer another stock arrival");
+                CloseForReopen(window,pane,Ready,"V1 first-only A");
+                var terminalV1=Read(cs,Deployment);
+                Need(SnapshotDigest(terminalV1)==SnapshotDigest(applied)&&!File.Exists(guard.ReportPath),
+                    "V1 first close changed native J1");
+                var pin=new LegacyFirstEvidence(DatabaseId,Epoch,Deployment,proof.OperationId,session,proof.MovementId,
+                    proof.Proof.AuditId,SnapshotDigest(terminalV1));
+                using(var confirmedFile=new FileStream(Path.Combine(Root,"legacy-first-confirmed.json"),FileMode.CreateNew,FileAccess.Write))
+                    JsonSerializer.Serialize(confirmedFile,pin);
+                Console.WriteLine("PASS P2.1 V1 phase 1; real first-only arrival 6.25 J1, old generated envelope, closed; wait for explicit next activation");
+                return 0;
+            }
             if(FixtureForRun.Next)
             {
                 var nextFloor=Basis().Cursor;var ownerA=session;
@@ -402,6 +554,77 @@ internal static class RuntimeProcurementFirstReceiptChecks
                     "B sees original A movement");
                 nextHistory.SelectedItem=nextHistory.Items.OfType<SqlServerProcurement.MovementHistoryRow>().Single(r=>r.Id==proof.MovementId);
                 Need(!Named<Button>(pane,"MovementDeleteButton").IsEnabled&&!pane.CanUseOwnHistoryToolbar(true),"B may not undo A");
+                if(variant==Scenario.Stale)
+                {
+                    var heldBasis=Basis();
+                    var heldObserved=Member<SqlWriteFeedCursor>(pane,"_scopedBuyHistoryCursor");
+                    var peerSession=Guid.NewGuid();
+                    Native? peerState=null;
+                    SqlServerProcurement.OwnedFirstReceipt.Acknowledgement? peerAck=null;
+                    item=FirstMenu();Need(item.IsEnabled,"B actual held second receipt unavailable");
+                    try
+                    {
+                        ExpectRefusal(pane,()=>FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),
+                            day,6.25m,4m,whileHeld:()=>
+                            {
+                                Need(ReferenceEquals(heldBasis,Basis())&&ReferenceEquals(heldObserved,
+                                    Member<SqlWriteFeedCursor>(pane,"_scopedBuyHistoryCursor"))&&
+                                    peerSession!=session&&peerSession!=ownerA,
+                                    "B held offer must be current until the independent typed peer begins");
+                                const string peerDoc="QA stale independent peer receipt";
+                                const string peerNote="QA stale peer only";
+                                // The same reviewed prepare/executor/receipt path as
+                                // the normal UI, on a distinct third client session.
+                                // The original B modal stays visible until this is confirmed.
+                                var peer=Wait(SqlServerProcurement.PrepareNextReceiptAsync(cs,Deployment,heldBasis,heldObserved,
+                                    new(Position,4m),day,peerDoc,peerNote,peerSession),"independent stale peer typed prepare");
+                                Need(peer.Kind==SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind&&peer.PositionId==Position,
+                                    "wrong typed peer route");
+                                var result=Wait(Task.Run(()=>SqlWriteExecutor.Execute(cs,peer.Intent,peer)),
+                                    "independent peer second arrival; never replay");
+                                var receipt=SqlWriteReceipt.RequireConfirmed(peerSession,peer.Intent,result);
+                                peerAck=Wait(peer.ConfirmAsync(cs,result,heldObserved),"durable independent peer receipt");
+                                peerState=Read(cs,Deployment);
+                                Need(peerAck.MatchesCurrent&&peerState.Graph==baseline.Graph&&peerState.Movements.Length==2&&
+                                    peerState.Audit.Length==2&&peerState.Journal.Length==2&&
+                                    peerState.Movements.Single(x=>x[0].Equals(m[0])).SequenceEqual(m)&&
+                                    peerState.Audit[0].SequenceEqual(applied.Audit[0])&&
+                                    peerState.Journal.Any(x=>SameJournal(x,applied.Journal[0]))&&
+                                    receipt.Changes.Count==1&&receipt.Changes[0].Target==
+                                        new SqlWriteTarget(SqlWriteEntity.Position,Position,"procurement_next_receipt"),
+                                    "peer did not produce exactly one durable second receipt while preserving A");
+                                var journal=peerState.Journal.Single(x=>x.Operation==peer.Intent.OperationId);
+                                Need(journal.Session==peerSession&&journal.Hash.SequenceEqual(Convert.FromHexString(peer.Intent.RequestFingerprint))&&
+                                    SqlWriteReceiptCodec.Encode(receipt).SequenceEqual(journal.Payload)&&
+                                    SqlWriteNotificationCodec.Encode(receipt,peer.Intent.ProtocolEpoch).SequenceEqual(journal.Notification)&&
+                                    peer.VerifyGeneratedProof(journal.Generated,new(peer.Intent))==peerAck.Proof,
+                                    "peer exact journal/ack mismatch");
+                                var stock=peerState.Movements.Single(x=>x[0].Equals(SqlWriteValue.From(peerAck.MovementId)));
+                                Need(peerAck.MovementId!=proof.MovementId&&stock[1].Equals(SqlWriteValue.From(Position))&&
+                                    stock[2].Equals(SqlWriteValue.From("in"))&&stock[3].Equals(m[3])&&stock[4].Equals(SqlWriteValue.From(4d))&&
+                                    stock[5].Equals(SqlWriteValue.From(peerDoc))&&stock[6].Value is null&&stock[7].Equals(SqlWriteValue.From(peerNote))&&
+                                    peerState.Audit[1][0].Equals(SqlWriteValue.From(peerAck.Proof.AuditId))&&
+                                    peerState.Audit[1][4].Equals(SqlWriteValue.From(Position))&&peerState.Audit[1][5].Equals(SqlWriteValue.From("in")),
+                                    "peer exact movement/audit mismatch");
+                                Console.WriteLine($"OWNED_NEXT_RECEIPT peer confirmed while B modal held J1->2 movement={peerAck.MovementId} operation={peerAck.OperationId}");
+                            }),allowChangedOffer:true);
+                    }
+                    finally{opened!.IsOpen=false;}
+                    var savedPeer=peerState??throw new InvalidOperationException("No confirmed peer while held");
+                    var savedAck=peerAck??throw new InvalidOperationException("No confirmed peer receipt");
+                    Need(SnapshotDigest(Read(cs,Deployment))==SnapshotDigest(savedPeer)&&History(true).Count==0&&History(false).Count==0&&
+                        !File.Exists(guard.ReportPath),"stale B created a write/history or changed peer/A");
+                    CloseForReopen(window,pane,Ready,"stale B rejected");
+                    window=Open(savedAck.Cursor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
+                    Program.PumpUntil(Ready,"stale B authoritative reopen after peer");
+                    Need(SnapshotDigest(Read(cs,Deployment))==SnapshotDigest(savedPeer)&&Row(Position).Received==10.25m&&
+                        Shown(Position).ReceivedValue==10.25m&&Row(Position).Status=="part_stock"&&Row(Peer).Stage=="paid"&&
+                        Row(Peer).Received==0m&&!SqlServerProcurement.CanSelectNextReceipt(Basis(),Position)&&
+                        History(true).Count==0&&History(false).Count==0&&!File.Exists(guard.ReportPath),
+                        "stale reopen did not preserve truthful exact peer state");
+                    Console.WriteLine("PASS P2.1 stale held B actual form, independent typed peer J2 only, exact terminal refusal, reopen A+peer unchanged; no B receipt/history or meta.rev");
+                    return 0;
+                }
                 item=FirstMenu();Need(item.IsEnabled,"actual second receipt unavailable");
                 try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),day,6.25m,4m,true);}
                 finally{opened!.IsOpen=false;}
