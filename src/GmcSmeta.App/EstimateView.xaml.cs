@@ -2600,6 +2600,7 @@ public partial class EstimateView : UserControl
                     loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor) == true &&
                     (_scopedFeedCursor is null || loaded.ScopedCursor.IsCompletedContinuationOf(_scopedFeedCursor));
                 StageDeferredFinancialReadback(loaded,scopedContinuation,request);
+                StageDeferredLinkedNoteReadback(loaded,scopedContinuation,request);
                 if (loaded.ScopedCursor is not null)
                 {
                     if (!scopedContinuation)
@@ -2760,6 +2761,7 @@ public partial class EstimateView : UserControl
                 if (!PublicationCurrent()) return;
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
                 MarkDeferredFinancialPublished(loaded,request);
+                MarkDeferredLinkedNotePublished(loaded,request);
                 CompleteInitialEstimateViewport(request, loaded.Estimate, loaded.ScopedCursor);
                 if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
                 ScheduleCellRecoveryReport();
@@ -2805,6 +2807,8 @@ public partial class EstimateView : UserControl
                         _reloadTimer.Defer(wakeOnProgress:false);
                     else
                     {
+                        if(!readbackPublicationBegun&&_scopedCellBurst is {} pendingNoteBurst)
+                            RejectDeferredLinkedNoteTail(pendingNoteBurst,"Deferred note not sent after preceding readback failure.");
                         if(!readbackPublicationBegun && confirmedReadbackFailure is {} sameOwner &&
                             ex is not (SqlWriteDependencyException or OperationCanceledException))
                             TryRetainConfirmedReadbackFailure(sameOwner,request,cancellation);
@@ -2850,6 +2854,7 @@ public partial class EstimateView : UserControl
             }
             if (acquired) _reloadLock.Release();
             FinishDeferredFinancialReadback(request,token);
+            FinishDeferredLinkedNoteReadback(request,token);
             CompleteDeferredLinkedNavigation();
             if (_reloadCancellation is null) _reloadTimer.Wake();
             TraceRequiredReadback("reload_finally",forced:traceMandatoryRead);

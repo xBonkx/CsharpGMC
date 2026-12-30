@@ -1716,7 +1716,7 @@ public partial class EstimateView
 
     private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
-        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null &&
+        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null && !DeferredLinkedNotePending &&
         (linkedWorkDispatch is null ? !LinkedSummaryWorkPending : deferredOwner is null && deferredQuantityOwner is null && OwnsLinkedSummaryWorkDispatch(linkedWorkDispatch)) &&
         (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner) || OwnsDeferredQuantityDrain(deferredQuantityOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
@@ -2390,6 +2390,7 @@ public partial class EstimateView
         _scopedQueue = null;
         _clearPreparedGroupPricePreview?.Invoke();
         if(_scopedCellBurst is {} burst)RejectDeferredFinancialTail(burst,"Отложенная цена не получила подтверждённый новый снимок.");
+        if(_scopedCellBurst is {} noteBurst)RejectDeferredLinkedNoteTail(noteBurst,"Deferred note not sent before queue owner changed.");
         _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }

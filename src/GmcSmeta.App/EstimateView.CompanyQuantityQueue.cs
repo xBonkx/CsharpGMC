@@ -12,7 +12,7 @@ public partial class EstimateView
     private bool CompanyRowAvailable(long id, string mode,bool addressed,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null, ScopedFinancialBasis? financialRoot=null,
         SqlEstimateIdentityCommand.LinkedQuantitySeries? linkedQty=null,string? financialField=null) =>
-        (addressed || linkedPrice is not null || linkedQty is not null ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
+        _scopedCellBurst?.DeferredLinkedNoteTransfer is null && (addressed || linkedPrice is not null || linkedQty is not null ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
             _estimate is { Locked:false } : OrdinaryEstimateMoneyOwner) && _estimate is { } document && _visibleEstimateMode == mode &&
         (_scopedCellBurst is null ? ScopedEstimateReady(document) :
             _scopedCellBurst is { CompanyRows: { } rows } burst && burst.AddressedPurchaseLane==addressed &&
@@ -99,7 +99,7 @@ public partial class EstimateView
         string? financialField=null, Func<bool>? financialEditorCurrent=null, FinancialReservation? financialReservation=null,SqlWritePreparedCommand? financialText=null,
         EstimateEditPreview.LinkedPriceMoney? linkedInput=null,Action? directEditorAccepted=null,
         (SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation Reservation,CellEditRecoveryLedger.Attempt Recovery,
-            PendingCellDisplay.Edit? RetainedEdit)? deferredSale=null,LinkedCostQuantityOffer? linkedCost=null)
+            PendingCellDisplay.Edit? RetainedEdit)? deferredSale=null,LinkedCostQuantityOffer? linkedCost=null,DeferredLinkedNoteTransfer? deferredNote=null)
     {
         var linkedQty=linkedInput?.QuantitySeries;
         var mode = _visibleEstimateMode;
@@ -168,6 +168,11 @@ public partial class EstimateView
             transferred.Reservation.Input!=input || transferred.Reservation.Change!=linkedPriceAmount ||
             transferred.Recovery.Field!=field || transferred.Recovery.Input!=input || !transferred.Recovery.PositionIds.SequenceEqual([id]) ||
             financialEditorCurrent?.Invoke()!=true))return false;
+        if(deferredNote is {} noteTransfer&&(field!="note"||mode!="estimate"||!addressedLane||financialRoot||addressed is not null||
+            linkedQty is not null||linkedPrice is not null||_scopedCellBurst is not null||deferredSale is not null||
+            !ReferenceEquals(addressedNote,noteTransfer.Native)||noteTransfer.Tail.Source.Id!=id||noteTransfer.Tail.Input!=input||
+            noteTransfer.Tail.Recovery.Field!=field||noteTransfer.Tail.Recovery.Input!=input||
+            !noteTransfer.Tail.Recovery.PositionIds.SequenceEqual([id])||!noteTransfer.Owner()))return false;
         var linkedRow=linkedPrice is not null ? ((EditableEstimateRow)row).Source : null;
         var financialRow=financialRoot && row is EditableEstimateRow estimateRow ? estimateRow.Source : null;
         var identityRow=linkedCost?.Source ?? (mode=="estimate" && !addressedLane && linkedPrice is null && !financialRoot && row is EditableEstimateRow identityKp
@@ -179,7 +184,7 @@ public partial class EstimateView
         if (grid is null) return false;
         var source = grid.ItemsSource;
         var noteCells=mode=="materials"?_scopedMaterialsCells:_scopedCells;
-        bool Owner() => ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(identity, _scopedEstimateIdentity) &&
+        bool Owner() => deferredNote?.Owner()!=false && ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(identity, _scopedEstimateIdentity) &&
             (addressedNote is null || ReferenceEquals(noteCells,mode=="materials"?_scopedMaterialsCells:_scopedCells)) &&
             (financialRoot ? FinancialRootBasisCurrent(basis!,mode) &&
                 (mode=="estimate" ? row is EditableEstimateRow kpRow && ReferenceEquals(financialRow,kpRow.Source) &&
@@ -286,7 +291,8 @@ public partial class EstimateView
                 return false;
             }
         }
-        var recovery = deferredSale?.Recovery ?? _cellRecovery.Begin([id],field,input,name);
+        var recovery = deferredSale?.Recovery ?? deferredNote?.Tail.Recovery ?? _cellRecovery.Begin([id],field,input,name);
+        burst.DeferredLinkedNoteTransfer=deferredNote;
         _scopedCellBurst = burst;
         burst.CompanyRows!.Add(id);
         if(financialRoot)
@@ -471,6 +477,10 @@ public partial class EstimateView
                     if(addressedNote is not null)
                     {
                         var note=SqlSchema32NoteCommand.Create(nonce,addressedNote,Guid.NewGuid(),session,input);
+                        if(deferredNote is {} transfer&&(note.Intent.Changes is not [var delta]||
+                            delta.Target!=new SqlWriteTarget(SqlWriteEntity.Position,id,"note")||
+                            !delta.Expected.Equals(transfer.Native.OriginalNote)||!delta.Desired.Equals(transfer.Tail.Desired)))
+                            throw new SqlWriteDependencyException("Deferred note native delta changed.");
                         return SqlWriteExecutor.Prepare(note.Intent,note);
                     }
                     if(addressed is not null)

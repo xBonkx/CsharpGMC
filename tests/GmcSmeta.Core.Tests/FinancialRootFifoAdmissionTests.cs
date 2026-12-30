@@ -61,7 +61,7 @@ public sealed class FinancialRootFifoAdmissionTests
         }
         Ordered(queue,
             "BeginScopedPricePreview(kp,field,input",
-            "var recovery = deferredSale?.Recovery ?? _cellRecovery.Begin([id],field,input,name);",
+            "var recovery = deferredSale?.Recovery ?? deferredNote?.Tail.Recovery ?? _cellRecovery.Begin([id],field,input,name);",
             "_scopedCellBurst = burst;",
             "burst.CompanyRows!.Add(id);",
             "var precedingPreparation=burst.Preparation;",

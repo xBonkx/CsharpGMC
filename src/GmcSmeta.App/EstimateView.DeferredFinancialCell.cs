@@ -57,7 +57,7 @@ public partial class EstimateView
         internal bool Published {get;set;}
     }
     private DeferredFinancialReadback? _deferredFinancialReadback;
-    private bool DeferredFinancialPending=>_deferredFinancialReadback is not null||_scopedCellBurst?.DeferredFinancial is not null||_deferredFinancialDrain is not null;
+    private bool DeferredFinancialPending=>_deferredFinancialReadback is not null||_scopedCellBurst?.DeferredFinancial is not null||_deferredFinancialDrain is not null||DeferredLinkedNotePending;
 
     private const int MaxLinkedLiteralBurstSteps=100;
     private const int MaxDeferredFinancialLiterals=MaxLinkedLiteralBurstSteps-1; // anchor quantity is the first step

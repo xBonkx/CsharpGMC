@@ -180,7 +180,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("!TryFinishScopedCostEditorForReadback()", refresh);
         Assert.DoesNotContain("_reloadTimer.Start();", refresh);
         Assert.True(refresh.IndexOf("await ReloadDocumentAsync();", StringComparison.Ordinal) > exit);
-        Assert.Contains("if (acquired) _reloadLock.Release();\n            FinishDeferredFinancialReadback(request,token);\n            CompleteDeferredLinkedNavigation();\n            if (_reloadCancellation is null) _reloadTimer.Wake();", source);
+        Assert.Contains("if (acquired) _reloadLock.Release();\n            FinishDeferredFinancialReadback(request,token);\n            FinishDeferredLinkedNoteReadback(request,token);\n            CompleteDeferredLinkedNavigation();\n            if (_reloadCancellation is null) _reloadTimer.Wake();", source);
         var continuation=ReadApp("EstimateView.DeferredFinancialCell.cs");
         Assert.Contains("handoff.Request!=request",continuation);
         Assert.Contains("if(!handoff.Published)return Refuse(\"not_published\");",continuation);
