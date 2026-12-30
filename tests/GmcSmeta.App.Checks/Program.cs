@@ -36,6 +36,8 @@ internal static class Program
         if (args is ["--performance-diagnostics-about-check"]) { var app=CreateApplication(); try { PerformanceDiagnosticsAboutChecks.Run(); } finally { app.Shutdown(); } return 0; }
         if (args is ["--final-qa-empty-object-trash-stale-check",var staleFolderManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(staleFolderManifest,stale:true);
         if (args is ["--final-qa-empty-object-trash-check",var folderTrashManifest]) return RuntimeFinalQaEmptyTrashChecks.RunFreshEmptyObject(folderTrashManifest);
+        if (args is ["--final-qa-owned-legal-transfer-prepare",var legalTransferSetup]) return RuntimeFinalQaOwnedLegalTransferChecks.Prepare(legalTransferSetup);
+        if (args is ["--final-qa-owned-legal-transfer-check",var legalTransferManifest]) return RuntimeFinalQaOwnedLegalTransferChecks.Run(legalTransferManifest);
         if (args is ["--contract-lock-progress-check"]) { var app=CreateApplication(); try { ContractLockProgressChecks.Run(); } finally { app.Shutdown(); } return 0; }
         if (args is ["--excel-replacement-progress-check"]) { var app=CreateApplication(); try { ExcelReplacementProgressChecks.Run(); return 0; } finally { app.Shutdown(); } }
         if (args is ["--scoped-smr-mode-footer-check"]) { var app=CreateApplication(); try { ScopedSmrModeFooterChecks.Run(); return 0; } finally { app.Shutdown(); } }
