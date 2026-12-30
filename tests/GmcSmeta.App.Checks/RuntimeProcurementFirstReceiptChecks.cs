@@ -18,9 +18,9 @@ namespace GmcSmeta.App.Checks;
 // cancellation. Exact installed test copy, no retry after the attempt marker.
 internal static partial class RuntimeProcurementFirstReceiptChecks
 {
-    private enum Scenario { FirstOnly, Positive, Stale, LegacyFirst, LegacyRefusal, Manufactured }
+    private enum Scenario { FirstOnly, Positive, Stale, LegacyFirst, LegacyRefusal, Manufactured, ThirdPositive }
     private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool Partial,
-        bool Next=false,Scenario Variant=Scenario.FirstOnly);
+        bool Next=false,Scenario Variant=Scenario.FirstOnly,bool Third=false);
     private static readonly Fixture Full=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q","2359e7b407d544e3b281d1bc13f54307",Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353"),Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57"),false);
     private static readonly Fixture Partial=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812ac","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228AC","173516d4b0ee45749c6eb63e52cd9843",Guid.Parse("4b6fa724-39f3-406c-b3cc-313eada4b236"),Guid.Parse("336972d9-e4fb-4b5b-a41b-ee08e6d523eb"),true);
     private const string NextRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-next-receipt-fixture-3012-v2d";
@@ -50,6 +50,23 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
         Need(id==expected&&epoch!=Guid.Empty&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment),"next receipt pin malformed");
         return new(root,database,deployment,id,epoch,true,variant!=Scenario.LegacyFirst,variant);
     }
+    private const string ThirdRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-third-receipt-fixture-3012";
+    private const string ThirdDatabase="GmcSmetaPilot_Test_Dot_ProcurementThirdReceipt_20261230P47";
+    private static Fixture ReadThirdBinding(string manifest)
+    {
+        Need(Path.GetFullPath(manifest)==Path.Combine(ThirdRoot,"approved-target.json"),"third fixture exact path required");
+        using var target=JsonDocument.Parse(File.ReadAllText(manifest));
+        using var binding=JsonDocument.Parse(File.ReadAllText(Path.Combine(ThirdRoot,"third-approved-binding.json")));
+        var b=binding.RootElement;var t=target.RootElement;
+        var id=b.GetProperty("DatabaseGuid").GetGuid();var epoch=b.GetProperty("Epoch").GetGuid();
+        var deployment=b.GetProperty("Deployment").GetString()??"";
+        Need(b.GetProperty("Database").GetString()==ThirdDatabase&&t.GetProperty("Database").GetString()==ThirdDatabase&&
+            Guid.Parse(t.GetProperty("DatabaseGuid").GetString()??"")==id&&id!=Guid.Empty&&epoch!=Guid.Empty&&
+            id!=Full.DatabaseId&&id!=Partial.DatabaseId&&id!=ManufacturedDatabaseId&&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment),"third fixture exact independent GUID/binding required");
+        return new(ThirdRoot,ThirdDatabase,deployment,id,epoch,true,true,Scenario.ThirdPositive,true);
+    }
+
     private static Fixture FixtureForRun=Full;
     private static string AttemptFile=>FixtureForRun.Variant switch
     {
@@ -165,6 +182,14 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
             Text(i,"Deployment")==Deployment&&Guid.Parse(Text(i,"Epoch"))==Epoch&&i.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean()&&
             i.GetProperty("ContractVersion").GetInt32()==1&&Text(a,"Status")=="ADAPTER_ENABLED"&&
             Text(a,"Operation")== (FixtureForRun.Next?"--enable-procurement-next-receipt":"--enable-procurement-first-receipt")&&Text(a,"Database")==Database,"installation/activation evidence mismatch");
+        if(FixtureForRun.Third)
+        {
+            using var third=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"third-activation.log")));
+            var registration=third.RootElement;
+            Need(Text(registration,"Status")=="ADAPTER_ENABLED"&&Text(registration,"Operation")=="--enable-procurement-third-receipt"&&
+                Text(registration,"Database")==Database&&registration.GetProperty("NativeRangesVerifiedBeforeCommit").GetBoolean()&&
+                registration.GetProperty("GeneratedIdentitySlotVerifiedBeforeCommit").GetBoolean(),"exact third optional activation evidence absent");
+        }
         var cs=Text(t,"ConnectionString");var exact=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
         using var conn=new SqlConnection(exact.ConnectionString);conn.Open();exact.RequireIdentity(conn);
         return cs;
@@ -187,6 +212,8 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
             "native reviewed first-receipt adapter/ranges absent");
         Need(SqlServerProcurement.OwnedFirstReceipt.IsNextEnabled(conn,tx)==FixtureForRun.Next,
             "native exact first-only/next capability mismatch");
+        Need(SqlServerProcurement.OwnedFirstReceipt.IsThirdEnabled(conn,tx)==FixtureForRun.Third,
+            "native exact third capability mismatch");
         using var cmd=new SqlCommand($"""
             SELECT * FROM dbo.objects WHERE id=@obj ORDER BY id;
             SELECT * FROM dbo.contracts WHERE id=@doc ORDER BY id;
@@ -299,7 +326,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
     }
 
     private static SqlServerProcurement.OwnedFirstReceipt.Acknowledgement VerifyReceipt(string cs,string nonce,Guid session,
-        object entry,Native state,bool undo,bool next=false,long position=Position)
+        object entry,Native state,bool undo,bool next=false,long position=Position,bool third=false,bool versionedNext=false)
     {
         var prepared=Member<SqlWritePreparedCommand>(entry,"Command");
         var result=Member<SqlWriteExecutionResult>(entry,"Result");
@@ -307,7 +334,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
             "wrong exact own history adapter");
         var owned=(SqlServerProcurement.OwnedFirstReceipt)prepared.Adapter;
         var receipt=SqlWriteReceipt.RequireConfirmed(session,prepared.Intent,result);
-        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,position,next?"procurement_next_receipt":"procurement_first_receipt"),
+        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,position,third?"procurement_third_receipt":next?"procurement_next_receipt":"procurement_first_receipt"),
             "wrong owned transition target");
         var evidence=state.Journal.Single(j=>j.Operation==prepared.Intent.OperationId);
         Need(evidence.Session==session&&evidence.Hash.SequenceEqual(Convert.FromHexString(prepared.Intent.RequestFingerprint)),
@@ -319,7 +346,9 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
         var ack=Member<SqlServerProcurement.OwnedFirstReceipt.Acknowledgement>(entry,"FirstReceipt");
         var proof=owned.VerifyGeneratedProof(evidence.Generated,new(prepared.Intent));
         var oldBytes=SqlServerProcurement.OwnedFirstReceipt.EncodeProof(prepared.Intent,nonce,proof);
-        Need(FixtureForRun.Next&&!next&&!undo?evidence.Generated.Length>oldBytes.Length:evidence.Generated.SequenceEqual(oldBytes),
+        var expectedLength=FixtureForRun.Next&&!next&&!third&&!undo?224:versionedNext&&!undo?248:152;
+        Need(evidence.Generated.Length==expectedLength&&(expectedLength==152?evidence.Generated.SequenceEqual(oldBytes):
+            evidence.Generated.AsSpan(0,oldBytes.Length).SequenceEqual(oldBytes)),
             "unexpected original/inverse generated-proof format");
         var reread=Wait(owned.ConfirmAsync(cs,result,ack.Cursor),"actual protected first-receipt reread");
         Need(ack.MatchesCurrent&&reread.MatchesCurrent&&proof==ack.Proof&&reread.Proof==ack.Proof&&
@@ -440,6 +469,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
     internal static int RunStale(string manifest)=>RunCore(manifest,Scenario.Stale);
     internal static int RunLegacyFirst(string manifest)=>RunCore(manifest,Scenario.LegacyFirst);
     internal static int RunLegacyRefusal(string manifest)=>RunCore(manifest,Scenario.LegacyRefusal);
+    internal static int RunThird(string manifest)=>RunCore(manifest,Scenario.ThirdPositive);
 
     private static int RunCore(string manifest,Scenario variant)
     {
@@ -447,7 +477,8 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
         Application? app=null;ProcurementWindow? window=null;var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
-            FixtureForRun=variant!=Scenario.FirstOnly?ReadNextBinding(manifest,variant):new[]{Full,Partial}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
+            FixtureForRun=variant==Scenario.ThirdPositive?ReadThirdBinding(manifest):
+                variant!=Scenario.FirstOnly?ReadNextBinding(manifest,variant):new[]{Full,Partial}.Single(f=>Path.GetFullPath(manifest)==Path.Combine(f.Root,"approved-target.json"));
             var cs=ExactConnection(manifest);
             using var lease=Wait(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default),"exact admitted runtime");
             Need(lease.Nonce==Deployment&&lease.Cursor.ProtocolEpoch==Epoch&&lease.Objects.Any(o=>o.Id==ObjectId&&!o.Archived)&&
@@ -482,15 +513,25 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                 Row(Peer) is {ProcurementId:PeerProcurement,Received:0m,Issued:0m,Stage:"paid"}&&
                 (priorLegacy is null?SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position):
                     SqlServerProcurement.CanSelectNextReceipt(Basis(),Position)&&!SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position))&&
-                Basis().NextReceiptRegistered==FixtureForRun.Next,"actual receipt owner/peer not admitted");
+                Basis().NextReceiptRegistered==FixtureForRun.Next&&Basis().ThirdReceiptRegistered==FixtureForRun.Third,
+                "actual receipt owner/peer not admitted");
             var statusBefore=Row(Position).Status;var session=Member<Guid>(pane,"_scopedBuySession");
-            var status=Named<Button>(pane,"ProcurementStatusButton");ContextMenu? opened=null;
+            var status=Named<Button>(pane,"ProcurementStatusButton");ContextMenu? opened=null;bool? initialThirdDisabled=null;
             EventManager.RegisterClassHandler(typeof(ContextMenu),ContextMenu.OpenedEvent,new RoutedEventHandler((sender,_)=>{
-                if(sender is ContextMenu menu&&ReferenceEquals(menu.PlacementTarget,status))opened=menu;
+                if(sender is ContextMenu menu&&ReferenceEquals(menu.PlacementTarget,status))
+                {
+                    opened=menu;
+                    if(FixtureForRun.Third&&Row(Position).TwoIndependentArrivals)
+                    {
+                        var receipts=menu.Items.OfType<MenuItem>().Where(m=>Equals(m.Header,ReceiptMenu)||
+                            Equals(m.Header,"Изготовлено → на склад…")).ToArray();
+                        initialThirdDisabled=receipts.Length==2&&receipts.All(m=>!m.IsEnabled);
+                    }
+                }
             }),true);
             MenuItem FirstMenu()
             {
-                opened=null;Click(status);Program.PumpUntil(()=>opened is {IsOpen:true},"actual procurement status menu");
+                opened=null;initialThirdDisabled=null;Click(status);Program.PumpUntil(()=>opened is {IsOpen:true},"actual procurement status menu");
                 return opened!.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,ReceiptMenu));
             }
             Select(Position);var item=FirstMenu();Need(item.IsEnabled,"actual stock arrival gesture unavailable");
@@ -671,7 +712,7 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                     return n;
                 }
                 var secondState=VerifyState(2,10.25m,applied);
-                var ownProof=VerifyReceipt(cs,Deployment,session,History(true)[0]!,secondState,false,next:true);
+                var ownProof=VerifyReceipt(cs,Deployment,session,History(true)[0]!,secondState,false,next:true,versionedNext:FixtureForRun.Third);
                 void VerifySecondNative(Native n,SqlServerProcurement.OwnedFirstReceipt.Acknowledgement added)
                 {
                     var b=n.Movements.Single(x=>x[0].Equals(SqlWriteValue.From(added.MovementId)));
@@ -682,6 +723,124 @@ internal static partial class RuntimeProcurementFirstReceiptChecks
                         n.Audit[^1][5].Equals(SqlWriteValue.From("in")),"exact own second native/audit absent");
                 }
                 VerifySecondNative(secondState,ownProof);
+                if(variant==Scenario.ThirdPositive)
+                {
+                    var ownerB=session;
+                    var retainedA=secondState.Movements.Single(x=>x[0].Equals(SqlWriteValue.From(proof.MovementId)));
+                    var retainedB=secondState.Movements.Single(x=>x[0].Equals(SqlWriteValue.From(ownProof.MovementId)));
+                    Need(secondState.Journal.Single(x=>x.Operation==ownProof.OperationId).Generated.Length==248&&
+                        secondState.Journal.Single(x=>x.Operation==ownProof.OperationId).Generated.AsSpan(152,8)
+                            .SequenceEqual(new byte[]{0x47,0x52,0x4e,0x33,3,0,0,0}),"B must be exact fresh GRN3, never inferred");
+                    Console.WriteLine($"OWNED_THIRD actual A and B J2 exact GRI2/GRN3, moves={proof.MovementId},{ownProof.MovementId}");
+                    nextFloor=Basis().Cursor;CloseForReopen(window,pane,Ready,"B after durable second GRN3");
+                    window=Open(nextFloor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
+                    Program.PumpUntil(Ready,"independent third C session");
+                    session=Member<Guid>(pane,"_scopedBuySession");status=Named<Button>(pane,"ProcurementStatusButton");
+                    Need(session!=ownerA&&session!=ownerB&&History(true).Count==0&&History(false).Count==0&&
+                        Row(Position).Received==10.25m&&Row(Position).TwoIndependentArrivals&&
+                        SqlServerProcurement.CanSelectThirdReceipt(Basis(),Position)&&
+                        !SqlServerProcurement.CanSelectFirstReceipt(Basis(),Position)&&!SqlServerProcurement.CanSelectNextReceipt(Basis(),Position),
+                        "C exact two-arrival candidate or independent session absent");
+                    Select(Position);
+                    Named<Expander>(pane,"MovementHistoryExpander").IsExpanded=true;
+                    var historyC=Named<DataGrid>(pane,"MovementHistoryGrid");
+                    Program.PumpUntil(()=>historyC.Items.OfType<SqlServerProcurement.MovementHistoryRow>().Count(r=>r.Id==proof.MovementId||r.Id==ownProof.MovementId)==2,
+                        "C sees both preserved native arrivals");
+                    foreach(var priorId in new[]{proof.MovementId,ownProof.MovementId})
+                    {
+                        historyC.SelectedItem=historyC.Items.OfType<SqlServerProcurement.MovementHistoryRow>().Single(r=>r.Id==priorId);
+                        Need(!Named<Button>(pane,"MovementDeleteButton").IsEnabled&&!pane.CanUseOwnHistoryToolbar(true),"C may never undo A/B");
+                    }
+                    MenuItem VerifiedThirdMenu()
+                    {
+                        var offered=FirstMenu();
+                        Need(initialThirdDisabled==true,"C must be initially disabled until exact menu-local proof");
+                        Program.PumpUntil(()=>opened is {IsOpen:true}&&offered.IsEnabled,"actual exact GRN3 pair enabled third");
+                        Need(opened!.Items.OfType<MenuItem>().Single(x=>Equals(x.Header,"Изготовлено → на склад…")).IsEnabled,
+                            "both standard receipt actions must share the same exact proof");
+                        return offered;
+                    }
+                    const string thirdDoc="QA third receipt after V3 B",thirdNote="QA own third receipt";
+                    item=VerifiedThirdMenu();
+                    try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),
+                        day,10.25m,2m,true,documentOverride:thirdDoc,noteOverride:thirdNote);}
+                    finally{opened!.IsOpen=false;}
+                    Program.PumpUntil(()=>Ready()&&!Member<bool>(pane,"_openingScopedReceipt"),"C cancelled actual third receipt");
+                    Need(SnapshotDigest(Read(cs,Deployment))==SnapshotDigest(secondState)&&History(true).Count==0&&History(false).Count==0,
+                        "C Cancel must preserve J2");
+                    item=VerifiedThirdMenu();
+                    try{FillMovement(window,()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item)),
+                        day,10.25m,2m,documentOverride:thirdDoc,noteOverride:thirdNote);}
+                    finally{opened!.IsOpen=false;}
+                    Program.PumpUntil(()=>Ready()&&History(true).Count==1&&Row(Position).Received==12.25m,"actual C third arrival readback");
+                    Native VerifyThirdState(int count,decimal received,Native previous)
+                    {
+                        var n=Read(cs,Deployment);
+                        Need(n.Graph==baseline.Graph&&n.Movements.Length==(received>10.25m?3:2)&&n.Journal.Length==count&&n.Audit.Length==count&&
+                            n.Movements.Single(x=>x[0].Equals(retainedA[0])).SequenceEqual(retainedA)&&
+                            n.Movements.Single(x=>x[0].Equals(retainedB[0])).SequenceEqual(retainedB)&&
+                            previous.Audit.Zip(n.Audit).All(p=>p.First.SequenceEqual(p.Second))&&
+                            previous.Journal.All(a=>n.Journal.Any(b=>SameJournal(a,b)))&&
+                            n.Journal.Count(x=>x.Session==ownerA)==1&&n.Journal.Count(x=>x.Session==ownerB)==1&&n.Journal.Count(x=>x.Session==session)==count-2&&
+                            Row(Position).Received==received&&Shown(Position).ReceivedValue==received&&Row(Position).Status=="part_stock"&&
+                            Row(Peer).Stage=="paid"&&Row(Peer).Received==0m&&!File.Exists(guard.ReportPath),"exact A/B native/history/peer C state mismatch");
+                        return n;
+                    }
+                    void VerifyThirdNative(Native n,SqlServerProcurement.OwnedFirstReceipt.Acknowledgement added)
+                    {
+                        var c=n.Movements.Single(x=>x[0].Equals(SqlWriteValue.From(added.MovementId)));
+                        Need(added.MovementId!=proof.MovementId&&added.MovementId!=ownProof.MovementId&&
+                            c[1].Equals(SqlWriteValue.From(Position))&&c[2].Equals(SqlWriteValue.From("in"))&&c[3].Equals(retainedA[3])&&
+                            c[4].Equals(SqlWriteValue.From(2d))&&c[5].Equals(SqlWriteValue.From(thirdDoc))&&c[6].Value is null&&
+                            c[7].Equals(SqlWriteValue.From(thirdNote))&&c[8].Value is string&&c[9].Value is DateTime&&
+                            n.Audit[^1][0].Equals(SqlWriteValue.From(added.Proof.AuditId))&&
+                            n.Audit[^1][4].Equals(SqlWriteValue.From(Position))&&n.Audit[^1][5].Equals(SqlWriteValue.From("in")),
+                            "exact own third native movement/audit mismatch");
+                    }
+                    void VerifyThirdUndo(Native n,SqlServerProcurement.OwnedFirstReceipt.Acknowledgement inverse,long movement)
+                    {
+                        Need(inverse.MovementId==movement&&n.Audit[^1][0].Equals(SqlWriteValue.From(inverse.Proof.AuditId))&&
+                            n.Audit[^1][4].Equals(SqlWriteValue.From(movement))&&n.Audit[^1][5].Equals(SqlWriteValue.From("delete")),
+                            "C inverse targeted a different physical movement");
+                    }
+                    var thirdState=VerifyThirdState(3,12.25m,secondState);
+                    var thirdProof=VerifyReceipt(cs,Deployment,session,History(true)[0]!,thirdState,false,third:true);
+                    VerifyThirdNative(thirdState,thirdProof);
+                    Console.WriteLine($"OWNED_THIRD actual C J3 move={thirdProof.MovementId}, exact own target");
+                    Select(Position);item=FirstMenu();Need(!item.IsEnabled&&!SqlServerProcurement.CanSelectThirdReceipt(Basis(),Position),"fourth arrival must remain unavailable");
+                    opened!.IsOpen=false;
+                    Named<Expander>(pane,"MovementHistoryExpander").IsExpanded=true;
+                    Program.PumpUntil(()=>historyC.Items.OfType<SqlServerProcurement.MovementHistoryRow>().Any(r=>r.Id==thirdProof.MovementId),"C actual movement history");
+                    var ownC=historyC.Items.OfType<SqlServerProcurement.MovementHistoryRow>().Single(r=>r.Id==thirdProof.MovementId);
+                    historyC.SelectedItem=ownC;var removeC=Named<Button>(pane,"MovementDeleteButton");
+                    Program.PumpUntil(()=>removeC.IsEnabled,"C own cancel enabled");
+                    RuntimeOwnedShipmentRemovalChecks.ConfirmAction(window,()=>Click(removeC),"Отмена своего прихода",
+                    $"Отменить свой приход на {ownC.Qty:0.###} {Shown(Position).Unit}?\n"+
+                    $"Позиция: {Shown(Position).EstimateName}\nДата: {ownC.Date:dd.MM.yyyy}\nОстаток и статус будут пересчитаны.");
+                    Program.PumpUntil(()=>Ready()&&History(false).Count==1&&History(true).Count==0&&Row(Position).Received==10.25m,"C actual own undo");
+                    var undoneC=VerifyThirdState(4,10.25m,thirdState);
+                    var inverseC=VerifyReceipt(cs,Deployment,session,History(false)[0]!,undoneC,true,third:true);
+                    VerifyThirdUndo(undoneC,inverseC,thirdProof.MovementId);
+                    window.Activate();Program.PumpUntil(()=>window.IsActive&&pane.CanUseOwnHistoryToolbar(false),"C host redo route");
+                    pane.UseOwnHistoryToolbar(false);
+                    Program.PumpUntil(()=>Ready()&&History(true).Count==1&&History(false).Count==0&&Row(Position).Received==12.25m,"C own redo");
+                    var redoneC=VerifyThirdState(5,12.25m,undoneC);
+                    var redoC=VerifyReceipt(cs,Deployment,session,History(true)[0]!,redoneC,false,third:true);
+                    VerifyThirdNative(redoneC,redoC);
+                    Need(redoC.MovementId!=thirdProof.MovementId,"C redo reused deleted physical ID");
+                    Program.PumpUntil(()=>window.IsActive&&pane.CanUseOwnHistoryToolbar(true),"C host final undo");
+                    pane.UseOwnHistoryToolbar(true);
+                    Program.PumpUntil(()=>Ready()&&History(false).Count==1&&Row(Position).Received==10.25m,"C final own undo");
+                    var finalC=VerifyThirdState(6,10.25m,redoneC);
+                    VerifyThirdUndo(finalC,VerifyReceipt(cs,Deployment,session,History(false)[0]!,finalC,true,third:true),redoC.MovementId);
+                    nextFloor=Basis().Cursor;CloseForReopen(window,pane,Ready,"C after final own undo");
+                    window=Open(nextFloor);pane=(ProcurementPane)Named<ContentControl>(window,"InlinePaneHost").Content;window.Show();
+                    Program.PumpUntil(Ready,"reopen exact A and B");
+                    VerifyThirdState(6,10.25m,finalC);
+                    Need(History(true).Count==0&&History(false).Count==0,"C history leaked into reopened session");
+                    Console.WriteLine("PASS P2.1 third receipt real WPF A GRI2/B GRN3/C independent, menu proof+Cancel J2, C J3/own undo J4/redo J5/final undo J6, A+B unchanged, meta.rev=0");
+                    return 0;
+                }
                 Select(Position);item=FirstMenu();Need(!item.IsEnabled&&!SqlServerProcurement.CanSelectNextReceipt(Basis(),Position),"third arrival admitted");
                 opened!.IsOpen=false;
                 Named<Expander>(pane,"MovementHistoryExpander").IsExpanded=true;
