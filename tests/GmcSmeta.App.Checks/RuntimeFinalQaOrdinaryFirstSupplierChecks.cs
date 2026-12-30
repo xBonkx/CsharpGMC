@@ -37,8 +37,36 @@ internal static class RuntimeFinalQaOrdinaryFirstSupplierChecks
     private sealed record Frame(SqlWriteFeedCursor Cursor,Dictionary<string,(long Count,string Digest)> Native,
         Dictionary<long,Procurement?> Selected,IReadOnlyList<SqlSupplierChoice> Directory,long Journal,long Audit,long AuditTail,long DocProcurements);
 
-    // All 39 non-meta original table images use existing SQL raw JSON/hash
-    // pattern under one owned Snapshot. Only selected procurement and the
+    // Exact fixture roster, not executable SQL from database metadata. Use
+    // the same native JSON/hash proof as independent postflight; supply each
+    // fully visible SELECT to the existing strict guard (no server-side EXEC).
+    private static readonly string[] NativeTables=[
+        "access_lists","act_lines","acts","agreement_files","agreement_migration_links","agreements","attachments","cars",
+        "catalog_items","change_log","companies","contracts","gmc_letter_files","gmc_letter_history","gmc_letter_releases",
+        "gmc_letter_sending","gmc_letters","gmc_metal_lots","gmc_metal_materials","gmc_metal_movements","gmc_metal_opening",
+        "gmc_metal_register","gmc_metal_register_history","metal_entries","movements","objects","people","positions","presence",
+        "price_history","procurement","shipment_lines","shipments","smr_costs","spec_revisions","suppliers","systems","tags","trash"];
+    private static string NativeKey(string table)=>table switch
+    {
+        "agreement_migration_links"=>"[document_id]",
+        "gmc_letter_sending"=>"[letter_id]",
+        _=>"[id]"
+    };
+    private static string NativeTableRead(string table)
+    {
+        Need(NativeTables.Contains(table,StringComparer.Ordinal),"unexpected fixture image table");
+        string where=table switch
+        {
+            "procurement"=>" WHERE position_id NOT IN(71138,71139)",
+            "change_log"=>" WHERE id<=117193",
+            _=>""
+        };
+        string from=" FROM dbo.["+table+"]"+where;
+        return $"SELECT N'{table}',(SELECT COUNT_BIG(*){from}),CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT *{from} ORDER BY {NativeKey(table)} FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2);";
+    }
+
+    // All 39 images, exact owner/roots/directory and journal remain under
+    // one owned Snapshot, every stage. Only selected procurement and the
     // positively append-only audit tail are separately checked below.
     private static Frame Native(string cs,string nonce,Guid epoch)
     {
@@ -55,18 +83,10 @@ internal static class RuntimeFinalQaOrdinaryFirstSupplierChecks
               AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=30072)
               AND (SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=30072)=47
               AND (SELECT COUNT(*) FROM dbo.positions p WHERE id IN(71138,71139,71140) AND system_id=42953 AND parent_id IS NULL AND stage_src IS NULL AND out_of_kp=0 AND area_manual IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id))=3 THEN 1 ELSE 0 END);
-            DECLARE @img TABLE(name sysname PRIMARY KEY,[rows] bigint,digest varchar(64));
-            DECLARE @name sysname,@order nvarchar(max),@table nvarchar(300),@stmt nvarchar(max),@filter nvarchar(120),@n bigint,@h varchar(64);
-            DECLARE images CURSOR LOCAL FAST_FORWARD FOR SELECT t.name,STRING_AGG(CONVERT(nvarchar(max),QUOTENAME(c.name)),N',') WITHIN GROUP (ORDER BY k.key_ordinal)
-            FROM sys.tables t JOIN sys.indexes i ON i.object_id=t.object_id AND i.is_primary_key=1 JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal>0 JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+            SELECT t.name,STRING_AGG(CONVERT(nvarchar(max),QUOTENAME(c.name)),N',') WITHIN GROUP (ORDER BY k.key_ordinal)
+            FROM sys.tables t LEFT JOIN sys.indexes i ON i.object_id=t.object_id AND i.is_primary_key=1 LEFT JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal>0 LEFT JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
             WHERE t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' AND t.name NOT IN(N'meta',N'gmc_write_protocol',N'gmc_write_guard_manifest',N'gmc_write_adapters',N'gmc_write_operations',N'gmc_write_runtime') GROUP BY t.name ORDER BY t.name;
-            OPEN images; FETCH NEXT FROM images INTO @name,@order;
-            WHILE @@FETCH_STATUS=0 BEGIN
-             SET @table=N'dbo.'+QUOTENAME(@name); SET @filter=CASE @name WHEN N'procurement' THEN N' WHERE position_id NOT IN(71138,71139)' WHEN N'change_log' THEN N' WHERE id<=117193' ELSE N'' END;
-             SET @stmt=N'SELECT @n=COUNT_BIG(*) FROM '+@table+@filter+N'; SELECT @h=CONVERT(varchar(64),HASHBYTES(''SHA2_256'',COALESCE((SELECT * FROM '+@table+@filter+N' ORDER BY '+@order+N' FOR JSON PATH,INCLUDE_NULL_VALUES),N''[]'')),2);';
-             EXEC sp_executesql @stmt,N'@n bigint OUTPUT,@h varchar(64) OUTPUT',@n OUTPUT,@h OUTPUT;
-             INSERT @img VALUES(@name,@n,@h);FETCH NEXT FROM images INTO @name,@order;
-            END; CLOSE images; DEALLOCATE images; SELECT name,[rows],digest FROM @img ORDER BY name;
+            """+string.Join("\n",NativeTables.Select(NativeTableRead))+"""
             SELECT p.id,p.name,p.unit,p.qty,p.price,p.purchase_price,pr.id,pr.supplier_id,pr.source,pr.stage,pr.cost_price,pr.order_ref,pr.invoice_ref,pr.paid_date,pr.due_date,pr.responsible,pr.replacement,pr.direct_to_site,pr.note,pr.buy_name,pr.updated_at,pr.updated_by
             FROM dbo.positions p LEFT JOIN dbo.procurement pr ON pr.position_id=p.id WHERE p.id IN(71138,71139,71140) ORDER BY p.id;
             SELECT (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),(SELECT COUNT_BIG(*) FROM dbo.change_log),
@@ -78,8 +98,16 @@ internal static class RuntimeFinalQaOrdinaryFirstSupplierChecks
         using(var rd=cmd.ExecuteReader())
         {
             Need(rd.Read()&&rd.GetBoolean(0)&&!rd.Read()&&rd.NextResult(),"exact natural document/physical roots unavailable");
-            while(rd.Read())images.Add(rd.GetString(0),(rd.GetInt64(1),rd.GetString(2)));
-            Need(images.Count==39&&images["positions"].Count==20983&&images["procurement"].Count==3665&&images["suppliers"].Count==58&&images["change_log"].Count==27657&&rd.NextResult(),"original table image set/count differs");
+            var keys=new Dictionary<string,string>(StringComparer.Ordinal);
+            while(rd.Read()){Need(!rd.IsDBNull(1),"original native table has no PK");keys.Add(rd.GetString(0),rd.GetString(1));}
+            Need(keys.Count==39&&NativeTables.Length==39&&NativeTables.All(t=>keys.TryGetValue(t,out var key)&&key==NativeKey(t))&&rd.NextResult(),"exact original native table/PK roster differs");
+            foreach(string table in NativeTables)
+            {
+                Need(rd.Read()&&rd.GetString(0)==table,"missing original native image");
+                images.Add(table,(rd.GetInt64(1),rd.GetString(2)));
+                Need(!rd.Read()&&rd.NextResult(),"extra original native image or missing result");
+            }
+            Need(images.Count==39&&images["positions"].Count==20983&&images["procurement"].Count==3665&&images["suppliers"].Count==58&&images["change_log"].Count==27657,"original table image set/count differs");
             string[] nameHashes=["49E1F76CB467965D67CD4B33C3B72B6B1DDD68E5C9E8569E01449BFEA2D02B01","6D4BDB2404E4964F2AF0DDDDD75ACE66FBF8E408207ACC6883A2B58B8408CE94","F4346171DE58930D83EF8E2BB2CCED9D826EA52E396848EB92F0C04CB23D8815"];
             double[] prices=[1d,1d,326d],plans=[1d,116688d,125d];
             for(int i=0;i<Controls.Length;i++)
