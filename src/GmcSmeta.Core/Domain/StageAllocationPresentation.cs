@@ -49,8 +49,22 @@ public static class StageAllocationPresentation
     {
         if (stageIndex < 0 || stageIndex >= current.Count)
             throw new ArgumentOutOfRangeException(nameof(stageIndex));
-        return requested - (full - current.Where((_, index) => index != stageIndex).Sum())
-            > Epsilon;
+        // The inline stage snapshot uses decimal[]. Preserve the original
+        // ordered enumeration for other implementations of IReadOnlyList.
+        decimal others;
+        if (current is decimal[] values)
+        {
+            others = 0m;
+            for (var index = 0; index < values.Length; index++)
+                if (index != stageIndex) others += values[index];
+        }
+        else
+            others = EnumeratedOtherStages(current, stageIndex);
+        return requested - (full - others) > Epsilon;
+
+        // Keep the captured LINQ predicate out of the array fast path.
+        static decimal EnumeratedOtherStages(IReadOnlyList<decimal> stages, int selected) =>
+            stages.Where((_, index) => index != selected).Sum();
     }
 
     /// <summary>Format one row once; final cell is the automatic remainder.</summary>
