@@ -34,8 +34,10 @@ public static partial class SqlServerShipments
                 recorded.ContractId!=line.ContractId || row.Candidate.ContractId!=line.ContractId ||
                 row.Candidate.SystemId!=line.SystemId || row.Candidate.IsSub ||
                 string.IsNullOrEmpty(row.Candidate.Name) || EstimateStatistics.IsWorkName(row.Candidate.Name) ||
-                recorded.Issued!=0m || row.Candidate.Issued!=0m)
+                recorded.Qty<=0m)
                 throw new SqlWriteDependencyException(DraftFixMismatch);
+            if(recorded.Issued!=0m || row.Candidate.Issued!=0m)
+                throw new SqlWriteDependencyException("В S-01 проведение пока доступно только без предыдущей выдачи позиции.");
             var native=BitConverter.Int64BitsToDouble(line.QtyBits);
             if(!double.IsFinite(native) || native<=0 || native>1_000_000_000d)
                 throw new SqlWriteDependencyException(DraftFixMismatch);
@@ -45,10 +47,11 @@ public static partial class SqlServerShipments
             // the existing fixed-header writer needs precisely equal line/move bits.
             if(quantity<=Eps || !ShipmentQuantityPolicy.IsValidEdit(quantity) ||
                 BitConverter.DoubleToInt64Bits((double)quantity)!=line.QtyBits ||
-                recorded.Qty!=quantity || row.Candidate.Received<=0m ||
-                quantity>ShipmentQuantityPolicy.FromAvailableStock(row.Candidate.Received,
-                    ShipmentQuantityPolicy.Remaining(row.Candidate.Qty,row.Candidate.Issued)))
+                recorded.Qty!=quantity)
                 throw new SqlWriteDependencyException(DraftFixMismatch);
+            if(row.Candidate.Received<=0m || quantity>ShipmentQuantityPolicy.FromAvailableStock(row.Candidate.Received,
+                ShipmentQuantityPolicy.Remaining(row.Candidate.Qty,row.Candidate.Issued)))
+                throw new SqlWriteDependencyException("Выдача сверх складского или сметного остатка пока не допущена в S-01.");
             selected.Add(new(line,row.Candidate,quantity));
         }
         return selected.ToArray();
@@ -126,7 +129,6 @@ public static partial class SqlServerShipments
         if(objectId<=0 || displayed.IsPartial)throw new SqlWriteDependencyException(DraftFixMismatch);
         var originals=CaptureDisplayedShipmentLines(shipment,displayedLines);
         var selected=SelectOwnedDraftFixLines(shipment,originals,evidence);
-        var positions=selected.Select(row=>row.Line.PositionId).ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
@@ -136,22 +138,52 @@ public static partial class SqlServerShipments
                 ReadActiveObjectName(conn,tx,objectId,locked:false)!=objectName ||
                 ShipmentsOf(conn,objectId,shipment.Id,ct,tx).SingleOrDefault()!=shipment)
                 throw new SqlWriteDependencyException(DraftFixMismatch);
-            RequireDraftFixNativeShape(conn,tx);
-            var indexes=RequireDraftFixIndexes(conn,tx,ct);
-            var before=ReadWholeOwnedDraft(conn,tx,shipment.Id,objectId,originals,
-                OwnedDraftRemovalSql(indexes.Common.Draft,hold:false));
-            RequireDraftFixOwners(conn,tx,objectId,positions,indexes,hold:false,ct);
-            if(!IssuableRows(conn,objectId,positions,ct,tx).OrderBy(row=>row.PositionId)
-                .SequenceEqual(selected.Select(row=>row.Candidate)))
-                throw new SqlWriteDependencyException(DraftFixMismatch);
-            var available=ReadIssuableEvidence(conn,tx,objectId,positions,includeQuantities:true);
-            if(selected.Any(row=>!available.TryGetValue(row.Line.PositionId,out var item) || item.Issued!=0m ||
-                ShipmentQuantityPolicy.ExceedsRemaining(ShipmentQuantityPolicy.Remaining(item.Qty,item.Issued),row.Quantity)))
-                throw new SqlWriteDependencyException(DraftFixMismatch);
-            var stock=ReadDraftAdditionNativeWitness(conn,tx,objectId,positions,indexes.Common.PositionMovements,
-                hold:false,ct,fullLedger:true);
-            return new OwnedDraftFixPlan(objectId,shipment,selected,before,stock,checkpoint.Cursor);
+            return CaptureOwnedDraftFixPlan(conn,tx,ct,objectId,checkpoint.Cursor,shipment,originals,selected,objectName);
         },token);
+    }
+
+    private static OwnedDraftFixPlan CaptureOwnedDraftFixPlan(SqlConnection conn,SqlTransaction tx,CancellationToken ct,
+        long objectId,SqlWriteFeedCursor cursor,ShipmentInfo shipment,IReadOnlyList<ShipmentLineSnapshot> originals,
+        IReadOnlyList<DraftFixLine> selected,string objectName)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(cursor.IsPartial || !SqlShipmentFixAdmission.Enabled(conn,tx) ||
+            !SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx) ||
+            ReadActiveObjectName(conn,tx,objectId,locked:false)!=objectName)
+            throw new SqlWriteDependencyException(DraftFixMismatch);
+        RequireDraftFixNativeShape(conn,tx);
+        var indexes=RequireDraftFixIndexes(conn,tx,ct);
+        var positions=selected.Select(row=>row.Line.PositionId).ToArray();
+        var before=ReadWholeOwnedDraft(conn,tx,shipment.Id,objectId,originals,
+            OwnedDraftRemovalSql(indexes.Common.Draft,hold:false));
+        RequireDraftFixOwners(conn,tx,objectId,positions,indexes,hold:false,ct);
+        // Revalidate the exact addressed displayed stock against the existing
+        // authoritative SQL projection, then bind the complete native ledger.
+        // No new stock arithmetic or object-wide recomputation is introduced.
+        if(!IssuableRows(conn,objectId,positions,ct,tx).OrderBy(row=>row.PositionId)
+            .SequenceEqual(selected.Select(row=>row.Candidate)))
+            throw new SqlWriteDependencyException(DraftFixMismatch);
+        var available=ReadIssuableEvidence(conn,tx,objectId,positions,includeQuantities:true);
+        if(selected.Any(row=>!available.TryGetValue(row.Line.PositionId,out var item) || item.Issued!=0m ||
+            ShipmentQuantityPolicy.ExceedsRemaining(ShipmentQuantityPolicy.Remaining(item.Qty,item.Issued),row.Quantity)))
+            throw new SqlWriteDependencyException(DraftFixMismatch);
+        var stock=ReadDraftAdditionNativeWitness(conn,tx,objectId,positions,indexes.Common.PositionMovements,
+            hold:false,ct,fullLedger:true);
+        return new OwnedDraftFixPlan(objectId,shipment,selected,before,stock,cursor);
+    }
+
+    internal sealed record DraftFixOffer(OwnedDraftFixPlan Plan,string ObjectName);
+    // Called only for a bounded selected draft from the existing shipment
+    // worker's own Snapshot. The UI can keep this exact ready plan; the
+    // writer revalidates it under its native ranges after a real confirmation.
+    internal static DraftFixOffer ReadOwnedDraftFixOffer(SqlConnection conn,SqlTransaction tx,CancellationToken token,
+        long objectId,SqlWriteFeedCursor cursor,ShipmentInfo shipment,IReadOnlyList<SqlServerShipmentPrintData.NativeLine> lines,
+        IReadOnlyList<RowWriteEvidence> evidence)
+    {
+        var originals=CaptureDisplayedShipmentLines(shipment,lines);
+        var selected=SelectOwnedDraftFixLines(shipment,originals,evidence);
+        var name=ReadActiveObjectName(conn,tx,objectId,locked:false)??throw new SqlWriteDependencyException(DraftFixMismatch);
+        return new(CaptureOwnedDraftFixPlan(conn,tx,token,objectId,cursor,shipment,originals,selected,name),name);
     }
 
     internal sealed record FixAuditNative(long Id,DateTime Time,string Actor,string Action,long ShipmentId,long ObjectId,string Details);

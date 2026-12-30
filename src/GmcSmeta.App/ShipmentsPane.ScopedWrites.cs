@@ -106,6 +106,7 @@ public partial class ShipmentsPane
     private void RefreshScopedDraftAddButton()
     {
         if(_scopedNonce is null)return;
+        RefreshScopedFixButton();
         AddRowsButton.IsEnabled=StockRowsButton.IsEnabled=false;
         if(!CanStartScopedWrite || !ReadAdmissionCurrent || Current is not { } current || _objectSnapshot is not { } obj)return;
         if(GridSelectionScope.HasSelection(LinesGrid))
@@ -133,7 +134,7 @@ public partial class ShipmentsPane
         DeleteShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind) &&
             !current.Fixed;
         // Draft additions are admitted only after the current native snapshot
-        // and exact row scope are published. Fix remains disabled.
+        // and exact row scope are published. Fix is separately admitted after its native proof.
         AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;
         RemoveRowsButton.IsEnabled = ScopedCanRemoveDraftRows(current, obj);
         QtyColumn.IsReadOnly = !ScopedCanEditDraftQuantity(current,obj) || !_rows.Any(row=>row.CanEditDraftQuantity);
@@ -485,6 +486,8 @@ public partial class ShipmentsPane
     {
         var result = pending.Result ?? throw new InvalidOperationException("Нет квитанции записи ведомости.");
         var adapter = pending.Command.Adapter;
+        if(SqlShipmentFixAdmission.IsKind(pending.Command.Intent.Kind))
+            return VerifyScopedFixReadback(pending,snapshot);
         if (adapter is SqlServerShipments.OwnedShipmentCreate create)
             return create.MatchesReadback(snapshot.Object.Shipments, _scopedShipmentSession, result);
         if (adapter is SqlServerShipments.OwnedShipmentDelete delete)

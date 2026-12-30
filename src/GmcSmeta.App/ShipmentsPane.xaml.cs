@@ -179,6 +179,7 @@ public partial class ShipmentsPane : UserControl
         if (_scopedNonce is not null)
         {
             AddRowsButton.IsEnabled=false;
+            FixedCheck.IsEnabled=false;
             AddRowsButton.ToolTip="Добавить выделенные или все отфильтрованные позиции, отсутствующие в черновике (до 64): со склада или остаток, если склада нет.";
             LinesGrid.SelectedCellsChanged += (_,_)=>RefreshScopedDraftAddButton();
             NumberBox.TextChanged += (_,_)=>RefreshScopedDraftAddButton();
@@ -267,6 +268,7 @@ public partial class ShipmentsPane : UserControl
         _rows.Clear();
         if (!CurrentBind()) return;
         _shipmentRowIndex = null;
+        _publishedScopedFix=null;
         FixedCheck.IsChecked = false;
         FixedCheck.IsEnabled = RecipientBox.IsEnabled = IssuedByBox.IsEnabled = false;
         AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = DeleteShipmentButton.IsEnabled = false;
@@ -708,9 +710,11 @@ public partial class ShipmentsPane : UserControl
         if (_building || Current is not { } current) return;
         if (_scopedNonce is not null)
         {
+            var requestedFix=FixedCheck.IsChecked==true;
             _building = true;
             try { FixedCheck.IsChecked = current.Fixed; }
             finally { _building = false; }
+            if(requestedFix!=current.Fixed) await SetScopedFixedAsync(current,requestedFix);
             return;
         }
         var fix = FixedCheck.IsChecked == true;

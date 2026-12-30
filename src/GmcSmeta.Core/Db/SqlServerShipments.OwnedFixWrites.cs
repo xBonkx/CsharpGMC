@@ -321,9 +321,9 @@ public static partial class SqlServerShipments
 
         private (ShipmentRemovalWitness Expected,FixGeneratedProof Proof,byte[] Payload,ShipmentRemovalWitness Current) ReadOwnUnfix(
             SqlConnection conn,SqlTransaction tx,DraftFixIndexes indexes,bool hold,SqlWriteIntent source,string nonce,
-            SqlWriteExecutionResult result,string actor,string objectName,CancellationToken token=default)
+            SqlWriteExecutionResult result,string actor,string objectName,CancellationToken token=default,byte[]? knownProtectedPayload=null)
         {
-            var payload=ReadProtected(conn,tx,source,nonce,token);
+            var payload=knownProtectedPayload??ReadProtected(conn,tx,source,nonce,token);
             var stored=DecodeProof(payload,source,nonce,Count);
             var fixedState=ReadFixedState(conn,tx,indexes,hold,objectName);
             if(fixedState.Graph.Header[2].Value is not DateTime fixedAt)throw new SqlWriteDependencyException(DraftFixMismatch);
@@ -408,27 +408,33 @@ public static partial class SqlServerShipments
                 new SqlWriteReceipt(intent,receipt.Changes){GeneratedIdentity=payload.ToArray()},result.AlreadyRecorded);
         }
 
+        internal Acknowledgement ReadFixAcknowledgement(SqlConnection conn,SqlTransaction tx,string nonce,SqlWriteIntent intent,
+            SqlWriteExecutionResult result,SqlWriteFeedCursor cursor,string actor,string objectName,CancellationToken ct)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(cursor.IsPartial || cursor.ProtocolEpoch!=intent.ProtocolEpoch)throw new SqlWriteDependencyException(DraftFixMismatch);
+            var payload=ReadProtected(conn,tx,intent,nonce,ct);
+            var hydrated=BindConfirmed(intent,intent.ClientSessionId,result,payload);
+            _=DecodeProof(payload,intent,nonce,Count);
+            var matches=false;
+            try
+            {
+                RequirePair(conn,tx);
+                var current=ReadOwnUnfix(conn,tx,RequireDraftFixIndexes(conn,tx,ct),false,intent,nonce,hydrated,
+                    actor,objectName,ct,knownProtectedPayload:payload);
+                matches=current.Payload.AsSpan().SequenceEqual(payload);
+            }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or DBConcurrencyException){}
+            return new Acknowledgement(hydrated,cursor,matches);
+        }
+
         internal Task<Acknowledgement> ConfirmFixAsync(string connection,string nonce,SqlWriteIntent intent,
             SqlWriteExecutionResult result,SqlWriteFeedCursor observed,string actor,string objectName,CancellationToken token)
         {
             _=SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId,intent,result);
             return SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
-            {
-                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed);
-                if(cursor.IsPartial || cursor.ProtocolEpoch!=intent.ProtocolEpoch)throw new SqlWriteDependencyException(DraftFixMismatch);
-                var payload=ReadProtected(conn,tx,intent,nonce,ct);
-                var hydrated=BindConfirmed(intent,intent.ClientSessionId,result,payload);
-                _=DecodeProof(payload,intent,nonce,Count);
-                var matches=false;
-                try
-                {
-                    RequirePair(conn,tx);
-                    var current=ReadOwnUnfix(conn,tx,RequireDraftFixIndexes(conn,tx,ct),false,intent,nonce,hydrated,actor,objectName,ct);
-                    matches=current.Payload.AsSpan().SequenceEqual(payload);
-                }
-                catch(Exception ex) when(ex is SqlWriteDependencyException or DBConcurrencyException){}
-                return new Acknowledgement(hydrated,cursor,matches);
-            },token);
+                ReadFixAcknowledgement(conn,tx,nonce,intent,result,
+                    SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed),actor,objectName,ct),token);
         }
 
         internal Task<OwnedShipmentUnfix> PrepareUnfixAsync(string connection,string nonce,SqlWriteIntent source,
@@ -446,35 +452,41 @@ public static partial class SqlServerShipments
             },token);
         }
 
+        internal Acknowledgement ReadUnfixAcknowledgement(SqlConnection conn,SqlTransaction tx,string nonce,SqlWriteIntent intent,
+            SqlWriteExecutionResult result,SqlWriteIntent source,FixGeneratedProof sourceProof,byte[] prior,
+            SqlWriteFeedCursor cursor,string actor,string objectName,CancellationToken ct)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(cursor.IsPartial || cursor.ProtocolEpoch!=intent.ProtocolEpoch)throw new SqlWriteDependencyException(DraftFixMismatch);
+            var payload=ReadProtected(conn,tx,intent,nonce,ct);
+            var hydrated=BindConfirmed(intent,intent.ClientSessionId,result,payload);
+            var proof=DecodeProof(payload,intent,nonce,Count);
+            if(!proof.MovementIds.SequenceEqual(sourceProof.MovementIds) ||
+                !ReadProtected(conn,tx,source,nonce,ct).AsSpan().SequenceEqual(prior))
+                throw new InvalidDataException(DraftFixMismatch);
+            var matches=false;
+            try
+            {
+                RequirePair(conn,tx);
+                var expected=FreezeFixedHeaderWitness(before);
+                expected.Header[3]=SqlWriteValue.From("");
+                expected=expected with{RemovedMovementIds=sourceProof.MovementIds.Order().ToArray()};
+                var audit=ReadAudit(conn,tx,proof.AuditId,actor,objectName,fix:false,hold:false);
+                var terminal=RequireUnfixTerminal(conn,tx,RequireDraftFixIndexes(conn,tx,ct),false,
+                    expected,sourceProof,audit,actor,objectName);
+                matches=terminal.NativeDigest==proof.NativeDigest&&terminal.AuditId==proof.AuditId;
+            }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or DBConcurrencyException){}
+            return new Acknowledgement(hydrated,cursor,matches);
+        }
+
         internal Task<Acknowledgement> ConfirmUnfixAsync(string connection,string nonce,SqlWriteIntent intent,SqlWriteExecutionResult result,
             SqlWriteIntent source,FixGeneratedProof sourceProof,byte[] prior,SqlWriteFeedCursor observed,string actor,string objectName,CancellationToken token)
         {
             _=SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId,intent,result);
             return SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
-            {
-                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed);
-                if(cursor.IsPartial || cursor.ProtocolEpoch!=intent.ProtocolEpoch)throw new SqlWriteDependencyException(DraftFixMismatch);
-                var payload=ReadProtected(conn,tx,intent,nonce,ct);
-                var hydrated=BindConfirmed(intent,intent.ClientSessionId,result,payload);
-                var proof=DecodeProof(payload,intent,nonce,Count);
-                if(!proof.MovementIds.SequenceEqual(sourceProof.MovementIds) ||
-                    !ReadProtected(conn,tx,source,nonce,ct).AsSpan().SequenceEqual(prior))
-                    throw new InvalidDataException(DraftFixMismatch);
-                var matches=false;
-                try
-                {
-                    RequirePair(conn,tx);
-                    var expected=FreezeFixedHeaderWitness(before);
-                    expected.Header[3]=SqlWriteValue.From("");
-                    expected=expected with{RemovedMovementIds=sourceProof.MovementIds.Order().ToArray()};
-                    var audit=ReadAudit(conn,tx,proof.AuditId,actor,objectName,fix:false,hold:false);
-                    var terminal=RequireUnfixTerminal(conn,tx,RequireDraftFixIndexes(conn,tx,ct),false,
-                        expected,sourceProof,audit,actor,objectName);
-                    matches=terminal.NativeDigest==proof.NativeDigest&&terminal.AuditId==proof.AuditId;
-                }
-                catch(Exception ex) when(ex is SqlWriteDependencyException or DBConcurrencyException){}
-                return new Acknowledgement(hydrated,cursor,matches);
-            },token);
+                ReadUnfixAcknowledgement(conn,tx,nonce,intent,result,source,sourceProof,prior,
+                    SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed),actor,objectName,ct),token);
         }
     }
 
@@ -514,6 +526,25 @@ public static partial class SqlServerShipments
         internal int ProofCount=>plan.Count;
         internal Task<OwnedDraftFixPlan.Acknowledgement> ConfirmAsync(string connection,SqlWriteExecutionResult result,
             SqlWriteFeedCursor observed,CancellationToken token=default)=>plan.ConfirmFixAsync(connection,FixtureNonce,Intent,result,observed,actor,objectName,token);
+        internal OwnedDraftFixPlan.Acknowledgement ReadAcknowledgement(SqlConnection conn,SqlTransaction tx,
+            SqlWriteExecutionResult result,SqlWriteFeedCursor cursor,CancellationToken ct)
+            =>plan.ReadFixAcknowledgement(conn,tx,FixtureNonce,Intent,result,cursor,actor,objectName,ct);
+
+        // Only the current published exact native acknowledgement can seed an
+        // explicit own inverse. The inverse repeats the same source-slot and
+        // native proof in its locked transaction; no separate write or retry.
+        internal OwnedShipmentUnfix CreateUnfixFromAcknowledgement(OwnedDraftFixPlan.Acknowledgement ack,
+            SqlWriteFeedCursor displayed,Guid operation,Guid session)
+        {
+            if(!ack.MatchesCurrent || !displayed.IsCompletedContinuationOf(ack.Cursor) ||
+                displayed.ProtocolEpoch!=Intent.ProtocolEpoch || session!=Intent.ClientSessionId)
+                throw new SqlWriteDependencyException(DraftFixMismatch);
+            var confirmed=SqlWriteReceipt.RequireConfirmed(session,Intent,ack.Result);
+            var payload=confirmed.GeneratedIdentity??throw new InvalidDataException(DraftFixMismatch);
+            var proof=OwnedDraftFixPlan.DecodeProof(payload,Intent,FixtureNonce,plan.Count);
+            return new OwnedShipmentUnfix(plan,FixtureNonce,Intent,ack.Result,proof,payload,displayed,operation,actor,objectName);
+        }
+
         internal Task<OwnedShipmentUnfix> PrepareUnfixAsync(string connection,SqlWriteExecutionResult confirmed,
             SqlWriteFeedCursor displayed,Guid operation,CancellationToken token=default)
             =>plan.PrepareUnfixAsync(connection,FixtureNonce,Intent,confirmed,displayed,operation,actor,objectName,token);
@@ -554,5 +585,8 @@ public static partial class SqlServerShipments
         internal Task<OwnedDraftFixPlan.Acknowledgement> ConfirmAsync(string connection,SqlWriteExecutionResult result,
             SqlWriteFeedCursor cursor,CancellationToken token=default)
             =>plan.ConfirmUnfixAsync(connection,FixtureNonce,Intent,result,source,proof,prior,cursor,actor,objectName,token);
+        internal OwnedDraftFixPlan.Acknowledgement ReadAcknowledgement(SqlConnection conn,SqlTransaction tx,
+            SqlWriteExecutionResult result,SqlWriteFeedCursor cursor,CancellationToken ct)
+            =>plan.ReadUnfixAcknowledgement(conn,tx,FixtureNonce,Intent,result,source,proof,prior,cursor,actor,objectName,ct);
     }
 }

@@ -122,6 +122,7 @@ public partial class ShipmentsPane
         finally
         {
             if (ReferenceEquals(_scopedShipmentPoll, cancellation)) _scopedShipmentPoll = null;
+            RefreshScopedFixButton();
             // A hide/show during synchronous binding can encounter _building
             // on return. Retry once that bind has unwound; the SQL gate still
             // serializes the readers, even if cancellation was only cooperative.
@@ -164,6 +165,7 @@ public partial class ShipmentsPane
         List<ShipmentPreviewRow> Rows, int LineCount, ShipmentSummaryCounts Counts, bool ReusePublished = false)
     {
         public IReadOnlyList<SqlServerShipmentPrintData.NativeLine>? PrintLines { get; init; }
+        public ScopedFixState? FixState { get; init; }
     }
 
     // Only plain data leaves the worker. No WPF objects or control state is
@@ -218,6 +220,9 @@ public partial class ShipmentsPane
     {
         if (displayed is not { IsPartial: false })
             throw new SqlWriteDependencyException("Нет полного исходного снимка выдачи S-01.");
+        var fixPending=_pendingScopedShipment is {Result:not null} pending&&
+            SqlShipmentFixAdmission.IsKind(pending.Command.Intent.Kind)?pending:null;
+        var fixHistory=new Dictionary<long,OwnScopedFix>(_ownScopedFixes);
         await _scopedShipmentReadGate.WaitAsync(token);
         try
         {
@@ -225,13 +230,14 @@ public partial class ShipmentsPane
             // newer observation only constrains the next snapshot.
             var floor = _scopedLiveCursor is null ? displayed :
                 SqlFeedSnapshot.RequireRecoveryBasis(displayed, RequireShipmentLiveCursor());
-            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, floor, cached, allowUnchanged, token), token);
+            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, floor, cached, allowUnchanged, token,fixPending,fixHistory), token);
         }
         finally { _scopedShipmentReadGate.Release(); }
     }
 
     private ShipmentSnapshot ReadScopedSnapshot(string nonce, long requestedId, SqlWriteFeedCursor? displayed,
-        ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
+        ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token,ScopedShipmentPending? fixPending,
+        IReadOnlyDictionary<long,OwnScopedFix> fixHistory)
     {
         var data = SqlFeedSnapshot.RunOwnedSchema32OnWorker(_connectionString, nonce, (conn, tx, ct) =>
         {
@@ -265,13 +271,14 @@ public partial class ShipmentsPane
                     printEvidence: printLines);
             var quantityRows=!unchanged && current is {Fixed:false} && obj.DraftQuantityRangesReady
                 ? SqlServerShipments.ReadOwnedDraftQuantityCandidates(conn,tx,_objectId,current,ct) : null;
+            var fixState=unchanged?null:ReadScopedFixState(conn,tx,ct,_objectId,obj,current,lines,printLines,fixPending,fixHistory);
             if (DateTime.Today != day)
                 throw new InvalidOperationException("Дата изменилась во время загрузки ведомости.");
-            return (Object: obj, Current: current, Lines: lines, PrintLines: printLines?.AsReadOnly(), QuantityRows:quantityRows);
+            return (Object: obj, Current: current, Lines: lines, PrintLines: printLines?.AsReadOnly(), QuantityRows:quantityRows,FixState:fixState);
         }, token);
         return data.Lines is null
             ? new ShipmentSnapshot(data.Object, requestedId, [], 0, default, ReusePublished: true)
-            : BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token, data.QuantityRows) with { PrintLines = data.PrintLines };
+            : BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token, data.QuantityRows) with { PrintLines = data.PrintLines,FixState=data.FixState };
     }
 
     private static ShipmentSnapshot BuildShipmentSnapshot(ObjectSnapshot obj,
@@ -631,7 +638,11 @@ public partial class ShipmentsPane
         if (!CurrentBind()) return false;
         _objectSnapshot = snapshot.Object;
         if (_scopedNonce is not null) RefreshScopedShipmentPermissions();
-        if (!snapshot.ReusePublished) _scopedPublishedPrintLines = snapshot.PrintLines;
+        if (!snapshot.ReusePublished)
+        {
+            _scopedPublishedPrintLines = snapshot.PrintLines;
+            _publishedScopedFix=snapshot.FixState;
+        }
         if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;
         _revision = snapshot.Object.Revision;
         _shipmentSnapshotMayReuse = true;

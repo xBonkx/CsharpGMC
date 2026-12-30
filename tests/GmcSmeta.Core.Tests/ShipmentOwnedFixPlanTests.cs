@@ -175,7 +175,10 @@ public sealed class ShipmentOwnedFixPlanTests
         var receipt=new SqlWriteReceipt(fix.Intent,fix.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
             {GeneratedIdentity=bytes};
         var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
-        var undo=new Shipment.OwnedShipmentUnfix(plan,Nonce,fix.Intent,confirmed,proof,bytes,Cursor,Guid.NewGuid(),"actor","Object");
+        var ack=new Shipment.OwnedDraftFixPlan.Acknowledgement(confirmed,Cursor,true);
+        var undo=fix.CreateUnfixFromAcknowledgement(ack,Cursor,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>fix.CreateUnfixFromAcknowledgement(ack with{MatchesCurrent=false},Cursor,Guid.NewGuid(),session));
+        Assert.Throws<SqlWriteDependencyException>(()=>fix.CreateUnfixFromAcknowledgement(ack,Cursor,Guid.NewGuid(),Guid.NewGuid()));
         Assert.True(Shipment.HasExactFixIntentShape(undo.Intent,true));
         Assert.Equal(session,undo.Intent.ClientSessionId);
         Assert.Equal(fix.Intent.OperationId,undo.Intent.Expectations.Single(x=>x.Target.Field=="source_fix_operation").Expected.Value);
