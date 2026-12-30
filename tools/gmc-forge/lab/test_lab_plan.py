@@ -21,6 +21,24 @@ def digest(path):
 
 
 class LabPlanTests(unittest.TestCase):
+    def test_consumed_h_any_identity_pin_never_replay(self):
+        keys = ("database", "databaseGuid", "deploymentId", "epoch")
+        original = dict(self.data["identity"])
+        # Each component independently denies replay; also deny the complete
+        # exact historical tuple even if no attempt file exists in this fixture.
+        for key, old in zip(keys, lab.CONSUMED_H):
+            with self.subTest(key=key):
+                self.data["identity"][key] = old
+                try:
+                    self.blocked("CONSUMED_NATURAL_H_FIXTURE")
+                finally:
+                    self.data["identity"] = dict(original)
+        self.data["identity"].update(zip(keys, lab.CONSUMED_H))
+        try:
+            self.blocked("CONSUMED_NATURAL_H_FIXTURE")
+        finally:
+            self.data["identity"] = dict(original)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="forge-lab-synthetic-")
         self.addCleanup(temp.cleanup)
@@ -215,6 +233,7 @@ class LabPlanTests(unittest.TestCase):
 
 
 class NaturalTwinPlanTests(unittest.TestCase):
+    test_consumed_h_any_identity_pin_never_replay = LabPlanTests.test_consumed_h_any_identity_pin_never_replay
     git = LabPlanTests.git
     when = LabPlanTests.when
 
@@ -436,6 +455,7 @@ class NaturalTwinPlanTests(unittest.TestCase):
 
 
 class NaturalTriplePlanTests(unittest.TestCase):
+    test_consumed_h_any_identity_pin_never_replay = LabPlanTests.test_consumed_h_any_identity_pin_never_replay
     git = LabPlanTests.git
     when = LabPlanTests.when
     repin_build = NaturalTwinPlanTests.repin_build
@@ -560,6 +580,7 @@ class NaturalTriplePlanTests(unittest.TestCase):
 
 
 class NaturalFivePlanTests(unittest.TestCase):
+    test_consumed_h_any_identity_pin_never_replay = LabPlanTests.test_consumed_h_any_identity_pin_never_replay
     git = LabPlanTests.git
     when = LabPlanTests.when
     repin_build = NaturalTwinPlanTests.repin_build
@@ -732,6 +753,7 @@ class NaturalFivePlanTests(unittest.TestCase):
 
 
 class NaturalDoc27DiagnosticPlanTests(unittest.TestCase):
+    test_consumed_h_any_identity_pin_never_replay = LabPlanTests.test_consumed_h_any_identity_pin_never_replay
     git = LabPlanTests.git
     when = LabPlanTests.when
     blocked = LabPlanTests.blocked
