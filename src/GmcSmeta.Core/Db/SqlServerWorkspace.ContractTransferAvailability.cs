@@ -93,7 +93,8 @@ public static partial class SqlServerWorkspace
         ReviewedOwnedLegalTransferShape(conn,tx,default);
     private static bool ReviewedOwnedLegalTransferShape(SqlConnection conn,SqlTransaction tx,CancellationToken token)
     {
-        if(!SqlExcelCreateCommand.ReviewedLegalShape(conn,tx,token,ds:true,firstMain:true)) return false;
+        if(!SqlExcelCreateCommand.ReviewedLegalShape(conn,tx,token,ds:true,firstMain:true) ||
+            !SqlLegalHistoryRanges.ReadStatus(conn,tx,token).Ready) return false;
         using var shape=new SqlCommand(TransferNativeAvailabilitySql,conn,tx) {CommandTimeout=5};
         if(!Equals(SqlReadCancellation.Scalar(shape,token),1)) return false;
         using var ranges=new SqlCommand(TransferActivationRanges,conn,tx) {CommandTimeout=5};

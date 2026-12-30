@@ -432,6 +432,12 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment,Guid epoch,Action readOriginalValues)=>
         PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlDocumentLifecycleRanges.Ensure);
 
+    // Existing idle administrative barrier, original value fingerprint and
+    // exact installation proof; no activation, no general range argument.
+    internal static bool PrepareLegalHistoryRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,Action readOriginalValues)=>
+        PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlLegalHistoryRanges.Ensure);
+
     private static bool PrepareAdministrativeRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch,Action readOriginalValues,Func<SqlConnection,SqlTransaction,bool> ensure)
     {
