@@ -203,7 +203,12 @@ public sealed class LettersArchive
                 hash=Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
                 if(scoped)
                 {
-                    if(stream.Length!=source.Length)throw new IOException("Изменились байты исходного файла.");
+                    // Compare the staged digest to the original held handle, not a
+                    // second open of the user-selected path. No unverified bytes
+                    // become eligible for physical membership.
+                    source.Position=0;
+                    var originalDigest=Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant();
+                    if(stream.Length!=source.Length || hash!=originalDigest)throw new IOException("Изменились байты исходного файла.");
                     using var pdf=PdfReader.Open(temporary,PdfDocumentOpenMode.Import);
                     pages=pdf.PageCount;
                     if(pages<1)throw new InvalidDataException("PDF не содержит страниц.");

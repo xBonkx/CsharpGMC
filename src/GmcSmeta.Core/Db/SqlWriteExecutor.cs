@@ -64,8 +64,10 @@ public static class SqlWriteExecutor
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
         var fixtureNonce = SqlWriteProtocolAdmission.RequireFixtureNonce(intent.Kind, adapter);
-        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind &&
-            (adapter is not SqlServerLetters.DraftCommand draft || !ReferenceEquals(draft.Intent,intent) || !intent.NativeLetterDraft))
+        if((intent.Kind is SqlServerLetters.DraftCommand.FixtureKind or SqlServerLetters.DraftCommand.FileAppendFixtureKind) &&
+            (adapter is not SqlServerLetters.DraftCommand draft || !ReferenceEquals(draft.Intent,intent) || !intent.NativeLetterDraft ||
+             draft.FixtureNonce!=fixtureNonce || draft.AppendsFile!=(intent.Kind==SqlServerLetters.DraftCommand.FileAppendFixtureKind) ||
+             draft.AppendsFile && !SqlWriteIntent.HasExactLetterFileAppendShape(intent)))
             throw new InvalidOperationException("The exact registered letter draft command is required.");
         if(intent.Kind==SqlServerLetters.DraftCreateCommand.FixtureKind &&
             (adapter is not SqlServerLetters.DraftCreateCommand createDraft || !ReferenceEquals(createDraft.Intent,intent) ||
@@ -130,11 +132,13 @@ public static class SqlWriteExecutor
         ArgumentNullException.ThrowIfNull(prepared);
         var intent = prepared.Intent;
         var adapter = prepared.Adapter;
-        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind)
+        if(intent.Kind is SqlServerLetters.DraftCommand.FixtureKind or SqlServerLetters.DraftCommand.FileAppendFixtureKind)
         {
             intent.RequireDurableTargets();
             if(adapter is not SqlServerLetters.DraftCommand draft || !ReferenceEquals(draft.Intent,intent) ||
-                draft.FixtureNonce!=prepared.FixtureNonce || !intent.NativeLetterDraft)
+                draft.FixtureNonce!=prepared.FixtureNonce || !intent.NativeLetterDraft ||
+                draft.AppendsFile!=(intent.Kind==SqlServerLetters.DraftCommand.FileAppendFixtureKind) ||
+                draft.AppendsFile && !SqlWriteIntent.HasExactLetterFileAppendShape(intent))
                 throw new InvalidOperationException("The exact registered letter draft command is required.");
         }
         if(intent.Kind==SqlServerLetters.DraftCreateCommand.FixtureKind &&
@@ -484,7 +488,8 @@ public static class SqlWriteExecutor
         using var timing = StartupTrace.LiveMeasure("s01_sql_reconcile");
         ArgumentNullException.ThrowIfNull(intent);
         intent.RequireDurableTargets();
-        if((intent.Kind is SqlServerLetters.DraftCommand.FixtureKind or SqlServerLetters.DraftCreateCommand.FixtureKind) && !intent.NativeLetterDraft)
+        if((intent.Kind is SqlServerLetters.DraftCommand.FixtureKind or SqlServerLetters.DraftCreateCommand.FixtureKind or SqlServerLetters.DraftCommand.FileAppendFixtureKind) &&
+            (!intent.NativeLetterDraft || intent.Kind==SqlServerLetters.DraftCommand.FileAppendFixtureKind && !SqlWriteIntent.HasExactLetterFileAppendShape(intent)))
             throw new InvalidOperationException("The exact letter draft ticket is required.");
         if (SqlWriteProtocolAdmission.IsFixture32Kind(intent.Kind) != (schema32FixtureNonce is not null))
             throw new InvalidOperationException("Schema32 fixture reconciliation requires exact owned route.");

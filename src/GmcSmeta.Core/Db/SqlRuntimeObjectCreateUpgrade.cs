@@ -294,6 +294,13 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 SqlServerLetters.ReviewedDraftCreatePrerequisites(c,t),
             SqlServerLetters.PrepareDraftCreateLegalRange);
 
+    internal static bool EnableLetterFileAppend(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlServerLetters.DraftCommand.FileAppendFixtureKind,
+            (c,t)=>HasExactGeneratedIdentitySlot(c,t)&&
+                HasExactInstallation(c,t,deployment,epoch,SqlRuntimeSecurity.GuidContractVersion)&&
+                SqlServerLetters.ReviewedDraftFileAppendPrerequisites(c,t));
+
     // Explicit, independent extension for a clean, empty destination. No
     // implicit preparation or office/default activation: retain every native
     // membership and archive/history prerequisite of the existing typed writer.

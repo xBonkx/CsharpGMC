@@ -24,10 +24,21 @@ public sealed partial class SqlServerLetters
         EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1
           AND DATALENGTH(kind)=DATALENGTH(N'{DraftCommand.FileAppendFixtureKind}')
           AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),N'{DraftCommand.FileAppendFixtureKind}'))
-        AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1
+
+        """+" AND ("+DraftFileAppendBaseKindSql+")";
+
+    private static string DraftFileAppendBaseKindSql=>$"""
+        EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1
           AND DATALENGTH(kind)=DATALENGTH(N'{DraftCommand.FixtureKind}')
           AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),N'{DraftCommand.FixtureKind}'))
         """;
+
+    internal static bool ReviewedDraftFileAppendPrerequisites(SqlConnection conn,SqlTransaction tx)
+    {
+        using var probe=new SqlCommand("SELECT CASE WHEN ("+DraftFileAppendBaseKindSql+") AND ("+DraftFileMetadataShapeSql+") AND ("+
+            DraftFileOrderShapeSql+") AND EXISTS(SELECT 1 FROM dbo.gmc_write_runtime WHERE id=1 AND contract_version=2) THEN 1 ELSE 0 END;",conn,tx);
+        return Equals(probe.ExecuteScalar(),1)&&SqlLetterOwnerRanges.ReadStatus(conn,tx).Ready;
+    }
 
     internal sealed class DraftFileAppendDelta
     {

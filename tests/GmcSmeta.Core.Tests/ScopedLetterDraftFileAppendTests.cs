@@ -51,6 +51,10 @@ public sealed class ScopedLetterDraftFileAppendTests
         Assert.True(cmd.AppendsFile);Assert.True(cmd.Intent.NativeLetterDraft);Assert.True(cmd.Intent.HasGuidTargets);
         Assert.Equal(SqlServerLetters.DraftCommand.FileAppendFixtureKind,cmd.Kind);
         Assert.NotEqual(SqlServerLetters.DraftCommand.FixtureKind,cmd.Kind);
+        Assert.True(SqlWriteIntent.HasExactLetterFileAppendShape(cmd.Intent));
+        var forged=new SqlWriteIntent(cmd.Intent.OperationId,session,cmd.Kind,cmd.Intent.Changes,cmd.Intent.Expectations,
+            protocolEpoch:cmd.Intent.ProtocolEpoch);
+        Assert.False(SqlWriteIntent.HasExactLetterFileAppendShape(forged));
         Assert.Contains(cmd.Intent.Changes,c=>c.Target.Entity==SqlWriteEntity.LetterFile&&c.Target.GuidId==e.File.Id&&
             c.Target.Field=="exists"&&c.Expected.MatchesNative(false)&&c.Desired.MatchesNative(true));
         Assert.Contains(cmd.Intent.Changes,c=>c.Target.Field=="letter_id"&&c.Expected.MatchesNative(null)&&c.Desired.MatchesNative(basis.Key.LetterId));
@@ -99,6 +103,46 @@ public sealed class ScopedLetterDraftFileAppendTests
         if(what=="size")e.Bytes=SqlServerLetters.DraftFileAppendDelta.MaxPdfBytes+1;
         if(what=="root")e.RootDigest="unverified";
         Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.DraftCommand.CreateFileAppend(basis,e,Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void ExactRegistryDependsOnExistingDraftAndGuidReaderWithoutDefaultActivation()
+    {
+        const string parameter="@manifestLetterFileAppendKind";
+        const string prerequisite="@manifestLetterDraftKind";
+        var kind=SqlServerLetters.DraftCommand.FileAppendFixtureKind;
+        using var v1=new Microsoft.Data.SqlClient.SqlCommand();
+        using var v2=new Microsoft.Data.SqlClient.SqlCommand();
+        _=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(v1,false);
+        var predicate=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(v2,true);
+        Assert.False(v1.Parameters.Contains(parameter));
+        Assert.False(v1.Parameters.Contains(prerequisite));
+        Assert.Equal(kind,v2.Parameters[parameter].Value);
+        Assert.Equal(SqlServerLetters.DraftCommand.FixtureKind,v2.Parameters[prerequisite].Value);
+        string Flag(string p)
+        {
+            var proof="MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH("+p+
+                ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),"+p+") THEN 1 ELSE 0 END) AS ";
+            var match=System.Text.RegularExpressions.Regex.Match(predicate,
+                System.Text.RegularExpressions.Regex.Escape(proof)+@"(k[0-9]+)\b");
+            Assert.True(match.Success);
+            return "flags."+match.Groups[1].Value+"=1";
+        }
+        Assert.Contains("CASE WHEN "+Flag(prerequisite)+" AND "+Flag(parameter)+" THEN 1 ELSE 0 END",predicate);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        using var fence=new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(fence,kind);
+        Assert.Equal(kind,fence.Parameters["@generatedFenceKind"].Value);
+        Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate,fence.CommandText);
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==kind);
+        Assert.Equal("GUID_DRAFT_OR_NATIVE_FILE_RANGES_NOT_VERIFIED",
+            SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,true).Reason);
+        Assert.Equal("GENERATED_ID_SLOT_NOT_VERIFIED",
+            SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,false,letterAppendShape:true).Reason);
+        Assert.Equal("READY",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,1,true,true,letterAppendShape:true).Status);
+        Assert.Equal("MISSING",SqlRuntimeOptionalAdapterStatus.Classify(capability,true,0,true,true).Status);
     }
 
     [Fact]
