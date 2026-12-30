@@ -51,7 +51,7 @@ public static partial class SqlServerWorkspace
          AND NOT EXISTS(SELECT 1 FROM (VALUES
             (N'contracts',N'object_id',N'bigint',8,0),(N'contracts',N'agreement_id',N'bigint',8,1),
             (N'contracts',N'base_contract_id',N'bigint',8,1),(N'contracts',N'stage_of',N'bigint',8,1),
-            (N'contracts',N'stage_no',N'int',4,1),(N'contracts',N'stage_rest',N'bit',1,0),
+            (N'contracts',N'stage_no',N'bigint',8,1),(N'contracts',N'stage_rest',N'bit',1,0),
             (N'contracts',N'locked',N'bit',1,0),(N'contracts',N'locked_at',N'datetime2',8,1),
             (N'contracts',N'annex_number',N'nvarchar',400,0),
             (N'objects',N'archived',N'bit',1,0),(N'access_lists',N'kind',N'nvarchar',32,0),(N'access_lists',N'data',N'nvarchar',-1,0)

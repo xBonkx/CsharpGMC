@@ -92,6 +92,12 @@ public sealed class OwnedLegalTransferTests
         Assert.Contains("f.is_disabled=0 AND f.is_not_trusted=0",shape);
         Assert.Contains("dbo.movements m",shape);
         Assert.Contains("base_contract_id=@id",shape);
+        // Restored standard schema32 keeps stage_no SQL BIGINT; its display
+        // reader narrows checked, and the transfer admits only SQL NULL.
+        Assert.Contains("(N'contracts',N'stage_no',N'bigint',8,1)",shape);
+        Assert.DoesNotContain("(N'contracts',N'stage_no',N'int',4,1)",shape);
+        Assert.Equal(2,shape.Split("N'stage_no'",StringSplitOptions.None).Length);
+        Assert.Contains("stage_of IS NOT NULL OR stage_no IS NOT NULL OR stage_rest<>0 OR locked<>0",shape);
         Assert.Contains("RequireNoIncomingLegalTransferArchive(conn,tx,source,destination",shape);
         var archives=File.ReadAllText(Path.Combine(db,"TrashExternalDependencies.cs"));
         var transfer=archives.Split("internal static void RequireNoIncomingLegalTransferArchive(")[1].Split("// Only the exact own-copy")[0];
