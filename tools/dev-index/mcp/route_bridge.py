@@ -10,6 +10,7 @@ MECHANISMS = INSTALLED.parent / "gmc-forge" / "mechanisms" / "registry.py"
 DOC_AUDIT = INSTALLED.parent / "gmc-forge" / "doc_audit" / "audit.py"
 SCENARIO_REFS = INSTALLED.parent / "gmc-forge" / "scenarios" / "reference_catalog.py"
 AFFECTED = INSTALLED.parent / "gmc-forge" / "affected" / "affected.py"
+TODO_QUEUE = INSTALLED.parent / "local-qa" / "todo_queue.py"
 
 
 def available(tool="xaml_routes"):
@@ -21,6 +22,8 @@ def available(tool="xaml_routes"):
         return SCENARIO_REFS.is_file()
     if tool == "affected":
         return AFFECTED.is_file()
+    if tool == "todo_queue":
+        return TODO_QUEUE.is_file() and SCENARIO_REFS.is_file()
     return ROUTES.is_file() and (tool != "context_pack" or CONTEXT.is_file())
 
 
@@ -72,3 +75,10 @@ def invoke_affected(store, base, limit, check):
     if not available("affected"):
         raise ValueError("The optional local change-impact analyzer is not installed.")
     return _load("_gmc_forge_affected", AFFECTED).affected_with_store(store,base,limit,check=check)
+
+
+def invoke_todo_queue(repo, args):
+    if not available("todo_queue"):
+        raise ValueError("The optional local TODO queue parser is not installed.")
+    root = _load("_gmc_forge_scenario_refs", SCENARIO_REFS).Pinned(repo)
+    return _load("_gmc_forge_todo_queue", TODO_QUEUE).pinned_summary(root,**args)

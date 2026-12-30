@@ -131,6 +131,16 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("error", self.query("scenario_refs", {"task_id":"R33","limit":9}, True))
         self.assertIn("error", self.query("query_batch", {"queries":[{"name":"scenario_refs","arguments":{"task_id":"R33"}}]}, True))
 
+    def test_todo_queue_independent_and_no_arbitrary_paths(self):
+        self.index.unlink()
+        result=self.query("todo_queue", {}, True)  # Fixture has no authoritative docs.
+        self.assertIn("TODO source",result["error"])
+        self.assertIn("error",self.query("todo_queue",{"group":0},True))
+        self.assertIn("error",self.query("todo_queue",{"mode":"invalid"},True))
+        self.assertIn("error",self.query("todo_queue",{"workspace":str(self.home)},True))
+        self.assertIn("error",self.query("todo_queue",{"path":"outside"},True))
+        self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_queue","arguments":{}}]},True))
+
     def test_affected_uses_configured_store_and_not_batch(self):
         store=IndexStore(self.repo,self.index)
         args={"workspace":str(self.repo.resolve()),"base":self.data["repoSha"]}
@@ -548,7 +558,7 @@ class LocalMcp(unittest.TestCase):
             listed = read(2)["result"]["tools"]
             names = {t["name"] for t in listed}
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
-                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected"}, names)
+                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected", "todo_queue"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
             self.assertNotIn("lab_evidence", names)  # lab evidence is still opt-in
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)
