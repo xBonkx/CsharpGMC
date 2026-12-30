@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "scenarios": [
+    {
+      "variantId": "R25.21.ordinary2",
+      "aliases": [
+        "R25.21",
+        "№563",
+        "563"
+      ],
+      "contextId": "R25.21",
+      "feature": "Назначить поставщика · две обычные позиции без закупки",
+      "taskReference": {
+        "path": "docs/S1_ACCEPT_500.md",
+        "locator": "<a id=\"s01-accept-563\"></a>"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/EstimateView.Materials.cs",
+          "signature": "private async void MaterialsSupplier_Click(object sender, RoutedEventArgs e)"
+        },
+        {
+          "path": "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs",
+          "signature": "private async Task AssignScopedMaterialsSupplierAsync()"
+        },
+        {
+          "path": "src/GmcSmeta.App/EstimateView.Materials.PricePreview.cs",
+          "signature": "private async Task SubmitMaterialsMenuEditAsync(SqlWritePreparedCommand prepared, long[] ids, string caption, string field,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs",
+          "signature": "public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeFinalQaOrdinaryFirstSupplierChecks.cs",
+        "signature": "internal static int Run(string manifestPath)"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--final-qa-ordinary-first-supplier-check\", var ordinaryFirstSupplierManifest]) return RuntimeFinalQaOrdinaryFirstSupplierChecks.Run(ordinaryFirstSupplierManifest);",
+        "flag": "--final-qa-ordinary-first-supplier-check"
+      },
+      "historicalReference": {
+        "commit": "f017187d3d19b9cc531f5abcc3ebc550c47011fc",
+        "path": "docs/S1_ACCEPT_500.md",
+        "anchor": "<a id=\"s01-accept-563\"></a>",
+        "kind": "residual-record"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2063.next-receipt",
+      "aliases": [
+        "A2063"
+      ],
+      "contextId": "R33",
+      "feature": "Повторный приход после первой частичной V2 квитанции · P2.1 A2063",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "S1_COMPLETED.md#s01-accept-a2063"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ProcurementPane.MovementFlows.cs",
+          "signature": "private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+          "signature": "internal const string NextFixtureKind=\"fixture32_procurement_next_receipt\";"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeProcurementFirstReceiptChecks.cs",
+        "signature": "internal static int Run(string manifest,bool next=false)=>RunCore(manifest,next?Scenario.Positive:Scenario.FirstOnly);"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-procurement-next-receipt-check\",var nextReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.Run(nextReceiptManifest,next:true);",
+        "flag": "--runtime-procurement-next-receipt-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2063\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2063",
+        "passMarker": "**A2063 / P2.1 R33** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    }
+  ]
+}

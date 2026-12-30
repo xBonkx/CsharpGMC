@@ -119,6 +119,60 @@ class RoutesTest(unittest.TestCase):
         self.assertTrue(r["truncated"])
         self.assertEqual(r["symbols"],[])
 
+    def test_verified_doc_only_head_uses_current_docs_without_rewriting_graph(self):
+        # This is simulated INTERNAL verifier metadata only; the engine/IndexStore
+        # integration must independently verify actual source fingerprint and graph bytes.
+        from context_pack import context_pack
+        with tempfile.TemporaryDirectory() as name:
+            r=Path(name)
+            app=r/"src/GmcSmeta.App"
+            app.mkdir(parents=True)
+            docs=r/"docs"
+            docs.mkdir()
+            todo=docs/"S1_START.md"
+            todo.write_text("### R33 · old criterion\n- [ ] R33 — old criterion\n",encoding="utf-8")
+            (app/"Window.xaml").write_text(
+                '<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" '
+                'xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Example.View">'
+                '<Button Content="R33" Click="DoReturn"/></Window>',encoding="utf-8")
+            (app/"Window.cs").write_text("class View {}",encoding="utf-8")
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(r),*args],stdin=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL).decode().strip()
+            def commit(message):
+                git("add","--","src","docs")
+                git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false",
+                    "commit","-qm",message)
+            git("init","-q")
+            commit("old")
+            old=git("rev-parse","HEAD")
+            graph=dict(repoSha=old,sourceFingerprint="a"*64,
+                       provenance=dict(schemaVersion=1,indexedAtSha=old,graphKey="b"*64,worktreeId="c"*64),
+                       definitions=[dict(id="entry",name="DoReturn",kind="Method",container="Example.View",
+                           assembly="GMC-Smeta-Next",file="src/GmcSmeta.App/Window.cs",line=1)],
+                       calls=[],references=[],files=[])
+            original= json.dumps(graph,sort_keys=True)
+            todo.write_text("### R33 · new criterion\n- [ ] R33 — new criterion, DoReturn\n",encoding="utf-8")
+            commit("docs only")
+            head=git("rev-parse","HEAD")
+            with self.assertRaises(ValueError):
+                task_context(r,graph,"R33")
+            with self.assertRaises(ValueError):
+                xaml_routes(r,graph,"R33",verifiedRepoSha=old)
+            with self.assertRaises(ValueError):
+                context_pack(r,dict(graph,provenance={}),"R33",verifiedRepoSha=head)
+            result=task_context(r,graph,"R33",verifiedRepoSha=head)
+            self.assertEqual(result["repoSha"],head)
+            self.assertEqual(result["verifiedRepoSha"],head)
+            self.assertEqual(result["indexedAtSha"],old)
+            self.assertEqual(result["sites"][0]["bindings"][0]["symbolId"],"entry")
+            self.assertIn("new criterion",result["todo"][0]["text"])
+            card=context_pack(r,graph,"R33",verifiedRepoSha=head)
+            self.assertEqual(card["indexedAtSha"],old)
+            self.assertEqual(card["verifiedRepoSha"],head)
+            self.assertIn("new criterion",card["records"][0]["criterion"]["text"])
+            self.assertEqual(json.dumps(graph,sort_keys=True),original)
+
     def test_reject_stale_base_and_bad_query(self):
         with self.assertRaises(ValueError):
             xaml_routes(self.repo,dict(self.index,repoSha="0"*40),"R33")

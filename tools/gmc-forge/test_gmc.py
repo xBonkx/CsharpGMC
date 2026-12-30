@@ -64,6 +64,39 @@ class TranslationTests(unittest.TestCase):
                 self.assertEqual(args[:6], ["--repo", "R", "--index", "I", "query", tool])
                 self.assertEqual(json.loads(args[6]), payload)
 
+    def test_explicit_cache_mode_all_semantic_aliases(self):
+        cases = [
+            ["query", "status"], ["find", "Name"], ["find", "--mechanism", "queue"],
+            ["context", "R33"], ["route", "Save_Click"], ["refs", "Type.Member"],
+        ]
+        for argv in cases:
+            for outer in (False, True):
+                with self.subTest(argv=argv, outer=outer), patch.object(gmc, "_launch", return_value=0) as launch:
+                    flag = ["--verify-cache"]
+                    cli = [*flag, *argv] if outer else [*argv, *flag]
+                    self.assertEqual(gmc.main([*cli, "--repo", "R", "--index", "I"]), 0)
+                    script, args = launch.call_args.args
+                    self.assertEqual(script, gmc.SERVER_CLI)
+                    self.assertEqual(args[:6], ["--repo", "R", "--index", "I", "--verify-cache", "query"])
+                    self.assertEqual(args.count("--verify-cache"), 1)
+        self.assert_launch(["--verify-cache", "query", "status", "--repo", "R", "--index", "I", "--verify-cache"],
+                           gmc.SERVER_CLI, ["--repo", "R", "--index", "I", "--verify-cache", "query", "status", "{}"])
+
+    def test_verify_delegates_plan_only(self):
+        self.assert_launch(["verify", "R33", "--repo", "R path", "--index", "I path", "--limit", "3"],
+                           gmc.VERIFY_CLI, ["R33", "--repo", "R path", "--index", "I path", "--limit", "3"])
+        self.assert_launch(["--repo", "R", "verify", "R33"], gmc.VERIFY_CLI, ["R33", "--repo", "R"])
+        for flag, argv in ((["--verify-cache"], ["verify", "R33", "--repo", "R", "--index", "I"]),
+                           ([], ["verify", "R33", "--repo", "R", "--index", "I", "--verify-cache"])):
+            self.assert_launch([*flag, *argv], gmc.VERIFY_CLI,
+                               ["R33", "--repo", "R", "--index", "I", "--verify-cache"])
+        for argv in (["verify", "R33"], ["verify", "R33", "--repo", "R", "--execute"]):
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
     def test_exact_workspace_required_and_conflicting_rejected_without_launch(self):
         bad = [
             ["context", "R33"],

@@ -76,7 +76,7 @@ def execute(store, name, args, check=lambda: None):
     # Verify the explicit workspace before reading any cache bytes, even status.
     store.verify_workspace(args["workspace"])
     result = store.query(name, {k: v for k, v in args.items() if k != "workspace"}, check)
-    result = dict(result, workspace=str(store.repo), repoSha=store.data["repoSha"])
+    result = dict(result, workspace=str(store.repo), repoSha=store.data["repoSha"], **store.provenance_result())
     if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:
         # Preserve evidence rather than silently cutting nested JSON mid-row.
         raise ValueError("Result exceeds the local context budget; narrow the query or lower the limit.")
@@ -211,6 +211,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="exact local Git checkout root")
     parser.add_argument("--index", required=True, help="local engine-generated JSON file, outside repository")
+    parser.add_argument("--verify-cache", action="store_true",
+                        help="opt in to full installed engine cache verification on each query, even at matching HEAD")
     sub = parser.add_subparsers(dest="mode")
     sub.add_parser("stdio")
     cli = sub.add_parser("query")
@@ -218,7 +220,7 @@ def main(argv=None):
     cli.add_argument("arguments", nargs="?", default="{}", help="JSON object")
     opt = parser.parse_args(argv)
     try:
-        store = IndexStore(opt.repo, opt.index)
+        store = IndexStore(opt.repo, opt.index, verify_cache=opt.verify_cache)
         if opt.mode in (None, "stdio"):
             serve(store)
         else:

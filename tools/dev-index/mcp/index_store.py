@@ -54,8 +54,36 @@ def git(repo, *args):
     return out.stdout.decode("utf-8", "strict")
 
 
+def run_engine_verifier(repo, index, check):
+    # Installed local engine only. Neither executable, DLL nor proof paths are
+    # supplied by a tool caller. The engine resolves the associated proof.
+    installed = Path(__file__).resolve().parents[1]
+    dll = installed / "engine" / "bin" / "Release" / "net10.0" / "GmcSmeta.DevIndex.dll"
+    try:
+        if dll.resolve(strict=True) != dll or not dll.is_file():
+            raise IndexErrorDetail("Installed cache verifier missing or relocated; build the local Forge Release engine.")
+    except OSError as exc:
+        raise IndexErrorDetail("Installed cache verifier unavailable; build the local Forge Release engine.") from exc
+    check()
+    try:
+        done = subprocess.run(["dotnet", str(dll), "verify-cache", "--repo", str(repo), "--index", str(index)],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IndexErrorDetail("Engine cache verification unavailable or timed out; rebuild before querying.") from exc
+    check()
+    if done.returncode or len(done.stdout) > 8192:
+        raise IndexErrorDetail("Engine cache verification refused this graph; rebuild before querying.")
+    try:
+        result = json.loads(done.stdout)
+    except (ValueError, UnicodeError) as exc:
+        raise IndexErrorDetail("Invalid engine cache verification response; rebuild before querying.") from exc
+    if not isinstance(result, dict):
+        raise IndexErrorDetail("Invalid engine cache verification response; rebuild before querying.")
+    return result
+
+
 class IndexStore:
-    def __init__(self, repo, index):
+    def __init__(self, repo, index, verify_cache=False):
         self.repo = Path(repo).resolve(strict=True)
         self.index = Path(index).resolve(strict=False)
         if not self.repo.is_dir() or self.index.is_relative_to(self.repo):
@@ -64,6 +92,9 @@ class IndexStore:
             raise IndexErrorDetail("--repo must name the exact checkout root.")
         self.identity = None
         self.data = self.by_id = self.by_name = None
+        self.verify_cache = verify_cache
+        self.graph_digest = None
+        self.cache_proof = None
 
     def verify_workspace(self, workspace):
         # The request is a checkout assertion, not a way to select another repo.
@@ -88,7 +119,16 @@ class IndexStore:
             if identity == self.identity:
                 return
             with self.index.open("rb") as stream:
-                data = json.load(stream)
+                if self.verify_cache:
+                    # Bind the actual parsed bytes, not just stat identity, to
+                    # the engine's graphSha256. No graph rewrite or new graph.
+                    raw = stream.read()
+                    graph_digest = hashlib.sha256(raw).hexdigest()
+                    data = json.loads(raw)
+                    del raw
+                else:
+                    graph_digest = None
+                    data = json.load(stream)
         except (OSError, ValueError, UnicodeError) as exc:
             raise IndexErrorDetail("Index missing or unreadable; build an index for this checkout.") from exc
         if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
@@ -103,13 +143,39 @@ class IndexStore:
             raise IndexErrorDetail("Malformed index identity.")
         self.data = data
         self.identity = identity
+        self.graph_digest = graph_digest
         self.by_id = self.by_name = None
 
+    def _verify_proof(self, head, check):
+        data = self.data
+        prov = data.get("provenance")
+        if (not isinstance(prov, dict) or type(prov.get("schemaVersion")) is not int or prov["schemaVersion"] != 1
+                or prov.get("indexedAtSha") != data["repoSha"]
+                or any(not re.fullmatch(r"[0-9a-f]{64}", str(prov.get(k, ""))) for k in ("graphKey", "worktreeId"))):
+            raise IndexErrorDetail("Graph has no supported cache provenance; rebuild with proof-enabled engine.")
+        proof = run_engine_verifier(self.repo, self.index, check)
+        expected = {"indexedAtSha": data["repoSha"], "verifiedRepoSha": head,
+                    "sourceFingerprint": data["sourceFingerprint"], "graphSha256": self.graph_digest,
+                    "graphKey": prov["graphKey"], "worktreeId": prov["worktreeId"]}
+        if proof.get("verified") is not True or any(proof.get(k) != v for k, v in expected.items()):
+            raise IndexErrorDetail("Engine proof does not bind this loaded graph and checkout; rebuild before querying.")
+        # Do not accept a proof for a revision changed during verification.
+        if git(self.repo, "rev-parse", "--verify", "HEAD").strip() != head:
+            raise IndexErrorDetail("HEAD changed during cache verification; query again with a fresh graph.")
+        return {**expected, "verificationMode": "engine_per_query"}
+
+    def provenance_result(self):
+        if self.cache_proof is None:
+            return {}
+        p = self.cache_proof
+        return {k: p[k] for k in ("indexedAtSha", "verifiedRepoSha", "verificationMode")}
+
     def fresh(self, check=lambda: None):
+        self.cache_proof = None
         self._load()
         data = self.data
         head = git(self.repo, "rev-parse", "--verify", "HEAD").strip()
-        if head != data["repoSha"]:
+        if not self.verify_cache and head != data["repoSha"]:
             raise IndexErrorDetail("Stale index: HEAD changed. Rebuild before querying.")
         manifest = {}
         for f in data["files"]:
@@ -127,19 +193,25 @@ class IndexStore:
         fp = hashlib.sha256()
         for p in sorted(manifest, key=lambda x: x.encode("utf-16-be")):
             check()
-            try:
-                f = (self.repo / p).resolve(strict=True)
-                if not f.is_relative_to(self.repo):
-                    raise IndexErrorDetail("Indexed source is not inside the checkout.")
-                with f.open("rb") as stream:
-                    h = hashlib.file_digest(stream, "sha256").hexdigest()
-            except OSError as exc:
-                raise IndexErrorDetail("Indexed source is missing or unreadable; rebuild before querying.") from exc
-            if h != manifest[p]:
-                raise IndexErrorDetail("Stale index: content changed in " + p + ". Rebuild before querying.")
+            h = manifest[p]
+            if not self.verify_cache:
+                try:
+                    f = (self.repo / p).resolve(strict=True)
+                    if not f.is_relative_to(self.repo):
+                        raise IndexErrorDetail("Indexed source is not inside the checkout.")
+                    with f.open("rb") as stream:
+                        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                except OSError as exc:
+                    raise IndexErrorDetail("Indexed source is missing or unreadable; rebuild before querying.") from exc
+                if h != actual:
+                    raise IndexErrorDetail("Stale index: content changed in " + p + ". Rebuild before querying.")
             fp.update((p + "\0" + h + "\n").encode("utf-8"))
         if fp.hexdigest() != data["sourceFingerprint"]:
             raise IndexErrorDetail("Index fingerprint does not match the verified source manifest.")
+        if self.verify_cache:
+            # The engine checks actual source/reference/toolchain bytes and graph
+            # digest before/after. Verify every opted query, not cached evidence.
+            self.cache_proof = self._verify_proof(head, check)
         self.verified_files = set(manifest)
         return data
 
@@ -167,12 +239,21 @@ class IndexStore:
                     "sourceFingerprint": data["sourceFingerprint"], "generatedAt": data.get("generatedAt"),
                     "counts": {k: len(data[k]) for k in ("files", "definitions", "references", "calls", "relations") if k in data},
                     "relationsIndexed": "relations" in data,
-                    "diagnostics": diagnostic_summary(diag)}
+                    "diagnostics": diagnostic_summary(diag),
+                    **({"graphKey": self.cache_proof["graphKey"], "worktreeId": self.cache_proof["worktreeId"],
+                        "graphSha256": self.cache_proof["graphSha256"]} if self.cache_proof else {})}
         limit = args.get("limit", 20)
         if tool in {"xaml_routes", "task_context", "context_pack"}:
-            # Import only the sibling module installed with this server, not arbitrary checkout code.
+            # The internal verified revision is supplied only from the actual
+            # engine verification for this query. Never rewrite graph repoSha
+            # or allow the caller to choose a revision through the route API.
+            if "verifiedRepoSha" in args:
+                raise IndexErrorDetail("Verified revision cannot be supplied by a caller.")
+            route_args = dict(args)
+            if self.cache_proof is not None:
+                route_args["verifiedRepoSha"] = self.cache_proof["verifiedRepoSha"]
             from route_bridge import invoke
-            return invoke(tool, self.repo, data, args)
+            return invoke(tool, self.repo, data, route_args)
         self._lookups()
         if tool in {"implementations", "impact"}:
             if "relations" not in data:

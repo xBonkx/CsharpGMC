@@ -9,11 +9,15 @@
   gmc context --repo ROOT --index CACHE R33
   gmc route --repo ROOT --index CACHE Save_Click --depth 2
   gmc refs --repo ROOT --index CACHE SYMBOL
+  gmc find --verify-cache --repo ROOT --index CACHE --mechanism queue
+  gmc verify ID --repo ROOT --index CACHE
 
 Run as: python -B tools/gmc-forge/gmc.py ...
 The output commands never choose a build/test/audit command themselves.
 Without an explicit '-- executable ...', they only summarize the named log.
 Semantic commands never build or refresh an index; use an existing exact index.
+--verify-cache opts into the installed engine's additional proof check.
+The verify command produces a read-only scenario plan; it never runs the scenario.
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from typing import Sequence
 FORGE = Path(__file__).resolve().parent
 OUTPUT_CLI = FORGE / "output" / "compact_output.py"
 SERVER_CLI = FORGE.parent / "dev-index" / "mcp" / "server.py"
+VERIFY_CLI = FORGE / "scenarios" / "verify_plan.py"
 OUTPUT_KINDS = {"build": "build", "test": "test", "perf": "generic", "audit": "generic"}
 
 
@@ -60,6 +65,7 @@ def _output(command: str, args: Sequence[str]) -> int:
 def _semantic_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repo", help="exact local checkout root")
     parser.add_argument("--index", help="existing local index JSON outside the checkout")
+    parser.add_argument("--verify-cache", action="store_true", help="explicitly verify the installed engine's cache proof")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -70,6 +76,8 @@ def _parser() -> argparse.ArgumentParser:
     # duplicates are rejected rather than silently switching workspaces.
     parser.add_argument("--repo", dest="outer_repo", help="exact local checkout root")
     parser.add_argument("--index", dest="outer_index", help="existing local index JSON")
+    parser.add_argument("--verify-cache", dest="outer_verify_cache", action="store_true",
+                        help="explicitly verify the installed engine's cache proof")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in OUTPUT_KINDS:
         sub.add_parser(name, help="compact log summary or explicit argv run")
@@ -99,10 +107,17 @@ def _parser() -> argparse.ArgumentParser:
     _semantic_options(refs)
     refs.add_argument("symbol")
     refs.add_argument("--limit", type=int)
+
+    verify = sub.add_parser("verify", help="read-only scenario plan; no execution")
+    verify.add_argument("scenario_id")
+    verify.add_argument("--repo", help="exact local checkout root")
+    verify.add_argument("--index", help="existing local index, optional for a blocked plan")
+    verify.add_argument("--verify-cache", action="store_true", help="explicitly verify the installed engine's cache proof")
+    verify.add_argument("--limit", type=int)
     return parser
 
 
-def _workspace(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> tuple[str, str]:
+def _workspace(opt: argparse.Namespace, parser: argparse.ArgumentParser, require_index=True) -> tuple[str, str | None]:
     repo = getattr(opt, "repo", None)
     index = getattr(opt, "index", None)
     if repo is not None and opt.outer_repo is not None and repo != opt.outer_repo:
@@ -111,8 +126,9 @@ def _workspace(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> tupl
         parser.error("conflicting --index options")
     repo = repo if repo is not None else opt.outer_repo
     index = index if index is not None else opt.outer_index
-    if not repo or not index:
-        parser.error("semantic queries require explicit --repo and --index")
+    if not repo or (require_index and not index):
+        parser.error("semantic queries require explicit --repo and --index" if require_index
+                     else "scenario planning requires explicit --repo")
     return repo, index
 
 
@@ -142,7 +158,22 @@ def _semantic(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         # ASCII JSON keeps an exact argument across Windows command-line
         # quoting, without interpreting a shell string.
         arguments = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
-    return _launch(SERVER_CLI, ["--repo", repo, "--index", index, "query", tool, arguments])
+    cli = ["--repo", repo, "--index", index]
+    if opt.outer_verify_cache or opt.verify_cache:
+        cli.append("--verify-cache")
+    return _launch(SERVER_CLI, [*cli, "query", tool, arguments])
+
+
+def _verify(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    repo, index = _workspace(opt, parser, require_index=False)
+    cli = [opt.scenario_id, "--repo", repo]
+    if index is not None:
+        cli += ["--index", index]
+    if opt.outer_verify_cache or opt.verify_cache:
+        cli.append("--verify-cache")
+    if opt.limit is not None:
+        cli += ["--limit", str(opt.limit)]
+    return _launch(VERIFY_CLI, cli)
 
 
 def main(args: Sequence[str] | None = None) -> int:
@@ -153,6 +184,8 @@ def main(args: Sequence[str] | None = None) -> int:
     opt = parser.parse_args(argv)
     if opt.command in OUTPUT_KINDS:
         parser.error("put the output command first; use its --log options")
+    if opt.command == "verify":
+        return _verify(opt, parser)
     return _semantic(opt, parser)
 
 

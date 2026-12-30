@@ -1,0 +1,138 @@
+"""Mini local Git fixtures; scenario planner must never launch a test or mutate a DB."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import verify_plan as v
+
+
+class PlanTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.repo=r=Path(cls.tmp.name)
+        for folder in ("docs","src/GmcSmeta.App","tests/GmcSmeta.App.Checks"):
+            (r/folder).mkdir(parents=True)
+        (r/"docs/Task.md").write_text('<a id="task"></a>\n- [ ] R25.21 criterion\n',encoding="utf-8")
+        (r/"docs/Done.md").write_text('<a id="accepted"></a>**A2063** — PASS old fixture only\n',encoding="utf-8")
+        (r/"src/GmcSmeta.App/Entry.cs").write_text("private void Handler()\n",encoding="utf-8")
+        (r/"tests/GmcSmeta.App.Checks/Test.cs").write_text("internal static int Run(string manifest)\n",encoding="utf-8")
+        (r/"tests/GmcSmeta.App.Checks/Program.cs").write_text('if (args is ["--verify-example",var manifest]) return Example.Run(manifest);\n',encoding="utf-8")
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(r),*args],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL).decode().strip()
+        cls.git=staticmethod(git)
+        git("init","-q")
+        git("add","--","src","docs","tests")
+        git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","fixture")
+        cls.sha=git("rev-parse","HEAD")
+        cls.row={"variantId":"R25.21.sample","aliases":["R25.21","№563"],"contextId":"R25.21","feature":"Sample only",
+                 "fixturePolicy":"fresh-approved-isolated-native-fixture",
+                 "taskReference":{"path":"docs/Task.md","locator":'<a id="task"></a>'},
+                 "entryReferences":[{"path":"src/GmcSmeta.App/Entry.cs","signature":"private void Handler()"}],
+                 "testReference":{"path":"tests/GmcSmeta.App.Checks/Test.cs","signature":"internal static int Run(string manifest)"},
+                 "runner":{"path":"tests/GmcSmeta.App.Checks/Program.cs","signature":'if (args is ["--verify-example",var manifest]) return Example.Run(manifest);',"flag":"--verify-example"},
+                 "historicalReference":{"commit":cls.sha,"path":"docs/Done.md","anchor":'<a id="accepted"></a>',
+                                     "kind":"explicit-historical-pass","acceptanceId":"A2063","passMarker":"**A2063** — PASS"}}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def catalog(self,*rows):
+        return v.validate_catalog({"schemaVersion":1,"scenarios":list(rows or [self.row])})
+
+    def plan(self,query="№ 563",index=None,catalog=None):
+        answer=v._plan(self.repo,index,query,15,catalog or self.catalog())
+        self.assertEqual(answer["runs"],0)
+        self.assertFalse(answer["currentPass"])
+        self.assertFalse(answer["executionAllowed"])
+        self.assertLessEqual(len(json.dumps(answer,ensure_ascii=False,separators=(",",":")).encode()),v.MAX_BYTES)
+        return answer
+
+    def test_exact_ref_discovery_without_index(self):
+        r=self.plan()
+        self.assertEqual(r["planStatus"],"BLOCKED_INDEX")
+        self.assertEqual(r["entryReferences"][0]["line"],1)
+        self.assertIn("historical PASS",r["historicalReference"]["historicalStatus"])
+        self.assertFalse(r["historicalReference"]["currentPass"])
+        self.assertEqual(r["executionStatus"],"BLOCKED_FRESH_MANIFEST_REQUIRED")
+
+    def test_ready_readonly_plan_not_execution(self):
+        ctx={"resolution":"resolved","task":{"reportedStatus":"CODE READY","acceptanceVerified":False},
+             "records":[{"line":2,"criterion":{"text":"actual current criterion","partial":False}}]}
+        with patch.object(v,"query_context",return_value=ctx) as provider:
+            r=self.plan(index="existing")
+            provider.assert_called_once()
+        self.assertEqual(r["planStatus"],"READY_PLAN_ONLY")
+        self.assertEqual(r["context"]["records"][0]["criterion"]["text"],"actual current criterion")
+        self.assertEqual(r["runnerFlag"],"--verify-example")
+
+    def test_unknown_ambiguous_never_query(self):
+        with patch.object(v,"Pinned",side_effect=AssertionError("unknown should not inspect repo")):
+            self.assertEqual(self.plan("other")["planStatus"],"UNKNOWN_SCENARIO")
+            other=dict(self.row,variantId="R25.21.other")
+            self.assertEqual(self.plan("№563",catalog=self.catalog(self.row,other))["planStatus"],"AMBIGUOUS_SCENARIO")
+
+    def test_historical_anchor_not_pass_without_exact_id(self):
+        ref=dict(self.row["historicalReference"],acceptanceId="A2064",passMarker="**A2064** — PASS")
+        with patch.object(v,"query_context",return_value={"resolution":"resolved","records":[{}]}):
+            r=self.plan(index="existing",catalog=self.catalog(dict(self.row,historicalReference=ref)))
+        self.assertEqual(r["historicalReference"]["resolution"],"unresolved")
+        self.assertEqual(r["planStatus"],"BLOCKED_HISTORICAL_REFERENCE")
+
+    def test_reference_missing_refuses(self):
+        entry=dict(self.row["entryReferences"][0],signature="private void Missing()")
+        r=self.plan(catalog=self.catalog(dict(self.row,entryReferences=[entry])))
+        self.assertEqual(r["planStatus"],"BLOCKED_SOURCE_REFERENCE")
+
+    def test_dirty_source_is_pinned_and_blocked(self):
+        path=self.repo/"src/GmcSmeta.App/Entry.cs"
+        original=path.read_bytes()
+        try:
+            path.write_text("changed source",encoding="utf-8")
+            r=self.plan()
+            self.assertEqual(r["planStatus"],"BLOCKED_SOURCE_REFERENCE")
+            self.assertIn("src/GmcSmeta.App/Entry.cs",r["changedSourcePaths"])
+            self.assertEqual(r["entryReferences"][0]["resolution"],"resolved")
+        finally:
+            path.write_bytes(original)
+
+    def test_registry_rejects_escape_and_duplicate(self):
+        for bad in ["../secret.cs","src/GmcSmeta.App/../secret.cs","C:/secret.cs","src/GmcSmeta.App/Entry.cs\0"]:
+            row=dict(self.row,entryReferences=[{"path":bad,"signature":"foo"}])
+            with self.assertRaises(ValueError):
+                self.catalog(row)
+        with self.assertRaises(ValueError):
+            self.catalog(self.row,self.row)
+
+    def test_context_api_validates_pinned_identity_and_arguments(self):
+        root=v.Pinned(self.repo)
+        fake={"repoSha":self.sha,"task":{"id":"R25.21","exactRecords":1,"reportedStatus":"CODE READY"},"records":[{"criterion":{"text":"live doc"}}]}
+        reply=subprocess.CompletedProcess([],0,json.dumps(fake).encode(),b"")
+        with patch.object(v.subprocess,"run",return_value=reply) as child:
+            r=v.query_context(root,"explicit-cache.json","R25.21",15)
+            cmd=child.call_args.args[0]
+            self.assertIn("context_pack",cmd)
+            self.assertNotIn("--verify-example",cmd)
+            self.assertNotIn("--verify-cache",cmd)
+            self.assertEqual(r["resolution"],"resolved")
+        with patch.object(v.subprocess,"run",return_value=reply):
+            self.assertEqual(v.query_context(root,"explicit-cache.json","R25.21",15,verify_cache=True)["resolution"],"blocked")
+        verified=dict(fake,verifiedRepoSha=self.sha,indexedAtSha="a"*40,verificationMode="engine")
+        with patch.object(v.subprocess,"run",return_value=subprocess.CompletedProcess([],0,json.dumps(verified).encode(),b"")) as child:
+            r=v.query_context(root,"explicit-cache.json","R25.21",15,verify_cache=True)
+            self.assertIn("--verify-cache",child.call_args.args[0])
+            self.assertEqual(r["resolution"],"resolved")
+            self.assertEqual(r["indexedAtSha"],"a"*40)
+        # Opt-in cannot make an absent index executable.
+        self.assertEqual(v.query_context(root,None,"R25.21",15,verify_cache=True)["resolution"],"blocked")
+        bad=dict(fake,repoSha="0"*40)
+        with patch.object(v.subprocess,"run",return_value=subprocess.CompletedProcess([],0,json.dumps(bad).encode(),b"")):
+            self.assertEqual(v.query_context(root,"explicit-cache.json","R25.21",15)["resolution"],"blocked")
+
+
+if __name__=="__main__":
+    unittest.main()

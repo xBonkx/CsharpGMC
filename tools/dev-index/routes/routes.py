@@ -55,16 +55,42 @@ def short(text, count=180):
 
 class Repo:
     """Use regular Git blobs ONLY. Never open a path taken from a TODO, XAML or index."""
-    def __init__(self, path, index):
+    def __init__(self, path, index, *, verifiedRepoSha=None):
         self.root = Path(path).resolve(strict=True)
         self.sha = self.git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
         top = Path(self.git("rev-parse", "--show-toplevel").decode().strip()).resolve(strict=True)
         if top != self.root:
             raise ValueError("repo must be the checkout root")
-        if not re.fullmatch(r"[a-f0-9]{40,64}", self.sha) or index.get("repoSha") != self.sha:
-            raise ValueError("missing or stale index repoSha; rebuild for this HEAD")
+        sha_pattern = r"(?:[a-f0-9]{40}|[a-f0-9]{64})"
+        self.indexed_sha = index.get("repoSha")
+        if (not re.fullmatch(sha_pattern, self.sha) or not isinstance(self.indexed_sha, str)
+                or not re.fullmatch(sha_pattern, self.indexed_sha)):
+            raise ValueError("missing or invalid index repoSha")
+        self.verified_sha = verifiedRepoSha
+        if verifiedRepoSha is None:
+            if self.indexed_sha != self.sha:
+                raise ValueError("missing or stale index repoSha; rebuild for this HEAD")
+        else:
+            # INTERNAL bridge only: the existing IndexStore has already verified the full
+            # source fingerprint, graph digest and same-worktree provenance with the engine.
+            # A user CLI/MCP request never supplies this argument. Do not rewrite repoSha.
+            provenance = index.get("provenance")
+            if (not isinstance(verifiedRepoSha, str) or verifiedRepoSha != self.sha or
+                    not isinstance(provenance, dict) or type(provenance.get("schemaVersion")) is not int or
+                    provenance["schemaVersion"] != 1 or provenance.get("indexedAtSha") != self.indexed_sha or
+                    any(not re.fullmatch(r"[a-f0-9]{64}", str(provenance.get(k, "")))
+                        for k in ("graphKey","worktreeId")) or
+                    not re.fullmatch(r"[a-f0-9]{64}", str(index.get("sourceFingerprint", "")))):
+                raise ValueError("verified route HEAD or graph provenance mismatch")
+            indexed_commit = self.git("rev-parse","--verify",self.indexed_sha+"^{commit}").decode("ascii").strip()
+            if indexed_commit != self.indexed_sha:
+                raise ValueError("indexed Git commit is not available in this repository")
         self.notes = []
         self.dirty = set(self.git("diff","--no-ext-diff","--no-textconv","--name-only","-z",self.sha,"--",APP).decode("utf-8","replace").split("\0"))
+
+    def ensure_current_head(self):
+        if self.git("rev-parse","--verify","HEAD").decode("ascii").strip() != self.sha:
+            raise ValueError("HEAD changed during route query; retry on a stable checkout")
 
     def git(self, *args, data=None, allow_nomatch=False):
         result = subprocess.run(["git", "-c", "safe.directory=" + self.root.as_posix(), "-c", "core.quotepath=false",
@@ -296,18 +322,20 @@ def doc_hits(repo, query, limit):
     return [v for _, v in results[:limit]], len(results) > limit
 
 
-def run(repo_path, index, query, limit, depth, include_docs):
+def run(repo_path, index, query, limit, depth, include_docs, *, verifiedRepoSha=None):
     query, limit = clean_query(query), bounded_int(limit, MAX_SITES)
     if not isinstance(index, dict):
         raise ValueError("parsed Roslyn index required")
-    root, graph = Repo(repo_path, index), Graph(index)
+    root, graph = Repo(repo_path, index, verifiedRepoSha=verifiedRepoSha), Graph(index)
     matcher = text_match(query)
     evidence_docs, clipped_docs = doc_hits(root, query, MAX_SITES) if include_docs else ([], False)
     docs = evidence_docs[:limit]
     clipped_docs |= len(evidence_docs) > limit
     by_task_id = include_docs and ID.fullmatch(query) is not None
-    out = {"repoSha":root.sha, "query":query, "source":"HEAD blobs; semantic calls from index", "sites":[], "symbols":[], "calls":[],
+    out = {"repoSha":root.sha, "indexedAtSha":root.indexed_sha, "query":query, "source":"HEAD blobs; semantic calls from index", "sites":[], "symbols":[], "calls":[],
            "notes":root.notes, "truncated":clipped_docs}
+    if root.verified_sha is not None:
+        out["verifiedRepoSha"] = root.verified_sha
     if include_docs:
         out["todo"] = docs
     starts = set()
@@ -407,17 +435,18 @@ def run(repo_path, index, query, limit, depth, include_docs):
                 starts.add(d["id"])
     out["calls"], cut = graph.path(starts, depth, limit)
     out["truncated"] |= cut or bool(root.notes)
+    root.ensure_current_head()
     return fit(out, ("sites","symbols","calls","todo"))
 
 
-def xaml_routes(repo, index, query, limit=20, depth=3):
+def xaml_routes(repo, index, query, limit=20, depth=3, *, verifiedRepoSha=None):
     """Navigation candidates; only calls tagged semantic come from Roslyn, never inferred event invocations."""
-    return run(repo,index,query,limit,depth,False)
+    return run(repo,index,query,limit,depth,False,verifiedRepoSha=verifiedRepoSha)
 
 
-def task_context(repo, index, query, limit=20):
+def task_context(repo, index, query, limit=20, *, verifiedRepoSha=None):
     """Pinned, bounded TODO + UI + code evidence for one task/keyword."""
-    return run(repo,index,query,limit,3,True)
+    return run(repo,index,query,limit,3,True,verifiedRepoSha=verifiedRepoSha)
 
 
 if __name__ == "__main__":

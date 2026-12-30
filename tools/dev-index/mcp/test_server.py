@@ -6,7 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
+
+from index_store import IndexStore, IndexErrorDetail
+from server import execute
 
 SERVER = Path(__file__).with_name("server.py")
 SOURCE = "src/GmcSmeta.Core/A.cs"
@@ -172,6 +176,106 @@ class LocalMcp(unittest.TestCase):
                                capture_output=True, timeout=20)
         self.assertEqual(wrong.returncode, 2)
         self.assertIn("Stale", json.loads(wrong.stdout)["error"])
+
+    def _cache_fixture(self):
+        # This fixture mocks the read-only engine process contract, not Roslyn
+        # verification itself. Real graph provenance is tested separately.
+        graph_key, worktree = "a" * 64, "b" * 64
+        self.data["provenance"] = {"schemaVersion": 1, "indexedAtSha": self.data["repoSha"],
+                                   "graphKey": graph_key, "worktreeId": worktree}
+        self.save()
+        proof = {"verified": True, **{k: self.data["provenance"][k] for k in ("indexedAtSha", "graphKey", "worktreeId")},
+                 "verifiedRepoSha": self.data["repoSha"], "sourceFingerprint": self.data["sourceFingerprint"],
+                 "graphSha256": hashlib.sha256(self.index.read_bytes()).hexdigest()}
+        store = IndexStore(self.repo, self.index, verify_cache=True)
+        args = {"workspace": str(self.repo.resolve())}
+        return store, proof, args
+
+    def test_opted_cache_requires_fresh_engine_proof(self):
+        store, proof, args = self._cache_fixture()
+        with patch("index_store.run_engine_verifier", return_value=proof) as verifier:
+            current = execute(store, "status", args)
+            self.assertEqual(current["repoSha"], self.data["repoSha"])
+            self.assertEqual(current["verifiedRepoSha"], self.data["repoSha"])
+            self.assertEqual(current["indexedAtSha"], self.data["repoSha"])
+            self.assertEqual(current["verificationMode"], "engine_per_query")
+            execute(store, "definition", dict(args, symbol="One"))
+            self.assertEqual(verifier.call_count, 2)
+        # A dependency/source/engine mismatch refusal on a subsequent invocation
+        # must not fall back to the last successful proof.
+        with patch("index_store.run_engine_verifier", side_effect=IndexErrorDetail("engine refused changed dependency")):
+            with self.assertRaisesRegex(IndexErrorDetail, "refused changed dependency"):
+                execute(store, "status", args)
+        self.assertIsNone(store.cache_proof)
+        with patch("index_store.run_engine_verifier", return_value=dict(proof, verified=False)):
+            with self.assertRaisesRegex(IndexErrorDetail, "does not bind"):
+                execute(store, "status", args)
+        for key in ("indexedAtSha", "graphKey", "worktreeId", "sourceFingerprint", "graphSha256", "verifiedRepoSha"):
+            with patch("index_store.run_engine_verifier", return_value=dict(proof, **{key: "x"})):
+                with self.assertRaisesRegex(IndexErrorDetail, "does not bind"):
+                    execute(store, "status", args)
+        # Caller cannot switch repo or invoke a verifier on an arbitrary pointer.
+        with patch("index_store.run_engine_verifier", return_value=proof) as verifier:
+            with self.assertRaisesRegex(IndexErrorDetail, "Workspace mismatch"):
+                execute(store, "status", {"workspace": str(self.home)})
+            verifier.assert_not_called()
+        # The loaded JSON bytes must agree with the reported graph digest.
+        self.data["definitions"][0]["signature"] = "tampered graph"
+        self.save()
+        with patch("index_store.run_engine_verifier", return_value=proof):
+            with self.assertRaisesRegex(IndexErrorDetail, "does not bind"):
+                execute(store, "status", args)
+
+    def test_opted_cache_docs_only_head_change(self):
+        store, proof, args = self._cache_fixture()
+        original_graph = self.index.read_bytes()
+        original_head = self.data["repoSha"]
+        # A separate docs-only commit with identical scoped sources.
+        docs = self.repo / "docs"
+        docs.mkdir()
+        (docs / "DEVTOOLS_TODO.md").write_text("# Forge\n\n| ID | Priority | Status | Task |\n| --- | --- | --- | --- |\n| DEV-CACHE-10 | P0 | IN PROGRESS | New verified HEAD note |\n", encoding="utf-8")
+        git = ["git", "-C", str(self.repo)]
+        subprocess.run(git + ["add", "docs/DEVTOOLS_TODO.md"], capture_output=True, check=True, timeout=20)
+        subprocess.run(git + ["-c", "user.name=Local fixture", "-c", "user.email=fixture@localhost",
+                       "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(self.home / "nohooks"),
+                       "commit", "--quiet", "-m", "docs only"], capture_output=True, check=True, timeout=20)
+        head = subprocess.check_output(git + ["rev-parse", "HEAD"]).decode().strip()
+        self.assertNotEqual(head, original_head)
+        self.assertIn("HEAD", self.query("status", fail=True)["error"])
+        proof["verifiedRepoSha"] = head
+        with patch("index_store.run_engine_verifier", return_value=proof) as verifier:
+            result = execute(store, "definition", dict(args, symbol="One"))
+            self.assertEqual(result["repoSha"], original_head)
+            self.assertEqual(result["indexedAtSha"], original_head)
+            self.assertEqual(result["verifiedRepoSha"], head)
+            self.assertEqual(result["rows"][0]["id"], PREFIX + "A.One")
+            verifier.assert_called_once()
+            # The internal verified SHA pins current TODO/XAML reads. The
+            # graph metadata and bytes still retain their original revision.
+            for tool, param in (("xaml_routes", {"query": "One"}), ("task_context", {"query": "One"}),
+                                ("context_pack", {"task_id": "DEV-CACHE-10"})):
+                route = execute(store, tool, dict(args, **param))
+                self.assertEqual(route["repoSha"], original_head)
+                self.assertEqual(route["indexedAtSha"], original_head)
+                self.assertEqual(route["verifiedRepoSha"], head)
+                if tool == "context_pack":
+                    self.assertIn("New verified HEAD note", json.dumps(route))
+            with self.assertRaisesRegex(ValueError, "Invalid tool arguments"):
+                execute(store, "task_context", dict(args, query="One", verifiedRepoSha=head))
+            mechanism = execute(store, "find_mechanism", dict(args, query="queue"))
+            self.assertEqual(mechanism["verifiedRepoSha"], head)
+            self.assertEqual(mechanism["repoSha"], original_head)
+        self.assertEqual(self.index.read_bytes(), original_graph)
+        self.assertEqual(store.data["repoSha"], original_head)
+
+    def test_opted_older_index_requires_provenance(self):
+        with patch("index_store.run_engine_verifier") as verifier:
+            with self.assertRaisesRegex(IndexErrorDetail, "no supported cache provenance"):
+                execute(IndexStore(self.repo, self.index, verify_cache=True), "status",
+                        {"workspace": str(self.repo.resolve())})
+            verifier.assert_not_called()
+        # The default mode remains compatible with original index format.
+        self.assertTrue(self.query("status")["fresh"])
 
     def test_external_source_pointer_refused(self):
         self.data["definitions"][0]["file"] = "../outside.cs"

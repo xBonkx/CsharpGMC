@@ -219,14 +219,16 @@ def rule_pack(root, task, records, limit):
     return items[:cap], len(items)>cap
 
 
-def context_pack(repo, index, task_id, limit=20):
+def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None):
     """Read the exact task source plus selected rules and the same route evidence as task_context."""
     query=clean_query(task_id)
     if not TASK_ID.fullmatch(norm_id(query)):
         raise ValueError("context expects one task ID; use route search for free-form keywords")
     limit=bounded_int(limit,30)
-    route=task_context(repo,index,norm_id(query),limit=limit)
-    root=Repo(repo,index)
+    route=task_context(repo,index,norm_id(query),limit=limit,verifiedRepoSha=verifiedRepoSha)
+    root=Repo(repo,index,verifiedRepoSha=verifiedRepoSha)
+    if root.sha != route["repoSha"]:
+        raise ValueError("HEAD changed between route and context; retry")
     records, links, details, warnings=primary_records(root,query,limit)
     rules,rules_clipped=rule_pack(root,query,records,limit)
     coords={(r["file"],r["line"]) for r in records}
@@ -246,6 +248,7 @@ def context_pack(repo, index, task_id, limit=20):
         "tests":"no resolved test edges in Core/App index; only declared references if present",
         "route":"see candidate sites/symbols/calls; empty or partial means not established"
     }
+    root.ensure_current_head()
     return fit(route,("mentions","records","rules","linkedReferences","sectionDetails","sites","calls","symbols"))
 
 

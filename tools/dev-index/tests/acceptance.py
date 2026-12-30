@@ -16,9 +16,11 @@ from mcp_probe import Probe as StdioProbe
 
 class Probe(StdioProbe):
     """The calling agent supplies its independently known worktree, never one fetched from status."""
-    def __init__(self, repo, index, script):
+    def __init__(self, repo, index, script, verify=False):
         self.workspace = Path(repo).resolve()
         super().__init__(repo,index,script)
+        if verify:
+            self.command.append("--verify-cache")
 
     def call(self, tool, expect_error=False, **args):
         return super().call(tool, expect_error=expect_error,
@@ -77,7 +79,7 @@ def run(*args, cwd):
     return call.stdout
 
 
-def new_tools(repo,m):
+def new_tools(repo,m,verify=False):
     """Actual Forge contexts and mechanism evidence (no acceptance inferred from TODO)."""
     docs="docs/DEVTOOLS_TODO.md"
     sha=run("git","rev-parse","HEAD",cwd=repo).decode().strip()
@@ -92,7 +94,11 @@ def new_tools(repo,m):
         assert top["reportedStatus"]==expected and top["acceptanceVerified"] is False,top
         assert any(rec["file"]==docs and rec["line"]==row[0] and rec.get("criterion",{}).get("text")
                    for rec in result["records"]),result
-        assert Path(result["workspace"]).resolve()==repo and result["repoSha"]==sha
+        assert Path(result["workspace"]).resolve()==repo
+        if verify:
+            assert result["verifiedRepoSha"]==sha and result["repoSha"]==result["indexedAtSha"],result
+        else:
+            assert result["repoSha"]==sha,result
         # Re-query not needed: record compact JSON content bytes, not tool overhead or tokenizer estimates.
         print("PACK",task,top["reportedStatus"],top["exactRecords"],
               len(m.last_text),
@@ -370,18 +376,34 @@ def main():
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("--rg", default=shutil.which("rg"), help="Path to rg.exe when not in PATH.")
     parser.add_argument("--scratch", type=Path, required=True, help="Existing writable directory on test disk.")
+    parser.add_argument("--verify-cache",action="store_true",help="Explicit proof verification mode for changed tooling-only HEAD.")
+    parser.add_argument("--indexed-sha",help="Expected original graph commit; required with --verify-cache.")
     a = parser.parse_args()
     if not a.rg:
         parser.error("Pass --rg; no timing substitution for missing ripgrep.")
     repo = a.repo.resolve()
     script = repo / "tools/dev-index/mcp/server.py"
     assert script.is_file() and a.index.is_file() and a.scratch.is_dir()
-    with Probe(repo, a.index.resolve(), script) as m:
+    head=run("git","rev-parse","HEAD",cwd=repo).decode().strip()
+    if a.verify_cache:
+        assert a.indexed_sha and a.indexed_sha!=head, "Explicit changed-HEAD verification requires known old graph SHA."
+        # One deliberate fail-closed check before the one shared opted-in reader.
+        with Probe(repo,a.index.resolve(),script) as strict:
+            err=strict.call("status",expect_error=True)
+            assert "stale" in str(err).lower(),err
+        print("PASS strict default rejects old SHA",a.indexed_sha,head,flush=True)
+    with Probe(repo, a.index.resolve(), script, verify=a.verify_cache) as m:
         assert m.init.get("protocolVersion") and "tools" in m.init["capabilities"]
         assert m.request("ping") == {}
         inventory = {t["name"] for t in m.request("tools/list")["tools"]}
         assert READ_TOOLS <= inventory, inventory
         status = m.call("status")
+        if a.verify_cache:
+            assert status["repoSha"]==status["indexedAtSha"]==a.indexed_sha and status["verifiedRepoSha"]==head,status
+            assert status["verificationMode"]=="engine_per_query" and status["graphSha256"],status
+            print("PASS proof",status["repoSha"],status["verifiedRepoSha"],status["graphSha256"],flush=True)
+        else:
+            assert status["repoSha"]==head,status
         print("STATUS", json.dumps({k:status[k] for k in ("repoSha","fresh","counts","diagnostics")},
                                     ensure_ascii=True), flush=True)
         chosen = {}
@@ -419,7 +441,7 @@ def main():
         assert any(caller["id"] in ids(r) for r in incoming), incoming
         assert any(supplier["id"] in ids(r) for r in outgoing), outgoing
         semantic_relations(repo,m,a.rg)
-        new_tools(repo,m)
+        new_tools(repo,m,a.verify_cache)
         print("PASS actual C# call in both directions: MaterialsSupplier_Click -> AssignScopedMaterialsSupplierAsync",
               flush=True)
         assert not rows(m.call("search_symbols", query="SuchASymbolIsNotPresent9a88"))
