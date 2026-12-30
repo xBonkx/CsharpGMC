@@ -352,6 +352,9 @@ public sealed class SqlClipboardRootInsertTests
         var shared=AppResourceSource.ReadSource("EstimateView.BulkInsertPreview.cs");
         Assert.Contains("_nextPendingInsertId != firstId",shared);
         Assert.Contains("BuildValidatedBulkInsertRows(header, roots, ref nextId, nativeAmounts: true)",shared);
+        var build = shared.Split("internal static List<EditableEstimateRow> BuildValidatedBulkInsertRows(")[1]
+            .Split("ScopedPasteDisplay(")[0];
+        Assert.Contains("var drafts = new List<EditableEstimateRow>(rows.Count);", build);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission, cellOutcome: outcome => result = outcome",route);
         Assert.Contains("finally { display.Settle(result); }",route);
         Assert.DoesNotContain("_bulkInsertPreview =",route);

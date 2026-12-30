@@ -180,7 +180,8 @@ public partial class EstimateView
     internal static List<EditableEstimateRow> BuildValidatedBulkInsertRows(
         EstimateRow section, IReadOnlyList<CopiedRow> rows, ref int nextId, bool nativeAmounts = false)
     {
-        var drafts = new List<EditableEstimateRow>();
+        // Each validated root needs a draft even when there are no children.
+        var drafts = new List<EditableEstimateRow>(rows.Count);
         var id = nextId;
         foreach (var row in rows)
         {

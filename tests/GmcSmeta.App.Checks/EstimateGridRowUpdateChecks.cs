@@ -433,6 +433,8 @@ internal static class EstimateGridRowUpdateChecks
             var batch = Enumerable.Range(0, size).Select(i => rows[1] with { Name = "Строка " + i }).ToArray();
             var preview = EstimateView.BuildBulkInsertRows(heading, batch, ref id)
                 ?? throw new Exception("Valid large batch rejected.");
+            if (preview.Capacity != size)
+                throw new Exception("Root-only bulk preview grew its preallocated draft list.");
             var source = EstimateGridRowUpdates.CreateSource(new[] { heading });
             var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, ItemsSource = source };
             var actions = new List<NotifyCollectionChangedAction>();
