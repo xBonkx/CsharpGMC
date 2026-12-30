@@ -114,10 +114,12 @@ internal static class GridSelectionScope
     internal static bool SelectSingleCell(DataGrid grid, DataGridCellInfo cell)
     {
         if (!IsCurrentVisibleCell(grid, cell)) return false;
+        // Fence the original target before commit: synchronous edit callbacks
+        // may reorder the same source while retaining the current row reference.
+        using var fence = new CellRestoreFence(grid);
         // Never discard an active, uncommittable editor to retarget a command.
         if (!GridEditInteraction.TryCommitEditor(grid)) return false;
         if (!IsCurrentVisibleCell(grid, cell)) return false;
-        using var fence = new CellRestoreFence(grid);
         if (!fence.IsCurrent) return false;
         grid.UnselectAllCells();
         if (!fence.IsCurrent || !IsCurrentVisibleCell(grid, cell)) return false;
