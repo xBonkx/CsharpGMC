@@ -379,7 +379,7 @@ public partial class ProcurementPane
         if (ProcurementStatusButton is not null)
             ProcurementStatusButton.IsEnabled =
                 TryGetScopedBulkField(selected, SqlProcurementField.Stage, out _) ||
-                TryGetScopedBulkField(selected, SqlProcurementField.DueDate, out _) || CanOpenScopedFirstReceipt(selected);
+                TryGetScopedBulkField(selected, SqlProcurementField.DueDate, out _) || CanOpenScopedReceipt(selected);
     }
 
     private void AssignScopedBuySupplier(ProcurementPreviewRow[]? selection = null)

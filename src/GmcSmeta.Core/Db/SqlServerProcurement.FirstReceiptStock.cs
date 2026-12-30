@@ -28,7 +28,13 @@ public static partial class SqlServerProcurement
     }
 
     private static bool MatchesFirstReceiptStock(SqlConnection conn, SqlTransaction tx, long position,
-        IndependentMovementLedgerRow? expected, bool lockRows)
+        IndependentMovementLedgerRow? expected, bool lockRows) =>
+        MatchesFirstReceiptLedger(ReadReceiptStock(conn,tx,position,lockRows,firstReceipt:true),expected);
+
+    // Keep the exact same shipment exclusion and native index selection for both
+    // cases. The later receipt admits a bounded pair, not arbitrary stock.
+    private static IReadOnlyList<IndependentMovementLedgerRow>? ReadReceiptStock(
+        SqlConnection conn,SqlTransaction tx,long position,bool lockRows,bool firstReceipt)
     {
         var shipmentIndex = ReadFirstReceiptIndex(conn,tx,FirstReceiptShipmentIndexSql);
         var movementIndex = ReadFirstReceiptIndex(conn,tx,IndependentMovementIndexSql);
@@ -42,10 +48,10 @@ public static partial class SqlServerProcurement
             """, conn, tx))
         {
             shipment.Parameters.Add("@position", SqlDbType.BigInt).Value = position;
-            if (shipment.ExecuteScalar() is not null) return false;
+            if (shipment.ExecuteScalar() is not null) return null;
         }
-        return MatchesFirstReceiptLedger(ReadIndependentMovementLedger(conn, tx, position, movementIndex,
-            firstReceipt: true, lockRows: lockRows), expected);
+        return ReadIndependentMovementLedger(conn, tx, position, movementIndex,
+            firstReceipt: firstReceipt, lockRows: lockRows, receiptRows: firstReceipt ? 1 : 2);
     }
 
     internal static bool MatchesFirstReceiptLedger(IReadOnlyList<IndependentMovementLedgerRow>? current,

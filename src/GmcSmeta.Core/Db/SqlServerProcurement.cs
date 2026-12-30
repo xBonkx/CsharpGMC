@@ -92,6 +92,10 @@ public static partial class SqlServerProcurement
         // Exact SQL FLOAT for reversible edits of extra root rows; the display quantity can be rounded.
         internal double? NativeExtraQuantity { get; init; }
         internal SqlSupplierRequestProof.NativeValues? RequestValues { get; init; }
+        // Cheap scoped screen witness from the existing stock aggregation.
+        // Not a typed prior receipt: the explicit subsequent arrival resolves
+        // that immutable journal and any draft shipment exclusion only on click.
+        internal bool SingleIndependentArrival { get; init; }
         public BuyRowStructure Structure => new(PositionId, SystemId, ParentSystemId,
             ParentPositionId, SystemOrder, PositionOrder);
     }
@@ -126,15 +130,16 @@ public static partial class SqlServerProcurement
     public static string BuyRowsQuery(int positionCount) => BuyRowsQuery(positionCount, includeProcurementIdentity: false);
 
     internal static string BuyRowsQuery(int positionCount, bool includeProcurementIdentity,
-        bool includeRequestEvidence = false, bool holdRequestLocks = false)
+        bool includeRequestEvidence = false, bool holdRequestLocks = false, bool includeReceiptCandidate = false)
     {
         if (positionCount < 0 || positionCount > MaxIncrementalBuyRows)
             throw new ArgumentOutOfRangeException(nameof(positionCount));
         var ids = string.Join(",", Enumerable.Range(0, positionCount).Select(i => $"@pos{i}"));
         var movementFilter = positionCount == 0 ? "" : " AND m.position_id IN (" + ids + ")";
         var positionFilter = positionCount == 0 ? "" : " AND p.id IN (" + ids + ")";
-        if (includeRequestEvidence && !includeProcurementIdentity || holdRequestLocks && (!includeRequestEvidence || positionCount == 0))
-            throw new ArgumentException("Exact bounded supplier request evidence required.");
+        if (includeRequestEvidence && !includeProcurementIdentity || holdRequestLocks && (!includeRequestEvidence || positionCount == 0) ||
+            includeReceiptCandidate && (!includeProcurementIdentity || includeRequestEvidence))
+            throw new ArgumentException("Exact separate scoped procurement projection required.");
         var hold = holdRequestLocks ? " WITH(HOLDLOCK)" : "";
         return
         "SELECT p.id, sy.name, p.name, p.unit, p.qty, p.price, p.out_of_kp, " +
@@ -146,6 +151,7 @@ public static partial class SqlServerProcurement
         "mv.last_issue_date, ISNULL(pr.buy_name,N''), pr.paid_date, ISNULL(pr.responsible,N''), p.parent_id, ISNULL(pp.name,N''), sy.[order], p.[order]" +
         (includeProcurementIdentity ? ", pr.id " : " ") +
         (includeRequestEvidence ? ", pr.supplier_id " : "") +
+        (includeReceiptCandidate ? ", ISNULL(mv.single_independent_arrival,CONVERT(bit,0)) AS single_independent_arrival " : "") +
         "FROM dbo.positions p" + hold + " " +
         "JOIN dbo.systems sy" + hold + " ON sy.id=p.system_id " +
         "LEFT JOIN dbo.positions pp" + hold + " ON pp.id=p.parent_id " +
@@ -158,6 +164,9 @@ public static partial class SqlServerProcurement
         " SUM(CASE WHEN m.kind=N'out' THEN m.qty ELSE 0 END) AS qty_out, " +
         " SUM(CASE WHEN m.kind=N'back' THEN m.qty ELSE 0 END) AS qty_back, " +
         " MAX(CASE WHEN m.kind=N'out' THEN m.[date] END) AS last_issue_date " +
+        (includeReceiptCandidate ? ", CONVERT(bit,CASE WHEN COUNT_BIG(*)=1 AND MAX(CASE WHEN m.shipment_id IS NULL" +
+            " AND m.kind COLLATE Latin1_General_100_BIN2=N'in' AND DATALENGTH(m.kind)=DATALENGTH(N'in')" +
+            " THEN 1 ELSE 0 END)=1 THEN 1 ELSE 0 END) AS single_independent_arrival " : "") +
         " FROM dbo.movements m" + hold + " " +
         " JOIN dbo.positions mp" + hold + " ON mp.id=m.position_id " +
         " JOIN dbo.systems ms" + hold + " ON ms.id=mp.system_id " +
@@ -241,13 +250,14 @@ public static partial class SqlServerProcurement
         return ReadSystemChoices(reader, includeDefaultExtraSystem: false).Systems;
     }
 
-    internal static IReadOnlyList<BuyRow> ReadBuyRows(IDataReader reader, DateTime today, CancellationToken token = default)
+    internal static IReadOnlyList<BuyRow> ReadBuyRows(IDataReader reader, DateTime today, CancellationToken token = default,
+        bool includeReceiptCandidate = false)
     {
         var rows = new List<BuyRow>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            rows.Add(MapBuyRow(reader, today));
+            rows.Add(MapBuyRow(reader, today, includeReceiptCandidate));
         }
         return rows;
     }
@@ -435,6 +445,9 @@ public static partial class SqlServerProcurement
         internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
         internal OwnedFirstReceipt.Acknowledgement? ConfirmedFirstReceipt { get; init; }
         internal bool FirstReceiptRegistered { get; init; }
+        // Set only by the explicit independent next-receipt capability probe
+        // in the same full/refresh read (never inferred from FirstReceiptRegistered).
+        internal bool NextReceiptRegistered { get; init; }
         internal bool HistoryLost { get; init; }
         internal BuyEditScope? ReviewedRows { get; init; }
         internal ImmutableDictionary<long, LinkedNoteOriginal> LinkedNoteOriginals { get; init; } =
@@ -613,7 +626,7 @@ public static partial class SqlServerProcurement
         SqlFeedProjectionBudget budget)
     {
         IReadOnlyList<BuyRow> rows;
-        using (var read = new SqlCommand(BuyRowsQuery(ids.Length, includeProcurementIdentity: true), conn, tx))
+        using (var read = new SqlCommand(BuyRowsQuery(ids.Length, includeProcurementIdentity: true, includeReceiptCandidate: true), conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             for (var i = 0; i < ids.Length; i++)
@@ -624,10 +637,10 @@ public static partial class SqlServerProcurement
             while (reader.Read())
             {
                 ct.ThrowIfCancellationRequested();
-                if (selected.Count == ids.Length || reader.FieldCount != 30) return null;
+                if (selected.Count == ids.Length || !HasReceiptCandidateColumn(reader) || reader.IsDBNull(30)) return null;
                 try { ChargeBuyRowText(reader, budget); }
                 catch (SqlWriteDependencyException) { return null; }
-                selected.Add(MapBuyRow(reader, day));
+                selected.Add(MapBuyRow(reader, day, includeReceiptCandidate: true));
             }
             if (reader.NextResult()) return null;
             rows = selected.AsReadOnly();
@@ -828,14 +841,14 @@ public static partial class SqlServerProcurement
         bool editable;
         string? linkedNoteNonce;
         long? defaultExtraSystemId;
-        using (var cmd = new SqlCommand(BuyRowsQuery(0, includeProcurementIdentity) + ";\n" +
+        using (var cmd = new SqlCommand(BuyRowsQuery(0, includeProcurementIdentity, includeReceiptCandidate: includeProcurementIdentity) + ";\n" +
             (includeProcurementIdentity ? OwnedSystemChoicesQuery : SystemChoicesQuery) + ";\n" +
             (includeProcurementIdentity ? OwnedBuyWriteScope : BuyWriteScope), conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var registration = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-            rows = ReadBuyRows(reader, day, token);
+            rows = ReadBuyRows(reader, day, token, includeReceiptCandidate: includeProcurementIdentity);
             token.ThrowIfCancellationRequested();
             if (!reader.NextResult())
                 throw new InvalidOperationException("Не получен список систем закупок.");
@@ -888,8 +901,15 @@ public static partial class SqlServerProcurement
     /// projection columns: source 18, system ID 19, parent system ID 20,
     /// last issue date 21. Legacy 18-column fixtures remain supported.
     /// </summary>
-    public static BuyRow MapBuyRow(IDataRecord r, DateTime today)
+    public static BuyRow MapBuyRow(IDataRecord r, DateTime today) => MapBuyRow(r,today,includeReceiptCandidate: false);
+
+    private static bool HasReceiptCandidateColumn(IDataRecord row) => row.FieldCount == 31 &&
+        row.GetName(30) == "single_independent_arrival" && row.GetFieldType(30) == typeof(bool);
+
+    internal static BuyRow MapBuyRow(IDataRecord r, DateTime today, bool includeReceiptCandidate)
     {
+        if(includeReceiptCandidate && (!HasReceiptCandidateColumn(r) || r.IsDBNull(30)))
+            throw new InvalidDataException("Missing scoped single-arrival candidate.");
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
         decimal? Dec(int i) => r.IsDBNull(i) ? null :
             Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
@@ -938,7 +958,8 @@ public static partial class SqlServerProcurement
             NativeExtraQuantity = r.FieldCount > 29 && outOfKp && r.IsDBNull(25) &&
                 !r.IsDBNull(2) && !r.IsDBNull(3) && r.GetValue(4) is double nativeQty && double.IsFinite(nativeQty)
                 ? nativeQty : null,
-            RequestValues = r.FieldCount > 30 ? new(
+            SingleIndependentArrival = includeReceiptCandidate && r.GetBoolean(30),
+            RequestValues = !includeReceiptCandidate && r.FieldCount > 30 ? new(
                 SqlWriteValue.From(r.IsDBNull(4) ? null : r.GetValue(4)),
                 SqlWriteValue.From(r.GetValue(7)), SqlWriteValue.From(r.GetValue(8)),
                 r.IsDBNull(30) ? null : SqlInteger.ReadInt64(r, 30),

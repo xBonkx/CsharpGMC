@@ -521,10 +521,11 @@ public static partial class SqlServerProcurement
     }
 
     private static IReadOnlyList<IndependentMovementLedgerRow>? ReadIndependentMovementLedger(
-        SqlConnection conn, SqlTransaction tx, long positionId, string indexName, bool firstReceipt = false, bool lockRows = true)
+        SqlConnection conn, SqlTransaction tx, long positionId, string indexName, bool firstReceipt = false, bool lockRows = true, int? receiptRows = null)
     {
-        var limit = firstReceipt ? 1 : IndependentMovementLedgerLimit;
-        using var command = new SqlCommand(IndependentMovementLedgerSql(indexName, boundedKind: firstReceipt, lockRows: lockRows), conn, tx);
+        if(receiptRows is not (null or 1 or 2)) throw new ArgumentOutOfRangeException(nameof(receiptRows));
+        var limit = receiptRows ?? (firstReceipt ? 1 : IndependentMovementLedgerLimit);
+        using var command = new SqlCommand(IndependentMovementLedgerSql(indexName, boundedKind: firstReceipt || receiptRows.HasValue, lockRows: lockRows), conn, tx);
         command.Parameters.Add("@take", SqlDbType.Int).Value = limit + 1;
         command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
         using var reader = command.ExecuteReader();

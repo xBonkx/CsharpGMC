@@ -14,6 +14,8 @@ namespace GmcSmeta.App;
 /// </summary>
 public sealed class ProcurementMovementDialog : Window
 {
+    public enum ReceiptMode { Ordinary, ScopedFirst, ScopedSecond }
+    private readonly ReceiptMode _receiptMode;
     public sealed class Line
     {
         public long PositionId { get; init; }
@@ -42,12 +44,13 @@ public sealed class ProcurementMovementDialog : Window
 
     public ProcurementMovementDialog(string kind,
         IReadOnlyList<ProcurementPreviewRow> rows,
-        SqlServerProcurement.MovementHistoryRow? edit = null, string defaultDocument = "", bool firstReceiptOnly = false)
+        SqlServerProcurement.MovementHistoryRow? edit = null, string defaultDocument = "", ReceiptMode receiptMode = ReceiptMode.Ordinary)
     {
         if (rows.Count == 0) throw new ArgumentException("Нет позиций для проведения движения.");
-        if (firstReceiptOnly && (kind != "in" || edit is not null || rows.Count != 1))
-            throw new ArgumentException("Первый приход относится к одной позиции.");
+        if (receiptMode != ReceiptMode.Ordinary && (kind != "in" || edit is not null || rows.Count != 1))
+            throw new ArgumentException("Приход S-01 относится к одной позиции.");
         _kind = kind;
+        _receiptMode = receiptMode;
         Title = edit is null ? SqlServerProcurement.MovementKindLabel(kind) :
             "Изменить движение — " + SqlServerProcurement.MovementKindLabel(kind);
         Width = 900;
@@ -72,7 +75,8 @@ public sealed class ProcurementMovementDialog : Window
         {
             Text = kind switch
             {
-                "in" when firstReceiptOnly => "Можно принять весь объём или часть. В S-01 пока подключён только первый приход: следующую поставку этой позиции здесь не провести.",
+                "in" when receiptMode==ReceiptMode.ScopedFirst => "Можно принять весь объём или часть. Следующий приход возможен только при отдельном разрешении сервера и подтверждённой первой поставке.",
+                "in" when receiptMode==ReceiptMode.ScopedSecond => "Можно принять не больше остатка. При проведении программа проверит исходный приход, его квитанцию и отсутствие других движений/отгрузки.",
                 "in" => "По умолчанию — сколько ещё не пришло. Можно провести частичную поставку.",
                 "out" => "По умолчанию — сколько ещё не выдано. Выдача попадёт в ведомость объекта.",
                 "back" => "Введите количество, возвращённое с объекта.",
@@ -265,6 +269,11 @@ public sealed class ProcurementMovementDialog : Window
         if (validation is not null)
         {
             MessageBox.Show(this, validation, "Движение", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (_receiptMode==ReceiptMode.ScopedSecond && _lines[0].Quantity>_lines[0].Planned-_lines[0].Received)
+        {
+            MessageBox.Show(this,"Количество второго прихода не может превышать остаток поставки.","Проверка",MessageBoxButton.OK,MessageBoxImage.Warning);
             return;
         }
         DialogResult = true;

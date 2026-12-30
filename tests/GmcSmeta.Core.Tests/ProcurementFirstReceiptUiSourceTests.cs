@@ -14,23 +14,24 @@ public sealed class ProcurementFirstReceiptUiSourceTests
     public void FirstReceiptUsesTheCommonOwnedMenuAndCannotReachLegacyMovementWriter()
     {
         var menu = Source("ProcurementPane.Navigation.cs");
-        Assert.Contains("var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);", menu);
-        Assert.Contains("await OpenScopedFirstReceiptAsync(selection, defaultDocument);", menu);
-        Assert.Contains("enabled: hasFirstReceipt", menu);
+        Assert.Contains("var hasReceipt = CanOpenScopedReceipt(selection);", menu);
+        Assert.Contains("await OpenScopedReceiptAsync(selection, defaultDocument);", menu);
+        Assert.Contains("enabled: hasReceipt", menu);
         Assert.Contains("if (PopulateScopedBulkStatusMenu(scopedMenu,", menu);
         Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", Source("ProcurementPane.xaml.cs"));
         var flows = Source("ProcurementPane.MovementFlows.cs");
-        var open = flows.IndexOf("private async Task OpenScopedFirstReceiptAsync(", StringComparison.Ordinal);
+        var open = flows.IndexOf("private async Task OpenScopedReceiptAsync(", StringComparison.Ordinal);
         var legacy = flows.IndexOf("private async Task OpenMovementDialogAsync(", StringComparison.Ordinal);
         Assert.True(open >= 0 && legacy > open);
         var scoped = flows[..legacy];
         Assert.Contains("selected is [var row]", scoped);
-        Assert.Contains("SqlServerProcurement.CanSelectFirstReceipt(basis, row.PositionId)", scoped);
+        Assert.Contains("SqlServerProcurement.CanSelectFirstReceipt(basis,row.PositionId)", scoped);
         Assert.Contains("!HasUnsubmittedBuyDetails()", scoped);
-        var dialog = scoped.IndexOf("new ProcurementMovementDialog(\"in\", selected, defaultDocument: defaultDocument, firstReceiptOnly: true)", StringComparison.Ordinal);
-        var prepare = scoped.IndexOf("await SqlServerProcurement.PrepareFirstReceiptAsync", StringComparison.Ordinal);
+        var dialog = scoped.IndexOf("new ProcurementMovementDialog(\"in\", selected, defaultDocument: defaultDocument, receiptMode: mode)", StringComparison.Ordinal);
+        var prepare = scoped.IndexOf("await SqlServerProcurement.PrepareNextReceiptAsync", StringComparison.Ordinal);
+        var firstPrepare = scoped.IndexOf("await SqlServerProcurement.PrepareFirstReceiptAsync", StringComparison.Ordinal);
         var enqueue = scoped.IndexOf("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, reviewedEdit: true)", StringComparison.Ordinal);
-        Assert.True(dialog > 0 && prepare > dialog && enqueue > prepare);
+        Assert.True(dialog > 0 && prepare > dialog && firstPrepare > prepare && enqueue > firstPrepare);
         Assert.DoesNotContain("await ", scoped[..dialog]);
         Assert.Contains("if (!Current()) return;", scoped[..dialog]);
         Assert.Contains("if (dialog.ShowDialog() != true) return;", scoped[dialog..prepare]);
@@ -40,7 +41,12 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", scoped);
         Assert.Contains("selection == _scopedBuySelectionVersion", scoped);
         Assert.Contains("basis.ReviewedRows?.Includes(displayed.PositionId, procurement) != false", scoped);
-        Assert.Contains("следующую поставку этой позиции здесь не провести", Source("ProcurementMovementDialog.cs"));
+        Assert.Contains("подтверждённой первой поставке", Source("ProcurementMovementDialog.cs"));
+        Assert.Contains("SqlServerProcurement.CanSelectNextReceipt(basis,row.PositionId)",scoped);
+        Assert.Contains("currentSubsequent==subsequent",scoped);
+        Assert.Contains("command.Kind !=",scoped[firstPrepare..enqueue]);
+        Assert.Contains("ReceiptMode.ScopedSecond",scoped);
+        Assert.Contains("Количество второго прихода не может превышать остаток поставки",Source("ProcurementMovementDialog.cs"));
         Assert.DoesNotContain("AddMovements(", scoped);
         Assert.DoesNotContain("TryBeginOperation(", scoped);
     }
@@ -49,16 +55,16 @@ public sealed class ProcurementFirstReceiptUiSourceTests
     public void ManufacturedFirstReceiptUsesTheLegacyDocumentWithoutASecondStockWriter()
     {
         var menu = Source("ProcurementPane.Navigation.cs");
-        var begin = menu.IndexOf("void AddFirstReceipt(", StringComparison.Ordinal);
+        var begin = menu.IndexOf("void AddReceipt(", StringComparison.Ordinal);
         var end = menu.IndexOf("private void ProcurementStatusMenu_Click(", StringComparison.Ordinal);
         Assert.True(begin >= 0 && end > begin);
         var owned = menu[begin..end];
-        Assert.Contains("AddFirstReceipt(\"Пришло на склад…\", glyph: \"Download\");", owned);
-        Assert.Contains("AddFirstReceipt(\"Изготовлено → на склад…\", \"из цеха\");", owned);
+        Assert.Contains("AddReceipt(\"Пришло на склад…\", glyph: \"Download\");", owned);
+        Assert.Contains("AddReceipt(\"Изготовлено → на склад…\", \"из цеха\");", owned);
         Assert.Contains("Movement(\"Изготовлено → на склад…\", \"in\", document: \"из цеха\");", menu[end..]);
-        Assert.Contains("CanOpenScopedFirstReceipt(selection)", owned);
-        Assert.Contains("enabled: hasFirstReceipt", owned);
-        Assert.Single(owned.Split("await OpenScopedFirstReceiptAsync(", StringSplitOptions.None).Skip(1));
+        Assert.Contains("CanOpenScopedReceipt(selection)", owned);
+        Assert.Contains("enabled: hasReceipt", owned);
+        Assert.Single(owned.Split("await OpenScopedReceiptAsync(", StringSplitOptions.None).Skip(1));
         var dialog = Source("ProcurementMovementDialog.cs");
         Assert.Contains("Text = edit?.Document ?? defaultDocument", dialog);
         Assert.Contains("public string Document => _document.Text.Trim();", dialog);
@@ -112,6 +118,8 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)", core);
         Assert.Contains("tx.IsolationLevel!=IsolationLevel.ReadCommitted || !ReviewedShape(conn,tx)", core);
         Assert.DoesNotContain("CanOfferFirstReceiptAsync", core);
+        Assert.Contains("subsequent && !displayed.NextReceiptRegistered",core);
+        Assert.Contains("row.SingleIndependentArrival && row.Received>0m",core);
     }
 
     [Fact]
@@ -124,6 +132,7 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         var buy = Source("Db/SqlServerProcurement.cs", core);
         Assert.Equal(2, buy.Split("ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered)", StringSplitOptions.None).Length - 1);
         Assert.Contains("FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered", buy);
+        Assert.Contains("internal bool NextReceiptRegistered { get; init; }",buy);
         Assert.Contains("next.FirstReceiptRegistered == firstReceiptRegistered", buy);
         Assert.Contains("FirstReceiptRegistered = firstReceiptRegistered", buy);
         var probe = Source("Db/SqlPositionFeedBootstrap.cs", core);

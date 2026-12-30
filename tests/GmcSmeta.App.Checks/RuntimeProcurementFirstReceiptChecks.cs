@@ -305,7 +305,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
             catch(TimeoutException)
             {
                 Console.Error.WriteLine($"OWNED_FIRST_RECEIPT actual pending={pane.HasPendingScopedBuyOutcome} enabled={pane.IsEnabled}"+
-                    $" opening={Member<bool>(pane,"_openingScopedFirstReceipt")} history={History(true).Count} footer={Named<TextBlock>(pane,"FooterText").Text}");
+                    $" opening={Member<bool>(pane,"_openingScopedReceipt")} history={History(true).Count} footer={Named<TextBlock>(pane,"FooterText").Text}");
                 throw;
             }
             var applied=Read(cs,Deployment);

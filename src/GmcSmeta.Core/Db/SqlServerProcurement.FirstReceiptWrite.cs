@@ -10,15 +10,22 @@ public static partial class SqlServerProcurement
     internal static bool CanSelectFirstReceipt(ScopedBuySnapshot displayed,long position) =>
         FirstReceiptOriginal(displayed,position) is not null;
 
-    private static SqlProcurementFieldOriginal? FirstReceiptOriginal(ScopedBuySnapshot displayed,long position)
+    internal static bool CanSelectNextReceipt(ScopedBuySnapshot displayed,long position) =>
+        ReceiptOriginal(displayed,position,subsequent:true) is not null;
+
+    private static SqlProcurementFieldOriginal? FirstReceiptOriginal(ScopedBuySnapshot displayed,long position) =>
+        ReceiptOriginal(displayed,position,subsequent:false);
+
+    private static SqlProcurementFieldOriginal? ReceiptOriginal(ScopedBuySnapshot displayed,long position,bool subsequent)
     {
-        if (!displayed.FirstReceiptRegistered || !displayed.WriteScope || !displayed.ProjectionAdmitted ||
+        if (!displayed.FirstReceiptRegistered || subsequent && !displayed.NextReceiptRegistered || !displayed.WriteScope || !displayed.ProjectionAdmitted ||
             displayed.HistoryLost || displayed.Cursor.IsPartial ||
             !displayed.Originals.TryGetValue((position,SqlProcurementField.Note),out var original) ||
             original.ContractId != displayed.ContractId || original.ProtocolEpoch != displayed.Cursor.ProtocolEpoch ||
             !PlainFirstReceiptOwner(original)) return null;
         return displayed.Snapshot.Rows.SingleOrDefault(r=>r.PositionId==position) is
-            { Work:false, OutOfKp:false, Received:0m, Issued:0m, ParentPositionId:null } row &&
+            { Work:false, OutOfKp:false, Issued:0m, ParentPositionId:null } row &&
+            (subsequent?row.SingleIndependentArrival && row.Received>0m && row.Received<row.Qty:row.Received==0m) &&
             row.ProcurementId==original.ProcurementId && row.SystemId==original.Identity.SystemId ? original : null;
     }
 
@@ -47,7 +54,13 @@ public static partial class SqlServerProcurement
             var quantity=bits is long value ? Money.FromDouble(BitConverter.Int64BitsToDouble(value)) : 0m;
             if (displayed.Snapshot.Rows.Single(r=>r.PositionId==row.PositionId).Qty!=quantity)
                 throw new SqlWriteDependencyException("Изменилось исходное количество закупки. Обновите список.");
-            return new OwnedFirstReceipt(nonce,original,row,bits,date?.Date,doc,note,ChangeLog.CurrentUser,session,Guid.NewGuid());
+            // Only newly enrolled, positive partial receipts carry a durable origin.
+            // Full deliveries and older first-only installations keep their v1 envelope.
+            var actor=ChangeLog.CurrentUser;
+            var origin=displayed.NextReceiptRegistered && OwnedFirstReceipt.CanRecordInitialOrigin(bits,row.Quantity,doc,note,actor);
+            if (origin && !OwnedFirstReceipt.IsNextEnabled(conn,tx)) throw NextReceiptUnavailable();
+            return new OwnedFirstReceipt(nonce,original,row,bits,date?.Date,doc,note,actor,session,
+                Guid.NewGuid(),initialOrigin:origin);
         },token);
     }
 
@@ -64,12 +77,12 @@ public static partial class SqlServerProcurement
         },token);
     }
 
-    internal sealed class OwnedFirstReceipt : ISqlWriteAdapter
+    internal sealed partial class OwnedFirstReceipt : ISqlWriteAdapter
     {
         internal const string FixtureKind="fixture32_procurement_first_receipt";
         internal string FixtureNonce { get; }
         internal SqlWriteIntent Intent { get; }
-        public string Kind => FixtureKind;
+        public string Kind => retained is null ? FixtureKind : NextFixtureKind;
         internal long PositionId => row.PositionId;
         internal int ContractId => checked((int)original.ContractId);
         internal bool IsUndo { get; }
@@ -80,27 +93,60 @@ public static partial class SqlServerProcurement
         private readonly string doc,note,user;
         private readonly SqlWriteScopePlan scope;
         private readonly Source? source;
+        // Only the opt-in original ADD gets this suffix. Its immediate own
+        // inverse carries a private copy for verification, never for writing.
+        private readonly byte[]? initialOriginBytes;
+        private readonly byte[]? sourceOriginBytes;
         internal sealed record Proof(long MovementId,long AuditId,string NativeDigest);
         internal sealed record Acknowledgement(Guid OperationId,long MovementId,bool MatchesCurrent,SqlWriteFeedCursor Cursor,Proof Proof);
         internal sealed record Source(SqlWriteGeneratedIds.RequestIdentity Request,Proof Proof);
 
+        // This is an additive evidence format; an otherwise valid FIRST still
+        // uses the existing typed v1 route if a durable continuation is not supported.
+        internal static bool CanRecordInitialOrigin(long? plannedBits,decimal quantity,string doc,string note,string actor)=>
+            NativeReceiptQuantity(plannedBits,out var planned) && quantity>0m && quantity<planned &&
+            NativeReceiptQuantity(BitConverter.DoubleToInt64Bits((double)quantity),out var normalized) && normalized==quantity &&
+            UnambiguousPriorText(doc) && UnambiguousPriorText(note) && UnambiguousPriorText(actor);
+
         internal OwnedFirstReceipt(string nonce,SqlProcurementFieldOriginal original,MovementInput row,long? plannedQuantityBits,
-            DateTime? date,string doc,string note,string user,Guid session,Guid operation,bool undo=false,Source? source=null)
+            DateTime? date,string doc,string note,string user,Guid session,Guid operation,bool undo=false,Source? source=null,RetainedFirstArrival? retained=null,
+            bool initialOrigin=false,byte[]? sourceOrigin=null)
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !PlainFirstReceiptOwner(original) ||
                 user.Length>64 || original.PositionId!=row.PositionId || undo && source is null)
                 throw new SqlWriteDependencyException("Нет точного исходного владельца движения.");
+            if (initialOrigin)
+            {
+                if (undo || source is not null || retained is not null || sourceOrigin is not null ||
+                    !CanRecordInitialOrigin(plannedQuantityBits,row.Quantity,doc,note,user))
+                    throw NextReceiptUnavailable();
+                // SQL stores a date, not an instant. Fix the v2 request at
+                // admission; another workstation never guesses a local zone.
+                date=date is { } day ? DateTime.SpecifyKind(day.Date,DateTimeKind.Unspecified) : null;
+                initialOriginBytes=EncodeInitialOrigin(original,plannedQuantityBits!.Value,row,date);
+            }
+            if (sourceOrigin is not null && (!undo || source is null || retained is not null || sourceOrigin.Length!=InitialOriginBytes))
+                throw NextReceiptUnavailable();
+            sourceOriginBytes=sourceOrigin?.ToArray();
             FixtureNonce=nonce; this.original=original; this.row=row; this.date=date; this.doc=doc; this.note=note; this.user=user;
-            this.source=source; this.plannedQuantityBits=plannedQuantityBits; IsUndo=undo;
-            var target=new SqlWriteTarget(SqlWriteEntity.Position,row.PositionId,"procurement_first_receipt");
-            var value=SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(new {row,date,doc,note,user}));
+            this.source=source; this.plannedQuantityBits=plannedQuantityBits; IsUndo=undo; this.retained=retained;
+            if(retained is not null && !retained.MatchesRequest(nonce,original,plannedQuantityBits,session,row.Quantity))
+                throw new SqlWriteDependencyException("Для следующего прихода нет точного исходного частичного прихода и остатка.");
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,row.PositionId,retained is null ? "procurement_first_receipt" : "procurement_next_receipt");
+            var value=ReceiptValue(row,date,doc,note,user);
             var empty=SqlWriteValue.From(null);
             var dependencies=original.Dependencies().Append(new(
                 new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_planned_qty"),SqlWriteValue.From(plannedQuantityBits)));
+            if (initialOriginBytes is not null)
+                dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_origin_v2"),
+                    SqlWriteValue.From(Convert.ToHexString(initialOriginBytes))));
             if (source is not null)
                 dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_source"),
                     SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(source))));
-            Intent=new(operation,session,FixtureKind,[new(target,undo?value:empty,undo?empty:value)],dependencies,
+            if(retained is not null)
+                dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_retained"),
+                    SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(retained.Evidence))));
+            Intent=new(operation,session,Kind,[new(target,undo?value:empty,undo?empty:value)],dependencies,
                 protocolEpoch:original.ProtocolEpoch);
             scope=new(new[]
             {
@@ -111,6 +157,9 @@ public static partial class SqlServerProcurement
                 SqlPlainPositionRead.FieldScope(target,SqlWriteLockMode.Exclusive)
             }.Concat(original.LegalOwner!.IdentityScopes(exclusiveContract:false)));
         }
+
+        private static SqlWriteValue ReceiptValue(MovementInput row,DateTime? date,string doc,string note,string user)=>
+            SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(new {row,date,doc,note,user}));
 
         internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx)
         {
@@ -210,6 +259,7 @@ public static partial class SqlServerProcurement
             }
             RequireOwner(conn,tx,original);
             RequirePlannedQuantity(conn,tx);
+            if (initialOriginBytes is not null && !IsNextEnabled(conn,tx)) throw NextReceiptUnavailable();
             if (source is { } prior)
             {
                 if (ReadProtected(conn,tx,prior.Request,default)!=prior.Proof ||
@@ -218,7 +268,7 @@ public static partial class SqlServerProcurement
                     throw new SqlWriteDependencyException("Точная квитанция своего движения не найдена или изменена.");
             }
             var proof=IsUndo ? source!.Proof : null;
-            RequireFirstReceiptStock(conn,tx,PositionId,Ledger(proof));
+            RequireReceiptStock(conn,tx,Ledger(proof));
             if (proof is not null && ReadNativeProof(conn,tx,proof.MovementId,proof.AuditId,true)!=proof)
                 throw new SqlWriteDependencyException("Собственное движение уже изменилось.");
         }
@@ -263,7 +313,7 @@ public static partial class SqlServerProcurement
                 proof=ReadNativeProof(conn,tx,move,audit,true) ??
                     throw new DBConcurrencyException("Не подтверждён точный приход.");
             }
-            var generated=EncodeProof(intent,FixtureNonce,proof);
+            var generated=EncodeCurrentProof(proof);
             var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
                 { GeneratedIdentity=generated };
             SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
@@ -282,7 +332,7 @@ public static partial class SqlServerProcurement
             }
             RequireOwner(conn,tx,original);
             RequirePlannedQuantity(conn,tx);
-            RequireFirstReceiptStock(conn,tx,PositionId,IsUndo ? null : Ledger(proof));
+            RequireReceiptStock(conn,tx,IsUndo ? null : Ledger(proof));
             if (ReadProtected(conn,tx,new(intent),default)!=proof)
                 throw new DBConcurrencyException("Журнал не подтвердил точный приход.");
             return receipt;
@@ -296,10 +346,10 @@ public static partial class SqlServerProcurement
             return command.ExecuteScalar() is not null;
         }
 
-        private string ReadAudit(SqlConnection conn,SqlTransaction tx,long id,long expectedEntity,string action)
+        private string ReadAudit(SqlConnection conn,SqlTransaction tx,long id,long expectedEntity,string action,bool retainedText=false,bool lockRows=false)
         {
-            using var command=new SqlCommand("""
-                SELECT ts,[user],details,object_id FROM dbo.change_log
+            using var command=new SqlCommand($"""
+                SELECT ts,[user],details,object_id FROM dbo.change_log{(lockRows ? " WITH(HOLDLOCK,FORCESEEK)" : "")}
                 WHERE id=@id AND contract_id=@contract AND entity_id=@entity
                   AND entity COLLATE Latin1_General_100_BIN2=N'movement' AND DATALENGTH(entity)=DATALENGTH(N'movement')
                   AND action COLLATE Latin1_General_100_BIN2=@action AND DATALENGTH(action)=DATALENGTH(@action);
@@ -310,24 +360,34 @@ public static partial class SqlServerProcurement
             command.Parameters.Add("@action",SqlDbType.NVarChar,32).Value=action;
             using var r=command.ExecuteReader();
             if (!r.Read()) throw new DBConcurrencyException("Не подтверждён аудит движения.");
+            var actor=r.GetString(1); var details=r.GetString(2);
+            if(retainedText && (!UnambiguousPriorText(actor) || !UnambiguousPriorText(details)))
+                throw NextReceiptUnavailable();
             var digest=SqlWriteFingerprint.ComputeJsonEvidence(new
-            { ts=r.GetDateTime(0),Actor=r.GetString(1),Details=r.GetString(2),Object=r.IsDBNull(3)?(long?)null:SqlInteger.ReadInt64(r,3) });
+            { ts=r.GetDateTime(0),Actor=actor,Details=details,Object=r.IsDBNull(3)?(long?)null:SqlInteger.ReadInt64(r,3) });
             if (r.Read() || r.NextResult()) throw new DBConcurrencyException("Аудит движения неоднозначен.");
             return digest;
         }
 
-        private Proof? ReadNativeProof(SqlConnection conn,SqlTransaction tx,long movement,long audit,bool locked)
+        private Proof? ReadNativeProof(SqlConnection conn,SqlTransaction tx,long movement,long audit,bool locked,bool retainedText=false)
         {
             var native=ReadMovementMutationOriginal(conn,tx,ContractId,PositionId,movement,lockRows:locked);
-            if (native is null || native.Kind!="in" || native.ShipmentId is not null ||
+            return native is null ? null : ReadNativeProof(conn,tx,native,audit,locked,retainedText);
+        }
+
+        private Proof? ReadNativeProof(SqlConnection conn,SqlTransaction tx,MovementMutationOriginal native,long audit,bool locked,bool retainedText)
+        {
+            if (native.Kind!="in" || native.ShipmentId is not null ||
                 native.CreatedAt is null || native.Date!=date || native.Document!=doc || native.Note!=note || native.User!=user ||
                 BitConverter.DoubleToInt64Bits(native.Quantity)!=BitConverter.DoubleToInt64Bits((double)row.Quantity))
                 return null;
+            if(retainedText && (!UnambiguousPriorText(native.PositionName) || !UnambiguousPriorText(native.Document) ||
+                !UnambiguousPriorText(native.Note) || !UnambiguousPriorText(native.User)))return null;
             var basis=native.PositionBasis;
-            return new(movement,audit,SqlWriteFingerprint.ComputeJsonEvidence(new
+            return new(native.Id,audit,SqlWriteFingerprint.ComputeJsonEvidence(new
             {
                 native,basis.ParentId,basis.StageSource,basis.Outside,basis.QuantityBits,
-                Audit=ReadAudit(conn,tx,audit,PositionId,"in")
+                Audit=ReadAudit(conn,tx,audit,PositionId,"in",retainedText,lockRows:retainedText && locked)
             }));
         }
 
@@ -354,9 +414,31 @@ public static partial class SqlServerProcurement
         }
         private Proof ReadProtected(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct)
         {
-            var data=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,source,ProofBytes,ct)
+            var origin=ExpectedOrigin(source);
+            var data=SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,source,ProofBytes+(origin?.Length??0),ct)
                 ?? throw new SqlWriteDependencyException("Не найден защищённый ID прихода.");
-            return DecodeProof(data,source,FixtureNonce);
+            return DecodeBoundProof(data,source,origin);
+        }
+
+        private byte[]? ExpectedOrigin(SqlWriteGeneratedIds.RequestIdentity request)=>
+            request==new SqlWriteGeneratedIds.RequestIdentity(Intent) ? initialOriginBytes :
+            source?.Request==request ? sourceOriginBytes : throw NextReceiptUnavailable();
+
+        internal Proof VerifyGeneratedProof(byte[] payload,SqlWriteGeneratedIds.RequestIdentity request)=>
+            DecodeBoundProof(payload,request,ExpectedOrigin(request));
+
+        internal byte[] EncodeCurrentProof(Proof proof)
+        {
+            var v1=EncodeProof(Intent,FixtureNonce,proof);
+            return initialOriginBytes is null ? v1 : [..v1,..initialOriginBytes];
+        }
+
+        private Proof DecodeBoundProof(byte[] payload,SqlWriteGeneratedIds.RequestIdentity request,byte[]? origin)
+        {
+            if(origin is null)return DecodeProof(payload,request,FixtureNonce);
+            if(payload.Length!=ProofBytes+origin.Length || !payload.AsSpan(ProofBytes).SequenceEqual(origin))
+                throw new InvalidDataException("Исходные данные первой поставки не совпадают с её квитанцией.");
+            return DecodeProof(payload[..ProofBytes],request,FixtureNonce);
         }
 
         internal Task<Acknowledgement> ConfirmAsync(string cs,SqlWriteExecutionResult result,SqlWriteFeedCursor observed,
@@ -374,14 +456,14 @@ public static partial class SqlServerProcurement
             if(cursor.IsPartial || cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Журнал прихода относится к другому поколению.");
             var proof=ReadProtected(conn,tx,new(Intent),ct);
-            if(emitted is not null && DecodeProof(emitted,new(Intent),FixtureNonce)!=proof)
+            if(emitted is not null && VerifyGeneratedProof(emitted,new(Intent))!=proof)
                 throw new SqlWriteDependencyException("Защищённая запись прихода не совпала с квитанцией.");
             var matches=false;
             try
             {
                 RequireOwner(conn,tx,original);
                 RequirePlannedQuantity(conn,tx);
-                matches=MatchesFirstReceiptStock(conn,tx,PositionId,IsUndo ? null : Ledger(proof),lockRows:false) &&
+                matches=MatchesReceiptStock(conn,tx,IsUndo ? null : Ledger(proof),lockRows:false) &&
                     (IsUndo ? !MovementExists(conn,tx,proof.MovementId,locked:false) &&
                         ReadAudit(conn,tx,proof.AuditId,proof.MovementId,"delete")==proof.NativeDigest :
                         ReadNativeProof(conn,tx,proof.MovementId,proof.AuditId,false)==proof);
@@ -401,7 +483,7 @@ public static partial class SqlServerProcurement
             if (!acknowledgement.MatchesCurrent || acknowledgement.OperationId!=Intent.OperationId ||
                 acknowledgement.Cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Для отмены нужен подтверждённый собственный приход.");
-            return new(FixtureNonce,original,row,plannedQuantityBits,date,doc,note,user,owner,operation,!IsUndo,new(new(Intent),acknowledgement.Proof));
+            return new(FixtureNonce,original,row,plannedQuantityBits,date,doc,note,user,owner,operation,!IsUndo,new(new(Intent),acknowledgement.Proof),retained,sourceOrigin:initialOriginBytes);
         }
     }
 }

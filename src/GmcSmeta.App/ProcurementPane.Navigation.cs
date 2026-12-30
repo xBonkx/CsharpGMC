@@ -155,13 +155,13 @@ public partial class ProcurementPane
         var hasBulkReplacement = TryGetScopedBulkField(selection, SqlProcurementField.Replacement, out var bulkReplacements);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
-        var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);
+        var hasReceipt = CanOpenScopedReceipt(selection);
         SqlProcurementFieldOriginal[] suppliers = [];
         var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
         var hasInvoice = includeSupplier && selection is [var row] && ReferenceEquals(row, SelectedHistoryRow()) &&
             CanEditScopedBuyInvoice();
-        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasBulkNote && !hasBulkReplacement && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
+        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasBulkNote && !hasBulkReplacement && !hasOrder && !hasSupplier && !hasReceipt && !canRequest && !hasInvoice) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -322,16 +322,16 @@ public partial class ProcurementPane
                 OpenScopedBuyOrder(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "File", shortcut: "F4", enabled: hasOrder);
-        void AddFirstReceipt(string label, string defaultDocument = "", string? glyph = null) =>
+        void AddReceipt(string label, string defaultDocument = "", string? glyph = null) =>
             MenuAction(menu, label, async (_, _) =>
             {
                 if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
                     owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
-                    CanOpenScopedFirstReceipt(selection))
-                    await OpenScopedFirstReceiptAsync(selection, defaultDocument);
-                else SetStatus("Первый приход доступен только для одной актуальной позиции без движений.");
-            }, glyph, enabled: hasFirstReceipt);
-        AddFirstReceipt("Пришло на склад…", glyph: "Download");
+                    CanOpenScopedReceipt(selection))
+                    await OpenScopedReceiptAsync(selection, defaultDocument);
+                else SetStatus("Приход доступен только для одной актуальной позиции с разрешённым сценарием склада.");
+            }, glyph, enabled: hasReceipt);
+        AddReceipt("Пришло на склад…", glyph: "Download");
         MenuAction(menu, "Отдать в цех…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
@@ -340,7 +340,7 @@ public partial class ProcurementPane
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "Settings", enabled: hasShop);
         // Same as the legacy «in» action: only prefill the editable document.
-        AddFirstReceipt("Изготовлено → на склад…", "из цеха");
+        AddReceipt("Изготовлено → на склад…", "из цеха");
         return true;
     }
 
