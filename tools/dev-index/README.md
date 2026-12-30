@@ -53,7 +53,7 @@ python -B tools/gmc-forge/gmc.py build --log D:\build.log --exit-code 0
 
 Для нескольких связанных read-only запросов MCP используйте `query_batch` с одним `workspace` и до шести `{name, arguments}`. Проверка снимка до и после пачки обязательна; обнаруженный конфликт свежести отменяет всю пачку. Один реальный warm batch: шесть одинаковых ответов за 3,69 с вместо 10,80 с по отдельности (байты немного выросли, токены не измерены).
 
-Дополнительный read-only MCP `lab_evidence` включается только явным аргументом запуска `--lab-evidence-root D:\GMC-dev-index-cache\lab-evidence`. Запрос `evidence_id=forge-run-1bb2a4125c9f480e8ae14aa1275701b4` возвращает проверенную обезличенную сводку B, в том числе SHA сборки и признак исторической приёмки. Не читает сырые логи/SQL, не запускает сценарии и не подтверждает текущий build по старому результату. Другие worktree и непроверенные ID отклоняются.
+Дополнительный read-only MCP `lab_evidence` включается только явным аргументом запуска `--lab-evidence-root D:\GMC-dev-index-cache\lab-evidence`. Запрос по `evidence_id` B (`forge-run-1bb2a4125c9f480e8ae14aa1275701b4`) или C (`forge-run-346d727aa73a4b7c84b1f46802bbab84`) возвращает проверенную обезличенную сводку соответствующей приёмки, в том числе SHA сборки и признак исторической приёмки. Не читает сырые логи/SQL, не запускает сценарии и не подтверждает текущий build по старому результату. Другие worktree и непроверенные ID отклоняются.
 
 ```powershell
 python -B tools/gmc-forge/gmc.py affected --base <local-full-ancestor-SHA> --repo $repo --index $index --verify-cache

@@ -1,6 +1,8 @@
 """Synthetic exact artifact pins; never reads or publishes real B evidence."""
 from dataclasses import replace
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -8,8 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evidence import (REVIEWED_B, canonical, configured_root, publish, read_evidence,
-                      MAX_REDACTED, lab)
+from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
+                      reviewed_record, main, MAX_REDACTED, lab)
 
 
 class Evidence(unittest.TestCase):
@@ -137,6 +139,75 @@ class Evidence(unittest.TestCase):
         self.assertFalse(self.sidecar.exists())
         self.doc.write_bytes(b"x" * (MAX_REDACTED + 1))
         self.assertEqual(self.read()["status"], "UNKNOWN")
+
+    def _synthetic_c(self):
+        fixture = self.fixture.parent / "private-c-fixture"
+        fixture.mkdir()
+        pins = []
+        for key, rel, _ in REVIEWED_C.artifacts:
+            p = fixture / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            data = ("opaque C " + key + " " + self.secret).encode()
+            p.write_bytes(data)
+            pins.append((key, rel, hashlib.sha256(data).hexdigest()))
+        return replace(REVIEWED_C, workspace=self.workspace, fixture=fixture, artifacts=tuple(pins),
+                       build_sha=self.case.build_sha, accepted_at_sha=self.case.accepted_at_sha)
+
+    def test_c_registry_preserves_b_byte_identity_and_selects_exact_id(self):
+        # The real B published byte digest must never change. The fixed B
+        # workspace/hash is a Windows production fixture; check the same
+        # canonical bytes across the shared constructor refactor.
+        if Path(REVIEWED_B.workspace).is_absolute():
+            self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_B))).hexdigest(),
+                             "49f668eaa7809b24aedf73bfaf40cdbba7abd2832eb4ffd293928ba6282c7cf8")
+        self.assertEqual(set(REVIEWED_CASES), {REVIEWED_B.evidence_id, REVIEWED_C.evidence_id})
+        self.assertEqual(self.publish()["status"], "PUBLISHED")
+        b_raw, b_witness = self.doc.read_bytes(), self.sidecar.read_bytes()
+        c = self._synthetic_c()
+        out = publish(self.workspace, self.root, case=c, approved_root=self.root)
+        self.assertEqual(out["status"], "PUBLISHED")
+        with patch.dict("evidence.REVIEWED_CASES", {self.case.evidence_id: self.case, c.evidence_id: c}, clear=True):
+            def read(id, head=self.case.accepted_at_sha):
+                return read_evidence(self.root, self.workspace, head, id, approved_root=self.root)
+            b = read(self.case.evidence_id)
+            history = read(c.evidence_id)
+            self.assertEqual(b["case"], "natural-twin-two")
+            self.assertEqual(b["metrics"]["journalApplied"], 4)
+            self.assertEqual(history["case"], "natural-twin-three")
+            self.assertEqual(history["nativePostflight"], "PASS_INDEPENDENT_J6_AND_EXACT_AUDIT")
+            self.assertEqual(history["metrics"]["clients"], 3)
+            self.assertTrue(history["metrics"]["peerCommitsBeforeAAck"])
+            self.assertEqual(history["metrics"]["journalApplied"], 6)
+            self.assertEqual(history["metrics"]["auditRows"], 6)
+            self.assertEqual(history["metrics"]["receiptsPerSession"], 2)
+            self.assertNotIn("previousTerminalFailure", history["artifactSha256"])
+            self.assertFalse(history["acceptedCurrent"])
+            self.assertFalse(history["replayAllowed"])
+            self.assertTrue(read(c.evidence_id, c.build_sha)["acceptedCurrent"])
+        self.assertEqual(self.doc.read_bytes(), b_raw)
+        self.assertEqual(self.sidecar.read_bytes(), b_witness)
+
+    def test_c_tampered_terminal_artifact_refused_independently(self):
+        self.publish()
+        existing_b = self.doc.read_bytes()
+        c = self._synthetic_c()
+        _, rel, _ = next(x for x in c.artifacts if x[0] == "terminalResult")
+        (c.fixture / rel).write_bytes(b"wrong C proof")
+        with self.assertRaisesRegex(lab.Blocked, "HASH_MISMATCH"):
+            publish(self.workspace, self.root, case=c, approved_root=self.root)
+        self.assertFalse((self.root / (c.evidence_id + ".json")).exists())
+        self.assertEqual(self.doc.read_bytes(), existing_b)
+
+    def test_publisher_cli_only_explicit_reviewed_id(self):
+        args = ["publish", "--repo", str(self.workspace), "--evidence-root", str(self.root)]
+        with patch("evidence.publish", return_value={"status": "PUBLISHED"}) as pub, redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args), 0)
+            self.assertIs(pub.call_args.kwargs["case"], REVIEWED_B)
+            self.assertEqual(main(args + ["--evidence-id", REVIEWED_C.evidence_id]), 0)
+            self.assertIs(pub.call_args.kwargs["case"], REVIEWED_C)
+            pub.reset_mock()
+            self.assertEqual(main(args + ["--evidence-id", "forge-run-" + "0" * 32]), 2)
+            pub.assert_not_called()
 
     def test_bad_id_root_workspace_or_head_denied_before_reads(self):
         self.publish()

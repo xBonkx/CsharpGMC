@@ -41,6 +41,36 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 MAX_REDACTED = 8192
 MAX_ARTIFACT = lab.MAX_EVIDENCE
 RUN = "forge-run-1bb2a4125c9f480e8ae14aa1275701b4"
+RUN_C = "forge-run-346d727aa73a4b7c84b1f46802bbab84"
+
+# B's previously published canonical fields are immutable. Reuse shared
+# constructor with explicit reviewed case-specific fields, never a generic
+# caller-supplied acceptance status.
+B_METRICS = (
+    ("clients", 2), ("documentRows", 1248), ("exactRoots", 2), ("originalCanonicalTables", 39),
+    ("journalApplied", 4), ("distinctSessions", 2), ("receiptsPerSession", 2), ("auditRows", 4),
+    ("auditExactNumericBeforeAfter", 4), ("nativeRestored", True), ("metaUnchanged", True),
+    ("oldAuditPrefixUnchanged", True), ("retainedProcurementVerified", True),
+    ("localBeforeAck", True), ("peerObserved", True), ("ownInverse", True),
+    ("preflightAppStarted", False), ("preflightSqlAccessed", False),
+)
+C_METRICS = (
+    ("clients", 3), ("documentRows", 1248), ("exactRoots", 3), ("originalCanonicalTables", 39),
+    ("journalApplied", 6), ("distinctSessions", 3), ("receiptsPerSession", 2), ("auditRows", 6),
+    ("auditExactNumericBeforeAfter", 6), ("nativeRestored", True), ("metaUnchanged", True),
+    ("oldAuditPrefixUnchanged", True), ("retainedProcurementVerified", True),
+    ("localBeforeAck", True), ("peerObserved", True), ("ownInverse", True),
+    ("peerCommitsBeforeAAck", True),
+    ("preflightAppStarted", False), ("preflightSqlAccessed", False),
+)
+B_BINARY = (
+    ("apphost", "5aa2d3b2107b833f3f7352e7f246d5d8920beaae211451bbd66338b32b9ea620"),
+    ("managed", "d716ea0aae986f3c05e66bd6503ad3b0d89ff8730104aef1854c77e5ad69bd89"),
+)
+C_BINARY = (
+    ("apphost", "436c475d3f18c4810e631cf0bb56f07d858ece5dfdee905218a9a3e0bf13a7a6"),
+    ("managed", "0fcbbcc39b3bae6b6d8aa0bde1824953d52d72b845910f8b2c80be0c128f26de"),
+)
 
 
 @dataclass(frozen=True)
@@ -51,6 +81,13 @@ class ReviewedCase:
     build_sha: str
     accepted_at_sha: str
     artifacts: tuple[tuple[str, str, str], ...]
+    case_name: str = "natural-twin-two"
+    scope: str = "bounded_two_live_wpf_exact_native_pair_only"
+    roles: str = "PASS_BOTH_EXIT_ZERO"
+    native_postflight: str = "PASS_INDEPENDENT_J4_AND_EXACT_AUDIT"
+    metrics: tuple[tuple[str, int | bool], ...] = B_METRICS
+    oracle_review: str = "original_zero_tail_refusal_retained_corrected_exact_four_expected_rows"
+    binaries: tuple[tuple[str, str], ...] = B_BINARY
 
 
 # Owner-reviewed actual evidence, not a generic accepted:true import. The
@@ -80,6 +117,42 @@ REVIEWED_B = ReviewedCase(
     ),
 )
 
+# Separate accepted C fixture. All three live roles and independent terminal
+# J6 proof (including exact six audit rows) were reviewed and pushed. C has
+# no prior zero-tail oracle failure; nothing from B is reused or replayed.
+REVIEWED_C = ReviewedCase(
+    REVIEWED_B.workspace,
+    Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-twin-triple-fixture-3012c"),
+    RUN_C,
+    "183017a9e9a29ddd34f48fe091eaf7a060c6fb88",
+    "c9209c24a655bd36a247fd75f47764b9cde59043",
+    (
+        ("labManifest", "forge-lab-manifest.json", "f6610d4d39a7919d012b24461ab497cbdb1e7919ddf6da434f6a4bbaeae2ff5e"),
+        ("buildLog", "app-checks-build-183017a9.log", "5ec0b372472de91601ed06c32e8d00eedf2fd9ba1dd72b89bfa0b7f686fa4792"),
+        ("approvedTarget", "approved-target.json", "b3e1445e33282836bd7fc159c878d245e249f0b052eb398737eaf043cfb7adfe"),
+        ("restoreProof", "restore-proof.json", "cac65a00d54cdea3c0cdf47a0f792ccbdcd351ef69136dfad1d512f87814a671"),
+        ("officialInstall", "runtime-evidence/installation-status.json", "f06bd9573d94ca93cc81d6fa6f3bf81dd640e6bcd9565dd158d4934244bed6b5"),
+        ("nativeJ0Proof", "native-twin-installed-j0-proof.sql", "7c31b3ca58a1ff8091b384c606452f56627038ab5b55416d4b326edab32308c0"),
+        ("nativeJ0Result", "native-twin-installed-j0-proof.log", "b1cd9fe341cbcd08d38c6409cf65c8416a56070af17d67b95f9ac68cbf967e38"),
+        ("nativeJ0Binding", "natural-twin-j0-binding.json", "5f103133bec412d1b8918079f250aca21ca415e484a8ba7e5ca98eae45b1238b"),
+        ("preflight", "forge-launcher-preflight-C-183017a9/preflight-result.json", "660274e45785bcb1627550999568e100f8e958ada7e18302932a9027cc82f970"),
+        ("attempt", RUN_C + "/run-attempt.json", "44c88ddb05470c4babfdd855792f811a2ff26f7f220ea28d218a4cde0f576c93"),
+        ("roleProcesses", RUN_C + "/process-results.json", "883807b903f431ab37a5e7e8c9597dec2d6f71c807f5e602b5822be8297a4518"),
+        ("roleA", RUN_C + "/role-a-wrapper.stdout.log", "b346a9ba63b4123c430bcd3426ae1e8f7b3bad5fdb3d9a93a5e5cb6cdbe124ab"),
+        ("roleB", RUN_C + "/role-b-wrapper.stdout.log", "3c8db41de0748a69e08296b456cf05e883dc3f92a6bbc5dcaf1fd9f2838dbb15"),
+        ("roleC", RUN_C + "/role-c-wrapper.stdout.log", "b9d4bf3ffb8b73b8b338c5ab5f0a8a361af2e96a9592c287592c125d4b4d2fb3"),
+        ("terminalBinding", RUN_C + "/terminal-j6-marker-binding.json", "eb43193b1e002084da16c7695fd4c7aab81b7f6c69bb575a61f0129df65f6c35"),
+        ("terminalProof", RUN_C + "/native-twin-terminal-j6-proof.sql", "e9955a28f2ed444227b1b6c0e186d6ed18e23436f8e149a3e24f27c85330e340"),
+        ("terminalResult", RUN_C + "/native-twin-terminal-j6-proof.log", "d3a4859243672fef2676a76467af68ab18006b7ed8192a25b20b379dec830064"),
+    ),
+    case_name="natural-twin-three", scope="bounded_three_live_wpf_exact_native_triple_only",
+    roles="PASS_ALL_THREE_EXIT_ZERO", native_postflight="PASS_INDEPENDENT_J6_AND_EXACT_AUDIT",
+    metrics=C_METRICS, oracle_review="exact_six_expected_audit_rows_no_contiguous_id_assumption",
+    binaries=C_BINARY,
+)
+
+REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C)}
+
 
 def canonical(record):
     return (json.dumps(record, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
@@ -93,28 +166,18 @@ def workspace_hash(workspace):
 
 def reviewed_record(case):
     return {
-        "schema": SCHEMA, "evidenceId": case.evidence_id, "case": "natural-twin-two",
+        "schema": SCHEMA, "evidenceId": case.evidence_id, "case": case.case_name,
         "workspaceSha256": workspace_hash(case.workspace), "buildSha": case.build_sha,
         "acceptedAtSha": case.accepted_at_sha,
-        "status": "ACCEPTED", "scope": "bounded_two_live_wpf_exact_native_pair_only",
-        "plan": "READY_FOR_REVIEW", "preflight": "PREFLIGHT_PASS", "roles": "PASS_BOTH_EXIT_ZERO",
-        "nativePostflight": "PASS_INDEPENDENT_J4_AND_EXACT_AUDIT",
+        "status": "ACCEPTED", "scope": case.scope,
+        "plan": "READY_FOR_REVIEW", "preflight": "PREFLIGHT_PASS", "roles": case.roles,
+        "nativePostflight": case.native_postflight,
         "executionAllowed": False, "attemptConsumed": True, "replayAllowed": False,
         "performanceAccepted": False, "freshRunClaim": False,
-        "metrics": {
-            "clients": 2, "documentRows": 1248, "exactRoots": 2, "originalCanonicalTables": 39,
-            "journalApplied": 4, "distinctSessions": 2, "receiptsPerSession": 2, "auditRows": 4,
-            "auditExactNumericBeforeAfter": 4, "nativeRestored": True, "metaUnchanged": True,
-            "oldAuditPrefixUnchanged": True, "retainedProcurementVerified": True,
-            "localBeforeAck": True, "peerObserved": True, "ownInverse": True,
-            "preflightAppStarted": False, "preflightSqlAccessed": False
-        },
-        "oracleReview": "original_zero_tail_refusal_retained_corrected_exact_four_expected_rows",
+        "metrics": dict(case.metrics),
+        "oracleReview": case.oracle_review,
         "artifactSha256": {name: digest for name, _, digest in case.artifacts},
-        "binarySha256": {
-            "apphost": "5aa2d3b2107b833f3f7352e7f246d5d8920beaae211451bbd66338b32b9ea620",
-            "managed": "d716ea0aae986f3c05e66bd6503ad3b0d89ff8730104aef1854c77e5ad69bd89",
-        },
+        "binarySha256": dict(case.binaries),
     }
 
 
@@ -200,15 +263,17 @@ def publish(actual_workspace, evidence_root, *, case=REVIEWED_B, approved_root=A
 
 
 def read_evidence(evidence_root, workspace, verified_head, evidence_id, *,
-                  case=REVIEWED_B, approved_root=APPROVED_ROOT):
+                  case=None, approved_root=APPROVED_ROOT):
     """MCP's only read path: exact redacted manifest and digest sidecar."""
     def unknown(reason):
         return {"status": "UNKNOWN", "reason": reason, "executionAllowed": False,
                 "replayAllowed": False, "acceptedCurrent": False}
     if not isinstance(evidence_id, str) or not SAFE_ID.fullmatch(evidence_id):
         return unknown("INVALID_EVIDENCE_ID")
-    if evidence_id != case.evidence_id:
+    selected = REVIEWED_CASES.get(evidence_id) if case is None else case
+    if selected is None or evidence_id != selected.evidence_id:
         return unknown("EVIDENCE_ID_NOT_REVIEWED")
+    case = selected
     if Path(workspace) != case.workspace:
         return unknown("EVIDENCE_WORKSPACE_MISMATCH")
     if not isinstance(verified_head, str) or not SHA.fullmatch(verified_head):
@@ -235,9 +300,11 @@ def main(argv=None):
     cli.add_argument("action", choices=("publish",))
     cli.add_argument("--repo", required=True)
     cli.add_argument("--evidence-root", required=True)
+    cli.add_argument("--evidence-id", choices=tuple(REVIEWED_CASES), default=REVIEWED_B.evidence_id,
+                     help="exact reviewed run ID; default preserves original B publisher behavior")
     try:
         opt = cli.parse_args(argv)
-        result = publish(opt.repo, opt.evidence_root)
+        result = publish(opt.repo, opt.evidence_root, case=REVIEWED_CASES[opt.evidence_id])
     except lab.Blocked as exc:
         result = {"status": "UNKNOWN", "reason": str(exc), "executionAllowed": False}
     except (OSError, ValueError, UnicodeError):
