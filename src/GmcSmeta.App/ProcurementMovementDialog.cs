@@ -14,7 +14,7 @@ namespace GmcSmeta.App;
 /// </summary>
 public sealed class ProcurementMovementDialog : Window
 {
-    public enum ReceiptMode { Ordinary, ScopedFirst, ScopedSecond, ScopedThird }
+    public enum ReceiptMode { Ordinary, ScopedFirst, ScopedSecond, ScopedThird, ScopedObjectReturn }
     private readonly ReceiptMode _receiptMode;
     public sealed class Line
     {
@@ -47,8 +47,8 @@ public sealed class ProcurementMovementDialog : Window
         SqlServerProcurement.MovementHistoryRow? edit = null, string defaultDocument = "", ReceiptMode receiptMode = ReceiptMode.Ordinary)
     {
         if (rows.Count == 0) throw new ArgumentException("Нет позиций для проведения движения.");
-        if (receiptMode != ReceiptMode.Ordinary && (kind != "in" || edit is not null || rows.Count != 1))
-            throw new ArgumentException("Приход S-01 относится к одной позиции.");
+        if (receiptMode != ReceiptMode.Ordinary && (kind != (receiptMode==ReceiptMode.ScopedObjectReturn?"back":"in") || edit is not null || rows.Count != 1))
+            throw new ArgumentException("Движение S-01 относится к одной позиции.");
         _kind = kind;
         _receiptMode = receiptMode;
         Title = edit is null ? SqlServerProcurement.MovementKindLabel(kind) :
@@ -80,6 +80,7 @@ public sealed class ProcurementMovementDialog : Window
                 "in" when receiptMode==ReceiptMode.ScopedSecond => "Можно принять не больше остатка. При проведении программа проверит исходный приход, его квитанцию и отсутствие других движений/отгрузки.",
                 "in" => "По умолчанию — сколько ещё не пришло. Можно провести частичную поставку.",
                 "out" => "По умолчанию — сколько ещё не выдано. Выдача попадёт в ведомость объекта.",
+                "back" when receiptMode==ReceiptMode.ScopedObjectReturn => "Подтверждены исходный приход и выдача. Введите не больше выданного количества; перед записью оба движения будут проверены снова.",
                 "back" => "Введите количество, возвращённое с объекта.",
                 _ => "Введите количество, возвращённое поставщику."
             },
@@ -276,6 +277,11 @@ public sealed class ProcurementMovementDialog : Window
         {
             MessageBox.Show(this,_receiptMode==ReceiptMode.ScopedThird ? "Количество третьего прихода не может превышать остаток поставки." :
                 "Количество второго прихода не может превышать остаток поставки.","Проверка",MessageBoxButton.OK,MessageBoxImage.Warning);
+            return;
+        }
+        if(_receiptMode==ReceiptMode.ScopedObjectReturn && _lines[0].Quantity>_lines[0].Issued)
+        {
+            MessageBox.Show(this,"Количество возврата не может превышать выданное.", "Проверка",MessageBoxButton.OK,MessageBoxImage.Warning);
             return;
         }
         DialogResult = true;

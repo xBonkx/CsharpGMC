@@ -792,7 +792,9 @@ public partial class ProcurementPane
                     : !historyRetained
                     ? "Запись подтверждена SQL. История отмены сброшена; не повторяйте ввод."
                     : pending.Command.Adapter is SqlServerProcurement.OwnedFirstReceipt movement
-                        ? movement.IsUndo ? "Первый приход отменён; остатки сверены." : "Первый приход проведён; остатки сверены."
+                        ? movement.MovementKind=="back"
+                            ? movement.IsUndo ? "Возврат с объекта отменён; остатки сверены." : "Возврат с объекта проведён; остатки сверены."
+                            : movement.IsUndo ? "Первый приход отменён; остатки сверены." : "Первый приход проведён; остатки сверены."
                         : "Запись закупок подтверждена SQL и сверкой данных.");
     }
 
@@ -1015,8 +1017,9 @@ public partial class ProcurementPane
                 await TryReloadAsync(preserveStatus: true);
                 SetStatus(inverseConflict
                     ? "Закупки изменены другим сотрудником. Отмена или повтор не выполнены, история сброшена."
-                    : pending.Command.Adapter is SqlServerProcurement.OwnedFirstReceipt
-                        ? "Операция прихода не выполнена. Строка или её движения не прошли проверку SQL; обновите закупки."
+                    : pending.Command.Adapter is SqlServerProcurement.OwnedFirstReceipt movement
+                        ? movement.MovementKind=="back"?"Возврат с объекта не выполнен. Строка или её движения не прошли проверку SQL; обновите закупки.":
+                            "Операция прихода не выполнена. Строка или её движения не прошли проверку SQL; обновите закупки."
                         : "Запись не выполнена: " + result.ErrorType + ". Повторите ввод после обновления.");
                 ShowRejectedScopedBuyDetails(pending, "Реквизиты этой попыткой не сохранены.");
             }

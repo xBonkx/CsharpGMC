@@ -775,7 +775,10 @@ public partial class ProcurementPane : UserControl
         if (MovementDeleteButton is null || MovementEditButton is null || MovementHistoryGrid is null) return;
         if (_scopedBuyNonce is not null)
         {
-            MovementDeleteButton.IsEnabled = CanUndoSelectedReceipt(out _, out _, out _);
+            MovementDeleteButton.IsEnabled = CanUndoSelectedReceipt(out _, out _, out var ownMovement);
+            var back=ownMovement?.Kind=="back";
+            System.Windows.Automation.AutomationProperties.SetName(MovementDeleteButton,back?"Отменить свой возврат…":"Отменить свой приход…");
+            MovementDeleteButton.ToolTip=back?"Отменить свой последний подтверждённый возврат…":"Отменить свой последний подтверждённый приход…";
             MovementEditButton.IsEnabled = false;
             RequestOwnHistoryToolbarUpdate();
             return;

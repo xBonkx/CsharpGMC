@@ -12,17 +12,26 @@ public partial class ProcurementPane
     private bool CanOpenScopedReceipt(ProcurementPreviewRow[] selected) =>
         !_openingScopedReceipt && ReceiptContextReady(selected,out _);
 
+    private bool ScopedMovementContextReady(ProcurementPreviewRow[] selected,out SqlServerProcurement.ScopedBuySnapshot basis,
+        out SqlServerProcurement.BuyRow displayed)
+    {
+        basis=null!;displayed=null!;
+        if (!(CanStartScopedExtraDeletion && !_controlExportBusy && !_ownedSheetPreviewBusy &&
+            !HasUnsubmittedBuyDetails() && selected is [var row] && CurrentBuyingSelection(selected) &&
+            CurrentBuyingRow(row) && _scopedBuySnapshot is { } candidate && candidate.ContractId == _contractId &&
+            row.SnapshotRow is { ProcurementId: long procurement } native &&
+            candidate.ReviewedRows?.Includes(native.PositionId, procurement) != false &&
+            candidate.Snapshot.Rows.Any(current => ReferenceEquals(current, native)) &&
+            _scopedBuyHistoryCursor is { IsPartial: false } observed && observed.IsCompletedContinuationOf(candidate.Cursor)))
+            return false;
+        basis=candidate;displayed=native;return true;
+    }
+
     private bool ReceiptContextReady(ProcurementPreviewRow[] selected,out ProcurementMovementDialog.ReceiptMode mode)
     {
         mode=ProcurementMovementDialog.ReceiptMode.Ordinary;
-        if (!(CanStartScopedExtraDeletion && !_controlExportBusy && !_ownedSheetPreviewBusy &&
-            !HasUnsubmittedBuyDetails() && selected is [var row] && CurrentBuyingSelection(selected) &&
-            CurrentBuyingRow(row) && _scopedBuySnapshot is { } basis && basis.ContractId == _contractId &&
-            row.SnapshotRow is { ProcurementId: long procurement } displayed &&
-            basis.ReviewedRows?.Includes(displayed.PositionId, procurement) != false &&
-            basis.Snapshot.Rows.Any(current => ReferenceEquals(current, displayed)) &&
-            _scopedBuyHistoryCursor is { IsPartial: false } observed && observed.IsCompletedContinuationOf(basis.Cursor)))
-            return false;
+        if(!ScopedMovementContextReady(selected,out var basis,out var displayed))return false;
+        var row=selected[0];
         mode=displayed.Received==0m ? ProcurementMovementDialog.ReceiptMode.ScopedFirst :
             displayed.TwoIndependentArrivals ? ProcurementMovementDialog.ReceiptMode.ScopedThird :
             ProcurementMovementDialog.ReceiptMode.ScopedSecond;
@@ -115,6 +124,57 @@ public partial class ProcurementPane
         }
     }
 
+    private bool ObjectReturnContextReady(ProcurementPreviewRow[] selected)=>
+        ScopedMovementContextReady(selected,out var basis,out var displayed) &&
+        SqlServerProcurement.CanSelectObjectReturn(basis,displayed.PositionId);
+
+    private bool CanOpenScopedObjectReturn(ProcurementPreviewRow[] selected)=>
+        !_openingScopedReceipt && ObjectReturnContextReady(selected);
+
+    private void OpenScopedObjectReturn(ProcurementPreviewRow[] selected,SqlServerProcurement.ObjectReturnOffer offer)
+    {
+        if(!CanOpenScopedObjectReturn(selected) || _scopedBuySnapshot is not {} basis || _scopedBuyHistoryCursor is not {} observed ||
+            _scopedBuyNonce is not {} nonce || Window.GetWindow(this) is not {IsLoaded:true} owner ||
+            !offer.MatchesScreen(nonce,basis,observed,selected[0].PositionId))return;
+        var attachment=_attachmentGeneration;var generation=_reloadGeneration;var selection=_scopedBuySelectionVersion;
+        var visit=_controlExportVisibilityGeneration;var connection=_connectionString;
+        bool SameVisit()=>IsLoaded && IsVisible && owner.IsLoaded && ReferenceEquals(owner,Window.GetWindow(this)) &&
+            connection==_connectionString && attachment==_attachmentGeneration && visit==_controlExportVisibilityGeneration;
+        bool Current()=>SameVisit() && generation==_reloadGeneration && selection==_scopedBuySelectionVersion &&
+            ReferenceEquals(basis,_scopedBuySnapshot) && ReferenceEquals(observed,_scopedBuyHistoryCursor) && ObjectReturnContextReady(selected);
+        void Refuse(string reason){if(SameVisit())SetStatus(reason);}
+        _openingScopedReceipt=true;
+        try
+        {
+            if(!Current())return;
+            var dialog=new ProcurementMovementDialog("back",selected,receiptMode:ProcurementMovementDialog.ReceiptMode.ScopedObjectReturn){Owner=owner};
+            if(dialog.ShowDialog()!=true)return;
+            if(!Current() || dialog.Items is not [var item] || item.PositionId!=selected[0].PositionId ||
+                dialog.MovementDate is not {} date || dialog.DirectToSite)
+            {Refuse("Выбор или данные изменились. Возврат не отправлен.");return;}
+            if(!ConfirmMovementReturn(owner,"back",dialog.Items,date))return;
+            if(!Current() || !offer.MatchesScreen(nonce,basis,observed,item.PositionId))
+            {Refuse("Выбор или данные изменились. Возврат не отправлен.");return;}
+            var command=offer.CreateCommand(nonce,basis,observed,item,date,dialog.Document,dialog.Note,_scopedBuySession);
+            if(!Current() || command.PositionId!=item.PositionId || command.Kind!=SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind)
+            {Refuse("Выбор или данные изменились. Возврат не отправлен.");return;}
+            if(!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command),basis,reviewedEdit:true))
+                Refuse("Возврат не отправлен. Обновите закупки и повторите ввод.");
+        }
+        catch(SqlWriteDependencyException ex){ReportPreparationFailure("Возврат не отправлен: "+ex.Message);}
+        catch(Exception){ReportPreparationFailure("Не удалось подготовить возврат. Обновите закупки.");}
+        finally{_openingScopedReceipt=false;}
+        void ReportPreparationFailure(string reason)=>Refuse(_pendingScopedBuy?.Command.Adapter is SqlServerProcurement.OwnedFirstReceipt
+            ? "Возврат ожидает сверки. Используйте «Сверить запись закупок»; не повторяйте ввод.":reason);
+    }
+
+    private static bool ConfirmMovementReturn(Window? owner,string kind,IReadOnlyList<SqlServerProcurement.MovementInput> items,DateTime? date)=>
+        MessageBox.Show(owner,
+            $"{SqlServerProcurement.MovementKindLabel(kind)}: {items.Count} позиций, дата {date:dd.MM.yyyy}.\n" +
+            $"Количество по строкам: {string.Join("; ", items.Take(8).Select(item => $"{item.PositionId}: {item.Quantity:0.######}"))}" +
+            (items.Count > 8 ? "; …" : "") + "\nИзменятся остатки и статусы выбранных позиций. Провести возврат?",
+            "Подтверждение возврата", MessageBoxButton.YesNo, MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes;
+
     private bool CanUndoSelectedReceipt(out ScopedBuyHistory? step, out ProcurementPreviewRow? position,
         out SqlServerProcurement.MovementHistoryRow? movement)
     {
@@ -123,12 +183,12 @@ public partial class ProcurementPane
         movement = MovementHistoryGrid?.SelectedItem as SqlServerProcurement.MovementHistoryRow;
         return position is not null && CurrentBuyingRow(position) &&
             ReferenceEquals(position, _publishedMovementHistoryRow) && MovementHistoryExpander?.IsExpanded == true &&
-            movement is { Kind: "in", ShipmentId: null } && movement.PositionId == position.PositionId &&
+            movement is { Kind: "in" or "back", ShipmentId: null } && movement.PositionId == position.PositionId &&
             _movementHistoryObservedCursor is { IsPartial: false } movementCursor &&
             movementCursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor) && CanScopedBuyHistory(undo: true) &&
             step is { Command.Adapter: SqlServerProcurement.OwnedFirstReceipt { IsUndo: false } original,
                 FirstReceipt: { MatchesCurrent: true } proof } &&
-            original.PositionId == movement.PositionId && proof.MovementId == movement.Id &&
+            original.MovementKind==movement.Kind && original.PositionId == movement.PositionId && proof.MovementId == movement.Id &&
             proof.OperationId == original.Intent.OperationId;
     }
 
@@ -142,11 +202,12 @@ public partial class ProcurementPane
         var visit = _controlExportVisibilityGeneration;
         var selectedPosition = _scopedBuySelectionVersion;
         var selectedMovement = _movementHistorySelectionVersion;
+        var movementLabel=movement!.Kind=="back"?"возврат":"приход";
         if (MessageBox.Show(owner,
-                $"Отменить свой приход на {movement!.Qty:0.###} {position!.Unit}?\n" +
+                $"Отменить свой {movementLabel} на {movement.Qty:0.###} {position!.Unit}?\n" +
                 $"Позиция: {position.EstimateName}\nДата: {movement.Date:dd.MM.yyyy}\n" +
                 "Остаток и статус будут пересчитаны.",
-                "Отмена своего прихода", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+                movement.Kind=="back"?"Отмена своего возврата":"Отмена своего прихода", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
             != MessageBoxResult.Yes) return;
         // A modal confirmation can pump queued reloads and selection events.
         // Never undo a different receipt just because it is now at the top.
@@ -158,7 +219,7 @@ public partial class ProcurementPane
             !ReferenceEquals(step, current) || !ReferenceEquals(position, currentPosition) ||
             !ReferenceEquals(movement, currentMovement))
         {
-            SetStatus("Выбор или история изменились. Приход не отменён.");
+            SetStatus(movement.Kind=="back"?"Выбор или история изменились. Возврат не отменён.":"Выбор или история изменились. Приход не отменён.");
             return;
         }
         RunScopedBuyHistory(undo: true, step);
@@ -187,12 +248,7 @@ public partial class ProcurementPane
         var direct = dialog.DirectToSite;
         if (kind is "back" or "back_supplier")
         {
-            if (MessageBox.Show(Window.GetWindow(this),
-                $"{SqlServerProcurement.MovementKindLabel(kind)}: {items.Length} позиций, дата {date:dd.MM.yyyy}.\n" +
-                $"Количество по строкам: {string.Join("; ", items.Take(8).Select(item => $"{item.PositionId}: {item.Quantity:0.######}"))}" +
-                (items.Length > 8 ? "; …" : "") + "\nИзменятся остатки и статусы выбранных позиций. Провести возврат?",
-                "Подтверждение возврата", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!ConfirmMovementReturn(Window.GetWindow(this),kind,items,date)) return;
             if (!operation.IsCurrent() || !CurrentBuyingSelection(chosen))
             { SetStatus("Выбор или данные изменились. Возврат отменён."); return; }
         }

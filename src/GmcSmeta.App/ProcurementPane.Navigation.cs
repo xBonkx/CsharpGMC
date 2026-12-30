@@ -156,6 +156,7 @@ public partial class ProcurementPane
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         var hasReceipt = CanOpenScopedReceipt(selection);
+        var hasObjectReturn=CanOpenScopedObjectReturn(selection);
         var thirdCandidate=hasReceipt && ReceiptContextReady(selection,out var receiptMode) &&
             receiptMode==ProcurementMovementDialog.ReceiptMode.ScopedThird;
         SqlServerProcurement.ThirdReceiptOffer? thirdOffer=null;
@@ -165,7 +166,7 @@ public partial class ProcurementPane
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
         var hasInvoice = includeSupplier && selection is [var row] && ReferenceEquals(row, SelectedHistoryRow()) &&
             CanEditScopedBuyInvoice();
-        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasBulkNote && !hasBulkReplacement && !hasOrder && !hasSupplier && !hasReceipt && !canRequest && !hasInvoice) return false;
+        if (!hasStage && !hasDue && !hasResponsible && !hasBulkInvoice && !hasBulkOrder && !hasBulkNote && !hasBulkReplacement && !hasOrder && !hasSupplier && !hasReceipt && !hasObjectReturn && !canRequest && !hasInvoice) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -355,55 +356,83 @@ public partial class ProcurementPane
         AddReceipt("Изготовлено → на склад…", "из цеха");
         if(thirdCandidate)
         {
-            // Only opening this menu for one two-row candidate starts the
-            // bounded proof. A prior v1 or REDO stays disabled, no grid scan.
-            var cancellation=new CancellationTokenSource();
-            void CloseProbe(object sender,RoutedEventArgs args)
-            {
-                menu.Opened-=ProbeThird;
-                menu.Closed-=CloseProbe;
-                cancellation.Cancel();
-            }
             bool CurrentThird()=>menu.IsOpen && IsCurrentContext() && visit==_controlExportVisibilityGeneration &&
                 owner is { IsLoaded:true } && ReferenceEquals(owner,Window.GetWindow(this)) &&
                 !_openingScopedReceipt && ReceiptContextReady(selection,out var mode) &&
                 mode==ProcurementMovementDialog.ReceiptMode.ScopedThird;
-            async void ProbeThird(object sender,RoutedEventArgs args)
+            BindScopedMovementOfferProbe<SqlServerProcurement.ThirdReceiptOffer>(menu,thirdItems,CurrentThird,async token=>
             {
-                menu.Opened-=ProbeThird;
-                try
+                if(_scopedBuyNonce is not {} nonce || _scopedBuyHistoryCursor is not {} observed)return null;
+                var offer=await SqlServerProcurement.CaptureThirdReceiptOfferAsync(_connectionString,nonce,basis,observed,
+                    selection[0].PositionId,token);
+                return CurrentThird() && _scopedBuyHistoryCursor is {} current &&
+                    offer.MatchesScreen(nonce,basis,current,selection[0].PositionId)?offer:null;
+            },offer=>thirdOffer=offer,"Не удалось подтвердить два исходных прихода.");
+        }
+
+        SqlServerProcurement.ObjectReturnOffer? returnOffer=null;
+        MenuAction(menu,"Возврат с объекта…",(_,_) =>
+        {
+            if(IsCurrentContext() && visit==_controlExportVisibilityGeneration &&
+                owner is {IsLoaded:true} && ReferenceEquals(owner,Window.GetWindow(this)) &&
+                CanOpenScopedObjectReturn(selection) && returnOffer is {} offer)
+                OpenScopedObjectReturn(selection,offer);
+            else SetStatus("Возврат доступен только для одной подтверждённой независимой выдачи.");
+        },enabled:false);
+        if(menu.Items[menu.Items.Count-1] is MenuItem returnItem)
+        {
+            returnItem.ToolTip=hasObjectReturn?"Проверяются исходные приход и выдача…":"Требуется одна независимая выданная позиция КП.";
+            ToolTipService.SetShowOnDisabled(returnItem,true);
+            if(hasObjectReturn)
+            {
+                bool CurrentReturn()=>menu.IsOpen && IsCurrentContext() && visit==_controlExportVisibilityGeneration &&
+                    owner is {IsLoaded:true} && ReferenceEquals(owner,Window.GetWindow(this)) && CanOpenScopedObjectReturn(selection);
+                BindScopedMovementOfferProbe<SqlServerProcurement.ObjectReturnOffer>(menu,[returnItem],CurrentReturn,async token=>
                 {
-                    if(!CurrentThird() || _scopedBuyNonce is not { } nonce || _scopedBuyHistoryCursor is not { } observed)return;
-                    var offer=await SqlServerProcurement.CaptureThirdReceiptOfferAsync(_connectionString,nonce,basis,observed,
-                        selection[0].PositionId,cancellation.Token);
-                    if(!CurrentThird() || _scopedBuyHistoryCursor is not { } current ||
-                        !offer.MatchesScreen(nonce,basis,current,selection[0].PositionId))return;
-                    thirdOffer=offer;
-                    foreach(var item in thirdItems)
-                    {
-                        item.ToolTip=null;
-                        item.IsEnabled=true;
-                    }
-                }
-                catch(OperationCanceledException) { }
-                catch(SqlWriteDependencyException ex)
-                {
-                    if(CurrentThird())foreach(var item in thirdItems)item.ToolTip=ex.Message;
-                }
-                catch(Exception)
-                {
-                    if(CurrentThird())foreach(var item in thirdItems)item.ToolTip="Не удалось подтвердить два исходных прихода.";
-                }
-                finally
-                {
-                    menu.Closed-=CloseProbe;
-                    cancellation.Dispose();
-                }
+                    if(_scopedBuyNonce is not {} nonce || _scopedBuyHistoryCursor is not {} observed)return null;
+                    var offer=await SqlServerProcurement.CaptureObjectReturnOfferAsync(_connectionString,nonce,basis,observed,
+                        selection[0].PositionId,token);
+                    return CurrentReturn() && _scopedBuyHistoryCursor is {} current &&
+                        offer.MatchesScreen(nonce,basis,current,selection[0].PositionId)?offer:null;
+                },offer=>returnOffer=offer,"Не удалось подтвердить исходную независимую выдачу.");
             }
-            menu.Closed+=CloseProbe;
-            menu.Opened+=ProbeThird;
         }
         return true;
+    }
+
+    // One menu-local probe lifecycle for both bounded stock offers. No grid
+    // scans, no enabled command while a native check is pending or stale.
+    private static void BindScopedMovementOfferProbe<TOffer>(ContextMenu menu,IReadOnlyList<MenuItem> items,
+        Func<bool> current,Func<CancellationToken,Task<TOffer?>> prepare,Action<TOffer> publish,string failure)
+        where TOffer:class
+    {
+        var cancellation=new CancellationTokenSource();
+        var started=false;
+        void CloseProbe(object sender,RoutedEventArgs args)
+        {
+            menu.Opened-=Probe;
+            menu.Closed-=CloseProbe;
+            cancellation.Cancel();
+            if(!started)cancellation.Dispose();
+        }
+        async void Probe(object sender,RoutedEventArgs args)
+        {
+            menu.Opened-=Probe;started=true;
+            try
+            {
+                if(!current())return;
+                var offer=await prepare(cancellation.Token);
+                if(offer is null || !current())return;
+                publish(offer);
+                foreach(var item in items){item.ToolTip=null;item.IsEnabled=true;}
+            }
+            catch(OperationCanceledException){}
+            catch(SqlWriteDependencyException ex){if(current())foreach(var item in items)item.ToolTip=ex.Message;}
+            catch(Exception){if(current())foreach(var item in items)item.ToolTip=failure;}
+            finally{menu.Closed-=CloseProbe;cancellation.Dispose();}
+        }
+        menu.Closed+=CloseProbe;
+        menu.Opened+=Probe;
     }
 
     private void ProcurementStatusMenu_Click(object sender, RoutedEventArgs e)

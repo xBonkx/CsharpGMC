@@ -40,7 +40,8 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", scoped);
         Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", scoped);
         Assert.Contains("selection == _scopedBuySelectionVersion", scoped);
-        Assert.Contains("basis.ReviewedRows?.Includes(displayed.PositionId, procurement) != false", scoped);
+        Assert.Contains("candidate.ReviewedRows?.Includes(native.PositionId, procurement) != false", scoped);
+        Assert.Contains("candidate.Snapshot.Rows.Any(current => ReferenceEquals(current, native))",scoped);
         Assert.Contains("подтверждённой первой поставке", Source("ProcurementMovementDialog.cs"));
         Assert.Contains("SqlServerProcurement.CanSelectNextReceipt(basis,row.PositionId)",scoped);
         Assert.Contains("currentMode==mode",scoped);
@@ -77,7 +78,8 @@ public sealed class ProcurementFirstReceiptUiSourceTests
     {
         var menu=Source("ProcurementPane.Navigation.cs");
         Assert.Contains("enabled: hasReceipt && !thirdCandidate",menu);
-        Assert.Contains("menu.Opened+=ProbeThird",menu);
+        Assert.Contains("BindScopedMovementOfferProbe<SqlServerProcurement.ThirdReceiptOffer>(menu,thirdItems,CurrentThird",menu);
+        Assert.Contains("menu.Opened+=Probe",menu);
         Assert.Contains("menu.Closed+=CloseProbe",menu);
         Assert.Contains("cancellation.Cancel()",menu);
         Assert.Contains("await SqlServerProcurement.CaptureThirdReceiptOfferAsync",menu);
@@ -85,6 +87,12 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         var enable=menu.IndexOf("item.IsEnabled=true",probe,StringComparison.Ordinal);
         Assert.True(enable>probe);
         Assert.Contains("offer.MatchesScreen(nonce,basis,current,selection[0].PositionId)",menu[probe..enable]);
+        var shared=menu[menu.IndexOf("private static void BindScopedMovementOfferProbe",StringComparison.Ordinal)..];
+        var awaitNative=shared.IndexOf("await prepare(cancellation.Token)",StringComparison.Ordinal);
+        var publish=shared.IndexOf("publish(offer);",StringComparison.Ordinal);
+        var admit=shared.IndexOf("item.IsEnabled=true",StringComparison.Ordinal);
+        Assert.True(awaitNative>=0&&publish>awaitNative&&admit>publish);
+        Assert.Contains("if(offer is null || !current())return;",shared[awaitNative..publish]);
         var flows=Source("ProcurementPane.MovementFlows.cs");
         Assert.Contains("ReceiptMode.ScopedThird",flows);
         Assert.Contains("thirdOffer?.MatchesScreen(nonce,basis,observed,selected[0].PositionId)!=true",flows);
@@ -99,13 +107,15 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         var shell = Source("ProcurementPane.xaml.cs");
         Assert.Contains("Отменить свой приход…", shell);
         Assert.Contains("if (_scopedBuyNonce is not null) { UndoSelectedReceipt(); return; }", shell);
-        Assert.Contains("MovementDeleteButton.IsEnabled = CanUndoSelectedReceipt(out _, out _, out _);", shell);
+        Assert.Contains("MovementDeleteButton.IsEnabled = CanUndoSelectedReceipt(out _, out _, out var ownMovement);", shell);
+        Assert.Contains("Отменить свой возврат…",shell);
         var flows = Source("ProcurementPane.MovementFlows.cs");
         var helper = flows[flows.IndexOf("private bool CanUndoSelectedReceipt(", StringComparison.Ordinal)..
             flows.IndexOf("private async Task OpenMovementDialogAsync(", StringComparison.Ordinal)];
         Assert.Contains("ScopedBuyHistoryTop(undo: true)", helper);
         Assert.Contains("ReferenceEquals(position, _publishedMovementHistoryRow)", helper);
-        Assert.Contains("movement is { Kind: \"in\", ShipmentId: null }", helper);
+        Assert.Contains("movement is { Kind: \"in\" or \"back\", ShipmentId: null }", helper);
+        Assert.Contains("original.MovementKind==movement.Kind",helper);
         Assert.Contains("movementCursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor)", helper);
         Assert.Contains("CanScopedBuyHistory(undo: true)", helper);
         Assert.Contains("OwnedFirstReceipt { IsUndo: false } original", helper);
@@ -137,12 +147,49 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("MatchesFirstReceiptStock(conn,tx,row.PositionId,null,lockRows:false)", prepare);
         Assert.Contains("ReadPlannedQuantity(conn,tx,row.PositionId)", prepare);
         Assert.Contains("public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)", core);
-        Assert.Contains("tx.IsolationLevel!=IsolationLevel.ReadCommitted || !ReviewedShape(conn,tx)", core);
+        Assert.Contains("tx.IsolationLevel!=IsolationLevel.ReadCommitted",core);
+        Assert.Contains("!(objectIssue is null?ReviewedShape(conn,tx):ReviewedObjectReturnNativeShape(conn,tx))",core);
         Assert.DoesNotContain("CanOfferFirstReceiptAsync", core);
         Assert.Contains("subsequent && !displayed.NextReceiptRegistered",core);
         Assert.Contains("third ? row.TwoIndependentArrivals && !row.SingleIndependentArrival : row.SingleIndependentArrival",core);
         Assert.Contains("row.Received>0m && row.Received<row.Qty",core);
         Assert.Contains("bool third=false",core);
+    }
+
+    [Fact]
+    public void ObjectReturnOnlyEnablesAfterExactMenuLocalProofAndUsesExistingDialogConfirmationAndHistory()
+    {
+        var menu=Source("ProcurementPane.Navigation.cs");
+        var action=menu.IndexOf("MenuAction(menu,\"Возврат с объекта…\"",StringComparison.Ordinal);
+        var probe=menu.IndexOf("await SqlServerProcurement.CaptureObjectReturnOfferAsync",StringComparison.Ordinal);
+        Assert.True(action>=0&&probe>action);
+        Assert.Contains("},enabled:false);",menu[action..probe]);
+        Assert.Contains("CanOpenScopedObjectReturn(selection) && returnOffer is {} offer",menu[action..probe]);
+        Assert.Contains("BindScopedMovementOfferProbe<SqlServerProcurement.ObjectReturnOffer>(menu,[returnItem],CurrentReturn",menu[action..probe]);
+        var end=menu.IndexOf("private static void BindScopedMovementOfferProbe",probe,StringComparison.Ordinal);
+        Assert.True(end>probe);
+        Assert.Contains("offer.MatchesScreen(nonce,basis,current,selection[0].PositionId)",menu[probe..end]);
+        var shared=menu[end..menu.IndexOf("private void ProcurementStatusMenu_Click(",StringComparison.Ordinal)];
+        Assert.Contains("if(offer is null || !current())return;",shared);
+        Assert.True(shared.IndexOf("publish(offer);",StringComparison.Ordinal)<shared.IndexOf("item.IsEnabled=true",StringComparison.Ordinal));
+        var flows=Source("ProcurementPane.MovementFlows.cs");
+        var method=flows[flows.IndexOf("private void OpenScopedObjectReturn(",StringComparison.Ordinal)..flows.IndexOf("private static bool ConfirmMovementReturn(",StringComparison.Ordinal)];
+        var dialog=method.IndexOf("new ProcurementMovementDialog(\"back\",selected",StringComparison.Ordinal);
+        var confirm=method.IndexOf("ConfirmMovementReturn(owner,\"back\",dialog.Items,date)",StringComparison.Ordinal);
+        var create=method.IndexOf("offer.CreateCommand(nonce,basis,observed",StringComparison.Ordinal);
+        var submit=method.IndexOf("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command),basis,reviewedEdit:true)",StringComparison.Ordinal);
+        Assert.True(dialog>=0&&confirm>dialog&&create>confirm&&submit>create);
+        Assert.Contains("ReferenceEquals(basis,_scopedBuySnapshot)",method);
+        Assert.Contains("ReferenceEquals(observed,_scopedBuyHistoryCursor)",method);
+        Assert.Contains("selection==_scopedBuySelectionVersion",method);
+        Assert.Contains("!Current() || !offer.MatchesScreen",method[confirm..create]);
+        Assert.Contains("command.Kind!=SqlServerProcurement.OwnedFirstReceipt.ObjectReturnFixtureKind",method[create..submit]);
+        Assert.DoesNotContain("AddMovements(",method);
+        Assert.DoesNotContain("TryBeginOperation(",method);
+        Assert.Contains("if (!ConfirmMovementReturn(Window.GetWindow(this),kind,items,date)) return;",flows);
+        Assert.Contains("MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes",flows);
+        Assert.Contains("ReceiptMode.ScopedObjectReturn && _lines[0].Quantity>_lines[0].Issued",Source("ProcurementMovementDialog.cs"));
+        Assert.Contains("Возврат с объекта проведён; остатки сверены.",Source("ProcurementPane.ScopedCells.cs"));
     }
 
     [Fact]
