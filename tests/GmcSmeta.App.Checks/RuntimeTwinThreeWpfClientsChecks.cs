@@ -15,12 +15,12 @@ internal static class RuntimeTwinThreeWpfClientsChecks
     internal const string Deployment="457fc958f936493c9ebe40af942ac623";
     internal static readonly Guid Epoch=Guid.Parse("79304841-09a8-47fe-bb5b-592f569a27f1");
     internal const string Positions="57957,57973,58123";
-    internal const string NaturalDb="GmcSmetaPilot_Test_Dot_ForgeTwinTriple_20261230C";
-    internal static readonly Guid NaturalGuid=Guid.Parse("30E55C4D-636C-4EB4-B611-CCB00539C5BB");
-    internal const string NaturalDeployment="6bfa33fb98524dc68699e5bcdf6ce8b2";
-    internal static readonly Guid NaturalEpoch=Guid.Parse("d786b352-70b5-4e66-a695-2c22e4af6a59");
-    internal const string NaturalManifest=@"D:\GMC-S01-Dot-Cache-20261226\forge-twin-triple-fixture-3012c\approved-target.json";
-    internal const string NaturalManifestSha="B3E1445E33282836BD7FC159C878D245E249F0B052EB398737EAF043CFB7ADFE";
+    internal const string NaturalDb="GmcSmetaPilot_Test_Dot_ForgeTripleOneCommand_20261231H";
+    internal static readonly Guid NaturalGuid=Guid.Parse("C5A2525C-D010-44F2-A44E-F88E56423AE7");
+    internal const string NaturalDeployment="698ef19c7d644ab990cc108105db287d";
+    internal static readonly Guid NaturalEpoch=Guid.Parse("74a46f63-051d-4992-a6e2-af248cfc8bd0");
+    internal const string NaturalManifest=@"D:\GMC-S01-Dot-Cache-20261226\forge-triple-onecommand-fixture-3112h\approved-target.json";
+    internal const string NaturalManifestSha="772FBD1AF08CFF45166EACED04697DE69DD951E7F2C27DEA2CA1D238809A0DED";
 
     internal static void RequireNaturalManifest()
     {
