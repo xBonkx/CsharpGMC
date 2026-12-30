@@ -2,12 +2,9 @@ using System.Data;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Interop;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -221,99 +218,65 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
         finally{shell?.Close();app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=previousProfile;}
     }
 
-    // Only the actual owned exact picker and the owned native exact question
-    // are answered. A wrong body, title, process, owner, default or button
-    // stops the harness without sending input to an unrelated window.
+    // StyledMessageBox is the application's real WPF Window (not #32770).
+    // Answer only the exact newly owned picker and then its distinct exact
+    // question; the title is shared, so the control set and body discriminate.
     private static void DriveTransfer(MainWindow main,MenuItem item,ObjectRow destination,string expectedBody,bool? choice,Func<bool> idle)
     {
-        var ownerHandle=new WindowInteropHelper(main).Handle;var ownerThread=GetWindowThreadProcessId(ownerHandle,out var process);
-        Need(ownerHandle!=0&&ownerThread!=0&&process==(uint)Environment.ProcessId,"wrong native main owner");
-        using var stop=new CancellationTokenSource();
-        Task<bool>? watcher=choice.HasValue?Task.Run(()=>AnswerQuestion(ownerThread,ownerHandle,expectedBody,choice.Value,stop.Token)):null;
-        bool picked=false;var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        var known=Application.Current.Windows.OfType<Window>().ToHashSet();
+        var elapsed=Stopwatch.StartNew();Window? pickerWindow=null;
+        bool picked=false,answered=false;
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
         timer.Tick+=(_,_) =>
         {
-            var dialogs=Application.Current.Windows.OfType<Window>().Where(w=>w.IsVisible&&ReferenceEquals(w.Owner,main)&&w.Title==Caption).ToArray();
-            if(dialogs.Length==0)return;
-            timer.Stop();
             try
             {
-                Need(dialogs.Length==1&&!picked,"ambiguous actual transfer picker");
-                var dialog=dialogs[0];var picker=CostTabToolbarChecks.Walk<ComboBox>(dialog).Single();
-                var confirm=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>Equals(b.Content,CheckCaption));
-                var cancel=CostTabToolbarChecks.Walk<Button>(dialog).Single(b=>b.IsCancel);
-                var exact=picker.Items.OfType<ObjectRow>().Single(x=>x.Id==Destination&&x.Name==destination.Name&&!x.Archived);
-                Need(picker.SelectedIndex==-1&&!confirm.IsEnabled&&!confirm.IsDefault,
-                    "exact explicit destination chooser not admitted");
-                picked=true;
-                if(choice is null){Click(cancel);return;}
-                picker.SelectedItem=exact;
-                Need(ReferenceEquals(picker.SelectedItem,exact)&&confirm.IsEnabled,"actual destination selection failed");
-                Click(confirm);
+                if(answered||picked&&choice is null){timer.Stop();return;}
+                if(elapsed.Elapsed>TimeSpan.FromSeconds(60))Stop(picked?"exact WPF question timed out":"exact WPF destination picker timed out");
+                var dialogs=Application.Current.Windows.OfType<Window>().Where(w=>!known.Contains(w)&&
+                    !ReferenceEquals(w,pickerWindow)&&w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,main)).ToArray();
+                if(dialogs.Length==0)return;
+                Need(dialogs.Length==1,"ambiguous actual transfer modal");
+                var dialog=dialogs[0];Need(dialog.GetType()==typeof(Window)&&dialog.Title==Caption,"unexpected actual transfer modal");
+                var controls=CostTabToolbarChecks.Walk<Button>(dialog).Where(b=>b.IsVisible).ToArray();
+                var combos=CostTabToolbarChecks.Walk<ComboBox>(dialog).Where(c=>c.IsVisible).ToArray();
+                if(!picked)
+                {
+                    Need(combos.Length==1,"actual destination picker missing");var picker=combos[0];
+                    var confirm=controls.Single(b=>Equals(b.Content,CheckCaption));
+                    var cancel=controls.Single(b=>b.IsCancel);
+                    var exact=picker.Items.OfType<ObjectRow>().Single(x=>x.Id==Destination&&x.Name==destination.Name&&!x.Archived);
+                    Need(picker.SelectedIndex==-1&&!confirm.IsEnabled&&!confirm.IsDefault&&cancel.IsEnabled,
+                        "exact explicit destination chooser not admitted");
+                    picked=true;pickerWindow=dialog;
+                    if(choice is null)
+                    {
+                        timer.Stop();Console.WriteLine("LEGAL_TRANSFER_WPF_PICKER actual_cancel=true");Click(cancel);return;
+                    }
+                    picker.SelectedItem=exact;
+                    Need(ReferenceEquals(picker.SelectedItem,exact)&&confirm.IsEnabled,"actual destination selection failed");
+                    Console.WriteLine($"LEGAL_TRANSFER_WPF_PICKER target={Destination} checked=true");Click(confirm);return;
+                }
+                Need(!answered&&choice.HasValue&&combos.Length==0&&controls.Length==2,
+                    "actual styled question control set differs");
+                var texts=CostTabToolbarChecks.Walk<TextBlock>(dialog).Where(t=>t.IsVisible).Select(t=>t.Text).ToArray();
+                static string Normalize(string s)=>s.Replace("\r\n","\n",StringComparison.Ordinal);
+                var no=controls.Single(b=>Equals(b.Content,"Нет"));var yes=controls.Single(b=>Equals(b.Content,"Да"));
+                Need(texts.Count(t=>Normalize(t)==Normalize(expectedBody))==1&&no.IsDefault&&!yes.IsDefault&&
+                    no.IsEnabled&&yes.IsEnabled,"exact styled question body/buttons/default No proof failed");
+                answered=true;timer.Stop();
+                Console.WriteLine($"LEGAL_TRANSFER_WPF_QUESTION exact_body=true default_no=true actual_yes={choice.Value}");
+                Click(choice.Value?yes:no);
             }
-            catch(Exception ex){Stop("picker proof failed: "+ex.GetType().Name);}
+            catch(Exception ex){if(!answered)Stop("actual styled modal proof failed: "+ex.GetType().Name);else throw;}
         };
         timer.Start();
         try
         {
             Click(item);
-            Program.PumpUntil(()=>picked&&(watcher is null||watcher.IsCompleted)&&idle(),"actual transfer modal/receipt settled");
-            if(watcher is not null)Need(watcher.GetAwaiter().GetResult(),"exact native confirmation not answered");
+            Program.PumpUntil(()=>picked&&(!choice.HasValue||answered)&&idle(),"actual transfer modal/receipt settled");
+            Need(picked&&(!choice.HasValue||answered),"exact actual styled transfer prompt absent");
         }
-        finally{timer.Stop();stop.Cancel();}
+        finally{timer.Stop();}
     }
-
-    private static bool AnswerQuestion(uint ownerThread,nint owner,string body,bool accept,CancellationToken stop)
-    {
-        var elapsed=Stopwatch.StartNew();
-        try
-        {
-            while(!stop.IsCancellationRequested)
-            {
-                var dialogs=new HashSet<nint>();
-                EnumThreadWindows(ownerThread,(window,_) =>
-                {
-                    GetWindowThreadProcessId(window,out var process);
-                    if(process==(uint)Environment.ProcessId&&IsWindowVisible(window)&&GetWindow(window,4)==owner&&
-                        Class(window)=="#32770"&&WindowText(window)==Caption)dialogs.Add(window);
-                    return true;
-                },0);
-                if(dialogs.Count>1)Stop("ambiguous native transfer questions");
-                if(dialogs.Count==1)
-                {
-                    var window=dialogs.Single();var texts=new List<string>();
-                    EnumChildWindows(window,(control,_)=>{if(IsWindowVisible(control)&&Class(control)=="Static")texts.Add(WindowText(control));return true;},0);
-                    var yes=GetDlgItem(window,6);var no=GetDlgItem(window,7);
-                    // DM_GETDEFID, low word IDNO. Read only; the affirmative
-                    // action itself is the exact real native IDYES command.
-                    var defaultId=SendMessage(window,0x0400,0,0).ToInt64();
-                    static string Normalize(string s)=>s.Replace("\r\n","\n",StringComparison.Ordinal);
-                    Need(texts.Any(text=>Normalize(text)==body)&&yes!=0&&no!=0&&Class(yes)=="Button"&&Class(no)=="Button"&&
-                        IsWindowVisible(yes)&&IsWindowVisible(no)&&IsWindowEnabled(yes)&&IsWindowEnabled(no)&&
-                        (defaultId&0xffff)==7,"native question body/buttons/default No proof failed");
-                    Need(PostMessage(window,0x111,accept?6:7,accept?yes:no),"native own response not delivered");
-                    return true;
-                }
-                if(elapsed.Elapsed>TimeSpan.FromSeconds(60))Stop("exact native question timed out");
-                Thread.Sleep(20);
-            }
-        }
-        catch(Exception ex){Stop("native exact question proof failed: "+ex.GetType().Name);}
-        return false;
-    }
-
-    private static string Class(nint window){var b=new StringBuilder(128);GetClassName(window,b,b.Capacity);return b.ToString();}
-    private static string WindowText(nint window){var b=new StringBuilder(4096);GetWindowText(window,b,b.Capacity);return b.ToString();}
-    private delegate bool Visitor(nint window,nint state);
-    [DllImport("user32.dll")]private static extern bool EnumThreadWindows(uint thread,Visitor visitor,nint state);
-    [DllImport("user32.dll")]private static extern bool EnumChildWindows(nint window,Visitor visitor,nint state);
-    [DllImport("user32.dll")]private static extern uint GetWindowThreadProcessId(nint window,out uint process);
-    [DllImport("user32.dll")]private static extern nint GetWindow(nint window,uint command);
-    [DllImport("user32.dll")]private static extern nint GetDlgItem(nint window,int id);
-    [DllImport("user32.dll")]private static extern bool IsWindowVisible(nint window);
-    [DllImport("user32.dll")]private static extern bool IsWindowEnabled(nint window);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetClassName(nint window,StringBuilder text,int capacity);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetWindowText(nint window,StringBuilder text,int capacity);
-    [DllImport("user32.dll")]private static extern bool PostMessage(nint window,uint message,nint wparam,nint lparam);
-    [DllImport("user32.dll")]private static extern nint SendMessage(nint window,uint message,nint wparam,nint lparam);
 }
