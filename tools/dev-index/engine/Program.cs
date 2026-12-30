@@ -22,7 +22,7 @@ internal static class Program
                 var m=CacheProof.Capture(snapshot,Projects.Plan(snapshot));
                 var current=RepoSnapshot.Capture(snapshot.Root,false);
                 CacheProof.RequireMatch(m,CacheProof.Capture(current,Projects.Plan(current)),sameHead:true);
-                Console.WriteLine(JsonSerializer.Serialize(new{m.GraphKey,m.WorktreeId,m.SourceFingerprint,m.IndexedAtSha,inputs=m.Inputs.Length},Json));
+                Console.WriteLine(JsonSerializer.Serialize(new{m.GraphKey,m.WorktreeId,m.SourceFingerprint,m.IndexedAtSha,inputs=m.Inputs.Length,features=new[]{"reuse-core"}},Json));
                 return 0;
             }
             if(args.Length is not (5 or 7)||args[0]!="build")
