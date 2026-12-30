@@ -192,6 +192,95 @@ public sealed class PendingEstimatePriceTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 120)]
+    [InlineData(120, 0)]
+    public void OwnPhysicalSalePriceMarkerTakesPriorityOverBorrowedForecast(int borrowed, int own)
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 60m, 120m, null, false, "");
+        var row = new EditableEstimateRow(source);
+        int notifications = 0;
+        row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EditableEstimateRow.HasNoPrice)) notifications++; };
+
+        var release = row.ShareCostPrice(null, () => true, source with { Price = borrowed, Amount = 2m * borrowed });
+        Assert.Equal(borrowed == 0, row.HasNoPrice);
+        Assert.Equal(1, notifications);
+        var text = own == 0 ? "—" : $"{own},00";
+        var settle = row.BeginPricePreview(text, own);
+        Assert.Equal(text, row.PreviewPriceText);
+        Assert.True(row.HasNoPrice == (own == 0) && notifications == 2,
+            $"forecast marker={row.HasNoPrice}, notifications={notifications}");
+        Assert.Same(source, row.Source);
+        settle(PendingCellOutcome.Confirmed);
+        Assert.Equal(own == 0, row.HasNoPrice);
+        Assert.Equal(3, notifications);
+        settle(PendingCellOutcome.Uncertain);
+        Assert.Equal(borrowed == 0, row.HasNoPrice);
+        Assert.Equal(4, notifications);
+        settle(PendingCellOutcome.Rejected);
+        Assert.Equal(borrowed == 0, row.HasNoPrice);
+        Assert.Equal(5, notifications);
+        release();
+        Assert.False(row.HasNoPrice);
+        Assert.Equal(6, notifications);
+        Assert.Same(source, row.Source);
+    }
+
+    [Fact]
+    public void OwnPhysicalSalePriceMarkerIgnoresStaleAndUnprovedTokens()
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 120m, 240m, null, false, "");
+        var row = new EditableEstimateRow(source);
+        int notifications = 0;
+        row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EditableEstimateRow.HasNoPrice)) notifications++; };
+
+        var unproved = row.BeginPricePreview("—");
+        Assert.False(row.HasNoPrice); // a label is not an admitted numeric value
+        var old = row.BeginPricePreview("—", 0m);
+        var current = row.BeginPricePreview("—", 0m);
+        Assert.True(row.HasNoPrice);
+        unproved(PendingCellOutcome.Rejected);
+        old(PendingCellOutcome.Rejected);
+        Assert.Equal(3, notifications);
+        Assert.True(row.HasNoPrice);
+        row.ClearPricePreview();
+        Assert.False(row.HasNoPrice);
+        Assert.Equal(4, notifications);
+        current(PendingCellOutcome.Confirmed);
+        Assert.Equal(4, notifications);
+    }
+
+    [Fact]
+    public void OwnSalePriceMarkerDoesNotBroadenExcludedRows()
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 0m, 0m, null, false, "");
+        var excluded = new[]
+        {
+            new EditableEstimateRow(source) { GroupMemberIds = [1L, 2L], GroupHasNoPrice = true },
+            new EditableEstimateRow(source with { IsAreaSummary = true }),
+            new EditableEstimateRow(source with { OutOfKp = true }),
+            new EditableEstimateRow(source with { IsSub = true, ParentPositionId = 2 }),
+            new EditableEstimateRow(source with { Kind = RowKind.System }),
+            new EditableEstimateRow(source) { IsPendingInsert = true }
+        };
+        foreach (var row in excluded)
+        {
+            var original = row.HasNoPrice;
+            int notifications = 0;
+            row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EditableEstimateRow.HasNoPrice)) notifications++; };
+            row.BeginPricePreview("120,00", 120m)(PendingCellOutcome.Confirmed);
+            Assert.Equal(original, row.HasNoPrice);
+            Assert.Equal(0, notifications);
+            var release = row.ShareCostPrice(null, () => true, row.Source);
+            Assert.Equal(1, notifications); // preserve pre-existing borrowed display notification
+            release();
+            Assert.Equal(2, notifications);
+        }
+    }
+
     [Fact]
     public void ExactIndependentPendingAmountsComposeAndRollbackOnlyTheirOwnField()
     {

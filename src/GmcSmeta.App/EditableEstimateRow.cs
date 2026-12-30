@@ -461,7 +461,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     private void NotifySharedPrice(BorrowedPrice display)
     {
         if (display.Sale is null) OnPropertyChanged(nameof(PreviewPurchaseText));
-        else { NotifyNumericPreviews(); NotifyPricePreview(); OnPropertyChanged(nameof(HasNoPrice)); }
+        else
+        {
+            NotifyNumericPreviews();
+            NotifyPricePreview();
+            if (IsVirtual || IsSystem || IsSub || IsAreaSummary || OutOfKp || Source.ParentPositionId is not null)
+                OnPropertyChanged(nameof(HasNoPrice));
+        }
     }
     public string PreviewWorkText => PreviewNumber("work_price", WorkDisplayText);
     private string PreviewNumber(string field, string fallback) =>
@@ -597,6 +603,8 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         OnPropertyChanged(nameof(PreviewPriceStatus));
         OnPropertyChanged(nameof(DisplayAmount));
         OnPropertyChanged(nameof(DisplayAmountText));
+        if (!IsVirtual && !IsSystem && !IsSub && !IsAreaSummary && !OutOfKp && Source.ParentPositionId is null)
+            OnPropertyChanged(nameof(HasNoPrice));
     }
 
     // Python kp_editor._fill_pos: money(p.price) if p.price else "—" — a missing price is a dash,
@@ -716,7 +724,12 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         (_editAmountPending || IsAmountPending && !_editSectionAmount.HasValue) ? "…" :
         EstimateVisualPolicy.AmountText(DisplayWorkAmount);
 
-    public bool HasNoPrice => IsGroup ? GroupHasNoPrice : Borrowed?.Sale is {} sale ? sale.Price == 0m :
+    public bool HasNoPrice => IsGroup ? GroupHasNoPrice :
+        // Match the exact own price shown before a retained cross-tab sale.
+        // An unknown or unproved token keeps the existing marker instead.
+        !IsVirtual && !IsSystem && !IsSub && !IsAreaSummary && !OutOfKp && Source.ParentPositionId is null &&
+        _pricePreview is { HasForecast: true, Current.Number: decimal own } ? own == 0m :
+        Borrowed?.Sale is {} sale ? sale.Price == 0m :
         !IsSystem && !IsSub &&
         (string.IsNullOrWhiteSpace(_price) || _parsedPrice.Get(_price) == 0m);
 
