@@ -37,7 +37,11 @@ class PackTest(unittest.TestCase):
             "## Active\n| ID | P | Задача | Статус | Доказательство | Остаток | Зависимости |\n|---|---|---|---|---|---|---|\n"
             "| DEV-TEST-02 | P1 | exact acceptance criterion | CODE READY | [previous run](evidence/old.md) | live pending | [DEV-CONTEXT-06](DEVTOOLS_TODO.md) |\n"
             "| R34 | P2 | contradictory task | DONE | [old proof](example.md) | none | — |\n"
-            "| R35 | P1 | path mention | NOT STARTED | — | — | — |\n",encoding="utf-8")
+            "| R35 | P1 | path mention | NOT STARTED | — | — | — |\n"
+            "| [PERF-014](historical.md#exact) | P0 | linked exact ID | PARTIAL | [proof](old.md) | remaining live | — |\n"
+            "| [PERF-0141](historical.md#other) | P1 | not same ID | DONE | — | — | — |\n",encoding="utf-8")
+        (docs/"S1_REMAINING_STEPS_20261214.md").write_text("# Queue\n",encoding="utf-8")
+        (docs/"EXECUTION_TODO_20261128.md").write_text("# Execution\n",encoding="utf-8")
         (docs/"S1_START.md").write_text(
             "## Tasks\n### R33 · movement\n- [ ] R33 **(№022)** — **P2** (исходно P1) — Ввод результата, DoReturn\n- [ ] R33.01 child\nОстаток: typed receipt missing\n### Other\n"
             "- [x] R32 — checked marker not acceptance\n"
@@ -203,6 +207,27 @@ class PackTest(unittest.TestCase):
         conflict=context_pack(self.repo,self.index,"R34",brief=True)
         self.assertIn("conflicting",conflict["task"]["resolution"])
         self.assertFalse(conflict["task"]["acceptanceVerified"])
+
+    def test_linked_master_id_and_git_only_card(self):
+        full=self.pack("PERF-014")
+        self.assertEqual(full["task"]["exactRecords"],1)
+        self.assertEqual(full["task"]["reportedStatus"],"PARTIAL")
+        self.assertEqual(full["records"][0]["criterion"]["text"],"linked exact ID")
+        self.assertEqual(full["records"][0]["reportedRemainder"]["text"],"remaining live")
+        with patch.object(cp,"task_context",side_effect=AssertionError("no graph route expected")):
+            card=cp.todo_card(self.repo,"PERF-014")
+            unknown=cp.todo_card(self.repo,"PERF-999")
+        self.assertEqual(card["task"],full["task"])
+        self.assertEqual(card["linkedReferences"],full["linkedReferences"])
+        self.assertEqual(card["sectionDetails"],full["sectionDetails"])
+        self.assertEqual(card["records"][0]["reportedRemainder"],full["records"][0]["reportedRemainder"])
+        self.assertFalse(card["workingTreeAudited"] or card["executionAllowed"] or card["currentPass"])
+        self.assertNotIn("text",card["records"][0])
+        self.assertNotIn("not same ID",json.dumps(card))
+        self.assertFalse(unknown["records"])
+        self.assertFalse(unknown["task"]["acceptanceVerified"])
+        conflict=cp.todo_card(self.repo,"R34")
+        self.assertEqual(conflict["task"],self.pack("R34")["task"])
 
     def test_primary_task_gets_criterion_and_references_not_acceptance(self):
         r=self.pack("DEV-TEST-02")

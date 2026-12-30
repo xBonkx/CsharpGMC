@@ -24,6 +24,8 @@ def available(tool="xaml_routes"):
         return AFFECTED.is_file()
     if tool == "todo_queue":
         return TODO_QUEUE.is_file() and SCENARIO_REFS.is_file()
+    if tool == "todo_card":
+        return ROUTES.is_file() and CONTEXT.is_file() and SCENARIO_REFS.is_file()
     return ROUTES.is_file() and (tool != "context_pack" or CONTEXT.is_file())
 
 
@@ -82,3 +84,10 @@ def invoke_todo_queue(repo, args):
         raise ValueError("The optional local TODO queue parser is not installed.")
     root = _load("_gmc_forge_scenario_refs", SCENARIO_REFS).Pinned(repo)
     return _load("_gmc_forge_todo_queue", TODO_QUEUE).pinned_summary(root,**args)
+
+
+def invoke_todo_card(repo, task_id, limit):
+    if not available("todo_card"):
+        raise ValueError("The optional local task card is not installed.")
+    _load("routes", ROUTES)
+    return _load("_gmc_context_pack", CONTEXT).todo_card(repo,task_id,limit)

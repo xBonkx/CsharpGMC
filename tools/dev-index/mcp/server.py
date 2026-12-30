@@ -29,6 +29,7 @@ DESCRIPTIONS = {
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
     "todo_queue": "Discover bounded development or CODE READY acceptance candidates from the committed four product TODO sections. No graph, no task claims or execution.",
+    "todo_card": "Read exact committed TODO ID status, criterion, residual and evidence pointers without Roslyn or route inference. Use context_pack when semantic routes are needed.",
     "query_batch": "Run up to six read-only Forge graph queries on one validated graph, with actual preflight and postflight freshness checks.",
     "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
 }
@@ -43,7 +44,7 @@ TASK_LIMIT = {"type": "integer", "minimum": 1, "maximum": 30, "default": 20}
 MAX_BATCH_ITEMS = 6
 MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
-GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue"}
+GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card"}
 STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected"}
 BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence"} | STANDALONE_TOOLS)
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
@@ -61,6 +62,8 @@ def tool_spec(name):
     elif name == "scenario_refs":
         props, req = {"task_id": {"type":"string","minLength":1,"maxLength":120},
                       "limit": {"type":"integer","minimum":1,"maximum":8,"default":8}}, ["task_id"]
+    elif name == "todo_card":
+        props, req = {"task_id": {"type":"string","minLength":1,"maxLength":160}, "limit": {"type":"integer","minimum":1,"maximum":30,"default":8}}, ["task_id"]
     elif name == "todo_queue":
         props, req = {"mode":{"type":"string","minLength":1,"maxLength":11,
                               "enum":["development","acceptance"],"default":"development"},
@@ -239,6 +242,8 @@ def execute(store, name, args, check=lambda: None):
             result = route_bridge.invoke_scenario_refs(store.repo, args["task_id"], args.get("limit", 8))
         elif name == "todo_queue":
             result = route_bridge.invoke_todo_queue(store.repo,{k:v for k,v in args.items() if k!="workspace"})
+        elif name == "todo_card":
+            result = route_bridge.invoke_todo_card(store.repo,args["task_id"],args.get("limit",8))
         else:
             result = route_bridge.invoke_affected(store,args["base"],args.get("limit",30),check)
         check()

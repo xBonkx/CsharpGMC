@@ -141,6 +141,17 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("error",self.query("todo_queue",{"path":"outside"},True))
         self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_queue","arguments":{}}]},True))
 
+    def test_todo_card_on_missing_graph_is_explicitly_incomplete(self):
+        self.index.unlink()
+        r=self.query("todo_card",{"task_id":"PERF-014"})
+        self.assertEqual(r["repoSha"],self.data["repoSha"])
+        self.assertTrue(r["sourceDocsMissing"])
+        self.assertFalse(r["task"]["acceptanceVerified"])
+        self.assertFalse(r["executionAllowed"])
+        self.assertIn("error",self.query("todo_card",{"task_id":"not an ID"},True))
+        self.assertIn("error",self.query("todo_card",{"task_id":"PERF-014","workspace":str(self.home)},True))
+        self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_card","arguments":{"task_id":"PERF-014"}}]},True))
+
     def test_affected_uses_configured_store_and_not_batch(self):
         store=IndexStore(self.repo,self.index)
         args={"workspace":str(self.repo.resolve()),"base":self.data["repoSha"]}
@@ -558,7 +569,7 @@ class LocalMcp(unittest.TestCase):
             listed = read(2)["result"]["tools"]
             names = {t["name"] for t in listed}
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
-                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected", "todo_queue"}, names)
+                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs", "scenario_refs", "affected", "todo_queue", "todo_card"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
             self.assertNotIn("lab_evidence", names)  # lab evidence is still opt-in
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)

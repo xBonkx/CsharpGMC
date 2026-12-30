@@ -28,6 +28,13 @@ def norm_id(value):
     return value.strip(" \t*#\x60").upper()
 
 
+def cell_id(value):
+    """An ID cell may be a Markdown link; use its exact label, never its target."""
+    raw=value.strip(" \t*")
+    link=LINK.fullmatch(raw)
+    return norm_id(link.group(1) if link else raw)
+
+
 def cell_list(line):
     if not line.startswith("|"):
         return []
@@ -59,9 +66,13 @@ def evidence_links(values, source, role):
 
 
 def primary_records(root, task, cap):
+    return parse_primary_records(root.blobs(TODOS, (".md",), len(TODOS)),task,cap)
+
+
+def parse_primary_records(blobs, task, cap):
     key = norm_id(task)
     records, links, notes, details = [], [], [], []
-    for path, data in root.blobs(TODOS, (".md",), len(TODOS)):
+    for path, data in blobs:
         section, headers, heading_stack = "", [], {}
         for n,line in enumerate(data.decode("utf-8-sig","strict").splitlines(),1):
             heading = re.match(r"^(#{1,6})\s+(.+)$",line)
@@ -92,7 +103,7 @@ def primary_records(root, task, cap):
                 if "id" in canon and any(h in STATUS_HEADERS for h in canon):
                     headers = canon
                     continue
-                if not headers or headers.index("id")>=len(cells) or norm_id(cells[headers.index("id")])!=key:
+                if not headers or headers.index("id")>=len(cells) or cell_id(cells[headers.index("id")])!=key:
                     continue
                 source = locate(path,n,section)
                 status = fields_for(headers,cells,STATUS_HEADERS)
@@ -249,6 +260,47 @@ def installed_reference_catalog():
     return _REFERENCE_MODULE
 
 
+def compact_primary_records(records):
+    count=0
+    for record in records:
+        if "criterion" in record:
+            record.pop("text",None)
+            record.pop("partial",None)
+            count+=1
+    return count
+
+
+def todo_card(repo,task_id,limit=8):
+    """Exact committed TODO record only, without Roslyn, route inference or execution."""
+    query=clean_query(task_id)
+    if not TASK_ID.fullmatch(norm_id(query)):
+        raise ValueError("one exact task ID required")
+    if type(limit) is not int or not 1<=limit<=30:
+        raise ValueError("limit must be 1..30")
+    root=installed_reference_catalog().Pinned(repo)
+    docs=[]
+    skipped=[]
+    for path in TODOS:
+        lines=root.blob(root.sha,path)
+        if lines is None:
+            skipped.append(path)
+        else:
+            docs.append((path,"\n".join(lines).encode("utf-8")))
+    # Same Git-tree ordering as the full context reader, including conflicting records.
+    records,links,details,warnings=parse_primary_records(sorted(docs),query,limit)
+    task=summary(query,records,clipped=bool(skipped) or "exact task records capped" in warnings)
+    omissions=compact_primary_records(records)
+    result={"repoSha":root.sha,"scope":"committed task records only; no semantic route or current acceptance",
+            "task":task,"records":records,"linkedReferences":links,"sectionDetails":details,
+            "sourceDocsMissing":skipped,"dirtyDocs":sorted(root.dirty(TODOS)),
+            "workingTreeAudited":False,"notes":warnings,"truncated":bool(skipped or warnings),
+            "presentation":{"rawRecordsOmitted":omissions,"fullContextAvailable":True},
+            "executionAllowed":False,"currentPass":False}
+    if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
+        raise ValueError("HEAD changed while reading TODO card; retry")
+    return fit(result,("records","linkedReferences","sectionDetails"))
+
+
 def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=False):
     """Read the exact task source plus selected rules and the same route evidence as task_context."""
     if type(brief) is not bool:
@@ -318,12 +370,7 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=
         # Do not change declared status, primary evidence, semantic coverage or scenario pointers.
         # Drop only the repeated raw row when the parsed criterion is available; keep its
         # exact file/line and parsed residual, and explicitly indicate omissions.
-        raw_rows = 0
-        for record in route["records"]:
-            if "criterion" in record:
-                record.pop("text", None)
-                record.pop("partial", None)
-                raw_rows += 1
+        raw_rows=compact_primary_records(route["records"])
         mentions = len(route["mentions"])
         route["mentions"] = route["mentions"][:3]
         route["presentation"] = {"mode":"brief","rawRecordsOmitted":raw_rows,

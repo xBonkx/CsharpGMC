@@ -62,7 +62,7 @@ python -B tools/gmc-forge/gmc.py audit --docs --repo $repo
 python -B tools/gmc-forge/gmc.py perf --trace <exact-live-input.csv> --expected-sha <source-commit>
 ```
 
-В MCP `todo_queue` (`workspace`, `mode=development|acceptance`, необязательные `group`, `requested_family`) показывает кандидатов из четырёх канонических продуктовых таблиц без загрузки индекса. Общая сводка — только ID/статус/приоритет, одна группа — ещё задача и остаток; сверять claims и критерии, не запускать автоматически.
+В MCP `todo_queue` (`workspace`, `mode=development|acceptance`, необязательные `group`, `requested_family`) показывает кандидатов из четырёх канонических продуктовых таблиц без загрузки индекса. Общая сводка — ID/статус/приоритет, одна группа — задача и остаток. MCP `todo_card` (`workspace`, `task_id`) возвращает точную запись TODO и остаток без Roslyn; `context_pack` нужен для семантического маршрута. Сверять claims и критерии, не запускать автоматически.
 
 В MCP `audit_docs` с `workspace` и необязательным `limit` (1–50) вызывает тот же аудит Git HEAD без чтения/перестроения индекса. Возвращает SHA документации, точные проблемы и незаконченные проверки; рабочие правки не проверяет. Отдельный вызов, не `query_batch`.
 
