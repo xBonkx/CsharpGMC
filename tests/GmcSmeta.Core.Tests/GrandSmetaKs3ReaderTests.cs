@@ -231,6 +231,52 @@ public sealed class GrandSmetaKs3ReaderTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ReadFile_DuplicateIdentityMarkerInOneRowRequiresReviewButPreservesAmounts(bool reportMarker)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gmc-grand-ks3-identity-marker-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            var original = GrandSmetaKs3Reader.ReadFile(Fixture("xlsx"));
+            File.Copy(Fixture("xlsx"), path);
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                var old = zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                XDocument sheet;
+                using (var input = old.Open()) sheet = XDocument.Load(input);
+                XNamespace ns = sheet.Root!.Name.Namespace;
+                XElement Cell(string address) => sheet.Descendants(ns + "c").Single(c => (string?)c.Attribute("r") == address);
+                XElement Inline(string address, string text) => new(ns + "c", new XAttribute("r", address),
+                    new XAttribute("t", "inlineStr"), new XElement(ns + "is", new XElement(ns + "t", text)));
+                if (reportMarker)
+                {
+                    Cell("A21").AddAfterSelf(Inline("B21", "\u0421\u041f\u0420\u0410\u0412\u041a\u0410"));
+                    // A header-like note before the report must not displace the
+                    // physical report anchor used to locate the actual amounts.
+                    Cell("H19").AddAfterSelf(Inline("J19", "\u0437\u0430 \u043e\u0442\u0447\u0435\u0442\u043d\u044b\u0439 \u043f\u0435\u0440\u0438\u043e\u0434"));
+                }
+                else Cell("A14").AddAfterSelf(Inline("B14", "\u0414\u043e\u0433\u043e\u0432\u043e\u0440 \u043f\u043e\u0434\u0440\u044f\u0434\u0430 (\u043a\u043e\u043d\u0442\u0440\u0430\u043a\u0442)"));
+                old.Delete();
+                using var output = zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                sheet.Save(output);
+            }
+            var preview = GrandSmetaKs3Reader.ReadFile(path);
+            Assert.Null(preview.Identity);
+            Assert.Contains(reportMarker ? "\u0437\u0430\u0433\u043e\u043b\u043e\u0432\u043e\u043a" : "\u0440\u0435\u043a\u0432\u0438\u0437\u0438\u0442\u044b \u0434\u043e\u0433\u043e\u0432\u043e\u0440\u0430", Assert.Single(preview.ReviewReasons));
+            Assert.Equal((original.Net, original.Vat, original.Total), (preview.Net, preview.Vat, preview.Total));
+            Assert.Equal(original.CumulativeColumns.Select(c => c with { ReviewReasons = Array.Empty<string>() }),
+                preview.CumulativeColumns.Select(c => c with { ReviewReasons = Array.Empty<string>() }));
+            Assert.Equal(original.CumulativeColumns.SelectMany(c => c.ReviewReasons),
+                preview.CumulativeColumns.SelectMany(c => c.ReviewReasons));
+            var known = new GrandSmetaKs2SummaryEvidence(1, original.Identity!, 3276376.91m, 720802.92m, 3997179.83m);
+            Assert.Same(known, Assert.Single(GrandSmetaKs3Reader.FindCandidates(original, [known])));
+            Assert.Empty(GrandSmetaKs3Reader.FindCandidates(preview, [known]));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ReadFile_MissingOrInconsistentFormulaCacheRequiresReview(bool missing)
     {
         var path = Path.Combine(Path.GetTempPath(), $"gmc-grand-ks3-{Guid.NewGuid():N}.xlsx");

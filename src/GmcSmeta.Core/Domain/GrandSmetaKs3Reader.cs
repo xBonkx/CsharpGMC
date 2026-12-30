@@ -41,10 +41,10 @@ public static class GrandSmetaKs3Reader
     private static GrandSmetaKs3Preview ParseSheet(string sheet, List<GrandSmetaExcelCell[]> rows, IReadOnlyList<int> physicalRows)
     {
         var issues = new List<string>();
-        var report = UniqueRow(Enumerable.Range(0, rows.Count).Where(i => RowHas(rows[i], "справка")), "заголовок «Справка»");
+        var report = IdentityMarkerRow(rows.Count, label => label == "справка", "заголовок «Справка»", out var reportMarkerUnique);
         int beforeReport = report >= 0 ? report : 0;
-        var contract = UniqueRow(Enumerable.Range(0, beforeReport).Where(i => rows[i].Any(c =>
-            Label(c.Raw) is "договор подряда" or "договор подряда (контракт)")), "реквизиты договора");
+        var contract = IdentityMarkerRow(beforeReport, label => label is "договор подряда" or "договор подряда (контракт)",
+            "реквизиты договора", out var contractMarkerUnique);
         string? contractNumber = null;
         DateOnly? contractDate = null;
         if (contract >= 0)
@@ -89,7 +89,7 @@ public static class GrandSmetaKs3Reader
         if (documentNumber is null || documentDate is null || from is null || to is null || from > to)
             issues.Add("Неполные реквизиты справки или отчётного периода.");
         GrandSmetaKs3Identity? identity = null;
-        if (contractNumber is not null && contractDate is {} cd && scope is not null &&
+        if (reportMarkerUnique && contractMarkerUnique && contractNumber is not null && contractDate is {} cd && scope is not null &&
             documentNumber is not null && documentDate is {} dd && from is {} f && to is {} t && f <= t)
             identity = new(contractNumber, cd, scope, documentNumber, dd, f, t);
 
@@ -132,6 +132,16 @@ public static class GrandSmetaKs3Reader
             }
         }
         return new(sheet, identity, net, vat, gross, issues.AsReadOnly()) { CumulativeColumns = cumulative.AsReadOnly() };
+
+        // Preserve the physical anchor for independent amount evidence. A row
+        // with two identity markers remains an ambiguous legal identity even
+        // though both markers share that same physical row.
+        int IdentityMarkerRow(int end, Func<string, bool> predicate, string field, out bool unique)
+        {
+            var row = UniqueRow(Enumerable.Range(0, end).Where(i => rows[i].Any(c => predicate(Label(c.Raw)))), field);
+            unique = row >= 0 && UniqueCell(Cells(row, row + 1).Where(p => predicate(Label(p.Cell.Raw))), field) is not null;
+            return row;
+        }
 
         int UniqueRow(IEnumerable<int> source, string field)
         {
@@ -220,7 +230,6 @@ public static class GrandSmetaKs3Reader
     private static string Label(string raw) =>
         string.Join(" ", raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
             .TrimEnd(':').Trim().ToLowerInvariant().Replace('ё','е');
-    private static bool RowHas(GrandSmetaExcelCell[] row, string label) => row.Any(c => Label(c.Raw) == label);
     private static string? Identifier(string raw) => string.IsNullOrWhiteSpace(raw) || raw == "#ERROR!" ? null : raw.Trim();
     private static DateOnly? Date(GrandSmetaExcelCell cell) =>
         cell.Value is DateTime date && date.TimeOfDay == TimeSpan.Zero ? DateOnly.FromDateTime(date) :
