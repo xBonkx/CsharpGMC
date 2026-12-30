@@ -1,0 +1,261 @@
+"""Synthetic orchestration only. No application, SQL, database or live fixture."""
+from datetime import datetime, timezone
+from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import run_reviewed as r
+
+H=lambda c:c*64
+IDENTITY=("11111111-1111-4111-8111-111111111111","2"*32,"33333333-3333-4333-8333-333333333333")
+
+
+class Adapter:
+    simulated=True
+    def __init__(self):
+        self.events=[]
+        self.harmless_ok=True
+        self.j0=0
+        self.recheck_ok=True
+        self.fail_start=None
+        self.timeout=False
+        self.same_session=False
+        self.audit=4
+        self.unknown=False
+        self.bad_marker=False
+        self.stopped=[]
+        self.policy=r.PAIR
+
+    def harmless_role_preflight(self,a,spec):
+        self.events.append("harmless-"+spec.role)
+        assert not (a.manifest.parent/r.rr.ATTEMPT_NAME).exists()
+        return dict(role=spec.role,wrapperSha256=a.exact_wrapper_sha,manifestSha256=a.manifest_sha,
+                    repoSha=a.repo_sha,preflightSha256=a.preflight_sha,noApp=self.harmless_ok,
+                    noSql=True,portableSha=True,proofSha256=H(spec.role))
+
+    def native_preflight(self,a):
+        self.events.append("native-j0")
+        assert not (a.manifest.parent/r.rr.ATTEMPT_NAME).exists()
+        return dict(oracleSha256=a.native_oracle_sha,identity=a.identity,verifiedIdentity=True,readOnly=True,
+                    runtimeReady=True,journalCount=self.j0,originalNativeSha256=a.original_native_sha,
+                    proofSha256=H("d"),observedAtUtc=datetime.now(timezone.utc))
+
+    def revalidate(self,a,marker_sha):
+        self.events.append("revalidate")
+        assert (a.manifest.parent/r.rr.ATTEMPT_NAME).is_file()
+        return dict(recipePinSha256=a.recipe_pin_sha,wrapperSha256=a.exact_wrapper_sha,
+                    attemptSha256=marker_sha if self.recheck_ok else H("0"))
+
+    def start_role(self,a,spec,marker_sha):
+        self.events.append("start-"+spec.role)
+        self.policy=r.case_policy(a.case)
+        assert (a.manifest.parent/r.rr.ATTEMPT_NAME).is_file()
+        assert (a.run_dir/f"role-{spec.role}-start.json").is_file()
+        assert spec.trace_dir.is_dir() and not spec.log_file.exists()
+        assert spec.mode==r.rr.lab.MODE
+        assert dict(spec.fixed_environment)["GMC_ORDINARY_WPF_ROLE"]==spec.role
+        assert "GMC_SMETA_SQL_CONNECTION" not in dict(spec.fixed_environment)
+        if self.fail_start==spec.role:
+            raise RuntimeError("synthetic start unknown")
+        return r.OwnHandle(spec.role,"own-"+spec.role)
+
+    def wait_role(self,handle,seconds):
+        self.events.append("wait-"+handle.role)
+        if self.timeout:
+            raise TimeoutError("synthetic timeout")
+        role=handle.role
+        session=("a" if self.same_session else role)*32
+        if self.policy==r.THREE:
+            peer=f"PASS WPF_TRIPLE role={role} session={session} three_sessions=True peer_commits_before_A_ACK=True local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=6"
+        else:
+            peer=f"PASS WPF_PEER twin=True role={role} company_summary=False grouped_work=False linked_rest=False same_root=False session={session} local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4"
+        marker=self.policy.terminal_marker.format(role=role)
+        return dict(role=role,completed=True,exitCode=0,terminalMarkers=[marker,peer] if not self.bad_marker else [marker,marker])
+
+    def stop_own(self,handle):
+        assert isinstance(handle,r.OwnHandle)
+        self.stopped.append(handle.token)
+
+    def native_postflight(self,a,sessions):
+        self.events.append("independent-terminal")
+        assert len(set(sessions))==len(self.policy.roles)
+        return dict(oracleSha256=a.terminal_oracle_sha,identity=a.identity,verifiedIdentity=True,readOnly=True,
+                    journalCount=self.policy.journal_count,receiptsBySession={s:2 for s in sessions},positionAuditRows=self.audit,
+                    originalNativeRestored=True,foreignOriginalEqual=True,metaUnchanged=True,
+                    retainedProcurementExact=True,unknownCommit=self.unknown,proofSha256=H("e"))
+
+
+class MachineTest(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.root=Path(self.temp.name).resolve()
+        repo=self.root/"repo"
+        repo.mkdir()
+        fixture=self.root/"fixture"
+        fixture.mkdir()
+        manifest=fixture/r.rr.lab.MANIFEST
+        manifest.write_text("synthetic metadata",encoding="utf-8")
+        preflight=fixture/"forge-launcher-preflight-synthetic"
+        preflight.mkdir()
+        run=fixture/("forge-run-"+"a"*32)
+        self.pin={"status":"RECIPE_FOR_REVIEW_ONLY","case":r.CASE,"repoSha":"1"*40,
+                  "manifestSha256":H("a"),"preflightResultSha256":H("b"),
+                  "preflightBoundHashes":{"proof":H("c")},"additionalObservedHashes":{"winps":H("d")},
+                  "reviewedEvidenceSha256":{"nativeJ0":H("e"),"approvedTarget":H("f")},
+                  "fixedMode":r.rr.lab.MODE,"variantSelector":r.rr.lab.TWIN_SELECTOR,"executionAllowed":False,
+                  "requiredRoles":list(r.PAIR.roles),"expectedJournal":4,"expectedPositionAudit":4}
+        self.admission=r.Admission(repo,manifest,run,preflight,"1"*40,IDENTITY,r.recipe_pin(self.pin),
+                                   H("a"),H("b"),H("e"),H("f"),H("c"),H("d"),H("e"),H("f"),H("1"),True)
+        self.adapter=Adapter()
+        self.marker=fixture/r.rr.ATTEMPT_NAME
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def recipes(self,repo,manifest,run,preflight,role,*,case=r.PAIR.case):
+        assert not self.marker.exists()
+        assert case==self.admission.case
+        assert (repo,manifest,run,preflight)==(self.admission.repo,self.admission.manifest,
+                                                self.admission.run_dir,self.admission.preflight_dir)
+        return dict(self.pin,role=role,roleLog=f"role-{role}.log",roleTrace=f"trace-{role}",
+                    nativeRoleClaim=f"{role}-claimed",nativeProfile=f"profile-{role}")
+
+    def execute(self):
+        return r.execute_reviewed(self.admission,self.adapter,recipe_provider=self.recipes)
+
+    def test_synthetic_terminal_match_not_acceptance(self):
+        out=self.execute()
+        self.assertEqual(out["status"],"SYNTHETIC_TERMINAL_MATCH")
+        self.assertFalse(out["accepted"])
+        self.assertTrue(out["attemptConsumedByThisRun"])
+        self.assertEqual(out["wpfProcessesStarted"],0)
+        self.assertEqual(out["simulatedRoleStarts"],2)
+        self.assertTrue(self.marker.is_file())
+        self.assertTrue((self.admission.run_dir/"terminal-evidence-summary.json").is_file())
+        self.assertEqual(self.adapter.events,["harmless-a","harmless-b","native-j0","revalidate","start-a","start-b",
+                                               "wait-a","wait-b","independent-terminal"])
+        again=self.execute()
+        self.assertNotEqual(again["status"],"SYNTHETIC_TERMINAL_MATCH")
+        self.assertEqual(again["wpfProcessesStarted"],0)
+
+    def select_three(self):
+        self.pin.update(case=r.THREE.case,variantSelector=r.THREE.selector,requiredRoles=list(r.THREE.roles),
+                        expectedJournal=r.THREE.journal_count,expectedPositionAudit=r.THREE.position_audit_rows)
+        self.admission=replace(self.admission,case=r.THREE.case,recipe_pin_sha=r.recipe_pin(self.pin))
+        self.adapter.audit=r.THREE.position_audit_rows
+
+    def test_three_clients_fixed_roles_j6_audit6(self):
+        self.select_three()
+        specs=r.role_specs(self.admission)
+        self.assertEqual([x.role for x in specs],["a","b","c"])
+        for spec in specs:
+            env=dict(spec.fixed_environment)
+            self.assertEqual(env["GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS"],"57957,57973,58123")
+            self.assertEqual(env[r.THREE.selector],"1")
+            self.assertNotIn(r.PAIR.selector,env)
+        out=self.execute()
+        self.assertEqual(out["status"],"SYNTHETIC_TERMINAL_MATCH")
+        self.assertEqual(out["simulatedRoleStarts"],3)
+        self.assertEqual(out["wpfProcessesStarted"],0)
+        self.assertFalse(out["accepted"])
+        record=json.loads(self.marker.read_text())
+        self.assertEqual(record["case"],r.THREE.case)
+        self.assertEqual(record["roles"],["a","b","c"])
+        terminal=json.loads((self.admission.run_dir/"terminal-evidence-summary.json").read_text())
+        self.assertEqual(terminal["journalCount"],6)
+        self.assertEqual(len(set(terminal["sessions"])),3)
+        self.assertTrue(all((self.admission.run_dir/f"trace-{role}").is_dir() for role in r.THREE.roles))
+
+    def test_three_rejects_pair_audit_and_no_replay(self):
+        self.select_three()
+        self.adapter.audit=4
+        out=self.execute()
+        self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
+        self.assertEqual(out["reason"],"INDEPENDENT_NATIVE_TERMINAL_PROOF_UNPROVEN")
+        self.assertEqual(out["simulatedRoleStarts"],3)
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(out["accepted"])
+        self.assertFalse(self.execute()["attemptConsumedByThisRun"])
+
+    def test_three_recipe_with_pair_oracle_refuses_before_attempt(self):
+        self.select_three()
+        self.pin["expectedJournal"]=4
+        # Even a superficially valid recipe digest cannot admit the wrong fixed policy.
+        self.admission=replace(self.admission,recipe_pin_sha=r.recipe_pin(self.pin))
+        out=self.execute()
+        self.assertEqual(out["reason"],"RECIPE_PIN_MISMATCH")
+        self.assertFalse(self.marker.exists())
+
+    def test_three_timeout_stops_only_three_owned_handles(self):
+        self.select_three()
+        self.adapter.timeout=True
+        out=self.execute()
+        self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
+        self.assertEqual(self.adapter.stopped,["own-a","own-b","own-c"])
+        self.assertFalse(out["accepted"])
+
+    def test_harmless_refusal_before_marker(self):
+        self.adapter.harmless_ok=False
+        out=self.execute()
+        self.assertEqual(out["reason"],"ROLE_HARMLESS_PREFLIGHT_UNPROVEN")
+        self.assertFalse(self.marker.exists())
+
+    def test_native_j0_mismatch_before_marker(self):
+        self.adapter.j0=1
+        self.assertEqual(self.execute()["reason"],"FRESH_NATIVE_J0_UNPROVEN")
+        self.assertFalse(self.marker.exists())
+
+    def test_post_marker_revalidate_refusal_consumed(self):
+        self.adapter.recheck_ok=False
+        out=self.execute()
+        self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(out["wpfProcessesStarted"],0)
+
+    def test_second_start_unknown_stops_only_own_first(self):
+        self.adapter.fail_start="b"
+        out=self.execute()
+        self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.adapter.stopped,["own-a"])
+
+    def test_timeout_stops_only_own_handles_no_retry(self):
+        self.adapter.timeout=True
+        out=self.execute()
+        self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
+        self.assertEqual(self.adapter.stopped,["own-a","own-b"])
+        self.assertFalse(out["retryAllowed"])
+        self.assertFalse((self.admission.run_dir/"terminal-evidence-summary.json").exists())
+
+    def test_both_markers_but_native_audit_mismatch_not_accepted(self):
+        self.adapter.audit=5
+        out=self.execute()
+        self.assertEqual(out["reason"],"INDEPENDENT_NATIVE_TERMINAL_PROOF_UNPROVEN")
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(out["accepted"])
+
+    def test_same_sessions_refuses_native_completion(self):
+        self.adapter.same_session=True
+        out=self.execute()
+        self.assertEqual(out["reason"],"ROLE_SESSIONS_NOT_DISTINCT")
+        self.assertNotIn("independent-terminal",self.adapter.events)
+
+    def test_preexisting_marker_no_roles(self):
+        self.marker.write_text("consumed",encoding="utf-8")
+        out=self.execute()
+        self.assertEqual(out["reason"],"ATTEMPT_ALREADY_CONSUMED")
+        self.assertEqual(self.adapter.events,[])
+        self.assertFalse(out["attemptConsumedByThisRun"])
+
+    def test_cli_no_live_registry_or_backend(self):
+        a=self.admission
+        out=r.run_reviewed(a.repo,a.manifest,a.run_dir,a.preflight_dir,r.CASE,a.approval_sha)
+        self.assertEqual(out["status"],"BLOCKED_NO_REVIEWED_LIVE_ADMISSION")
+        self.assertFalse(out["executionAllowed"])
+        self.assertFalse(self.marker.exists())
+
+
+if __name__=="__main__":
+    unittest.main()

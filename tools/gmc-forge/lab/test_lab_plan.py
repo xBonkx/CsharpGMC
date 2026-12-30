@@ -394,5 +394,116 @@ class NaturalTwinPlanTests(unittest.TestCase):
         self.blocked("J0_PROOF_STALE")
 
 
+class NaturalTriplePlanTests(unittest.TestCase):
+    git = LabPlanTests.git
+    when = LabPlanTests.when
+    repin_build = NaturalTwinPlanTests.repin_build
+    blocked = NaturalTwinPlanTests.blocked
+
+    def setUp(self):
+        NaturalTwinPlanTests.setUp(self)
+        self.data["case"] = lab.TRIPLE_CASE
+        identity = self.data["identity"]
+        identity.update(database=lab.TRIPLE_DB, databaseGuid=lab.TRIPLE_GUID,
+                        deploymentId=lab.TRIPLE_REVIEWED["deployment"], epoch=lab.TRIPLE_REVIEWED["epoch"],
+                        positions=[57957, 57973, 58123])
+        evidence = self.data["evidence"]
+        for kind, update in (("restore", {"Database": identity["database"], "DatabaseGuid": identity["databaseGuid"]}),
+                             ("officialStatus", {"Database": identity["database"], "DatabaseGuid": identity["databaseGuid"],
+                                                 "Deployment": identity["deploymentId"], "Epoch": identity["epoch"]})):
+            path = self.fixture / evidence[kind]["file"]
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc.update(update)
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            evidence[kind]["sha256"] = digest(path)
+        native_log = self.fixture / evidence["nativeJ0"]["file"]
+        native_log.write_text(lab.TRIPLE_REVIEWED["nativeMarker"] + "\n", encoding="utf-8")
+        evidence["nativeJ0"]["sha256"] = digest(native_log)
+        self.data["native"]["observedAtUtc"] = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.binding_data.update(Status=lab.TRIPLE_REVIEWED["bindingStatus"], Case=lab.TRIPLE_CASE,
+                                 PreviousIndependentBConsumed=True, OfficialStatusSha256=evidence["officialStatus"]["sha256"],
+                                 IndependentProofLogSha256=evidence["nativeJ0"]["sha256"])
+        self.binding_data["Positions"].append(
+            {"Id":58123,"SystemId":32559,"CatalogId":685,"Quantity":2,"SalePrice":6690,"PurchasePrice":3990,"WorkCost":1300,
+             "QtySqlIeeeHex":"4000000000000000","SaleSqlIeeeHex":"40BA220000000000","PlanSqlIeeeHex":"40AF2C0000000000",
+             "WorkCostSqlIeeeHex":"4094500000000000","WorkPrice":None,"WorkSell":None,"RetainedCostFact":None,
+             "RetainedProcurementId":4231,"FormulaEmptyObject":True})
+        self.binding_file.write_text(json.dumps(self.binding_data), encoding="utf-8")
+        evidence["naturalBinding"]["sha256"] = digest(self.binding_file)
+        self.c_pins = dict(lab.TRIPLE_REVIEWED, proof=(self.sql.name,digest(self.sql)),
+                           evidence={k:(v["file"],v["sha256"]) for k,v in evidence.items() if k != "build"})
+        patch = mock.patch.object(lab, "TRIPLE_REVIEWED", self.c_pins)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.triple_runner = self.repo / lab.TRIPLE_RUNNER
+        self.triple_runner.write_text(
+            f'internal const string NaturalDb="{identity["database"]}";\n'
+            f'internal static readonly Guid NaturalGuid=Guid.Parse("{identity["databaseGuid"].upper()}");\n'
+            f'internal const string NaturalDeployment="{identity["deploymentId"]}";\n'
+            f'internal static readonly Guid NaturalEpoch=Guid.Parse("{identity["epoch"]}");\n'
+            f'internal const string NaturalManifest=@"{self.fixture / "approved-target.json"}";\n'
+            f'internal const string NaturalManifestSha="{evidence["approvedTarget"]["sha256"].upper()}";\n'
+            'internal const long C=58123;\ninternal const string Positions="57957,57973,58123";\n'
+            'using var stream=File.OpenRead(NaturalManifest);\nif(Convert.ToHexString(SHA256.HashData(stream))!=NaturalManifestSha)\n',
+            encoding="utf-8")
+        body = self.runner.read_text(encoding="utf-8")
+        body = body.replace('if(naturalTwin)RuntimeTwinTwoWpfClientsChecks.RequireNaturalManifest();',
+                            'if(naturalTriple)RuntimeTwinThreeWpfClientsChecks.RequireNaturalManifest();\nelse if(naturalTwin)RuntimeTwinTwoWpfClientsChecks.RequireNaturalManifest();')
+        body = body.replace('(naturalTwin?"forgeNaturalTwinWpf-barriers-":',
+                            '(naturalTriple?"forgeNaturalTwinTripleWpf-barriers-":naturalTwin?"forgeNaturalTwinWpf-barriers-":')
+        for field in ("Db","Guid","Deployment","Epoch"):
+            body = body.replace(f'expected{field}=naturalTwin?',f'expected{field}=naturalTriple?RuntimeTwinThreeWpfClientsChecks.Natural{field}:naturalTwin?')
+        body += (f'bool naturalTriple=Environment.GetEnvironmentVariable("{lab.TRIPLE_SELECTOR}")=="1";\n'
+                 'bool three=oldThree||naturalTriple;\n'
+                 'Need(!naturalTriple||!naturalTwin&&!oldThree&&!twinPair&&!stale&&!company&&!grouped&&!sameRoot&&!linked,\n'
+                 'if(naturalTwin||naturalTriple)\n'
+                 'Console.WriteLine($"FORGE_NATURAL_TWIN_TRIPLE role={role} exact_native_roots=True original_owner=True own2_each=True J6=True independent_full_native_postflight_required=True");\n')
+        self.runner.write_text(body, encoding="utf-8")
+        self.repin_triple()
+
+    def repin_triple(self):
+        self.git("add", "--", lab.RUNNER.as_posix(), lab.TWIN_RUNNER.as_posix(), lab.TRIPLE_RUNNER.as_posix())
+        self.git("-c", "user.name=Forge Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "-qm", "synthetic triple pin only")
+        self.data["build"].update(repoSha=self.git("rev-parse","HEAD").strip(), runnerSha256=digest(self.runner),
+                                  twinRunnerSha256=digest(self.twin_runner), tripleRunnerSha256=digest(self.triple_runner), exitCode=0)
+
+    def result(self, *, case=lab.TRIPLE_CASE, run=None):
+        self.manifest.write_text(json.dumps(self.data), encoding="utf-8")
+        return lab.plan(self.repo, self.manifest, run or self.run_dir, self.exe, case)
+
+    def test_exact_three_roles_review_only(self):
+        result = self.result()
+        self.assertEqual("READY_FOR_REVIEW", result["status"], result)
+        self.assertEqual(lab.TRIPLE_SELECTOR, result["selector"])
+        self.assertEqual("FORGE_NATURAL_TWIN_TRIPLE", result["nativeTerminalMarker"])
+        self.assertEqual(["a","b","c"], [r["role"] for r in result["roles"]])
+        self.assertEqual(["a-claimed","b-claimed","c-claimed"], [r["claim"] for r in result["roles"]])
+        self.assertEqual(0, result["wpfProcessesStarted"])
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["accepted"])
+
+    def test_no_reviewed_c_pin_or_wrong_case(self):
+        with mock.patch.object(lab,"TRIPLE_REVIEWED",None):
+            self.blocked("TWIN_THREE_REVIEWED_PIN_REQUIRED")
+        self.data["case"] = lab.TWIN_CASE
+        self.blocked("TWIN_THREE_FIXTURE_MODE_MISMATCH", case=lab.TWIN_CASE)
+
+    def test_third_exact_root_witness_even_if_metadata_hash_reapproved(self):
+        self.binding_data["Positions"][2]["RetainedProcurementId"] = 4232
+        self.binding_file.write_text(json.dumps(self.binding_data), encoding="utf-8")
+        self.c_pins["evidence"]["naturalBinding"] = (self.binding_file.name,digest(self.binding_file))
+        self.data["evidence"]["naturalBinding"]["sha256"] = digest(self.binding_file)
+        self.blocked("TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
+
+    def test_existing_third_role_barrier_consumes_fixture(self):
+        barrier = self.home / "GMC_S01_Dot_20261225" / ("forgeNaturalTwinTripleWpf-barriers-" + uuid.UUID(lab.TRIPLE_GUID).hex)
+        (barrier / "profile-c").mkdir(parents=True)
+        self.blocked("NATIVE_ROLE_BARRIER_EXISTS")
+
+    def test_missing_triple_source_hash_refuses(self):
+        del self.data["build"]["tripleRunnerSha256"]
+        self.blocked("BUILD_PROOF_REQUIRED")
+
+
 if __name__ == "__main__":
     unittest.main()

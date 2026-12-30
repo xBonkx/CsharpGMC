@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -13,6 +15,43 @@ internal static class RuntimeTwinThreeWpfClientsChecks
     internal const string Deployment="457fc958f936493c9ebe40af942ac623";
     internal static readonly Guid Epoch=Guid.Parse("79304841-09a8-47fe-bb5b-592f569a27f1");
     internal const string Positions="57957,57973,58123";
+    internal const string NaturalDb="GmcSmetaPilot_Test_Dot_ForgeTwinTriple_20261230C";
+    internal static readonly Guid NaturalGuid=Guid.Parse("30E55C4D-636C-4EB4-B611-CCB00539C5BB");
+    internal const string NaturalDeployment="6bfa33fb98524dc68699e5bcdf6ce8b2";
+    internal static readonly Guid NaturalEpoch=Guid.Parse("d786b352-70b5-4e66-a695-2c22e4af6a59");
+    internal const string NaturalManifest=@"D:\GMC-S01-Dot-Cache-20261226\forge-twin-triple-fixture-3012c\approved-target.json";
+    internal const string NaturalManifestSha="B3E1445E33282836BD7FC159C878D245E249F0B052EB398737EAF043CFB7ADFE";
+
+    internal static void RequireNaturalManifest()
+    {
+        using var stream=File.OpenRead(NaturalManifest);
+        if(Convert.ToHexString(SHA256.HashData(stream))!=NaturalManifestSha)
+            throw new InvalidOperationException("Exact approved natural Twin triple fixture manifest required");
+    }
+
+    // Only the additional independent retained root. The same A/B witness,
+    // owner, count and journal checks run through NaturalPairSql at J0 and J6.
+    internal const string NaturalThirdRootSql="""
+        SELECT CASE WHEN
+          (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+            JOIN dbo.procurement r ON r.position_id=p.id AND r.id=4231
+            WHERE s.contract_id=20066 AND p.id=58123 AND p.system_id=32559 AND p.catalog_item_id=685
+            AND s.stage_sys_src IS NULL AND p.parent_id IS NULL AND p.stage_src IS NULL
+            AND p.area_manual IS NULL AND p.out_of_kp=0 AND p.formulas=N'{}'
+            AND p.work_price IS NULL AND p.work_sell IS NULL
+            AND CONVERT(binary(8),p.qty)=0x4000000000000000 AND CONVERT(binary(8),p.price)=0x40BA220000000000
+            AND CONVERT(binary(8),p.purchase_price)=0x40AF2C0000000000 AND CONVERT(binary(8),p.work_cost)=0x4094500000000000
+            AND r.cost_price IS NULL AND (SELECT COUNT_BIG(*) FROM dbo.procurement z WHERE z.position_id=p.id)=1
+            AND (p.extra_json IS NULL OR LTRIM(RTRIM(p.extra_json))=N'' OR
+              (ISJSON(p.extra_json,OBJECT)=1 AND NOT EXISTS(
+                SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.extra_json,OBJECT)=1 THEN p.extra_json ELSE N'{}' END) j
+                WHERE j.[key]=N'm2' AND j.type<>0)))
+            AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.movements mv WHERE mv.position_id=p.id))=1
+          THEN 1 ELSE 0 END;
+        """;
     internal const long C=58123;
     internal const decimal CBefore=3990m,CAfter=4000m;
     internal static readonly string[] Roles=["a","b","c"];

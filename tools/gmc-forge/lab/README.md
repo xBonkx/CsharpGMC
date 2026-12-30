@@ -97,3 +97,21 @@ separate exact harmless launcher preflight must PASS with this manifest SHA
 and App.Checks SHA, using verified Windows PowerShell 5.1 portable SHA and
 process-local isolation. It is after manifest/plan creation, not a circular
 input to the planner. This planner never starts either role.
+
+### Natural Twin three (`natural-twin-three`)
+
+C is a separately reviewed disposable copy of the same natural KP 20066
+(1248 rows), with independent roots 57957/57973/58123 and J0 proof.
+The same planner requires `twinRunnerSha256` plus `tripleRunnerSha256`
+and an exact common App.Checks build. The fixed roles are a/b/c, selector
+`GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3_NATURAL=1`. Every role must prove
+local input, own receipt, peer observation and own Undo; the independent
+terminal oracle requires original39/meta exact, 3 distinct sessions,
+6 unique receipts and 6 exact new audit rows. A plan or build is not acceptance.
+
+The shared `runner/run_reviewed.py` and `role_recipe.py` cover fixed pair
+and triple recipes; synthetic-only tests verify one-shot attempts and terminal
+mismatch refusal. The live admission/backend registry is intentionally empty.
+Do not use the synthetic result as a WPF or SQL pass. Actual launch still needs
+the exact verified manifest, separate harmless preflight and independent fresh
+native identity/J0 check, then a reviewed live executor.
