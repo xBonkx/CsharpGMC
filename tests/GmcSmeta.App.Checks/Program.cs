@@ -347,6 +347,9 @@ internal static class Program
         if (args is ["--runtime-procurement-next-v1-refusal-check",var nextV1RefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunLegacyRefusal(nextV1RefusalManifest);
         if (args is ["--runtime-procurement-manufactured-next-check",var manufacturedNextManifest]) return RuntimeProcurementFirstReceiptChecks.RunManufactured(manufacturedNextManifest);
         if (args is ["--runtime-procurement-third-receipt-check",var thirdReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.RunThird(thirdReceiptManifest);
+        if (args is ["--runtime-procurement-third-old-setup-check",var thirdOldSetupManifest]) return RuntimeProcurementFirstReceiptChecks.RunThirdOldSetup(thirdOldSetupManifest);
+        if (args is ["--runtime-procurement-third-old-refusal-check",var thirdOldRefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunThirdOldRefusal(thirdOldRefusalManifest);
+        if (args is ["--runtime-procurement-third-redo-refusal-check",var thirdRedoRefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunThirdRedoRefusal(thirdRedoRefusalManifest);
         if (args is ["--runtime-procurement-extra-create-check",var extraCreateManifest]) return RuntimeProcurementExtraCreateChecks.Run(extraCreateManifest);
         if (args is ["--runtime-procurement-extra-delete-check",var extraDeleteManifest]) return RuntimeProcurementExtraDeleteChecks.Run(extraDeleteManifest);
         if (args is ["--runtime-procurement-extra-edit-check",var extraEditManifest]) return RuntimeProcurementExtraEditChecks.Run(extraEditManifest);
