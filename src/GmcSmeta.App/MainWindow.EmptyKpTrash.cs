@@ -368,7 +368,11 @@ public partial class MainWindow
             }
             var populated = command.Sections > 0;
             var targetCaption = populated ? command.Caption : $"пустое {command.Caption}";
-            var question = $"Перенести {targetCaption} «{command.Title}» из объекта «{command.ObjectName}» в корзину?\n\n" +
+            // The empty ordinary KP has just this one confirmation. Identical
+            // document or object names must still display the exact reviewed IDs.
+            var documentLabel = dop ? command.Title : WorkspaceDeletePresentation.TargetLabel(command.Title, command.Id);
+            var objectLabel = dop ? command.ObjectName : WorkspaceDeletePresentation.TargetLabel(command.ObjectName, command.ObjectId);
+            var question = $"Перенести {targetCaption} «{documentLabel}» из объекта «{objectLabel}» в корзину?\n\n" +
                 (command.RetainedMain is long main
                     ? $"Основное приложение (ID {main}) останется в работе. Из корзины ДС можно вернуть только к нему."
                     : "Из корзины его можно восстановить. Другие документы не затрагиваются.");
