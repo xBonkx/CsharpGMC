@@ -91,6 +91,48 @@ class QueueTests(unittest.TestCase):
         self.assertEqual({i["field"] for i in findings},{"open_summary.open","priority_total.P0 открыто"})
         self.assertEqual(audit_master_totals(MASTER)["absent"],3)
 
+    def test_section_mirrors_detect_compensating_stale_counts(self):
+        rows = """**Открыто 5, из них 1 CODE READY и 4 в других статусах.** Current.
+| Источник | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS | DUPLICATE | N/A |
+|---|---|---|---|---|---|---|---|---|---|---|
+| [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 2 | 0 | 0 | 0 | 0 | 1 | 1 | 0 | 0 | 0 |
+| [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
+| [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+| **Всего** | 6 | 0 | 1 | 1 | 1 | 1 | 1 | 1 | 0 | 0 |
+
+| Раздел | P0 открыто | P1 открыто | P2 открыто | Осталось |
+|---|---|---|---|---|
+| Визуальный паритет | 1 | 1 | 0 | 2 |
+| Быстродействие | 1 | 1 | 0 | 2 |
+| Контекстные меню | 1 | 0 | 0 | 1 |
+| Функциональные дефекты | 0 | 0 | 0 | 0 |
+| **Всего** | 3 | 2 | 0 | 5 |
+
+"""
+        result=audit_master_totals(rows+MASTER)
+        self.assertEqual((result["checked"],result["absent"],result["unverified"],result["issues"]),(73,0,0,[]))
+        wrong=rows.replace("| 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |", "| 2 | 0 | 0 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |")
+        wrong=wrong.replace("| 2 | 0 | 0 | 0 | 0 | 1 | 1 | 0 | 0 | 0 |", "| 2 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |")
+        wrong=wrong.replace("| Визуальный паритет | 1 | 1 | 0 | 2 |", "| Визуальный паритет | 0 | 2 | 0 | 2 |")
+        wrong=wrong.replace("| Быстродействие | 1 | 1 | 0 | 2 |", "| Быстродействие | 2 | 0 | 0 | 2 |")
+        findings=audit_master_totals(wrong+MASTER)["issues"]
+        self.assertEqual({i["field"] for i in findings},{
+            f"status_section.{source}.{field}" for source in ("UI_VISUAL_TODO_20261124.md","PERFORMANCE_TODO_20261124.md")
+            for field in ("PARTIAL","NOT STARTED")
+        } | {
+            f"priority_section.{section}.{field}" for section in ("Визуальный паритет","Быстродействие")
+            for field in ("P0 открыто","P1 открыто")
+        })
+        self.assertEqual(len(findings),8)
+        row="| Визуальный паритет | 1 | 1 | 0 | 2 |"
+        duplicate=audit_master_totals(rows.replace(row,row+"\n"+row)+MASTER)
+        self.assertEqual((duplicate["checked"],duplicate["unverified"],duplicate["issues"]),(69,1,[]))
+        missing=audit_master_totals(rows.replace(row+"\n", "")+MASTER)
+        self.assertEqual((missing["checked"],missing["absent"],missing["issues"]),(69,1,[]))
+        malformed=audit_master_totals(rows.replace(row,row.replace("| 1 |", "| ? |",1))+MASTER)
+        self.assertEqual((malformed["checked"],malformed["unverified"],malformed["issues"]),(69,1,[]))
+
     def test_pinned_overview_and_group_detail(self):
         root=Root()
         overview=pinned_summary(root)

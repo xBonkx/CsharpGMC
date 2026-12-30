@@ -103,6 +103,7 @@ class AuditTests(unittest.TestCase):
 
 | Раздел | P0 открыто | P1 открыто | P2 открыто | Осталось |
 |---|---|---|---|---|
+| Визуальный паритет | 1 | 0 | 0 | 1 |
 | **Всего** | 1 | 2 | 1 | 4 |
 
 ## Визуальный паритет
@@ -119,10 +120,12 @@ class AuditTests(unittest.TestCase):
         self.run_git("commit","-qm","summary fixture")
         r=a.audit(self.root, _git=self.observe)
         hits=[i for i in r["issues"] if i["kind"]=="stale_master_total"]
-        self.assertEqual(len(hits),1)
-        self.assertEqual(hits[0]["target"],"status_total.Всего")
-        self.assertEqual(r["counts"]["master_summary_fields_checked"],17)
-        self.assertEqual(r["totalIssues"],4)
+        self.assertEqual(len(hits),3)
+        self.assertEqual({i["target"] for i in hits},{"status_total.Всего",
+            "priority_section.Визуальный паритет.P0 открыто",
+            "priority_section.Визуальный паритет.P1 открыто"})
+        self.assertEqual(r["counts"]["master_summary_fields_checked"],21)
+        self.assertEqual(r["totalIssues"],6)
 
     def test_queue_membership_review_uses_committed_canonical_docs(self):
         baseline=a.audit(self.root,_git=self.observe)
