@@ -19,7 +19,9 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     private static readonly Guid AddDatabaseId=Guid.Parse("b4098a5b-dccb-4d75-b4f6-59ecb8e1d456");
     private static Fixture AddFixtureFromEvidence(string manifest)
     {
-        Need(Path.GetFullPath(manifest)==Path.Combine(AddRoot,"approved-target.json"),"unknown Add manifest");
+        var path=Path.GetFullPath(manifest);
+        if(path==Path.Combine(StockFilteredRoot,"approved-target.json"))return StockFilteredFixtureFromEvidence(path);
+        Need(path==Path.Combine(AddRoot,"approved-target.json"),"unknown Add manifest");
         using var e=JsonDocument.Parse(File.ReadAllText(Path.Combine(AddRoot,"runtime-evidence","installation-status.json")));
         using var a=JsonDocument.Parse(File.ReadAllText(Path.Combine(AddRoot,"activation-add.log")));
         var status=e.RootElement;var opt=a.RootElement;
