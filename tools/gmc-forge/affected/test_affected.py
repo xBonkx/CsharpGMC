@@ -146,6 +146,21 @@ class AffectedTests(unittest.TestCase):
             module.affected_with_store(store,"HEAD",catalog=self.catalog)
         self.assertEqual({key:os.environ.get(key) for key in original},original)
 
+    def test_handoff_and_forge_queue_do_not_broaden_product_checks(self):
+        for path in ("CURRENT_TASK.md","tools/local-qa/todo_queue.py","tools/local-qa/test_todo_queue.py"):
+            self.write(path,"fixture tooling or documentation")
+        self.commit("Forge only")
+        self.graph()
+        r=self.analyze()
+        self.assertEqual({x["category"] for x in r["changes"]},{"documentation","tooling"})
+        self.assertEqual(r["unknownReasons"],[])
+        self.assertEqual(r["projectCandidatesTotal"],0)
+        self.assertEqual(r["scenarioCandidatesTotal"],0)
+        self.assertEqual(r["requiredChecks"],["full_release_regression","Forge_tooling_tests"])
+        self.assertFalse(r["safeToSkip"] or r["executionAllowed"])
+        self.assertNotEqual(module.category("RELEASE_VERSION"),"documentation")
+        self.assertNotEqual(module.category("tools/local-qa/Invoke-IsolatedWpf.ps1"),"tooling")
+
     def test_deleted_rename_broadens(self):
         moved = "src/GmcSmeta.Core/Moved.cs"
         (self.root / CORE_FILE).rename(self.root / moved)

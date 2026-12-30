@@ -118,6 +118,18 @@ class ArchAudit(unittest.TestCase):
         self.assertEqual(rows[0]["status"],"candidate_not_run")
         self.assertEqual(rows[0]["line"],5)
 
+    def test_forge_handoff_not_reported_as_product_unknown(self):
+        before=self.head
+        self.write("CURRENT_TASK.md","handoff")
+        self.write("tools/local-qa/todo_queue.py","fixture")
+        self.head=self.commit("Forge only")
+        self.save()
+        r=self.audit(base=before,limit=50)
+        self.assertEqual(r["unknown"],[])
+        self.assertEqual(r["status"],"STATIC_EVIDENCE")
+        self.assertFalse(r["testsRun"])
+        self.assertEqual(r["architectureAcceptance"],"not established")
+
     def test_exact_contacts_legacy_is_review_not_violation(self):
         writer = self.anchor("writer", "Db/SqlWriteExecutor.cs", "ExecutePrepared")
         legacy = self.anchor("legacy", "Db/SqlServerPositions.cs", "LockRevision")
