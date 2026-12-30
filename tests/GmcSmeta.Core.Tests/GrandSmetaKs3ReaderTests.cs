@@ -128,6 +128,54 @@ public sealed class GrandSmetaKs3ReaderTests
             .Select(c => c.ActId));
         Assert.Empty(GrandSmetaKs3Reader.FindCandidates(p, acts.Append(match)));
         Assert.Empty(GrandSmetaKs3Reader.FindCandidates(p, Array.Empty<GrandSmetaKs2SummaryEvidence>()));
+
+        // The printed Object label is evidence even when its value is missing
+        // or malformed. Such a marker must never be treated as absent.
+        GrandSmetaKs3Preview ReadScopeVariant(string variant)
+        {
+            var path=Path.Combine(Path.GetTempPath(),$"gmc-grand-ks3-scope-{Guid.NewGuid():N}.xlsx");
+            try
+            {
+                File.Copy(Fixture("xlsx"),path);
+                using(var zip=ZipFile.Open(path,ZipArchiveMode.Update))
+                {
+                    var old=zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                    XDocument sheet;
+                    using(var input=old.Open()) sheet=XDocument.Load(input);
+                    XNamespace ns=sheet.Root!.Name.Namespace;
+                    var cell=sheet.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")=="A11");
+                    XElement Inline(string address,string value) => new(ns+"c",new XAttribute("r",address),
+                        new XAttribute("t","inlineStr"),new XElement(ns+"is",new XElement(ns+"t",value)));
+                    if(variant=="duplicate-invalid")
+                        cell.Parent!.AddAfterSelf(new XElement(ns+"row",new XAttribute("r","12"),Inline("A12","Объект:")));
+                    else if(variant=="duplicate-valid")
+                        cell.Parent!.AddAfterSelf(new XElement(ns+"row",new XAttribute("r","12"),Inline("A12","Объект: Other")));
+                    else if(variant=="invalid-empty") cell.ReplaceWith(Inline("A11","Объект:"));
+                    else if(variant=="invalid-inline") cell.ReplaceWith(Inline("A11","Объект: #ERROR!"));
+                    else if(variant=="absent") cell.Remove();
+                    else throw new ArgumentOutOfRangeException(nameof(variant));
+                    old.Delete();
+                    using var output=zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                    sheet.Save(output);
+                }
+                return GrandSmetaKs3Reader.ReadFile(path);
+            }
+            finally { File.Delete(path); }
+        }
+        var construction = match with { ActId=16, Identity=id with { Scope=new("Стройка","Учебная стройка") } };
+        foreach(var variant in new[]{"duplicate-invalid","duplicate-valid","invalid-empty","invalid-inline"})
+        {
+            var invalid=ReadScopeVariant(variant);
+            Assert.Null(invalid.Identity);
+            Assert.Contains(invalid.ReviewReasons,x=>x.Contains("однозначный объект/стройка"));
+            Assert.Equal((p.Net,p.Vat,p.Total),(invalid.Net,invalid.Vat,invalid.Total));
+            Assert.Empty(GrandSmetaKs3Reader.FindCandidates(invalid,[match,construction]));
+        }
+        var absent=ReadScopeVariant("absent");
+        Assert.Empty(absent.ReviewReasons);
+        Assert.Equal(construction.Identity,absent.Identity);
+        Assert.Equal((p.Net,p.Vat,p.Total),(absent.Net,absent.Vat,absent.Total));
+        Assert.Same(construction,Assert.Single(GrandSmetaKs3Reader.FindCandidates(absent,[match,construction])));
     }
 
     [Theory]

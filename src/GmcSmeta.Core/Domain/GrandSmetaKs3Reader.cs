@@ -55,7 +55,8 @@ public static class GrandSmetaKs3Reader
             contractDate = Date(date is {} d ? Next(d.Row, d.Column) : new("", null));
         }
         var objects = ScopeRows("объект", "Объект").ToArray();
-        // These are two different scopes. Use the actual label and require the same scope in match evidence.
+        // These are two different scopes. An explicit but invalid Object marker
+        // is not absence: only a truly absent Object label may fall back.
         if (objects.Length == 0) objects = ScopeRows("стройка", "Стройка").ToArray();
         var scope = objects.Length == 1 ? objects[0] : null;
         if (scope is null) issues.Add("Не указан однозначный объект/стройка.");
@@ -164,22 +165,25 @@ public static class GrandSmetaKs3Reader
             var values = rows[r].Skip(c + 1).Where(cell => !string.IsNullOrWhiteSpace(cell.Raw)).Take(2).ToArray();
             return values.Length == 1 ? values[0] : new("", null);
         }
-        IEnumerable<GrandSmetaKs3Scope> ScopeRows(string label, string scopeLabel)
+        IEnumerable<GrandSmetaKs3Scope?> ScopeRows(string label, string scopeLabel)
         {
             foreach (var p in Cells(0, beforeReport))
             {
                 string raw = p.Cell.Raw.Trim();
                 if (Label(raw) == label)
                 {
-                    if (Identifier(Next(p.Row, p.Column).Raw) is {} name) yield return new(scopeLabel, name);
+                    var name = Identifier(Next(p.Row, p.Column).Raw);
+                    yield return name is null ? null : new(scopeLabel, name);
                 }
                 else
                 {
                     int split = raw.IndexOf(':');
                     if (split < 0) split = raw.IndexOf(" - ", StringComparison.Ordinal);
-                    if (split >= 0 && Label(raw[..split]) == label &&
-                        Identifier(raw[(split + 1)..].TrimStart(' ', '-')) is {} name)
-                        yield return new(scopeLabel, name);
+                    if (split >= 0 && Label(raw[..split]) == label)
+                    {
+                        var name = Identifier(raw[(split + 1)..].TrimStart(' ', '-'));
+                        yield return name is null ? null : new(scopeLabel, name);
+                    }
                 }
             }
         }
