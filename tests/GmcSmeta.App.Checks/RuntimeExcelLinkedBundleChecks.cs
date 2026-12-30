@@ -21,8 +21,8 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimeExcelQuantityReviewChecks
 {
-    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012c",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230C",BundleServer="WIN-03810OJ4GLM";
-    private static readonly Guid BundleGuid=Guid.Parse("B1DF8E2C-66A3-4992-9756-5E1004B83D28");
+    private const string BundleRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-linked-bundle-fixture-3012d",BundleDatabase="GmcSmetaPilot_Test_Dot_ExcelLinkedBundle_20261230D",BundleServer="WIN-03810OJ4GLM";
+    private static readonly Guid BundleGuid=Guid.Parse("A60A0165-1D8E-489E-A61B-F89F6E489E86");
     private const string BundleSha="F9DDED29FE82B957D9F4B3A9C196EB019086CE0C841F37B7D0332DC249C5073B",BundleObject="S01 QA965 Linked Bundle 3012A",BundleFile="linked-annex-ds-965.xlsx";
     private const string BundleDate="30.12.2026",BundleAgreement="QA965-3012",BundleConfirmation="\u0421\u043e\u0437\u0434\u0430\u043d\u0438\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u0430 \u0438 \u0434\u043e\u0433\u043e\u0432\u043e\u0440\u0430";
     private static readonly string[] BundleSheets=["ANNEX-A","ANNEX-B","DOP-A","DOP-B"],BundleKinds=["main","main","dop","dop"],BundleNumbers=[BundleAgreement,BundleAgreement,"QA965-D1","QA965-D2"];
@@ -215,7 +215,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             SqlExcelCreateCommand.Basis? submittedBasis=null;ExcelImportChoice[]? submittedChoices=null;
             // After one actual Yes, keep a bounded diagnostic for the existing
             // protected command only. Never use a caught exception as a reason
-            // to replay a write. C's consumed marker still blocks this binary.
+            // to replay a write. Only fresh D is pinned; C cannot be replayed.
             int observeSubmission=0,observedCount=0;
             var firstChance=new ConcurrentQueue<string>();var statusChanges=new HashSet<string>(StringComparer.Ordinal);
             string WriteState()=> $"busy={Member(shell,"_excelCreateBusy")} pending={Member(shell,"_excelCreatePending") is not null} root_enabled={Named<UIElement>(shell,"RootLayout").IsEnabled} status={Named<TextBlock>(shell,"StatusText").Text}";
