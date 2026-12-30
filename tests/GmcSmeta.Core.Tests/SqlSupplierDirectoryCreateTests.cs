@@ -20,7 +20,7 @@ public sealed class SqlSupplierDirectoryCreateTests
         Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Supplier,1,"supplier_creation"),only.Target);
         Assert.Null(only.Expected.Value);
         Assert.Equal("Поставщик",only.Desired.Value);
-        Assert.Empty(command.Intent.Expectations);
+        Assert.Equal(new SqlWriteExpectation(only.Target,only.Expected),Assert.Single(command.Intent.Expectations));
         Assert.Equal(command.Intent.RequestFingerprint,Command("Поставщик").Intent.RequestFingerprint);
         Assert.NotEqual(command.Intent.RequestFingerprint,Command("поставщик").Intent.RequestFingerprint);
         Assert.Throws<ArgumentException>(()=>Command(" "));
