@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Explicit one-shot QA executable, intentionally absent from the solution
+       and all release packaging. Never executed by the default test suite. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/GmcSmeta.Core/GmcSmeta.Core.csproj" />
+    <ProjectReference Include="../../tools/runtime-setup/GmcSmeta.RuntimeSetup/GmcSmeta.RuntimeSetup.csproj" />
+  </ItemGroup>
+</Project>
