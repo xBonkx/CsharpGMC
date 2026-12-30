@@ -54,6 +54,14 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             bool families=b.TryGetProperty("FamilyScenario",out var shape)&&shape.GetBoolean();
             bool foreignConflict=b.TryGetProperty("ForeignConflict",out var conflictMode)&&conflictMode.GetBoolean();
             bool foreignCreation=b.TryGetProperty("ForeignCreation",out var creationMode)&&creationMode.GetBoolean();
+            bool foreignUiRedo=b.TryGetProperty("ForeignUiRedo",out var uiRedoMode)&&uiRedoMode.GetBoolean();
+            const string uiRedoDatabase="GmcSmetaPilot_Test_Dot_ExcelNewSection_b17d1c2a6f53";
+            Guid uiRedoGuid=Guid.Parse("9EFB4F8E-361A-4491-BA62-3F0DDB07630F");
+            Need((db==uiRedoDatabase)==foreignUiRedo&&(guid==uiRedoGuid)==foreignUiRedo&&
+                (!foreignUiRedo||foreignConflict&&families&&!foreignCreation&&
+                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(manifestPath)))=="CCC512E4612F4EA183CAF11BB5540A574DB3F3A3FDEB6FCDBB084DFE64845ABF"&&
+                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(folder,"workbooks-manifest.json"))))=="140D699B3A32BF9941BF2B20DB726F43F52046098F689525450B1E706C9641EF"),
+                "exact fresh UI Redo fixture and workbook approval required");
             bool ambiguous=b.TryGetProperty("AmbiguousNewLabel",out var ambiguousMode)&&ambiguousMode.GetBoolean();
             string otherLabel=ambiguous?Text(b,"OtherRawLabel"):newName;
             Need(!ambiguous||families&&!foreignCreation&&!foreignConflict&&otherLabel==newName.ToUpperInvariant()&&otherLabel!=newName&&
@@ -102,6 +110,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 return(path,fingerprint,block);
             }
             var initialFile=Workbook(false);var repeatFile=Workbook(true);Need(initialFile.Fingerprint!=repeatFile.Fingerprint,"repeat workbook must differ");
+            Need(!foreignUiRedo||initialFile.Fingerprint.Equals("766F60EC376CF6194154B0DE404E2B96CB659C6034ED61E754D1C39F848E8B27",StringComparison.OrdinalIgnoreCase)&&repeatFile.Fingerprint.Equals("B84E3A11B25767B0178CFFFAD4FB3D2A9DE2118651E7515679C844074A41FD0D",StringComparison.OrdinalIgnoreCase),"wrong exact UI Redo workbook bytes");
             (string Path,string Fingerprint,ExcelImportBlock Block)? peerFile=null;
             if(foreignCreation)
             {
@@ -151,7 +160,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             var originalCatalog=CatalogFrame();Need(originalCatalog is {Count:5079,Id:null,Raw:null,RetainedHash:CatalogHash},"new test key already exists or old catalog differs");
             var baseline=ReadImage(cs,nonce);Need(baseline.Keys.Where(k=>k.Table=="p").Select(k=>k.Id).Distinct().Count()==47&&baseline.Keys.Where(k=>k.Table=="s").Select(k=>k.Id).Distinct().Count()==20&&
                 !baseline.Any(x=>x.Key.Table=="s"&&x.Key.Field=="name"&&(x.Value.MatchesNative(retainedSection)||x.Value.MatchesNative(newSection))),"wrong original owner graph");
-            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,Peer=peerFile?.Fingerprint,newKey,Document,Owner,foreignConflict,foreignCreation,ambiguous,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
+            using(var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(attempt,new{db,guid,nonce,epoch,Initial=initialFile.Fingerprint,Repeat=repeatFile.Fingerprint,Peer=peerFile?.Fingerprint,newKey,Document,Owner,foreignConflict,foreignCreation,foreignUiRedo,ambiguous,StartedUtc=DateTime.UtcNow});attempt.Flush(true);}
             string profile=Path.Combine(folder,"wpf-private-profile");Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;TableColumnMenu.TestProfileDirectory=profile;
             app=Program.CreateApplication();GridEditInteraction.Install();window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
             window.InitializeWorkspaceNavigation();window.Show();Need(Wait(window.InitializeWorkspaceAsync(offerRetry:false),"new-section runtime workspace"),"workspace startup failed");
@@ -377,11 +386,15 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             Inverse(true,3);Inverse(false,4);Inverse(true,5);Need(allSections.Count==2&&allPositions.Count==2*appendedCount&&seen.Count==5&&CatalogFrame().Id==catalogId&&JournalCount(cs,nonce)==5,"final exact own history differs");
             if(foreignConflict)
             {
-                phase="independent catalog rename then own stale native Redo";
+                phase=foreignUiRedo?"independent catalog rename then own actual toolbar Redo":"independent catalog rename then own stale native Redo";
                 var undone=History("_scopedRedo").Single();Need(undone.Command.Adapter is SqlExcelAppendCommand {RemovesSection:true,SupportsOwnHistory:true}&&catalogId is >0&&catalogRaw is not null,"actual own J5 receipt absent");
-                var staleRedo=((SqlExcelAppendCommand)undone.Command.Adapter).InvertSpecification(session,undone.Result);
-                var stalePrepared=SqlWriteExecutor.Prepare(staleRedo.Intent,staleRedo);
-                Guid peer=Guid.NewGuid();string peerName=newName+" peer",peerKey=Catalog.Key(peerName,newUnit);Need(peer!=session&&staleRedo.Intent.ClientSessionId==session&&!staleRedo.RemovesSection&&CatalogFrame(peerName).Id is null,"distinct peer and absent replacement key required");
+                Button redoButton=Named<Button>(page,"RedoButton");
+                Need(!foreignUiRedo||Idle()&&redoButton.IsVisible&&redoButton.IsEnabled&&History("_scopedUndo").Length==0&&
+                    SqlWriteReceipt.IsConfirmed(session,undone.Command.Intent,undone.Result),"real own Redo unavailable before peer mutation");
+                // The new UI variant neither constructs nor dispatches the stale inverse.
+                SqlExcelAppendCommand? staleRedo=foreignUiRedo?null:((SqlExcelAppendCommand)undone.Command.Adapter).InvertSpecification(session,undone.Result);
+                var stalePrepared=staleRedo is null?null:SqlWriteExecutor.Prepare(staleRedo.Intent,staleRedo);
+                Guid peer=Guid.NewGuid();string peerName=newName+" peer",peerKey=Catalog.Key(peerName,newUnit);Need(peer!=session&&(foreignUiRedo||staleRedo is not null&&staleRedo.Intent.ClientSessionId==session&&!staleRedo.RemovesSection)&&CatalogFrame(peerName).Id is null,"distinct peer and absent replacement key required");
                 // The peer uses the same standard reviewed catalog selection, receipt and
                 // transaction executor as the user-facing catalog rename. No direct SQL DML.
                 var rename=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -396,12 +409,85 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 },default).GetAwaiter().GetResult();
                 var peerPrepared=SqlWriteExecutor.Prepare(rename.Intent,rename);var peerRenameResult=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,peerPrepared)).GetAwaiter().GetResult();
                 Need(SqlWriteReceipt.IsConfirmed(peer,rename.Intent,peerRenameResult)&&!peerRenameResult.AlreadyRecorded&&JournalCount(cs,nonce)==6,"foreign catalog rename not confirmed exactly once");
-                // Same actual history adapter as EstimateView.TryRunScopedExcelQuantityHistoryAsync.
-                // Submit precisely once using the captured own receipt, even if a feed would
-                // subsequently hide the UI command. No extra GUI click or retry is performed.
-                var refusal=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,stalePrepared)).GetAwaiter().GetResult();
-                Need(refusal.State==SqlWriteExecutionState.Rejected&&refusal.HasConsistentEvidence&&refusal.Receipt is null&&!refusal.AlreadyRecorded&&JournalCount(cs,nonce)==6,
-                    "stale own Redo did not conclusively refuse: "+refusal.State+" "+refusal.ErrorType+" "+refusal.SqlErrorNumber);
+                SqlWriteExecutionResult? refusal=null;
+                string JournalAndAudit()
+                {
+                    using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+                    using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+                    using var cmd=new SqlCommand("""
+                        SELECT CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.gmc_write_operations ORDER BY operation_id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
+                               CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.change_log ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2);
+                        """,conn,tx);
+                    using var r=cmd.ExecuteReader();Need(r.Read(),"missing durable journal/audit frame");string value=r.GetString(0)+"/"+r.GetString(1);
+                    Need(!r.Read()&&!r.NextResult(),"ambiguous durable journal/audit frame");r.Close();tx.Commit();return value;
+                }
+                SqlWriteFeedCursor ReadPeerCursor()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,rename.Original.Cursor),default).GetAwaiter().GetResult();
+                SqlWriteFeedCursor? peerCursor=foreignUiRedo?ReadPeerCursor():null;
+                string? j6=foreignUiRedo?JournalAndAudit():null;
+                bool OwnerFeedObserved()=>Member(page,"_scopedFeedCursor") is SqlWriteFeedCursor feed&&feed.IsCompletedContinuationOf(peerCursor);
+                bool OwnerReadbackObserved()=>Member(page,"_scopedCursor") is SqlWriteFeedCursor read&&read.IsCompletedContinuationOf(peerCursor);
+                if(foreignUiRedo)
+                {
+                    phase="actual stale toolbar Redo after independent retained catalog rename";
+                    const string missingKey="Отсутствует точное соответствие в каталоге";
+                    var recovery=Field<CellEditRecoveryLedger>(page,"_cellRecovery");
+                    Need(recovery.Count==0&&redoButton.IsVisible&&redoButton.IsEnabled&&History("_scopedRedo") is [var prior]&&
+                        ReferenceEquals(prior.Command,undone.Command)&&ReferenceEquals(prior.Result,undone.Result)&&peerCursor is not null&&
+                        Member(page,"_scopedFeedCursor") is SqlWriteFeedCursor beforePeer&&peerCursor.Version>beforePeer.Version&& !OwnerFeedObserved(),
+                        "the exact stale enabled UI history must still belong to J5 before the actual click");
+                    int nativeRefusal=0;
+                    void Observe(object? _,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
+                    {
+                        if(args.Exception is SqlException sql&&sql.Errors.Cast<SqlError>().Any(e=>e.Number==51007&&e.Message==missingKey))
+                            Interlocked.Exchange(ref nativeRefusal,1);
+                    }
+                    AppDomain.CurrentDomain.FirstChanceException+=Observe;
+                    try
+                    {
+                        Console.WriteLine($"A1017_UI_STALE peer_op={rename.Intent.OperationId} owner={session} peer={peer} journal=6 before_actual_redo=true");Console.Out.Flush();
+                        Click(redoButton); // exactly one real button click; no test-side inverse/dispatch/retry
+                        Program.PumpUntil(()=>Volatile.Read(ref nativeRefusal)==1&&Member(page,"_scopedUnresolved") is null&&
+                            page.CanOfferDocumentSwitchRecovery&&OwnerReadbackObserved()&&OwnerFeedObserved(),"actual toolbar Redo SQL refusal, authoritative readback and recovery");
+                    }
+                    finally{AppDomain.CurrentDomain.FirstChanceException-=Observe;}
+                    var rejected=recovery.Snapshot();
+                    Need(rejected is [{UnknownCommit:false,Edit:{ContractId:Document,Field:"excel_spec_section",Label:"Повтор добавлений Excel"}}]&&
+                        !string.IsNullOrWhiteSpace(rejected[0].Error)&&History("_scopedUndo").Length==0&&
+                        History("_scopedRedo").Length<=1&&History("_scopedRedo").All(step=>ReferenceEquals(step.Command,undone.Command)&&ReferenceEquals(step.Result,undone.Result))&&
+                        JournalCount(cs,nonce)==6&&JournalAndAudit()==j6&&Shown().Systems==21&&Shown().Positions==48&&Shown().Totals==importedTotals,
+                        "stale toolbar Redo did not settle to the exact authoritative owner and definite recovery; no replay");
+                    Console.WriteLine($"A1017_UI_REFUSED sql=51007 missing_retained_key=true exact_recovery=true owner_feed_observed=true journal_audit_exact=true redo_enabled_after_refusal={redoButton.IsEnabled}");
+                    // Resolve only the explicitly rejected input through the real report. No
+                    // clipboard overwrite, recovery field mutation, history injection or resend.
+                    Window? report=null;int reportStage=0;
+                    var recoveryMenu=Menu(t=>t=="Несохранённые правки…");
+                    Drive("actual definite rejected Redo recovery report discard",()=>recoveryMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)),
+                        ()=>reportStage==2&&report is {IsVisible:false}&&Idle(),()=>
+                        {
+                            if(reportStage==0)
+                            {
+                                report=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsVisible&&ReferenceEquals(w.Owner,window)&&w.Title=="Несохранённые правки");
+                                if(report is null)return;
+                                var box=Visuals<TextBox>(report).Single();
+                                Need(box.IsReadOnly&&box.Text.Contains("excel_spec_section",StringComparison.Ordinal)&&box.Text.Contains("Повтор добавлений Excel",StringComparison.Ordinal)&&
+                                    box.Text.Contains("Правка отклонена или не отправлена.",StringComparison.Ordinal)&&!box.Text.Contains("Исход записи неизвестен.",StringComparison.Ordinal),"wrong definite recovery report");
+                                reportStage=1;report.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Visuals<Button>(report).Single(b=>Equals(b.Content,"Отбросить")))));return;
+                            }
+                            if(reportStage==1&&report is not null&&ApproveText(thread,report,"Несохранённые правки",
+                                body=>body.Contains("Отбросить сохранённый список введённых значений?",StringComparison.Ordinal)))reportStage=2;
+                        });
+                    Need(recovery.Count==0&&!page.HasCellRecovery&&Member(page,"_scopedUnresolved") is null&&OwnerReadbackObserved()&&OwnerFeedObserved()&&
+                        History("_scopedUndo").Length==0&&History("_scopedRedo").Length<=1&&History("_scopedRedo").All(step=>ReferenceEquals(step.Command,undone.Command)&&ReferenceEquals(step.Result,undone.Result))&&
+                        JournalCount(cs,nonce)==6&&JournalAndAudit()==j6,"explicit recovery discard changed actual terminal state");
+                    Console.WriteLine($"A1017_UI_REDO_TERMINAL journal=6 journal_audit={j6} exact_readback=true redo_enabled_after_discard={redoButton.IsEnabled}");
+                }
+                else
+                {
+                    // Preserve the already accepted distinct native-only negative mode.
+                    refusal=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,stalePrepared!)).GetAwaiter().GetResult();
+                    Need(refusal.State==SqlWriteExecutionState.Rejected&&refusal.HasConsistentEvidence&&refusal.Receipt is null&&!refusal.AlreadyRecorded&&JournalCount(cs,nonce)==6,
+                        "stale own Redo did not conclusively refuse: "+refusal.State+" "+refusal.ErrorType+" "+refusal.SqlErrorNumber);
+                }
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
                 {
                     using(var cmd=new SqlCommand("SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations",conn,tx))using(var r=cmd.ExecuteReader())
@@ -409,7 +495,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                         var actualOwn=new HashSet<Guid>();int peerCount=0;
                         while(r.Read())
                         {
-                            Guid op=r.GetGuid(0),author=r.GetGuid(1);Need(r.GetInt32(3)==1&&r.GetByte(4)==1&&op!=staleRedo.Intent.OperationId,"unexpected applied/fenced stale operation");
+                            Guid op=r.GetGuid(0),author=r.GetGuid(1);Need(r.GetInt32(3)==1&&r.GetByte(4)==1&&(staleRedo is null||op!=staleRedo.Intent.OperationId),"unexpected applied/fenced stale operation");
                             if(author==session){Need(seen.Contains(op)&&actualOwn.Add(op)&&!r.IsDBNull(6),"original own journal changed");continue;}
                             Need(author==peer&&op==rename.Intent.OperationId&&++peerCount==1&&r.IsDBNull(6)&&((byte[])r.GetValue(2)).SequenceEqual(Convert.FromHexString(rename.Intent.RequestFingerprint)),"unexpected foreign journal receipt");
                             var decoded=SqlWriteReceiptCodec.Decode((byte[])r.GetValue(5),rename.Intent);
@@ -424,12 +510,21 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 var expectedCard=JsonNode.Parse(catalogRaw!)![0]!;expectedCard["name"]=peerName;expectedCard["key"]=peerKey;
                 Need(JsonNode.DeepEquals(expectedCard,JsonNode.Parse(peerCatalog.Raw!)![0]),"peer card raw values other than key/name changed");
                 var post=ReadImage(cs,nonce);Need(post.Count==imported.Count&&imported.All(x=>post.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"stale native Redo changed original or generated graph");
-                var peerCursor=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,rename.Original.Cursor),default).GetAwaiter().GetResult();
-                // Observe the actual feed, but do not submit a second Redo merely to see UI status.
-                var until=System.Diagnostics.Stopwatch.StartNew();Program.PumpUntil(()=>Member(page,"_scopedFeedCursor") is SqlWriteFeedCursor cursor&&cursor.IsCompletedContinuationOf(peerCursor)||until.Elapsed>=TimeSpan.FromSeconds(5),"observe peer catalog feed without new submission");
-                bool observed=Member(page,"_scopedFeedCursor") is SqlWriteFeedCursor current&&current.IsCompletedContinuationOf(peerCursor);
-                Need(JournalCount(cs,nonce)==6,"unexpected additional journal after read-only UI observation");
-                Console.WriteLine($"A1017_FOREIGN PASS journal=6 own={session} peer={peer} peer_op={rename.Intent.OperationId} rejected_redo={staleRedo.Intent.OperationId} rejection={refusal.ErrorType}/{refusal.SqlErrorNumber} retained_catalog={catalogId} old_key_absent=true native_graph_exact=true ui_feed_observed={observed} ui_redo_enabled={Named<Button>(page,"RedoButton").IsEnabled} ui_redo_submitted=false");
+                if(foreignUiRedo)
+                {
+                    Need(OwnerFeedObserved()&&OwnerReadbackObserved()&&JournalCount(cs,nonce)==6&&JournalAndAudit()==j6&&
+                        Shown().Systems==21&&Shown().Positions==48&&Shown().Totals==importedTotals&&Idle(),"real UI refusal terminal differs");
+                    Console.WriteLine($"A1017_UI_REDO PASS journal=6 own={session} peer={peer} peer_op={rename.Intent.OperationId} retained_catalog={catalogId} old_key_absent=true native_graph_exact=true ui_feed_observed=true ui_redo_submitted_once=true sql_refusal=51007");
+                }
+                else
+                {
+                    // Observe the actual feed, but do not submit a second Redo merely to see UI status.
+                    peerCursor=ReadPeerCursor();
+                    var until=System.Diagnostics.Stopwatch.StartNew();Program.PumpUntil(()=>OwnerFeedObserved()||until.Elapsed>=TimeSpan.FromSeconds(5),"observe peer catalog feed without new submission");
+                    bool observed=OwnerFeedObserved();
+                    Need(JournalCount(cs,nonce)==6,"unexpected additional journal after read-only UI observation");
+                    Console.WriteLine($"A1017_FOREIGN PASS journal=6 own={session} peer={peer} peer_op={rename.Intent.OperationId} rejected_redo={staleRedo!.Intent.OperationId} rejection={refusal!.ErrorType}/{refusal.SqlErrorNumber} retained_catalog={catalogId} old_key_absent=true native_graph_exact=true ui_feed_observed={observed} ui_redo_enabled={redoButton.IsEnabled} ui_redo_submitted=false");
+                }
                 return 0;
             }
             Console.WriteLine($"A1017 PASS journal=5 families={families} physical_rows={appendedCount} initial={retainedId} retained_catalog={catalogId} new_sections={string.Join(",",allSections)} new_positions={string.Join(",",allPositions)} exact_unchanged_source=true exact_new_key_retained=true own_undo_redo_undo=true");return 0;
