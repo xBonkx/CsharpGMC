@@ -345,6 +345,14 @@ internal static class SqlRuntimeObjectCreateUpgrade
             (c,t) => SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind) &&
                 HasExactGeneratedIdentitySlot(c,t) && SqlServerWorkspace.ReviewedOwnedLegalTransferShape(c,t));
 
+    // Explicit metadata-only opt-in for the same legal DATE and its own inverse.
+    // No implicit index preparation, generated-ID grant or default installer row.
+    internal static bool EnableAgreementDate(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind,
+            (c,t) => SqlWriteProtocolAdmission.IsFixture32Kind(SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind) &&
+                SqlServerWorkspace.SqlAgreementDateCommand.ReviewedDateShape(c,t,default));
+
     private static bool HasExactGeneratedIdentitySlot(SqlConnection conn, SqlTransaction tx)
     {
         using var slot = new SqlCommand("SELECT CASE WHEN (" +

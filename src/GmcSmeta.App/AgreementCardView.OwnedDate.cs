@@ -10,6 +10,8 @@ public partial class AgreementCardView
 {
     private sealed record DateEditor(SqlServerWorkspace.AgreementCardSnapshot Snapshot,DateBasis Prepared);
     private sealed record DateHistory(DateCommand Command,SqlWriteExecutionResult Result,bool Redo);
+    internal sealed record OwnedDateNavigation(int ObjectId,int MainId,int DopId,SqlWriteFeedCursor Floor);
+    private OwnedDateNavigation? _dateNavigation;
     private DateEditor? _ownedDateEditor;
     private DateHistory? _dateUndo;
     private CancellationTokenSource? _ownedDateRead;
@@ -119,6 +121,8 @@ public partial class AgreementCardView
         _dateUndo=null;
         if(_snapshot is not {ScopedCursor:{IsPartial:false} floor,SelectedLegal:not null} snapshot ||
             !CardSnapshotCurrent(visit,snapshot)) return;
+        if(_dateNavigation is { } navigation && floor.IsCompletedContinuationOf(navigation.Floor))
+            _dateNavigation=navigation with { Floor=floor };
         try
         {
             var prepared=await SqlServerWorkspace.PrepareAgreementDateEditorAsync(

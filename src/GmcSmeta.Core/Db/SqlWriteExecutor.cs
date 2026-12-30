@@ -379,6 +379,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(customerSigner.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlAgreementCompanyCommand contractor)
                 return (SqlWriteJournalResult.Recorded(contractor.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlAgreementDateCommand agreementDate)
+                return (SqlWriteJournalResult.Recorded(agreementDate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlOwnedAgreementSubjectCommand subject)
                 return (SqlWriteJournalResult.Recorded(subject.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlOwnedEmptyAgreementCreate legalCreate)

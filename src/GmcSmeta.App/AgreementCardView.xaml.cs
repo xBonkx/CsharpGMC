@@ -64,7 +64,7 @@ public partial class AgreementCardView : UserControl
 
     // Isolated fixture entry until the ordinary card writer/startup is ported.
     // The existing card is hosted modally so navigation cannot discard a pending PDF.
-    internal static (bool FolderAndTag, (DocRow Document, SqlWriteFeedCursor Floor)? Application) ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId,
+    internal static (bool FolderAndTag, (DocRow Document, SqlWriteFeedCursor Floor)? Application, OwnedDateNavigation? DateChange) ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId,
         SqlWriteFeedCursor? displayed, Func<SqlWriteFeedCursor?> shellFloor, bool canEditObjectFolderTag)
     {
         var page = new AgreementCardView(connection, objectId, legalId, nonce, displayed, shellFloor: shellFloor)
@@ -96,7 +96,7 @@ public partial class AgreementCardView : UserControl
         };
         page.BackRequested += host.Close;
         host.ShowDialog();
-        return (page._editObjectFolderTagRequested, page._editOwnedApplicationRequested);
+        return (page._editObjectFolderTagRequested, page._editOwnedApplicationRequested, page._dateNavigation);
     }
 
     private async void LoadOnce(object sender, RoutedEventArgs e)

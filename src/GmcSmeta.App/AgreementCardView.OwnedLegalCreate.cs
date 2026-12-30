@@ -374,6 +374,11 @@ public partial class AgreementCardView
             var floor=pending.SubjectFloor ??
                 throw new SqlWriteDependencyException("Нет исходного снимка подтверждённого предмета договора.");
             // A confirmed receipt remains final even if the card since vanished.
+            // A durable DATE ACK needs one canonical owner navigation refresh
+            // even if the subsequent card readback fails. No submitted value
+            // is published and no acknowledged write is ever replayed.
+            if(pending.Date is { } dateChange)
+                _dateNavigation=new(_objectId,dateChange.MainId,dateChange.DopId,floor);
             _ownedLegalCreatePending=null;
             _ownedLegalCreateResult=null;
             if(await LoadCard(legalId, fresh =>

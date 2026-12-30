@@ -5,8 +5,8 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerWorkspace
 {
-    // Candidate only: this kind has no default installer row, executor dispatch,
-    // or UI admission. The legal date is NOT the date of the MAIN or its DOP.
+    // Explicit optional kind: no default installer row. The legal date is NOT
+    // the date of the MAIN or its DOP; the actual current pair is proven per use.
     internal sealed class SqlAgreementDateCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_agreement_date";
@@ -17,6 +17,8 @@ public static partial class SqlServerWorkspace
         private readonly Basis original;
         private readonly DateTime? desired;
         private Basis? witnessed;
+        internal int MainId => checked((int)original.MainId);
+        internal int DopId => checked((int)original.DopId);
 
         internal sealed class Basis
         {

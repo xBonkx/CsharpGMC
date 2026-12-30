@@ -1,3 +1,4 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 using GmcSmeta.Core.Db;
 
@@ -20,6 +21,67 @@ public partial class MainWindow
         return true;
     }
 
+    private async Task RefreshOwnedAgreementDateAsync(DocumentFileRoute route,object? page,int owner,
+        AgreementCardView.OwnedDateNavigation date,bool folderAndTag,(DocRow Document,SqlWriteFeedCursor Floor)? application)
+    {
+        if(route.Nonce is not { } nonce || owner!=date.ObjectId ||
+            !DocumentFileRouteCurrent(route) || !ReferenceEquals(page,PageHost.Content)) return;
+        var mode=CurrentMode;
+        var generation=_navigationDataGeneration;
+        bool Current()=>DocumentFileRouteCurrent(route) && ReferenceEquals(page,PageHost.Content) &&
+            CurrentMode==mode && _navigationDataGeneration==generation;
+        try
+        {
+            var floor=SqlFeedSnapshot.RequireRecoveryBasis(RequireScopedShellCursor(),date.Floor);
+            var fresh=await SqlFeedSnapshot.RunOwnedSchema32Async(route.Connection,nonce,(conn,tx,ct)=>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,floor);
+                if(!cursor.IsCompletedContinuationOf(date.Floor))
+                    throw new SqlWriteDependencyException("Legal date navigation history changed.");
+                return Workspace.ReadScopedObjectNavigation(conn,tx,owner,null,cursor,ct,mode);
+            },default);
+            if(!Current() || !fresh.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
+            PublishScopedObjectRows(fresh);
+            if(folderAndTag && CanOpenOwnedObjectLegalCard(fresh.Object))
+            {
+                // Use the acknowledged canonical target rather than the old
+                // pre-modal owner/card. The dialog owns its own exact guard.
+                RefreshNavigation();
+                _=OpenOwnedObjectHeaderAsync(owner,nonce,folderAndTagOnly:true);
+                return;
+            }
+            if(application is { } app && fresh.Cursor.IsCompletedContinuationOf(app.Floor) &&
+                app.Document.ObjectId==owner && DocumentLocallyCurrent(app.Document) && CanStartDocumentMutation(app.Document))
+            {
+                OpenEstimate(app.Document.Id);
+                if(PageHost.Content is EstimateView editor && IsCurrentEstimatePage(app.Document.Id,owner,editor))
+                    editor.RequestAgreementHeaderEdit(app.Document,route.Connection,nonce,fresh.Cursor,()=>ScopedShellCursor);
+                return;
+            }
+            if(ReferenceEquals(page,ObjectPage) && _selectedObject?.Id==owner)
+            {
+                RefreshNavigation();
+                ShowObject(fresh.Object,fresh); // preserve already loaded cards, no second owner query
+            }
+            else if(_openDocumentId is int open && (open==date.MainId || open==date.DopId) &&
+                page is EstimateView {CanTransferDocument:true} && CanLeaveScopedEstimate() &&
+                fresh.Documents.SingleOrDefault(d=>d.Id==open && d.ObjectId==owner) is { } affected)
+                OpenScopedEstimate(affected,route.Connection,nonce,rebuildTree:true); // existing attach refresh/history
+            else
+                RefreshNavigation();
+            if(application is not null || folderAndTag)
+                StatusText.Text="Дата сохранена. Откройте актуальную карточку для следующего действия.";
+        }
+        catch(Exception ex)
+        {
+            // The receipt is already final. Do not retry the write or present
+            // the submitted date as a current navigation value.
+            if(DocumentFileRouteCurrent(route) && ReferenceEquals(page,PageHost.Content))
+                StatusText.Text="Дата сохранена; обновите список (F5): "+ex.Message;
+            LogError(ex);
+        }
+    }
+
     private bool CanOpenOwnedObjectLegalCard(ObjectRow target) =>
         ScopedShellNonce is not null && CurrentMode == NavigationMode.Contracts && !target.Archived &&
         !_startupClosed && !_objectCardTransitionPending && ReferenceEquals(PageHost.Content,ObjectPage) &&
@@ -38,6 +100,14 @@ public partial class MainWindow
             if (LiveFloor() is null) return;
             var action = AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId,
                 route.Cursor, LiveFloor, canEditObjectFolderTag: CanOpenOwnedObjectLegalCard(target));
+            if (action.DateChange is { } date)
+            {
+                // The modal retained the acknowledged owner and complete floor,
+                // not its submitted date. Read the affected owner once and use
+                // the same canonical navigation/card projection on return.
+                _ = RefreshOwnedAgreementDateAsync(route,pageAtOpen,target.Id,date,action.FolderAndTag,action.Application);
+                return;
+            }
             if (action.FolderAndTag && LiveFloor() is not null && CanOpenOwnedObjectLegalCard(target))
                 _ = OpenOwnedObjectHeaderAsync(target.Id, nonce, folderAndTagOnly: true);
             else if (action.Application is { } application && LiveFloor() is { } live &&

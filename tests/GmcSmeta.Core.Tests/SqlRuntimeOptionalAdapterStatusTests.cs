@@ -341,7 +341,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         var tools=Path.Combine(app,"..","..","tools","runtime-setup","GmcSmeta.RuntimeSetup");
         var upgrade=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));
         var activation=upgrade.Split("internal static bool EnableOwnedLegalTransfer(")[1]
-            .Split("private static bool HasExactGeneratedIdentitySlot(")[0];
+            .Split("internal static bool EnableAgreementDate(")[0];
         Assert.Contains("EnableKind(conn, tx, target, deployment, epoch, SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind",activation);
         Assert.Contains("SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind",activation);
         Assert.Contains("HasExactGeneratedIdentitySlot(c,t)",activation);

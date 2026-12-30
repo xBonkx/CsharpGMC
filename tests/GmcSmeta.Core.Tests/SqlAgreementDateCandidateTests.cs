@@ -46,7 +46,9 @@ public sealed class SqlAgreementDateCandidateTests
         Assert.True(Assert.Single(decoded.Changes).After.MatchesNative(clear?null:Day));
         Assert.DoesNotContain(edit.Kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.DoesNotContain(edit.Kind,SqlWriteProtocolAdmission.Fixture32Kinds);
-        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(edit.Kind));
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(edit.Kind));
+        Assert.False(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(edit.Kind));
+        Assert.Equal(edit.FixtureNonce,SqlWriteProtocolAdmission.RequireFixtureNonce(edit.Kind,edit));
     }
 
     [Fact]

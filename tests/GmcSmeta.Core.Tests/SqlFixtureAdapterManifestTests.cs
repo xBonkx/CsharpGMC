@@ -116,15 +116,16 @@ public sealed class SqlFixtureAdapterManifestTests
             ("@manifestShipmentDraftQuantityKind",SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind),
             ("@manifestCarDeleteKind",SqlCarDeleteCommand.FixtureKind),
             ("@manifestShipmentFixKind",SqlShipmentFixAdmission.FixKind),
-            ("@manifestShipmentUnfixKind",SqlShipmentFixAdmission.UnfixKind)
+            ("@manifestShipmentUnfixKind",SqlShipmentFixAdmission.UnfixKind),
+            ("@manifestAgreementDateKind",SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind)
         ];
-        Assert.Equal(59, extensions.Length);
-        Assert.Equal(104, command.Parameters.Count); // 44 base keys + one count + 57 previous and two paired optional extensions.
-        Assert.Equal(59, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(60, extensions.Length);
+        Assert.Equal(105, command.Parameters.Count); // 44 base keys + one count + 57 previous, two paired and one DATE extension.
+        Assert.Equal(60, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
         var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
             .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
         Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
-        var independent = Enumerable.Range(5, 40).Except([15, 36, 37, 41]).Append(46).Append(48).Append(49).Append(50).Append(51).Append(52).Append(53).Append(56).ToHashSet();
+        var independent = Enumerable.Range(5, 40).Except([15, 36, 37, 41]).Append(46).Append(48).Append(49).Append(50).Append(51).Append(52).Append(53).Append(56).Append(59).ToHashSet();
         for (var index=0; index<extensions.Length; index++)
         {
             var (name,kind)=extensions[index];
@@ -133,7 +134,7 @@ public sealed class SqlFixtureAdapterManifestTests
             Assert.Equal(System.Data.SqlDbType.NVarChar,parameter.SqlDbType);
             Assert.Equal(64,parameter.Size);
             Assert.DoesNotContain(kind,prior);
-            var enabledOnly=index is 57 or 58 ? " AND enabled=1" : "";
+            var enabledOnly=index is 57 or 58 or 59 ? " AND enabled=1" : "";
             Assert.Contains($"MAX(CASE WHEN protocol_version=2{enabledOnly} AND DATALENGTH(kind)=DATALENGTH({name}) AND CONVERT(varbinary(128),kind)=" +
                 $"CONVERT(varbinary(128),{name}) THEN 1 ELSE 0 END) AS k{index}",sql);
             if(independent.Contains(index))
@@ -201,6 +202,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Contains(" + CASE WHEN flags.k57=1 AND flags.k58=1 AND flags.k45=1 AND flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 2 ELSE 0 END",sql);
         Assert.DoesNotContain(" + CASE WHEN flags.k57=1 THEN",sql);
         Assert.DoesNotContain(" + CASE WHEN flags.k58=1 THEN",sql);
+        Assert.Contains(" + CASE WHEN flags.k59=1 THEN 1 ELSE 0 END",sql);
+        Assert.DoesNotContain(SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
         foreach(var kind in new[]{SqlShipmentFixAdmission.FixKind,SqlShipmentFixAdmission.UnfixKind})
         {
             Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
