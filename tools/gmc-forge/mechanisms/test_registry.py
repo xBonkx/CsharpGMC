@@ -83,6 +83,37 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             find_mechanism(store, "queue", check=cancel)
 
+    def test_compact_ids_reconstruct_exact_rows(self):
+        store=Fixture()
+        full=find_mechanism(store,"queue")
+        compact=find_mechanism(store,"queue",compact=True)
+        self.assertEqual(compact.pop("idEncoding"),"symbolIds[integer]")
+        ids=compact.pop("symbolIds")
+        self.assertEqual(len(ids),len(set(ids)))
+        fields={"id","callerId","calleeId","symbolId","sourceId","targetId"}
+        for row in compact["candidates"]+[r for b in compact["evidence"].values() for r in b["rows"]]:
+            for k in row.keys()&fields:
+                self.assertIs(type(row[k]),int)
+                row[k]=ids[row[k]]
+        self.assertEqual(compact,full)
+        self.assertEqual(find_mechanism(store,"queue"),full)  # No mutation of graph or default shape.
+        with self.assertRaises(ValueError):
+            find_mechanism(store,"queue",compact="true")
+
+    def test_compact_repeated_long_ids_preserve_more_evidence(self):
+        store=Fixture()
+        big_id="method:"+"a"*8000
+        store.data["calls"]=[dict(store.data["calls"][0],callerId=big_id) for _ in range(10)]
+        full=find_mechanism(store,"queue",12)
+        compact=find_mechanism(store,"queue",12,compact=True)
+        callers=compact["evidence"]["callers"]
+        self.assertEqual(callers["total"],full["evidence"]["callers"]["total"])
+        self.assertEqual(len(callers["rows"]),10)
+        self.assertEqual(callers["omitted"],0)
+        self.assertEqual(compact["symbolIds"].count(big_id),1)
+        self.assertLessEqual(len(json.dumps(compact,ensure_ascii=False).encode()),LIMIT_BYTES)
+        self.assertTrue(all(compact["symbolIds"][r["callerId"]]==big_id for r in callers["rows"]))
+
     def test_byte_budget_does_not_truncate_graph_ids(self):
         store = Fixture()
         big_id = "method:" + "a" * 8000

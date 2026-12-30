@@ -41,7 +41,7 @@ python -B tools/dev-index/mcp/server.py --repo $repo --index $index query task_c
 
 ```powershell
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index context R33 --brief
-python -B tools/gmc-forge/gmc.py --repo $repo --index $index find --mechanism queue
+python -B tools/gmc-forge/gmc.py --repo $repo --index $index find --mechanism queue --compact
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index route MaterialsSupplier_Click
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index refs AssignScopedMaterialsSupplierAsync
 python -B tools/gmc-forge/gmc.py build --log D:\build.log --exit-code 0
@@ -67,6 +67,8 @@ python -B tools/gmc-forge/gmc.py perf --trace <exact-live-input.csv> --expected-
 В MCP `audit_docs` с `workspace` и необязательным `limit` (1–50) вызывает тот же аудит Git HEAD без чтения/перестроения индекса. Возвращает SHA, битые ссылки, повтор ID и точные несовпадения итогов MASTER с каноническими строками; `queueCoverage` отдельно сверяет открытые, неизвестные и закрытые ID в группах приёмки (обзор, без автоизменений). Рабочие правки не проверяет. Отдельный вызов, не `query_batch`.
 
 `affected` (CLI и MCP: `workspace`, `base` = полный локальный SHA предка, `limit`) — консервативные кандидаты на чистом HEAD из того же графа, не разрешение пропускать тесты. При лимите 32 KiB сохраняется прежде всего упорядоченный список сценариев, затем проекты, затем файлы; `*Total` и `truncated` показывают неполный вывод. `directPointerEvidence` различает точную добавленную строку зарегистрированного test/runner/task и изменение файла без доказанного изменения указателя; body/удаления остаются review, область проверок не сужается. Отдельный вызов, не batch. `check-main` читает только существующий безопасный CI точного remote SHA, никогда не запускает сборку/релиз. `audit --docs` проверяет ограниченный перечень текущих документов по Git HEAD, не удаляет файлы. `perf --trace` не запускает приложение; peer/paint/SQL count без доказуемой корреляции остаются UNKNOWN.
+
+`find_mechanism compact=true` / `gmc find --mechanism CATEGORY --compact`: поля `id`, `callerId`, `calleeId`, `symbolId`, `sourceId`, `targetId` в отображённых строках индексируют общую точную таблицу `symbolIds` (с нуля). Счётчики и границы прежние; нет утверждения о runtime. Подходит для `query_batch`.
 
 Дополнительные проверки:
 

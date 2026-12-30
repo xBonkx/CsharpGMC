@@ -29,12 +29,38 @@ CATEGORIES = {word: category for category, (aliases, _) in SEEDS.items() for wor
 LIMIT_BYTES = 30_000
 
 
-def find_mechanism(store, query, limit=6, check=lambda: None):
+def compact_ids(result):
+    """Lossless, request-local dictionary of the stable IDs in displayed rows."""
+    ids=[]
+    by_id={}
+    fields={"id","callerId","calleeId","symbolId","sourceId","targetId"}
+    def row(source):
+        output=dict(source)
+        for field in source:
+            if field not in fields:
+                continue
+            sid=source[field]
+            if not isinstance(sid,str) or not sid:
+                raise ValueError("Invalid displayed symbol ID; rebuild.")
+            if sid not in by_id:
+                by_id[sid]=len(ids)
+                ids.append(sid)
+            output[field]=by_id[sid]
+        return output
+    encoded=dict(result,candidates=[row(x) for x in result["candidates"]],
+                 evidence={k:dict(bucket,rows=[row(x) for x in bucket["rows"]])
+                           for k,bucket in result["evidence"].items()})
+    return dict(encoded,idEncoding="symbolIds[integer]",symbolIds=ids)
+
+
+def find_mechanism(store, query, limit=6, check=lambda: None, *, compact=False):
     """Return bounded direct Roslyn evidence for an explicitly curated category.
 
     Counts are indexed occurrences, *not* distinct consumers or runtime coverage.
     Limit applies separately to candidate definitions and each evidence group.
     """
+    if type(compact) is not bool:
+        raise ValueError("compact must be boolean.")
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:
         raise ValueError("Provide a mechanism category of 1–100 characters.")
     if type(limit) is not int or not 1 <= limit <= 12:
@@ -98,8 +124,10 @@ def find_mechanism(store, query, limit=6, check=lambda: None):
     }
     for bucket in evidence.values():
         bucket["omitted"] = bucket["total"] - len(bucket["rows"])
-    # Remove samples fairly by largest displayed bucket; never truncate stable IDs.
-    while len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > LIMIT_BYTES:
+    # Bound the actual requested representation. Compact form never shortens a
+    # stable ID; its dictionary is rebuilt from the displayed rows after trimming.
+    rendered=compact_ids(result) if compact else result
+    while len(json.dumps(rendered, ensure_ascii=False).encode("utf-8")) > LIMIT_BYTES:
         largest = max(evidence.values(), key=lambda b: len(b["rows"]))
         if not largest["rows"]:
             return {"status": "oversized_definitions", "category": category,
@@ -107,4 +135,5 @@ def find_mechanism(store, query, limit=6, check=lambda: None):
                     "hint": "Use a smaller limit; stable symbol IDs were not shortened."}
         largest["rows"].pop()
         largest["omitted"] += 1
-    return result
+        rendered=compact_ids(result) if compact else result
+    return rendered

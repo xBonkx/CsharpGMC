@@ -466,6 +466,16 @@ class LocalMcp(unittest.TestCase):
         return {"workspace": str(self.repo.resolve()), "queries":
                 [{"name": t, "arguments": a} for t, a in items]}
 
+    def test_compact_mechanism_option_in_batch(self):
+        store=IndexStore(self.repo,self.index)
+        args={"workspace":str(self.repo.resolve()),"query":"queue","compact":True}
+        result=execute(store,"find_mechanism",args)
+        self.assertEqual(result["idEncoding"],"symbolIds[integer]")
+        batch=execute(store,"query_batch",self._batch_args(("find_mechanism",{"query":"queue","compact":True})))
+        self.assertEqual(batch["results"][0]["result"],result)
+        with self.assertRaisesRegex(ValueError,"Boolean argument"):
+            execute(store,"find_mechanism",dict(args,compact="yes"))
+
     def test_batch_parity_and_bounds(self):
         store = IndexStore(self.repo, self.index)
         items = [("definition", {"symbol": "One"}), ("callers", {"symbol": "One"}),

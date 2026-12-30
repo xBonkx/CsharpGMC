@@ -25,7 +25,7 @@ DESCRIPTIONS = {
     "xaml_routes": "Find current tracked XAML bindings and their source routes with explicit evidence.",
     "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
     "context_pack": "Read an exact task ID, status, residual, selected rules and semantic evidence; brief=true omits repeated raw records.",
-    "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
+    "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms. compact=true encodes repeated stable IDs once in symbolIds.",
     "audit_docs": "Audit committed docs, exact broken paths, duplicate IDs and MASTER totals; separate acceptance-group coverage review. scenarios=true also audits registered current pointers. No index or edits.",
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
@@ -99,7 +99,8 @@ def tool_spec(name):
                       "after":{"type":"integer","minimum":0,"maximum":40,"default":20},
                       "limit":{"type":"integer","minimum":1,"maximum":3,"default":1}}, ["symbol"]
     elif name == "find_mechanism":
-        props, req = {"query": {"type": "string", "minLength": 1, "maxLength": 100}, "limit": MECHANISM_LIMIT}, ["query"]
+        props, req = {"query": {"type": "string", "minLength": 1, "maxLength": 100}, "limit": MECHANISM_LIMIT,
+                      "compact":{"type":"boolean","default":False}}, ["query"]
     else:
         props, req = {"symbol": SYMBOL, "limit": LIMIT}, ["symbol"]
     props["workspace"] = WORKSPACE
