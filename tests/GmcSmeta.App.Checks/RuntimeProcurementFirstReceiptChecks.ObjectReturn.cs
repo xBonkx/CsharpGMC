@@ -15,11 +15,11 @@ namespace GmcSmeta.App.Checks;
 // runner cannot enter a database until a later reviewed fresh GUID is pinned.
 internal static partial class RuntimeProcurementFirstReceiptChecks
 {
-    private const string ReturnRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-object-return-fixture-3012a";
-    private const string ReturnDatabase="GmcSmetaPilot_Test_Dot_ProcurementObjectReturn_20261230A";
-    // Exact fresh A, independently restored from the checksummed source,
-    // with 40 original native table hashes before any seed/runtime write.
-    private static readonly Guid ReturnDatabaseId=Guid.Parse("99253671-18ee-4915-9346-42aa97247665");
+    private const string ReturnRoot=@"D:\GMC-S01-Dot-Cache-20261226\procurement-object-return-fixture-3012b";
+    private const string ReturnDatabase="GmcSmetaPilot_Test_Dot_ProcurementObjectReturn_20261230B";
+    // Fresh B only, after consumed A's real native witness refusal. Exact
+    // independent checksummed source and 40 original table hashes; no replay A.
+    private static readonly Guid ReturnDatabaseId=Guid.Parse("301745b5-05e1-4546-9452-2599f40fb2c5");
     private const string ReturnOriginalCanonicalSha="DEA16E397BA04701456EA296D727DCBCA545437A917E49110A7E2D4DFE478714";
     private const string ReturnSourceBackupSha="018C4420EF316C37C77345A41126FBE99FA464536D7381CF3124D15D4C4CCF72";
     private const string ReturnDoc="QA independent object return R33",ReturnNote="QA own return note";
