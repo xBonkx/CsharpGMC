@@ -117,6 +117,23 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(result["stalePointers"][0]["variantId"],"fixture.stale")
         self.assertFalse(result["executionAllowed"] or result["currentPass"])
 
+    def test_registered_shipment_variants_do_not_choose_runner_by_parent(self):
+        from reference_catalog import load_catalog, select, for_context, describe_context_variants
+        catalog=load_catalog()
+        for alias,kind in (("A2062","shipment-filtered-stock"),("A2075","shipment-filtered-remainder")):
+            row,=select(catalog,alias)
+            self.assertEqual(row["variantId"],alias+"."+kind)
+            self.assertEqual(row["historicalReference"]["acceptanceId"],alias)
+            self.assertEqual(row["runner"]["flag"],"--runtime-owned-shipment-add-check")
+        self.assertEqual(select(catalog,"R34.01"),[])
+        variants=describe_context_variants(catalog,"R34.01",8)
+        self.assertEqual(variants["candidateCount"],2)
+        self.assertFalse(variants["executionAllowed"] or variants["currentPass"])
+        self.assertNotIn("runnerFlag",variants)
+        supplier,=select(catalog,"A2065")
+        self.assertEqual(for_context(catalog,"R43.01"),[supplier])
+        self.assertEqual(supplier["historicalReference"]["passMarker"],"**A2065 / R43.20** - PASS")
+
     def test_historical_anchor_not_pass_without_exact_id(self):
         ref=dict(self.row["historicalReference"],acceptanceId="A2064",passMarker="**A2064** — PASS")
         with patch.object(v,"query_context",return_value={"resolution":"resolved","records":[{}]}):
