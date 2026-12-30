@@ -98,16 +98,27 @@ internal static class RuntimeFinalQaPersonDeleteChecks
         private ContextMenu? Open(PeopleView view,bool car,long id,long? other,bool expectPopup)
         {
             var grid=Grid(view,car);
-            object row=car?grid.Items.OfType<PeopleCar>().Single(x=>x.Id==id):grid.Items.OfType<PeoplePerson>().Single(x=>x.Id==id);
+            object Entry(long key)=>car?grid.Items.OfType<PeopleCar>().Single(x=>x.Id==key):
+                grid.Items.OfType<PeoplePerson>().Single(x=>x.Id==key);
+            var row=Entry(id);var expected=other is long peer?new[]{row,Entry(peer)}:new[]{row};
+            bool ExactSelection()=>grid.SelectedItems.Count==expected.Length&&
+                expected.All(wanted=>grid.SelectedItems.Cast<object>().Any(actual=>ReferenceEquals(wanted,actual)));
             var col=grid.Columns.First(c=>c.Visibility==Visibility.Visible);
+            // Extended selection may move CurrentItem or realize a far-away
+            // peer (the synthetic row is at the other end of the grid).
+            // Establish the exact selection FIRST, then bring its intended
+            // context anchor back into view and make that row current/focused.
+            Select(view,car,id,other);Need(ExactSelection(),"actual directory selection differs before focusing");
             _shell.Activate();grid.ScrollIntoView(row,col);grid.UpdateLayout();
-            grid.CurrentCell=new DataGridCellInfo(row,col);Need(grid.Focus(),"actual directory grid focus unavailable");
-            Select(view,car,id,other);
-            Need(grid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow {IsLoaded:true,IsVisible:true}&&
-                (car?ReferenceEquals(ContextMenuTarget.KeyboardRow<PeopleCar>(grid),row):
-                    ReferenceEquals(ContextMenuTarget.KeyboardRow<PeoplePerson>(grid),row)),
-                "actual directory context target not focused/realized");
-            var expected=grid.SelectedItems.Cast<object>().ToArray();
+            grid.CurrentCell=new DataGridCellInfo(row,col);
+            Need(grid.Focus(),"actual directory grid focus unavailable");
+            grid.Dispatcher.Invoke(()=>{},DispatcherPriority.Loaded);grid.UpdateLayout();
+            var realized=grid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow {IsLoaded:true,IsVisible:true};
+            var current=ReferenceEquals(grid.CurrentItem,row)&&ReferenceEquals(grid.CurrentCell.Item,row);
+            var keyboard=car?ReferenceEquals(ContextMenuTarget.KeyboardRow<PeopleCar>(grid),row):
+                ReferenceEquals(ContextMenuTarget.KeyboardRow<PeoplePerson>(grid),row);
+            Need(ExactSelection()&&realized&&current&&keyboard,
+                $"actual directory context target not focused/realized: expected={expected.Length} selected={grid.SelectedItems.Count} realized={realized} current={current} keyboard={keyboard} focusWithin={grid.IsKeyboardFocusWithin}");
             _opened=null;_watched=grid;
             try
             {
@@ -116,8 +127,7 @@ internal static class RuntimeFinalQaPersonDeleteChecks
                 grid.RaiseEvent(args);Need(args.Handled,"actual directory context route not handled");
                 if(expectPopup)Program.PumpUntil(()=>_opened is {IsOpen:true},"actual directory row popup");
                 else grid.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
-                Need(grid.SelectedItems.Count==expected.Length&&expected.All(grid.SelectedItems.Contains),
-                    "actual context opening changed captured selection");
+                Need(ExactSelection(),"actual context opening changed captured selection");
                 Need(expectPopup?_opened is {IsOpen:true}:_opened is null,
                     "unexpected directory menu admission");
                 return _opened;
