@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
+from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
                       reviewed_record, main, MAX_REDACTED, PHYSICAL_DIAGNOSTIC_CASE, lab)
 
 
@@ -171,7 +171,9 @@ class Evidence(unittest.TestCase):
                              "f4914ce3f0ded0750cf264a855fa33150c2d1c33ef8f75368e1fd7a3596448b1")
             self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_F))).hexdigest(),
                              "9e1c06fbad5871892f52da66c7a8efacba6276ec5182f5a8de6fead948c3fb1a")
-        self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F)})
+            self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_G))).hexdigest(),
+                             "57a72d28b1e3e48356902b85e192e853a26741d8f4f47666c20139e15abd5035")
+        self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G)})
         self.assertEqual(REVIEWED_D.fixture.name, "forge-five-fixture-3112d")
         self.assertEqual(REVIEWED_E.fixture.name, "forge-five-fixture-3112e")
         self.assertEqual(self.publish()["status"], "PUBLISHED")
@@ -216,7 +218,7 @@ class Evidence(unittest.TestCase):
         with patch("evidence.publish", return_value={"status": "PUBLISHED"}) as pub, redirect_stdout(io.StringIO()):
             self.assertEqual(main(args), 0)
             self.assertIs(pub.call_args.kwargs["case"], REVIEWED_B)
-            for known in (REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F):
+            for known in (REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G):
                 self.assertEqual(main(args + ["--evidence-id", known.evidence_id]), 0)
                 self.assertIs(pub.call_args.kwargs["case"], known)
             pub.reset_mock()
@@ -317,7 +319,7 @@ class Evidence(unittest.TestCase):
     def test_physical_incomplete_or_unobserved_process_never_publishable(self):
         case = self._physical_fixture("wrapper")
         self.assertNotIn(case.evidence_id, REVIEWED_CASES)
-        self.assertEqual(len(REVIEWED_CASES), 5)
+        self.assertEqual(len(REVIEWED_CASES), 6)
         metrics = dict(case.metrics)
         variants = [
             replace(case, status="UNKNOWN"),
@@ -375,6 +377,78 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(row["diagnostic"]["terminalType"], "APP_EXIT_OBSERVED")
             self.assertNotIn(self.secret, json.dumps(row))
 
+    def test_physical_timeout_direct_termination_is_not_natural_app_exit(self):
+        template = self._physical_fixture("wrapper")
+        kind = "WRAPPER_TIMEOUT_DIRECT_TERMINATION_OBSERVED"
+        metrics = dict(template.metrics)
+        metrics.update(wrapperExitCode=124, wrapperTimeoutObserved=True,
+                       appExitCode=1, appExitObserved=True, appDirectTerminationObserved=True,
+                       appExitAfterWrapperTimeout=True, appNaturalExitObserved=False,
+                       wrapperProcessAbsentVerified=True, appProcessAbsentVerified=True)
+        diagnostic = dict(template.diagnostic, terminalType=kind)
+        extra = []
+        for key in ("timeoutResult", "directTerminationResult"):
+            rel = key + ".json"
+            raw = ("synthetic " + key + self.secret).encode()
+            (template.fixture / rel).write_bytes(raw)
+            extra.append((key, rel, hashlib.sha256(raw).hexdigest()))
+        case = replace(template, roles=kind, metrics=tuple(metrics.items()),
+                       diagnostic=tuple(diagnostic.items()), artifacts=template.artifacts + tuple(extra))
+        # The ID here is synthetic, never any actual reviewed fixture.
+        self.assertNotIn(case.evidence_id, REVIEWED_CASES)
+        self.assertEqual(len(REVIEWED_CASES), 6)
+        variants = [
+            replace(case, status="ACCEPTED"), replace(case, status="UNKNOWN"),
+            replace(case, roles="APP_EXIT_OBSERVED"),
+            replace(case, diagnostic=tuple(dict(diagnostic, terminalType="APP_EXIT_OBSERVED").items())),
+            replace(case, diagnostic=tuple(dict(diagnostic, terminalType="WRAPPER_FAILED_APP_EXIT_UNKNOWN").items())),
+            replace(case, metrics=tuple(dict(metrics, wrapperExitCode=2).items())),
+            replace(case, metrics=tuple(dict(metrics, appExitCode=None).items())),
+            replace(case, metrics=tuple(dict(metrics, appExitCode=0).items())),
+            replace(case, metrics=tuple(dict(metrics, appNaturalExitObserved=True).items())),
+            replace(case, artifacts=tuple(a for a in case.artifacts if a[0] != "processResult")),
+            replace(case, artifacts=tuple(a for a in case.artifacts if a[0] != "timeoutResult")),
+            replace(case, artifacts=tuple(a for a in case.artifacts if a[0] != "directTerminationResult")),
+            replace(case, artifacts=tuple(a for a in case.artifacts if a[0] != "ownProcessAbsence")),
+            replace(case, artifacts=tuple(a for a in case.artifacts if a[0] != "nativeTerminalResult")),
+        ]
+        for key in ("wrapperTimeoutObserved", "appExitObserved", "appDirectTerminationObserved",
+                    "appExitAfterWrapperTimeout", "wrapperProcessAbsentVerified",
+                    "appProcessAbsentVerified", "ownProcessAbsentVerified", "nativeTerminalObserved"):
+            variants.append(replace(case, metrics=tuple(dict(metrics, **{key: False}).items())))
+            variants.append(replace(case, metrics=tuple((k, v) for k, v in metrics.items() if k != key)))
+        for invalid in variants:
+            with patch.object(lab, "_digest", side_effect=AssertionError("unreviewed fixture must not open")), \
+                    patch.object(lab, "_read_metadata", side_effect=AssertionError("unreviewed record must not open")):
+                with self.assertRaises(lab.Blocked):
+                    publish(self.workspace, self.root, case=invalid, approved_root=self.root)
+                result = read_evidence(self.root, self.workspace, case.accepted_at_sha,
+                                       invalid.evidence_id, case=invalid, approved_root=self.root)
+                self.assertEqual(result["status"], "UNKNOWN")
+                self.assertFalse(result["acceptedCurrent"])
+        self.assertEqual(list(self.root.iterdir()), [])
+        out = publish(self.workspace, self.root, case=case, approved_root=self.root)
+        self.assertEqual(out["evidenceStatus"], "FAILED_NOT_ACCEPTED")
+        for head in (case.build_sha, case.accepted_at_sha):
+            result = read_evidence(self.root, self.workspace, head, case.evidence_id,
+                                   case=case, approved_root=self.root)
+            self.assertEqual(result["status"], "FAILED_NOT_ACCEPTED")
+            self.assertFalse(result["acceptedCurrent"])
+            self.assertFalse(result["performanceAccepted"])
+            self.assertFalse(result["executionAllowed"])
+            self.assertFalse(result["replayAllowed"])
+            self.assertTrue(result["attemptConsumed"])
+            self.assertEqual(result["diagnostic"]["terminalType"], kind)
+            self.assertEqual(result["metrics"]["wrapperExitCode"], 124)
+            self.assertEqual(result["metrics"]["appExitCode"], 1)
+            self.assertFalse(result["metrics"]["appNaturalExitObserved"])
+            self.assertTrue(result["metrics"]["appExitAfterWrapperTimeout"])
+            self.assertTrue(result["metrics"]["appDirectTerminationObserved"])
+            self.assertTrue(result["metrics"]["wrapperProcessAbsentVerified"])
+            self.assertTrue(result["metrics"]["appProcessAbsentVerified"])
+            self.assertEqual(result["metrics"]["journalApplied"], 2)
+            self.assertNotIn(self.secret, json.dumps(result))
+
     def test_f_reviewed_negative_exact_binding_does_not_promote_acceptance(self):
         case = self._synthetic_case(REVIEWED_F, "f")
         result = publish(self.workspace, self.root, case=case, approved_root=self.root)
@@ -396,6 +470,34 @@ class Evidence(unittest.TestCase):
             self.assertEqual(record["metrics"]["wrapperExitCode"], 2)
             self.assertTrue(record["metrics"]["ownProcessAbsentVerified"])
             self.assertFalse(record["metrics"]["strictScope"])
+            self.assertNotIn(self.secret, json.dumps(record))
+            self.assertLess(len(canonical(record)), MAX_REDACTED)
+
+    def test_g_reviewed_negative_direct_app_observation_preserves_scope(self):
+        case = self._synthetic_case(REVIEWED_G, "g")
+        out = publish(self.workspace, self.root, case=case, approved_root=self.root)
+        self.assertEqual(out["evidenceStatus"], "FAILED_NOT_ACCEPTED")
+        for head in (case.build_sha, case.accepted_at_sha):
+            record = read_evidence(self.root, self.workspace, head, case.evidence_id,
+                                   case=case, approved_root=self.root)
+            self.assertEqual(record["status"], "FAILED_NOT_ACCEPTED")
+            self.assertFalse(record["acceptedCurrent"])
+            self.assertFalse(record["performanceAccepted"])
+            self.assertFalse(record["executionAllowed"])
+            self.assertFalse(record["replayAllowed"])
+            self.assertTrue(record["attemptConsumed"])
+            self.assertEqual(record["metrics"]["wrapperExitCode"], 124)
+            self.assertEqual(record["metrics"]["appExitCode"], 1)
+            self.assertIsNone(record["metrics"]["launcherAppExitCode"])
+            self.assertFalse(record["metrics"]["appNaturalExitObserved"])
+            self.assertTrue(record["metrics"]["appExitAfterWrapperTimeout"])
+            self.assertTrue(record["metrics"]["receiptMembershipAndDigestExact"])
+            self.assertEqual(record["metrics"]["journalApplied"], 41)
+            self.assertEqual(record["metrics"]["receiptBindingsExact"], 41)
+            self.assertEqual(record["metrics"]["unclassifiedFormulaChanges"], 2)
+            self.assertEqual(record["metrics"]["semanticFormulaKeyDelta"], 0)
+            self.assertFalse(record["metrics"]["fullComparatorInvoked"])
+            self.assertFalse(record["metrics"]["perOperationAuditAttributionEstablished"])
             self.assertNotIn(self.secret, json.dumps(record))
             self.assertLess(len(canonical(record)), MAX_REDACTED)
 

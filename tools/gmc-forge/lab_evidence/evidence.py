@@ -45,6 +45,7 @@ RUN_C = "forge-run-346d727aa73a4b7c84b1f46802bbab84"
 RUN_D = "forge-run-fda4fb3601f041b7adaeafb18eee21de"
 RUN_E = "forge-run-07d6928d554c4644a0d0a1e16e53057b"
 RUN_F = "forge-run-d88711b2f261438da4784e5ebb1eb689"
+RUN_G = "forge-run-1227d15378634ee89eafb6736af70c02"
 # Physical mixed diagnostic is a distinct negative terminal review, never
 # strict >=2500-row performance acceptance.
 PHYSICAL_DIAGNOSTIC_CASE = "physical-mixed-chaos-diagnostic"
@@ -320,7 +321,92 @@ REVIEWED_F = ReviewedCase(
 )
 
 
-REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F)}
+# Consumed G generic mixed diagnostic: logical campaign FAIL, independent
+# J41 receipt scope confirmed. Wrapper timeout and later direct app handle
+# exit are separate observations, not a natural exit or complete acceptance.
+REVIEWED_G = ReviewedCase(
+    REVIEWED_B.workspace,
+    Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-doc27-diagnostic-fixture-3112g"),
+    RUN_G,
+    "acec5aeb97bbbed4e8d57d28dc2f26553b47eca8",
+    "064de444a1ee20fc3e7deb97f5a7ace42cef3113",
+    (
+        ("labManifest", "forge-lab-manifest.json", "6f7bc4406fe9feec47adaaeb182c87672e6c478ce6dcb80b3f847632f47b5256"),
+        ("buildLog", "app-checks-build-acec5aeb.log", "99b57f524164c783cc18b11befb819022d011fd9b8db395a0db8e129d8d5c923"),
+        ("buildReview", "forge-build-review.json", "112f84545361dbddb30729674505249eeed5de08bfaf45a0959750550011b181"),
+        ("approvedTarget", "approved-target.json", "d9240d6867a0a9f5f6157a5e84583e72da84b1111dd5c17a72f7f366bb63b060"),
+        ("restoreProof", "restore-proof.json", "a86c797c5b22da0844ea80b0fc84f694a96bbf8ff0a1d17ac2f6adb1e863618b"),
+        ("officialInstall", "runtime-evidence/installation-status.json", "7a75612b8f440018349acf0872898c7ff865534979a1fea4f2407631e6e45e7e"),
+        ("nativeJ0Result", "native-perf-doc27-installed-j0-proof.log", "5d6faf1e8662e86ee39af68916c7a39735171bf9694e5b438d81f62cd1c0a279"),
+        ("nativeJ0Binding", "natural-doc27-j0-binding.json", "73e1c87aee679f40c711211df5134e273729a9c7624f3b56298a3f4cb8ea1f08"),
+        ("baselineManifest", "native-perf-doc27-hash-baseline.json", "8679fd2319e6e873de2d585e9d66c4b6e5bc1182084a0c9c2f94c883a742730f"),
+        ("baselineProof", "native-perf-doc27-hash-baseline.sql", "b2148c3c9d6c27ea827a0cb43b1143a288726ee2ae45942d6b57b2a626570a39"),
+        ("baselineResult", "native-perf-doc27-hash-baseline.log", "996471f1d50a45d58bddc04534291d29ba41c9fac3e754d01e0656d069162abd"),
+        ("plan", "forge-plan-result.json", "edb1470dd57a6ca41a7d876b540d76821fad758f7aba012950c69874198cf300"),
+        ("preflight", "forge-launcher-preflight-G-1227d153/preflight-result.json", "b90eaa17803c4a2f4ab985e2f704582de4b6601bd66e2253559f45b3816fc64f"),
+        ("freshGate", "native-perf-doc27-launch-gate.log", "5d6faf1e8662e86ee39af68916c7a39735171bf9694e5b438d81f62cd1c0a279"),
+        ("outerAttempt", "forge-lab-attempt.json", "489883d76f0cc2e770d3860b8d212742809bd28f9555617d9d874ed172750517"),
+        ("attempt", RUN_G + "/run-attempt.json", "48d9985ece66d42ea12cdc92cb69f1e38c72c847c81e69d7bd706736548cd0c8"),
+        ("processResult", "g-coordinator-wrapper-result.json", "528a90d58b8ea11d0eb2173ae5c3120b1ee89fc31547df75d72676e54974dc2d"),
+        ("timeoutResult", RUN_G + "/run-result.json", "4202a0fc350325f0405a5fec1b60964ce0f8fc13e7b41a803dfabf3f7c7c4109"),
+        ("directTerminationResult", "g-app-exit-observation-bound-1227d153.json", "e8267d5dae1eb95c51b9401e3665b464a7594522782c105bfd47f896c459cbcb"),
+        ("ownProcessAbsence", "native-perf-doc27-terminal-process-absence.json", "bb1adb03faf032de2a68f45c81ecbcf260d1d2235ea96aef3c7f41d0341b5d11"),
+        ("physicalLog", RUN_G + "/role-diagnostic.log", "f0fa290f01ca9d21bf6b89623093becdec032b92be4c4d87cca9e0aa62b044f2"),
+        ("observedReport", RUN_G + "/forge-perf-observed-report.json", "c6b934b08e8c6bab7d6e2a0fabfd321f78b0fcfec41132c49967a08a9f6c9ddf"),
+        ("nativeComparator", "native_perf_doc27_incomplete_compare.py", "274e8bb86c9a7612bfbc189022fea581fedcad2bbfbe3def2214ed7966ac22b8"),
+        ("strictParser", "native_perf_doc27_compare.py", "fedbd6bf446e95643e2188516b214708a4685e56ced65690a522a68488b93670"),
+        ("nativeTerminalProof", "native-perf-doc27-terminal-observation.sql", "52297881531799ceed29bd27585bf8ea4462cdf402ad4d1ab2f224df7da0fc8e"),
+        ("nativeTerminalLog", "native-perf-doc27-terminal-observation.log", "a0b656ad2eadebf64ca34b1d9d913b9a01301a46489c65e1b5b3d26d6f486937"),
+        ("nativeTerminalResult", "native-perf-doc27-terminal-result.json", "ae58efbbc6f7b243ad02e002ac1c8486f4cc22522dd2d060ab4889fc23ad6aa2"),
+        ("physicalTrace", RUN_G + "/trace-diagnostic/input-performance-e360c98d69704b3f8a07a255e8b5e4ec-0.csv", "6b2b243d66e4bad7ee2c44462df4910f4db35341e8f82a201fa26b4053204894"),
+    ),
+    case_name=PHYSICAL_DIAGNOSTIC_CASE,
+    scope="bounded_single_live_wpf_generic_mixed_failed_j41_not_accepted",
+    roles="WRAPPER_TIMEOUT_DIRECT_TERMINATION_OBSERVED",
+    native_postflight="INDEPENDENT_TERMINAL_NATIVE_READBACK",
+    metrics=(
+        ("clients", 1), ("documentRows", 2323), ("systems", 154), ("chaosSeed", 27001),
+        ("attemptedSlots", 114), ("verifiedMarkerSlots", 41), ("editorRefusals", 73),
+        ("markerSessions", 1), ("journalApplied", 41), ("distinctReceiptSessions", 1),
+        ("receiptBindingsExact", 41), ("receiptAcksExact", 41), ("receiptMembershipAndDigestExact", True),
+        ("unmatchedNativeReceipts", 0), ("duplicateReceiptBindings", 0),
+        ("auditRows", 41), ("auditRowsInMatchedPositionScope", 41), ("perOperationAuditAttributionEstablished", False),
+        ("originalCanonicalTables", 39), ("changedCanonicalTables", 2), ("changedPositionRows", 41),
+        ("changedPositionFields", 49), ("unclassifiedFormulaChanges", 2), ("semanticFormulaKeyDelta", 0),
+        ("wholeFormulaReceiptTargets", 32), ("newCatalogRows", 6),
+        ("newCatalogRowsBoundByExactIdentityDelta", 6), ("unexpectedTableChanges", 0),
+        ("addedPositionRows", 0), ("removedPositionRows", 0), ("changedProcurementRows", 0),
+        ("priceHistoryRows", 10074), ("newPriceHistoryRows", 0), ("oldPriceHistoryRowsChanged", 0),
+        ("oldCatalogRowsChanged", 0), ("foreignPositionsEqual", True), ("foreignProcurementEqual", True),
+        ("metaUnchanged", True), ("oldAuditPrefixUnchanged", True),
+        ("fullComparatorInvoked", False), ("autoUndo", False), ("nativeRestored", False),
+        ("independentSqlExitCode", 0), ("wrapperExitCode", 124), ("wrapperExitObserved", True),
+        ("wrapperTimeoutObserved", True), ("appExitCode", 1), ("appExitObserved", True),
+        ("appDirectTerminationObserved", True), ("appExitAfterWrapperTimeout", True),
+        ("appNaturalExitObserved", False), ("launcherAppExitObserved", False), ("launcherAppExitCode", None),
+        ("wrapperProcessAbsentVerified", True), ("appProcessAbsentVerified", True),
+        ("ownProcessAbsentVerified", True), ("nativeTerminalObserved", True),
+        ("strictScope", False), ("fullAcceptance", False),
+        ("preflightAppStarted", False), ("preflightSqlAccessed", False),
+    ),
+    oracle_review="exact_native_receipts_scope_only_two_raw_formula_deltas_zero_semantic_key_delta_per_operation_audit_unclassified",
+    binaries=(
+        ("apphost", "7ac139590eec39032cf55243dc80fe7322478588e9139a16e2bd6786edf50314"),
+        ("managed", "ea34c7ed23ee4d92e9984197d40a9c945e96411e0fc2d057577e2775b4252166"),
+    ),
+    status="FAILED_NOT_ACCEPTED",
+    diagnostic=(("mode", "GENERIC_MIXED_DIAGNOSTIC"), ("finishMarker", "CHAOS_FINISH_FAIL"),
+                ("terminalType", "WRAPPER_TIMEOUT_DIRECT_TERMINATION_OBSERVED"),
+                ("nativeVerdict", "INCOMPLETE_DIAGNOSTIC_FAILED_NOT_ACCEPTED"),
+                ("wrapperReason", "G_ONE_SHOT_MARKER_OR_RUN_FAILED"),
+                ("launcherResult", "LAUNCHER_TIMEOUT_APP_RESULT_UNKNOWN"),
+                ("editorRefusalKind", "BEGINNING_EDIT_CANCELED"),
+                ("changedTables", "CATALOG_AND_POSITIONS"),
+                ("productBugEstablished", False), ("latencyAcceptance", False)),
+)
+
+
+REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_G)}
 
 
 def canonical(record):
@@ -357,17 +443,40 @@ def require_terminal_review(case):
     wrapper_code, app_code = metrics.get("wrapperExitCode"), metrics.get("appExitCode")
     code = lambda value: type(value) is int and -(2**31) <= value <= 2**32-1
     terminal_type = diagnostic.get("terminalType")
+    # Do not relabel an observed timeout/direct termination as a natural
+    # application exit or as the older unknown-app-exit wrapper failure.
+    termination_flags = ("wrapperTimeoutObserved", "appDirectTerminationObserved",
+                         "appExitAfterWrapperTimeout")
+    explicit_termination = any(metrics.get(k) is True for k in termination_flags)
     app_exit_known = (terminal_type == "APP_EXIT_OBSERVED" and metrics.get("appExitObserved") is True
-                      and code(app_code))
+                      and code(app_code) and not explicit_termination
+                      and metrics.get("appNaturalExitObserved") is not False)
     wrapper_failed = (terminal_type == "WRAPPER_FAILED_APP_EXIT_UNKNOWN"
                       and metrics.get("appExitObserved") is False and "appExitCode" in metrics
-                      and app_code is None and code(wrapper_code) and wrapper_code != 0)
-    # A wrapper failure or elapsed deadline is not a normal application exit.
-    # In either case independently observed own-process absence AND native
-    # terminal evidence are required before any record can be published.
+                      and app_code is None and code(wrapper_code) and wrapper_code != 0
+                      and not explicit_termination)
+    timed_out_direct_termination = (
+        terminal_type == "WRAPPER_TIMEOUT_DIRECT_TERMINATION_OBSERVED"
+        and case.roles == terminal_type
+        and {"timeoutResult", "directTerminationResult"} <= artifact_names
+        and code(wrapper_code) and wrapper_code == 124
+        and metrics.get("wrapperTimeoutObserved") is True
+        and metrics.get("appExitObserved") is True and code(app_code) and app_code != 0
+        and metrics.get("appDirectTerminationObserved") is True
+        and metrics.get("appExitAfterWrapperTimeout") is True
+        and metrics.get("appNaturalExitObserved") is False
+        and metrics.get("wrapperProcessAbsentVerified") is True
+        and metrics.get("appProcessAbsentVerified") is True
+    )
+    # Distinct pinned wrapper result, timeout result and direct app handle
+    # observation must establish timeout/exit/order; absence evidence must
+    # cover both own processes.
+    # An elapsed deadline alone or a wrapper's exit code is not app exit.
+    # Independent own-process absence AND native terminal evidence remain
+    # mandatory for every terminal diagnostic before publication.
     lab.need(observed and required <= artifact_names
              and code(wrapper_code) and metrics.get("wrapperExitObserved") is True
-             and (app_exit_known or wrapper_failed)
+             and (app_exit_known or wrapper_failed or timed_out_direct_termination)
              and metrics.get("ownProcessAbsentVerified") is True
              and metrics.get("nativeTerminalObserved") is True,
              "PHYSICAL_TERMINAL_EVIDENCE_REQUIRED")
