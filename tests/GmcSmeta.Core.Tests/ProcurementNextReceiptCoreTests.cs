@@ -346,6 +346,173 @@ public sealed class ProcurementNextReceiptCoreTests
         }
     }
 
+    [Theory]
+    [InlineData(DateTimeKind.Unspecified)]
+    [InlineData(DateTimeKind.Local)]
+    [InlineData(DateTimeKind.Utc)]
+    public void VersionedSecondKeepsTheOriginalFirstAndExactSecondWithoutIdOrderOrHashGuessing(DateTimeKind kind)
+    {
+        var original=Original(Guid.NewGuid());var planned=Bits(15);
+        var second=Second with { Id=First.Id-1,QuantityBits=Bits(4) }; // deliberately reversed physical ID order
+        var firstAdd=new OwnedFirstReceipt(Nonce,original,new(11,6.2500m),planned,Day,Doc,Note,Actor,
+            Guid.NewGuid(),Guid.NewGuid(),initialOrigin:true);
+        var firstProof=new OwnedFirstReceipt.Proof(First.Id,101,new string('A',64));
+        var firstJournal=Journal(firstAdd,firstProof);
+        var a=OwnedFirstReceipt.RetainedFirstArrival.ResolveInitialEvidence(Nonce,original,planned,First,Day,Doc,Note,Actor,firstJournal);
+        Assert.NotNull(a);
+        var otherSession=Guid.NewGuid();var operation=Guid.NewGuid();
+        var secondDay=Day.AddDays(1);const string secondDoc="second invoice  ",secondNote="next note\r\n ",secondActor="operator B";
+        OwnedFirstReceipt Build(bool origin,DateTime date,decimal quantity)=>new(Nonce,original,new(11,quantity),planned,
+            date,secondDoc,secondNote,secondActor,otherSession,operation,retained:a,nextOrigin:origin);
+        var secondAdd=Build(true,DateTime.SpecifyKind(secondDay,kind),4.0000m);
+        var secondProof=new OwnedFirstReceipt.Proof(second.Id,102,new string('B',64));
+        var secondJournal=Journal(secondAdd,secondProof);
+        var legacy=Journal(Build(false,DateTime.SpecifyKind(secondDay,kind),4.0000m),secondProof);
+        Assert.Equal(224,firstJournal.Generated.Length);
+        Assert.Equal(152,legacy.Generated.Length);
+        Assert.Equal(248,secondJournal.Generated.Length);
+        Assert.Equal(new byte[]{0x47,0x52,0x4e,0x33,3,0,0,0},secondJournal.Generated[152..160]);
+        Assert.Equal(OwnedFirstReceipt.NextFixtureKind,secondAdd.Kind);
+        Assert.NotEqual(legacy.Request.RequestFingerprint,secondJournal.Request.RequestFingerprint);
+        Assert.NotEqual(secondAdd.Intent.RequestFingerprint,Build(true,secondDay,4m).Intent.RequestFingerprint);
+        Assert.Equal(secondAdd.Intent.RequestFingerprint,Build(true,secondDay,4.0000m).Intent.RequestFingerprint);
+        var pair=OwnedFirstReceipt.RetainedArrivalPair.Resolve(Nonce,Original(original.ProtocolEpoch,note:"peer remark"),planned,
+            First,Day,Doc,Note,Actor,firstJournal,second,secondDay,secondDoc,secondNote,secondActor,secondJournal);
+        Assert.NotNull(pair);
+        Assert.Equal(firstProof,pair.First.Evidence.Proof);
+        Assert.Equal(secondProof,pair.Second.Evidence.Proof);
+        Assert.Equal(firstJournal.Request,pair.First.Evidence.Request);
+        Assert.Equal(secondJournal.Request,pair.Second.Evidence.Request);
+        Assert.True(pair.MatchesRequest(Nonce,original,planned,Guid.NewGuid(),4.75m));
+        Assert.False(pair.MatchesRequest(Nonce,original,planned,Guid.Empty,1m));
+        Assert.False(pair.MatchesRequest(Nonce,Original(original.ProtocolEpoch,procurement:91),planned,Guid.NewGuid(),1m));
+        Assert.False(pair.MatchesRequest(Nonce,original,Bits(16),Guid.NewGuid(),1m));
+        Assert.False(pair.MatchesRequest(Nonce,original,planned,Guid.NewGuid(),4.750001m));
+        Assert.True(pair.MatchesLedger([second,First],null));
+        var third=new IndependentMovementLedgerRow(99,"in",null,Bits(2));
+        Assert.True(pair.MatchesLedger([third,second,First],third));
+        Assert.False(pair.MatchesLedger([third,second,First],null)); // stale peer
+        Assert.False(pair.MatchesLedger([First,third],third)); // second disappeared
+        Assert.False(pair.MatchesLedger([First,second with { Shipment=7 },third],third));
+        Assert.False(pair.MatchesLedger([First,second,third,new(100,"in",null,Bits(1))],third));
+        Assert.False(pair.MatchesLedger([First,First,third],third));
+        Assert.False(pair.MatchesLedger([First,second,third with { QuantityBits=Bits(2.01) }],third));
+        Assert.False(pair.MatchesLedger([First,second],First));
+        Assert.False(FitsThirdReceipt(planned,First,Second,1m)); // already complete
+        Assert.False(FitsThirdReceipt(planned,First,second,0.0000001m));
+        Assert.False(FitsThirdReceipt(planned,First,second with { Kind="out" },1m));
+        Assert.False(FitsThirdReceipt(planned,First,second with { Shipment=1 },1m));
+        Assert.False(FitsThirdReceipt(planned,First,second with { QuantityBits=Bits(Math.BitIncrement(4)) },1m));
+        Assert.False(FitsThirdReceipt(Bits(double.NaN),First,second,1m));
+    }
+
+    [Fact]
+    public void SecondOriginRejectsHistoricProofsTamperingOwnerAndMismatchedFirstLink()
+    {
+        var original=Original(Guid.NewGuid());var planned=Bits(15);
+        var second=Second with { QuantityBits=Bits(4) };
+        var first=new OwnedFirstReceipt(Nonce,original,new(11,6.2500m),planned,null,Doc,Note,Actor,
+            Guid.NewGuid(),Guid.NewGuid(),initialOrigin:true);
+        var firstProof=new OwnedFirstReceipt.Proof(First.Id,101,new string('A',64));
+        var firstJournal=Journal(first,firstProof);
+        var a=OwnedFirstReceipt.RetainedFirstArrival.ResolveInitialEvidence(Nonce,original,planned,First,null,Doc,Note,Actor,firstJournal);
+        Assert.NotNull(a);
+        var owner=Guid.NewGuid();var operation=Guid.NewGuid();
+        var next=new OwnedFirstReceipt(Nonce,original,new(11,4.0000m),planned,null,Doc,Note,Actor,owner,operation,retained:a,nextOrigin:true);
+        var proof=new OwnedFirstReceipt.Proof(second.Id,102,new string('B',64));
+        var journal=Journal(next,proof);
+        var old=Journal(new(Nonce,original,new(11,4.0000m),planned,null,Doc,Note,Actor,owner,operation,retained:a),proof);
+        bool Accepted(OwnedFirstReceipt.PriorArrivalJournal got,OwnedFirstReceipt.PriorArrivalJournal? gotFirst=null,
+            SqlProcurementFieldOriginal? gotOwner=null,IndependentMovementLedgerRow? gotSecond=null,
+            long? gotPlanned=null,DateTime? gotDay=null,string? gotDoc=null,string? gotNote=null,string? gotActor=null) =>
+            OwnedFirstReceipt.RetainedArrivalPair.Resolve(Nonce,gotOwner??original,gotPlanned??planned,
+                First,null,Doc,Note,Actor,gotFirst??firstJournal,gotSecond??second,
+                gotDay,gotDoc??Doc,gotNote??Note,gotActor??Actor,got) is not null;
+        Assert.True(Accepted(journal));
+        Assert.False(Accepted(old));
+        Assert.False(Accepted(old with { Generated=[..old.Generated,..journal.Generated[152..]] }));
+        Assert.False(Accepted(journal with { Generated=journal.Generated[..152] }));
+        Assert.False(Accepted(journal with { Generated=[..journal.Generated,0] }));
+        Assert.False(Accepted(journal with { Request=journal.Request with { ClientSessionId=Guid.NewGuid() } }));
+        Assert.False(Accepted(journal with { Request=journal.Request with { OperationId=Guid.NewGuid() } }));
+        Assert.False(Accepted(journal with { Request=journal.Request with { ProtocolEpoch=Guid.NewGuid() } }));
+        Assert.False(Accepted(journal with { Request=journal.Request with { RequestFingerprint=new string('E',64) } }));
+        byte[] Corrupt(byte[] payload,int offset){var copy=payload.ToArray();copy[offset]^=1;return copy;}
+        foreach(var offset in new[]{152,156,160,168,176,184,192,200,212,216,224,240})
+            Assert.False(Accepted(journal with { Generated=Corrupt(journal.Generated,offset) }));
+        Assert.False(Accepted(journal with { Receipt=Corrupt(journal.Receipt,journal.Receipt.Length-1) }));
+        Assert.False(Accepted(journal with { Notification=Corrupt(journal.Notification,journal.Notification.Length-1) }));
+        var alteredFirst=Journal(first,firstProof with { NativeDigest=new string('F',64) });
+        Assert.False(Accepted(journal,gotFirst:alteredFirst)); // B binds complete A evidence, not just movement ID
+        Assert.False(Accepted(journal,gotOwner:Original(original.ProtocolEpoch,company:5)));
+        Assert.False(Accepted(journal,gotOwner:Original(original.ProtocolEpoch,system:9)));
+        Assert.False(Accepted(journal,gotOwner:Original(original.ProtocolEpoch,procurement:91)));
+        Assert.False(Accepted(journal,gotPlanned:Bits(16)));
+        Assert.False(Accepted(journal,gotSecond:second with { Id=83 }));
+        Assert.False(Accepted(journal,gotSecond:second with { QuantityBits=Bits(4.5) }));
+        Assert.False(Accepted(journal,gotSecond:second with { Shipment=9 }));
+        Assert.False(Accepted(journal,gotDay:Day));
+        Assert.False(Accepted(journal,gotDoc:Doc.TrimEnd()));
+        Assert.False(Accepted(journal,gotNote:Note.TrimEnd()));
+        Assert.False(Accepted(journal,gotActor:Actor+" "));
+        Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,8.75m),planned,null,
+            Doc,Note,Actor,owner,Guid.NewGuid(),retained:a,nextOrigin:true)); // not partial
+        Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,4m),planned,null,
+            Doc,"\uFFFD",Actor,owner,Guid.NewGuid(),retained:a,nextOrigin:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,4m),planned,null,
+            Doc,Note,Actor,owner,Guid.NewGuid(),nextOrigin:true)); // missing A
+        var duplicateAudit=Journal(next,proof with { AuditId=firstProof.AuditId });
+        Assert.False(Accepted(duplicateAudit));
+        Assert.DoesNotContain(OwnedFirstReceipt.ThirdFixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(OwnedFirstReceipt.ThirdFixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
+    }
+
+    [Fact]
+    public void VersionedSecondOwnUndoConsumesExactSuffixButRedoCannotBecomeAThirdSource()
+    {
+        var original=Original(Guid.NewGuid());var planned=Bits(15);
+        var first=new OwnedFirstReceipt(Nonce,original,new(11,6.2500m),planned,Day,Doc,Note,Actor,
+            Guid.NewGuid(),Guid.NewGuid(),initialOrigin:true);
+        var firstProof=new OwnedFirstReceipt.Proof(First.Id,101,new string('A',64));
+        var firstJournal=Journal(first,firstProof);
+        var a=OwnedFirstReceipt.RetainedFirstArrival.ResolveInitialEvidence(Nonce,original,planned,First,Day,Doc,Note,Actor,firstJournal);
+        Assert.NotNull(a);
+        var owner=Guid.NewGuid();var second=Second with { QuantityBits=Bits(4) };
+        var next=new OwnedFirstReceipt(Nonce,original,new(11,4.000m),planned,DateTime.SpecifyKind(Day,DateTimeKind.Utc),
+            Doc,Note,Actor,owner,Guid.NewGuid(),retained:a,nextOrigin:true);
+        var proof=new OwnedFirstReceipt.Proof(second.Id,102,new string('B',64));
+        var undoProof=new OwnedFirstReceipt.Proof(second.Id,103,new string('C',64));
+        var redoProof=new OwnedFirstReceipt.Proof(99,104,new string('D',64));
+        var cursor=new SqlWriteFeedCursor(original.ProtocolEpoch,15,5,6);
+        SqlWriteExecutionResult Result(OwnedFirstReceipt command)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        OwnedFirstReceipt.Acknowledgement Ack(OwnedFirstReceipt command,OwnedFirstReceipt.Proof evidence)=>
+            new(command.Intent.OperationId,evidence.MovementId,true,cursor,evidence);
+        var undo=next.CreateInverse(owner,Result(next),Ack(next,proof),Guid.NewGuid());
+        var nextBytes=next.EncodeCurrentProof(proof);
+        Assert.Equal(248,nextBytes.Length);
+        Assert.True(undo.IsUndo);
+        Assert.Equal(proof,undo.VerifyGeneratedProof(nextBytes,new(next.Intent)));
+        Assert.Throws<InvalidDataException>(()=>undo.VerifyGeneratedProof(nextBytes[..152],new(next.Intent)));
+        var corrupted=nextBytes.ToArray();corrupted[^1]^=1;
+        Assert.Throws<InvalidDataException>(()=>undo.VerifyGeneratedProof(corrupted,new(next.Intent)));
+        var undoBytes=undo.EncodeCurrentProof(undoProof);
+        Assert.Equal(152,undoBytes.Length);
+        var redo=undo.CreateInverse(owner,Result(undo),Ack(undo,undoProof),Guid.NewGuid());
+        Assert.False(redo.IsUndo);
+        Assert.Equal(undoProof,redo.VerifyGeneratedProof(undoBytes,new(undo.Intent)));
+        Assert.Equal(152,redo.EncodeCurrentProof(redoProof).Length);
+        Assert.Null(OwnedFirstReceipt.RetainedArrivalPair.Resolve(Nonce,original,planned,First,Day,Doc,Note,Actor,firstJournal,
+            second with { Id=99 },Day,Doc,Note,Actor,Journal(redo,redoProof)));
+        Assert.Null(OwnedFirstReceipt.RetainedArrivalPair.Resolve(Nonce,original,planned,First,Day,Doc,Note,Actor,firstJournal,
+            second,Day,Doc,Note,Actor,Journal(undo,undoProof)));
+        Assert.Throws<InvalidOperationException>(()=>next.CreateInverse(Guid.NewGuid(),Result(next),Ack(next,proof),Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>next.CreateInverse(owner,new(SqlWriteExecutionState.Unconfirmed),Ack(next,proof),Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>next.CreateInverse(owner,Result(next),Ack(next,proof) with { MatchesCurrent=false },Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,4.000m),planned,Day,
+            Doc,Note,Actor,owner,Guid.NewGuid(),source:new(new(undo.Intent),undoProof),retained:a,nextOrigin:true));
+    }
+
     private static string Source(string name)
     {
         var path=Path.Combine("src","GmcSmeta.Core","Db",name);
