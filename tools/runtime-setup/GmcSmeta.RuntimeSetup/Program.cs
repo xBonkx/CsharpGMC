@@ -295,7 +295,7 @@ try
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "ADAPTER_ENABLED" : "ADAPTER_ALREADY_ENABLED",
                 Operation = operation, target.Database, Backup = backupPath, Scope = "DATABASE_METADATA_ONLY",
                 NativeRangesVerifiedBeforeCommit = true, RuntimeStartupVerified = false }));
-        else if (operation is "--enable-rate-transfer" or "--enable-shipment-draft-add" or "--enable-list-issue")
+        else if (operation is "--enable-rate-transfer" or "--enable-shipment-draft-add" or "--enable-list-issue" or "--enable-procurement-next-receipt")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "ADAPTER_ENABLED" : "ADAPTER_ALREADY_ENABLED",
                 Operation = operation, target.Database, Backup = backupPath, Scope = "DATABASE_METADATA_ONLY",
                 NativeRangesVerifiedBeforeCommit = true, GeneratedIdentitySlotVerifiedBeforeCommit = true,
