@@ -183,18 +183,43 @@ public sealed partial class SqlServerPeopleAccess
         return (id, rev);
     }
 
-    public (long Id, string Revision) SaveCar(PeopleCar row, string expectedRevision)
+    internal static PeopleCar NormalizeCar(PeopleCar row)
     {
         var model = PeopleRules.Clean(row.Model);
         var plate = PeopleRules.Clean(row.Plate).ToUpperInvariant();
         if (model.Length > 128 || plate.Length > 32 || (model.Length == 0 && plate.Length == 0))
             throw new ArgumentException("Укажите марку или госномер (не более 128/32 символов).");
-        row = row with { Model = model, Plate = plate, Selected = false };
+        return row with { Model = model, Plate = plate, Selected = false };
+    }
+
+    // One native insert shared by the old Add and the scoped car candidate.
+    // OUTPUT INTO preserves the generated identity with installed write guards.
+    internal static long InsertCarCore(SqlConnection conn, SqlTransaction tx, PeopleCar row)
+    {
+        using var cmd = Command(conn, tx, """
+            DECLARE @made TABLE(id bigint NOT NULL);
+            INSERT dbo.cars(model,plate,note,active,created_at,sort_order)
+            OUTPUT INSERTED.id INTO @made(id) VALUES(@model,@plate,@note,@active,SYSUTCDATETIME(),@ord);
+            IF (SELECT COUNT_BIG(*) FROM @made)<>1 THROW 51007,'Unexpected car insertion',1;
+            SET @id=(SELECT id FROM @made);
+            """, ("@model", row.Model), ("@plate", row.Plate), ("@note", row.Note),
+            ("@active", row.Active), ("@ord", row.SortOrder));
+        var id=cmd.Parameters.Add("@id",SqlDbType.BigInt);
+        id.Direction=ParameterDirection.Output;
+        cmd.ExecuteNonQuery();
+        var result=SqlInteger.RequireInt64(id.Value);
+        if(result<=0) throw new DBConcurrencyException("Exact generated car ID missing.");
+        return result;
+    }
+
+    public (long Id, string Revision) SaveCar(PeopleCar row, string expectedRevision)
+    {
+        row = NormalizeCar(row);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var key = PeopleRules.PlateKey(plate);
+        var key = PeopleRules.PlateKey(row.Plate);
         if (key.Length != 0)
         {
             using var check = Command(conn, tx, "SELECT id,plate FROM dbo.cars WITH (UPDLOCK,HOLDLOCK)");
@@ -206,12 +231,7 @@ public sealed partial class SqlServerPeopleAccess
         long id = row.Id;
         if (id == 0)
         {
-            using var cmd = Command(conn, tx, """
-                INSERT dbo.cars(model,plate,note,active,created_at,sort_order)
-                OUTPUT INSERTED.id VALUES(@model,@plate,@note,@active,SYSUTCDATETIME(),@ord)
-                """, ("@model", row.Model), ("@plate", row.Plate), ("@note", row.Note),
-                ("@active", row.Active), ("@ord", row.SortOrder));
-            id = SqlInteger.RequireInt64(cmd.ExecuteScalar());
+            id = InsertCarCore(conn, tx, row);
         }
         else
         {

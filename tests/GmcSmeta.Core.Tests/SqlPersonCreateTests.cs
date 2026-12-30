@@ -139,7 +139,7 @@ public sealed class SqlPersonCreateTests
         Assert.Contains("!IsAccess && ScopedAdmissionCurrent && _scopedBasis is { PersonCreateReady: true }",ui);
         Assert.Contains("SubmitScopedDirectoryAsync(new(null,basis.Cursor,Creation:command),basis)",ui);
         Assert.Contains("ReconcileOwnedSchema32(",ui);
-        Assert.Contains("if (pending.Creation is not null)",ui);
+        Assert.Contains("if (pending.IsCreation)",ui);
         var gate=File.ReadAllText(Path.Combine(db,"SqlCarActiveCommand.cs"));
         Assert.Contains("SqlWriteProtocolAdmission.IsFixture32Kind(createKind)",gate);
         Assert.Contains("SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(createKind) && kinds.Contains(createKind)",gate);

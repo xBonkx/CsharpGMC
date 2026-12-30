@@ -31,7 +31,7 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
     private readonly SqlWriteFeedCursor? basisCursor;
 
     internal sealed record Snapshot(SqlWriteFeedCursor Cursor,
-        IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars, bool PersonActiveReady = false, bool PersonCreateReady = false);
+        IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars, bool PersonActiveReady = false, bool PersonCreateReady = false, bool CarCreateReady = false);
 
     private SqlCarActiveCommand(string nonce, SqlWriteIntent intent, SqlWriteFeedCursor? basisCursor)
     {
@@ -96,7 +96,15 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
             try { createReady=SqlServerPeopleAccess.ReviewedPersonCreateShape(conn,tx,activeShapeProven:true); }
             catch(SqlException) when(!token.IsCancellationRequested) { } // optional proof must not revoke the read-only directory
         }
-        return new(cursor,directory.People,directory.Cars,personActiveAdmitted && shape,createReady);
+        var carKind=SqlCarCreateCommand.FixtureKind;
+        var carReady=false;
+        if(SqlWriteProtocolAdmission.IsFixture32Kind(carKind) &&
+            SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(carKind) && kinds.Contains(carKind))
+        {
+            try { carReady=SqlServerPeopleAccess.ReviewedCarCreateShape(conn,tx); }
+            catch(SqlException) when(!token.IsCancellationRequested) { } // optional proof must not revoke read-only directory
+        }
+        return new(cursor,directory.People,directory.Cars,personActiveAdmitted && shape,createReady,carReady);
     }
 
     internal static SqlCarActiveCommand Create(string nonce, Snapshot basis,

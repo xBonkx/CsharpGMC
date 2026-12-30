@@ -34,10 +34,11 @@ public partial class PeopleView
     // The creation receipt is distinct from active-toggle history.
     private sealed record PendingCarActive(SqlCarActiveCommand? Command, SqlWriteFeedCursor Cursor,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false, bool IsRedo = false,
-        SqlPersonCreateCommand? Creation = null)
+        SqlPersonCreateCommand? Creation = null, SqlCarCreateCommand? CarCreation = null)
     {
-        internal ISqlWriteAdapter Adapter => Command is not null ? Command : Creation!;
-        internal SqlWriteIntent Intent => Command?.Intent ?? Creation!.Intent;
+        internal ISqlWriteAdapter Adapter => (ISqlWriteAdapter?)Command ?? (ISqlWriteAdapter?)Creation ?? CarCreation!;
+        internal SqlWriteIntent Intent => Command?.Intent ?? Creation?.Intent ?? CarCreation!.Intent;
+        internal bool IsCreation => Creation is not null || CarCreation is not null;
     }
 
     private bool IsScoped => _scopedNonce is not null;
@@ -179,6 +180,7 @@ public partial class PeopleView
         CarActiveButton.IsEnabled = CanChangeScopedActive(false);
         PersonActiveButton.IsEnabled = CanChangeScopedActive(true);
         PersonAddButton.IsEnabled = CanCreateScopedPerson();
+        CarAddButton.IsEnabled = CanCreateScopedCar();
     }
 
     private bool CanCreateScopedPerson() =>
@@ -197,6 +199,25 @@ public partial class PeopleView
                 throw new SqlWriteDependencyException("Снимок справочника устарел.");
             var command=new SqlPersonCreateCommand(_scopedNonce!,basis,row,Guid.NewGuid(),_scopedSession);
             await SubmitScopedDirectoryAsync(new(null,basis.Cursor,Creation:command),basis);
+        });
+    }
+
+    private bool CanCreateScopedCar() =>
+        !IsAccess && ScopedAdmissionCurrent && _scopedBasis is { CarCreateReady: true } &&
+        ReferenceEquals(_scopedPeopleSource,_people) && ReferenceEquals(_scopedCarsSource,_cars) &&
+        _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending;
+
+    private Task CreateScopedCarAsync()
+    {
+        if (!CanCreateScopedCar()) return Task.CompletedTask;
+        var basis=_scopedBasis!;
+        return RunScopedOperationAsync(async () =>
+        {
+            if (PromptNewCar() is not { } row) return;
+            if (!ReferenceEquals(basis,_scopedBasis) || !ScopedAdmissionCurrent || !basis.CarCreateReady)
+                throw SqlServerPeopleAccess.CarCreateChanged();
+            var command=new SqlCarCreateCommand(_scopedNonce!,basis,row,Guid.NewGuid(),_scopedSession);
+            await SubmitScopedDirectoryAsync(new(null,basis.Cursor,CarCreation:command),basis);
         });
     }
 
@@ -390,6 +411,7 @@ public partial class PeopleView
             !ReferenceEquals(_scopedPeopleSource, _people) ||
             submitted.Command is { IsPerson:true } && !displayed.PersonActiveReady ||
             submitted.Creation is not null && (IsAccess || !displayed.PersonCreateReady) ||
+            submitted.CarCreation is not null && (IsAccess || !displayed.CarCreateReady) ||
             !cursor.IsCompletedContinuationOf(submitted.Cursor))
             throw new SqlWriteDependencyException("Снимок справочника устарел.");
         var prepared = SqlWriteExecutor.Prepare(submitted.Intent, submitted.Adapter);
@@ -473,6 +495,12 @@ public partial class PeopleView
             fresh=read.Snapshot; matches=read.Matches;
             if (matches) createdId=read.Id;
         }
+        else if(pending.CarCreation is { } carCreation)
+        {
+            var read=await carCreation.CaptureReadbackAsync(_scopedConnectionString,confirmed);
+            fresh=read.Snapshot; matches=read.Matches;
+            if(matches) createdId=read.Id;
+        }
         else
         {
             fresh=await pending.Command!.CaptureReadbackAsync(_scopedConnectionString, confirmed);
@@ -482,8 +510,8 @@ public partial class PeopleView
         if (!fresh.Cursor.IsCompletedContinuationOf(accepted.Cursor) ||
             _liveScopedCursor?.Invoke() is { } live && !fresh.Cursor.IsCompletedContinuationOf(live))
             throw new SqlWriteDependencyException("Запись подтверждена SQL; список устарел. Повторите сверку.");
-        var selectedP = createdId ?? (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
-        var selectedC = (CarsGrid.SelectedItem as PeopleCar)?.Id;
+        var selectedP = (pending.Creation is not null ? createdId : null) ?? (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
+        var selectedC = (pending.CarCreation is not null ? createdId : null) ?? (CarsGrid.SelectedItem as PeopleCar)?.Id;
         // Readback proves the full native car image; display keeps the current
         // ShowInactive filter exactly like the legacy directory Load.
         var showInactive = ShowInactive.IsChecked == true;
@@ -499,13 +527,13 @@ public partial class PeopleView
         _scopedCarsSource = _cars;
         _scopedPeopleSource = _people;
         _pendingCarActive = null;
-        if (pending.Creation is not null)
+        if (pending.IsCreation)
         {
             // Legacy Add has no inverse. Do not repurpose active Undo as
             // deletion and do not erase prior independently owned toggles.
             _scopedRedo.Clear();
             if (matches)
-                HintText.Text = "Сотрудник добавлен. Ctrl+Z / Ctrl+Y — только изменение активности.";
+                HintText.Text = pending.CarCreation is not null ? "Автомобиль добавлен. Ctrl+Z / Ctrl+Y - только изменения активности." : "Сотрудник добавлен. Ctrl+Z / Ctrl+Y — только изменение активности.";
             else
                 MessageBox.Show(OwnerWindow,
                     "Создание подтверждено SQL, но текущая запись уже отличается. Показан актуальный список; не повторяйте создание.",

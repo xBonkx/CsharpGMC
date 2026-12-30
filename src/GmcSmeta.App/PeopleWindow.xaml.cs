@@ -454,16 +454,24 @@ public partial class PeopleView : UserControl
             await ReloadMutationAsync(personId: result.Id);
         });
     }
-    private async void CarAdd_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
+    private PeopleCar? PromptNewCar()
     {
         var values = EditFields("Добавить автомобиль", new (string, string)[]
         { ("Марка / модель", ""), ("Госномер", ""), ("Примечание", "") });
-        if (values is null) return;
-        var row = new PeopleCar(0, values[0], values[1], values[2], true, 0);
-        var result = await MutateAsync(revision => _db.SaveCar(row, revision));
-        if (IsAccess) _checkedCars.Add(result.Id);
-        await ReloadMutationAsync(carId: result.Id);
-    });
+        return values is null ? null : new PeopleCar(0, values[0], values[1], values[2], true, 0);
+    }
+
+    private async void CarAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (IsScoped) { await CreateScopedCarAsync(); return; }
+        await RunAsync(async () =>
+        {
+            if (PromptNewCar() is not { } row) return;
+            var result = await MutateAsync(revision => _db.SaveCar(row, revision));
+            if (IsAccess) _checkedCars.Add(result.Id);
+            await ReloadMutationAsync(carId: result.Id);
+        });
+    }
     private (long Id, bool Active, string Name)[] SelectedEntries(bool person) =>
         person ? PeopleGrid.SelectedItems.OfType<PeoplePerson>()
             .Select(p => (p.Id, p.Active, p.Fio)).ToArray() :
