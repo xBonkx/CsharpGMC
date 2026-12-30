@@ -16,10 +16,28 @@ public sealed class ProcurementReturnGuardSourceTests
     {
         var source = Source("GmcSmeta.App/ProcurementPane.MovementFlows.cs");
         var confirm = source.IndexOf("if (kind is \"back\" or \"back_supplier\")", StringComparison.Ordinal);
-        var guard = source.IndexOf("!operation.IsCurrent() || !CurrentBuyingSelection(chosen)", confirm, StringComparison.Ordinal);
+        var call = source.IndexOf("if (!ConfirmMovementReturn(Window.GetWindow(this),kind,items,date)) return;", confirm, StringComparison.Ordinal);
+        var guard = source.IndexOf("!operation.IsCurrent() || !CurrentBuyingSelection(chosen)", call, StringComparison.Ordinal);
         var write = source.IndexOf("operation.BeginWrite()", guard, StringComparison.Ordinal);
-        Assert.True(confirm >= 0 && guard > confirm && write > guard);
-        Assert.Contains("MessageBoxResult.No", source[confirm..guard]);
+        Assert.True(confirm >= 0 && call > confirm && guard > call && write > guard);
+
+        // The extracted confirmation is still an explicit Yes, with No as the safe default.
+        var helperStart = source.IndexOf("private static bool ConfirmMovementReturn(", StringComparison.Ordinal);
+        var helperEnd = source.IndexOf("private bool CanUndoSelectedReceipt(", helperStart, StringComparison.Ordinal);
+        Assert.True(helperStart >= 0 && helperEnd > helperStart);
+        var helper = source[helperStart..helperEnd];
+        Assert.Contains("MessageBox.Show(owner,", helper);
+        Assert.Contains("MessageBoxButton.YesNo, MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes;", helper);
+
+        // The scoped return must use that same confirmation before rechecking the
+        // frozen offer and preparing/submitting the typed command.
+        var scoped = source.IndexOf("private void OpenScopedObjectReturn(", StringComparison.Ordinal);
+        var scopedCall = source.IndexOf("if(!ConfirmMovementReturn(owner,\"back\",dialog.Items,date))return;", scoped, StringComparison.Ordinal);
+        var scopedGuard = source.IndexOf("if(!Current() || !offer.MatchesScreen(nonce,basis,observed,item.PositionId))", scopedCall, StringComparison.Ordinal);
+        var scopedCreate = source.IndexOf("var command=offer.CreateCommand(", scopedGuard, StringComparison.Ordinal);
+        var scopedWrite = source.IndexOf("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command)", scopedCreate, StringComparison.Ordinal);
+        Assert.True(scoped >= 0 && scopedCall > scoped && scopedGuard > scopedCall && scopedCreate > scopedGuard && scopedWrite > scopedCreate);
+        Assert.Contains("if(!Current() || command.PositionId!=item.PositionId", source[scopedCreate..scopedWrite]);
         var ui = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
         Assert.Contains("_owner._snapshotDay == DateTime.Today", ui);
     }
