@@ -332,9 +332,9 @@ internal static partial class RuntimeExcelQuantityReviewChecks
         Console.WriteLine($"EXCEL_QTY_PICKER_SUBMIT hwnd={selected.Dialog} filename_edit_id={GetDlgCtrlID(selected.Input)} accepted=true");
         return true;
     }
-    private static bool Approve(uint thread,Window owner,string? mixedDescription)=>ApproveText(thread,owner,ConfirmTitle,text=>mixedDescription is null?
+    private static bool Approve(uint thread,Window owner,string? mixedDescription,Action? beforeYes=null)=>ApproveText(thread,owner,ConfirmTitle,text=>mixedDescription is null?
         text.Contains("Записать новые объёмы для 1 строк",StringComparison.Ordinal):
-        text.Contains("Добавить "+mixedDescription,StringComparison.Ordinal)&&text.Contains("Одновременно записать новые объёмы для 1 проверенных строк",StringComparison.Ordinal));
+        text.Contains("Добавить "+mixedDescription,StringComparison.Ordinal)&&text.Contains("Одновременно записать новые объёмы для 1 проверенных строк",StringComparison.Ordinal),beforeYes);
     private static bool ApproveText(uint thread,Window owner,string title,Func<string,bool> expected,Action? beforeYes=null)
     {
         var themed=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsLoaded&&w.IsVisible&&ReferenceEquals(w.Owner,owner)&&w.Title==title);
