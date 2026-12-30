@@ -372,19 +372,74 @@ class ClaimsMcp(unittest.TestCase):
     def test_claims_plan_changed_after_internal_snapshot_and_owner_mismatch_hold(self):
         row=self.candidate();receipt=self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,"repoSha":self.sha,"action":"acquire","candidate":row})
         self.assertEqual(receipt["status"],"ACQUIRED")
-        proposal=dict(row,id="BUG-2",writePaths=["src/Separate.cs"])
+        proposal=dict(row,id="BUG-2",domain="optimization",writePaths=["src/Separate.cs"],writeMechanisms=["separate"])
         def changed(root,index,snapshot,verify_cache):
             self.assertEqual(len(snapshot["claims"]),1)
             self.assertEqual(self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,"repoSha":self.sha,"action":"release","id":receipt["id"],"claimId":receipt["claimId"]})["status"],"RELEASED")
             return {proposal["id"]:{"ok":True,"exactSymbols":1,"knownDirectConsumerFiles":0}},{"mode":"fixture-complete"}
         with patch.object(self.protocol.plan,"evidence_for",side_effect=changed):
-            result=self.call("claims_plan",candidates=[proposal])
+            result=self.call("claims_plan",candidates=[proposal],optimization_coordination_confirmed=True)
         self.assertEqual(result["reason"],"CLAIMS_SNAPSHOT_CHANGED_DURING_PLAN")
         self.assertEqual(result["proposed"],[]);self.assertEqual(result["dispatchCount"],0);self.assertFalse(result["claimsComplete"])
         with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
-            result=self.call("claims_plan",candidates=[dict(proposal,owner="bob")])
+            result=self.call("claims_plan",candidates=[dict(proposal,owner="bob")],optimization_coordination_confirmed=True)
         self.assertEqual(result["reason"],"CLAIMS_PLAN_OWNER_MISMATCH")
         self.assertFalse(result["claimsComplete"]);self.assertEqual(result["proposed"],[])
+
+    def test_claims_plan_registered_optimization_needs_explicit_external_coordination(self):
+        independent=dict(self.candidate(),id="PERF-2.01",domain="optimization",writePaths=["src/Separate.cs"],writeMechanisms=["mine"])
+        # Even an empty registry does not prove external work is absent.
+        empty=self.call("claims_plan",candidates=[independent])
+        self.assertEqual(empty["status"],"HOLD");self.assertEqual(empty["held"][0]["reason"],"EXTERNAL_OPTIMIZATION_OWNERSHIP_UNCONFIRMED")
+        self.assertEqual(empty["optimizationCoordination"],"external-unknown")
+        self.registry.authorized["bob"]=(self.other,frozenset({"functional","optimization"}))
+        existing=dict(self.candidate("bob"),id="PERF-1.01",domain="optimization",writePaths=["src/Existing.cs"],writeMechanisms=["other"])
+        receipt=self.registry.request("bob",self.other,{"schemaVersion":1,"repository":self.protocol.REPO_ID,"repoSha":self.sha,"action":"acquire","candidate":existing})
+        self.assertEqual(receipt["status"],"ACQUIRED")
+        default=self.call("claims_plan",candidates=[independent])
+        self.assertEqual(default["held"][0]["reason"],"EXTERNAL_OPTIMIZATION_OWNERSHIP_UNCONFIRMED")
+        unproved=self.call("claims_plan",candidates=[independent],optimization_coordination_confirmed=True)
+        self.assertEqual(unproved["status"],"HOLD");self.assertEqual(unproved["proposed"],[])
+        # Actual legacy CLI path, no new private policy can be supplied through
+        # a raw source string or a fake coordinator authorization field.
+        from datetime import datetime,timezone,timedelta
+        now=datetime.now(timezone.utc);live=self.call("claims_status")
+        raw={"schemaVersion":1,"repoSha":self.sha,"source":"central-verified-snapshot",
+             "createdAt":now.isoformat(),"expiresAt":(now+timedelta(minutes=1)).isoformat(),
+             "claimsComplete":True,"claims":live["claims"],"candidates":[independent],"optimizationState":"external-active"}
+        cli=[sys.executable,"-B",str(bridge.DISPATCH/"plan.py"),"--repo",str(self.repo),"--index",str(self.index)]
+        for spoof in (False,True):
+            value=dict(raw,optimization_coordination_confirmed=True) if spoof else raw
+            process=subprocess.run(cli,input=json.dumps(value).encode(),capture_output=True,timeout=30)
+            result=json.loads(process.stdout);self.assertEqual(result["status"],"HOLD");self.assertEqual(result["proposed"],[])
+            if spoof:self.assertEqual(result["reason"],"CENTRAL_OPTIMIZATION_POLICY_REQUIRES_AUTHENTICATED_MCP")
+            else:self.assertEqual(result["held"][0]["reason"],"OPTIMIZATION_OWNED_BY_OTHER_AGENT")
+        overlap=dict(independent,id="PERF-3.01",writePaths=["src/Existing.cs"])
+        mechanism=dict(independent,id="PERF-4.01",writePaths=["src/Third.cs"],readMechanisms=["other"])
+        missing=dict(independent,id="PERF-5.01",writePaths=["src/Fourth.cs"],writeMechanisms=[])
+        # Real TLS snapshot and conflict selector; synthetic positive graph/card
+        # proof only. The actual canonical proof remains required in production.
+        def evidence(root,index,snapshot,verify_cache):
+            self.assertTrue(verify_cache);self.assertEqual(snapshot["_centralOptimizationPolicy"],"registered-exact")
+            self.assertEqual(len(snapshot["claims"]),1)
+            return {r["id"]:{"ok":True,"exactSymbols":1,"knownDirectConsumerFiles":0} for r in snapshot["candidates"]},{"mode":"fixture-complete"}
+        with patch.object(self.protocol.plan,"evidence_for",side_effect=evidence):
+            result=self.call("claims_plan",candidates=[independent,overlap,mechanism,missing],optimization_coordination_confirmed=True)
+        self.assertEqual(result["status"],"PROPOSALS_ONLY");self.assertEqual(result["dispatchCount"],0)
+        self.assertEqual([r["id"] for r in result["proposed"]],[independent["id"]])
+        self.assertEqual([r["reason"] for r in result["held"]],["FILE_SCOPE_OVERLAP","SHARED_MECHANISM_OVERLAP","OPTIMIZATION_SHARED_SCOPE_UNKNOWN"])
+        self.assertEqual(result["optimizationCoordination"],"registered-exact")
+        self.assertFalse(result["claimsComplete"]);self.assertEqual(len(self.call("claims_status")["claims"]),1)
+        # Explicit coordination is not sufficient when the authenticated snapshot
+        # is partial; no plan/evidence execution is allowed.
+        remote=self.protocol.remote
+        def omitted(url,owner,secret,request,ca=None,**kw):
+            value=remote(url,owner,secret,request,ca,**kw)
+            if request["action"]=="snapshot-page":value["claims"]=[]
+            return value
+        with patch.object(self.protocol,"remote",side_effect=omitted),patch.object(self.protocol.plan,"evidence_for",side_effect=AssertionError("no graph with incomplete claims")):
+            bad=self.call("claims_plan",candidates=[independent],optimization_coordination_confirmed=True)
+        self.assertEqual(bad["status"],"HOLD");self.assertEqual(bad["proposed"],[]);self.assertFalse(bad["claimsComplete"])
 
     def test_real_cli_status_and_private_file_acl(self):
         server=Path(__file__).with_name("server.py")

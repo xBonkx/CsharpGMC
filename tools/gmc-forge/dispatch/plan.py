@@ -154,6 +154,8 @@ def scope(root,row,claim=False):
 def snapshot_schema(root,raw,head,now):
     if not isinstance(raw,dict) or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"]!=1:
         fail("INVALID_SCOPE_SNAPSHOT_SCHEMA")
+    if set(raw)&{"optimization_coordination_confirmed","optimizationCoordinationConfirmed","_centralOptimizationPolicy","centralOptimizationPolicy","optimizationCoordination"}:
+        fail("CENTRAL_OPTIMIZATION_POLICY_REQUIRES_AUTHENTICATED_MCP")
     if raw.get("repoSha")!=head or not SHA.fullmatch(str(head)):
         fail("STALE_SCOPE_SNAPSHOT_SHA")
     if (raw.get("claimsComplete") is not True or not isinstance(raw.get("source"),str) or
@@ -316,11 +318,25 @@ def read_task_cards(repo,head,candidates):
     return result
 
 
+def optimization_hold(snapshot,row):
+    if row["domain"]!="optimization":return None
+    # This internal field is never accepted by the raw/offline snapshot schema.
+    # Only the authenticated complete-snapshot MCP path sets it, from an
+    # explicit coordinator fact; the source string is not authorization.
+    policy=snapshot.get("_centralOptimizationPolicy")
+    if policy=="external-unknown":return "EXTERNAL_OPTIMIZATION_OWNERSHIP_UNCONFIRMED"
+    if policy=="registered-exact":
+        if not (row["writeMechanisms"] or row["readMechanisms"]):return "OPTIMIZATION_SHARED_SCOPE_UNKNOWN"
+        return None  # Existing exact conflicts still run for every registered row.
+    if snapshot["optimizationState"]=="external-active":return "OPTIMIZATION_OWNED_BY_OTHER_AGENT"
+    return None
+
+
 def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore):
     if index is None:
         return {},{"mode":"unavailable"}
     candidates=[c for c in snapshot["candidates"] if c["authorization"]=="confirmed" and not c["dependencies"] and
-                not (c["domain"]=="optimization" and snapshot["optimizationState"]=="external-active") and
+                not optimization_hold(snapshot,c) and
                 not any(conflict(c,active) for active in snapshot["claims"])]
     evidence={}
     # Gate on one Git snapshot per five IDs before loading the expensive graph.
@@ -381,14 +397,14 @@ def select_batch(snapshot,evidence):
         elif row["dependencies"]:
             # No dependency is 'done' just because an ID is absent from TODO.
             reason="DECLARED_DEPENDENCY_REQUIRES_VERIFIED_CLEARANCE"
-        elif row["domain"]=="optimization" and snapshot["optimizationState"]=="external-active":
-            reason="OPTIMIZATION_OWNED_BY_OTHER_AGENT"
         else:
-            for active in snapshot["claims"]:
-                reason=conflict(row,active)
-                if reason:
-                    other=active["id"]
-                    break
+            reason=optimization_hold(snapshot,row)
+            if not reason:
+                for active in snapshot["claims"]:
+                    reason=conflict(row,active)
+                    if reason:
+                        other=active["id"]
+                        break
         if not reason:
             proof=evidence.get(id,{})
             if proof.get("ok") is not True:
@@ -416,6 +432,19 @@ def select_batch(snapshot,evidence):
 
 
 def plan_dispatch(repo,index,raw,*,verify_cache=False,now=None):
+    """Legacy/offline pure plan. Raw source/fields cannot opt into central policy."""
+    return _plan_dispatch(repo,index,raw,verify_cache=verify_cache,now=now)
+
+
+def _plan_dispatch_central(repo,index,raw,*,optimization_coordination_confirmed):
+    """Internal MCP-only path after actual authenticated complete registry verification."""
+    if type(optimization_coordination_confirmed) is not bool:
+        return {"status":"HOLD","reason":"EXTERNAL_OPTIMIZATION_OWNERSHIP_UNCONFIRMED","planOnly":True,"dispatchCount":0,"proposed":[],"held":[]}
+    policy="registered-exact" if optimization_coordination_confirmed else "external-unknown"
+    return _plan_dispatch(repo,index,raw,verify_cache=True,central_policy=policy)
+
+
+def _plan_dispatch(repo,index,raw,*,verify_cache=False,now=None,central_policy=None):
     """Pure plan. A failed freshness or scope check produces no proposals."""
     result={"planOnly":True,"dispatchCount":0,"status":"HOLD","proposed":[],"held":[],
             "agentTelemetry":"not accessed; only coordinator-supplied scope snapshot"}
@@ -428,6 +457,11 @@ def plan_dispatch(repo,index,raw,*,verify_cache=False,now=None):
         head=git(root,"rev-parse","--verify","HEAD").strip()
         checked_at=now or datetime.now(timezone.utc)
         snapshot=snapshot_schema(root,raw,head,checked_at)
+        if central_policy is not None:
+            if central_policy not in ("registered-exact","external-unknown") or verify_cache is not True:
+                fail("CENTRAL_OPTIMIZATION_POLICY_REQUIRES_AUTHENTICATED_MCP")
+            snapshot["_centralOptimizationPolicy"]=central_policy
+            result["optimizationCoordination"]=central_policy
         try:
             proofs,indexProof=evidence_for(root,index,snapshot,verify_cache)
         except (ValueError,OSError,KeyError,TypeError):

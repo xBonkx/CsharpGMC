@@ -50,6 +50,39 @@ class Fixtures(unittest.TestCase):
         snapshot=p.snapshot_schema(self.root,raw(rows,claims,**changes),HEAD,NOW)
         return p.select_batch(snapshot,proof(snapshot["candidates"]))
 
+    def test_central_optimization_policy_is_internal_and_preserves_legacy(self):
+        active=claim(1,domain="optimization",writeMechanisms=["one"])
+        independent=candidate(2,domain="optimization",writeMechanisms=["two"])
+        overlap=candidate(3,domain="optimization",readMechanisms=["one"])
+        missing=candidate(4,domain="optimization")
+        request=raw([independent,overlap,missing],[active],optimizationState="external-active",source="central-verified-snapshot")
+        legacy=p.snapshot_schema(self.root,request,HEAD,NOW)
+        self.assertIsNone(p.conflict(legacy["claims"][0],legacy["candidates"][0]))
+        proposed,held=p.select_batch(legacy,proof(legacy["candidates"]))
+        self.assertEqual(proposed,[]);self.assertEqual(held[0]["reason"],"OPTIMIZATION_OWNED_BY_OTHER_AGENT")
+        # Raw caller cannot grant central authority by a source string or a fake
+        # policy flag. Canonical field names are reserved, not ignored as opt-in.
+        for extra in ({"optimization_coordination_confirmed":True},{"_centralOptimizationPolicy":"registered-exact"},
+                      {"optimizationState":"registered-exact"}):
+            with patch.object(p,"git",side_effect=[str(self.root),HEAD]):
+                result=p.plan_dispatch(self.root,None,dict(request,**extra),now=NOW)
+            self.assertEqual(result["status"],"HOLD");self.assertEqual(result["proposed"],[])
+        # Internal policy is set only by the authenticated MCP entry point. This
+        # test uses synthetic card/graph proof while exercising actual selection.
+        live_now=datetime.now(timezone.utc)
+        request=dict(request,createdAt=(live_now-timedelta(seconds=1)).isoformat(),expiresAt=(live_now+timedelta(minutes=1)).isoformat())
+        def evidence(root,index,snapshot,verify_cache):
+            self.assertTrue(verify_cache)
+            return proof(snapshot["candidates"]),{"mode":"fixture-complete"}
+        with patch.object(p,"git",side_effect=[str(self.root),HEAD,HEAD]),patch.object(p,"evidence_for",side_effect=evidence):
+            denied=p._plan_dispatch_central(self.root,"fixture",request,optimization_coordination_confirmed=False)
+        self.assertEqual(denied["proposed"],[]);self.assertTrue(all(r["reason"]=="EXTERNAL_OPTIMIZATION_OWNERSHIP_UNCONFIRMED" for r in denied["held"]))
+        with patch.object(p,"git",side_effect=[str(self.root),HEAD,HEAD]),patch.object(p,"evidence_for",side_effect=evidence):
+            accepted=p._plan_dispatch_central(self.root,"fixture",request,optimization_coordination_confirmed=True)
+        self.assertEqual([r["id"] for r in accepted["proposed"]],[independent["id"]])
+        self.assertEqual([r["reason"] for r in accepted["held"]],["SHARED_MECHANISM_OVERLAP","OPTIMIZATION_SHARED_SCOPE_UNKNOWN"])
+        self.assertEqual(accepted["dispatchCount"],0);self.assertEqual(accepted["optimizationCoordination"],"registered-exact")
+
     def test_limit_deterministic_seven_candidates(self):
         a,b=self.choose([candidate(i) for i in reversed(range(1,8))])
         self.assertEqual(len(a),6)

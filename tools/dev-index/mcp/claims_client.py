@@ -250,9 +250,12 @@ def request(store, tool, args, check, *, result_limit):
         action = {"claims_status":"list", "claims_acquire":"acquire", "claims_release":"release", "claims_plan":"snapshot"}[tool]
         payload = {"schemaVersion": 1, "repository": protocol.REPO_ID, "repoSha": sha, "action": action}
         candidates = None
+        optimization_coordination_confirmed = False
         if action in ("acquire", "release"):
             require(args.get("confirmed") is True, "CLAIMS_EXPLICIT_CONFIRMATION_REQUIRED")
         if tool == "claims_plan":
+            optimization_coordination_confirmed=args.get("optimization_coordination_confirmed",False)
+            require(type(optimization_coordination_confirmed) is bool,"EXTERNAL_OPTIMIZATION_OWNERSHIP_UNCONFIRMED")
             candidates = args["candidates"]
             require(isinstance(candidates,list) and 1<=len(candidates)<=MAX_PLAN_CANDIDATES,
                     "CLAIMS_PLAN_CANDIDATES_BOUND")
@@ -307,7 +310,8 @@ def request(store, tool, args, check, *, result_limit):
                       "createdAt":now.isoformat(),"expiresAt":(now+timedelta(minutes=2)).isoformat(),
                       "claimsComplete":True,"claims":rows,"candidates":candidates,
                       "optimizationState":"external-active" if any(r["domain"]=="optimization" for r in rows) else "released-by-coordinator"}
-            planned=protocol.plan.plan_dispatch(root,store.index,snapshot,verify_cache=True)
+            planned=protocol.plan._plan_dispatch_central(root,store.index,snapshot,
+                        optimization_coordination_confirmed=optimization_coordination_confirmed)
             check()
             try:
                 final=protocol.verify_snapshot_header(fetch_snapshot(protocol.snapshot_request(sha),5.0),sha,owner)

@@ -175,7 +175,14 @@ ACL-private каталоге, не в Git, не на общем диске, бе
    существующему planner. Никаких частичных claims, `dispatchCount=0`, output budget
    без усечения; при изменении/потере страницы HOLD. Не подставлять compact count/digest
    вместо `claimsComplete=true`. Только отдельный `claims_acquire` и server recheck
-   дают право работать.
+   дают право работать. Для optimization default — HOLD `EXTERNAL_OPTIMIZATION_OWNERSHIP_UNCONFIRMED`,
+   включая пустой реестр: LAN не доказывает отсутствие внешних незарегистрированных
+   работ. Только после фактической сверки относящихся внешних optimizer scopes
+   (зарегистрированы, освобождены или не пересекаются) координатор передаёт
+   `optimization_coordination_confirmed=true` в **`claims_plan`**. Тогда зарегистрированные
+   scopes проверяются точными ID/file/mechanism/symbol конфликтами и graph proof;
+   отсутствующая mechanism, неполный snapshot или изменённый digest — HOLD. Это
+   явный факт координации, не новая бронь; legacy CLI/raw `source` не дают opt-in.
 3. После собственной проверенной работы: `claims_release(workspace, repo_sha, id,
    claim_id, confirmed=true)`. Только точный owner+ID+claimId. При timeout/disconnect,
    отменённом запросе или потерянном ответе **сначала claims_status** (операция могла

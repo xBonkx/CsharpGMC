@@ -84,6 +84,8 @@ def tool_spec(name):
             candidate_schema={"type":"object","properties":candidate,"required":list(candidate),"additionalProperties":False}
             if name == "claims_plan":
                 props["candidates"]={"type":"array","minItems":1,"maxItems":claims_client.MAX_PLAN_CANDIDATES,"items":candidate_schema}
+                props["optimization_coordination_confirmed"]={"type":"boolean","default":False,
+                    "description":"True only after coordinator actually verifies all relevant external optimization scopes are registered, cleared, or disjoint for these candidates. Not inferred from central list or user authorization to work. Default HOLDs optimization; this is advisory coordination, never acquire."}
                 req.append("candidates")
             else:
                 props["candidate"]=candidate_schema
