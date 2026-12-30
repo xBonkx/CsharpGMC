@@ -40,7 +40,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlAccessListIssueCommand.FixtureKind,true),
         new(SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,true),
         new(SqlServerLetters.DraftCreateCommand.FixtureKind,true),
-        new(SqlSupplierDirectoryCreateCommand.FixtureKind,true)
+        new(SqlSupplierDirectoryCreateCommand.FixtureKind,true),
+        new(SqlServerProcurement.OwnedFirstReceipt.FixtureKind,true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -74,8 +75,20 @@ internal static class SqlRuntimeOptionalAdapterStatus
     private static Entry[] ReadSnapshot(SqlConnection conn, SqlRuntimeInstallTarget target, string deployment, Guid epoch)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
-        target.RequireIdentity(conn, tx);
+        var entries=Inspect(conn,tx,target,deployment,epoch,Kinds);
+        tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
+        return entries;
+    }
 
+    // The reviewed office cutover also uses this exact native status inside
+    // its already-held transaction. This helper never owns COMMIT or activation.
+    internal static Entry[] Inspect(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch, IReadOnlyList<Capability> capabilities)
+    {
+        if(!ReferenceEquals(tx.Connection,conn) || capabilities.Count==0 ||
+            capabilities.Distinct().Count()!=capabilities.Count || capabilities.Any(kind=>!Kinds.Contains(kind)))
+            throw new ArgumentException("Expected a distinct reviewed optional capability inventory.");
+        target.RequireIdentity(conn, tx);
         var installation = SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn, tx, deployment, epoch);
         var generated = false;
         if (installation)
@@ -85,10 +98,10 @@ internal static class SqlRuntimeOptionalAdapterStatus
             generated = Equals(slot.ExecuteScalar(), 1);
         }
 
-        var entries = new Entry[Kinds.Count];
+        var entries = new Entry[capabilities.Count];
         for (var index = 0; index < entries.Length; index++)
         {
-            var capability = Kinds[index];
+            var capability = capabilities[index];
             var registered = SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind);
             int state = -1, restore = -1;
             var populatedShape = false;
@@ -98,6 +111,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             var nextReceiptShape = false;
             var letterCreateShape = false;
             var supplierDirectoryShape=false;
+            var firstReceiptShape = false;
             int dopPair = -1;
             bool dopShape = false;
             if (installation)
@@ -155,12 +169,13 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     letterCreateShape=SqlServerLetters.ReviewedDraftCreatePrerequisites(conn,tx);
                 if (state==1 && generated && capability.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind)
                     supplierDirectoryShape=SqlSupplierDirectoryCreateCommand.ReviewedShape(conn,tx);
+                if (state == 1 && generated && capability.Kind == SqlServerProcurement.OwnedFirstReceipt.FixtureKind)
+                    firstReceiptShape = SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(conn,tx);
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape, firstReceiptShape);
         }
-        tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
         return entries;
     }
 
@@ -190,7 +205,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
         int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false,
-        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false)
+        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false, bool firstReceiptShape=false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         bool dop = SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind);
@@ -237,6 +252,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind,"INCOMPATIBLE","SUPPLIER_DIRECTORY_NATIVE_KEY_OR_RANGE_NOT_VERIFIED",true),
             _ when capability.Kind == SqlAccessListIssueCommand.FixtureKind && !listIssueShape =>
                 new(capability.Kind, "INCOMPATIBLE", "LIST_ISSUE_NATIVE_RANGE_NOT_VERIFIED", true),
+            _ when capability.Kind == SqlServerProcurement.OwnedFirstReceipt.FixtureKind && !firstReceiptShape =>
+                new(capability.Kind, "INCOMPATIBLE", "FIRST_RECEIPT_NATIVE_RANGES_NOT_VERIFIED", true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
         };
     }

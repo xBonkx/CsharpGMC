@@ -9,9 +9,9 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [Fact]
     public void PreflightReportsOptionalKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create", "fixture32_supplier_directory_create" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create", "fixture32_supplier_directory_create", "fixture32_procurement_first_receipt" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true },
+        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true, true },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
@@ -23,8 +23,24 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     }
 
     [Theory]
+    [InlineData(0,true,false,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(2,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(1,false,true,"INCOMPATIBLE","GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(1,true,false,"INCOMPATIBLE","FIRST_RECEIPT_NATIVE_RANGES_NOT_VERIFIED")]
+    [InlineData(1,true,true,"READY","METADATA_ONLY")]
+    public void FirstReceiptRequiresItsOwnExplicitKindGeneratedSlotAndNativeRanges(
+        int row,bool slot,bool shape,string expectedStatus,string expectedReason)
+    {
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(k=>k.Kind=="fixture32_procurement_first_receipt");
+        var entry=SqlRuntimeOptionalAdapterStatus.Classify(capability,true,row,true,slot,firstReceiptShape:shape);
+        Assert.Equal(expectedStatus,entry.Status);
+        Assert.Equal(expectedReason,entry.Reason);
+    }
+
+    [Theory]
     [InlineData("fixture32_empty_object_to_trash", "@manifestEmptyObjectTrashKind")]
     [InlineData("fixture32_list_issue", "@manifestListIssueKind")]
+    [InlineData("fixture32_procurement_first_receipt", "@manifestFirstReceiptKind")]
     [InlineData("fixture32_person_active", "@manifestPersonActiveKind")]
     [InlineData("fixture32_kp_rate_transfer", "@manifestStandardRateTransferKind")]
     [InlineData("fixture32_catalog_rename", "@manifestCatalogRenameKind")]
@@ -76,6 +92,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_shipment_add_rows")]
     [InlineData("fixture32_list_issue")]
     [InlineData("fixture32_supplier_directory_create")]
+    [InlineData("fixture32_procurement_first_receipt")]
     public void GeneratedIdCommandsRejectGenericAdaptersAndUseExactEnabledKind(string kind)
     {
         Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(kind, new GenericAdapter(kind)));
