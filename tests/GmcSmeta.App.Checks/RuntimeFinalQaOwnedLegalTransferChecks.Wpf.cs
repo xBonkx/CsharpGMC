@@ -54,7 +54,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             (SqlEmptyDopCreateCommand.FixtureKind,proof.Dop)};
         for(int step=0;step<steps.Length;step++)
         {
-            using var f=ReadJson(Path.Combine(Root,$"typed-legal-transfer-step-{step+1}.json"));var m=f.RootElement;
+            using var f=ReadJson(SetupStep(step+1));var m=f.RootElement;
             var operation=Guid.Parse(Text(m,"Operation"));var saved=proof.Prior.Single(x=>x.Operation==operation);
             Need(Text(m,"Database")==Database&&Guid.Parse(Text(m,"DatabaseId"))==DatabaseId&&Text(m,"Deployment")==pin.Deployment&&
                 Guid.Parse(Text(m,"Epoch"))==pin.Epoch&&Guid.Parse(Text(m,"Session"))==owner&&saved.Session==owner&&

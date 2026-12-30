@@ -7,22 +7,37 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// The only accepted copy for this QA. Both phases are one-shot and leave a
+// Exactly two disjoint compile-time approved copies. Both scenarios/phases are one-shot and leave a
 // durable local attempt marker before any possible submission. Unknown
 // outcomes are never replayed. No test-fixture nonce or direct business DML.
 internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\legal-transfer-fixture-97c2806743e2",
-        Database="GmcSmetaPilot_Test_Dot_LegalTransfer_97c2806743e2",Server="WIN-03810OJ4GLM",
-        LegalNumber="S01-QA-LEGAL-TRANSFER-97C2806743E2", Day="30.12.2026",
-        MainName="S-01 QA Legal Transfer MAIN 97C2806743E2", DopName="S-01 QA Legal Transfer DOP 97C2806743E2",KpNumber="S01-QA-TRANSFER-KP-97C2806743E2";
-    private static readonly Guid DatabaseId=Guid.Parse("ed857865-1ad6-485a-aaec-ee8a1e2e02ed");
+    private const string TransferRoot=@"D:\GMC-S01-Dot-Cache-20261226\legal-transfer-fixture-97c2806743e2",
+        DateRoot=@"D:\GMC-S01-Dot-Cache-20261226\legal-date-fixture-d15ea7c531ad",
+        Server="WIN-03810OJ4GLM", Day="30.12.2026", ChangedDate="15.01.2027";
+    private static bool DateMode;
+    private static string Root=>DateMode?DateRoot:TransferRoot;
+    private static string Database=>DateMode?"GmcSmetaPilot_Test_Dot_LegalDate_d15ea7c531ad":"GmcSmetaPilot_Test_Dot_LegalTransfer_97c2806743e2";
+    private static string LegalNumber=>DateMode?"S01-QA-LEGAL-DATE-D15EA7C531AD":"S01-QA-LEGAL-TRANSFER-97C2806743E2";
+    private static string MainName=>DateMode?"S-01 QA Legal DATE MAIN D15EA7C531AD":"S-01 QA Legal Transfer MAIN 97C2806743E2";
+    private static string DopName=>DateMode?"S-01 QA Legal DATE DOP D15EA7C531AD":"S-01 QA Legal Transfer DOP 97C2806743E2";
+    private static string KpNumber=>DateMode?"S01-QA-DATE-KP-D15EA7C531AD":"S01-QA-TRANSFER-KP-97C2806743E2";
+    private static string FixtureName=>DateMode?"legal-date":"legal-transfer";
+    private static string LogPrefix=>DateMode?"LEGAL_DATE":"LEGAL_TRANSFER";
+    private static Guid DatabaseId=>DateMode?Guid.Parse("727ab93e-d9b5-4e66-87ef-b2cb0d1b242f"):Guid.Parse("ed857865-1ad6-485a-aaec-ee8a1e2e02ed");
+    private static void SelectDateFixture(string manifest)
+    {
+        Need(!DateMode&&Path.GetFullPath(manifest)==Path.Combine(DateRoot,"approved-target.json"),"only the exact new DATE fixture is admitted");
+        DateMode=true;
+    }
+    internal static int PrepareDate(string manifest){SelectDateFixture(manifest);return Prepare(manifest);}
     private const int Source=10017,Destination=10018;
     private const long Company=1;
     private const string BackupSha="77037B2893060389DDC8CAEB0C584305150EB3DEBB5D7835DB281369E6EC6EFA";
-    private static string SetupAttempt=>Path.Combine(Root,"typed-legal-transfer-setup-attempt.json");
-    private static string SetupProofPath=>Path.Combine(Root,"typed-legal-transfer-setup-proof.json");
-    private static string WpfAttempt=>Path.Combine(Root,"wpf-legal-transfer-attempt.json");
+    private static string SetupAttempt=>Path.Combine(Root,$"typed-{FixtureName}-setup-attempt.json");
+    private static string SetupProofPath=>Path.Combine(Root,$"typed-{FixtureName}-setup-proof.json");
+    private static string SetupStep(int step)=>Path.Combine(Root,$"typed-{FixtureName}-step-{step}.json");
+    private static string WpfAttempt=>Path.Combine(Root,$"wpf-{FixtureName}-attempt.json");
     private sealed record Pin(string Connection,string Deployment,Guid Epoch,int ContractVersion);
     private sealed record Digest(long Rows,string Hash);
     private sealed record Journal(Guid Operation,Guid Session,byte[] Fingerprint,int Version,byte Outcome,byte[] Receipt,byte[]? Generated);
@@ -31,7 +46,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
         long Legal,int Main,int Dop,Dictionary<string,Digest> TablesAtJ4,long AuditMaxAtJ4,Journal[] Prior,
         Dictionary<string,Digest> Foreign,Dictionary<string,string> MainFields,
         Dictionary<string,string> DopFields,Dictionary<string,string> LegalFields);
-    private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("LEGAL_TRANSFER_QA: "+why+"; inspect, never replay");}
+    private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException(LogPrefix+"_QA: "+why+"; inspect, never replay");}
     private static T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(45)).GetAwaiter().GetResult();
     private static string Env(string name)=>Environment.GetEnvironmentVariable(name)??"";
     private static JsonDocument ReadJson(string path)=>JsonDocument.Parse(File.ReadAllText(path));
@@ -66,9 +81,17 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             epoch!=Guid.Empty&&epoch==Guid.Parse(Env("GMC_COST_EPOCH")),"wrong exact installed runtime");
         var target=new SqlRuntimeInstallTarget(cs,Server,Database,DatabaseId);
         using(var sql=new SqlConnection(target.ConnectionString)){sql.Open();target.RequireIdentity(sql);}
-        var readiness=SqlRuntimeOptionalAdapterStatus.ReadOwnedLegalTransfer(target,deployment,epoch);
-        Need(readiness.Capability.Status=="READY"&&readiness.GeneratedIdentitySlotVerified&&readiness.NativeMembershipAndRangesVerified,
-            "official legal range/adapter readiness not confirmed");
+        if(DateMode)
+        {
+            var date=SqlRuntimeOptionalAdapterStatus.ReadAgreementDate(target,deployment,epoch);
+            Need(date.Capability.Status=="READY"&&date.NativeDateAndRangesVerified,"official DATE range/adapter readiness not confirmed");
+        }
+        else
+        {
+            var readiness=SqlRuntimeOptionalAdapterStatus.ReadOwnedLegalTransfer(target,deployment,epoch);
+            Need(readiness.Capability.Status=="READY"&&readiness.GeneratedIdentitySlotVerified&&readiness.NativeMembershipAndRangesVerified,
+                "official legal range/adapter readiness not confirmed");
+        }
         return new(cs,deployment,epoch,version);
     }
 
@@ -116,7 +139,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
         var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default);
         Need(kinds.Contains(SqlOwnedEmptyAgreementCreate.FixtureKind)&&kinds.Contains(SqlEmptyKpCreateCommand.FixtureKind)&&
             kinds.Contains(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind)&&kinds.Contains(SqlEmptyDopCreateCommand.FixtureKind)&&
-            kinds.Contains(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind),"required exact typed adapter absent");
+            kinds.Contains(DateMode?SqlServerWorkspace.SqlAgreementDateCommand.FixtureKind:SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind),"required exact typed adapter absent");
         var schema=new Dictionary<string,List<Column>>(StringComparer.Ordinal);
         using(var q=new SqlCommand("""
             SELECT SCHEMA_NAME(t.schema_id),t.name,c.name,COALESCE(k.key_ordinal,0)

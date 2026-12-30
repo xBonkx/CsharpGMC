@@ -33,7 +33,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             {
                 Need(step==journal.Length+1&&intent.ClientSessionId==own&&intent.ProtocolEpoch==pin.Epoch,"setup step or owner mismatch");
                 var prepared=SqlWriteExecutor.Prepare(intent,adapter);
-                Mark(Path.Combine(Root,$"typed-legal-transfer-step-{step}.json"),new{Database,DatabaseId,pin.Deployment,pin.Epoch,
+                Mark(SetupStep(step),new{Database,DatabaseId,pin.Deployment,pin.Epoch,
                     Step=step,Kind=intent.Kind,Operation=intent.OperationId,Session=own,Fingerprint=intent.RequestFingerprint});
                 var result=SqlWriteExecutor.ExecutePrepared(pin.Connection,prepared);
                 var ack=SqlWriteReceipt.RequireConfirmed(own,intent,result);
@@ -50,7 +50,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
                         "native receipt differs from own acknowledgement");
                     journal=current;tx.Commit();
                 }
-                Console.WriteLine($"LEGAL_TRANSFER_SETUP J{step} kind={intent.Kind} operation={intent.OperationId:D} exact_receipt=true");
+                Console.WriteLine($"{LogPrefix}_SETUP J{step} kind={intent.Kind} operation={intent.OperationId:D} exact_receipt=true");
                 return result;
             }
 
@@ -120,7 +120,7 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             Need(dopBasis.Folder.Members.Count==1&&dopBasis.Folder.Members[0].Id==main&&dopBasis.LegalMembers.SequenceEqual(new long[]{main})&&
                 dopBasis.Card.Target.Id==legal&&dopBasis.Card.Company.Id==Company,"first DS parent/legal members differ");
             var firstDop=new SqlEmptyDopCreateCommand(pin.Deployment,dopBasis,
-                new SqlServerWorkspace.NewContractData("dop","S01-QA-TRANSFER-DOP-67DF41AB899C",Day,DopName,Company,main),Guid.NewGuid(),own);
+                new SqlServerWorkspace.NewContractData("dop",DateMode?"S01-QA-DATE-DOP-D15EA7C531AD":"S01-QA-TRANSFER-DOP-67DF41AB899C",Day,DopName,Company,main),Guid.NewGuid(),own);
             var dopResult=Submit(4,firstDop,firstDop.Intent);
             var dopPublished=Await(firstDop.ReadConfirmedAsync(pin.Connection,own,dopResult));var dop=checked((int)dopPublished.Id);
             Need(!dopPublished.Superseded&&dop>0&&dop!=main&&SqlWriteGeneratedIds.Decode(journal.Single(j=>j.Operation==firstDop.Intent.OperationId).Generated!,
@@ -136,14 +136,24 @@ internal static partial class RuntimeFinalQaOwnedLegalTransferChecks
             RequireSetupAudit(pin,baseline.AuditMax,legal,main,dop);
             // Capture the exact clean transfer basis using the production
             // guarded route before permitting the separate actual WPF phase.
-            var transfer=Await(SqlServerWorkspace.CaptureOwnedTransferAsync(pin.Connection,pin.Deployment,main,Source,Destination,j4.Cursor));
-            Need(transfer.SourceLegalId==legal&&transfer.Documents.Select(x=>x.Id).SequenceEqual(new long[]{main,dop}),"clean legal transfer basis unavailable");
-            var foreign=ReadGraph(pin,null,[main,dop],j4.AuditMax);
+            if(DateMode)
+            {
+                var card=Await(SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(pin.Connection,pin.Deployment,Source,legal,displayed:j4.Cursor));
+                var date=Await(SqlServerWorkspace.PrepareAgreementDateEditorAsync(pin.Connection,pin.Deployment,Source,card,j4.Cursor));
+                Need(date is not null&&date.Basis.AgreementId==legal&&date.Basis.MainId==main&&date.Basis.DopId==dop&&
+                    date.Basis.Date==SqlServerAgreements.Date(Day),"clean native legal DATE basis unavailable");
+            }
+            else
+            {
+                var transfer=Await(SqlServerWorkspace.CaptureOwnedTransferAsync(pin.Connection,pin.Deployment,main,Source,Destination,j4.Cursor));
+                Need(transfer.SourceLegalId==legal&&transfer.Documents.Select(x=>x.Id).SequenceEqual(new long[]{main,dop}),"clean legal transfer basis unavailable");
+            }
+            var foreign=ReadGraph(pin,DateMode?legal:null,[main,dop],j4.AuditMax);
             Need(!File.Exists(rev.ReportPath),"forbidden global meta.rev");
             Mark(SetupProofPath,new SetupProof(DatabaseId,pin.Deployment,pin.Epoch,pin.ContractVersion,legal,main,dop,
                 j4.Tables,j4.AuditMax,journal,foreign.Tables,ReadFields(pin,"contracts",main),
                 ReadFields(pin,"contracts",dop),ReadFields(pin,"agreements",legal)));
-            Console.WriteLine($"LEGAL_TRANSFER_SETUP_PASS J4 source={Source} legal={legal} main={main} dop={dop} destination={Destination} no_wpf=true original_39_tables_exact=true meta_independent_postflight_required=true typed_receipts=4");
+            Console.WriteLine($"{LogPrefix}_SETUP_PASS J4 source={Source} legal={legal} main={main} dop={dop} destination={Destination} no_wpf=true original_39_tables_exact=true meta_independent_postflight_required=true typed_receipts=4");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
