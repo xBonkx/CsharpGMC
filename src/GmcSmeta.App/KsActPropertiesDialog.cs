@@ -215,6 +215,8 @@ internal static class KsActPropertiesDialog
                     dsNo?.Text.Trim() ?? details.DsNo,
                     dsDate?.Text.Trim() ?? details.DsDate,
                     dsExtra?.Text.Trim() ?? details.DsExtra);
+                // Keep the modal open for the same draft-header refusal as both native writers.
+                _ = SqlServerActs.NormalizeDraft(edit);
                 if (picker.IsEnabled && picker.SelectedItem is GroupChoice selected && origin is not null &&
                     scope is not null && act is not null)
                 {
@@ -231,7 +233,7 @@ internal static class KsActPropertiesDialog
                 }
                 dialog.DialogResult = true;
             }
-            catch (Exception ex) when (ex is FormatException or InvalidOperationException)
+            catch (Exception ex) when (ex is FormatException or InvalidOperationException or ArgumentException)
             {
                 MessageBox.Show(dialog, ex.Message, "Свойства КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
             }

@@ -37,6 +37,7 @@ internal static class KsActGridOpeningChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
+            CheckActPropertiesModalValidation();
             CheckScopedExtraDeleteReentry(sheet);
             foreach (var mode in new[] { "accept", "cursor", "cancel", "newSource" })
             {
@@ -109,6 +110,128 @@ internal static class KsActGridOpeningChecks
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         Console.WriteLine("КС-2: checked 2601 canonical rows, first viewport +4, selection, cursor and cancellation (no SQL).");
+    }
+
+    private static void CheckActPropertiesModalValidation()
+    {
+        static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+        {
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+                if (child is T match) yield return match;
+                foreach (var nested in Descendants<T>(child)) yield return nested;
+            }
+        }
+
+        var day = new DateTime(2026, 1, 7);
+        var details = new SqlServerActs.ActDetails(10, 2, "original", day, day.AddDays(-1), day,
+            false, false, 17.01m, 2.45m, 3.12m, true, "sum", "DS-1", "07.01.2026", "extra");
+        var content = new StackPanel();
+        var owner = new Window { Title = "Detached KS properties validation", Width = 320, Height = 220,
+            Content = content, ShowInTaskbar = false };
+        try
+        {
+            owner.Show();
+            foreach (var (number, expected, adjust) in new (string, string?, bool)[]
+                { (new string('x', 33), null, false), (new string('x', 32), new string('x', 32), true), ("  ", details.Number, false) })
+            {
+                var expectedDates = adjust ? KsDraftDates.Normalize("07.01.2026", "09.01.2026", "10.01.2026") :
+                    KsDraftDates.Normalize("07.01.2026", "06.01.2026", "07.01.2026");
+                Exception? failure = null;
+                bool warned = false, interacted = false;
+                string phase = "opening properties";
+                Window? modal = null;
+                var warningTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+                warningTimer.Tick += (_, _) =>
+                {
+                    var warning = Application.Current.Windows.OfType<Window>().SingleOrDefault(w => w.IsVisible &&
+                        ReferenceEquals(w.Owner, modal));
+                    if (warning is null) return;
+                    try
+                    {
+                        if (warned || warning.Title != modal!.Title ||
+                            !Descendants<TextBlock>(warning).Any(t => t.Text.Contains("32", StringComparison.Ordinal)))
+                            throw new Exception("Properties validation returned an unexpected owned warning.");
+                        warned = true;
+                        Descendants<Button>(warning).Single(b => b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    catch (Exception ex) { failure = ex; warning.Close(); }
+                };
+                var drive = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+                drive.Tick += (_, _) =>
+                {
+                    modal = Application.Current.Windows.OfType<Window>().SingleOrDefault(w => w.IsVisible &&
+                        ReferenceEquals(w.Owner, owner) && w.Title == "Свойства КС-2");
+                    if (modal is null) return;
+                    drive.Stop();
+                    try
+                    {
+                        modal.UpdateLayout();
+                        TextBox Input(string caption) => Descendants<TextBox>(modal).Single(t =>
+                            System.Windows.Automation.AutomationProperties.GetName(t) == caption);
+                        var input = Input("Номер КС-2");
+                        if (input.Text != details.Number) throw new Exception("Initial number was not presented.");
+                        input.Text = number;
+                        if (adjust)
+                        {
+                            Input("Период с").Text = "09.01.2026";
+                            Input("Период по").Text = "10.01.2026";
+                        }
+                        if (input.Text != number) throw new Exception("Visible number did not retain the entered value.");
+                        phase = "saving properties";
+                        interacted = true;
+                        warningTimer.Start();
+                        try
+                        {
+                            Descendants<Button>(modal).Single(b => Equals(b.Content, "Сохранить"))
+                                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                        finally { warningTimer.Stop(); }
+                        if (failure is not null) throw failure;
+                        if (expected is null)
+                        {
+                            if (!warned || !modal.IsVisible || modal.DialogResult == true || input.Text != number)
+                                throw new Exception("Overlength number closed the real properties form or lost user input.");
+                            phase = "cancel after warning";
+                            var cancel = Descendants<Button>(modal).Single(b => b.IsCancel);
+                            var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(cancel);
+                            var invoke = peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                                as System.Windows.Automation.Provider.IInvokeProvider;
+                            (invoke ?? throw new Exception("Actual properties Cancel cannot be invoked.")).Invoke();
+                        }
+                        else if (warned || modal.IsVisible || modal.DialogResult != true)
+                            throw new Exception("Valid number failed to close the real properties form.");
+                    }
+                    catch (Exception ex) { failure = ex; if (modal.IsVisible) modal.DialogResult = false; }
+                };
+                using var watchdog = new System.Threading.Timer(_ =>
+                {
+                    Console.Error.WriteLine("Detached KS properties modal timed out at " + phase + "; no external prompt touched.");
+                    Environment.Exit(1);
+                }, null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+                drive.Start();
+                (SqlServerActs.ActDraftEdit Edit, string Message)? result;
+                try { result = KsActPropertiesDialog.Show(content, details, false); }
+                finally { drive.Stop(); warningTimer.Stop(); }
+                if (failure is not null) throw new InvalidOperationException("Actual KS properties modal failed.", failure);
+                if (!interacted) throw new Exception("The actual modal was never exercised.");
+                if (expected is null)
+                {
+                    if (result is not null || !warned) throw new Exception("Refused number published a result after Cancel.");
+                }
+                else
+                {
+                    var exact = new SqlServerActs.ActDraftEdit(expected, expectedDates.Date, expectedDates.From,
+                        expectedDates.To, details.Smr, details.Transport, details.Pnr, details.SmrBySystem,
+                        details.DsNo, details.DsDate, details.DsExtra);
+                    if (result is not { } accepted || accepted.Edit != exact || accepted.Message != expectedDates.Message)
+                        throw new Exception("Accepted properties draft, blank fallback or original date adjustment changed.");
+                }
+            }
+            Console.WriteLine("PASS actual KS-2 properties: 33 refused in modal, Cancel null, 32/blank exact, date adjustment preserved (no SQL).");
+        }
+        finally { owner.Close(); }
     }
 
     private static void CheckSectionLabelFormatting(SqlServerActs.ActSheetData sheet)

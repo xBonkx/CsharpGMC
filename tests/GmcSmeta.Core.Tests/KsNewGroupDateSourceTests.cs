@@ -23,6 +23,26 @@ public sealed class KsNewGroupDateSourceTests
     }
 
     [Fact]
+    public void ActPropertiesValidatesItsExactDraftBeforeTransferAndModalAcceptance()
+    {
+        var source = AppResourceSource.ReadSource("KsActPropertiesDialog.cs");
+        var save = source[source.IndexOf("ok.Click +=", StringComparison.Ordinal)..
+            source.IndexOf("internal static GroupChoice? NewGroup(", StringComparison.Ordinal)];
+        var dates = save.IndexOf("KsDraftDates.Normalize(dt.Text, fr.Text, to.Text)", StringComparison.Ordinal);
+        var draft = save.IndexOf("edit = new SqlServerActs.ActDraftEdit(", dates, StringComparison.Ordinal);
+        var validate = save.IndexOf("_ = SqlServerActs.NormalizeDraft(edit);", draft, StringComparison.Ordinal);
+        var transfer = save.IndexOf("scope.ExplicitGroups.PlanDraftTransfer", validate, StringComparison.Ordinal);
+        var accept = save.IndexOf("dialog.DialogResult = true;", transfer, StringComparison.Ordinal);
+        var catchArgument = save.IndexOf("or ArgumentException)", accept, StringComparison.Ordinal);
+        Assert.True(dates >= 0 && draft > dates && validate > draft && transfer > validate &&
+            accept > transfer && catchArgument > accept);
+        Assert.Contains("num.Text.Trim().Length == 0 ? details.Number : num.Text.Trim()", save[draft..validate]);
+        Assert.Contains("message = adjustment;", save[dates..draft]);
+        Assert.Contains("MessageBoxButton.OK, MessageBoxImage.Warning", save[catchArgument..]);
+        Assert.Contains("return dialog.ShowDialog() == true && edit is not null ? (edit, message) : null;", save);
+    }
+
+    [Fact]
     public void NewGroupAcceptsOnlyTheVisibleDateThroughTheExistingKsParser()
     {
         var source = AppResourceSource.ReadSource("KsActPropertiesDialog.cs");
