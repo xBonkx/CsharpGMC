@@ -383,7 +383,10 @@ internal static class GridSelectionScope
         var wanted = selected.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
         if (primary is not null) wanted.Add(primary);
         if (current is not null) wanted.Add(current);
-        var missing = MissingCurrentRows(grid, wanted);
+        // This set belongs solely to the restore; preserve the small fast
+        // path, then consume it rather than allocate a second reference set.
+        var missing = wanted.Count <= 32 && wanted.All(row => IsCurrentRow(grid, row)) ? null :
+            GridRowSequence.RemovePresentReferences(grid.Items.Cast<object>(), wanted);
         if (!fence.IsCurrent) return false;
         if (primary is not null && missing?.Contains(primary) != true &&
             !ReferenceEquals(grid.SelectedItem, primary))

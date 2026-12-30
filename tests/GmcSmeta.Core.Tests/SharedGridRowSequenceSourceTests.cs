@@ -35,6 +35,28 @@ public sealed class SharedGridRowSequenceSourceTests
     }
 
     [Fact]
+    public void ResolvedFullRowRestoreConsumesOnlyItsOwnReferenceSet()
+    {
+        var sequence = AppResourceSource.ReadSource("GridRowSequence.cs");
+        Assert.Contains("return RemovePresentReferences(current, new HashSet<object>(wanted, ReferenceEqualityComparer.Instance));", sequence);
+        var owned = sequence.Split("internal static HashSet<object>? RemovePresentReferences(")[1]
+            .Split("internal static bool ContainsIndexedReference")[0];
+        Assert.Contains("if (missing.Count == 0) return null;", owned);
+        Assert.Contains("if (missing.Remove(row) && missing.Count == 0) return null;", owned);
+        Assert.DoesNotContain("new HashSet", owned);
+        var scope = AppResourceSource.ReadSource("GridSelectionScope.cs");
+        var restore = scope.Split("internal static bool RestoreResolvedRows<T>(")[1]
+            .Split("internal static bool RestoreCell(")[0];
+        Assert.Contains("selected.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance)", restore);
+        Assert.Contains("wanted.Count <= 32 && wanted.All(row => IsCurrentRow(grid, row)) ? null :", restore);
+        var consume = restore.IndexOf("GridRowSequence.RemovePresentReferences(grid.Items.Cast<object>(), wanted);", StringComparison.Ordinal);
+        var ownership = restore.IndexOf("if (!fence.IsCurrent) return false;", consume, StringComparison.Ordinal);
+        var select = restore.IndexOf("grid.SelectedItem = primary;", StringComparison.Ordinal);
+        Assert.True(consume >= 0 && ownership > consume && select > ownership);
+        Assert.DoesNotContain("MissingCurrentRows(grid, wanted)", restore);
+    }
+
+    [Fact]
     public void FullEstimateFallbackRejectsLiveEditorBeforeAnyRebind()
     {
         var source = AppResourceSource.ReadSource("EstimateGridRowUpdates.cs");

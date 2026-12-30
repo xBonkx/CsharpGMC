@@ -25,6 +25,16 @@ internal static class GridSelectionScopeChecks
             "Only the exact missing instance may remain in the subset.");
         Require(GridRowSequence.MissingReferences(PrefixOnly(), Array.Empty<object>()) is null,
             "An empty subset must not enumerate the live source.");
+        var owned = new HashSet<object>(ReferenceEqualityComparer.Instance) { a, equalForeign };
+        Require(ReferenceEquals(GridRowSequence.RemovePresentReferences(new object[] { a, b, c }, owned), owned) &&
+            owned.Count == 1 && owned.Contains(equalForeign) && !owned.Contains(b),
+            "Owned reference lookup must consume only its own set and reject equal foreign instances.");
+        owned = new(ReferenceEqualityComparer.Instance) { a, b };
+        Require(GridRowSequence.RemovePresentReferences(PrefixOnly(), owned) is null && owned.Count == 0,
+            "Owned reference lookup must stop at the exact requested subset.");
+        var borrowed = new HashSet<object>(ReferenceEqualityComparer.Instance) { a, b };
+        Require(GridRowSequence.MissingReferences(PrefixOnly(), borrowed) is null && borrowed.Count == 2,
+            "Ordinary reference lookup must never consume a caller-owned subset.");
         var grid = new DataGrid
         {
             AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false,
@@ -266,6 +276,19 @@ internal static class GridSelectionScopeChecks
         Require(!GridSelectionScope.SelectSingleRow(grid, b) &&
             ReferenceEquals(grid.ItemsSource, replacementDuringRetarget) && ReferenceEquals(grid.SelectedItem, c),
             "A grid rebound during row retargeting must keep its own selection.");
+        // A large mounted FullRow restore consumes only its local reference
+        // set; never select a foreign value-equal row or lose its exact anchor.
+        var largeLiveRows = Enumerable.Range(0, 40).Select(i => new Row("large " + i)).ToArray();
+        var foreign = new Row(largeLiveRows[0].Name);
+        var requestedRows = largeLiveRows.Take(34).Append(foreign).ToArray();
+        grid.ItemsSource = largeLiveRows;
+        grid.UpdateLayout();
+        grid.UnselectAll();
+        Require(GridSelectionScope.RestoreResolvedRows(grid, requestedRows, largeLiveRows[0], largeLiveRows[1], first, () => true) &&
+            ReferenceEquals(grid.SelectedItem, largeLiveRows[0]) && ReferenceEquals(grid.CurrentCell.Item, largeLiveRows[1]) &&
+            ReferenceEquals(grid.CurrentCell.Column, first) && grid.SelectedItems.Count == 34 &&
+            grid.SelectedItems.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(largeLiveRows.Take(34)),
+            "Large resolved-row restore must preserve only exact live rows and its keyboard anchor.");
         // Captured WPF cells include the old source index. Reordering the same
         // collection must not select the new occupant of that index.
         grid.SelectionUnit = DataGridSelectionUnit.Cell;

@@ -28,7 +28,14 @@ internal static class GridRowSequence
         IReadOnlyCollection<object> wanted)
     {
         if (wanted.Count == 0) return null;
-        var missing = new HashSet<object>(wanted, ReferenceEqualityComparer.Instance);
+        return RemovePresentReferences(current, new HashSet<object>(wanted, ReferenceEqualityComparer.Instance));
+    }
+
+    // Only a caller that owns a disposable reference-equality set may give
+    // it here. It contains precisely the unresolved instances on return.
+    internal static HashSet<object>? RemovePresentReferences(IEnumerable<object> current, HashSet<object> missing)
+    {
+        if (missing.Count == 0) return null;
         foreach (var row in current)
             if (missing.Remove(row) && missing.Count == 0) return null;
         return missing;
