@@ -401,18 +401,38 @@ internal static partial class RuntimePhysicalInputChecks
                     artifact.Parameters.AddWithValue("@session",session);
                     var stored=artifact.ExecuteScalar();var payload=step.Result.Receipt!.GeneratedIdentity;
                     acknowledged=payload is null?stored is DBNull:stored is byte[] bytes&&bytes.SequenceEqual(payload);
+                    // The native identity adapter's authenticated generated proof
+                    // describes catalog links, not arbitrary fields of catalog rows.
+                    var catalogDelta=acknowledged&&sample.Slot.Field is ("name" or "unit")&&
+                        step.Command.Adapter is SqlEstimateIdentityCommand text&&payload is not null
+                        ?text.DecodeProof(payload,new SqlWriteGeneratedIds.RequestIdentity(intent)):null;
                     if(anchorBefore is not null&&anchorAfter is not null&&sample.Slot.Id==ChaosAnchorB)
                     {
-                        if(acknowledged&&sample.Slot.Field is ("name" or "unit")&&
-                            step.Command.Adapter is SqlEstimateIdentityCommand text&&payload is not null)
+                        if(catalogDelta is {} delta)
                         {
-                            var delta=text.DecodeProof(payload,new SqlWriteGeneratedIds.RequestIdentity(intent));
                             sample.ChaosAnchorCatalogExact=delta.Keys.SequenceEqual([ChaosAnchorB])&&
                                 delta[ChaosAnchorB].Before==Convert.ToInt64(anchorBefore[(ChaosAnchorB,"catalog_item_id")],CultureInfo.InvariantCulture)&&
                                 delta[ChaosAnchorB].After is >0&&
                                 delta[ChaosAnchorB].After==Convert.ToInt64(anchorAfter[(ChaosAnchorB,"catalog_item_id")],CultureInfo.InvariantCulture);
                         }
                         acknowledged&=sample.ChaosAnchorCatalogExact;
+                    }
+                    if(acknowledged)
+                    {
+                        // This detached evidence binds the actual accepted slot to
+                        // its already verified native journal row. No SQL or scalar
+                        // text is printed; the independent postflight can compare
+                        // the immutable receipt and generated artifact by digest.
+                        var receipt=step.Result.Receipt!;
+                        var receiptSha=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(SqlWriteReceiptCodec.Encode(receipt)));
+                        var generatedSha=payload is null?"NULL":Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
+                        // A decoded catalog link is not permission to change an
+                        // existing catalog row or a whole formula JSON document.
+                        var targets=string.Join(",",receipt.Changes.Select(c=>FormattableString.Invariant($"{c.Target.Entity}:{c.Target.Id}:{c.Target.Field}")));
+                        string CatalogId(long? id)=>id?.ToString(CultureInfo.InvariantCulture)??"NULL";
+                        var catalogs=catalogDelta is null?"UNKNOWN":string.Join(",",catalogDelta.OrderBy(p=>p.Key).Select(p=>
+                            FormattableString.Invariant($"{p.Key}:{CatalogId(p.Value.Before)}:{CatalogId(p.Value.After)}")));
+                        Console.WriteLine(FormattableString.Invariant($"CHAOS_RECEIPT_BINDING {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} operation={intent.OperationId:N} session={session:N} request_sha256={intent.RequestFingerprint} receipt_sha256={receiptSha} generated_sha256={generatedSha} targets={targets} catalog_delta={catalogs}"));
                     }
                 }
             }

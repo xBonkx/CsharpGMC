@@ -1,0 +1,545 @@
+"""Strict bounded PHYSICAL_* runner evidence; no trace join, launch or SQL."""
+from __future__ import annotations
+
+from collections import Counter
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import uuid
+
+from trace_report import MAX_ROWS, NAME, SHA, InvalidTrace, number, require, shape, stats
+
+TABS = ("Estimate", "Materials", "Summary")
+BUDGET = 50
+BASE_FIELDS = Counter({"qty":10, "price":10, "purchase_price":10, "name":3, "unit":3})
+NOTES = {"Estimate":"note", "Materials":"cost_note"}
+HEX64 = re.compile(r"[0-9a-f]{64}")
+PROOF_KEYS = {"schema","sourceCommit","fixtureGuid","documentId","processId","appHostSha256",
+              "assemblySha256","logSha256","exitCode","evidenceKind"}
+MARKERS = {
+    "PHYSICAL_STRICT_SCOPE", "PHYSICAL_TAB", "PHYSICAL_PLAN", "PHYSICAL_INPUT",
+    "PHYSICAL_SETTLE", "PHYSICAL_SQL", "PHYSICAL_STRICT_LATENCY",
+    "PHYSICAL_STRICT_COVERAGE", "PHYSICAL_STRICT_FINISH", "PHYSICAL_TIMEOUT",
+}
+CHAOS_MARKERS = {"CHAOS_CAMPAIGN","CHAOS_ORDER","CHAOS_PLAN","CHAOS_RECEIPTS","CHAOS_TERMINAL",
+                 "PHYSICAL_RESULT","CHAOS_TOTALS","CHAOS_FINISH","CHAOS_RECEIPT_BINDING","CHAOS_RECEIPT",
+                 "FORGE_PHYSICAL_CAMPAIGN_IDENTITY"}
+RECEIPT_TARGET_ENTITY={"Object","Contract","System","Position","Act","ActLine","Procurement","Supplier",
+                       "CatalogItem","Agreement","Attachment","Trash","Tag","Car","Shipment","Company","Person"}
+RECEIPT_HASH=re.compile(r"[0-9A-Fa-f]{64}")
+GUID_N=re.compile(r"[0-9a-f]{32}")
+KV = re.compile(r"(?:^| )([A-Za-z][A-Za-z0-9_]*)=")
+
+
+def fields(text):
+    # Exact machine marker fields. Free text is never emitted in the report.
+    hits = list(KV.finditer(text))
+    require(hits and hits[0].start() == 0, "MALFORMED_PHYSICAL_MARKER")
+    out = {}
+    for i, match in enumerate(hits):
+        key = match[1]
+        require(key not in out, "DUPLICATE_MARKER_FIELD")
+        out[key] = text[match.end():hits[i+1].start() if i+1 < len(hits) else len(text)]
+    return out
+
+
+def get(d, key):
+    require(key in d, "MISSING_MARKER_FIELD")
+    return d[key]
+
+
+def count(d, key, lower=0):
+    return number(get(d,key), lower)
+
+
+def truth(d, key):
+    value = get(d,key)
+    require(value in ("True","False","true","false"), "INVALID_MARKER_BOOLEAN")
+    return value.lower() == "true"
+
+
+def ms(d, key, allow_nan=False):
+    value = get(d,key)
+    if allow_nan and value == "NaN":
+        return None
+    require(re.fullmatch(r"[0-9]{1,12}(?:[.,][0-9]{1,3})?", value) is not None, "INVALID_MARKER_DURATION")
+    return float(value.replace(",", "."))
+
+
+def ratio(d, key, denominator):
+    match = re.fullmatch(r"([0-9]{1,3})/([0-9]{1,3})", get(d,key))
+    require(match and int(match[2]) == denominator and int(match[1]) <= denominator, "INVALID_MARKER_RATIO")
+    return int(match[1])
+
+
+def labels(d,key):
+    value = get(d,key)
+    if value == "-":
+        return set()
+    parts = value.split("|")
+    require(len(parts) <= 64 and len(set(parts)) == len(parts)
+            and all(NAME.fullmatch(p) for p in parts), "INVALID_FIELD_COVERAGE")
+    return set(parts)
+
+
+def strict_json(pairs):
+    out = {}
+    for k,v in pairs:
+        require(k not in out,"DUPLICATE_IDENTITY_FIELD")
+        out[k]=v
+    return out
+
+
+def identity_evidence(path, log_path, digest, document, sha, exit_code, campaign=None, require_campaign=False):
+    if path is None:
+        return False, "NO_EXPLICIT_REVIEWED_IDENTITY_EVIDENCE"
+    p = Path(path).resolve(strict=True)
+    require(p != log_path, "IDENTITY_EVIDENCE_NOT_SEPARATE")
+    original = shape(p)
+    require(original[0] <= 16384, "IDENTITY_EVIDENCE_TOO_LARGE")
+    with p.open("rb") as stream:
+        raw = stream.read(16385)
+    require(len(raw) <= 16384 and shape(p)==original, "IDENTITY_EVIDENCE_CHANGED")
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=strict_json)
+    require(isinstance(data,dict) and set(data)==PROOF_KEYS, "INVALID_IDENTITY_EVIDENCE")
+    require(data["schema"]=="gmc-physical-input-evidence-v1"
+            and data["evidenceKind"]=="reviewed-run-manifest", "INVALID_IDENTITY_EVIDENCE")
+    require(type(data["documentId"]) is int and data["documentId"] > 0
+            and type(data["processId"]) is int and 0 < data["processId"] <= 2**32-1
+            and type(data["exitCode"]) is int, "INVALID_IDENTITY_EVIDENCE")
+    for k in ("appHostSha256","assemblySha256","logSha256"):
+        require(isinstance(data[k],str) and HEX64.fullmatch(data[k]), "INVALID_IDENTITY_EVIDENCE")
+    require(isinstance(data["fixtureGuid"],str)
+            and str(uuid.UUID(data["fixtureGuid"])) == data["fixtureGuid"]
+            and uuid.UUID(data["fixtureGuid"]).int != 0, "INVALID_IDENTITY_EVIDENCE")
+    require(data["sourceCommit"]==sha and data["documentId"]==document
+            and data["logSha256"]==digest and exit_code is not None
+            and data["exitCode"]==exit_code, "IDENTITY_EVIDENCE_MISMATCH")
+    if require_campaign or campaign is not None:
+        require(campaign is not None,"CAMPAIGN_IDENTITY_MARKER_MISSING")
+        require(get(campaign,"database_guid")==uuid.UUID(data["fixtureGuid"]).hex
+                and count(campaign,"document",1)==document
+                and count(campaign,"pid",1)==data["processId"]
+                and get(campaign,"trace_sha")==sha and count(campaign,"seed")==27001,
+                "CAMPAIGN_IDENTITY_MARKER_MISMATCH")
+    # This validates a supplied assertion and artifact bytes, NOT a signature,
+    # actual apphost/PID/fixture verification or approval of the assertion.
+    return True, ("EXPLICIT_ASSERTION_AND_CAMPAIGN_MARKER_MATCHED" if campaign is not None
+                  else "EXPLICIT_ASSERTION_MATCHED_LOG_SHA_DOCUMENT_EXIT_AND_SOURCE_SHA")
+
+
+def parse_log(path, chaos_mode=False):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "output"))
+    from compact_output import _encoding, _physical_lines
+    initial = shape(path)
+    scope, finish = None, None
+    tabs, current = {}, None
+    timeout = False
+    last_stage = -1
+    order=None; totals=[]; campaign=None
+    with path.open("rb") as raw:
+        digest = hashlib.file_digest(raw,"sha256").hexdigest()
+        raw.seek(0)
+        encoding = _encoding(raw)
+        stream = io.TextIOWrapper(raw,encoding=encoding,errors="strict",newline=None)
+        try:
+            for n,(line,damaged) in enumerate(_physical_lines(stream),1):
+                require(n<=MAX_ROWS,"PHYSICAL_LOG_ROW_LIMIT")
+                require(line is not None and not damaged and line.endswith("\n"),"TRUNCATED_OR_OVERSIZED_PHYSICAL_LINE")
+                name,_,rest=line.rstrip("\r\n").partition(" ")
+                if name not in MARKERS and not (chaos_mode and name in CHAOS_MARKERS):
+                    continue
+                require(finish is None,"MARKER_AFTER_STRICT_FINISH")
+                if name=="FORGE_PHYSICAL_CAMPAIGN_IDENTITY":
+                    require(chaos_mode and campaign is None and scope is None and not tabs,
+                            "DUPLICATE_OR_LATE_CAMPAIGN_IDENTITY")
+                    campaign=fields(rest)
+                    require(set(campaign)=={"database_guid","document","pid","trace_sha","session","seed"},
+                            "INVALID_CAMPAIGN_IDENTITY_FIELDS")
+                    continue
+                if name in ("PHYSICAL_STRICT_SCOPE","CHAOS_CAMPAIGN"):
+                    require((name=="CHAOS_CAMPAIGN")==chaos_mode,"PHYSICAL_MODE_MISMATCH")
+                    require(scope is None and not tabs,"DUPLICATE_OR_LATE_STRICT_SCOPE")
+                    scope=fields(rest)
+                    continue
+                if name in ("PHYSICAL_STRICT_FINISH","CHAOS_FINISH"):
+                    require((name=="CHAOS_FINISH")==chaos_mode,"PHYSICAL_MODE_MISMATCH")
+                    require(scope is not None,"STRICT_SCOPE_REQUIRED")
+                    finish=fields(rest)
+                    continue
+                if chaos_mode and name=="CHAOS_ORDER":
+                    require(scope is not None and order is None and not tabs,"DUPLICATE_OR_LATE_CHAOS_ORDER")
+                    order=rest.split("|")
+                    require(len(order)==3 and set(order)==set(TABS),"INVALID_CHAOS_ORDER")
+                    continue
+                if chaos_mode and name=="CHAOS_TOTALS":
+                    require(current is not None and current not in {x[0] for x in totals},"DUPLICATE_OR_UNBOUND_TOTALS_VISIT")
+                    totals.append((current,fields(rest)))
+                    continue
+                if name=="PHYSICAL_TIMEOUT":
+                    # Failure text may contain arbitrary text. No raw fields retained.
+                    timeout=True
+                    continue
+                # A non-strict log still contains PHYSICAL_INPUT; do not infer
+                # the strict scenario without PHYSICAL_STRICT_SCOPE.
+                require(scope is not None,"STRICT_SCOPE_REQUIRED")
+                tab,_,body=rest.partition(" ")
+                require(tab in TABS,"UNSUPPORTED_PHYSICAL_TAB")
+                if name=="PHYSICAL_TAB":
+                    require(tab not in tabs,"DUPLICATE_PHYSICAL_TAB")
+                    require(current is None or last_stage>= (5 if chaos_mode else 7),"INCOMPLETE_OR_INTERLEAVED_PHYSICAL_TAB")
+                    if chaos_mode:
+                        require(order is not None and tab==order[len(tabs)],"CHAOS_TAB_ORDER_MISMATCH")
+                    current=tab
+                    last_stage=0
+                    tabs[tab]={"tab":fields(body),"input":{},"sql":{},"bindings":{},"receiptSlots":{}}
+                    continue
+                require(tab==current,"INTERLEAVED_PHYSICAL_TAB")
+                if name=="CHAOS_PLAN":
+                    require(chaos_mode and last_stage==0 and "chaosPlan" not in tabs[tab],"DUPLICATE_OR_LATE_CHAOS_PLAN")
+                    plan={}
+                    for item in body.split("|"):
+                        parts=item.split(":")
+                        require(len(parts)==3 and NAME.fullmatch(parts[2]),"INVALID_CHAOS_PLAN")
+                        i, row=number(parts[0],1),number(parts[1])
+                        require(i<=39 and i not in plan,"DUPLICATE_OR_OUT_OF_RANGE_INPUT")
+                        plan[i]=(row,parts[2])
+                    tabs[tab]["chaosPlan"]=plan
+                    continue
+                stage={"PHYSICAL_PLAN":1,"PHYSICAL_INPUT":2,"PHYSICAL_SETTLE":3,
+                       "PHYSICAL_SQL":4,"CHAOS_RECEIPTS":4,"CHAOS_TERMINAL":4,
+                       "CHAOS_RECEIPT_BINDING":4,"CHAOS_RECEIPT":4,
+                       "PHYSICAL_RESULT":5,"PHYSICAL_STRICT_LATENCY":6,"PHYSICAL_STRICT_COVERAGE":7}[name]
+                # Strict latency can follow an early failed settle; report
+                # absence, not inferred measurements, for the missing stages.
+                require(stage>=last_stage,"OUT_OF_ORDER_PHYSICAL_MARKER")
+                last_stage=stage
+                key={"PHYSICAL_PLAN":"plan","PHYSICAL_INPUT":"input","PHYSICAL_SETTLE":"settle",
+                     "PHYSICAL_SQL":"sql","PHYSICAL_STRICT_LATENCY":"latency",
+                     "PHYSICAL_STRICT_COVERAGE":"coverage","CHAOS_RECEIPTS":"receipts",
+                     "CHAOS_TERMINAL":"chaosTerminal","PHYSICAL_RESULT":"result",
+                     "CHAOS_RECEIPT_BINDING":"bindings","CHAOS_RECEIPT":"receiptSlots"}[name]
+                if key=="input":
+                    body=body.split(" reason=",1)[0]  # redact free text even if it looks like fields
+                d=fields(body)
+                if key in ("input","sql","bindings","receiptSlots"):
+                    idx=count(d,"index",1)
+                    require(idx<=39 and idx not in tabs[tab][key],"DUPLICATE_OR_OUT_OF_RANGE_INPUT")
+                    tabs[tab][key][idx]=d
+                else:
+                    require(key not in tabs[tab],"DUPLICATE_PHYSICAL_MARKER")
+                    tabs[tab][key]=d
+        finally:
+            stream.detach()
+        raw.seek(0)
+        require(hashlib.file_digest(raw,"sha256").hexdigest()==digest,"PHYSICAL_LOG_CHANGED")
+    require(shape(path)==initial,"PHYSICAL_LOG_CHANGED")
+    return scope, tabs, finish, timeout, digest, totals, campaign
+
+
+def tab_report(tab,d,document,chaos_mode=False):
+    issues=Counter()
+    failure=False
+    def issue(condition, code, *, failed=False):
+        nonlocal failure
+        if not condition:
+            issues[code]+=1
+            failure |= failed
+    issue(count(d["tab"],"document",1)==document,"DOCUMENT_MISMATCH")
+    ms(d["tab"],"ready_ms"); count(d["tab"],"rows")
+    p=d.get("plan")
+    if p is None:
+        return {"issues":{"PLAN_MISSING":1},"observedScopedResult":"UNKNOWN"}
+    columns=labels(p,"columns")
+    expected=BASE_FIELDS.copy()
+    note=NOTES.get(tab)
+    if note in columns:
+        expected[note]=3
+    total=sum(expected.values())
+    planned_next=total-1
+    issue(count(p,"numeric")==30 and count(p,"text")==total-30,"PLAN_QUOTA_MISMATCH")
+    issue(not any(truth(p,k) for k in ("financial_roots","same_root","repeat_field")),"UNSUPPORTED_PLAN_VARIANT")
+    issue(count(p,"unique_roots")==total and count(p,"actual_candidates")>=total,"PLAN_ROOT_COUNT_MISMATCH")
+    rows=d["input"]; sql=d["sql"]
+    keys=set(range(1,total+1))
+    issue(set(rows)==keys,"INPUT_INDEX_SET_MISMATCH")
+    committed_keys={i for i,r in rows.items() if truth(r,"committed")}
+    issue(set(sql)==(committed_keys if chaos_mode else keys),"SQL_INDEX_SET_MISMATCH")
+    if chaos_mode:
+        issue(set(d.get("chaosPlan",{}))==keys,"CHAOS_PLAN_INDEX_SET_MISMATCH")
+    roots=set(); observed_fields=Counter(); enter=[]; next_times=[]; raw_candidates=[]
+    text_next=scroll_next=0; raw_text_next=raw_scroll_next=0
+    explicit_count=sum("previous_enter_index" in r for r in rows.values())
+    explicit_complete=bool(rows) and explicit_count==len(rows)
+    if not explicit_complete:
+        issue(False,"PREVIOUS_ENTER_INDEX_EVIDENCE_MISSING")
+    complete=0; ready=committed=attempted=immediate=verified=0
+    prev_ready=False; prev_enter=None
+    for i in sorted(rows):
+        r=rows[i]
+        row=count(r,"row")
+        field=get(r,"field")
+        numeric=truth(r,"numeric")
+        if chaos_mode:
+            issue(d.get("chaosPlan",{}).get(i)==(row,field),"CHAOS_PLAN_INPUT_MISMATCH")
+        issue(row>0 and row not in roots,"NON_UNIQUE_OR_MISSING_ROOT")
+        roots.add(row); observed_fields[field]+=1
+        issue(field in expected and numeric==(field in ("qty","price","purchase_price")),"UNEXPECTED_FIELD_TYPE")
+        a=truth(r,"attempted"); b=truth(r,"editor_ready"); c=truth(r,"committed"); e=truth(r,"immediate")
+        ca=truth(r,"commit_attempted")
+        event_count=count(r,"commit_events")
+        ready+=b; committed+=c; attempted+=a; immediate+=e
+        issue(not c or (ca and event_count==1 and a and b),"COMMIT_EVENT_CONTRADICTION")
+        v=False
+        if i in sql:
+            x=sql[i]
+            exact=count(x,"row")==row and get(x,"field")==field and count(x,"terminal_input_index",1)==i
+            issue(exact,"SQL_TERMINAL_BINDING_MISMATCH")
+            v=exact and truth(x,"verified")
+        verified+=v
+        good=a and b and ca and c and e and event_count==1 and v
+        complete+=good
+        issue(good,"INPUT_OR_NATIVE_VERIFICATION_FAILED",failed=True)
+        et=ms(r,"enter_ms",allow_nan=True); nt=ms(r,"next_ms",allow_nan=True)
+        scroll=ms(r,"scroll_ms",allow_nan=True)
+        previous=r.get("previous_enter_index","UNKNOWN")
+        previous=None if previous=="UNKNOWN" else number(previous,1)
+        issue(previous is None or previous<i,"INVALID_PREVIOUS_ENTER_INDEX")
+        if ca and et is not None:
+            enter.append(et)
+        else:
+            issue(False,"ENTER_SAMPLE_MISSING")
+        if i==1:
+            issue(nt is None and previous is None,"FIRST_NEXT_NOT_ABSENT")
+        else:
+            # Old logs omit PreviousEnterIndex. Preserve candidates separately
+            # without promoting them to proven adjacency. New logs carry the
+            # exact source endpoint: never infer it from input order or UTC.
+            prev=rows.get(i-1)
+            if prev is not None and prev_ready and b and nt is not None:
+                issue(prev_enter is not None and nt>=prev_enter,"NEXT_BEFORE_PRIOR_ENTER_RETURN")
+                raw_candidates.append(nt); raw_text_next+=not numeric; raw_scroll_next+=scroll is not None and scroll>0
+                if previous==i-1:
+                    next_times.append(nt); text_next+=not numeric; scroll_next+=scroll is not None and scroll>0
+                else:
+                    issue(False,"ADJACENT_PREVIOUS_ENTER_INDEX_UNPROVED")
+            else:
+                issue(False,"ADJACENT_NEXT_SAMPLE_MISSING")
+        prev_ready=ca and c and b; prev_enter=et
+    issue(observed_fields==expected,"FIELD_QUOTA_MISMATCH")
+    settle=d.get("settle")
+    if settle is not None:
+        ms(settle,"ms")
+        issue(count(settle,"committed")==committed,"SETTLE_COUNT_MISMATCH")
+        issue(not truth(settle,"unsafe"),"UNSAFE_SETTLE",failed=True)
+    else:
+        issue(False,"SETTLE_MISSING")
+    en=stats(enter); ne=stats(next_times); candidate_stats=stats(raw_candidates)
+    issue(len(enter)==total and len(next_times)==planned_next,"LATENCY_SAMPLE_COUNT_MISMATCH")
+    if not chaos_mode:
+        # A long raw legacy candidate is not an exact adjacent latency claim.
+        issue(all(v<=BUDGET for v in enter+next_times),"BUDGET_EXCEEDED",failed=True)
+    l=d.get("latency")
+    strict_match=False
+    if l is None and not chaos_mode:
+        issue(False,"STRICT_LATENCY_MISSING")
+    elif l is not None:
+        # Atomic source aggregate is authoritative at the 50.0 rounding
+        # boundary: displayed values are one-decimal measurements.
+        aggregate_next=ne if explicit_complete else candidate_stats
+        aggregate_text=text_next if explicit_complete else raw_text_next
+        aggregate_scroll=scroll_next if explicit_complete else raw_scroll_next
+        strict_match=(count(l,"planned")==total and count(l,"complete")==complete
+            and count(l,"blocked")==len(rows)-ready and count(l,"not_attempted")==len(rows)-attempted
+            and count(l,"not_committed")==len(rows)-committed and count(l,"not_immediate")==len(rows)-immediate
+            and count(l,"not_verified")==len(rows)-verified
+            and ratio(l,"enter_n",total)==len(enter) and count(l,"missing_enter")==total-len(enter)
+            and ratio(l,"next_n",planned_next)==aggregate_next["n"]
+            and count(l,"next_attempt_n")==planned_next and count(l,"next_failed_attempt_n")==0
+            and count(l,"missing_next")==planned_next-aggregate_next["n"]
+            and count(l,"text_next_n")==aggregate_text and count(l,"scroll_next_n")==aggregate_scroll
+            and truth(l,"includes_text_scroll") and ms(l,"budget_ms")==BUDGET
+            and ms(l,"enter_p95_ms",True)==en["p95_ms"] and ms(l,"enter_max_ms",True)==en["max_ms"]
+            and ms(l,"next_p95_ms",True)==aggregate_next["p95_ms"] and ms(l,"next_max_ms",True)==aggregate_next["max_ms"])
+        # If any partial rows occurred, their aggregate might deliberately
+        # exclude a non-adjacent attempt. Never claim our incomplete sample
+        # equals the source's full measurement.
+        if not chaos_mode:
+            issue(strict_match,"STRICT_LATENCY_COUNTER_OR_STATS_MISMATCH")
+            issue(truth(l,"settled") and truth(l,"pass"),"STRICT_LATENCY_FAILED",failed=True)
+    cv=d.get("coverage")
+    if cv is None and not chaos_mode:
+        issue(False,"STRICT_COVERAGE_MISSING")
+    elif cv is not None and not chaos_mode:
+        issue(labels(cv,"planned_fields")==set(expected) and labels(cv,"verified_fields")==set(expected),
+              "STRICT_COVERAGE_FIELD_MISMATCH")
+        issue(get(cv,"scope")=="visible_single_root_cells" and truth(cv,"conditional_non_root_unverified"),
+              "UNSUPPORTED_COVERAGE_SCOPE")
+        issue(truth(cv,"visible_complete") and get(cv,"uncovered_visible")=="-",
+              "VISIBLE_COVERAGE_FAILED",failed=True)
+        # Hidden candidate names may be private. Do not copy them.
+        get(cv,"hidden_candidates_unverified")
+    if chaos_mode:
+        result=d.get("result")
+        receipts=d.get("receipts")
+        terminal=d.get("chaosTerminal")
+        if result is None or receipts is None or terminal is None:
+            issue(False,"CHAOS_TERMINAL_EVIDENCE_MISSING")
+        else:
+            issue(count(result,"planned")==total and count(result,"attempted")==attempted
+                  and count(result,"editor_ready")==ready and count(result,"committed")==committed
+                  and count(result,"verified")==verified and not truth(result,"financial_roots"),
+                  "CHAOS_RESULT_COUNT_MISMATCH")
+            issue(truth(result,"pass") and truth(result,"settled"),"CHAOS_RESULT_FAILED",failed=True)
+            issue(count(receipts,"committed")==committed and count(receipts,"journal_delta")==committed
+                  and count(receipts,"matched")==committed and truth(receipts,"exact"),"CHAOS_RECEIPTS_FAILED",failed=True)
+            issue(count(terminal,"admitted")==committed and count(terminal,"verified")==verified
+                  and truth(terminal,"denied_field_unchanged") and truth(terminal,"receipt_delta_exact"),
+                  "CHAOS_TERMINAL_FAILED",failed=True)
+    return {"observedScopedResult":"FAIL" if failure else "UNKNOWN" if issues else "PASS",
+            "expectedInputs":total,"inputRows":len(rows),"nativeReadbackRows":len(sql),
+            "completeInputs":complete,"plannedNextSamples":planned_next,
+            "enterLatency":en,"adjacentNextEditorLatency":dict(ne,status=(
+                "OBSERVED_ONLY" if explicit_complete and len(next_times)==planned_next else "UNKNOWN"),
+                method="EXPLICIT_PREVIOUS_ENTER_INDEX" if explicit_complete else "LEGACY_OR_INCOMPLETE_ENDPOINT_UNKNOWN"),
+            "rawNextCandidateLatency":dict(candidate_stats,method="NOT_PROOF_OF_ADJACENCY"),
+            "strictAggregateMatches":strict_match,"issues":dict(issues)}
+
+
+def receipt_bindings(tabs,campaign):
+    """Validate marker shape/cross-slot identity only, not native proof or trace SQL counts."""
+    ops=set(); sessions=set(); expected=observed=catalog_count=0
+    instrumentation=any(d["bindings"] or any("previous_enter_index" in r for r in d["input"].values()) for d in tabs.values())
+    exact=True
+    for d in tabs.values():
+        committed={i for i,r in d["input"].items() if truth(r,"committed")}
+        expected+=len(committed)
+        observed+=len(d["bindings"])
+        if not instrumentation:
+            continue
+        exact &= set(d["bindings"])==committed and set(d["receiptSlots"])==committed
+        for i,b in d["bindings"].items():
+            r=d["input"].get(i)
+            old=d["receiptSlots"].get(i)
+            required={"index","row","field","operation","session","request_sha256","receipt_sha256","generated_sha256","targets"}
+            require(set(b) in (required,required|{"catalog_delta"}),
+                    "INVALID_RECEIPT_BINDING_FIELDS")
+            row=count(b,"row",1); field=get(b,"field")
+            require(NAME.fullmatch(field),"INVALID_RECEIPT_BINDING_FIELD")
+            op=get(b,"operation"); session=get(b,"session")
+            require(GUID_N.fullmatch(op) and int(op,16)>0 and GUID_N.fullmatch(session) and int(session,16)>0,
+                    "INVALID_RECEIPT_BINDING_GUID")
+            require(op not in ops,"DUPLICATE_RECEIPT_OPERATION")
+            ops.add(op); sessions.add(session)
+            require(RECEIPT_HASH.fullmatch(get(b,"request_sha256")) and RECEIPT_HASH.fullmatch(get(b,"receipt_sha256")),
+                    "INVALID_RECEIPT_BINDING_HASH")
+            artifact=get(b,"generated_sha256")
+            require(artifact=="NULL" or RECEIPT_HASH.fullmatch(artifact),"INVALID_GENERATED_BINDING_HASH")
+            targets=set()
+            pieces=get(b,"targets").split(",")
+            require(1<=len(pieces)<=256,"RECEIPT_TARGET_LIMIT")
+            for piece in pieces:
+                parts=piece.split(":")
+                require(len(parts)==3 and parts[0] in RECEIPT_TARGET_ENTITY
+                        and re.fullmatch(r"[a-z][a-z0-9_]{0,63}",parts[2]),"INVALID_RECEIPT_TARGET")
+                target=(parts[0],number(parts[1],1),parts[2])
+                require(target not in targets,"DUPLICATE_RECEIPT_TARGET")
+                targets.add(target)
+            catalog=b.get("catalog_delta","UNKNOWN")
+            if catalog!="UNKNOWN":
+                deltas=catalog.split(",")
+                require(1<=len(deltas)<=256 and artifact!="NULL" and field in ("name","unit"),
+                        "INVALID_CATALOG_DELTA_BINDING")
+                previous=0
+                for delta in deltas:
+                    parts=delta.split(":")
+                    require(len(parts)==3,"INVALID_CATALOG_DELTA_BINDING")
+                    pos=number(parts[0],1)
+                    require(pos>previous,"UNSORTED_OR_DUPLICATE_CATALOG_DELTA")
+                    previous=pos
+                    for catalog_id in parts[1:]:
+                        if catalog_id!="NULL":
+                            number(catalog_id,1)
+                catalog_count+=1
+            exact &= ("Position",row,field) in targets and i in committed and r is not None and old is not None
+            if r is not None and old is not None:
+                exact &= (count(r,"row")==count(old,"row")==row and get(r,"field")==get(old,"field")==field
+                          and truth(old,"exact"))
+    exact &= expected>0 and observed==expected and len(ops)==expected and len(sessions)==1
+    if instrumentation:
+        exact &= campaign is not None and sessions=={get(campaign,"session")}
+    return {"status":"LOG_BINDINGS_COMPLETE" if instrumentation and exact else "UNKNOWN",
+            "bindingInstrumentationPresent":instrumentation,"expectedCommittedSlots":expected,
+            "bindingMarkers":observed,"distinctOperations":len(ops),"distinctSessions":len(sessions),
+            "catalogDeltaShapeMarkers":catalog_count,
+            "nativeReceiptProof":"EXTERNAL_INDEPENDENT_POSTFLIGHT_REQUIRED",
+            "traceSqlCorrelation":"UNKNOWN"}
+
+
+def summarize_physical(log, expected_sha, exit_code=None, proof=None, mode="strict"):
+    base={"status":"UNKNOWN","observedScopedResult":"UNKNOWN",
+          "identityEvidenceMatched":False,"fullAcceptance":False,
+          "traceCorrelation":{"status":"UNKNOWN","reason":"NO_PHYSICAL_MARKER_TO_TRACE_OPERATION_LINK"},
+          "paintLatency":{"status":"UNKNOWN","reason":"EDITOR_READY_IS_NOT_PAINT"},
+          "peerLatency":{"status":"UNKNOWN","reason":"NO_SHARED_CROSS_SESSION_OPERATION_ID"},
+          "sqlRequestsPerOperation":{"status":"UNKNOWN","reason":"NATIVE_READBACK_IS_NOT_SQL_REQUEST_COUNT"}}
+    try:
+        require(isinstance(expected_sha,str) and SHA.fullmatch(expected_sha),"EXPECTED_SHA_REQUIRED")
+        require(mode in ("strict","chaos-27001"),"UNSUPPORTED_PHYSICAL_MODE")
+        chaos_mode=mode=="chaos-27001"
+        base.update({"mode":mode,"strictRequirementApplied":not chaos_mode})
+        path=Path(log).resolve(strict=True)
+        scope,tabs,finish,timed_out,digest,totals,campaign=parse_log(path,chaos_mode)
+        require(scope is not None,"STRICT_SCOPE_REQUIRED")
+        document=count(scope,"document",1)
+        if chaos_mode:
+            require(count(scope,"seed")==27001 and truth(scope,"no_retry") and truth(scope,"routed")
+                    and not truth(scope,"visible_only"),"UNSUPPORTED_CHAOS_SCOPE")
+            positions=None  # generic CHAOS_CAMPAIGN does not emit a native count
+        else:
+            positions=count(scope,"positions")
+            require(count(scope,"minimum")==2500 and get(scope,"expected_tabs")=="Estimate|Materials|Summary"
+                    and get(scope,"route")=="routed_WPF" and truth(scope,"native_SQL"),"UNSUPPORTED_STRICT_SCOPE")
+        reports={tab:tab_report(tab,tabs[tab],document,chaos_mode) for tab in TABS if tab in tabs}
+        complete=all(t in reports and reports[t]["observedScopedResult"]=="PASS" for t in TABS)
+        if chaos_mode:
+            bindings=receipt_bindings(tabs,campaign)
+            base["receiptBindingEvidence"]=bindings
+            if bindings["bindingInstrumentationPresent"]:
+                complete &= bindings["status"]=="LOG_BINDINGS_COMPLETE"
+        failure=timed_out or (positions is not None and positions<2500) or (exit_code is not None and exit_code!=0) or any(
+            x["observedScopedResult"]=="FAIL" for x in reports.values())
+        terminal=False
+        if finish is not None:
+            if chaos_mode:
+                terminal=(count(finish,"seed")==27001 and ratio(finish,"edit_tabs",3)==3
+                          and count(finish,"totals_read_only_visits")==len(totals)==3 and truth(finish,"pass")
+                          and get(finish,"scope")=="planned_visible_root_fields" and truth(finish,"totals_input_not_covered")
+                          and truth(finish,"no_replay") and all(truth(t,"ready") and truth(t,"read_only_visit")
+                          and truth(t,"display_exact") and truth(t,"same_checkpoint") and truth(t,"no_own_write") for _,t in totals))
+            else:
+                terminal=truth(finish,"all_tabs_reported") and truth(finish,"scoped_pass") and not truth(finish,"full_acceptance")
+            failure |= not terminal
+        # A non-zero exit/explicit failure is reportable as observed evidence;
+        # success needs exact 3 tabs, every row+SQL readback and terminal exit.
+        observed="FAIL" if failure else "PASS" if complete and terminal and exit_code==0 else "UNKNOWN"
+        base.update({"observedScopedResult":observed,"nativePositionCount":positions,
+                     "tabs":reports,"expectedInputs":sum(x.get("expectedInputs",0) for x in reports.values()),
+                     "completeInputs":sum(x.get("completeInputs",0) for x in reports.values()),
+                     "plannedNextSamples":sum(x.get("plannedNextSamples",0) for x in reports.values()),
+                     "observedAdjacentNextSamples":sum(x.get("adjacentNextEditorLatency",{}).get("n",0) for x in reports.values()),
+                     "terminalMarkerMatched":terminal})
+        matched, why=identity_evidence(proof,path,digest,document,expected_sha,exit_code,campaign,
+                                       chaos_mode and bindings["bindingInstrumentationPresent"])
+        base.update({"identityEvidenceMatched":matched,"identityEvidenceReason":why,
+                     "status":"FAIL" if matched and observed=="FAIL" else "OBSERVED_ONLY" if matched and observed=="PASS" else "UNKNOWN",
+                     "scope":("Generic chaos diagnostic only; no strict 2500-row/50ms credit; supplied identity assertion is not independently authenticated."
+                              if chaos_mode else "Strict routed WPF log only; supplied identity assertion is not independently authenticated; no full acceptance.")})
+    except InvalidTrace as exc:
+        base["reason"]=str(exc)
+    except (OSError,ValueError,TypeError,UnicodeError,OverflowError):
+        base["reason"]="UNREADABLE_OR_INVALID_PHYSICAL_EVIDENCE"
+    return base

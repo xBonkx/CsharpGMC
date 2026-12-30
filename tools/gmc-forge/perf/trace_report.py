@@ -202,18 +202,39 @@ class Parser(argparse.ArgumentParser):
 
 def main(argv=None):
     cli = Parser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("--trace", action="append", required=True, help="exact existing CSV part, repeat for rotation")
+    cli.add_argument("--trace", action="append", help="exact existing CSV part, repeat for rotation")
     cli.add_argument("--expected-sha", required=True)
     cli.add_argument("--log", help="optional observed runner log")
+    cli.add_argument("--physical-log", help="explicit strict physical-input runner log")
+    cli.add_argument("--physical-proof", help="optional separate reviewed run identity assertion")
+    cli.add_argument("--physical-mode", choices=("strict","chaos-27001"), default="strict")
     cli.add_argument("--exit-code", type=int, help="optional explicit observed runner exit code")
     try:
         args = cli.parse_args(argv)
-        require(args.log is not None or args.exit_code is None, "EXIT_CODE_WITHOUT_LOG")
-        result = summarize(args.trace, args.expected_sha)
+        require(args.trace or args.physical_log, "TRACE_OR_PHYSICAL_LOG_REQUIRED")
+        require(args.log is not None or args.physical_log is not None or args.exit_code is None, "EXIT_CODE_WITHOUT_LOG")
+        require(args.physical_log is not None or args.physical_proof is None, "PHYSICAL_PROOF_WITHOUT_LOG")
+        require(args.physical_log is not None or args.physical_mode=="strict", "PHYSICAL_MODE_WITHOUT_LOG")
+        require(args.log is None or args.physical_log is None, "AMBIGUOUS_RUN_EXIT_CODE")
+        require(SHA.fullmatch(args.expected_sha), "EXPECTED_SHA_REQUIRED")
+        result = summarize(args.trace, args.expected_sha) if args.trace else {
+            "status":"UNKNOWN", "sourceCommit":args.expected_sha, "traceStatus":"NOT_REQUESTED",
+            "nextIndependentEditorLatency":{"status":"UNKNOWN","reason":"NO_TRACE_REQUESTED"},
+            "peerLatency":{"status":"UNKNOWN","reason":"NO_TRACE_REQUESTED"},
+            "paintLatency":{"status":"UNKNOWN","reason":"NO_TRACE_REQUESTED"},
+            "sqlRequestsPerOperation":{"status":"UNKNOWN","reason":"NO_TRACE_REQUESTED"},
+        }
         if args.log is not None:
             result["observedRun"] = observed_log(args.log, args.exit_code)
+        if args.physical_log is not None:
+            from physical_input import summarize_physical
+            result["physicalInput"] = summarize_physical(args.physical_log,args.expected_sha,args.exit_code,args.physical_proof,args.physical_mode)
+            if not args.trace:
+                result["status"]=result["physicalInput"]["status"]
         print(json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False))
-        return 2 if result["status"] == "PARTIAL" or result.get("observedRun", {}).get("status") == "FAIL" else 0
+        return 2 if (result["status"] in ("PARTIAL","UNKNOWN","FAIL")
+                     or result.get("observedRun", {}).get("status") == "FAIL"
+                     or args.physical_log and result["physicalInput"]["status"] != "OBSERVED_ONLY") else 0
     except InvalidTrace as exc:
         print(json.dumps({"status": "UNKNOWN", "reason": str(exc)}))
         return 2

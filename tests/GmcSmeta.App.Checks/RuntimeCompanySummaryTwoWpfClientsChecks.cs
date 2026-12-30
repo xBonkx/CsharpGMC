@@ -24,8 +24,10 @@ internal sealed class RuntimeCompanySummaryTwoWpfClientsChecks
         sellRoot=sameRoot?A:B;
         panel=(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child;
         Grid=(DataGrid)panel.FindName("SummaryGrid");
-        opened=native;marks=chosen.ToHashSet(StringComparer.Ordinal);
-        Need(opened.Rows.Count==616&&marks.Contains("nowcost")&&marks.Contains("nowsell"),"exact company Summary opening");
+        // The caller proved the missing-only view is off. Selected menu kinds
+        // remain required, but do not paint missing sibling units in a preview.
+        opened=native;marks=SummaryMoneyDisplay.ActiveMarkKinds(false,chosen);
+        Need(opened.Rows.Count==616&&chosen.Contains("nowcost")&&chosen.Contains("nowsell"),"exact company Summary opening");
         foreach(var id in new[]{A,B})
         {
             var row=Row(id);

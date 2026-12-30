@@ -4,6 +4,7 @@
   gmc test --log tests.log -- python -c "print('...')"
   gmc perf --log perf.log -- <explicit executable and arguments>
   gmc perf --trace PART.csv --expected-sha SHA [--trace NEXT.csv] [--log LOG --exit-code 0]
+  gmc perf --physical-log LOG --expected-sha SHA --physical-mode chaos-27001 --exit-code 0 [--physical-proof JSON]
   gmc audit --log audit.log
   gmc audit --docs --repo ROOT [--limit N]
   gmc audit --arch --repo ROOT --index CACHE --base FULL_LOCAL_SHA [--verify-cache] [--limit N]
@@ -114,7 +115,7 @@ def _output(command: str, args: Sequence[str]) -> int:
         if mode=="--docs" and opt.scenarios:
             delegated.append("--scenarios")
         return _launch(ARCH_AUDIT_CLI if mode == "--arch" else DOC_AUDIT_CLI, delegated)
-    if command == "perf" and any(arg.split("=", 1)[0] in {"--trace", "--expected-sha"} for arg in options):
+    if command == "perf" and any(arg.split("=", 1)[0] in {"--trace", "--expected-sha", "--physical-log", "--physical-proof", "--physical-mode"} for arg in options):
         if "--" in args:
             print("FORGE UNKNOWN reason=TRACE_MODE_DISALLOWS_EXECUTION", file=sys.stderr)
             return 2

@@ -354,6 +354,12 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 if(visibleOnly)RequireVisibleChaosFixture(connection,nonce,document,State);
                 ClaimChaos(document,runSeed);
+                // The exact native target and mounted session were already admitted;
+                // this marker joins the actual process to its externally pinned trace.
+                var fixtureId=Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var fixtureGuid)&&fixtureGuid!=Guid.Empty?fixtureGuid.ToString("N"):"UNKNOWN";
+                var traceSha=Environment.GetEnvironmentVariable("GMC_SMETA_TEST_DIAGNOSTICS_SHA");
+                if(traceSha is not {Length:40} || !traceSha.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f'))traceSha="UNKNOWN";
+                Console.WriteLine(FormattableString.Invariant($"FORGE_PHYSICAL_CAMPAIGN_IDENTITY database_guid={fixtureId} document={document} pid={Environment.ProcessId} trace_sha={traceSha} session={(chaosSession==Guid.Empty?"UNKNOWN":chaosSession.ToString("N"))} seed={runSeed}"));
                 Console.WriteLine($"CHAOS_CAMPAIGN seed={runSeed} document={document} no_retry=True routed=True visible_only={visibleOnly}");
             }
         }
@@ -1926,7 +1932,7 @@ internal static partial class RuntimePhysicalInputChecks
         Console.WriteLine($"PHYSICAL_INPUT {tab} index={s.Slot.Index} row={s.Slot.Id} field={s.Slot.Field} numeric={s.Slot.Numeric} "+
             $"clicked={s.Clicked} click_clean={s.ClickClean} initially_visible={s.InitiallyVisible} visible_at_input={s.VisibleAtInput} "+
             $"attempted={s.Attempted} editor_ready={s.Ready} commit_attempted={s.CommitAttempted} commit_events={s.CommitEvents} committed={s.Committed} immediate={s.Immediate} "+
-            $"queue_ms={s.QueueMs:F1} scroll_ms={s.ScrollMs:F1} click_ms={s.ClickMs:F1} first_symbol_ms={s.FirstSymbolMs:F1} input_ms={s.InputMs:F1} visible_response_ms={s.QueueMs+s.InputMs:F1} next_ms={s.NextMs:F1} enter_ms={s.EnterMs:F1} attempt_utc={s.AttemptUtc:O} commit_utc={s.CommitUtc:O} reason={s.Reason}");
+            $"queue_ms={s.QueueMs:F1} scroll_ms={s.ScrollMs:F1} click_ms={s.ClickMs:F1} first_symbol_ms={s.FirstSymbolMs:F1} input_ms={s.InputMs:F1} visible_response_ms={s.QueueMs+s.InputMs:F1} next_ms={s.NextMs:F1} enter_ms={s.EnterMs:F1} previous_enter_index={(s.PreviousEnterIndex>0?s.PreviousEnterIndex.ToString(CultureInfo.InvariantCulture):"UNKNOWN")} attempt_utc={s.AttemptUtc:O} commit_utc={s.CommitUtc:O} reason={s.Reason}");
         if(s.ScrollPhase is {} phase)
             Console.WriteLine(FormattableString.Invariant(
                 $"PHYSICAL_SCROLL_PHASE {tab} index={s.Slot.Index} native_ms={phase.NativeMs:F2} explicit_layout_ms={phase.LayoutMs:F2} aggregate_ms={s.ScrollMs:F2} row_after_scroll={phase.BeforeLayout.Realized} row_template_after_scroll={phase.BeforeLayout.Template} row_measure_after_scroll={phase.BeforeLayout.MeasureValid} row_arrange_after_scroll={phase.BeforeLayout.ArrangeValid} row_after_layout={phase.AfterLayout.Realized} row_template_after_layout={phase.AfterLayout.Template} row_measure_after_layout={phase.AfterLayout.MeasureValid} row_arrange_after_layout={phase.AfterLayout.ArrangeValid} grid_template={phase.GridTemplate} rows_enabled={phase.RowsEnabled} columns_enabled={phase.ColumnsEnabled} virtualizing={phase.Virtualizing} mode={phase.Mode} unit={phase.Unit}"));

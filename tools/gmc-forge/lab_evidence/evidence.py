@@ -42,6 +42,8 @@ MAX_REDACTED = 8192
 MAX_ARTIFACT = lab.MAX_EVIDENCE
 RUN = "forge-run-1bb2a4125c9f480e8ae14aa1275701b4"
 RUN_C = "forge-run-346d727aa73a4b7c84b1f46802bbab84"
+RUN_D = "forge-run-fda4fb3601f041b7adaeafb18eee21de"
+RUN_E = "forge-run-07d6928d554c4644a0d0a1e16e53057b"
 
 # B's previously published canonical fields are immutable. Reuse shared
 # constructor with explicit reviewed case-specific fields, never a generic
@@ -71,6 +73,24 @@ C_BINARY = (
     ("apphost", "436c475d3f18c4810e631cf0bb56f07d858ece5dfdee905218a9a3e0bf13a7a6"),
     ("managed", "0fcbbcc39b3bae6b6d8aa0bde1824953d52d72b845910f8b2c80be0c128f26de"),
 )
+FIVE_NEGATIVE_METRICS = (
+    ("clients", 5), ("twinDocumentRows", 1248), ("summaryDocumentRows", 616), ("exactRoots", 5),
+    ("initialCanonicalTables", 39), ("journalApplied", 1), ("distinctReceiptSessions", 1),
+    ("receiptsPerAppliedSession", 1), ("auditRows", 1), ("otherRootsExact", 4),
+    ("nativeRestored", False), ("metaUnchanged", True), ("oldAuditPrefixUnchanged", True),
+    ("ownersFormulaAndExtraWitnessesExact", True), ("ownInverse", False), ("fiveRolesReady", 5),
+    ("fiveRoleExitFailures", 5), ("roleTimeouts", 0), ("globalPendingMarkers", 0),
+    ("globalForwardMarkers", 0), ("globalInverseMarkers", 0),
+    ("preflightAppStarted", False), ("preflightSqlAccessed", False),
+)
+D_BINARY = (
+    ("apphost", "a22e529ba29626ff48be0a7042a59faef60bb359e66da11809e9c811e5d3fa9b"),
+    ("managed", "573bd22eb637e2424bf3c6061c60cc70b96bf4972d0b629f90ead86b28178a4d"),
+)
+E_BINARY = (
+    ("apphost", "bc35a896a1079d1cb9bc23f29ccf6d6358f77db81a176d8153c532073361cae3"),
+    ("managed", "6706ee56c2a343892ff205222c536d9397fcb093b403ab3cb23d310c015cedb4"),
+)
 
 
 @dataclass(frozen=True)
@@ -88,6 +108,8 @@ class ReviewedCase:
     metrics: tuple[tuple[str, int | bool], ...] = B_METRICS
     oracle_review: str = "original_zero_tail_refusal_retained_corrected_exact_four_expected_rows"
     binaries: tuple[tuple[str, str], ...] = B_BINARY
+    status: str = "ACCEPTED"
+    diagnostic: tuple[tuple[str, str | bool], ...] = ()
 
 
 # Owner-reviewed actual evidence, not a generic accepted:true import. The
@@ -151,7 +173,75 @@ REVIEWED_C = ReviewedCase(
     binaries=C_BINARY,
 )
 
-REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C)}
+# Independent consumed D/E fixtures. Both are explicit negative evidence,
+# not successful J10 acceptance. Exact J1 persisted after the failed run;
+# no replay and no inference about the unobserved per-cell display text.
+REVIEWED_D = ReviewedCase(
+    REVIEWED_B.workspace,
+    Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-five-fixture-3112d"),
+    RUN_D,
+    "8322721595c96ade77a6f13b982e9ec4e694c513",
+    "750d9ba530dbd21d772382a128f6113b7b1e5da6",
+    (
+        ("labManifest", "forge-lab-manifest.json", "b2175119ce5d1ba4c0dd6c40512253b50da229b1478e544fac9771ce955e9ab3"),
+        ("buildLog", "app-checks-build-83227215.log", "da8dd09ad7bc4ee0e6c14265b8001cf1c4d897c08264b94cd2b1f768f6b5ac09"),
+        ("preflight", "forge-launcher-preflight-D-83227215/preflight-result.json", "108bdcf9a77b56626aa4e258a83a24114655213b51de82da6075942ec321581e"),
+        ("nativeJ0Result", "native-five-installed-j0-proof.log", "ab34253d16bc9d3553d82c52a03b2a05be2ea8eac53c592156440b62e1630948"),
+        ("nativeJ0Binding", "natural-five-j0-binding.json", "91d305155fe8d102ed47c84fbfc96ad5c3c08de5fd3fa74893aa663f13ba2712"),
+        ("outerAttempt", "forge-lab-attempt.json", "41b35402341127a7116086fe470fbb2e37b8eedff4a1ae1b1bee5366e017eb3d"),
+        ("attempt", RUN_D + "/run-attempt.json", "c08102099ea6c2e102abed67e20fa1b792c158da8db3540a1171f28d21bf0a9c"),
+        ("roleProcesses", RUN_D + "/process-results.json", "3acc1c762edaf957003ff54a744f5036e7d5dc251adfb962af84363fa8641e48"),
+        ("roleA", RUN_D + "/role-a-wrapper.stdout.log", "b0d0647decad8a5a4d3fe0113e32c26ea9075fcdfd145e49ab5e1d2602ae151b"),
+        ("roleB", RUN_D + "/role-b-wrapper.stdout.log", "5cfbe4b690708b8cb99c1ab50357fd4ba6524d4d9589ef56aa834a32ded4386f"),
+        ("roleC", RUN_D + "/role-c-wrapper.stdout.log", "75e3668e3a88f55c6d57c80e31699a6369a23c1264bd6863d89de95b6308cc22"),
+        ("roleD", RUN_D + "/role-d-wrapper.stdout.log", "efaaab715577f9c8701a8bb0ac09ab322ab5e3b80cb7a2914451860f11d1ee4a"),
+        ("roleE", RUN_D + "/role-e-wrapper.stdout.log", "8b7db5dcb800030d72b9a233d5118fd44a1ff15ba22745b912add3cdee41a83c"),
+        ("nativeFailureProof", RUN_D + "/native-five-failure-diagnosis.sql", "afa96f85183269f934485896ecba0dc48ebad581b1cc31f35dc9e81330dfcf6c"),
+        ("nativeFailureResult", RUN_D + "/native-five-failure-diagnosis.log", "5812f0b43df0fb96582a27a5023f23b0dc0f80c555c54e2f454926fa2e780cb7"),
+    ),
+    case_name="natural-five", scope="bounded_five_live_wpf_attempt_j1_not_accepted",
+    roles="FAIL_ALL_FIVE_EXIT_ONE", native_postflight="J1_EXACT_ONE_APPLIED_RECEIPT_NOT_RESTORED",
+    metrics=FIVE_NEGATIVE_METRICS, oracle_review="held_predicate_failed_harness_unwind_race_identified_primary_cause_not_proven",
+    binaries=D_BINARY, status="FAILED_NOT_ACCEPTED",
+    diagnostic=(("heldPredicate", "combined_failure_components_unobserved"),
+                ("harnessFailureOrderingRiskIdentified", True), ("actualCellTextObserved", False),
+                ("productBugEstablished", False)),
+)
+
+REVIEWED_E = ReviewedCase(
+    REVIEWED_B.workspace,
+    Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-five-fixture-3112e"),
+    RUN_E,
+    "c2d73a17cd82ee2877b9ac163f27e4518cadbc52",
+    "b03a5779176c709bad8e3bc717b6b9d617c2db8b",
+    (
+        ("labManifest", "forge-lab-manifest.json", "bea13c4bc203f6704dbb9399d12fd84a352673254c75a9e606f35e3da9be1922"),
+        ("buildLog", "app-checks-build-c2d73a17.log", "6df1fabb91e265d0cd3272d1c13caf165d48aa6401e30f4ac5852331a8f47040"),
+        ("preflight", "forge-launcher-preflight-E-c2d73a17/preflight-result.json", "a53f60b52884347dd491a07f2f71892534955cb820289fd428aa231067145c28"),
+        ("nativeJ0Result", "native-five-installed-j0-proof.log", "ab34253d16bc9d3553d82c52a03b2a05be2ea8eac53c592156440b62e1630948"),
+        ("nativeJ0Binding", "natural-five-j0-binding.json", "d6e4bbe820eb8cea4886bfd69d5cdef22bc0e096de0386ccaeee61007b5cf484"),
+        ("outerAttempt", "forge-lab-attempt.json", "55d1119bdefc6c9a4f2b22f1613b1be6eb773f6ec581937b4bef415cad6b85b1"),
+        ("attempt", RUN_E + "/run-attempt.json", "7fa719f427ad15e4b3aa698f43fa38c824287abd03f4e5431b9a92863544fccc"),
+        ("roleProcesses", RUN_E + "/process-results.json", "31245a825bf50ce3ef6ce341a9a5e4a2266e6c1fa50705ba6c2e79c1b703bc89"),
+        ("roleA", RUN_E + "/role-a-wrapper.stdout.log", "825de2b404ceeaa18bca1bf0544b90ad59ea1c6afed042e3776a33bdc23e601b"),
+        ("roleB", RUN_E + "/role-b-wrapper.stdout.log", "8d4afae6469d043ff6b9440adb42da0926e1e7cfdd2550bcf672adec554665ca"),
+        ("roleC", RUN_E + "/role-c-wrapper.stdout.log", "b2b806f69404d8c19e881b1dfb78a3b7bafd22731f2f1ad00760b73548534f03"),
+        ("roleD", RUN_E + "/role-d-wrapper.stdout.log", "0754517736b722b38eb02726ab9e6c721fdc4bf0a683223b8e54548ebc314b2f"),
+        ("roleE", RUN_E + "/role-e-wrapper.stdout.log", "c1d714d9203a42b7de12033808ab993b658478d6f70f8909b96a6ce0a5a4d67a"),
+        ("nativeFailureProof", RUN_E + "/native-five-failure-diagnosis.sql", "760387b3b6c43e91bbde0fc312db915f53d5b5e0300b84320afcd5c3d2bed2e2"),
+        ("nativeFailureResult", RUN_E + "/native-five-failure-diagnosis.log", "945eb519546d2f4eaf100f6787a7e65a4cc9724e137876e5fe1f7c96bededc86"),
+    ),
+    case_name="natural-five", scope="bounded_five_live_wpf_diagnostic_retest_j1_not_accepted",
+    roles="FAIL_ALL_FIVE_EXIT_ONE", native_postflight="J1_EXACT_ONE_APPLIED_RECEIPT_NOT_RESTORED",
+    metrics=FIVE_NEGATIVE_METRICS,
+    oracle_review="source_test_oracle_toggle_off_expected_dash_contradiction_actual_cell_text_unobserved",
+    binaries=E_BINARY, status="FAILED_NOT_ACCEPTED",
+    diagnostic=(("observedBlocked", True), ("observedPending", True), ("observedExact", False),
+                ("observedRowAUnit", False), ("actualCellTextObserved", False),
+                ("unobservedComponents", "UNKNOWN"), ("productBugEstablished", False)),
+)
+
+REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E)}
 
 
 def canonical(record):
@@ -165,11 +255,11 @@ def workspace_hash(workspace):
 
 
 def reviewed_record(case):
-    return {
+    record = {
         "schema": SCHEMA, "evidenceId": case.evidence_id, "case": case.case_name,
         "workspaceSha256": workspace_hash(case.workspace), "buildSha": case.build_sha,
-        "acceptedAtSha": case.accepted_at_sha,
-        "status": "ACCEPTED", "scope": case.scope,
+        ("acceptedAtSha" if case.status == "ACCEPTED" else "reviewedAtSha"): case.accepted_at_sha,
+        "status": case.status, "scope": case.scope,
         "plan": "READY_FOR_REVIEW", "preflight": "PREFLIGHT_PASS", "roles": case.roles,
         "nativePostflight": case.native_postflight,
         "executionAllowed": False, "attemptConsumed": True, "replayAllowed": False,
@@ -179,6 +269,10 @@ def reviewed_record(case):
         "artifactSha256": {name: digest for name, _, digest in case.artifacts},
         "binarySha256": dict(case.binaries),
     }
+    # Keep the canonical B/C bytes exactly as originally published.
+    if case.diagnostic:
+        record["diagnostic"] = dict(case.diagnostic)
+    return record
 
 
 def configured_root(value, *, approved=APPROVED_ROOT):
@@ -244,7 +338,7 @@ def publish(actual_workspace, evidence_root, *, case=REVIEWED_B, approved_root=A
     if os.path.lexists(doc) or os.path.lexists(proof):
         _exact_record(root, case)
         return {"status": "ALREADY_PUBLISHED", "evidenceId": case.evidence_id, "manifestSha256": digest,
-                "buildSha": case.build_sha, "attemptConsumed": True, "executionAllowed": False}
+                "buildSha": case.build_sha, "evidenceStatus": case.status, "attemptConsumed": True, "executionAllowed": False}
     for path in (doc, proof):
         lab._no_reparse(path, missing_leaf=True)
     # Race-safe exclusive creation. A crash between files leaves UNKNOWN, not
@@ -259,7 +353,7 @@ def publish(actual_workspace, evidence_root, *, case=REVIEWED_B, approved_root=A
         os.fsync(stream.fileno())
     _exact_record(root, case)
     return {"status": "PUBLISHED", "evidenceId": case.evidence_id, "manifestSha256": digest,
-            "buildSha": case.build_sha, "attemptConsumed": True, "executionAllowed": False}
+            "buildSha": case.build_sha, "evidenceStatus": case.status, "attemptConsumed": True, "executionAllowed": False}
 
 
 def read_evidence(evidence_root, workspace, verified_head, evidence_id, *,
@@ -287,10 +381,10 @@ def read_evidence(evidence_root, workspace, verified_head, evidence_id, *,
     except (OSError, ValueError, UnicodeError):
         return unknown("REDACTED_EVIDENCE_UNAVAILABLE")
     record = reviewed_record(case)
-    current = verified_head == case.build_sha
+    exact_build = verified_head == case.build_sha
     return {**record, "manifestSha256": digest, "verifiedRepoSha": verified_head,
-            "proofAge": "EXACT_BUILD" if current else "HISTORICAL",
-            "acceptedCurrent": current,
+            "proofAge": "EXACT_BUILD" if exact_build else "HISTORICAL",
+            "acceptedCurrent": exact_build and case.status == "ACCEPTED",
             "integrity": "REDACTED_RECORD_HASH_AND_REVIEWED_FIELDS_VERIFIED",
             "artifactProof": "FIXED_ARTIFACT_HASHES_VERIFIED_AT_PUBLICATION_NOT_REREAD_BY_MCP"}
 

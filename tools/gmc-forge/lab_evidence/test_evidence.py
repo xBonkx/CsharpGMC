@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
+from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
                       reviewed_record, main, MAX_REDACTED, lab)
 
 
@@ -140,18 +140,21 @@ class Evidence(unittest.TestCase):
         self.doc.write_bytes(b"x" * (MAX_REDACTED + 1))
         self.assertEqual(self.read()["status"], "UNKNOWN")
 
-    def _synthetic_c(self):
-        fixture = self.fixture.parent / "private-c-fixture"
+    def _synthetic_case(self, template, tag):
+        fixture = self.fixture.parent / ("private-" + tag + "-fixture")
         fixture.mkdir()
         pins = []
-        for key, rel, _ in REVIEWED_C.artifacts:
+        for key, rel, _ in template.artifacts:
             p = fixture / rel
             p.parent.mkdir(parents=True, exist_ok=True)
-            data = ("opaque C " + key + " " + self.secret).encode()
+            data = ("opaque " + tag + " " + key + " " + self.secret).encode()
             p.write_bytes(data)
             pins.append((key, rel, hashlib.sha256(data).hexdigest()))
-        return replace(REVIEWED_C, workspace=self.workspace, fixture=fixture, artifacts=tuple(pins),
+        return replace(template, workspace=self.workspace, fixture=fixture, artifacts=tuple(pins),
                        build_sha=self.case.build_sha, accepted_at_sha=self.case.accepted_at_sha)
+
+    def _synthetic_c(self):
+        return self._synthetic_case(REVIEWED_C, "c")
 
     def test_c_registry_preserves_b_byte_identity_and_selects_exact_id(self):
         # The real B published byte digest must never change. The fixed B
@@ -160,7 +163,11 @@ class Evidence(unittest.TestCase):
         if Path(REVIEWED_B.workspace).is_absolute():
             self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_B))).hexdigest(),
                              "49f668eaa7809b24aedf73bfaf40cdbba7abd2832eb4ffd293928ba6282c7cf8")
-        self.assertEqual(set(REVIEWED_CASES), {REVIEWED_B.evidence_id, REVIEWED_C.evidence_id})
+            self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_C))).hexdigest(),
+                             "e8f75240495ceff00d9b1db5178a041467ee470bd3e91b3b8f012fe14d0f1c52")
+        self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E)})
+        self.assertEqual(REVIEWED_D.fixture.name, "forge-five-fixture-3112d")
+        self.assertEqual(REVIEWED_E.fixture.name, "forge-five-fixture-3112e")
         self.assertEqual(self.publish()["status"], "PUBLISHED")
         b_raw, b_witness = self.doc.read_bytes(), self.sidecar.read_bytes()
         c = self._synthetic_c()
@@ -203,11 +210,75 @@ class Evidence(unittest.TestCase):
         with patch("evidence.publish", return_value={"status": "PUBLISHED"}) as pub, redirect_stdout(io.StringIO()):
             self.assertEqual(main(args), 0)
             self.assertIs(pub.call_args.kwargs["case"], REVIEWED_B)
-            self.assertEqual(main(args + ["--evidence-id", REVIEWED_C.evidence_id]), 0)
-            self.assertIs(pub.call_args.kwargs["case"], REVIEWED_C)
+            for known in (REVIEWED_C, REVIEWED_D, REVIEWED_E):
+                self.assertEqual(main(args + ["--evidence-id", known.evidence_id]), 0)
+                self.assertIs(pub.call_args.kwargs["case"], known)
             pub.reset_mock()
             self.assertEqual(main(args + ["--evidence-id", "forge-run-" + "0" * 32]), 2)
             pub.assert_not_called()
+
+    def test_d_e_negative_cannot_be_promoted_on_exact_or_historical_head(self):
+        self.publish()
+        c = self._synthetic_c()
+        publish(self.workspace, self.root, case=c, approved_root=self.root)
+        prior = {case.evidence_id: (self.root / (case.evidence_id + ".json")).read_bytes()
+                 for case in (self.case, c)}
+        d, e = (self._synthetic_case(template, tag)
+                for template, tag in ((REVIEWED_D, "d"), (REVIEWED_E, "e")))
+        for case in (d, e):
+            result = publish(self.workspace, self.root, case=case, approved_root=self.root)
+            self.assertEqual(result["evidenceStatus"], "FAILED_NOT_ACCEPTED")
+        registry = {case.evidence_id: case for case in (self.case, c, d, e)}
+        with patch.dict("evidence.REVIEWED_CASES", registry, clear=True):
+            for case in (d, e):
+                for head in (case.build_sha, case.accepted_at_sha):
+                    result = read_evidence(self.root, self.workspace, head, case.evidence_id,
+                                           approved_root=self.root)
+                    self.assertEqual(result["status"], "FAILED_NOT_ACCEPTED")
+                    self.assertFalse(result["acceptedCurrent"])
+                    self.assertIn("reviewedAtSha", result)
+                    self.assertNotIn("acceptedAtSha", result)
+                    self.assertTrue(result["attemptConsumed"])
+                    self.assertFalse(result["replayAllowed"])
+                    self.assertFalse(result["executionAllowed"])
+                    self.assertFalse(result["performanceAccepted"])
+                    self.assertFalse(result["freshRunClaim"])
+                    self.assertEqual(result["metrics"]["clients"], 5)
+                    self.assertEqual(result["metrics"]["journalApplied"], 1)
+                    self.assertEqual(result["metrics"]["auditRows"], 1)
+                    self.assertEqual(result["metrics"]["distinctReceiptSessions"], 1)
+                    self.assertEqual(result["metrics"]["otherRootsExact"], 4)
+                    self.assertFalse(result["metrics"]["nativeRestored"])
+                    self.assertTrue(result["metrics"]["oldAuditPrefixUnchanged"])
+                    self.assertFalse(result["diagnostic"]["productBugEstablished"])
+                    self.assertFalse(result["diagnostic"]["actualCellTextObserved"])
+                    self.assertNotIn(self.secret, json.dumps(result))
+                    if case is e:
+                        self.assertTrue(result["diagnostic"]["observedBlocked"])
+                        self.assertTrue(result["diagnostic"]["observedPending"])
+                        self.assertFalse(result["diagnostic"]["observedExact"])
+                        self.assertFalse(result["diagnostic"]["observedRowAUnit"])
+                    else:
+                        self.assertNotIn("observedBlocked", result["diagnostic"])
+            # A checksummed edit trying to turn negative evidence into
+            # acceptance must fail even when source/workspace match.
+            doc = self.root / (e.evidence_id + ".json")
+            side = self.root / (e.evidence_id + ".sha256")
+            bad = canonical(dict(json.loads(doc.read_bytes()), status="ACCEPTED"))
+            doc.write_bytes(bad)
+            side.write_bytes((hashlib.sha256(bad).hexdigest() + "\n").encode())
+            self.assertEqual(read_evidence(self.root, self.workspace, e.build_sha, e.evidence_id,
+                                           approved_root=self.root)["status"], "UNKNOWN")
+        for id, raw in prior.items():
+            self.assertEqual((self.root / (id + ".json")).read_bytes(), raw)
+
+    def test_negative_missing_j1_evidence_is_not_publishable(self):
+        d = self._synthetic_case(REVIEWED_D, "d")
+        _, rel, _ = next(x for x in d.artifacts if x[0] == "nativeFailureResult")
+        (d.fixture / rel).unlink()
+        with self.assertRaisesRegex(lab.Blocked, "MISSING"):
+            publish(self.workspace, self.root, case=d, approved_root=self.root)
+        self.assertFalse((self.root / (d.evidence_id + ".json")).exists())
 
     def test_bad_id_root_workspace_or_head_denied_before_reads(self):
         self.publish()

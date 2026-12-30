@@ -55,6 +55,15 @@ class TranslationTests(unittest.TestCase):
         self.assert_launch(["perf", "--log", "existing.log", "--", "child", "--trace", "x"],
                            gmc.OUTPUT_CLI, ["run", "--kind", "generic", "--log", "existing.log", "--", "child", "--trace", "x"])
 
+    def test_perf_physical_delegates_offline_only(self):
+        opts = ["--physical-log", "exact.log", "--expected-sha", "a"*40,
+                "--physical-mode", "chaos-27001", "--exit-code", "0", "--physical-proof", "proof.json"]
+        self.assert_launch(["perf", *opts], gmc.PERF_TRACE_CLI, opts)
+        for option in ("--physical-log", "--physical-proof", "--physical-mode"):
+            with self.subTest(option=option), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gmc.main(["perf", option, "x", "--", "python"]), 2)
+                launch.assert_not_called()
+
     def test_audit_docs_delegates_only_read_only_options(self):
         opts = ["--repo", "R path", "--limit", "3"]
         self.assert_launch(["audit", "--docs", *opts], gmc.DOC_AUDIT_CLI, opts)
