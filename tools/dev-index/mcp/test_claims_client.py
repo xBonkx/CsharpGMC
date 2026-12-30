@@ -316,6 +316,29 @@ class ClaimsMcp(unittest.TestCase):
             if self.config.is_symlink():self.config.unlink()
             target.rename(self.config)
 
+    def test_high_fanout_mcp_status_budget_never_returns_partial_claims(self):
+        # Actual MCP HTTPS acquire/release of a 39-read scope with explicit
+        # synthetic local/host semantic proof (real proof covered separately).
+        direct=[f"src/Direct{i:02}.cs" for i in range(39)]
+        with patch.object(self.protocol,"verified_index_pin",return_value=True):
+            receipt=self.call("claims_acquire",candidate=dict(self.candidate(),id="BUG-0",readPaths=direct),confirmed=True)
+        self.assertEqual(receipt["status"],"ACQUIRED")
+        self.assertEqual(self.call("claims_status")["claims"][0]["readPaths"],direct)
+        self.assertEqual(self.call("claims_release",id="BUG-0",claim_id=receipt["claimId"],confirmed=True)["status"],"RELEASED")
+        for n in range(1,7):
+            row=dict(self.candidate(),id=f"BUG-{n}",writePaths=[f"src/Scope{n}.cs"],
+                     readPaths=[f"src/High{n}-{i:02}-"+"x"*160+".cs" for i in range(50)])
+            result=self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,
+                "repoSha":self.sha,"action":"acquire","candidate":row})
+            self.assertEqual(result["status"],"ACQUIRED")
+        complete=self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,
+            "repoSha":self.sha,"action":"list"})
+        self.assertEqual(len(complete["claims"]),6)
+        self.assertTrue(all(len(row["readPaths"])==50 for row in complete["claims"]))
+        result=self.call("claims_status")
+        self.assertEqual(result,{"status":"HOLD","reason":"COMPLETE_LIST_OUTPUT_BOUND","claimsComplete":False})
+        self.assertNotIn("claims",result)
+
     def test_real_cli_status_and_private_file_acl(self):
         server=Path(__file__).with_name("server.py")
         proc=subprocess.run([sys.executable,"-B",str(server),"--repo",str(self.repo),"--index",str(self.index),

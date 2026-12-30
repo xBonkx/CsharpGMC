@@ -27,6 +27,10 @@ MAX_OUTPUT=32768
 MAX_CANDIDATES=12
 MAX_CLAIMS=24
 MAX_BATCH=6
+# Fixed complete-read bound, aligned with the existing graph impact limit.
+# Increasing it requires explicit protocol/semantic proof, not a larger cap alone.
+MAX_READ_PATHS=50
+MAX_DIRECT_IMPACT_FILES=50
 ALLOWED_TOP={"src","tests","tools","docs",".github"}
 ALLOWED_ROOT={"AGENTS.md","CURRENT_TASK.md","GmcSmeta.slnx","Directory.Build.props","Directory.Build.targets",
               "Directory.Packages.props","README.md","global.json","NuGet.Config"}
@@ -128,7 +132,7 @@ def scope(root,row,claim=False):
         fail("UNKNOWN_SCOPE_OWNER")
     result={"id":id,"domain":domain,"owner":owner,
             "writePaths":bounded_list(row.get("writePaths"),12,lambda v:exact_path(root,v),False),
-            "readPaths":bounded_list(row.get("readPaths"),30,lambda v:exact_path(root,v)),
+            "readPaths":bounded_list(row.get("readPaths"),MAX_READ_PATHS,lambda v:exact_path(root,v)),
             "writeMechanisms":bounded_list(row.get("writeMechanisms"),12,mechanism),
             "readMechanisms":bounded_list(row.get("readMechanisms"),12,mechanism),
             "writeSymbols":bounded_list(row.get("writeSymbols"),6,symbol_id),
@@ -256,14 +260,29 @@ def semantic_scope(store,candidate):
             any(str(r.get("file","")).casefold() not in (writes if sid in ws else paths) for r in rows)):
             return {"ok":False,"reason":"SEMANTIC_DECLARATION_OUTSIDE_CONFIRMED_SCOPE"}
         if sid in ws:
-            impact=store.query("impact",{"symbol":sid,"limit":50})
-            if impact.get("truncated") or not impact.get("indexed") or impact.get("scope")!="direct":
+            impact=store.query("impact",{"symbol":sid,"limit":MAX_DIRECT_IMPACT_FILES})
+            # The verified store computes total before limit/byte trimming. Its
+            # `complete=False` describes runtime/transitive limitations, not a
+            # partial direct row list. Positive direct proof needs explicit,
+            # exact row count and a distinct file for every row, never defaults.
+            if not isinstance(impact,dict):
                 return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
-            for hit in impact.get("rows",[]):
-                path=str(hit.get("file","")).casefold()
-                if not path or path not in paths:
+            hits=impact.get("rows"); total=impact.get("total")
+            if (impact.get("truncated") is not False or impact.get("indexed") is not True or
+                    impact.get("scope")!="direct" or not isinstance(hits,list) or
+                    type(total) is not int or not 0<=total<=MAX_DIRECT_IMPACT_FILES or len(hits)!=total):
+                return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
+            seen=set()
+            for hit in hits:
+                if not isinstance(hit,dict) or not isinstance(hit.get("file"),str) or not hit["file"]:
+                    return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
+                path=hit["file"].casefold()
+                if path in seen:
+                    return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
+                seen.add(path)
+                if path not in paths:
                     return {"ok":False,"reason":"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE"}
-                direct.add(path)
+            direct.update(seen)
     return {"ok":True,"exactSymbols":len(symbols),"knownDirectConsumerFiles":len(direct),
             "basis":"coordinator-confirmed scope + exact indexed definitions/direct known consumers; not complete runtime dependency proof"}
 

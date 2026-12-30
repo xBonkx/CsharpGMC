@@ -75,6 +75,42 @@ class ClaimsTests(unittest.TestCase):
         results=self.race(dict(a,readPaths=["src/C.cs"]),dict(b,readPaths=["src/C.cs"]))
         self.assertEqual([r["status"] for r in results],["ACQUIRED","ACQUIRED"])
         self.assertEqual(len(self.request("bob","list")["claims"]),2)
+    def test_high_fanout_canonical_omission_bounds_and_late_overlap(self):
+        files=[f"src/Fanout{i:02}.cs" for i in range(39)]
+        sid="Demo:M:Ledger.RecordFailure"
+        row=self.candidate("BUG-1","alice","src/A.cs",writeSymbols=[sid],readPaths=files)
+        state={"truncated":False}
+        class SyntheticImpact:
+            def query(self,name,args):
+                if name=="definition":return {"rows":[{"id":sid,"file":"src/A.cs"}],"truncated":False}
+                return {"rows":[{"file":path} for path in files],"total":39,
+                        "indexed":True,"scope":"direct","truncated":state["truncated"]}
+        evidence=[]
+        def gate(root,index,sha,candidate):
+            if candidate["id"]!="BUG-1":return True
+            result=c.plan.semantic_scope(SyntheticImpact(),candidate);evidence.append(result);return result["ok"]
+        self.registry.verify=gate
+        omitted=self.request("alice","acquire",candidate=dict(row,readPaths=files[:-1]))
+        self.assertEqual(omitted["reason"],"CANONICAL_TASK_OR_SEMANTIC_SCOPE_NOT_VERIFIED")
+        self.assertEqual(evidence[-1]["reason"],"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE")
+        state["truncated"]=True
+        truncated=self.request("alice","acquire",candidate=row)
+        self.assertEqual(truncated["status"],"HOLD");self.assertEqual(evidence[-1]["reason"],"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE")
+        state["truncated"]=False
+        too_many=self.request("alice","acquire",candidate=dict(row,readPaths=[f"src/Fanout{i:02}.cs" for i in range(51)]))
+        self.assertEqual(too_many["reason"],"MISSING_OR_UNBOUNDED_SCOPE")
+        self.assertEqual(self.request("alice","list")["claims"],[])
+        acquired=self.request("alice","acquire",candidate=row);self.assertEqual(acquired["status"],"ACQUIRED")
+        listed=self.request("bob","list");self.assertEqual(listed["status"],"CLAIMS_COMPLETE")
+        self.assertEqual(listed["claims"][0]["readPaths"],files)
+        overlap=self.request("bob","acquire",candidate=self.candidate("BUG-2","bob",files[-1].upper()))
+        self.assertEqual(overlap["reason"],"FILE_SCOPE_OVERLAP")
+        separate=self.request("bob","acquire",candidate=self.candidate("BUG-2","bob","src/Separate.cs",readPaths=[files[-1]]))
+        self.assertEqual(separate["status"],"ACQUIRED")
+        self.assertEqual(len(self.request("alice","list")["claims"]),2)
+        self.assertEqual(self.release(acquired)["status"],"RELEASED")
+        self.assertEqual(self.release(separate)["status"],"RELEASED")
+
     def test_two_cli_processes_with_distinct_checkouts_share_one_registry(self):
         clients={}
         for owner in ("alice","bob"):

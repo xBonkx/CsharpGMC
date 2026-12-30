@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -166,7 +167,7 @@ class SemanticTests(unittest.TestCase):
                         raise AssertionError("semantic task context must not be loaded")
                     if name=="definition":
                         return {"rows":[{"id":sid,"file":row["writePaths"][0]}],"truncated":False}
-                    return {"rows":[],"scope":"direct","indexed":True,"truncated":False}
+                    return {"rows":[],"total":0,"scope":"direct","indexed":True,"truncated":False}
             with patch.object(p,"read_task_cards",return_value={row["id"]:task_card(row)}) as reader:
                 result,identity=p.evidence_for(root,"cache",snap,verify_cache=True,store_factory=Store)
                 reader.assert_called_once_with(root,HEAD,snap["candidates"])
@@ -235,7 +236,7 @@ class SemanticTests(unittest.TestCase):
             def query(self,name,args):
                 if name=="definition":
                     return {"rows":[{"id":sid,"file":row["writePaths"][0]}],"truncated":False}
-                return {"rows":[{"file":"src/GmcSmeta.App/Other.cs"}],"indexed":True,"scope":"direct","truncated":False}
+                return {"rows":[{"file":"src/GmcSmeta.App/Other.cs"}],"total":1,"indexed":True,"scope":"direct","truncated":False}
         self.assertTrue(p.semantic_scope(Store(),row)["ok"])
         self.assertEqual(p.semantic_scope(Store(),dict(row,readPaths=[]))["reason"],"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE")
         self.assertEqual(p.semantic_scope(Store(),dict(row,writeSymbols=[]))["reason"],"NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE")
@@ -246,6 +247,75 @@ class SemanticTests(unittest.TestCase):
                     result["truncated"]=True
                 return result
         self.assertFalse(p.semantic_scope(Truncated(),row)["ok"])
+
+
+class HighFanout(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.files=[f"src/GmcSmeta.App/Fanout{i:02}.cs" for i in range(39)]
+        self.row=candidate(1,readPaths=self.files)
+
+    def store(self,impact=None):
+        row=self.row;files=self.files
+        value={"rows":[{"file":path} for path in files],"total":len(files),
+               "scope":"direct","indexed":True,"truncated":False,"complete":False}
+        if impact is not None:value=impact(value)
+        class Store:
+            def query(self,name,args):
+                if name=="definition":
+                    return {"rows":[{"id":args["symbol"],"file":row["writePaths"][0]}],"truncated":False}
+                return value
+        return Store()
+
+    def test_exact_39_direct_files_and_known_extra_reads_accepted(self):
+        row=dict(self.row,readPaths=self.files+["src/GmcSmeta.App/ExplicitContext.cs"])
+        scoped=p.scope(self.root,row)
+        self.assertEqual(len(scoped["readPaths"]),40)
+        proof=p.semantic_scope(self.store(),scoped)
+        self.assertTrue(proof["ok"]);self.assertEqual(proof["knownDirectConsumerFiles"],39)
+        omitted=dict(row,readPaths=row["readPaths"][:-2]+row["readPaths"][-1:])
+        self.assertEqual(p.semantic_scope(self.store(),p.scope(self.root,omitted))["reason"],"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE")
+
+    def test_missing_truncated_duplicate_or_over_limit_direct_rows_hold(self):
+        invalid=[lambda v:dict(v,rows=v["rows"][:-1]),lambda v:dict(v,truncated=True),
+                 lambda v:{k:x for k,x in v.items() if k!="total"},
+                 lambda v:{k:x for k,x in v.items() if k!="truncated"},
+                 lambda v:{k:x for k,x in v.items() if k!="indexed"},
+                 lambda v:dict(v,total=True),lambda v:dict(v,total=p.MAX_DIRECT_IMPACT_FILES+1),
+                 lambda v:dict(v,scope="transitive"),lambda v:dict(v,indexed=1),
+                 lambda v:dict(v,rows=v["rows"][:-1]+[{"file":self.files[0].upper()}]),
+                 lambda v:dict(v,rows=v["rows"][:-1]+[None]),lambda v:dict(v,rows=None)]
+        for mutate in invalid:
+            with self.subTest(case=invalid.index(mutate)):
+                self.assertEqual(p.semantic_scope(self.store(mutate),self.row)["reason"],"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE")
+
+    def test_high_fanout_output_budget_holds_entire_batch(self):
+        rows=[candidate(n,readPaths=[f"src/GmcSmeta.App/{n}-{i:02}-"+"x"*160+".cs" for i in range(50)]) for n in range(1,7)]
+        request=raw(rows)
+        self.assertLessEqual(len(json.dumps(request,separators=(",",":")).encode()),p.MAX_INPUT)
+        with patch.object(p,"git",side_effect=[str(self.root),HEAD,HEAD]),patch.object(p,"evidence_for",return_value=(proof(rows),{"mode":"fixture-complete"})):
+            result=p.plan_dispatch(self.root,"cache",request,now=NOW)
+        self.assertEqual(result["status"],"HOLD");self.assertEqual(result["reason"],"OUTPUT_BUDGET")
+        self.assertEqual(result["proposed"],[]);self.assertEqual(len(result["held"]),6)
+        self.assertTrue(all(r["reason"]=="OUTPUT_BUDGET" for r in result["held"]))
+
+    def test_read_cap_schema_and_late_overlap(self):
+        from server import tool_spec
+        from index_store import MAX_LIMIT
+        self.assertEqual(p.MAX_DIRECT_IMPACT_FILES,MAX_LIMIT)
+        field=tool_spec("claims_acquire")["inputSchema"]["properties"]["candidate"]["properties"]["readPaths"]
+        self.assertEqual(field["maxItems"],p.MAX_READ_PATHS)
+        self.assertEqual(p.MAX_READ_PATHS,p.MAX_DIRECT_IMPACT_FILES)
+        full=[f"src/GmcSmeta.App/Bound{i:02}.cs" for i in range(p.MAX_READ_PATHS)]
+        scoped=p.scope(self.root,dict(self.row,readPaths=full));self.assertEqual(len(scoped["readPaths"]),50)
+        with self.assertRaisesRegex(p.Refusal,"MISSING_OR_UNBOUNDED_SCOPE"):
+            p.scope(self.root,dict(self.row,readPaths=full+["src/GmcSmeta.App/TooMany.cs"]))
+        late=p.scope(self.root,candidate(2,writePaths=[self.files[-1].upper()]))
+        first=p.scope(self.root,self.row)
+        self.assertEqual(p.conflict(first,late),"FILE_SCOPE_OVERLAP")
+        self.assertEqual(p.conflict(late,first),"FILE_SCOPE_OVERLAP")
+        self.assertIsNone(p.conflict(first,p.scope(self.root,candidate(2,readPaths=[self.files[-1]]))))
 
 
 if __name__=="__main__":

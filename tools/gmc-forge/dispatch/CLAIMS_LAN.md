@@ -162,7 +162,10 @@ ACL-private каталоге, не в Git, не на общем диске, бе
    candidate-объект, что в CLI `claims acquire` (без внешней оболочки `candidate`);
    `scopeConfirmed=true`, `authorization=confirmed`, `owner` равен configuredOwner.
    Только `ACQUIRED` с `claimId` разрешает работу. MCP требует verified local semantic
-   index и использует тот же атомарный server gate; no auto-acquire.
+   index и использует тот же атомарный server gate; no auto-acquire. `readPaths` до 50
+   точных файлов (как existing impact limit); все direct files должны быть в scope.
+   Обрезанный/неполный/oversized proof или слишком большой полный ответ — HOLD,
+   не частичный scope и не частичный список claims.
 3. После собственной проверенной работы: `claims_release(workspace, repo_sha, id,
    claim_id, confirmed=true)`. Только точный owner+ID+claimId. При timeout/disconnect,
    отменённом запросе или потерянном ответе **сначала claims_status** (операция могла
