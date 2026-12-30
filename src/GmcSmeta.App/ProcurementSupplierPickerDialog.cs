@@ -27,7 +27,7 @@ internal sealed class ProcurementSupplierPickerDialog : Window
     internal string? RequestedName { get; private set; }
 
     internal ProcurementSupplierPickerDialog(string initial,
-        Func<string,long,CancellationToken,Task<SqlSupplierChoice.DirectoryPage>> read, Func<bool> contextCurrent)
+        Func<string,long,CancellationToken,Task<SqlSupplierChoice.DirectoryPage>> read, Func<bool> contextCurrent, bool allowCreate = true)
     {
         _read = read;
         _contextCurrent = contextCurrent;
@@ -92,13 +92,13 @@ internal sealed class ProcurementSupplierPickerDialog : Window
         };
         create.Click += (_, _) =>
         {
-            if (_closed || !_contextCurrent() || string.IsNullOrWhiteSpace(_search.Text)) return;
+            if (!allowCreate || _closed || !_contextCurrent() || string.IsNullOrWhiteSpace(_search.Text)) return;
             RequestedName = _search.Text;
             DialogResult = true;
         };
         cancel.Click += (_, _) => DialogResult = false;
         actions.Children.Add(clear);
-        actions.Children.Add(create);
+        if (allowCreate) actions.Children.Add(create);
         actions.Children.Add(cancel);
         actions.Children.Add(_choose);
         form.Children.Add(actions);

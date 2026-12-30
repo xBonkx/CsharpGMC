@@ -176,8 +176,8 @@ public sealed class ProcurementOrderDialog : Window
                 if (!Current()) return;
                 var picker = new ProcurementSupplierPickerDialog(
                     ChangesOwnedSupplier ? SelectedOwnedSupplier?.Name ?? "" : originalName,
-                    readSupplierPage, Current) { Owner = this };
-                if (picker.ShowDialog() != true || !Current()) return;
+                    readSupplierPage, Current, allowCreate: false) { Owner = this };
+                if (picker.ShowDialog() != true || !Current() || picker.RequestedName is not null) return;
                 SelectedOwnedSupplier = picker.Choice;
                 ChangesOwnedSupplier = true;
                 shown.Text = SelectedOwnedSupplier is { } selected ? $"#{selected.Id} · {selected.Name}" : "Очистить поставщика";

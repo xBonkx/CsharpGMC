@@ -19,6 +19,7 @@ internal static class GridEditingChecks
         RunSupplierCompletion();
         RunSupplierPromptAndLateNames();
         RunProcurementOrderSupplierList();
+        RunProcurementOrderSupplierPickerModes();
         RunProcurementMovementVisibleDate();
         Console.WriteLine("PASS supplier completion checks");
     }
@@ -136,6 +137,111 @@ internal static class GridEditingChecks
             owner.Close();
             TableColumnMenu.TestProfileDirectory=priorProfile;
             if(System.IO.Directory.Exists(profile))System.IO.Directory.Delete(profile,recursive:true);
+        }
+    }
+
+    private static void RunProcurementOrderSupplierPickerModes()
+    {
+        const string Choose = "\u0412\u044b\u0431\u0440\u0430\u0442\u044c\u2026";
+        const string Create = "\u0421\u043e\u0437\u0434\u0430\u0442\u044c \u0438 \u043d\u0430\u0437\u043d\u0430\u0447\u0438\u0442\u044c";
+        const string Clear = "\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u043f\u043e\u0441\u0442\u0430\u0432\u0449\u0438\u043a\u0430";
+        const string Find = "\u041d\u0430\u0439\u0442\u0438";
+        const string Assign = "\u041d\u0430\u0437\u043d\u0430\u0447\u0438\u0442\u044c";
+        const string Cancel = "\u041e\u0442\u043c\u0435\u043d\u0430";
+        var owner = new Window { Title = "Detached order supplier check", Width = 300, Height = 180, ShowInTaskbar = false };
+        var row = new ProcurementPreviewRow { PositionId = 1, Name = "Position", Unit = "pc", Qty = "1", QuantityValue = 1m,
+            Supplier = "Original", Source = "buy" };
+        var choice = new GmcSmeta.Core.Db.SqlSupplierChoice(42, "Existing supplier", Guid.NewGuid());
+        Task<GmcSmeta.Core.Db.SqlSupplierChoice.DirectoryPage> Read(string _, long after, CancellationToken token)
+            => Task.FromResult(new GmcSmeta.Core.Db.SqlSupplierChoice.DirectoryPage([choice], null));
+        static Button ButtonNamed(Window window, string name) => Descendants<Button>(window).Single(b => Equals(b.Content, name));
+        static void Click(Window window, string name) => ButtonNamed(window,name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        static void InvokeCancel(Window window)
+        {
+            var button = ButtonNamed(window, Cancel);
+            Require(button.IsCancel, "Expected actual cancellation action.");
+            var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+            var invoke = peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                as System.Windows.Automation.Provider.IInvokeProvider;
+            Require(invoke is not null,"Actual Cancel lacks invoke provider.");
+            invoke!.Invoke();
+        }
+        void DriveModal(Window modalOwner, string action, Action open)
+        {
+            Exception? failure = null;
+            var phase = "open " + action;
+            bool acted = false;
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+            timer.Tick += (_,_) =>
+            {
+                var picker = Application.Current.Windows.OfType<ProcurementSupplierPickerDialog>()
+                    .SingleOrDefault(w => w.IsVisible && ReferenceEquals(w.Owner, modalOwner));
+                if (picker is null || acted) return;
+                acted = true;
+                timer.Stop();
+                try
+                {
+                    picker.UpdateLayout();
+                    phase = "check capability " + action;
+                    Require(Descendants<Button>(picker).Any(b => Equals(b.Content, Create)) == (action == "create"),
+                        "Order picker must not expose unsupported create; standalone picker must retain it.");
+                    phase = "invoke " + action;
+                    if (action == "assign")
+                    {
+                        Click(picker, Find);
+                        var list = Descendants<ListBox>(picker).Single();
+                        Require(list.Items.Count == 1, "Expected one exact supplied directory choice.");
+                        list.SelectedIndex = 0;
+                        Require(ButtonNamed(picker,Assign).IsEnabled, "Existing supplier assignment not enabled.");
+                        Click(picker,Assign);
+                    }
+                    else if (action == "cancel") InvokeCancel(picker);
+                    else if (action == "clear") Click(picker, Clear);
+                    else Click(picker, Create);
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                    if (picker.IsVisible) picker.DialogResult = false;
+                }
+            };
+            using var watchdog = new System.Threading.Timer(_ =>
+            {
+                Console.Error.WriteLine("Detached order supplier picker timed out at " + phase + "; no external prompt touched.");
+                Environment.Exit(1);
+            }, null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+            timer.Start();
+            try { open(); }
+            finally { timer.Stop(); }
+            if (failure is not null) throw new InvalidOperationException("Actual picker modal failed at " + phase, failure);
+            Require(acted, "Picker modal did not open: " + action);
+        }
+        ProcurementOrderDialog? order = null;
+        try
+        {
+            owner.Show();
+            order = new ProcurementOrderDialog([row], [], Read, () => true) { Owner = owner, ShowInTaskbar = false };
+            order.Show();
+            Program.PumpUntil(() => order.IsLoaded && order.IsVisible, "detached order supplier owner");
+            order.UpdateLayout();
+            Require(!order.ChangesOwnedSupplier && order.SelectedOwnedSupplier is null,"Original supplier should initially be retained.");
+            DriveModal(order,"assign", () => Click(order,Choose));
+            Require(order.ChangesOwnedSupplier && ReferenceEquals(order.SelectedOwnedSupplier,choice),"Existing exact supplier was not selected.");
+            DriveModal(order,"cancel", () => Click(order,Choose));
+            Require(order.ChangesOwnedSupplier && ReferenceEquals(order.SelectedOwnedSupplier,choice),"Cancel changed accepted existing supplier.");
+            DriveModal(order,"clear", () => Click(order,Choose));
+            Require(order.ChangesOwnedSupplier && order.SelectedOwnedSupplier is null,"Explicit clear no longer expresses its own intent.");
+            var standalone = new ProcurementSupplierPickerDialog("New supplier name",Read,() => true) { Owner = owner };
+            bool? result = null;
+            DriveModal(owner,"create", () => result = standalone.ShowDialog());
+            Require(result == true && standalone.RequestedName == "New supplier name" && standalone.Choice is null,
+                "Standalone picker lost its supported creation-name result.");
+            Console.WriteLine("PASS actual nested order supplier picker: unsupported create absent, exact assign/Cancel/explicit clear, standalone create name preserved (no SQL).");
+        }
+        finally
+        {
+            if (order?.IsVisible == true) order.Close();
+            owner.Close();
         }
     }
 
