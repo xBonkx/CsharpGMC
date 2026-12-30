@@ -1,5 +1,6 @@
 using System.Windows;
 using GmcSmeta.Core.Db;
+using DateCommand=GmcSmeta.Core.Db.SqlServerWorkspace.SqlAgreementDateCommand;
 
 namespace GmcSmeta.App;
 
@@ -10,9 +11,11 @@ public partial class AgreementCardView
     {
         internal SqlKsCustomerSignerCommand? Signer { get; init; }
         internal SqlAgreementCompanyCommand? Company { get; init; }
-        internal bool IsField => Subject is not null || Signer is not null || Company is not null;
+        internal DateCommand? Date { get; init; }
+        internal bool IsField => Subject is not null || Signer is not null || Company is not null || Date is not null;
         internal bool IsAddressUndo { get; init; }
-        internal SqlWriteIntent Intent => Command?.Intent ?? Subject?.Intent ?? Company?.Intent ?? Signer!.Intent;
+        internal bool DateWasRedo { get; init; }
+        internal SqlWriteIntent Intent => Command?.Intent ?? Subject?.Intent ?? Company?.Intent ?? Date?.Intent ?? Signer!.Intent;
         internal Task<SqlServerWorkspace.AgreementCardSnapshot> ReadConfirmedCardAsync(string cs, Guid owner,
             SqlWriteExecutionResult result, SqlWriteFeedCursor? cursor) =>
             Command!.ReadConfirmedCardAsync(cs,owner,result,cursor);
@@ -45,14 +48,16 @@ public partial class AgreementCardView
         var current=_snapshot;
         var signer=current is not null && SignerUndoCurrent(current);
         var company=current is not null && CompanyUndoCurrent(current);
-        UndoAddressButton.Content=company ? "Отменить смену подрядчика" : signer ? $"Отменить: {_signerUndo!.Value.Command.FieldLabel}" : "Отменить правку адреса";
+        var date=current is not null && DateUndoCurrent(current);
+        UndoAddressButton.Content=date ? (_dateUndo!.Redo ? "Повторить изменение даты" : "Отменить изменение даты") :
+            company ? "Отменить смену подрядчика" : signer ? $"Отменить: {_signerUndo!.Value.Command.FieldLabel}" : "Отменить правку адреса";
         UndoAddressButton.Visibility=!_saving && !_loadingCard && Fields.IsEnabled && current is not null &&
-            (company || signer || AddressUndoCurrent(current)) && !HasUnsavedOwnedSubject(current) ? Visibility.Visible : Visibility.Collapsed;
+            (date || company || signer || AddressUndoCurrent(current)) && !HasUnsavedOwnedSubject(current) ? Visibility.Visible : Visibility.Collapsed;
     }
     private void AddressEditor_Changed(object sender,System.Windows.Controls.TextChangedEventArgs e) => PaintAddressUndo();
     private async void UndoAddress_Click(object sender,RoutedEventArgs e)
     {
-        if (_snapshot is not { } snapshot || !(AddressUndoCurrent(snapshot) || SignerUndoCurrent(snapshot) || CompanyUndoCurrent(snapshot)) || HasUnsavedOwnedSubject(snapshot) || _saving || _loadingCard) return;
+        if (_snapshot is not { } snapshot || !(DateUndoCurrent(snapshot) || AddressUndoCurrent(snapshot) || SignerUndoCurrent(snapshot) || CompanyUndoCurrent(snapshot)) || HasUnsavedOwnedSubject(snapshot) || _saving || _loadingCard) return;
         await RunOwnedLegalCreateAsync(undoAddress:true);
     }
 
@@ -104,6 +109,7 @@ public partial class AgreementCardView
     {
         var visit = _cardVisit;
         if(!CardVisitCurrent(visit) || _scopedNonce is not { } nonce || _saving || _loadingCard || _pendingPdf is not null) return;
+        if(_ownedDateRead is not null) CancelOwnedDateRead();
         var snapshot=_snapshot;
         _saving=true;
         try
@@ -138,6 +144,29 @@ public partial class AgreementCardView
                 adapter=creation;
                 attempt=new(creation,null);
                 epoch=basis.Epoch;
+            }
+            else if (undoAddress ? DateUndoCurrent(snapshot) : HasUnsavedOwnedDate(snapshot))
+            {
+                if (!SaveButton.IsEnabled || !CanEditOwnedDate(snapshot) || _ownedDateEditor is not { } editor)
+                {
+                    StatusText.Text="Основание даты изменилось. Откройте карточку заново.";
+                    return;
+                }
+                if (HasOtherOwnedCardChanges(snapshot) || undoAddress && HasUnsavedOwnedDate(snapshot))
+                    throw new InvalidOperationException("Сохраните дату договора отдельно от остальных реквизитов.");
+                // A spelling change of the same DATE isn't a native write.
+                if (!undoAddress && SqlWriteValue.From(editor.Prepared.Basis.Date).MatchesNative(SqlServerAgreements.Date(AgreementDateBox.Text)))
+                {
+                    AgreementDateBox.Text=snapshot.SelectedLegal!.Date;
+                    return;
+                }
+                var date=undoAddress
+                    ? _dateUndo!.Command.Inverse(_legalCreateSession,_dateUndo.Result,editor.Prepared.Basis)
+                    : new DateCommand(nonce,editor.Prepared.Basis,AgreementDateBox.Text,_legalCreateSession);
+                adapter=date;
+                attempt=new(null,null,editor.Prepared.Cursor)
+                {Date=date,IsAddressUndo=undoAddress,DateWasRedo=undoAddress&&_dateUndo!.Redo};
+                epoch=editor.Prepared.Basis.Epoch;
             }
             else if (undoAddress ? CompanyUndoCurrent(snapshot) : CompanyChanged(snapshot))
             {
@@ -196,7 +225,8 @@ public partial class AgreementCardView
                 if(!CardSnapshotCurrent(visit,snapshot)) return;
                 _ownedLegalCreateDraft=creating;
                 var editableDraft=creating && CanCreateOwnedLegal(snapshot);
-                AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=!editableDraft;
+                AgreementNumberBox.IsReadOnly=!editableDraft;
+                AgreementDateBox.IsReadOnly=!editableDraft && !CanEditOwnedDate(snapshot);
                 LegalSubjectBox.IsReadOnly=creating ? !editableDraft : !CanEditOwnedSubject(snapshot);
                 LegalCustomerAddressBox.IsReadOnly=creating || !CanEditOwnedAddress(snapshot);
                 if (!PaintSignerEditors(creating?null:snapshot,()=>CardSnapshotCurrent(visit,snapshot))) return;
@@ -220,7 +250,16 @@ public partial class AgreementCardView
                     edit.Box.Text==(string?)chosen.Intent.Changes.Single().Desired.Value &&
                     LegalSubjectBox.Text==snapshot.SelectedLegal!.Subject && LegalCustomerAddressBox.Text==snapshot.OwnedAddressBasis!.Subject;
             }
-            if(attempt.Company is not null && (!CanEditCompany(snapshot) || !ReferenceEquals(attempt.SubjectFloor,_lastPublishedCardCursor) ||
+            bool DateInputCurrent(DateCommand chosen)
+            {
+                if(!CanEditOwnedDate(snapshot) || !ReferenceEquals(attempt.SubjectFloor,_ownedDateEditor?.Prepared.Cursor)) return false;
+                if(undoAddress) return DateUndoCurrent(snapshot) && !HasUnsavedOwnedSubject(snapshot);
+                if(!HasUnsavedOwnedDate(snapshot) || HasOtherOwnedCardChanges(snapshot)) return false;
+                try{return chosen.Intent.Changes.Single().Desired.MatchesNative(SqlServerAgreements.Date(AgreementDateBox.Text));}
+                catch(ArgumentException){return false;}
+            }
+            if(attempt.Date is { } dateAttempt && !DateInputCurrent(dateAttempt) ||
+                attempt.Company is not null && (!CanEditCompany(snapshot) || !ReferenceEquals(attempt.SubjectFloor,_lastPublishedCardCursor) ||
                 (undoAddress ? !CompanyUndoCurrent(snapshot) || HasUnsavedOwnedSubject(snapshot) :
                     ChangedSignerEditors(snapshot).Length != 0 || LegalSubjectBox.Text != snapshot.SelectedLegal!.Subject ||
                     LegalCustomerAddressBox.Text != snapshot.SelectedLegal.CustomerAddress ||
@@ -275,6 +314,7 @@ public partial class AgreementCardView
             // Recovery controls reflect retained state, not the superseded visit.
             if(CardVisitCurrent(_cardVisit))
             {
+                PaintOwnedDateEditor();
                 PaintAddressUndo();
                 RecoverLegalCreateButton.Visibility=_ownedLegalCreatePending is null?Visibility.Collapsed:Visibility.Visible;
                 RecoverLegalCreateButton.IsEnabled=_ownedLegalCreatePending is not null;
@@ -302,7 +342,8 @@ public partial class AgreementCardView
             _ownedLegalCreateBasis=null;
             _ownedLegalCreateResult=null;
             if(!CardVisitCurrent(visit)) return;
-            if((pending.Subject is { IsAddress:true } || pending.Signer is not null || pending.Company is not null) && pending.SubjectFloor is { } deniedFloor)
+            _dateUndo=null;
+            if((pending.Subject is { IsAddress:true } || pending.Signer is not null || pending.Company is not null || pending.Date is not null) && pending.SubjectFloor is { } deniedFloor)
             {
                 _addressUndo=null; _signerUndo=null; _companyUndo=null;
                 var id=pending.Intent.Changes.Select(c=>c.Target.Id).Distinct().Single();
@@ -345,7 +386,13 @@ public partial class AgreementCardView
             {
                 _signerUndo=null;
                 _companyUndo=null;
-                if(pending.Company is { } company)
+                _dateUndo=null;
+                if(pending.Date is { } date)
+                {
+                    _addressUndo=null;
+                    await FinishOwnedDateHistoryAsync(nonce,date,result,pending.IsAddressUndo,pending.DateWasRedo,visit);
+                }
+                else if(pending.Company is { } company)
                 {
                     _addressUndo=null;
                     if(!pending.IsAddressUndo && company.CanUndo(_legalCreateSession,result,_snapshot?.OwnedCompany))

@@ -104,6 +104,9 @@ public partial class AgreementCardView
     }
 
     private bool HasUnsavedOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        HasOtherOwnedCardChanges(snapshot) || HasUnsavedOwnedDate(snapshot);
+
+    private bool HasOtherOwnedCardChanges(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
         _scopedNonce is not null && (snapshot.OwnedSubjectBasis is { } basis &&
         !StringComparer.Ordinal.Equals(LegalSubjectBox.Text,basis.Subject) ||
         snapshot.OwnedAddressBasis is { } address && !StringComparer.Ordinal.Equals(LegalCustomerAddressBox.Text,address.Subject) ||
@@ -126,6 +129,7 @@ public partial class AgreementCardView
             _ownedLegalCreateDraft || !HasLegalPdfContext(snapshot) ||
             (_scopedNonce is null && HasUnsavedChanges()) || HasUnsavedOwnedSubject(snapshot)) return;
         var source = dialog.FileName;
+        if(_ownedDateRead is not null) CancelOwnedDateRead();
         _saving = true;
         try
         {
@@ -264,6 +268,8 @@ public partial class AgreementCardView
             LegalSubjectBox.IsReadOnly = true;
             if (!Current()) return;
             LegalCustomerAddressBox.IsReadOnly = true;
+            if (!Current()) return;
+            AgreementDateBox.IsReadOnly = true;
             if (!Current()) return;
             if (!PaintSignerEditors(null,Current)) return;
             if (!Current()) return;

@@ -337,7 +337,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.DoesNotContain("SaveButton.IsEnabled = _scopedNonce is null",open);
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         Assert.Contains("!snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||",host);
-        Assert.Contains("CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf));",host);
+        Assert.Contains("CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf) || CanEditOwnedDate(snapshot,resolvedPdf));",host);
         var recovery=ui[ui.IndexOf("private async void RecoverPdf_Click",StringComparison.Ordinal)..
             ui.IndexOf("private static string ConfirmedPdfReadbackStatus",StringComparison.Ordinal)];
         Assert.True(recovery.IndexOf("if (confirmed) _pendingPdfResult = result;",StringComparison.Ordinal)<

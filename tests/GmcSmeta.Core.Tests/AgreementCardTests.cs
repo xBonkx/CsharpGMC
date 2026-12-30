@@ -150,7 +150,7 @@ public sealed class AgreementCardTests
         var canSave = page[page.IndexOf("private bool CanSaveCard", StringComparison.Ordinal)..
             page.IndexOf("private bool CanEditOwnedSubject", StringComparison.Ordinal)];
         Assert.Contains("!snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||", canSave);
-        Assert.Contains("CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf));", canSave);
+        Assert.Contains("CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf) || CanEditOwnedDate(snapshot,resolvedPdf));", canSave);
         Assert.Contains("SaveButton.IsEnabled = CanSaveCard(snapshot);", page);
         Assert.Contains("CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf) && LegalSelectionCurrent(snapshot);", page);
         Assert.Contains("LegalSubjectBox.IsReadOnly = _snapshot is not", page);

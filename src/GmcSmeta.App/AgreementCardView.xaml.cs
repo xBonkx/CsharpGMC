@@ -53,11 +53,13 @@ public partial class AgreementCardView : UserControl
         if (_scopedNonce is not null)
         {
             SourceGrid.Columns.Remove(EditSourceDocumentColumn);
+            InstallOwnedDateEditor();
             SourceDocumentHint.Text = "Здесь можно изменить название и примечание неподписанного приложения.";
             Loaded += (_, _) => UpdatePdfRecovery();
         }
         else SourceGrid.Columns.Remove(EditOwnedApplicationColumn);
         Unloaded += (_, _) => ++_cardVisit;
+        Unloaded += (_, _) => CancelOwnedDateRead();
     }
 
     // Isolated fixture entry until the ordinary card writer/startup is ported.
@@ -90,6 +92,7 @@ public partial class AgreementCardView : UserControl
         {
             page._ownedModalClosed = true;
             page._ordinaryScopedCardRead?.Cancel();
+            page.CancelOwnedDateRead();
         };
         page.BackRequested += host.Close;
         host.ShowDialog();
@@ -127,6 +130,7 @@ public partial class AgreementCardView : UserControl
         var published = false;
         try
         {
+            CancelOwnedDateRead();
             _snapshot = null; // never retain writable stale identity after failed load
             _ownedLegalCreateBasis = null;
             Fields.IsEnabled = SaveButton.IsEnabled = false;
@@ -246,6 +250,7 @@ public partial class AgreementCardView : UserControl
             {
                 _ordinaryScopedCardRead = null;
                 _loadingCard = false;
+                PaintOwnedDateEditor();
                 PaintAddressUndo();
             }
         }
@@ -255,7 +260,7 @@ public partial class AgreementCardView : UserControl
     private bool CanSaveCard(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>
         !snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||
-            CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf));
+            CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf) || CanEditOwnedDate(snapshot,resolvedPdf));
 
     private bool CanEditOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>
@@ -358,7 +363,8 @@ public partial class AgreementCardView : UserControl
         if (_scopedNonce is not null)
         {
             if (_ownedLegalCreatePending is null &&
-                (_ownedLegalCreateDraft || _snapshot is { } scoped && (CanEditOwnedSubject(scoped) || CanEditOwnedAddress(scoped) || CanEditCompany(scoped))))
+                (_ownedLegalCreateDraft || _snapshot is { } scoped && (CanEditOwnedSubject(scoped) ||
+                    CanEditOwnedAddress(scoped) || CanEditCompany(scoped) || CanEditOwnedDate(scoped) || HasUnsavedOwnedDate(scoped))))
                 await RunOwnedLegalCreateAsync();
             return;
         }
