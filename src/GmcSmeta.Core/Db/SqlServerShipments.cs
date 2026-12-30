@@ -777,6 +777,17 @@ public static partial class SqlServerShipments
         return delete;
     }
 
+    // Native statement parts are shared by the old transaction and the
+    // scoped pair. The scoped writer inserts OUTPUT INTO between the same
+    // target/values and additionally proves exact generated identities.
+    private const string FixMovementInsertTarget="INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id)";
+    private const string FixMovementInsertValues="VALUES (@id,N'out',@qty,@date,@doc,@note,@user,@shipment)";
+    private const string FixHeaderSet="UPDATE dbo.shipments SET fixed=1, fixed_at=SYSDATETIME(), fixed_by=@user";
+    private const string FixHeaderWhere="WHERE id=@id AND object_id=@object AND fixed=0";
+    private const string UnfixMovementDelete="DELETE FROM dbo.movements WHERE shipment_id=@id AND kind=N'out'";
+    private const string UnfixHeaderSet="UPDATE dbo.shipments SET fixed=0, fixed_at=NULL,fixed_by=N'' WHERE id=@id AND fixed=1";
+    private const string FixAuditInsertTarget="INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id)";
+
     /// <summary>Провести ведомость (shipments.fix): каждая строка становится «выдано на объект».</summary>
     public static SqlServerDatabase.SaveResult Fix(string connectionString, long shipmentId,
         string expectedRevision, long? expectedObjectId = null, RowWriteScope? scope = null)
@@ -871,8 +882,7 @@ public static partial class SqlServerShipments
                 // Fix historically uses TitleOf(number) and the captured date (including
                 // its NULL fallback), not the metadata of the direct-issue insert.
                 var insert = new SqlBatchCommand(
-                    "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id) " +
-                    "VALUES (@id,N'out',@qty,@date,@doc,@note,@user,@shipment)");
+                    FixMovementInsertTarget+" "+FixMovementInsertValues);
                 insert.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = positionId });
                 insert.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)qty });
                 insert.Parameters.Add(new SqlParameter("@date", SqlDbType.DateTime2) { Value = date });
@@ -886,7 +896,7 @@ public static partial class SqlServerShipments
                 throw new DBConcurrencyException("Не удалось провести все строки ведомости.");
         }
         using (var mark = new SqlCommand(
-            "UPDATE dbo.shipments SET fixed=1, fixed_at=SYSDATETIME(), fixed_by=@user WHERE id=@id AND object_id=@object AND fixed=0", conn, tx))
+            FixHeaderSet+" "+FixHeaderWhere, conn, tx))
         {
             mark.Parameters.AddWithValue("@user", user);
             mark.Parameters.AddWithValue("@id", shipmentId);
@@ -895,7 +905,7 @@ public static partial class SqlServerShipments
                 throw new DBConcurrencyException("Не удалось зафиксировать ведомость.");
         }
         using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id) " +
+            FixAuditInsertTarget+" "+
             "VALUES (@ts,@user,N'shipment',@id,N'fix',@details,@object)", conn, tx))
         {
             log.Parameters.AddWithValue("@ts", DateTime.Now);
@@ -948,20 +958,20 @@ public static partial class SqlServerShipments
             return SqlServerDatabase.SaveResult.Fail(problem, rev);
         var terminal = ReadShipmentRemovalWitness(conn, tx, shipmentId, objectId, fixedList: true, removedPositions: null);
         using (var delete = new SqlCommand(
-            "DELETE FROM dbo.movements WHERE shipment_id=@id AND kind=N'out'", conn, tx))
+            UnfixMovementDelete, conn, tx))
         {
             delete.Parameters.AddWithValue("@id", shipmentId);
             if (SqlDmlCount.Execute(delete) != terminal.RemovedMovements)
                 throw new DBConcurrencyException("Изменился состав движений ведомости.");
         }
         using (var unmark = new SqlCommand(
-            "UPDATE dbo.shipments SET fixed=0, fixed_at=NULL,fixed_by=N'' WHERE id=@id AND fixed=1", conn, tx))
+            UnfixHeaderSet, conn, tx))
         {
             unmark.Parameters.AddWithValue("@id", shipmentId);
             if (SqlDmlCount.Execute(unmark) != 1) throw new DBConcurrencyException("Состояние ведомости изменилось.");
         }
         using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id) " +
+            FixAuditInsertTarget+" "+
             "VALUES (@ts,@user,N'shipment',@id,N'unfix',@details,@object)", conn, tx))
         {
             log.Parameters.AddWithValue("@ts", DateTime.Now);

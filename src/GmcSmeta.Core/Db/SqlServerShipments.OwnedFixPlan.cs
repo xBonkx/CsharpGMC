@@ -118,7 +118,7 @@ public static partial class SqlServerShipments
     // exact locked ranges and compare the captured plan before the first DML.
     internal static Task<OwnedDraftFixPlan> PrepareOwnedDraftFixPlanAsync(string connection,string nonce,
         long objectId,SqlWriteFeedCursor displayed,ShipmentInfo shipment,
-        IReadOnlyList<SqlServerShipmentPrintData.NativeLine> displayedLines,IReadOnlyList<RowWriteEvidence> evidence,
+        IReadOnlyList<SqlServerShipmentPrintData.NativeLine> displayedLines,IReadOnlyList<RowWriteEvidence> evidence,string objectName,
         CancellationToken token=default)
     {
         if(objectId<=0 || displayed.IsPartial)throw new SqlWriteDependencyException(DraftFixMismatch);
@@ -129,9 +129,12 @@ public static partial class SqlServerShipments
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
+                !DraftFixPairEnabled(conn,tx) ||
                 !SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx) ||
+                ReadActiveObjectName(conn,tx,objectId,locked:false)!=objectName ||
                 ShipmentsOf(conn,objectId,shipment.Id,ct,tx).SingleOrDefault()!=shipment)
                 throw new SqlWriteDependencyException(DraftFixMismatch);
+            RequireDraftFixNativeShape(conn,tx);
             var indexes=RequireDraftFixIndexes(conn,tx,ct);
             var before=ReadWholeOwnedDraft(conn,tx,shipment.Id,objectId,originals,
                 OwnedDraftRemovalSql(indexes.Common.Draft,hold:false));
@@ -155,7 +158,7 @@ public static partial class SqlServerShipments
     // Not a write adapter. A future Fix must obtain native IDs/timestamps via
     // OUTPUT (including audit), record this proof in the existing generated
     // identity slot, and re-read exact graph+stock+owner after the journal.
-    internal sealed class OwnedDraftFixPlan
+    internal sealed partial class OwnedDraftFixPlan
     {
         private readonly long objectId;
         private readonly ShipmentInfo original;
@@ -174,7 +177,7 @@ public static partial class SqlServerShipments
                 before.Header[3].Value is not (null or "") || before.Header[4].Value is not string ||
                 before.Header[5].Value is not DateTime || before.Movements.Count!=0 ||
                 before.RemovedLineIds.Count!=0 || before.RemovedMovementIds.Count!=0 ||
-                before.Lines.Count!=selected.Count)
+                before.Lines.Count!=selected.Count || stock.Ledger.Length>MaxDraftAdditionLedgerRows-selected.Count)
                 throw new SqlWriteDependencyException(DraftFixMismatch);
             if(selected.Any(row=>row.Quantity<=Eps || !ShipmentQuantityPolicy.IsValidEdit(row.Quantity) ||
                 row.Line.Kind is not ("main" or "dop") || row.Line.LineId<=0 ||

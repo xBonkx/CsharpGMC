@@ -59,7 +59,8 @@ public sealed class ShipmentFixAtomicSourceTests
         var proof = method.IndexOf("RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected, date, doc, recipient, user, header);", StringComparison.Ordinal);
         var commit = method.IndexOf("tx.Commit();", StringComparison.Ordinal);
         Assert.True(mark >= 0 && audit > mark && bump > audit && proof > bump && commit > proof);
-        Assert.Contains("WHERE id=@id AND object_id=@object AND fixed=0", method[..mark]);
+        Assert.Contains("FixHeaderSet+\" \"+FixHeaderWhere", method[..mark]);
+        Assert.Contains("WHERE id=@id AND object_id=@object AND fixed=0", source[..start]);
         Assert.Contains("BitConverter.DoubleToInt64Bits(row.NativeQty)", method[..audit]);
         Assert.Contains("header = ReadNativeRow(r, ShipmentHeaderCount)", method[..mark]);
         Assert.DoesNotContain("SELECT COUNT_BIG(*) FROM dbo.shipment_lines sl", method);

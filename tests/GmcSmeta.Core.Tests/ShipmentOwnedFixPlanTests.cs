@@ -161,4 +161,112 @@ public sealed class ShipmentOwnedFixPlanTests
         Assert.Throws<SqlWriteDependencyException>(()=>plan.RequireOwnUnfixPlan(intent,Nonce,session,confirmed,
             bytes,altered,changedAfter,"actor","Object",FixedAt,Audit()));
     }
+
+    [Fact]
+    public void PairedWritersBindExactReceiptScopeAndDoNotApplyWithoutProtectedJournal()
+    {
+        var plan=Plan();var session=Guid.NewGuid();
+        var fix=new Shipment.OwnedShipmentFix(plan,Nonce,Guid.NewGuid(),session,"actor","Object");
+        Assert.True(Shipment.HasExactFixIntentShape(fix.Intent,false));
+        Assert.False(Shipment.HasExactFixIntentShape(fix.Intent,true));
+        Assert.Throws<InvalidOperationException>(()=>fix.Apply(null!,null!,fix.Intent));
+        var proof=plan.RequireFixedProof(Fixed(),After(),"actor","Object",FixedAt,[202L,201L],Audit());
+        var bytes=Shipment.OwnedDraftFixPlan.EncodeProof(fix.Intent,Nonce,proof);
+        var receipt=new SqlWriteReceipt(fix.Intent,fix.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=bytes};
+        var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var undo=new Shipment.OwnedShipmentUnfix(plan,Nonce,fix.Intent,confirmed,proof,bytes,Cursor,Guid.NewGuid(),"actor","Object");
+        Assert.True(Shipment.HasExactFixIntentShape(undo.Intent,true));
+        Assert.Equal(session,undo.Intent.ClientSessionId);
+        Assert.Equal(fix.Intent.OperationId,undo.Intent.Expectations.Single(x=>x.Target.Field=="source_fix_operation").Expected.Value);
+        Assert.Equal(fix.Intent.RequestFingerprint,undo.Intent.Expectations.Single(x=>x.Target.Field=="source_fix_request").Expected.Value);
+        Assert.Equal(2,undo.ProofCount);
+        Assert.Equal(fix.PrepareScope(fix.Intent).Requests.ToArray(),undo.PrepareScope(undo.Intent).Requests.ToArray());
+        Assert.Throws<InvalidOperationException>(()=>undo.Apply(null!,null!,undo.Intent));
+        Assert.Throws<InvalidOperationException>(()=>new Shipment.OwnedShipmentUnfix(plan,Nonce,fix.Intent,
+            new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed),proof,bytes,Cursor,Guid.NewGuid(),"actor","Object"));
+        var changed=fix.Intent.Changes.Single();
+        var deps=fix.Intent.Expectations.Where(e=>e.Target!=changed.Target).Select(e=>e.Target.Field=="lines"?
+            e with{Expected=SqlWriteValue.From(65)}:e);
+        var malformed=new SqlWriteIntent(Guid.NewGuid(),session,fix.Intent.Kind,[changed],deps,protocolEpoch:Cursor.ProtocolEpoch);
+        Assert.False(Shipment.HasExactFixIntentShape(malformed,false));
+    }
+
+    [Fact]
+    public void OutputMustProveEachNativeGeneratedIdAndServerTimestampBeforeJournal()
+    {
+        static DataTable Table(params Type[] types)
+        {
+            var t=new DataTable();foreach(var type in types)t.Columns.Add("c"+t.Columns.Count,type);return t;
+        }
+        DataTable Move(long position,long id,double quantity,long shipment,DateTime stamped)
+        {
+            var t=Table(typeof(long),typeof(long),typeof(string),typeof(double),typeof(DateTime),
+                typeof(string),typeof(string),typeof(string),typeof(DateTime),typeof(long));
+            t.Rows.Add(position,id,"out",quantity,Day,"Ведомость № 12","receiver","actor",stamped,shipment);
+            return t;
+        }
+        SqlWriteValue[][] Decode(params DataTable[] tables)
+        {
+            using var reader=new DataTableReader(tables);
+            return Shipment.ReadFixMovementOutputs(reader,Draft.Id,Selected(),Day,"Ведомость № 12","receiver","actor");
+        }
+        var rows=Decode(Move(2,202,2.5d,5,Created),Move(9,201,3.125d,5,FixedAt));
+        Assert.Equal(202L,rows[0][1].Value);Assert.Equal(201L,rows[1][1].Value);
+        Assert.Equal(Created,rows[0][8].Value);Assert.Equal(FixedAt,rows[1][8].Value);
+        Assert.Throws<DBConcurrencyException>(()=>Decode(Move(2,202,2.5d,5,Created),Move(9,202,3.125d,5,FixedAt)));
+        Assert.Throws<DBConcurrencyException>(()=>Decode(Move(2,202,Math.BitIncrement(2.5d),5,Created),Move(9,201,3.125d,5,FixedAt)));
+        Assert.Throws<DBConcurrencyException>(()=>Decode(Move(2,202,2.5d,6,Created),Move(9,201,3.125d,5,FixedAt)));
+        Assert.Throws<DBConcurrencyException>(()=>Decode(Move(2,202,2.5d,5,Created)));
+        Assert.Throws<DBConcurrencyException>(()=>Decode(Move(2,202,2.5d,5,Created),Move(9,201,3.125d,5,FixedAt),Move(9,300,3.125d,5,FixedAt)));
+        var header=Table(typeof(long),typeof(long),typeof(bool),typeof(DateTime),typeof(string));
+        header.Rows.Add(Draft.Id,ObjectId,true,FixedAt,"actor");
+        using(var reader=new DataTableReader(header))
+            Assert.Equal(FixedAt,Shipment.ReadFixHeaderOutput(reader,Draft.Id,ObjectId,"actor"));
+        using(var reader=new DataTableReader(header))
+            Assert.Throws<DBConcurrencyException>(()=>Shipment.ReadFixHeaderOutput(reader,Draft.Id,ObjectId,"foreign"));
+        var audit=Table(typeof(long),typeof(DateTime),typeof(string),typeof(string),typeof(long),typeof(string),
+            typeof(string),typeof(long),typeof(long));
+        audit.Rows.Add(303L,Created,"actor","shipment",Draft.Id,"fix","Object: Ведомость № 12, строк 2",DBNull.Value,ObjectId);
+        using(var reader=new DataTableReader(audit))
+            Assert.Equal(Audit(),Shipment.ReadFixAuditOutput(reader,Draft.Id,ObjectId,"actor","fix",Audit().Details));
+        audit.Rows[0][7]=33L;
+        using(var reader=new DataTableReader(audit))
+            Assert.Throws<DBConcurrencyException>(()=>Shipment.ReadFixAuditOutput(reader,Draft.Id,ObjectId,"actor","fix",Audit().Details));
+    }
+
+    [Fact]
+    public void PairedNativeWritesUseOutputExactIdsAndPostJournalProofWithoutLegacyCommit()
+    {
+        Assert.Contains("OUTPUT INSERTED.position_id,INSERTED.id",Shipment.ScopedFixMovementSql);
+        Assert.Contains("INSERTED.created_at,INSERTED.shipment_id INTO @created",Shipment.ScopedFixMovementSql);
+        Assert.Contains("fixed_at=SYSDATETIME()",Shipment.ScopedFixHeaderSql);
+        Assert.Contains("INSERTED.fixed_at,INSERTED.fixed_by INTO @marked",Shipment.ScopedFixHeaderSql);
+        Assert.Contains("id=@movement AND position_id=@position",Shipment.ScopedUnfixMovementSql);
+        Assert.Contains("CONVERT(binary(8),qty)=CONVERT(binary(8),@qty)",Shipment.ScopedUnfixMovementSql);
+        Assert.Contains("fixed=1 AND object_id=@object",Shipment.ScopedUnfixHeaderSql);
+        Assert.Contains("INSERTED.contract_id,INSERTED.object_id INTO @audit",Shipment.ScopedFixAuditSql);
+        Assert.Contains("delete_referential_action<>0",Shipment.DraftFixNativeShapeSql);
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        const string relative="src/GmcSmeta.Core/Db/SqlServerShipments.OwnedFixWrites.cs";
+        while(root is not null&&!File.Exists(Path.Combine(root.FullName,relative)))root=root.Parent;
+        Assert.NotNull(root);
+        var code=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        Assert.DoesNotContain("tx.Commit(",code);Assert.DoesNotContain("LockRevision(",code);Assert.DoesNotContain("BumpPositionRevision(",code);
+        var fix=code[code.IndexOf("internal SqlWriteReceipt ApplyAndRecordFix",StringComparison.Ordinal)..
+            code.IndexOf("internal SqlWriteIntent CreateUnfixIntent",StringComparison.Ordinal)];
+        Assert.True(fix.IndexOf("RequireLockedBefore",StringComparison.Ordinal)<fix.IndexOf("batch.ExecuteReader",StringComparison.Ordinal));
+        var journal=fix.IndexOf("var receipt=RecordFixProof",StringComparison.Ordinal);
+        Assert.True(journal>fix.IndexOf("var proof=Terminal()",StringComparison.Ordinal)&&
+            fix.IndexOf("var terminal=Terminal()",StringComparison.Ordinal)>journal&&
+            fix.IndexOf("RequireStoredPayload",StringComparison.Ordinal)>journal);
+        var unfix=code[code.IndexOf("internal SqlWriteReceipt ApplyAndRecordUnfix",StringComparison.Ordinal)..
+            code.IndexOf("internal sealed record Acknowledgement",StringComparison.Ordinal)];
+        Assert.True(unfix.IndexOf("ReadOwnUnfix",StringComparison.Ordinal)<unfix.IndexOf("SqlDmlCount.ExecuteBatch",StringComparison.Ordinal));
+        journal=unfix.IndexOf("var receipt=RecordFixProof",StringComparison.Ordinal);
+        Assert.True(journal>unfix.IndexOf("var proof=RequireUnfixTerminal",StringComparison.Ordinal)&&
+            unfix.IndexOf("var terminal=RequireUnfixTerminal",StringComparison.Ordinal)>journal&&
+            unfix.IndexOf("RequireStoredPayload(conn,tx,source",StringComparison.Ordinal)>journal);
+    }
+
 }
