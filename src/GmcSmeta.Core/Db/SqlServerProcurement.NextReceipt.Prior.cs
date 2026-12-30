@@ -14,19 +14,33 @@ public static partial class SqlServerProcurement
         // at most two exact candidates. A future version needs an indexed
         // typed locator, not a scan of arbitrary history after every grid read.
         internal const int PriorReceiptJournalLimit=65_536;
-        internal const string PriorReceiptCandidateSql="""
+        private const string PriorReceiptBudgetSql="""
             IF EXISTS(SELECT 1 FROM dbo.gmc_write_operations ORDER BY operation_id
                 OFFSET @journalLimit ROWS FETCH NEXT 1 ROWS ONLY)
                 THROW 51006,'Selected receipt lookup exceeds reviewed journal budget',1;
+            """;
+        private const string PriorReceiptProjectionSql="""
             SELECT TOP(2) operation_id,client_session_id,request_hash,generated_identity,
                 CASE WHEN DATALENGTH(receipt)=@receiptBytes THEN receipt END,
                 CASE WHEN DATALENGTH(notification)=@notificationBytes THEN notification END
             FROM dbo.gmc_write_operations
+            """;
+        private const string PriorReceiptShapeSql="""
             WHERE receipt_version=@receiptVersion AND outcome=1
               AND DATALENGTH(generated_identity)=@proofBytes
-              AND SUBSTRING(generated_identity,@movementOffset,8)=@movement
-              AND SUBSTRING(notification,@targetOffset,@targetBytes)=@target;
+              AND SUBSTRING(notification,@targetOffset,@targetBytes)=@target
             """;
+        internal const string PriorReceiptCandidateSql=PriorReceiptBudgetSql+"\n"+PriorReceiptProjectionSql+"\n"+
+            PriorReceiptShapeSql+" AND SUBSTRING(generated_identity,@movementOffset,8)=@movement;";
+        // One bounded click-only search across either of the two exact physical
+        // IDs. Do not guess which ID was assigned first or double-scan history.
+        internal const string NextPriorReceiptCandidateSql=PriorReceiptBudgetSql+"\n"+PriorReceiptProjectionSql+"\n"+
+            PriorReceiptShapeSql+" AND SUBSTRING(generated_identity,@movementOffset,8) IN(@movement,@otherMovement);";
+        // Once the GRN3 suffix supplies A's operation ID, the first lookup and
+        // all later checks use only that operation PK. Never scan on write.
+        internal static string PriorReceiptByOperationSql(bool locked)=>PriorReceiptProjectionSql+
+            (locked ? " WITH(HOLDLOCK,FORCESEEK)\n" : "\n")+PriorReceiptShapeSql+
+            " AND operation_id=@operation AND SUBSTRING(generated_identity,@movementOffset,8)=@movement;";
 
         internal sealed record PriorArrivalJournal(SqlWriteGeneratedIds.RequestIdentity Request,
             byte[] Generated,byte[] Receipt,byte[] Notification);
@@ -35,16 +49,38 @@ public static partial class SqlServerProcurement
         // protocol, not by LIKE/parsed audit text, time, or a displayed total.
         internal static void BindPriorReceiptLookup(SqlCommand command,long position,long movement)
         {
+            command.Parameters.Add("@journalLimit",SqlDbType.Int).Value=PriorReceiptJournalLimit;
+            BindPriorReceiptShape(command,position,movement,next:false);
+        }
+
+        internal static void BindNextPriorReceiptLookup(SqlCommand command,long position,long movement,long otherMovement)
+        {
+            if(otherMovement<=0 || otherMovement==movement)throw ThirdReceiptUnavailable();
+            command.Parameters.Add("@journalLimit",SqlDbType.Int).Value=PriorReceiptJournalLimit;
+            BindPriorReceiptShape(command,position,movement,next:true);
+            var bytes=new byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64LittleEndian(bytes,otherMovement);
+            command.Parameters.Add("@otherMovement",SqlDbType.Binary,sizeof(long)).Value=bytes;
+        }
+
+        internal static void BindPriorReceiptByOperation(SqlCommand command,long position,long movement,Guid operation,bool next)
+        {
+            if(operation==Guid.Empty)throw ThirdReceiptUnavailable();
+            BindPriorReceiptShape(command,position,movement,next);
+            command.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=operation;
+        }
+
+        private static void BindPriorReceiptShape(SqlCommand command,long position,long movement,bool next)
+        {
             if(movement<=0)throw NextReceiptUnavailable();
-            var target=new SqlWriteTarget(SqlWriteEntity.Position,position,"procurement_first_receipt");
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,position,next ? "procurement_next_receipt" : "procurement_first_receipt");
             using var buffer=new MemoryStream();
             using(var writer=new BinaryWriter(buffer,Encoding.UTF8,leaveOpen:true))SqlWriteBinaryCodec.Target(writer,target);
             var address=buffer.ToArray();
             var movementBytes=new byte[sizeof(long)];
             BinaryPrimitives.WriteInt64LittleEndian(movementBytes,movement);
-            command.Parameters.Add("@journalLimit",SqlDbType.Int).Value=PriorReceiptJournalLimit;
             command.Parameters.Add("@receiptVersion",SqlDbType.Int).Value=SqlWriteReceiptCodec.Version;
-            command.Parameters.Add("@proofBytes",SqlDbType.Int).Value=ProofBytes+InitialOriginBytes;
+            command.Parameters.Add("@proofBytes",SqlDbType.Int).Value=ProofBytes+(next ? NextOriginBytes : InitialOriginBytes);
             command.Parameters.Add("@movementOffset",SqlDbType.Int).Value=SqlWriteGeneratedIds.PayloadBytes(1)-sizeof(long)+1;
             command.Parameters.Add("@movement",SqlDbType.Binary,sizeof(long)).Value=movementBytes;
             command.Parameters.Add("@targetOffset",SqlDbType.Int).Value=SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch:true)+1;
@@ -64,13 +100,37 @@ public static partial class SqlServerProcurement
             if(tx.Connection!=conn || tx.IsolationLevel!=IsolationLevel.Snapshot)throw NextReceiptUnavailable();
             using var command=new SqlCommand(PriorReceiptCandidateSql,conn,tx) { CommandTimeout=8 };
             BindPriorReceiptLookup(command,original.PositionId,movement);
+            return ReadSinglePriorJournal(command,original.ProtocolEpoch,ct);
+        }
+
+        private static PriorArrivalJournal? ReadNextPriorArrivalJournal(SqlConnection conn,SqlTransaction tx,
+            SqlProcurementFieldOriginal original,long firstCandidate,long secondCandidate,CancellationToken ct)
+        {
+            if(tx.Connection!=conn || tx.IsolationLevel!=IsolationLevel.Snapshot)throw ThirdReceiptUnavailable();
+            using var command=new SqlCommand(NextPriorReceiptCandidateSql,conn,tx) { CommandTimeout=8 };
+            BindNextPriorReceiptLookup(command,original.PositionId,firstCandidate,secondCandidate);
+            return ReadSinglePriorJournal(command,original.ProtocolEpoch,ct);
+        }
+
+        private static PriorArrivalJournal? ReadPriorArrivalJournalByOperation(SqlConnection conn,SqlTransaction tx,
+            SqlProcurementFieldOriginal original,long movement,Guid operation,bool next,bool locked,CancellationToken ct)
+        {
+            if(tx.Connection!=conn || tx.IsolationLevel!=(locked ? IsolationLevel.ReadCommitted : IsolationLevel.Snapshot))
+                throw ThirdReceiptUnavailable();
+            using var command=new SqlCommand(PriorReceiptByOperationSql(locked),conn,tx) { CommandTimeout=8 };
+            BindPriorReceiptByOperation(command,original.PositionId,movement,operation,next);
+            return ReadSinglePriorJournal(command,original.ProtocolEpoch,ct);
+        }
+
+        private static PriorArrivalJournal? ReadSinglePriorJournal(SqlCommand command,Guid epoch,CancellationToken ct)
+        {
             using var cancel=SqlReadCancellation.Register(command,ct);
             using var reader=SqlReadCancellation.ExecuteReader(command,ct);
             if(!reader.Read())return null;
             // All projected LOBs have their exact size checked on the server.
             // A malformed or ambiguous candidate never authorizes an arrival.
             if(reader.IsDBNull(3) || reader.IsDBNull(4) || reader.IsDBNull(5))return null;
-            var journal=new PriorArrivalJournal(new(reader.GetGuid(0),reader.GetGuid(1),original.ProtocolEpoch,
+            var journal=new PriorArrivalJournal(new(reader.GetGuid(0),reader.GetGuid(1),epoch,
                 Convert.ToHexString((byte[])reader.GetValue(2))),
                 (byte[])reader.GetValue(3),(byte[])reader.GetValue(4),(byte[])reader.GetValue(5));
             return !reader.Read() && !reader.NextResult() ? journal : null;
@@ -207,6 +267,18 @@ public static partial class SqlServerProcurement
             return (matched,proof);
         }
 
+        private static MovementMutationOriginal ReadPriorNativeMovement(SqlConnection conn,SqlTransaction tx,
+            SqlProcurementFieldOriginal original,IndependentMovementLedgerRow ledger)
+        {
+            var native=ReadMovementMutationOriginal(conn,tx,checked((int)original.ContractId),original.PositionId,ledger.Id,lockRows:false);
+            if(native is null || native.Id!=ledger.Id || native.PositionId!=original.PositionId ||
+                native.Kind!="in" || native.ShipmentId is not null || native.CreatedAt is null ||
+                BitConverter.DoubleToInt64Bits(native.Quantity)!=ledger.QuantityBits ||
+                native.Document is null || native.Note is null || native.User is null ||
+                !UnambiguousPriorText(native.PositionName))throw NextReceiptUnavailable();
+            return native;
+        }
+
         internal sealed partial class RetainedFirstArrival
         {
             // Pure exact journal verification; any SQL caller must additionally
@@ -224,14 +296,9 @@ public static partial class SqlServerProcurement
                 // submitted fields, and source/owner/planned qty must reproduce
                 // the original immutable request and native digest. A legacy
                 // movement has no such terminal typed receipt.
-                var native=ReadMovementMutationOriginal(conn,tx,checked((int)original.ContractId),original.PositionId,ledger.Id,lockRows:false);
-                if(native is null || native.Id!=ledger.Id || native.PositionId!=original.PositionId ||
-                    native.Kind!="in" || native.ShipmentId is not null || native.CreatedAt is null ||
-                    BitConverter.DoubleToInt64Bits(native.Quantity)!=ledger.QuantityBits ||
-                    native.Document is not string doc || native.Note is not string note || native.User is not string actor ||
-                    !UnambiguousPriorText(native.PositionName))throw NextReceiptUnavailable();
+                var native=ReadPriorNativeMovement(conn,tx,original,ledger);
                 var journal=ReadPriorArrivalJournal(conn,tx,original,ledger.Id,ct);
-                if(journal is null || ResolveInitialPrior(nonce,original,planned,ledger,native.Date,doc,note,actor,journal) is not { } exact ||
+                if(journal is null || ResolveInitialPrior(nonce,original,planned,ledger,native.Date,native.Document!,native.Note!,native.User!,journal) is not { } exact ||
                     exact.Previous.ReadNativeProof(conn,tx,native,exact.Proof.AuditId,locked:false,retainedText:true)!=exact.Proof)
                     throw NextReceiptUnavailable();
                 return new(exact.Previous,new(journal.Request,exact.Proof));

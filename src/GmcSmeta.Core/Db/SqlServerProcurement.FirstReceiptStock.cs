@@ -32,10 +32,11 @@ public static partial class SqlServerProcurement
         MatchesFirstReceiptLedger(ReadReceiptStock(conn,tx,position,lockRows,firstReceipt:true),expected);
 
     // Keep the exact same shipment exclusion and native index selection for both
-    // cases. The later receipt admits a bounded pair, not arbitrary stock.
+    // cases. Only the explicit third proof may request a bounded triple.
     private static IReadOnlyList<IndependentMovementLedgerRow>? ReadReceiptStock(
-        SqlConnection conn,SqlTransaction tx,long position,bool lockRows,bool firstReceipt)
+        SqlConnection conn,SqlTransaction tx,long position,bool lockRows,bool firstReceipt,bool thirdReceipt=false)
     {
+        if(firstReceipt && thirdReceipt)throw new ArgumentException("Conflicting receipt bounds.");
         var shipmentIndex = ReadFirstReceiptIndex(conn,tx,FirstReceiptShipmentIndexSql);
         var movementIndex = ReadFirstReceiptIndex(conn,tx,IndependentMovementIndexSql);
         if (shipmentIndex is null || movementIndex is null)
@@ -51,7 +52,7 @@ public static partial class SqlServerProcurement
             if (shipment.ExecuteScalar() is not null) return null;
         }
         return ReadIndependentMovementLedger(conn, tx, position, movementIndex,
-            firstReceipt: firstReceipt, lockRows: lockRows, receiptRows: firstReceipt ? 1 : 2);
+            firstReceipt: firstReceipt, lockRows: lockRows, receiptRows: firstReceipt ? 1 : thirdReceipt ? 3 : 2);
     }
 
     internal static bool MatchesFirstReceiptLedger(IReadOnlyList<IndependentMovementLedgerRow>? current,

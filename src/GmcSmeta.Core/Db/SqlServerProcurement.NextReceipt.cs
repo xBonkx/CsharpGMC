@@ -65,10 +65,8 @@ public static partial class SqlServerProcurement
 
     internal static bool FitsNextReceipt(long? planned,long? prior,decimal quantity)
     {
-        if(!NativeReceiptQuantity(planned,out var target) || !NativeReceiptQuantity(prior,out var received) ||
-            quantity<=0m || received>=target || quantity>target-received)
-            return false;
-        return NativeReceiptQuantity(BitConverter.DoubleToInt64Bits((double)quantity),out var normalized) && normalized==quantity;
+        return NativeReceiptQuantity(planned,out var target) && NativeReceiptQuantity(prior,out var received) &&
+            received<target && FitsReceiptQuantity(quantity,target-received);
     }
 
     internal static bool MatchesNextReceiptLedger(IReadOnlyList<IndependentMovementLedgerRow>? rows,
@@ -88,6 +86,7 @@ public static partial class SqlServerProcurement
     {
         internal const string NextFixtureKind="fixture32_procurement_next_receipt";
         private readonly RetainedFirstArrival? retained;
+        private readonly RetainedArrivalPair? retainedPair;
 
         internal sealed partial class RetainedFirstArrival
         {
@@ -157,6 +156,10 @@ public static partial class SqlServerProcurement
 
         internal bool MatchesReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own,bool lockRows)
         {
+            if(retainedPair is not null)
+                return IsThirdEnabled(conn,tx) &&
+                    retainedPair.MatchesLedger(ReadReceiptStock(conn,tx,PositionId,lockRows,firstReceipt:false,thirdReceipt:true),own) &&
+                    retainedPair.MatchesNative(conn,tx,lockRows);
             if(retained is null)return MatchesFirstReceiptStock(conn,tx,PositionId,own,lockRows);
             return IsNextEnabled(conn,tx) &&
                 MatchesNextReceiptLedger(ReadReceiptStock(conn,tx,PositionId,lockRows,firstReceipt:false),retained.Ledger,own) &&
@@ -165,14 +168,14 @@ public static partial class SqlServerProcurement
 
         private void RequireReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own)
         {
-            if(retained is null)
+            if(retained is null && retainedPair is null)
             {
                 RequireFirstReceiptStock(conn,tx,PositionId,own);
                 return;
             }
             if(tx.Connection!=conn || tx.IsolationLevel!=IsolationLevel.ReadCommitted ||
                 !MatchesReceiptStock(conn,tx,own,lockRows:true))
-                throw NextReceiptUnavailable();
+                throw retainedPair is not null ? ThirdReceiptUnavailable() : NextReceiptUnavailable();
         }
     }
 }

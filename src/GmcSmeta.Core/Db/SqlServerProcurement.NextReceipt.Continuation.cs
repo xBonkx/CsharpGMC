@@ -1,23 +1,68 @@
 using System.Data;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerProcurement
 {
-    // This bounded proof is not an admission. An independently registered
-    // third operation, typed locator and native apply checks are still needed.
-    internal static bool FitsThirdReceipt(long? planned,IndependentMovementLedgerRow first,
-        IndependentMovementLedgerRow second,decimal quantity)
+    private static SqlWriteDependencyException ThirdReceiptUnavailable()=>
+        new("Не подтверждены два исходных прихода без выдач и правок или точный остаток поставки. Обновите список.");
+
+    // No existing UI uses these flags. The future projection must supply both
+    // the explicit registration and its native two-arrival candidate; neither
+    // flag authorizes SQL without the exact click-time and locked proof.
+    internal static bool CanSelectThirdReceipt(ScopedBuySnapshot displayed,long position,bool thirdRegistered,bool twoIndependentCandidate)=>
+        thirdRegistered && twoIndependentCandidate && ReceiptOriginal(displayed,position,subsequent:true,third:true) is not null;
+
+    internal static Task<OwnedFirstReceipt> PrepareThirdReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,
+        SqlWriteFeedCursor observed,MovementInput row,DateTime? date,string doc,string note,Guid session,
+        bool thirdRegistered,bool twoIndependentCandidate,CancellationToken token=default)
     {
-        if(!MatchesNextReceiptLedger([first,second],first,second) ||
-            !NativeReceiptQuantity(planned,out var target) ||
-            !NativeReceiptQuantity(first.QuantityBits,out var a) ||
-            !NativeReceiptQuantity(second.QuantityBits,out var b) ||
-            a>=target || b>=target-a || quantity<=0m || quantity>target-a-b)
-            return false;
-        return NativeReceiptQuantity(BitConverter.DoubleToInt64Bits((double)quantity),out var normalized) && normalized==quantity;
+        var invalid=ValidateMovementBatch([row],"in");
+        if(invalid is not null || doc.Length>255 || note.Length>4096 || session==Guid.Empty ||
+            !thirdRegistered || !twoIndependentCandidate || !observed.IsCompletedContinuationOf(displayed.Cursor) ||
+            ReceiptOriginal(displayed,row.PositionId,subsequent:true,third:true) is not { } original)
+            throw ThirdReceiptUnavailable();
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed);
+            if(!OwnedFirstReceipt.IsThirdEnabled(conn,tx) || !OwnedFirstReceipt.ReviewedShape(conn,tx))
+                throw ThirdReceiptUnavailable();
+            OwnedFirstReceipt.RequireOwner(conn,tx,original);
+            var bits=OwnedFirstReceipt.ReadPlannedQuantity(conn,tx,row.PositionId);
+            var native=displayed.Snapshot.Rows.Single(r=>r.PositionId==row.PositionId);
+            if(ReadReceiptStock(conn,tx,row.PositionId,lockRows:false,firstReceipt:false,thirdReceipt:true) is not [var left,var right] ||
+                !TryThirdReceiptQuantities(bits,left,right,out var target,out var received) ||
+                native.Qty!=target || native.Received!=received || !FitsReceiptQuantity(row.Quantity,target-received))
+                throw ThirdReceiptUnavailable();
+            var pair=OwnedFirstReceipt.RetainedFirstArrival.ResolvePriorPair(conn,tx,nonce,original,bits,left,right,ct);
+            return new OwnedFirstReceipt(nonce,original,row,bits,date?.Date,doc,note,ChangeLog.CurrentUser,
+                session,Guid.NewGuid(),retainedPair:pair);
+        },token);
     }
+
+    private static bool TryThirdReceiptQuantities(long? planned,IndependentMovementLedgerRow first,
+        IndependentMovementLedgerRow second,out decimal target,out decimal received)
+    {
+        target=received=0m;
+        if(!MatchesNextReceiptLedger([first,second],first,second) ||
+            !NativeReceiptQuantity(planned,out target) ||
+            !NativeReceiptQuantity(first.QuantityBits,out var a) ||
+            !NativeReceiptQuantity(second.QuantityBits,out var b) || a>=target || b>=target-a)
+            return false;
+        received=a+b;
+        return true;
+    }
+
+    private static bool FitsReceiptQuantity(decimal quantity,decimal remainder)=>
+        quantity>0m && quantity<=remainder &&
+        NativeReceiptQuantity(BitConverter.DoubleToInt64Bits((double)quantity),out var normalized) && normalized==quantity;
+
+    internal static bool FitsThirdReceipt(long? planned,IndependentMovementLedgerRow first,
+        IndependentMovementLedgerRow second,decimal quantity)=>
+        TryThirdReceiptQuantities(planned,first,second,out var target,out var received) &&
+        FitsReceiptQuantity(quantity,target-received);
 
     internal static bool MatchesThirdReceiptLedger(IReadOnlyList<IndependentMovementLedgerRow>? rows,
         IndependentMovementLedgerRow first,IndependentMovementLedgerRow second,IndependentMovementLedgerRow? added)
@@ -44,14 +89,38 @@ public static partial class SqlServerProcurement
         // Future activation is separate from the current first/next approval.
         // No registry/default/UI changes here; without registration new origins
         // may be exercised only as pure proofs, never as SQL mutations.
+        internal const string ThirdReceiptJournalKeySql="""
+            EXISTS(SELECT 1 FROM sys.columns c JOIN sys.index_columns k ON k.object_id=c.object_id AND k.column_id=c.column_id
+              JOIN sys.indexes i ON i.object_id=k.object_id AND i.index_id=k.index_id
+              WHERE c.object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U') AND c.name=N'operation_id'
+                AND c.is_nullable=0 AND c.is_computed=0 AND c.user_type_id=c.system_type_id
+                AND c.system_type_id=TYPE_ID(N'uniqueidentifier')
+                AND i.is_primary_key=1 AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0
+                AND i.type IN(1,2) AND i.data_space_id>0 AND k.key_ordinal=1 AND NOT EXISTS(
+                    SELECT 1 FROM sys.index_columns z WHERE z.object_id=i.object_id AND z.index_id=i.index_id AND z.key_ordinal>1))
+            """;
+
+        internal static string BindThirdEnabledPredicate(SqlCommand command)
+        {
+            command.Parameters.Add("@thirdReceiptKind",SqlDbType.NVarChar,64).Value=ThirdFixtureKind;
+            return "EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1"+
+                " AND DATALENGTH(kind)=DATALENGTH(@thirdReceiptKind)"+
+                " AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@thirdReceiptKind)) AND "+ThirdReceiptJournalKeySql;
+        }
+
+        internal static bool ReviewedThirdPrerequisites(SqlConnection conn,SqlTransaction tx)
+        {
+            using var command=new SqlCommand {Connection=conn,Transaction=tx,CommandTimeout=5};
+            command.CommandText="SELECT CASE WHEN "+BindEnabledPredicate(command)+" AND "+
+                BindNextEnabledPredicate(command)+" AND "+ThirdReceiptJournalKeySql+" THEN 1 ELSE 0 END;";
+            return Equals(command.ExecuteScalar(),1) && ReviewedShape(conn,tx);
+        }
+
         internal static bool IsThirdEnabled(SqlConnection conn,SqlTransaction tx)
         {
             using var command=new SqlCommand {Connection=conn,Transaction=tx,CommandTimeout=5};
-            command.Parameters.Add("@thirdReceiptKind",SqlDbType.NVarChar,64).Value=ThirdFixtureKind;
             command.CommandText="SELECT CASE WHEN "+BindEnabledPredicate(command)+" AND "+
-                BindNextEnabledPredicate(command)+" AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1"+
-                " AND DATALENGTH(kind)=DATALENGTH(@thirdReceiptKind)"+
-                " AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@thirdReceiptKind)) THEN 1 ELSE 0 END;";
+                BindNextEnabledPredicate(command)+" AND "+BindThirdEnabledPredicate(command)+" THEN 1 ELSE 0 END;";
             return Equals(command.ExecuteScalar(),1);
         }
 
@@ -70,13 +139,47 @@ public static partial class SqlServerProcurement
         private static bool TryReadNextOrigin(byte[] generated,SqlProcurementFieldOriginal original,long planned,
             RetainedFirstArrival first,out MovementInput row,out DateTime? day)
         {
-            row=default!;day=null;
+            return TryReadNextOriginLink(generated,original,planned,out row,out day,out var firstOperation,out var firstMovement) &&
+                firstOperation==first.Evidence.Request.OperationId && firstMovement==first.Ledger.Id;
+        }
+
+        private static bool TryReadNextOriginLink(byte[] generated,SqlProcurementFieldOriginal original,long planned,
+            out MovementInput row,out DateTime? day,out Guid firstOperation,out long firstMovement)
+        {
+            row=default!;day=null;firstOperation=Guid.Empty;firstMovement=0;
             if(generated.Length!=ProofBytes+NextOriginBytes)return false;
             using var memory=new MemoryStream(generated,ProofBytes,NextOriginBytes,writable:false);
             using var reader=new BinaryReader(memory);
-            return TryReadArrivalOrigin(reader,NextOriginTag,NextOriginVersion,original,planned,out row,out day) &&
-                SqlWriteBinaryCodec.ReadGuid(reader)==first.Evidence.Request.OperationId &&
-                reader.ReadInt64()==first.Ledger.Id && memory.Position==memory.Length;
+            if(!TryReadArrivalOrigin(reader,NextOriginTag,NextOriginVersion,original,planned,out row,out day))return false;
+            firstOperation=SqlWriteBinaryCodec.ReadGuid(reader);
+            firstMovement=reader.ReadInt64();
+            return firstOperation!=Guid.Empty && firstMovement>0 && memory.Position==memory.Length;
+        }
+
+        // A locator alone is not an admitted journal. It only identifies the
+        // physical A/B rows before the first PK journal and both native proofs.
+        internal static (IndependentMovementLedgerRow First,IndependentMovementLedgerRow Second,Guid FirstOperation)? ResolvePriorLocators(
+            string nonce,SqlProcurementFieldOriginal original,long? planned,IndependentMovementLedgerRow left,
+            IndependentMovementLedgerRow right,PriorArrivalJournal next)
+        {
+            if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !PlainFirstReceiptOwner(original) ||
+                next.Request.ProtocolEpoch!=original.ProtocolEpoch || next.Request.OperationId==Guid.Empty ||
+                next.Request.ClientSessionId==Guid.Empty || !IsDigest(next.Request.RequestFingerprint) ||
+                !TryThirdReceiptQuantities(planned,left,right,out _,out _))return null;
+            try
+            {
+                if(planned is not long bits ||
+                    !TryReadNextOriginLink(next.Generated,original,bits,out var secondRow,out _,out var firstOperation,out var firstMovement) ||
+                    firstOperation==next.Request.OperationId)return null;
+                var proof=DecodeProof(next.Generated[..ProofBytes],next.Request,nonce);
+                if(proof.MovementId==firstMovement)return null;
+                var ordered=left.Id==firstMovement && right.Id==proof.MovementId ? (First:left,Second:right) :
+                    right.Id==firstMovement && left.Id==proof.MovementId ? (First:right,Second:left) : default;
+                if(ordered.First.Id<=0 || ordered.Second.QuantityBits!=BitConverter.DoubleToInt64Bits((double)secondRow.Quantity))return null;
+                return (ordered.First,ordered.Second,firstOperation);
+            }
+            catch(Exception ex) when(ex is IOException or ArgumentException or OverflowException or SqlWriteDependencyException or InvalidDataException)
+            { return null; }
         }
 
         internal sealed partial class RetainedFirstArrival
@@ -88,6 +191,47 @@ public static partial class SqlServerProcurement
                 CanRecordInitialOrigin(planned,quantity,doc,note,actor) &&
                 NativeReceiptQuantity(planned,out var target) &&
                 NativeReceiptQuantity(Ledger.QuantityBits,out var received) && quantity<target-received;
+
+            internal static RetainedArrivalPair ResolvePriorPair(SqlConnection conn,SqlTransaction tx,string nonce,
+                SqlProcurementFieldOriginal original,long? planned,IndependentMovementLedgerRow left,
+                IndependentMovementLedgerRow right,CancellationToken ct)
+            {
+                if(tx.Connection!=conn || tx.IsolationLevel!=IsolationLevel.Snapshot)throw ThirdReceiptUnavailable();
+                var next=ReadNextPriorArrivalJournal(conn,tx,original,left.Id,right.Id,ct);
+                if(next is null || ResolvePriorLocators(nonce,original,planned,left,right,next) is not { } locators)
+                    throw ThirdReceiptUnavailable();
+                var first=ReadPriorArrivalJournalByOperation(conn,tx,original,locators.First.Id,locators.FirstOperation,
+                    next:false,locked:false,ct);
+                if(first is null)throw ThirdReceiptUnavailable();
+                var nativeA=ReadPriorNativeMovement(conn,tx,original,locators.First);
+                var nativeB=ReadPriorNativeMovement(conn,tx,original,locators.Second);
+                var pair=RetainedArrivalPair.Resolve(nonce,original,planned,locators.First,nativeA.Date,nativeA.Document!,nativeA.Note!,nativeA.User!,first,
+                    locators.Second,nativeB.Date,nativeB.Document!,nativeB.Note!,nativeB.User!,next);
+                // The selected native rows and journals were already read in
+                // this snapshot: only the two exact audit rows remain to prove.
+                if(pair is null ||
+                    pair.First.previous.ReadNativeProof(conn,tx,nativeA,pair.First.Evidence.Proof.AuditId,locked:false,retainedText:true)!=pair.First.Evidence.Proof ||
+                    pair.Second.previous.ReadNativeProof(conn,tx,nativeB,pair.Second.Evidence.Proof.AuditId,locked:false,retainedText:true)!=pair.Second.Evidence.Proof)
+                    throw ThirdReceiptUnavailable();
+                return pair;
+            }
+
+            internal bool MatchesCompleteNative(SqlConnection conn,SqlTransaction tx,bool locked,bool next)
+            {
+                // Both prior journals are proved again by operation PK,
+                // including receipt and notification, under the writer's
+                // already held physical owner and position-range protection.
+                var journal=ReadPriorArrivalJournalByOperation(conn,tx,previous.original,Evidence.Proof.MovementId,
+                    Evidence.Request.OperationId,next,locked,default);
+                if(journal is null)return false;
+                try
+                {
+                    return VerifyPriorAdd(previous,Ledger,journal) is { } exact && exact.Proof==Evidence.Proof &&
+                        previous.ReadNativeProof(conn,tx,Evidence.Proof.MovementId,Evidence.Proof.AuditId,locked,retainedText:true)==Evidence.Proof;
+                }
+                catch(Exception ex) when(ex is IOException or ArgumentException or OverflowException or SqlWriteDependencyException or InvalidDataException)
+                { return false; }
+            }
 
             // Recover only the versioned second ADD from its exact retained
             // first witness. Read-only proof, not a way of originating another
@@ -125,8 +269,8 @@ public static partial class SqlServerProcurement
 
         // Two independent exact ADD journal witnesses, ordered by explicit
         // first-link binding, never by movement ID/time. This type carries the
-        // pure proof for future C; native checks remain mandatory before write,
-        // under the selected owner, range locks and complete stock read.
+        // exact proof for C; SQL preparation and apply both additionally
+        // verify the native rows and audit under the same owner/checkpoint.
         internal sealed class RetainedArrivalPair
         {
             internal RetainedFirstArrival First { get; }
@@ -156,7 +300,8 @@ public static partial class SqlServerProcurement
                 MatchesThirdReceiptLedger(rows,First.Ledger,Second.Ledger,own);
 
             internal bool MatchesNative(SqlConnection conn,SqlTransaction tx,bool locked) =>
-                First.MatchesNative(conn,tx,locked) && Second.MatchesNative(conn,tx,locked);
+                First.MatchesCompleteNative(conn,tx,locked,next:false) &&
+                Second.MatchesCompleteNative(conn,tx,locked,next:true);
         }
     }
 }

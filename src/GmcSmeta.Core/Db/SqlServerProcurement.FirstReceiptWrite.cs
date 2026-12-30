@@ -16,7 +16,7 @@ public static partial class SqlServerProcurement
     private static SqlProcurementFieldOriginal? FirstReceiptOriginal(ScopedBuySnapshot displayed,long position) =>
         ReceiptOriginal(displayed,position,subsequent:false);
 
-    private static SqlProcurementFieldOriginal? ReceiptOriginal(ScopedBuySnapshot displayed,long position,bool subsequent)
+    private static SqlProcurementFieldOriginal? ReceiptOriginal(ScopedBuySnapshot displayed,long position,bool subsequent,bool third=false)
     {
         if (!displayed.FirstReceiptRegistered || subsequent && !displayed.NextReceiptRegistered || !displayed.WriteScope || !displayed.ProjectionAdmitted ||
             displayed.HistoryLost || displayed.Cursor.IsPartial ||
@@ -25,7 +25,8 @@ public static partial class SqlServerProcurement
             !PlainFirstReceiptOwner(original)) return null;
         return displayed.Snapshot.Rows.SingleOrDefault(r=>r.PositionId==position) is
             { Work:false, OutOfKp:false, Issued:0m, ParentPositionId:null } row &&
-            (subsequent?row.SingleIndependentArrival && row.Received>0m && row.Received<row.Qty:row.Received==0m) &&
+            (subsequent?(third ? !row.SingleIndependentArrival : row.SingleIndependentArrival) &&
+                row.Received>0m && row.Received<row.Qty:!third && row.Received==0m) &&
             row.ProcurementId==original.ProcurementId && row.SystemId==original.Identity.SystemId ? original : null;
     }
 
@@ -82,7 +83,7 @@ public static partial class SqlServerProcurement
         internal const string FixtureKind="fixture32_procurement_first_receipt";
         internal string FixtureNonce { get; }
         internal SqlWriteIntent Intent { get; }
-        public string Kind => retained is null ? FixtureKind : NextFixtureKind;
+        public string Kind => retainedPair is not null ? ThirdFixtureKind : retained is null ? FixtureKind : NextFixtureKind;
         internal long PositionId => row.PositionId;
         internal int ContractId => checked((int)original.ContractId);
         internal bool IsUndo { get; }
@@ -113,11 +114,14 @@ public static partial class SqlServerProcurement
 
         internal OwnedFirstReceipt(string nonce,SqlProcurementFieldOriginal original,MovementInput row,long? plannedQuantityBits,
             DateTime? date,string doc,string note,string user,Guid session,Guid operation,bool undo=false,Source? source=null,RetainedFirstArrival? retained=null,
-            bool initialOrigin=false,byte[]? sourceOrigin=null,bool nextOrigin=false)
+            bool initialOrigin=false,byte[]? sourceOrigin=null,bool nextOrigin=false,RetainedArrivalPair? retainedPair=null)
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !PlainFirstReceiptOwner(original) ||
                 user.Length>64 || original.PositionId!=row.PositionId || undo && source is null)
                 throw new SqlWriteDependencyException("Нет точного исходного владельца движения.");
+            if (retainedPair is not null && (retained is not null || initialOrigin || nextOrigin || sourceOrigin is not null ||
+                !retainedPair.MatchesRequest(nonce,original,plannedQuantityBits,session,row.Quantity)))
+                throw ThirdReceiptUnavailable();
             if (initialOrigin)
             {
                 if (undo || source is not null || retained is not null || sourceOrigin is not null || nextOrigin ||
@@ -149,9 +153,11 @@ public static partial class SqlServerProcurement
             sourceOriginBytes=sourceOrigin?.ToArray();
             FixtureNonce=nonce; this.original=original; this.row=row; this.date=date; this.doc=doc; this.note=note; this.user=user;
             this.source=source; this.plannedQuantityBits=plannedQuantityBits; IsUndo=undo; this.retained=retained;
+            this.retainedPair=retainedPair;
             if(retained is not null && !retained.MatchesRequest(nonce,original,plannedQuantityBits,session,row.Quantity))
                 throw new SqlWriteDependencyException("Для следующего прихода нет точного исходного частичного прихода и остатка.");
-            var target=new SqlWriteTarget(SqlWriteEntity.Position,row.PositionId,retained is null ? "procurement_first_receipt" : "procurement_next_receipt");
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,row.PositionId,retainedPair is not null ? "procurement_third_receipt" :
+                retained is null ? "procurement_first_receipt" : "procurement_next_receipt");
             var value=ReceiptValue(row,date,doc,note,user);
             var empty=SqlWriteValue.From(null);
             var dependencies=original.Dependencies().Append(new(
@@ -168,6 +174,11 @@ public static partial class SqlServerProcurement
             if(retained is not null)
                 dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_retained"),
                     SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(retained.Evidence))));
+            if(retainedPair is not null)
+                dependencies=dependencies.Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_retained"),
+                    SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(retainedPair.First.Evidence))))
+                    .Append(new(new(SqlWriteEntity.Position,row.PositionId,"procurement_receipt_retained_second"),
+                        SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(retainedPair.Second.Evidence))));
             Intent=new(operation,session,Kind,[new(target,undo?value:empty,undo?empty:value)],dependencies,
                 protocolEpoch:original.ProtocolEpoch);
             scope=new(new[]
@@ -506,7 +517,7 @@ public static partial class SqlServerProcurement
             if (!acknowledgement.MatchesCurrent || acknowledgement.OperationId!=Intent.OperationId ||
                 acknowledgement.Cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Для отмены нужен подтверждённый собственный приход.");
-            return new(FixtureNonce,original,row,plannedQuantityBits,date,doc,note,user,owner,operation,!IsUndo,new(new(Intent),acknowledgement.Proof),retained,sourceOrigin:CurrentOriginBytes);
+            return new(FixtureNonce,original,row,plannedQuantityBits,date,doc,note,user,owner,operation,!IsUndo,new(new(Intent),acknowledgement.Proof),retained,sourceOrigin:CurrentOriginBytes,retainedPair:retainedPair);
         }
     }
 }
