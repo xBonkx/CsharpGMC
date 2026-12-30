@@ -58,7 +58,7 @@ public partial class EstimateView : UserControl
         grid is not null && GridEditInteraction.HasLayoutBlockingEdit(grid);
 
     // A tree document switch must not commit a live editor in any of the four cost tabs.
-    internal bool HasDocumentSwitchInput => HasUnsettledCacheWrites ||
+    internal bool HasDocumentSwitchInput => HasHistoryInput || HasUnsettledCacheWrites ||
         (_visibleEstimateMode switch
         {
             "estimate" => EstimateGrid,
@@ -72,7 +72,7 @@ public partial class EstimateView : UserControl
     private bool CanReadSettledEstimate => IsSettledForRead(allowHiddenMaterialsPrewarm: false);
     private bool IsSettledForRead(bool allowHiddenMaterialsPrewarm) => !CacheReadOrWriteInProgress &&
         !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm);
-    internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;
+    internal bool CanTransferDocument => !HasHistoryInput && CanReadSettledEstimate && !HasCellRecovery;
     // A native price FIFO need not be drained to capture another ordinary KP
     // for trash. The mounted owner stays attached, and unknown outcomes,
     // active cell editors and non-price/structural proposals remain excluded.

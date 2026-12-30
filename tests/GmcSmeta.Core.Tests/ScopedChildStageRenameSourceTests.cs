@@ -56,7 +56,7 @@ public sealed class ScopedChildStageRenameSourceTests
         Assert.Contains("_materialsLoading && !(allowHiddenMaterialsPrewarm && _materialsLoadingAsPrewarm &&", cache);
         Assert.Contains("_visibleEstimateMode == \"estimate\" && EstimateTablePanel.IsVisible && !MaterialsPanel.IsVisible)", cache);
         Assert.Contains("!HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm)", cache);
-        Assert.Contains("internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery", cache);
+        Assert.Contains("internal bool CanTransferDocument => !HasHistoryInput && CanReadSettledEstimate && !HasCellRecovery", cache);
         Assert.Contains("CanReadSettledEstimate => IsSettledForRead(allowHiddenMaterialsPrewarm: false)", cache);
     }
 

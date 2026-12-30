@@ -357,7 +357,8 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("visit == _scopedEstimateVisit &&", feed);
         Assert.Contains("_scopedEstimatePollCancellation?.Cancel();", feed);
         Assert.Contains("CanReadSettledEstimate && ScopedEstimateFeedContextCurrent()", feed);
-        Assert.Contains("CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;", source);
+        Assert.Contains("HasDocumentSwitchInput => HasHistoryInput || HasUnsettledCacheWrites", source);
+        Assert.Contains("CanTransferDocument => !HasHistoryInput && CanReadSettledEstimate && !HasCellRecovery;", source);
         Assert.Contains("CanReadSettledEstimate => IsSettledForRead(allowHiddenMaterialsPrewarm: false);", source);
         var settled = source.Split("private bool IsSettledForRead(bool allowHiddenMaterialsPrewarm) =>")[1].Split(';')[0];
         Assert.Contains("!CacheReadOrWriteInProgress", settled);

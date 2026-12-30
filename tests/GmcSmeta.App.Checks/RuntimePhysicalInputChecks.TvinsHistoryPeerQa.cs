@@ -15,6 +15,7 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     internal const string TwinHistoryPeerFlag="GMC_INPUT_TWIN_HISTORY_PEER";
+    private static string? HistoryInputCase=>Environment.GetEnvironmentVariable("GMC_HISTORY_INPUT_CHECK");
     private static string? HistoryPeerMode=>Environment.GetEnvironmentVariable(TwinHistoryPeerFlag);
     private static bool HistoryPeerSummary=>HistoryPeerMode is "summary" or "summary-plan" or "summary-qty" or "summary-qty-diagnostic" or "summary-qty-fixed";
     private sealed record HistoryPeerTarget(string Db,string Deployment,Guid Guid,Guid Epoch);
@@ -46,7 +47,10 @@ internal static partial class RuntimePhysicalInputChecks
         string? Env(string k)=>Environment.GetEnvironmentVariable(k);
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",TwinHistoryPeerFlag};
         var role=Env("GMC_ORDINARY_WPF_ROLE");
-        if(!TwinHistoryPeerRequested||HistoryPeerGuid==Guid.Empty||HistoryPeerEpoch==Guid.Empty||role is not ("a" or "b")||Env("GMC_INPUT_DISPOSABLE_COPY")!="YES"||Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||
+        if(!TwinHistoryPeerRequested||HistoryPeerGuid==Guid.Empty||HistoryPeerEpoch==Guid.Empty||
+            HistoryInputCase is not (null or "enter" or "three" or "conflict" or "escape" or "series" or "hold") ||
+            role is not ("a" or "b") && !(role=="c" && HistoryInputCase=="three") ||
+            Env("GMC_INPUT_DISPOSABLE_COPY")!="YES"||Env("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1"||
             target.InitialCatalog!=HistoryPeerDb||target.DataSource!="localhost"||!target.IntegratedSecurity||target.TrustServerCertificate||
             guid!=HistoryPeerGuid||deployment!=HistoryPeerDeployment||epoch!=HistoryPeerEpoch||document!=20066||!StartupTrace.Enabled||
             (Directory.Exists(HistoryPeerDir)&&Directory.EnumerateFiles(HistoryPeerDir,role+"-*").Any())||
@@ -59,7 +63,7 @@ internal static partial class RuntimePhysicalInputChecks
         string Env(string k)=>Environment.GetEnvironmentVariable(k)??"";
         RequireTwinHistoryPeerTarget(new(cs),Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),document);
         var role=Env("GMC_ORDINARY_WPF_ROLE");bool first=role=="a";var other=first?"b":"a";
-        bool summary=HistoryPeerSummary,refusalBaseline=HistoryPeerMode=="summary-qty-diagnostic";string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
+        bool summary=HistoryInputCase is not null && first ? !HistoryPeerSummary : HistoryPeerSummary,refusalBaseline=HistoryPeerMode=="summary-qty-diagnostic";string tab=summary?"Summary":"Materials",mode=summary?"summary":"materials";
         string cursorField=summary?"_scopedSummaryCursor":"_scopedMaterialsCursor",basisField=summary?"_summaryFeedBasis":"_materialsFeedBasis",seenField=summary?"_summaryFeedObserved":"_materialsFeedObserved";
         string bField=HistoryPeerMode switch{"materials-plan" or "materials-plan-fixed" or "summary-plan"=>"purchase_price","materials-qty" or "materials-qty-fixed" or "summary-qty" or "summary-qty-diagnostic" or "summary-qty-fixed"=>"qty",_=>"price"};
         double bBefore=bField switch{"purchase_price"=>858,"qty"=>1,_=>1716},bAfter=bField switch{"purchase_price"=>861,"qty"=>1.25,_=>1720};
@@ -280,6 +284,8 @@ internal static partial class RuntimePhysicalInputChecks
             void Observe(double a,double b,string phase)
             {window.Activate();Wait(phase,()=>Idle()&&Paint(a,b));}
             Mark("ready",session.ToString("N"));var peerSession=Guid.ParseExact(From("ready"),"N");Need(peerSession!=session&&peerSession!=Guid.Empty,"distinct peer session required");
+            bool three=HistoryInputCase=="three";
+            if(three)Wait("three separate sessions",()=>new[]{"a","b","c"}.All(r=>File.Exists(PathFor(r,"ready"))));
             var ownOps=new HashSet<Guid>();
             Guid Confirm(bool undo,double old,double target)
             {
@@ -406,6 +412,48 @@ internal static partial class RuntimePhysicalInputChecks
                 return new[]{"estimate_scoped_financial_root_history_sparse_exact","estimate_scoped_financial_root_history_sparse_refused","estimate_scoped_financial_root_history_full_exact"}
                     .Select(key=>traces.Count(s=>s.Contains(","+key+",",StringComparison.Ordinal))).ToArray();
             }
+            const long tail=57957,third=58123;
+            bool conflict=HistoryInputCase=="conflict",escape=HistoryInputCase=="escape";
+            bool series=HistoryInputCase=="series",holdEditor=HistoryInputCase=="hold";
+            void Type(long id,string field,string text,bool during)
+            {
+                var target=Row(id);
+                var col=grid.Columns.Single(c=>c.Visibility==Visibility.Visible&&!c.IsReadOnly&&
+                    (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==field||
+                     RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==field));
+                var sample=new Sample(new(1,field,id,true)){Input=text};
+                bool checking=false;
+                bool accepted=Gesture(grid,target,col,sample,()=>
+                {
+                    checking=S("_scopedConfirmedReadback") is not null && Pending();
+                    if(holdEditor){var start=Environment.TickCount64;Program.PumpUntil(()=>Environment.TickCount64-start>=2300,"hold editor");}
+                },enterStarting:()=>Need(!during || checking && (holdEditor || Pending()),"editor waited for readback"));
+                Console.WriteLine($"HISTORY_INPUT role={role} tab={tab} field={field} checking={checking} accepted={accepted} reason={sample.Reason} enter_ms={sample.EnterMs:F2} buffered={S("HasHistoryInput")}");
+                Need(accepted && MatchesText(field,Displayed(target,field),text) &&
+                    (!during || S("HasHistoryInput") is true),"physical editor or immediate paint missing");
+            }
+            void CheckGraph(bool typed)
+            {
+                var now=Read();
+                long expected=3+(three?1:0)+(typed?1:0)+(series?1:0);
+                SqlWriteValue Expected(SqlWriteTarget t,SqlWriteValue original)=>
+                    t==Target(HistoryPeerB)?SqlWriteValue.From(bAfter):
+                    typed&&t==new SqlWriteTarget(SqlWriteEntity.Position,tail,"qty")?SqlWriteValue.From(7d):
+                    (three||series)&&t==new SqlWriteTarget(SqlWriteEntity.Position,third,"price")?SqlWriteValue.From(6691d):original;
+                Need(now.Journal==expected && now.Clients==(three?3:2) && now.Graph.Graph.Cells.Count==graph.Cells.Count &&
+                    graph.Cells.All(p=>now.Graph.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(Expected(p.Key,p.Value))),
+                    "native graph, receipt count or session ownership differs");
+                Console.WriteLine($"HISTORY_GRAPH role={role} journal={now.Journal} sessions={now.Clients} exact={graph.Cells.Count}");
+            }
+            if(role=="c")
+            {
+                _=From("third");
+                Observe(153.25,bAfter,"C sees both users");
+                Type(third,"price","6691",false);
+                Wait("third own commit",()=>Idle()&&History().Length==1);
+                Mark("third",session.ToString("N"));
+                _=From("done");CheckGraph(true);return 0;
+            }
             if(first)
             {
                 Need(GestureOwn(),"A own sale gesture refused");var forward=ConfirmOwnForward();Image(1,1,153.25,bBefore,true);Mark("forward",forward.ToString("N"));_=From("observed");
@@ -436,10 +484,51 @@ internal static partial class RuntimePhysicalInputChecks
                             VerifyPeer("forward");
                             Need(Pending()&&History(false).Length==0,"A inverse settled before held B receipt");
                             Image(2,2,153.25,bAfter,false,held:true);
+                            if(three)
+                            {
+                                Mark("third",session.ToString("N"));
+                                Wait("C wrote before A released",()=>File.Exists(PathFor("c","third")));
+                            }
                             Console.WriteLine("TWIN_HISTORY_PEER_HELD A_pending=true B_native_confirmed=true");
                         }
                     }
                     finally{tx.Rollback();}
+                }
+                if(HistoryInputCase is not null)
+                {
+                    window.Activate();
+                    Wait("inverse receipt under verification",()=>S("_scopedConfirmedReadback") is not null&&Pending());
+                    Console.WriteLine($"HISTORY_READY active={S("_historyInput") is not null} owner={S("_visibleEstimateMode")}");
+                    if(escape)
+                    {
+                        var target=Row(tail);
+                        grid.ScrollIntoView(target,column);grid.UpdateLayout();
+                        grid.CurrentCell=new DataGridCellInfo(target,column);
+                        Need(grid.BeginEdit(),"escape editor");
+                        var box=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))!;
+                        box.Text="15";
+                        grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+                    }
+                    else Type(conflict?HistoryPeerB:tail,"qty","7",true);
+                    if(series)Type(third,"price","6691",true);
+                    if(conflict)
+                    {
+                        Program.PumpUntil(()=>page.HasCellRecovery,"foreign edit retained");
+                        var ledger=(CellEditRecoveryLedger)S("_cellRecovery")!;
+                        var report=ledger.Snapshot();
+                        Need(History().Length==0 && report is [{UnknownCommit:false,
+                            Edit:{PositionIds:[HistoryPeerB],Field:"qty",Input:"7"}}],"missing conflict recovery");
+                        Console.WriteLine("HISTORY_CONFLICT exact_input=True unknown_commit=False");
+                        ledger.Acknowledge(report);
+                    }
+                    else
+                    {
+                        Wait("checked input finished",()=>Idle()&&S("_historyInput") is null&&History().Length==(escape?0:series?2:1));
+                        if(!escape)Need(MatchesText("qty",Displayed(Row(tail),"qty"),"7")&&
+                            SqlWriteReceipt.IsConfirmed(session,History()[0].Command.Intent,History()[0].Result),"tail not confirmed");
+                    }
+                    CheckGraph(!conflict&&!escape);
+                    Mark("done","ok");return 0;
                 }
                 Wait("actual A inverse settled",()=>Idle()&&History().Length==0&&History(false).Length==1);
                 var aInverse=Confirm(true,after,before);
@@ -479,6 +568,10 @@ internal static partial class RuntimePhysicalInputChecks
                 var durable=WaitDurableOwnForward();Image(2,2,153.25,bAfter,false,held:true);
                 Console.WriteLine($"TWIN_HISTORY_PEER_B_DURABLE op={durable:N} pending={Pending()} history={History().Length}");
                 Mark("forward",durable.ToString("N"));
+                if(HistoryInputCase is not null)
+                {
+                    _=From("done");CheckGraph(!conflict&&!escape);return 0;
+                }
                 VerifyPeer("inverse");var forward=ConfirmOwnForward();Need(forward==durable,"B confirmed own receipt differs from exact durable operation");
                 Observe(152,bAfter,"B sees A own inverse naturally");Image(3,2,152,bAfter,true);
                 UndoSettled();Wait("actual B inverse settled",()=>Idle()&&History().Length==0&&History(false).Length==1);

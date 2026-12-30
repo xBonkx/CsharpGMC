@@ -2700,6 +2700,7 @@ public partial class EstimateView
     }
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        if (TryBeginHistoryInput(SummaryGrid,e)) return;
         using var phase=sender is DataGrid grid?GridEditInteraction.MeasureInputPhase(grid,"summary_beginning_edit"):null;
         if(_deferredLinkedNavigation is {Mode:"summary",Active:true}){e.Cancel=!TryBeginDeferredSummaryDraft(e);return;}
         if (_mixedSummaryDraft is { Suspended: true, Reopening: false } parked) parked.Interrupted=true;
@@ -2867,6 +2868,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if (PrepareHistoryInput(SummaryGrid,e)) return;
         if(PrepareDeferredSummaryDraft(sender,e))return;
         var captured=_scopedSummaryInlineEdit;
         if (SummaryColumnKey(e.Column) == "supplier" && _scopedReadNonce is null)
@@ -2904,6 +2906,7 @@ public partial class EstimateView
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if(sender is DataGrid acceptedGrid && GridEditInteraction.TryFinishAcceptedCellEdit(acceptedGrid,e))return;
+        if (EndHistoryInput(SummaryGrid,e)) return;
         if(EndDeferredSummaryDraft(sender,e))
         {
             if(sender is DataGrid borrowedGrid)

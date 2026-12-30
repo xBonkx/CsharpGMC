@@ -64,7 +64,7 @@ public sealed class DeferredLinkedNoteSourceTests
         Assert.Contains("RejectDeferredLinkedNoteTail(noteBurst,",ready);
         Assert.Contains("HasScopedCloseBarrier",Source("EstimateView.QueueSave.cs"));
         Assert.Contains("|| DeferredFinancialPending || LinkedSummaryWorkPending",Source("EstimateView.QueueSave.cs"));
-        Assert.Contains("CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery",reload);
+        Assert.Contains("CanTransferDocument => !HasHistoryInput && CanReadSettledEstimate && !HasCellRecovery",reload);
         Assert.Contains("!HasUnsettledCacheWrites && !HasActiveEstimateEdit()",reload);
     }
 }
