@@ -39,9 +39,9 @@ internal static class RuntimeFinalQaPeopleCreateChecks
     private static T F<T>(object target,string field)=>RuntimeArchivedAttachmentMenuChecks.Field<T>(target,field);
     private static T Named<T>(PeopleView view,string name) where T:FrameworkElement=>(T)view.FindName(name);
     private static T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(35)).GetAwaiter().GetResult();
-    private sealed record Table(string[] Columns,string[] Types,object[][] Rows);
-    private sealed record Journal(Guid Operation,Guid Session,byte[] Hash,byte[] Receipt,byte[] Notification,byte[] Generated);
-    private sealed record Frame(SqlCarActiveCommand.Snapshot Snapshot,Table People,Table Cars,Table History,Journal[] Journal,long AuditCount);
+    internal sealed record Table(string[] Columns,string[] Types,object[][] Rows);
+    internal sealed record Journal(Guid Operation,Guid Session,byte[] Hash,byte[] Receipt,byte[] Notification,byte[]? Generated);
+    internal sealed record Frame(SqlCarActiveCommand.Snapshot Snapshot,Table People,Table Cars,Table History,Journal[] Journal,long AuditCount,string AuditDigest);
 
     private static bool SameValue(object a,object b)=>(a,b) switch
     {
@@ -50,31 +50,32 @@ internal static class RuntimeFinalQaPeopleCreateChecks
         (Array x,Array y)=>StructuralComparisons.StructuralEqualityComparer.Equals(x,y),
         _=>Equals(a,b)
     };
-    private static bool SameTable(Table a,Table b)=>a.Columns.SequenceEqual(b.Columns)&&a.Types.SequenceEqual(b.Types)&&
+    internal static bool SameTable(Table a,Table b)=>a.Columns.SequenceEqual(b.Columns)&&a.Types.SequenceEqual(b.Types)&&
         a.Rows.Length==b.Rows.Length&&a.Rows.Zip(b.Rows).All(pair=>pair.First.Length==pair.Second.Length&&
             pair.First.Zip(pair.Second).All(fields=>SameValue(fields.First,fields.Second)));
     private static long Id(Table table,object[] row)=>Convert.ToInt64(row[Array.IndexOf(table.Columns,"id")]);
     private static Table Without(Table table,long id)=>table with {Rows=table.Rows.Where(row=>Id(table,row)!=id).ToArray()};
     private static bool SameJournal(Journal a,Journal b)=>a.Operation==b.Operation&&a.Session==b.Session&&a.Hash.SequenceEqual(b.Hash)&&
-        a.Receipt.SequenceEqual(b.Receipt)&&a.Notification.SequenceEqual(b.Notification)&&a.Generated.SequenceEqual(b.Generated);
-    private static bool JournalsRetained(Frame a,Frame b)=>a.Journal.All(old=>b.Journal.Any(current=>SameJournal(old,current)));
-    private static bool SameFrame(Frame a,Frame b)=>a.Snapshot.Cursor.IsSameCompletedCheckpoint(b.Snapshot.Cursor)&&
-        SameTable(a.People,b.People)&&SameTable(a.Cars,b.Cars)&&SameTable(a.History,b.History)&&a.AuditCount==b.AuditCount&&
+        a.Receipt.SequenceEqual(b.Receipt)&&a.Notification.SequenceEqual(b.Notification)&&(a.Generated is null?b.Generated is null:b.Generated is not null&&a.Generated.SequenceEqual(b.Generated));
+    internal static bool JournalsRetained(Frame a,Frame b)=>a.Journal.All(old=>b.Journal.Any(current=>SameJournal(old,current)));
+    internal static bool SameFrame(Frame a,Frame b)=>a.Snapshot.Cursor.IsSameCompletedCheckpoint(b.Snapshot.Cursor)&&
+        SameTable(a.People,b.People)&&SameTable(a.Cars,b.Cars)&&SameTable(a.History,b.History)&&a.AuditCount==b.AuditCount&&a.AuditDigest==b.AuditDigest&&
         a.Journal.Length==b.Journal.Length&&JournalsRetained(a,b);
 
-    private static Frame Native(string cs,string nonce,SqlWriteFeedCursor floor)=>Await(
+    internal static Frame Native(string cs,string nonce,SqlWriteFeedCursor floor,Func<SqlCarActiveCommand.Snapshot,bool>? admitted=null,bool allowNonGenerated=false)=>Await(
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,floor);
             var snapshot=SqlCarActiveCommand.ReadSnapshot(conn,tx,cursor,true,ct);
-            Need(snapshot.PersonCreateReady&&snapshot.CarCreateReady,"exact optional people/car creation capability unavailable");
+            Need(admitted?.Invoke(snapshot)??(snapshot.PersonCreateReady&&snapshot.CarCreateReady),"exact optional directory capabilities unavailable");
             using var cmd=new SqlCommand("""
                 SELECT * FROM dbo.people ORDER BY id;
                 SELECT * FROM dbo.cars ORDER BY id;
                 SELECT * FROM dbo.access_lists ORDER BY id;
                 SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification,generated_identity
                   FROM dbo.gmc_write_operations ORDER BY operation_id;
-                SELECT COUNT_BIG(*) FROM dbo.change_log;
+                SELECT COUNT_BIG(*),CONVERT(varchar(64),HASHBYTES('SHA2_256',
+                  (SELECT id,ts,[user],entity,entity_id,action,details,contract_id,object_id FROM dbo.change_log ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2) FROM dbo.change_log;
                 """,conn,tx);
             using var registration=SqlReadCancellation.Register(cmd,ct);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
@@ -107,18 +108,18 @@ internal static class RuntimeFinalQaPeopleCreateChecks
             while(reader.Read())
             {
                 Need(journal.Count<3&&reader.GetInt32(3)==SqlWriteReceiptCodec.Version&&reader.GetByte(4)==1&&
-                    !reader.IsDBNull(5)&&!reader.IsDBNull(6)&&!reader.IsDBNull(7),"invalid durable generation evidence");
-                journal.Add(new(reader.GetGuid(0),reader.GetGuid(1),(byte[])reader.GetValue(2),(byte[])reader.GetValue(5),(byte[])reader.GetValue(6),(byte[])reader.GetValue(7)));
+                    !reader.IsDBNull(5)&&!reader.IsDBNull(6)&&(allowNonGenerated||!reader.IsDBNull(7)),"invalid durable receipt evidence");
+                journal.Add(new(reader.GetGuid(0),reader.GetGuid(1),(byte[])reader.GetValue(2),(byte[])reader.GetValue(5),(byte[])reader.GetValue(6),reader.IsDBNull(7)?null:(byte[])reader.GetValue(7)));
             }
-            Need(reader.NextResult()&&reader.Read(),"native audit count missing");var audit=reader.GetInt64(0);
-            Need(!reader.Read()&&!reader.NextResult(),"ambiguous native snapshot");
-            return new Frame(snapshot,people,cars,history,journal.ToArray(),audit);
+            Need(reader.NextResult()&&reader.Read(),"native audit count missing");var audit=reader.GetInt64(0);var auditDigest=reader.GetString(1);
+            Need(auditDigest.Length==64&&!reader.Read()&&!reader.NextResult(),"ambiguous native snapshot");
+            return new Frame(snapshot,people,cars,history,journal.ToArray(),audit,auditDigest);
         },CancellationToken.None));
 
-    private static long CheckCreated(Frame before,Frame after,Guid session,string nonce,bool person)
+    internal static long CheckCreated(Frame before,Frame after,Guid session,string nonce,bool person)
     {
         Need(after.Snapshot.Cursor.IsCompletedContinuationOf(before.Snapshot.Cursor)&&after.Snapshot.Cursor.Version>before.Snapshot.Cursor.Version&&
-            SameTable(before.History,after.History)&&after.AuditCount==before.AuditCount&&
+            SameTable(before.History,after.History)&&after.AuditCount==before.AuditCount&&after.AuditDigest==before.AuditDigest&&
             after.Journal.Length==before.Journal.Length+1&&JournalsRetained(before,after),"creation touched historical/audit rows or wrong receipt count");
         var oldTable=person?before.People:before.Cars;var nowTable=person?after.People:after.Cars;
         var generated=nowTable.Rows.Select(row=>Id(nowTable,row)).Except(oldTable.Rows.Select(row=>Id(oldTable,row))).Single();
@@ -199,9 +200,10 @@ internal static class RuntimeFinalQaPeopleCreateChecks
 
     // One timer follows form -> optional owned validation popup. Do not nest
     // another dispatcher pump while the existing modal form is closing.
-    private static void Edit(MainWindow shell,PeopleView view,bool person,string[] fields,bool cancel,string? expectedPrompt=null,string? duplicateMessage=null)
+    private static void Edit(MainWindow shell,PeopleView view,bool person,string[] fields,bool cancel,string? expectedPrompt=null,string? duplicateMessage=null,Func<PeopleView,bool>? ready=null)
     {
-        Need(Ready(view),"actual directory before Add not ready");
+        ready??=Ready;
+        Need(ready(view),"actual directory before Add not ready");
         var formTitle=person?PersonCaption:CarCaption;
         var formHandled=false;var promptHandled=expectedPrompt is null;var duplicate=0;
         var clock=Stopwatch.StartNew();Exception? failure=null;
@@ -245,12 +247,15 @@ internal static class RuntimeFinalQaPeopleCreateChecks
         try
         {
             timer.Start();Click(Named<Button>(view,person?"PersonAddButton":"CarAddButton"));
-            Program.PumpUntil(()=>formHandled&&promptHandled&&Ready(view),"actual Add terminal readback or exact refusal");
+            Program.PumpUntil(()=>formHandled&&promptHandled&&ready(view),"actual Add terminal readback or exact refusal");
             Need(failure is null&&formHandled&&promptHandled&&clock.Elapsed<TimeSpan.FromSeconds(30),"actual Add did not settle");
             if(duplicateMessage is not null)Need(Volatile.Read(ref duplicate)>0,"wrong refusal reason");
         }
         finally{timer.Stop();AppDomain.CurrentDomain.FirstChanceException-=Observe;}
     }
+
+    internal static void AddSyntheticEmployee(MainWindow shell,PeopleView view,bool cancel,Func<PeopleView,bool> ready)=>
+        Edit(shell,view,true,PersonFields,cancel,ready:ready);
 
     internal static int Run(string manifestPath)
     {
