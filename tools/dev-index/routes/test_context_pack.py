@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+import context_pack as cp
 
 from context_pack import context_pack
 from routes import MAX_JSON
@@ -45,10 +47,16 @@ class PackTest(unittest.TestCase):
             'xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Example.View">'
             '<Button Content="Ввод результата" Click="DoReturn"/></Window>',encoding="utf-8")
         (app/"Window.cs").write_text("class View {}",encoding="utf-8")
+        checks=r/"tests/GmcSmeta.App.Checks"
+        checks.mkdir(parents=True)
+        (checks/"Test.cs").write_text("internal static int Run(string manifest)\n",encoding="utf-8")
+        (checks/"Program.cs").write_text('if (args is ["--verify-example",var manifest]) return Example.Run(manifest);\n',encoding="utf-8")
+        (docs/"Historical.md").write_text('<a id="example"></a>**A777** - PASS historical only\n'
+                                         '<a id="removed"></a>**A404** - PASS historical only\n',encoding="utf-8")
         def git(*args):
             return subprocess.check_output(["git","-C",str(r),*args],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL).decode().strip()
         git("init","-q")
-        git("add","--","src","docs","AGENTS.md")
+        git("add","--","src","docs","tests","AGENTS.md")
         git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","fixture")
         cls.sha=git("rev-parse","HEAD")
         # No uncommitted rules or task records may masquerade as committed evidence.
@@ -70,6 +78,69 @@ class PackTest(unittest.TestCase):
         self.assertFalse(result["task"]["acceptanceVerified"])
         self.assertLessEqual(len(json.dumps(result,ensure_ascii=False,separators=(",",":")).encode()),MAX_JSON)
         return result
+
+    def reference_fixture(self):
+        module=cp.installed_reference_catalog()
+        primary={"variantId":"R33.variant","aliases":["R33","A777"],"contextId":"R33","feature":"Sample exact route",
+                 "fixturePolicy":"fresh-approved-isolated-native-fixture",
+                 "taskReference":{"path":"docs/S1_START.md","locator":"### R33"},
+                 "entryReferences":[{"path":"src/GmcSmeta.App/Window.cs","signature":"class View {}"}],
+                 "testReference":{"path":"tests/GmcSmeta.App.Checks/Test.cs","signature":"internal static int Run(string manifest)"},
+                 "runner":{"path":"tests/GmcSmeta.App.Checks/Program.cs","signature":'if (args is ["--verify-example",var manifest]) return Example.Run(manifest);',"flag":"--verify-example"},
+                 "historicalReference":{"commit":self.sha,"path":"docs/Historical.md","anchor":'<a id="example"></a>',
+                                     "kind":"explicit-historical-pass","acceptanceId":"A777","passMarker":"**A777** - PASS"}}
+        retired=dict(primary,variantId="A404.retired",aliases=["A404"],contextId="R404",
+                     taskReference={"path":"docs/S1_START.md","locator":"R404 historical DONE"},
+                     historicalReference=dict(primary["historicalReference"],anchor='<a id="removed"></a>',
+                                              acceptanceId="A404",passMarker="**A404** - PASS"))
+        return module,module.validate_catalog({"schemaVersion":1,"scenarios":[primary,retired]})
+
+    def test_registered_variant_one_semantic_query_and_exact_pointers(self):
+        module,catalog=self.reference_fixture()
+        with patch.object(module,"load_catalog",return_value=catalog),patch.object(cp,"task_context",wraps=cp.task_context) as route:
+            r=self.pack("R33.variant")
+            self.assertEqual(route.call_count,1)  # No nested verify_plan or semantic subprocess.
+            self.assertEqual(r["requestedTaskId"],"R33.variant")
+            self.assertEqual(r["task"]["id"],"R33")
+            scenario=r["scenarioReferences"]
+            self.assertEqual(scenario["status"],"POINTERS_RESOLVED")
+            self.assertEqual(scenario["entryReferences"][0]["line"],1)
+            self.assertEqual(scenario["testReference"]["file"],"tests/GmcSmeta.App.Checks/Test.cs")
+            self.assertEqual(scenario["runnerFlag"],"--verify-example")
+            self.assertEqual(scenario["historicalReference"]["revision"],self.sha)
+            self.assertIn("historical PASS",scenario["historicalReference"]["historicalStatus"])
+            self.assertFalse(scenario["executionAllowed"])
+            self.assertFalse(scenario["currentPass"])
+        with patch.object(module,"load_catalog",return_value=catalog):
+            alias=self.pack("A777")
+            self.assertEqual(alias["scenarioReferences"]["variantId"],"R33.variant")
+            self.assertEqual(alias["task"]["id"],"R33")
+            self.assertNotIn("scenarioReferences",self.pack("R3"))
+
+    def test_removed_active_task_historical_pointer_not_current_status(self):
+        module,catalog=self.reference_fixture()
+        with patch.object(module,"load_catalog",return_value=catalog):
+            r=self.pack("A404")
+        self.assertEqual(r["task"]["id"],"R404")
+        self.assertFalse(r["records"])
+        self.assertIn("not evidence of completion",r["task"]["resolution"])
+        self.assertIn("historical PASS",r["scenarioReferences"]["historicalReference"]["historicalStatus"])
+        self.assertFalse(r["scenarioReferences"]["currentPass"])
+        self.assertFalse(r["scenarioReferences"]["executionAllowed"])
+
+    def test_scenario_source_dirty_is_explicitly_blocked(self):
+        module,catalog=self.reference_fixture()
+        path=self.repo/"tests/GmcSmeta.App.Checks/Test.cs"
+        original=path.read_bytes()
+        try:
+            path.write_text("changed test",encoding="utf-8")
+            with patch.object(module,"load_catalog",return_value=catalog):
+                r=self.pack("R33")
+            self.assertEqual(r["scenarioReferences"]["status"],"BLOCKED_SOURCE_REFERENCE")
+            self.assertIn("tests/GmcSmeta.App.Checks/Test.cs",r["scenarioReferences"]["changedSourcePaths"])
+            self.assertFalse(r["scenarioReferences"]["currentPass"])
+        finally:
+            path.write_bytes(original)
 
     def test_exact_forge_task_and_relevant_rules(self):
         r=self.pack("DEV-CONTEXT-06")

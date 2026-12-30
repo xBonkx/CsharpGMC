@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -219,11 +220,45 @@ def rule_pack(root, task, records, limit):
     return items[:cap], len(items)>cap
 
 
+_REFERENCE_MODULE = None
+
+
+def installed_reference_catalog():
+    """Load only the installed sibling catalog, never user-supplied checkout code."""
+    global _REFERENCE_MODULE
+    if _REFERENCE_MODULE is None:
+        path=Path(__file__).resolve().parents[2]/"gmc-forge"/"scenarios"/"reference_catalog.py"
+        spec=importlib.util.spec_from_file_location("_gmc_context_reference_catalog",path)
+        if spec is None or spec.loader is None:
+            raise ValueError("installed scenario catalog unavailable")
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REFERENCE_MODULE=module
+    return _REFERENCE_MODULE
+
+
 def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None):
     """Read the exact task source plus selected rules and the same route evidence as task_context."""
-    query=clean_query(task_id)
+    requested=clean_query(task_id)
+    query=requested
+    module=None
+    reference=None
+    attachment=None
+    try:
+        module=installed_reference_catalog()
+        matches=module.select(module.load_catalog(),requested)
+        if len(matches)==1:
+            reference=matches[0]
+            # Historical/variant aliases are explicit catalog mappings. Current task
+            # status still comes only from the canonical exact active TODO record.
+            query=reference["contextId"]
+        elif len(matches)>1:
+            attachment={"status":"AMBIGUOUS_VARIANT","candidateIds":[r["variantId"] for r in matches[:5]],
+                        "executionAllowed":False,"currentPass":False}
+    except (ValueError,OSError,ImportError):
+        attachment={"status":"CATALOG_UNAVAILABLE","executionAllowed":False,"currentPass":False}
     if not TASK_ID.fullmatch(norm_id(query)):
-        raise ValueError("context expects one task ID; use route search for free-form keywords")
+        raise ValueError("context expects one task ID or an exact registered scenario variant; use route search for keywords")
     limit=bounded_int(limit,30)
     route=task_context(repo,index,norm_id(query),limit=limit,verifiedRepoSha=verifiedRepoSha)
     root=Repo(repo,index,verifiedRepoSha=verifiedRepoSha)
@@ -234,6 +269,20 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None):
     coords={(r["file"],r["line"]) for r in records}
     route["mentions"]=[v for v in route.pop("todo",[]) if (v["file"],v["line"]) not in coords]
     route["task"]=summary(query,records,clipped="exact task records capped" in warnings)
+    if reference is not None:
+        route["requestedTaskId"]=requested
+        route["task"]["scope"]="current canonical TODO only; not a current PASS for the registered variant"
+        try:
+            # One semantic task_context above. Reuse its verified repo checkout and
+            # the same exact Git-literal locator as standalone verify_plan.
+            attachment=module.resolve_references(module.Pinned.from_route_repo(root),reference,
+                                                 compact=True,limit=min(limit,8))
+        except (ValueError,OSError):
+            attachment={"variantId":reference["variantId"],"status":"UNRESOLVED_REFERENCE",
+                        "executionAllowed":False,"currentPass":False}
+    if attachment is not None:
+        route["scenarioReferences"]=attachment
+        route["truncated"] |= bool(attachment.get("entryReferencesTruncated"))
     route["records"]=records
     route["rules"]=rules
     route["linkedReferences"]=links
@@ -245,7 +294,7 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None):
     route["proofBoundary"]="Only source literals and semantic route candidates; no test/SQL/acceptance run. The Roslyn engine does not index test projects."
     route["missingEvidence"]={
         "actualAcceptance":"not verified by this helper",
-        "tests":"no resolved test edges in Core/App index; only declared references if present",
+        "tests":"no Roslyn test-project edges; exact registered test/runner pointers if matched, no test execution",
         "route":"see candidate sites/symbols/calls; empty or partial means not established"
     }
     root.ensure_current_head()
