@@ -479,7 +479,12 @@ public sealed class ExcelCreateGeneratedResultTests
         var readback = cmd.Split("internal Task<PublishedResult> ReadConfirmedAsync", 2)[1]
             .Split("private static IReadOnlyList<Member>", 2)[0];
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner, Intent, result)", readback);
-        Assert.Contains("SqlWriteGeneratedIds.ReadPayload", readback);
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent),", readback);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(", readback);
+        var terminal = apply.IndexOf("SqlServerExcelImport.VerifyApplied", journal, StringComparison.Ordinal);
+        var stored = apply.IndexOf("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), generated.Length, default)", terminal, StringComparison.Ordinal);
+        Assert.True(terminal > journal && stored > terminal);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(", apply);
         Assert.Contains("linkedMain: main", readback);
         Assert.Contains("MatchesFirstMainHeader", readback);
         Assert.DoesNotContain("ApplyInTransaction", readback);
