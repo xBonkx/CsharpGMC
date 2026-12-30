@@ -321,7 +321,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false,bool catalogPurchase=false,
         bool independentWorkbookGuard=false, AddressedPurchase? addressedPurchase=null,AddressedLinkedSale? addressedLinkedSale=null,AddressedFinancialRoot? addressedFinancialRoot=null,HistoricalKpSale.Target? historical=null,
         LinkedSalePostimage? linkedSale=null,bool legalMixedExchange=false,DirectMixedTransport? mixedTransport=null,AddressedRestCopySale? restCopySale=null,
-        AddressedRestCopyWork? restCopyWork=null)
+        AddressedRestCopyWork? restCopyWork=null,LinkedSystemWorkWrite? linkedSystemWork=null)
     {
         this.historical=historical;this.linkedSale=linkedSale;this.legalMixedExchange=legalMixedExchange;this.mixedTransport=mixedTransport;
         if((linkedSale?.Before.DirectTransportMasked==true)!=(mixedTransport is not null) ||
@@ -347,6 +347,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         this.addressedLinkedSale=addressedLinkedSale;
         this.restCopySale=restCopySale;
         this.restCopyWork=restCopyWork;
+        this.linkedSystemWork=linkedSystemWork;
         this.addressedFinancialRoot=addressedFinancialRoot;
         this.materialsPlannedPurchase=materialsPlannedPurchase;
         this.summaryPlanClear=summaryPlanClear;
@@ -366,6 +367,13 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         var effectChanges=SqlLinkedFinancialGraph.Changes(original.Graph,expected);
         var effectTargets=effectChanges.Select(c=>c.Target).ToHashSet();
         var changes=effectChanges.Concat((witnesses??[]).Where(w=>!effectTargets.Contains(w.Target))).ToArray();
+        if(linkedSystemWork is not null&&(historical is not null||addressedPurchase is not null||addressedLinkedSale is not null||
+            addressedFinancialRoot is not null||restCopySale is not null||restCopyWork is not null||linkedSale is not null||
+            mixedTransport is not null||legalMixedExchange||group is not null||externalGuard is not null||summaryMarkupActWrites is not null||
+            estimateRootQuantity is not null||numberedMainPrice||materialsPlannedPurchase is not null||summaryPlanClear is not null||
+            catalogPurchase||independentWorkbookGuard||summaryWorkClear||summaryMainSaleClear||directCompanyQuantity||inverse==(forward is not null)||
+            !linkedSystemWork.MatchesCommand(original,expected,changes,inverse)))
+            throw new SqlWriteDependencyException("Complete linked System Work command changed.");
         historical?.Validate(original,expected,changes);
         if(changes.Length==0) throw new ArgumentException("Финансовые значения не изменились.");
         if(addressedPurchase is not null && (addressedLinkedSale is not null || addressedFinancialRoot is not null || restCopySale is not null || !addressedPurchase.CanApply(original,expected,changes) || group is not null ||
@@ -873,6 +881,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         restCopyWork?.RequireCurrent(conn,tx);
         addressedFinancialRoot?.RequireCurrent(conn,tx);
         group?.RequireCurrent(conn,tx);
+        if(linkedSystemWork is {} systemBefore&&!systemBefore.NativeCurrent(conn,tx,original.Graph,snapshot:false))
+            throw new SqlWriteDependencyException("Native linked System Work opening changed.");
         linkedSale?.RequireBefore(conn,tx,original,mixedTransport?.Before.Articles);
         mixedTransport?.CheckBefore(conn,tx);
         if (estimateRootQuantity is null && !catalogPurchase && !independentWorkbookGuard) externalGuard?.Invoke(conn,tx);
@@ -902,6 +912,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         externalGuard?.Invoke(conn,tx);
         group?.RequireCurrent(conn,tx);
+        if(linkedSystemWork is {} systemAfter&&!systemAfter.NativeCurrent(conn,tx,expected,snapshot:false))
+            throw new SqlWriteDependencyException("Native linked System Work terminal changed.");
         if(money.Count>0) SqlServerStages.VerifyLinkedPriceMoney(conn,tx,original.Identity.ContractId,money);
         if((historical is null && addressedFinancialRoot is null && ReadCurrentIdentity(conn,tx)!=original.Identity) ||
             historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && restCopySale is null && restCopyWork is null && !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
@@ -926,7 +938,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
             summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase,
-            independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected),addressedFinancialRoot:addressedFinancialRoot?.Advance(expected),historical:historical?.Advance(expected),linkedSale:linkedSale?.Reverse(),legalMixedExchange:legalMixedExchange,mixedTransport:mixedTransport?.Reverse(ownerSession,result,operation),restCopySale:restCopySale?.Advance(expected),restCopyWork:restCopyWork?.Advance(expected))
+            independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected),addressedFinancialRoot:addressedFinancialRoot?.Advance(expected),historical:historical?.Advance(expected),linkedSale:linkedSale?.Reverse(),legalMixedExchange:legalMixedExchange,mixedTransport:mixedTransport?.Reverse(ownerSession,result,operation),restCopySale:restCopySale?.Advance(expected),restCopyWork:restCopyWork?.Advance(expected),linkedSystemWork:linkedSystemWork)
             {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale,fullCellSelection=fullCellSelection,derivedMaterialsPlan=derivedMaterialsPlan};
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)

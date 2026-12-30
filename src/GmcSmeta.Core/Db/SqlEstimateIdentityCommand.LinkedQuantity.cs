@@ -29,6 +29,22 @@ internal sealed partial class SqlEstimateIdentityCommand
         private FrozenSet<string>? restKinds {get;init;}
         internal bool HasRestCopies=>restCopies is not null;
         internal bool HasRestCopy(long id)=>restCopies?.ContainsKey(id)==true;
+
+        // Native witness export for one complete linked Work group. No
+        // new writer can be prepared from this read-only export alone.
+        internal LinkedRestCopyWitness[]? CaptureLinkedSystemWorkPairs(SqlEstimateIdentityOriginal displayed,
+            SqlFinancialGraphOriginal original,EstimateDocument current,SqlWriteFeedCursor cursor,IReadOnlyList<long> ids)
+        {
+            if(!ReferenceEquals(displayed,identity)||!ReferenceEquals(original,financial)||!ReferenceEquals(current,document)||
+                !ReferenceEquals(cursor,floor)||restCopies is null||ids.Count is <2 or >8||ids.Distinct().Count()!=ids.Count)return null;
+            var pairs=new List<LinkedRestCopyWitness>(ids.Count);
+            foreach(var id in ids)
+                if(!roots.TryGetValue(id,out var row)||!CanReserve(displayed,original,current,cursor,row)||
+                    !restCopies.TryGetValue(id,out var proof)||!proof.IsNativeFor(original,cursor,id)||
+                    !displayed.Rows.TryGetValue(id,out var native)||!proof.MatchesIdentity(native))return null;
+                else pairs.Add(proof);
+            return pairs.SelectMany(p=>new[]{p.Root,p.Copy}).Distinct().Count()==2*pairs.Count?pairs.ToArray():null;
+        }
         internal bool MayHaveCopiedRoot(CancellationToken token)
         {
             var topology=financial.Graph.LinkedTopology(token);

@@ -1886,6 +1886,7 @@ public partial class EstimateView
     {
         if (_scopedCellBurst?.SummaryGroupLane is not null) return SummaryGroupWorkAvailable(row,column);
         if (_scopedCellBurst is not null) return SummaryBurstScalarReady(row,column) || SummaryGroupWorkAvailable(row,column);
+        if(CaptureLinkedSummarySystemWork(row,column,estimate) is not null)return true;
         if(IsScopedSummarySupplierRateHeader(row,column) && SummaryGroupWorkAvailable(row,column))return true;
         if (SummaryFinancialRoot(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
@@ -2176,6 +2177,7 @@ public partial class EstimateView
         internal string? RecoveredDraft { get; set; }
         internal string? HandedOffInput { get; set; }
         internal LinkedSummaryWorkRole? LinkedWorkRole { get; init; }
+        internal LinkedSummarySystemWorkOffer? LinkedSystemWorkGroup { get; init; }
     }
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
@@ -2265,6 +2267,7 @@ public partial class EstimateView
         !SummaryKnownDerivedArea(edit.Row,edit.Field) && (SummaryMountedAt(edit.Row,edit.MountedSlot) || SummaryRowMounted(edit.Row)) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
         (edit.LinkedQuantity is null || edit.LinkedQuantity.Owner()) &&
+        (edit.LinkedSystemWorkGroup is null||edit.LinkedSystemWorkGroup.Owner()) &&
         (edit.ScalarSupplier is null || ReferenceEquals(edit.ScalarSupplier, SummarySupplierScalarLeaf(edit.Row, edit.Field))) &&
         (edit.SingleSaleBasis is null || ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)) &&
         (edit.SinglePlanOriginal is null ||
@@ -2409,6 +2412,11 @@ public partial class EstimateView
                 SqlWritePreparedCommand Prepare()
                 {
                     if (native is not null) return PrepareScopedSummaryRateCommand(native, input, session);
+                    if(edit.LinkedSystemWorkGroup is {} linkedGroup)
+                    {
+                        var grouped=SqlFinancialGraphCommand.CreateLinkedSystemWork(linkedGroup.Native,input,Guid.NewGuid(),session);
+                        return SqlWriteExecutor.Prepare(grouped.Intent,grouped);
+                    }
                     var position = ids.Single();
                     var command = rest ?? (selected is {} exact
                         ? basis!.FinancialRoots!.Prepare(basis.Original,exact.Ticket,Guid.NewGuid(),session)
@@ -2457,10 +2465,14 @@ public partial class EstimateView
                     {
                         if (!Current()) return;
                         var tentative=pricePreview;pricePreview=null;
-                        var exact = BeginAdmittedSummaryGroupRate(edit,rates,groupMoney);
+                        var exact = edit.LinkedSystemWorkGroup is null?BeginAdmittedSummaryGroupRate(edit,rates,groupMoney):BeginAdmittedSummaryGroupRate(edit,rates,null);
                         NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected);
                         if (!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected); return; }
-                        pricePreview = WithSummaryDraft(exact,prepared,groupDraft!,groupEdit:edit);
+                        // This first linked System route paints the exact rate only.
+                        // Authoritative Summary reload owns fixed-stage totals.
+                        if(edit.LinkedSystemWorkGroup is null)
+                            pricePreview = WithSummaryDraft(exact,prepared,groupDraft!,groupEdit:edit);
+                        else pricePreview=exact;
                     });
             }
             else
@@ -2797,6 +2809,7 @@ public partial class EstimateView
             CurrentCompanyWorkRoot(row,ScopedSummaryNumericField(column)!) is not null;
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
         var groupRepeat=SummaryGroupRepeatLiteral(row,column);
+        var linkedSystemWork=_estimate is {} groupEstimate?CaptureLinkedSummarySystemWork(row,column,groupEstimate):null;
         var currentQuantity=_estimate is {} quantityEstimate ? CostCurrentSummaryQuantity(row,column,quantityEstimate):null;
         var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
             _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
@@ -2805,12 +2818,12 @@ public partial class EstimateView
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
             row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity || groupRate || filteredCompanyWork ? _summaryTransportFilterVersion : null,
-            currentQuantity is {} quantity ? quantity.Financial : singlePlan is not null ? _scopedSummaryFinancial :
+            linkedSystemWork is {} groupWork?groupWork.Tab:currentQuantity is {} quantity ? quantity.Financial : singlePlan is not null ? _scopedSummaryFinancial :
                 root is not null && column is ("m_uprice" or "w_ucost" or "w_usell") ? root.Basis :
                 _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) ??
                     ScopedSummarySingleWorkBasis(row, column, estimate) : null, singlePlan, costTabIdentity)
         {
-            FinancialRoot = root, Session = _scopedSession, CostCurrentQuantity=currentQuantity,
+            FinancialRoot = root, Session = _scopedSession, CostCurrentQuantity=currentQuantity, LinkedSystemWorkGroup=linkedSystemWork,
             MountedSlot=SummaryMountedAt(row,_summaryLastMountedSlot)?_summaryLastMountedSlot:-1,
             GroupLanePhysical=root?.GroupLane is not null || _scopedCellBurst?.SummaryGroupLane is not null && row.Kind=="pos" && IsScopedSummaryRate(column) &&
                 (_summaryMode=="kp" || _summaryMode=="sup" && SummarySupplierScalarLeaf(row,column) is {IsProcurementAbsent:true}),
@@ -3019,6 +3032,10 @@ public partial class EstimateView
         if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column) && !SummaryGroupWorkAvailable(row,column)) { RefuseUnsubmittedSummaryInput(); return; }
         if (!SummaryCellAllowed(row, column)) { RefuseUnsubmittedSummaryInput(); return; }
         var text = editor.Text;
+        if(originalEdit?.LinkedSystemWorkGroup is not null&&(NumberText.FormulaText(text) is not null||
+            SqlServerCostSummary.ValidatePlanningInput(text,out _,out var systemRate) is not null||
+            systemRate is not decimal systemLiteralRate||systemLiteralRate<0m))
+        {e.Cancel=true;return;}
         // Name and unit carry an identity witness, never a projected number.
         // Their exact owner is checked above and again at FIFO admission.
         if(originalEdit is { FinancialRoot: {GroupLane:null} root, IdentityTextField: null } &&

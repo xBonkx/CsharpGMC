@@ -363,6 +363,34 @@ internal sealed partial class SqlEstimateIdentityCommand
             return MatchCurrent(conn,tx,basis,floor,[CurrentCandidate(expectedQuantity)],indexes,token,lockRanges:false);
         }
 
+        // Exact full System Work scalar edge. All copy fields, auxiliary
+        // absence ranges, fixed-stage/owner metadata remain unchanged.
+        internal static bool CheckSystemWorkNativeCurrent(SqlConnection conn,SqlTransaction tx,
+            IReadOnlyList<LinkedRestCopyWitness> proofs,SqlLinkedFinancialGraph.Snapshot graph,long system,string field,bool snapshot,CancellationToken token)
+        {
+            if(field is not ("work_cost" or "work_sell")||!ReferenceEquals(conn,tx.Connection)||
+                tx.IsolationLevel!=(snapshot?IsolationLevel.Snapshot:IsolationLevel.ReadCommitted)||
+                proofs.Count is <2 or >8||proofs[0].indexes is not {} indexes||
+                proofs.Any(p=>!ReferenceEquals(p.basis,proofs[0].basis)||!ReferenceEquals(p.floor,proofs[0].floor)||
+                    !ReferenceEquals(p.indexes,indexes)||p.FixedStage!=proofs[0].FixedStage||p.FixedSum!=proofs[0].FixedSum)||
+                proofs.SelectMany(p=>new[]{p.Root,p.Copy}).Distinct().Count()!=2*proofs.Count)return false;
+            var basis=proofs[0].basis;var floor=proofs[0].floor;
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,basis.FixtureNonce,token);
+            if(snapshot)SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var changes=new List<SqlWriteChange>(proofs.Count);var candidates=new List<Candidate>(proofs.Count);
+            foreach(var p in proofs)
+            {
+                var target=Target(P,p.Root,field);
+                if(!p.NativeValues.TryGetValue(target,out var old)||!graph.Cells.TryGetValue(target,out var next)||
+                    next.Value is not (null or double)||next.Value is double n&&(!double.IsFinite(n)||n<0))return false;
+                var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(p.NativeValues){[target]=next};
+                changes.Add(new(target,old,next));
+                candidates.Add(new(p.Root,p.Copy,p.RestStage,p.FixedStage,p.FixedSum,values));
+            }
+            if(!SqlLinkedFinancialGraph.Same(basis.Graph.ProjectLinkedSystemWorkCells(system,field,changes),graph))return false;
+            return MatchCurrent(conn,tx,basis,floor,candidates.ToArray(),indexes,token,lockRanges:!snapshot);
+        }
+
         private Candidate CurrentCandidate(SqlWriteValue? expectedQuantity)
         {
             var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(NativeValues);

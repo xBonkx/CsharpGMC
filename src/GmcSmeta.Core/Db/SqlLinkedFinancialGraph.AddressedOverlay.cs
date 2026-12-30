@@ -48,6 +48,23 @@ internal static partial class SqlLinkedFinancialGraph
         // A narrowly addressed root/rest-copy SALE may retain three cells from
         // the independently computed full canonical effect. This is structural
         // sharing only, never a native read or permission to write a stage.
+        // Exact complete linked System Work group projection only. Does
+        // not widen the ordinary one/two-cell projection.
+        internal Snapshot ProjectLinkedSystemWorkCells(long system,string field,IReadOnlyList<SqlWriteChange> changes)
+        {
+            if(system<=0||field is not ("work_cost" or "work_sell")||changes.Count is <2 or >8||
+                Cells.GetValueOrDefault(new(SqlWriteEntity.System,system,"contract_id"))?.MatchesNative(OwnerId)!=true||
+                Cells.GetValueOrDefault(new(SqlWriteEntity.System,system,"stage_sys_src"))?.MatchesNative(null)!=true||
+                Cells.GetValueOrDefault(new(SqlWriteEntity.Contract,OwnerId,"smr_mode"))?.MatchesNative("sum")!=true||
+                changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position||c.Target.Field!=field||
+                    c.Expected.Value is not (null or double)||c.Desired.Value is not (null or double)||
+                    c.Expected.Value is double old&&!double.IsFinite(old)||c.Desired.Value is double next&&!double.IsFinite(next))||
+                !Cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position&&p.Key.Field=="system_id"&&p.Value.MatchesNative(system))
+                    .Select(p=>p.Key.Id).ToHashSet().SetEquals(changes.Select(c=>c.Target.Id)))
+                throw new SqlWriteDependencyException("Complete linked System Work projection required.");
+            return ProjectCheckedCells(changes);
+        }
+
         internal Snapshot ProjectAddressedRestCopyCells(IReadOnlyList<SqlWriteChange> changes)
         {
             if(changes.Count!=3 || changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field is not ("price" or "formulas")))

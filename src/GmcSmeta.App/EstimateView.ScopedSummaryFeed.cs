@@ -733,7 +733,7 @@ public partial class EstimateView
         (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } or
             SqlFinancialGraphCommand { IsSummaryPlanClear: true } or
             SqlFinancialGraphCommand { IsSummaryWorkClear: true } or
-            SqlFinancialGraphCommand { IsSummaryMainSaleClear: true } ||
+            SqlFinancialGraphCommand { IsSummaryMainSaleClear: true } or SqlFinancialGraphCommand { IsLinkedSystemWorkGroup:true } ||
          command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
@@ -768,6 +768,9 @@ public partial class EstimateView
         var numbered = _scopedSummaryNumberedPlan;
         bool PlanCurrent()
         {
+            if(previous.Command.Adapter is SqlFinancialGraphCommand {IsLinkedSystemWorkGroup:true} systemWork)
+                return ReferenceEquals(financial,_scopedSummaryFinancial)&&FinancialBasisCurrent(financial,displayed)&&
+                    data is not null&&financial is not null&&systemWork.MatchesReadback(financial.Original)&&systemWork.MatchesLinkedSystemWorkSummary(data);
             if (previous.Command.Adapter is SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } group)
             {
                 if (group.IsSummaryPlanClear && (group.Original.IsNumberedMain || group.Original.SummaryLink is not null))

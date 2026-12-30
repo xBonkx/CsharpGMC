@@ -349,7 +349,7 @@ public partial class EstimateView
         LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null,bool sealLinkedRead=false)
     {
         if(!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-            pending is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand} &&
+            pending is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsLinkedSystemWorkGroup:false}} &&
             tryOwnLinkedFull() is {} linkedFull)return linkedFull;
         if (!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             pending is { HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsMaterialMarkupHistory:true} } &&
@@ -394,6 +394,8 @@ public partial class EstimateView
             }
             catch (SqlWriteDependencyException) { return null; }
         }
+        if(basis is not null&&pending is {Command.Adapter:SqlFinancialGraphCommand {IsLinkedSystemWorkGroup:true} systemWork}&&
+            !systemWork.MatchesLinkedSystemWorkReadback(connection,transaction,basis.Original,token))return null;
         if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } summary } &&
             !summary.MatchesSummaryPlanClearReadback(connection, transaction, token))
             return null;
