@@ -243,7 +243,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind,capability.Kind);
         Assert.True(capability.RequiresGeneratedIdentity);
         Assert.DoesNotContain(capability,SqlRuntimeOptionalAdapterStatus.Kinds);
-        Assert.Equal(18,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
+        Assert.Equal(20,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind));
         Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(capability.Kind));
         var entry=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,registered,generated,
@@ -299,7 +299,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains("\"--enable-owned-legal-transfer\" => SqlRuntimeObjectCreateUpgrade.EnableOwnedLegalTransfer(conn,tx,target,args[2],upgradeEpoch)",setup);
         Assert.Contains("Inspect --owned-legal-transfer-status; do not retry an uncertain activation.",setup);
         var metadata=setup.Split("if (ownedLegalTransferStatus)")[1]
-            .Split("if (optionalStatus || supplierDirectoryStatus)")[0];
+            .Split("if (optionalStatus || supplierDirectoryStatus || directoryCreateStatus)")[0];
         Assert.Contains("RuntimeStartupVerified = false",metadata);
         Assert.Contains("OwnerGraphVerified = false",metadata);
         Assert.Contains("proof.GeneratedIdentitySlotVerified",metadata);
