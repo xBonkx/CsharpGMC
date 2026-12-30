@@ -260,7 +260,8 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=
     attachment=None
     try:
         module=installed_reference_catalog()
-        matches=module.select(module.load_catalog(),requested)
+        catalog=module.load_catalog()
+        matches=module.select(catalog,requested)
         if len(matches)==1:
             reference=matches[0]
             # Historical/variant aliases are explicit catalog mappings. Current task
@@ -269,6 +270,14 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=
         elif len(matches)>1:
             attachment={"status":"AMBIGUOUS_VARIANT","candidateIds":[r["variantId"] for r in matches[:5]],
                         "executionAllowed":False,"currentPass":False}
+        else:
+            variants=module.for_context(catalog,requested)
+            if variants:
+                cap=min(bounded_int(limit,30),8)
+                attachment={"status":"VARIANTS_AVAILABLE","candidateCount":len(variants),
+                            "variants":[{"variantId":r["variantId"],"feature":r["feature"]} for r in variants[:cap]],
+                            "variantCandidatesTruncated":len(variants)>cap,
+                            "executionAllowed":False,"currentPass":False}
     except (ValueError,OSError,ImportError):
         attachment={"status":"CATALOG_UNAVAILABLE","executionAllowed":False,"currentPass":False}
     if not TASK_ID.fullmatch(norm_id(query)):
@@ -296,7 +305,7 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=
                         "executionAllowed":False,"currentPass":False}
     if attachment is not None:
         route["scenarioReferences"]=attachment
-        route["truncated"] |= bool(attachment.get("entryReferencesTruncated"))
+        route["truncated"] |= bool(attachment.get("entryReferencesTruncated") or attachment.get("variantCandidatesTruncated"))
     route["records"]=records
     route["rules"]=rules
     route["linkedReferences"]=links

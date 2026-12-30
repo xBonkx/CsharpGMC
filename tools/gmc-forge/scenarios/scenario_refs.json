@@ -88,6 +88,226 @@
         "passMarker": "**A2063 / P2.1 R33** - PASS"
       },
       "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2067.legacy-next-refusal",
+      "aliases": [
+        "A2067"
+      ],
+      "contextId": "R33",
+      "feature": "Старый V1: отказ повторного прихода без точного origin",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "S1_COMPLETED.md#s01-accept-a2067"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ProcurementPane.MovementFlows.cs",
+          "signature": "private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+          "signature": "internal static Task<OwnedFirstReceipt> PrepareNextReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Prior.cs",
+          "signature": "internal static RetainedFirstArrival ResolvePriorArrival(SqlConnection conn,SqlTransaction tx,string nonce,"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeProcurementFirstReceiptChecks.cs",
+        "signature": "internal static int RunLegacyRefusal(string manifest)=>RunCore(manifest,Scenario.LegacyRefusal);"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-procurement-next-v1-refusal-check\",var nextV1RefusalManifest]) return RuntimeProcurementFirstReceiptChecks.RunLegacyRefusal(nextV1RefusalManifest);",
+        "flag": "--runtime-procurement-next-v1-refusal-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2067\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2067",
+        "passMarker": "**A2067 / P2.1 R33 old V1 refusal** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2068.stale-next",
+      "aliases": [
+        "A2068"
+      ],
+      "contextId": "R33",
+      "feature": "Отказ устаревшего ввода второго прихода после записи другого клиента",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "S1_COMPLETED.md#s01-accept-a2068"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ProcurementPane.MovementFlows.cs",
+          "signature": "private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+          "signature": "internal static Task<OwnedFirstReceipt> PrepareNextReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+          "signature": "private void RequireReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own)"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeProcurementFirstReceiptChecks.cs",
+        "signature": "internal static int RunStale(string manifest)=>RunCore(manifest,Scenario.Stale);"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-procurement-next-stale-check\",var nextStaleManifest]) return RuntimeProcurementFirstReceiptChecks.RunStale(nextStaleManifest);",
+        "flag": "--runtime-procurement-next-stale-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2068\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2068",
+        "passMarker": "**A2068 / P2.1 stale second receipt** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2072.manufactured-next",
+      "aliases": [
+        "A2072"
+      ],
+      "contextId": "R33",
+      "feature": "Изготовлено → на склад: второй приход из цеха и собственная история",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "S1_COMPLETED.md#s01-accept-a2072"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ProcurementPane.Navigation.cs",
+          "signature": "AddReceipt(\"Изготовлено → на склад…\", \"из цеха\");"
+        },
+        {
+          "path": "src/GmcSmeta.App/ProcurementPane.MovementFlows.cs",
+          "signature": "private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+          "signature": "internal static Task<OwnedFirstReceipt> PrepareNextReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeProcurementFirstReceiptChecks.Manufactured.cs",
+        "signature": "internal static int RunManufactured(string manifest)"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-procurement-manufactured-next-check\",var manufacturedNextManifest]) return RuntimeProcurementFirstReceiptChecks.RunManufactured(manufacturedNextManifest);",
+        "flag": "--runtime-procurement-manufactured-next-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2072\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2072",
+        "passMarker": "**A2072 / P2.3 R33** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2077.third-receipt",
+      "aliases": [
+        "A2077"
+      ],
+      "contextId": "R33",
+      "feature": "Третий приход с двумя точными предшествующими квитанциями и собственной историей",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "S1_COMPLETED.md#s01-accept-a2077"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ProcurementPane.MovementFlows.cs",
+          "signature": "private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs",
+          "signature": "internal static Task<OwnedFirstReceipt> PrepareThirdReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+          "signature": "private void RequireReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own)"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeProcurementFirstReceiptChecks.cs",
+        "signature": "internal static int RunThird(string manifest)=>RunCore(manifest,Scenario.ThirdPositive);"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-procurement-third-receipt-check\",var thirdReceiptManifest]) return RuntimeProcurementFirstReceiptChecks.RunThird(thirdReceiptManifest);",
+        "flag": "--runtime-procurement-third-receipt-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2077\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2077",
+        "passMarker": "**A2077 / P2.1 R33 third receipt** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A2083.stale-third",
+      "aliases": [
+        "A2083"
+      ],
+      "contextId": "R33",
+      "feature": "Отказ устаревшего третьего прихода после независимой записи другого клиента",
+      "taskReference": {
+        "path": "docs/S1_REMAINING_STEPS_20261214.md",
+        "locator": "S1_COMPLETED.md#s01-accept-a2083"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/ProcurementPane.MovementFlows.cs",
+          "signature": "private async Task OpenScopedReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.Continuation.cs",
+          "signature": "internal static Task<OwnedFirstReceipt> PrepareThirdReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlServerProcurement.NextReceipt.cs",
+          "signature": "private void RequireReceiptStock(SqlConnection conn,SqlTransaction tx,IndependentMovementLedgerRow? own)"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeProcurementFirstReceiptChecks.cs",
+        "signature": "internal static int RunThirdStale(string manifest)=>RunCore(manifest,Scenario.ThirdStale);"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-procurement-third-stale-check\",var thirdStaleManifest]) return RuntimeProcurementFirstReceiptChecks.RunThirdStale(thirdStaleManifest);",
+        "flag": "--runtime-procurement-third-stale-check"
+      },
+      "historicalReference": {
+        "commit": "5df964aeb0aa045f586e4d0d287548ac9fd4cb7c",
+        "path": "docs/S1_COMPLETED.md",
+        "anchor": "<a id=\"s01-accept-a2083\"></a>",
+        "kind": "explicit-historical-pass",
+        "acceptanceId": "A2083",
+        "passMarker": "**A2083 / P2.1 R33 stale third receipt** - PASS"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture"
     }
   ]
 }
