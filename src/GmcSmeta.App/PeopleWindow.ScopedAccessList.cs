@@ -33,7 +33,7 @@ public partial class PeopleView
         PeopleGrid.IsReadOnly = CarsGrid.IsReadOnly = false;
         foreach (var column in PeopleGrid.Columns) column.IsReadOnly = !ReferenceEquals(column, PeopleSelectedColumn);
         foreach (var column in CarsGrid.Columns) column.IsReadOnly = !ReferenceEquals(column, CarsSelectedColumn);
-        foreach (var control in new Control[] { ImportButton, PersonUpButton, PersonDownButton, PersonAddButton,
+        foreach (var control in new Control[] { PersonUpButton, PersonDownButton, PersonAddButton,
                      PersonDeleteButton, PersonActiveButton, CarUpButton, CarDownButton, CarAddButton, CarDeleteButton, CarActiveButton })
             control.IsEnabled = false;
         OrdersButton.Visibility = OpenHistoryButton.Visibility = Visibility.Collapsed;

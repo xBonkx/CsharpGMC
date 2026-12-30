@@ -8,8 +8,6 @@
     <DockPanel Margin="22,16,22,14" LastChildFill="True">
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
             <DockPanel Margin="0,0,0,8">
-                <Button x:Name="ImportButton" DockPanel.Dock="Right" Content="Загрузить из Excel…" Style="{StaticResource PythonToolbarButton}" ContentTemplate="{StaticResource IconLabelUpload}" Click="Import_Click"
-                        Padding="16,8" Margin="12,0,0,0" VerticalAlignment="Top"/>
                 <StackPanel>
                     <TextBlock x:Name="TitleText" Text="Люди и автомобили"
                                FontSize="{StaticResource UiH1Size}" FontWeight="SemiBold" Foreground="#1F2937" TextWrapping="Wrap"/>

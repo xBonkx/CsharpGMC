@@ -156,7 +156,7 @@ public partial class PeopleView
         // instead of silently issuing the legacy meta.rev writer.
         foreach (var control in new Control[]
                  {
-                     ImportButton, PersonUpButton, PersonDownButton, PersonAddButton,
+                     PersonUpButton, PersonDownButton, PersonAddButton,
                      PersonDeleteButton, CarUpButton, CarDownButton, CarAddButton, CarDeleteButton
                  })
             control.IsEnabled = false;

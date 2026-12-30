@@ -75,7 +75,8 @@ internal static class RuntimeFinalQaPeopleSearchCountChecks
         Need(people.IsReadOnly&&cars.IsReadOnly&&Object.ReferenceEquals(F<object>(view,"_scopedCarsSource"),F<object>(view,"_cars"))&&
             F<List<PeoplePerson>>(view,"_people").SequenceEqual(expected.People)&&F<List<PeopleCar>>(view,"_cars").SequenceEqual(expected.Cars),
             "native directory backing rows or read-only policy differs");
-        foreach(var name in new[]{"ImportButton","PersonUpButton","PersonDownButton","PersonAddButton","PersonActiveButton",
+        Need(view.FindName("ImportButton") is null,"removed Excel import button is still present");
+        foreach(var name in new[]{"PersonUpButton","PersonDownButton","PersonAddButton","PersonActiveButton",
             "PersonDeleteButton","CarUpButton","CarDownButton","CarAddButton","CarDeleteButton"})
             Need(!Named<Button>(view,name).IsEnabled,"unsupported directory writer became available: "+name);
         Need(Named<FrameworkElement>(view,"HistoryPanel").Visibility==Visibility.Collapsed&&

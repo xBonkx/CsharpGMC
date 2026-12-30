@@ -356,7 +356,8 @@ public sealed class CarActiveWriteSafetyTests
         Assert.True(carReconcile>=0 && carGuard>carReconcile && carNonApp>carGuard);
         Assert.Contains("pending.Command!.CaptureReadbackAsync(_scopedConnectionString, confirmed)", scoped);
         Assert.Contains("pending.Command!.AssessReadback(fresh, confirmed)", scoped);
-        Assert.Contains("ImportButton, PersonUpButton, PersonDownButton, PersonAddButton,", scoped);
+        Assert.DoesNotContain("ImportButton", scoped);
+        Assert.Contains("PersonUpButton, PersonDownButton, PersonAddButton,", scoped);
         Assert.Contains("PersonDeleteButton, CarUpButton, CarDownButton, CarAddButton, CarDeleteButton", scoped);
         Assert.Contains("PersonAddButton.IsEnabled = CanCreateScopedPerson();", scoped);
 

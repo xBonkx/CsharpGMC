@@ -60,28 +60,20 @@ public sealed class PeopleMutationLifecycleTests
     }
 
     [Fact]
-    public void ImportReadsWorkbookOnWorkerAndAppliesChecksAfterSingleReadback()
+    public void PeopleDirectoryHasNoExcelImportButtonAndKeepsAccessListExport()
     {
         var code=Source();
-        var start=code.IndexOf("private async void Import_Click",StringComparison.Ordinal);
-        var end=code.IndexOf("private async Task RefreshHistoryAsync",start,StringComparison.Ordinal);
-        Assert.True(start>=0&&end>start);
-        var import=code[start..end].ReplaceLineEndings("\n");
-        Assert.Contains("await Task.Run(() => PeopleDocuments.ReadImport(path))",import);
-        Assert.Contains("await MutateAsync(revision => _db.Import(preview, revision))",import);
-        Assert.Equal(1,import.Split("await ReloadMutationAsync()").Length-1);
-        const string guard = "if (_closed || !LegacyAdmissionCurrent) return;";
-        Assert.Contains("if (picker.ShowDialog(OwnerWindow) != true) return;\n        " + guard, import);
-        Assert.Contains("PeopleDocuments.ReadImport(path));\n        " + guard, import);
-        Assert.Contains("_db.Import(preview, revision));\n        // One authoritative readback; apply imported checkmarks locally below.\n        " + guard, import);
-        Assert.Contains("await ReloadMutationAsync();\n        " + guard, import);
-        Assert.Contains("p.Selected = _checkedPeople.Contains(p.Id)",import);
-        Assert.Contains("resultImport.PeopleIds.ToHashSet()",import);
-        Assert.Contains("resultImport.CarIds.ToHashSet()",import);
-        Assert.Contains("p.Active && importedPeople.Contains(p.Id)",import);
-        Assert.Contains("c.Active && importedCars.Contains(c.Id)",import);
-        Assert.DoesNotContain("PeopleRules.PersonKey",import);
-        Assert.DoesNotContain("PeopleRules.PlateKey",import);
+        var xaml=AppResourceSource.ReadSource("PeopleWindow.xaml");
+        Assert.DoesNotContain("ImportButton",xaml);
+        Assert.DoesNotContain("Import_Click",xaml);
+        Assert.DoesNotContain("Import_Click",code);
+        Assert.DoesNotContain("PeopleDocuments.ReadImport(",code);
+        Assert.DoesNotContain("_db.Import(",code);
+        Assert.DoesNotContain("ImportButton",AppResourceSource.ReadSource("PeopleWindow.Scoped.cs"));
+        Assert.DoesNotContain("ImportButton",AppResourceSource.ReadSource("PeopleWindow.ScopedAccessList.cs"));
+        Assert.Contains("x:Name=\"ExportButton\"",xaml);
+        Assert.Contains("Click=\"Export_Click\"",xaml);
+        Assert.Contains("if (IsScopedAccess) await ExportScopedAccessAsync();",code);
     }
 
     [Theory]

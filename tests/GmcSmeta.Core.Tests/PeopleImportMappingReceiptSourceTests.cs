@@ -44,9 +44,7 @@ public sealed class PeopleImportMappingReceiptSourceTests
             show > publish && reviewed > show && ready > reviewed && failure > ready);
         Assert.DoesNotContain("_reviewedMapping =", reload[failure..]);
         var caller = AppResourceSource.ReadSource("PeopleWindow.xaml.cs");
-        Assert.Contains("new PeopleImportPreviewWindow(picker.FileName, detected)", caller);
-        Assert.Contains("if (review.ShowDialog() != true) return;", caller);
-        Assert.Contains("var preview = review.Preview;", caller);
-        Assert.Contains("await MutateAsync(revision => _db.Import(preview, revision))", caller);
+        Assert.DoesNotContain("new PeopleImportPreviewWindow(", caller);
+        Assert.DoesNotContain("_db.Import(", caller);
     }
 }

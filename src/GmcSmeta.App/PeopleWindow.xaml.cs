@@ -666,45 +666,6 @@ public partial class PeopleView : UserControl
         return boxes.Select(x => PeopleRules.Clean(x.Text)).ToArray();
     }
 
-    private async void Import_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
-    {
-        var picker = new OpenFileDialog { Filter = "Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm" };
-        if (picker.ShowDialog(OwnerWindow) != true) return;
-        if (_closed || !LegacyAdmissionCurrent) return;
-        var path = picker.FileName;
-        var detected = await Task.Run(() => PeopleDocuments.ReadImport(path));
-        if (_closed || !LegacyAdmissionCurrent) return;
-        var review = new PeopleImportPreviewWindow(picker.FileName, detected) { Owner = OwnerWindow };
-        if (review.ShowDialog() != true) return;
-        var preview = review.Preview;
-        var resultImport = await MutateAsync(revision => _db.Import(preview, revision));
-        // One authoritative readback; apply imported checkmarks locally below.
-        if (_closed || !LegacyAdmissionCurrent) return;
-        await ReloadMutationAsync();
-        if (_closed || !LegacyAdmissionCurrent) return;
-        HintText.Text = $"Импорт: новых {resultImport.NewPeople} чел., {resultImport.NewCars} авто; " +
-            $"существующих {resultImport.ExistingPeople} чел., {resultImport.ExistingCars} авто.";
-        if (IsAccess)
-        {
-            // The refreshed directory can already contain a peer's edits.
-            // Select only the confirmed physical IDs, not matching names.
-            var importedPeople = resultImport.PeopleIds.ToHashSet();
-            var importedCars = resultImport.CarIds.ToHashSet();
-            _checkedPeople.Clear(); _checkedCars.Clear();
-            foreach (var p in _people.Where(p => p.Active && importedPeople.Contains(p.Id)))
-                _checkedPeople.Add(p.Id);
-            foreach (var c in _cars.Where(c => c.Active && importedCars.Contains(c.Id)))
-                _checkedCars.Add(c.Id);
-            if (_checkedPeople.Count != importedPeople.Count || _checkedCars.Count != importedCars.Count)
-                HintText.Text += " Часть импортированных записей уже недоступна для отметки.";
-            foreach (var p in _people) p.Selected = _checkedPeople.Contains(p.Id);
-            foreach (var c in _cars) c.Selected = _checkedCars.Contains(c.Id);
-            PeopleGrid.Items.Refresh();
-            CarsGrid.Items.Refresh();
-            UpdateCounts();
-        }
-    });
-
     private async Task RefreshHistoryAsync(long registeredId)
     {
         if (!IsAccess) return;

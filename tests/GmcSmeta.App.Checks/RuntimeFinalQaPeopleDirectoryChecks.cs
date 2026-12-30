@@ -112,8 +112,9 @@ internal static class RuntimeFinalQaPeopleDirectoryChecks
                     SamePeople(people.Items.OfType<PeoplePerson>(),expected.People.Where(p=>includeInactive||p.Active)) &&
                     SameCars(cars.Items.OfType<PeopleCar>(),expected.Cars.Where(c=>includeInactive||c.Active)),
                     "published directory differs from native rows");
+                Need(view.FindName("ImportButton") is null,"removed Excel import button is still present");
                 Need(people.IsReadOnly && cars.IsReadOnly &&
-                    new[]{"ImportButton","PersonUpButton","PersonDownButton","PersonAddButton","PersonActiveButton",
+                    new[]{"PersonUpButton","PersonDownButton","PersonAddButton","PersonActiveButton",
                         "PersonDeleteButton","CarUpButton","CarDownButton","CarAddButton","CarDeleteButton"}
                         .All(name=>view.FindName(name) is Control {IsEnabled:false}),
                     "untransferred directory mutation exposed");
