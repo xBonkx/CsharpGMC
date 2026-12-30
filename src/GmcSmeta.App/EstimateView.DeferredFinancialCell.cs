@@ -43,6 +43,7 @@ public partial class EstimateView
         internal PendingCellDisplay.Edit? PriceToken {get;set;}
         // Other disjoint literals accepted by the same initial burst before ACK.
         internal List<DeferredFinancialTail> Following {get;}=[];
+        internal ReturnedTerminalNote? TerminalNote; // exactly one terminal text; never a numeric slot
         internal IEnumerable<DeferredFinancialTail> Ordered()=>new[]{this}.Concat(Following);
     }
 
@@ -57,7 +58,7 @@ public partial class EstimateView
         internal bool Published {get;set;}
     }
     private DeferredFinancialReadback? _deferredFinancialReadback;
-    private bool DeferredFinancialPending=>DeferredLinkedLabelPending||ReverseNoteQtyPending||ReverseLabelQtyPending||_deferredFinancialReadback is not null||_scopedCellBurst?.DeferredFinancial is not null||_deferredFinancialDrain is not null||DeferredLinkedNotePending;
+    private bool DeferredFinancialPending=>DeferredLinkedLabelPending||ReverseNoteQtyPending||ReverseLabelQtyPending||_deferredFinancialReadback is not null||_scopedCellBurst?.DeferredFinancial is not null||_deferredFinancialDrain is not null||DeferredLinkedNotePending||ReturnedTerminalNotePending;
 
     private const int MaxLinkedLiteralBurstSteps=100;
     private const int MaxDeferredFinancialLiterals=MaxLinkedLiteralBurstSteps-1; // anchor quantity is the first step
@@ -310,6 +311,7 @@ public partial class EstimateView
         if(burst.DeferredFinancial is not {} tail)return;
         burst.DeferredFinancial=null;
         foreach(var entry in tail.Ordered())RejectDeferredFinancial(entry,error);
+        RejectReturnedTerminalNote(tail,error);
     }
 
     // Called at the actual parent publication boundary, while old cursor,
@@ -433,7 +435,7 @@ public partial class EstimateView
         {
             drain.Published=candidate;
             if(!DeferredDrainPublishedCurrent(drain,after))drain.Published=null;
-            else StartupTrace.Mark("deferred_drain_exact_publication");
+            else {StartupTrace.Mark("deferred_drain_exact_publication");RepaintReturnedTerminalNote(drain.Origin,after);}
         }
         if(_deferredFinancialReadback is not {} handoff)return;
         long mask=(handoff.Request==request?1:0)|(ReferenceEquals(handoff.Loaded,loaded)?2:0)|
@@ -441,7 +443,7 @@ public partial class EstimateView
             (ReferenceEquals(loaded.Financial,_scopedEstimateFinancial)?16:0)|(!_serverConflict&&_saveError is null?32:0)|
             (!_saveAwaitingReadback&&!_estimateReadbackPublicationPending?64:0)|(_publishedEstimateRevision==_serverRevision?128:0);
         StartupTrace.Sample("deferred_publish_owner_flags",mask);
-        if(mask==255)handoff.Published=true;
+        if(mask==255){handoff.Published=true;if(loaded.Financial is {} parent)RepaintReturnedTerminalNote(handoff.Tail,parent);}
     }
 
     // Only after the existing reload finishes and releases its lock.
@@ -502,6 +504,7 @@ public partial class EstimateView
             if(_scopedWritePending||_reloadCancellation is not null||_refreshing)Refuse("reload_not_released");
             _deferredFinancialReadback=null;
             foreach(var entry in tail.Ordered())RejectDeferredFinancial(entry,"Отложенная цена не перенесена: публикация предыдущей правки изменилась ("+refusal+").");
+            RejectReturnedTerminalNote(tail,"Terminal note lost preceding numeric publication.");
             return;
         }
         StartupTrace.Mark("deferred_finish_verified");
@@ -588,6 +591,7 @@ public partial class EstimateView
                 }
                 StartupTrace.Mark("deferred_literal_native_published");
             }
+            StageReturnedTerminalNote(drain);
         }
         catch(Exception ex)
         {
@@ -596,7 +600,9 @@ public partial class EstimateView
         }
         finally
         {
+            RejectReturnedTerminalNote(drain.Origin,"Terminal note not sent after numeric drain ended without exact publication.");
             if(ReferenceEquals(_deferredFinancialDrain,drain))_deferredFinancialDrain=null;
+            if(_returnedTerminalNoteHandoff is {} terminal&&ReferenceEquals(terminal.Drain,drain))_=DrainReturnedTerminalNoteAsync(terminal);
             UpdateUndoButtons();
             if(!HasScopedCloseBarrier&&!_serverConflict&&_saveError is null)DetachSaveCloseGuard();
             ScheduleCellRecoveryReport();

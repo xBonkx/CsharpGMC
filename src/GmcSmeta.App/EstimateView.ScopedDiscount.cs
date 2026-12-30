@@ -1719,9 +1719,11 @@ public partial class EstimateView
 
     private bool ScopedEstimateReady(EstimateDocument estimate) => ScopedEstimateReadyForDeferred(estimate,null);
 
-    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null,DeferredLinkedLabelHandoff? linkedLabelDispatch=null) =>
+    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null,DeferredLinkedLabelHandoff? linkedLabelDispatch=null,DeferredLinkedNoteTransfer? returnedNoteDispatch=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
         ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null && !DeferredLinkedNotePending &&
+        (_returnedTerminalNoteHandoff is null?returnedNoteDispatch is null:
+            deferredOwner is null&&deferredQuantityOwner is null&&linkedWorkDispatch is null&&linkedLabelDispatch is null&&OwnsReturnedTerminalNoteDispatch(returnedNoteDispatch)) &&
         (!ReverseNoteQtyPending || deferredOwner is null && linkedWorkDispatch is null && OwnsReverseNoteQtyDispatch(deferredQuantityOwner)) &&
         (!ReverseLabelQtyPending || deferredOwner is null && linkedWorkDispatch is null && OwnsReverseLabelQtyDispatch(deferredQuantityOwner)) &&
         (!DeferredLinkedLabelPending || deferredOwner is null && deferredQuantityOwner is null && linkedWorkDispatch is null && OwnsDeferredLinkedLabelDispatch(linkedLabelDispatch)) &&

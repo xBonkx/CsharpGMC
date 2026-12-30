@@ -14,7 +14,7 @@ public partial class EstimateView
     {
         internal bool Published {get;set;}
     }
-    private sealed record DeferredLinkedNoteTransfer(DeferredLinkedNoteTail Tail,SqlNoteWriteBaseline Native,Func<bool> Owner);
+    private sealed record DeferredLinkedNoteTransfer(DeferredLinkedNoteTail Tail,SqlNoteWriteBaseline Native,Func<bool> Owner,bool ReturnedTerminal=false);
     private DeferredLinkedNoteHandoff? _deferredLinkedNoteReadback;
     private bool DeferredLinkedNotePending=>_scopedCellBurst?.DeferredLinkedNote is not null||_deferredLinkedNoteReadback is not null;
 
@@ -41,9 +41,11 @@ public partial class EstimateView
                 false,document.SmrMode=="pos",document.BasisAllowed,_serverConflict,0))return false;
         burst=active;basis=parent;identity=original;anchor=prior;note=displayedNote;copy=child;return true;
     }
-    private bool DeferredLinkedNoteEditorReady(EditableEstimateRow row)=>TryDeferredLinkedNote(row,out _,out _,out _,out _,out _,out _);
+    private bool DeferredLinkedNoteEditorReady(EditableEstimateRow row)=>
+        TryReturnedTerminalNote(row,out _,out _,out _)||TryDeferredLinkedNote(row,out _,out _,out _,out _,out _,out _);
     private bool ReserveDeferredLinkedNote(EditableEstimateRow row,string input,Func<bool>? editorCurrent)
     {
+        if(_deferredLinkedNavigation is {Mode:"estimate"})return ReserveReturnedTerminalNote(row,input,editorCurrent);
         if(!TryDeferredLinkedNote(row,out var burst,out var parent,out var identity,out var anchor,out var note,out long copy)||
             editorCurrent?.Invoke()!=true||_scopedTextEdit is not {} edit||!ReferenceEquals(edit.Row,row)||Field(edit.Column)!="note"||
             !ReferenceEquals(edit.Original,note)||!ReferenceEquals(edit.Cursor,parent!.Cursor)||edit.Session!=_scopedSession||

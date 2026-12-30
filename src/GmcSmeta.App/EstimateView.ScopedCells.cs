@@ -3092,7 +3092,7 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field,GroupFifoEditorOwner? groupFifo=null)
     {
-        if(DeferredLinkedNotePending||_scopedCellBurst?.DeferredLinkedNoteTransfer is not null)return false;
+        if(DeferredLinkedNotePending||ReturnedTerminalNotePending||_scopedCellBurst?.DeferredLinkedNoteTransfer is not null)return false;
         if(ReverseNoteQtyPending||ReverseLabelQtyPending)return false;
         if(DeferredLinkedLabelPending)return false;
         if(field is ("name" or "unit")&&DeferredLinkedLabelEditorReady(row,field))return true;

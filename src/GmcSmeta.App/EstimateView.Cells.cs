@@ -483,6 +483,7 @@ public partial class EstimateView
                 }
                 return;
             }
+            if(TryDiscardReturnedTerminalNote(e))return;
             if(TryDiscardUntouchedReturnedParentQuantity(e,endingBox))return;
             if (TryRestoreCancelledScopedIdentityDraft(e)) return;
             if (TryRestoreCancelledAddressedPurchaseDraft(e)) return;

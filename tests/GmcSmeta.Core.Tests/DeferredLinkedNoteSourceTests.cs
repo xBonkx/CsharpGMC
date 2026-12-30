@@ -25,11 +25,11 @@ public sealed class DeferredLinkedNoteSourceTests
         Assert.DoesNotContain("new ContractCellSaveQueue",note);
         Assert.DoesNotContain("SqlWriteExecutor.Execute",note);
         var cells=Source("EstimateView.ScopedCells.cs");
-        Assert.Contains("if(DeferredLinkedNotePending||_scopedCellBurst?.DeferredLinkedNoteTransfer is not null)return false;",cells);
+        Assert.Contains("if(DeferredLinkedNotePending||ReturnedTerminalNotePending||_scopedCellBurst?.DeferredLinkedNoteTransfer is not null)return false;",cells);
         Assert.Contains("field==\"note\"&&DeferredLinkedNoteEditorReady(row)",cells);
         Assert.Contains("ReserveDeferredLinkedNote(row,input,",cells);
         Assert.Contains("RejectDeferredLinkedNoteTail(burst,",cells);
-        Assert.Contains("||DeferredLinkedNotePending;",Source("EstimateView.DeferredFinancialCell.cs"));
+        Assert.Contains("||DeferredLinkedNotePending||ReturnedTerminalNotePending;",Source("EstimateView.DeferredFinancialCell.cs"));
     }
 
     [Fact]

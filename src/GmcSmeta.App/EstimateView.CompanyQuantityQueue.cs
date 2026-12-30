@@ -11,10 +11,11 @@ public partial class EstimateView
     private bool CompanyQuantityAvailable(long id,string mode)=>CompanyRowAvailable(id,mode,addressed:false);
     private bool CompanyRowAvailable(long id, string mode,bool addressed,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null, ScopedFinancialBasis? financialRoot=null,
-        SqlEstimateIdentityCommand.LinkedQuantitySeries? linkedQty=null,string? financialField=null) =>
+        SqlEstimateIdentityCommand.LinkedQuantitySeries? linkedQty=null,string? financialField=null,DeferredLinkedNoteTransfer? returnedNoteDispatch=null) =>
         !DeferredLinkedLabelPending && !ReverseNoteQtyPending && !ReverseLabelQtyPending && _scopedCellBurst?.DeferredLinkedNoteTransfer is null && (addressed || linkedPrice is not null || linkedQty is not null ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
             _estimate is { Locked:false } : OrdinaryEstimateMoneyOwner) && _estimate is { } document && _visibleEstimateMode == mode &&
-        (_scopedCellBurst is null ? ScopedEstimateReady(document) :
+        (_scopedCellBurst is null ? ScopedEstimateReadyForDeferred(document,null,returnedNoteDispatch:returnedNoteDispatch) :
+            returnedNoteDispatch is null &&
             _scopedCellBurst is { CompanyRows: { } rows } burst && burst.AddressedPurchaseLane==addressed &&
             ReferenceEquals(burst.LinkedPriceSeries,linkedPrice) && ReferenceEquals(burst.LinkedQuantities,linkedQty) && ReferenceEquals(burst.FinancialRootBasis,financialRoot) &&
             (linkedQty is null || rows.Count < SqlLinkedFinancialGraph.MaxLinkedTerminalPositions) &&
@@ -149,7 +150,8 @@ public partial class EstimateView
         var commandBasis=financialRoot ? FinancialRootCommandBasis(basis!) : basis;
         var cross=financialRoot && !ReferenceEquals(commandBasis,basis) ? _financialRootPassive : null;
         SqlWriteChange? linkedPriceAmount=null;
-        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? commandBasis : null,linkedQty,financialField:financialField) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
+        var returnedNoteDispatch=deferredNote is {ReturnedTerminal:true}?deferredNote:null;
+        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? commandBasis : null,linkedQty,financialField:financialField,returnedNoteDispatch:returnedNoteDispatch) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || !addressedLane && !nonMoney && string.IsNullOrWhiteSpace(input) ||
             addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
             addressedNote is not null && (addressed is not null || !financialNote && (mode!="estimate" || row is not EditableEstimateRow) ||
