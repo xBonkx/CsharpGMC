@@ -37,6 +37,7 @@ internal static class KsActGridOpeningChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
+            CheckScopedExtraDeleteReentry(sheet);
             foreach (var mode in new[] { "accept", "cursor", "cancel", "newSource" })
             {
                 var owner = new ActsEditorView();
@@ -712,6 +713,48 @@ internal static class KsActGridOpeningChecks
             if (cancelling.Visits != 900) throw new Exception("KS opening: lookup ignored cancellation.");
         }
         Console.WriteLine($"KS opening member and footer: {count} acts, {old.Visits} -> {count * 2} row visits; exact instance, duplicate, stale and cancel checked.");
+    }
+
+    private static void CheckScopedExtraDeleteReentry(SqlServerActs.ActSheetData sheet)
+    {
+        // Real detached WPF command handler. Every callback refuses before the basis read;
+        // no connection, modal confirmation or native SQL is involved in this admission test.
+        var savedEmpty = sheet.Positions[0] with
+        {
+            OutOfKp = true, QtyByKp = 0m, ClosedByOthers = 0m, LineQty = 0m,
+            NativeLineBits = (0L, BitConverter.DoubleToInt64Bits(12.31), 0L)
+        };
+        var row = ActsEditorView.PrepareActGridRows(sheet with { Positions = [savedEmpty] }, null, false, default)
+            .Single(candidate => !candidate.IsSection && candidate.OutOfKp);
+        if (!row.InAct || row.PositionId != savedEmpty.PositionId)
+            throw new Exception("KS saved-empty regression fixture lost its exact displayed line.");
+        var owner = new ActsEditorView();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var method = typeof(ActsEditorView).GetMethod("DeleteScopedExtraAsync", flags)!;
+        var target = Activator.CreateInstance(method.GetParameters()[1].ParameterType,
+            flags | BindingFlags.Public, null,
+            ["", 7, 11L, "", 0L, 0L, null, null, null, null, default(DateTime)], null)!;
+        Task Invoke(Func<bool> current) => (Task)method.Invoke(owner, [row, target, current])!;
+
+        var outer = 0;
+        var nested = 0;
+        bool innerCompleted = false;
+        var first = Invoke(() =>
+        {
+            ++outer;
+            innerCompleted = Invoke(() => { ++nested; return false; }).IsCompletedSuccessfully;
+            return false;
+        });
+        if (!first.IsCompletedSuccessfully || !innerCompleted || outer != 1 || nested != 0)
+            throw new Exception($"KS extra delete preparation reentered: outer={outer}, nested={nested}.");
+
+        var fresh = 0;
+        var stale = Invoke(() => { ++fresh; return false; });
+        var error = Invoke(() => { ++fresh; throw new InvalidOperationException("synthetic refused selection"); });
+        var retry = Invoke(() => { ++fresh; return false; });
+        if (!stale.IsCompletedSuccessfully || !error.IsCompletedSuccessfully || !retry.IsCompletedSuccessfully || fresh != 3)
+            throw new Exception($"KS extra delete preparation did not release after refusal/error: {fresh} of 3 callbacks.");
+        Console.WriteLine("KS extra delete preparation: nested callback=0; fresh refusal/error/retry=3/3 (detached WPF, no SQL).");
     }
 
     private static void CheckExtraPresence(SqlServerActs.ActSheetRow[] positions)

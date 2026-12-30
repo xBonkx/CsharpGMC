@@ -349,6 +349,18 @@ public sealed class SqlActExtraDeleteQuantityTests
         var scoped = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
         var delete = scoped.Split("private async Task DeleteScopedExtraAsync(", StringSplitOptions.None)[1]
             .Split("private static ScopedActInputs ReadScopedActInputs", StringSplitOptions.None)[0];
+        var busy = delete.IndexOf("if(_scopedExtraDeletePreparing) return;", StringComparison.Ordinal);
+        var own = delete.IndexOf("_scopedExtraDeletePreparing=true;", StringComparison.Ordinal);
+        var attempt = delete.IndexOf("try", StringComparison.Ordinal);
+        var basis = delete.IndexOf("var basis=", StringComparison.Ordinal);
+        var submit = delete.IndexOf("await SubmitScopedExtraAsync(", StringComparison.Ordinal);
+        var release = delete.IndexOf("finally { _scopedExtraDeletePreparing=false; }", StringComparison.Ordinal);
+        Assert.True(busy >= 0 && own > busy && attempt > own && basis > attempt && submit > basis && release > submit);
+        var current = delete.Split("bool CurrentTarget()=>", StringSplitOptions.None)[1]
+            .Split("if(!CurrentTarget()", StringSplitOptions.None)[0];
+        Assert.DoesNotContain("_scopedExtraDeletePreparing", current);
+        Assert.Contains("CanDeleteSavedEmptyExtra(row)", current);
+        Assert.Contains("if(!CurrentTarget() || !GridEditInteraction.TryCommitEditor(ActGrid) || !CurrentTarget()) return;", delete);
         Assert.Contains("NativeLineBits:(0L,_,0L)", scoped);
         Assert.Contains("sheet.Positions.Any(IsSavedEmptyExtra)", scoped);
         Assert.Contains("Удаление нельзя отменить.", delete);

@@ -243,8 +243,12 @@ public partial class ActsEditorView
         finally { clear?.Invoke(); }
     }
 
+    private bool _scopedExtraDeletePreparing;
+
     private async Task DeleteScopedExtraAsync(KsRowVm row,ActCommandTarget target,Func<bool> current)
     {
+        if(_scopedExtraDeletePreparing) return;
+        _scopedExtraDeletePreparing=true;
         try
         {
             var special=SpecialEmptyDeleteHeader(row.PositionId);
@@ -286,6 +290,7 @@ public partial class ActsEditorView
             await SubmitScopedExtraAsync(command,"Удаление доппозиции: "+row.Name,removal);
         }
         catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
+        finally { _scopedExtraDeletePreparing=false; }
     }
 
     private static ScopedActInputs ReadScopedActInputs(SqlConnection conn,SqlTransaction tx,int contractId,long actId,
