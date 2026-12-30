@@ -85,6 +85,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlCarCreateCommand carCreate || !ReferenceEquals(carCreate.Intent,intent) ||
              fixtureNonce!=carCreate.FixtureNonce || !SqlCarCreateCommand.HasExactIntentShape(intent)))
             throw new InvalidOperationException("The exact car creation command is required.");
+        if ((intent.Kind is SqlDirectoryReorderCommand.PersonFixtureKind or SqlDirectoryReorderCommand.FixtureKind) &&
+            (adapter is not SqlDirectoryReorderCommand reorder || reorder.Kind!=intent.Kind || !ReferenceEquals(reorder.Intent,intent) ||
+             fixtureNonce!=reorder.FixtureNonce || !SqlDirectoryReorderCommand.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact directory reorder command is required.");
         if (intent.Kind == SqlAccessListIssueCommand.FixtureKind &&
             (adapter is not SqlAccessListIssueCommand listIssue || !ReferenceEquals(listIssue.Intent,intent) || fixtureNonce != listIssue.FixtureNonce))
             throw new InvalidOperationException("List issue requires the exact published plan adapter.");
@@ -157,6 +161,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlCarCreateCommand carCreate || !ReferenceEquals(carCreate.Intent,intent) ||
              carCreate.FixtureNonce!=prepared.FixtureNonce || !SqlCarCreateCommand.HasExactIntentShape(intent)))
             throw new InvalidOperationException("The exact car creation command is required.");
+        if ((intent.Kind is SqlDirectoryReorderCommand.PersonFixtureKind or SqlDirectoryReorderCommand.FixtureKind) &&
+            (adapter is not SqlDirectoryReorderCommand reorder || reorder.Kind!=intent.Kind || !ReferenceEquals(reorder.Intent,intent) ||
+             reorder.FixtureNonce!=prepared.FixtureNonce || !SqlDirectoryReorderCommand.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact directory reorder command is required.");
         if (intent.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentRemoveRows shipmentRemoval ||
              !ReferenceEquals(shipmentRemoval.Intent,intent) || shipmentRemoval.FixtureNonce!=prepared.FixtureNonce))
@@ -396,6 +404,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(personCreationWrite.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCarCreateCommand carCreationWrite)
                 return (SqlWriteJournalResult.Recorded(carCreationWrite.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlDirectoryReorderCommand reorderWrite)
+                return (SqlWriteJournalResult.Recorded(reorderWrite.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyMetadataCommand companyMetadata)
                 return (SqlWriteJournalResult.Recorded(companyMetadata.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyDeleteCommand companyDeletion)

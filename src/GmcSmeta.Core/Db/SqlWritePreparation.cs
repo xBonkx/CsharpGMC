@@ -49,7 +49,8 @@ internal static class SqlWritePreparation
                 SqlRuntimeAdmission.AppendWriteAdmission(command);
                 if (SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(intent.Kind))
                     SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(command, intent.Kind);
-                else if (intent.Kind is SqlAgreementCompanyCommand.FixtureKind or SqlServerRateTransfer.OwnedCommand.FixtureKind or SqlCarActiveCommand.PersonFixtureKind)
+                else if (intent.Kind is SqlAgreementCompanyCommand.FixtureKind or SqlServerRateTransfer.OwnedCommand.FixtureKind or SqlCarActiveCommand.PersonFixtureKind or
+                    SqlDirectoryReorderCommand.PersonFixtureKind or SqlDirectoryReorderCommand.FixtureKind)
                     SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command, intent.Kind);
                 else if (intent.Kind == SqlOwnedAgreementSubjectCommand.AddressKind)
                     SqlWriteProtocolAdmission.AppendAddressRecoveryFence(command);

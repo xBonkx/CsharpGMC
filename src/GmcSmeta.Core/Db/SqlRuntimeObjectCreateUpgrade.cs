@@ -186,6 +186,16 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlCarCreateCommand.FixtureKind,
             SqlServerPeopleAccess.ReviewedCarCreateShape);
 
+    // Rank movement is independently admitted for each physical directory.
+    // Neither generated identities nor INSERT/DELETE grants are needed.
+    internal static bool EnablePersonReorder(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlDirectoryReorderCommand.PersonFixtureKind,
+            (c,t)=>SqlServerPeopleAccess.ReviewedDirectoryReorderShape(c,t,person:true));
+
+    internal static bool EnableCarReorder(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlDirectoryReorderCommand.FixtureKind,
+            (c,t)=>SqlServerPeopleAccess.ReviewedDirectoryReorderShape(c,t,person:false));
+
     internal static bool EnableCompanyDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyDeleteCommand.FixtureKind,SqlCompanyDeleteCommand.ReviewedShape,
