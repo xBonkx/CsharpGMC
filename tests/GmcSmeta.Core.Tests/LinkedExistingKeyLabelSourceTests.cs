@@ -12,7 +12,7 @@ public sealed class LinkedExistingKeyLabelSourceTests
         return File.ReadAllText(Path.Combine(root!.FullName,"src",project,path));
     }
     [Fact]
-    public void ExistingOtherKeyIsSeparateNameOnlyShapeAndNotNativeAuthority()
+    public void ExistingOtherKeyIsSeparateNameOrUnitShapeAndNotNativeAuthority()
     {
         static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
         var row=new SqlEstimateIdentityOriginal.Row(10,3,null,null,false,V("Кран"),V("шт"),V(71L),V(8d),V(null),V("{}"),V("{}"));
@@ -20,7 +20,20 @@ public sealed class LinkedExistingKeyLabelSourceTests
         Assert.NotNull(changed);Assert.Equal(V("Кран"),changed!.Expected);Assert.Equal(V("Клапан"),changed.Desired);
         Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"name","кран",out _));
         Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"name","Кран",out _));
-        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"unit","м",out _));
+        Assert.True(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"unit","м",out var unitChange));
+        Assert.NotNull(unitChange);Assert.Equal(V("шт"),unitChange!.Expected);Assert.Equal(V("м"),unitChange.Desired);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Position,10,"unit"),unitChange.Target);
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"unit","шт",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"unit","ШТ",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"unit","",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"unit",new string('x',33),out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"unit","м2",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row with {Unit=V(null)},"unit","м",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row with {Catalog=V(null)},"unit","м",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row with {Manual=V(1d)},"unit","м",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row with {StageSource=2},"unit","м",out _));
+        Assert.True(SqlEstimateIdentityCommand.TryLinkedRetainedText(row,"unit","ШТ",out _));
+        Assert.False(SqlEstimateIdentityCommand.TryLinkedRetainedText(row,"unit","м",out _));
         Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row,"name","",out _));
         Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row with {Catalog=V(null)},"name","Клапан",out _));
         Assert.False(SqlEstimateIdentityCommand.TryLinkedExistingKeyText(row with {Manual=V(1d)},"name","Клапан",out _));
@@ -41,9 +54,9 @@ public sealed class LinkedExistingKeyLabelSourceTests
             "ReadLinkedCopyCatalog(conn,tx,copy,token)","ReadLinkedExistingCatalogKey(conn,tx,oldKey,token)!=oldId",
             "ReadLinkedExistingCatalogKey(conn,tx,newKey,token) is not long newId||newId==oldId","reader.GetString(1)==key&&!reader.Read()&&!reader.NextResult()",
             "row==opening?oldId:row==changed?newId","beforeDml&&!inverse?CatalogFor(from):CatalogFor(to)",
-            "pair.RetainedLabelDependencies(\"name\")","pair.SharedScopes()","SqlWriteEntity.CatalogItem,oldId,SqlWriteScopeRole.Identity",
+            "pair.RetainedLabelDependencies(labelField)","linked-existing-key-name-v1","linked-existing-key-unit-v1","memberField==labelField","pair.SharedScopes()","SqlWriteEntity.CatalogItem,oldId,SqlWriteScopeRole.Identity",
             "SqlWriteEntity.CatalogItem,newId,SqlWriteScopeRole.Identity","actualCatalog!=CatalogFor(expected)","CheckBothKeys(conn,tx,token)",
-            "pair.CheckRetainedLabelNative(conn,tx,\"name\",expected.Name,token)","OrderBy(e=>e.Item3,StringComparer.Ordinal)",
+            "pair.CheckRetainedLabelNative(conn,tx,labelField,labelField==\"name\"?expected.Name:expected.Unit,token)","OrderBy(e=>e.Item3,StringComparer.Ordinal)",
             "requiredId:id","native.TryGetValue(id,out var actual)","proof.MatchesCatalogs(before[proof.Root],after[proof.Root],delta)",
             "estimate_linked_existing_old_catalog","estimate_linked_existing_new_catalog","estimate_linked_existing_pair"})Assert.Contains(guard,core);
         Assert.DoesNotContain("INSERT INTO",core);

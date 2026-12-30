@@ -60,7 +60,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             !fresh.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx)||!checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind)||
             !opening.Rows.TryGetValue(root,out var row)||!TryLinkedExistingKeyText(row,field,input,out var change)||change!=expected)return null;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
-        var key=Catalog.Key(expected.Desired.Value as string,row.Unit.Value as string);
+        var key=field=="name"?Catalog.Key(expected.Desired.Value as string,row.Unit.Value as string):Catalog.Key(row.Name.Value as string,expected.Desired.Value as string);
         var probe=ProbeLinkedCatalogKey(conn,tx,key,token,named:false);
         if(probe.State==LinkedCatalogKeyState.Present)
         {
@@ -68,7 +68,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(existing is not null)StartupTrace.Mark("deferred_linked_existing_key_selected");
             return existing;
         }
-        if(probe.State!=LinkedCatalogKeyState.Absent||ProbeLinkedCatalogKey(conn,tx,key,token,named:true).State!=LinkedCatalogKeyState.Absent)return null;
+        if(field!="name"||probe.State!=LinkedCatalogKeyState.Absent||ProbeLinkedCatalogKey(conn,tx,key,token,named:true).State!=LinkedCatalogKeyState.Absent)return null;
         var created=TryCreateLinkedNewKeyLabel(conn,tx,opening,fresh,checkpoint,root,copy,field,input,expected,operation,session,token);
         if(created is not null)StartupTrace.Mark("deferred_linked_new_key_selected");
         return created;
@@ -78,6 +78,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlEstimateIdentityOriginal opening,SqlFinancialGraphOriginal fresh,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
         long root,long copy,string field,string input,SqlWriteChange expected,Guid operation,Guid session,CancellationToken token)
     {
+        if(field!="name")return null;
         if(!opening.EstimateCells||opening.Owner!=fresh.Identity||opening.Nonce!=fresh.FixtureNonce||
             opening.Owner is not {Kind:"kp",CompanyId:>0,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,Form:"" or "kp",AnnexNumber:""}||
             !SupportsEstimateTextBurst(opening,root,field)||!SupportsCostTabRootText(opening,root,field)||opening.HasChildren(root)||

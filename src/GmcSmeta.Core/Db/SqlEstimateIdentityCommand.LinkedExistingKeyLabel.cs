@@ -17,21 +17,24 @@ internal sealed partial class SqlEstimateIdentityCommand
     private long? RequiredExistingKeyForwardCatalogId=>previous is null?ExistingKeyCatalogAfter:null;
 
     // Pure admission shape only, never a proof that the new key exists.
-    // Name first; same-key name/unit remains the existing retained route.
+    // Same-key name/unit remains the retained route. Distinct unit keys may
+    // bind an existing catalog item only; this lexical shape is not SQL authority.
     internal static bool TryLinkedExistingKeyText(Row row,string field,string input,out SqlWriteChange? change)
     {
         change=null;
-        if(field!="name"||row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false,Manual.Value:null,Catalog.Value:long bound,Name.Value:string oldName}||
+        if(field is not ("name" or "unit")||row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false,Manual.Value:null,Catalog.Value:long bound,Name.Value:string oldName}||
             bound<=0||string.IsNullOrWhiteSpace(oldName)||SqlServerDatabase.ValidateCellInput(field,input,out _,out var trimmed,out _) is not null||
             string.IsNullOrWhiteSpace(trimmed))return false;
-        var unit=row.Unit.Value as string;
-        var oldKey=Catalog.Key(oldName,unit);var newKey=Catalog.Key(trimmed,unit);
+        var oldUnit=row.Unit.Value as string;
+        if(field=="unit"&&(string.IsNullOrWhiteSpace(oldUnit)||trimmed.Length>32))return false;
+        var name=field=="name"?trimmed:oldName;var unit=field=="unit"?trimmed:oldUnit;
+        var oldKey=Catalog.Key(oldName,oldUnit);var newKey=Catalog.Key(name,unit);
         if(oldKey.Length>600||newKey.Length>600||oldKey==newKey||
-            EstimateStatistics.IsWorkName(oldName)||EstimateStatistics.IsWorkName(trimmed)||
-            Area.AutoArea(oldName,unit).Value is not null||Area.AutoArea(trimmed,unit).Value is not null)return false;
-        var desired=SqlWriteValue.From(trimmed);
-        if(row.Name.Equals(desired))return false;
-        change=new(Target(row.Id,field),row.Name,desired);return true;
+            EstimateStatistics.IsWorkName(oldName)||EstimateStatistics.IsWorkName(name)||
+            Area.AutoArea(oldName,oldUnit).Value is not null||Area.AutoArea(name,unit).Value is not null)return false;
+        var desired=SqlWriteValue.From(trimmed);var expected=field=="name"?row.Name:row.Unit;
+        if(expected.Equals(desired))return false;
+        change=new(Target(row.Id,field),expected,desired);return true;
     }
 
     internal static SqlEstimateIdentityCommand? TryCreateLinkedExistingKeyLabel(SqlConnection conn,SqlTransaction tx,
@@ -49,12 +52,12 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(!actual.Rows.TryGetValue(root,out var found)||found!=row||actual.HasChildren(root)||
             LinkedRestCopyWitness.Capture(conn,tx,fresh,checkpoint,[root],token) is not [var pair]||pair.Copy!=copy||
             !pair.IsNativeFor(fresh,checkpoint.Cursor,root)||!pair.MatchesIdentity(row)||ReadLinkedCopyCatalog(conn,tx,copy,token) is not {} copyCatalog)return null;
-        var changed=row with {Name=change!.Desired};
+        var changed=field=="name"?row with {Name=change!.Desired}:row with {Unit=change!.Desired};
         var oldKey=Catalog.Key(row.Name.Value as string,row.Unit.Value as string);
         var newKey=Catalog.Key(changed.Name.Value as string,changed.Unit.Value as string);
         if(row.Catalog.Value is not long oldId||ReadLinkedExistingCatalogKey(conn,tx,oldKey,token)!=oldId||
             ReadLinkedExistingCatalogKey(conn,tx,newKey,token) is not long newId||newId==oldId)return null;
-        var proof=new LinkedExistingKeyLabelWitness(pair,opening.Owner,opening.Nonce,row,changed,oldId,newId,copyCatalog);
+        var proof=new LinkedExistingKeyLabelWitness(pair,opening.Owner,opening.Nonce,field,row,changed,oldId,newId,copyCatalog);
         return CreateCore(opening,field,[root],input,operation,session,null,costTabRootText:false,linkedExistingKeyLabel:proof);
     }
     private static long? ReadLinkedExistingCatalogKey(SqlConnection conn,SqlTransaction tx,string key,CancellationToken token)
@@ -69,7 +72,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         return id>0&&reader.GetString(1)==key&&!reader.Read()&&!reader.NextResult()?id:null;
     }
 
-    private sealed class LinkedExistingKeyLabelWitness(LinkedRestCopyWitness pair,SqlSectionIdentity owner,string nonce,
+    private sealed class LinkedExistingKeyLabelWitness(LinkedRestCopyWitness pair,SqlSectionIdentity owner,string nonce,string labelField,
         Row opening,Row changed,long oldId,long newId,SqlWriteValue copyCatalog)
     {
         internal long Root=>pair.Root;
@@ -80,19 +83,19 @@ internal sealed partial class SqlEstimateIdentityCommand
         // bound id the native reader must see (forward, inverse, redo).
         internal long CatalogFor(Row row)=>row==opening?oldId:row==changed?newId:throw Invalid();
         internal bool Matches(SqlEstimateIdentityOriginal identity,string memberField,Row before,Row after)=>
-            identity.EstimateCells&&identity.Owner==owner&&identity.Nonce==nonce&&memberField=="name"&&
+            identity.EstimateCells&&identity.Owner==owner&&identity.Nonce==nonce&&memberField==labelField&&labelField is ("name" or "unit")&&
             oldId>0&&newId>0&&oldId!=newId&&(before==opening&&after==changed||before==changed&&after==opening)&&
             before.Id==pair.Root&&after.Id==pair.Root&&before.Catalog.MatchesNative(oldId)&&after.Catalog.MatchesNative(oldId);
         internal bool MatchesCatalogs(Row from,Row to,CatalogDelta delta,bool beforeDml=false,bool inverse=false)=>
             delta.Before==CatalogFor(from)&&delta.After==(beforeDml&&!inverse?CatalogFor(from):CatalogFor(to));
-        private IEnumerable<SqlWriteExpectation> Dependencies()=>pair.RetainedLabelDependencies("name")
+        private IEnumerable<SqlWriteExpectation> Dependencies()=>pair.RetainedLabelDependencies(labelField)
             .Append(new(new(SqlWriteEntity.Position,pair.Copy,"catalog_item_id"),copyCatalog));
         private static string Key(Row row)=>Catalog.Key(row.Name.Value as string,row.Unit.Value as string);
         internal string Digest()
         {
             using var stream=new MemoryStream();using(var writer=new BinaryWriter(stream,System.Text.Encoding.UTF8,leaveOpen:true))
             {
-                SqlWriteBinaryCodec.Text(writer,"linked-existing-key-name-v1");
+                SqlWriteBinaryCodec.Text(writer,labelField=="name"?"linked-existing-key-name-v1":"linked-existing-key-unit-v1");
                 SqlWriteBinaryCodec.Text(writer,Key(opening));SqlWriteBinaryCodec.Text(writer,Key(changed));
                 foreach(var e in Dependencies().OrderBy(e=>e.Target,SqlWriteTarget.CanonicalOrder))
                 {SqlWriteBinaryCodec.Target(writer,e.Target);SqlWriteBinaryCodec.Scalar(writer,e.Expected);}
@@ -107,7 +110,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx,Row expected,long? actualCatalog,CancellationToken token)
         {
             if(expected!=opening&&expected!=changed||actualCatalog!=CatalogFor(expected)||!CheckBothKeys(conn,tx,token)||
-                !pair.CheckRetainedLabelNative(conn,tx,"name",expected.Name,token)||
+                !pair.CheckRetainedLabelNative(conn,tx,labelField,labelField=="name"?expected.Name:expected.Unit,token)||
                 ReadLinkedCopyCatalog(conn,tx,pair.Copy,token) is not {} current||!current.Equals(copyCatalog))throw Invalid();
         }
         private bool CheckBothKeys(SqlConnection conn,SqlTransaction tx,CancellationToken token)

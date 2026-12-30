@@ -27,7 +27,7 @@ public partial class EstimateView
             (writer.IsLinkedExistingKeyText&&!writer.IsLinkedRetainedCatalogText&&writer.RetainedCatalogId is null&&!writer.IsLinkedNewKeyText&&
                 writer.ExistingKeyCatalogBefore==(h.Tail.Native.Catalog.Value as long?)&&writer.ExistingKeyCatalogAfter is >0&&
                 writer.ExistingKeyCatalogAfter!=writer.ExistingKeyCatalogBefore)||
-            (writer.IsLinkedNewKeyText&&!writer.IsLinkedRetainedCatalogText&&!writer.IsLinkedExistingKeyText&&writer.RetainedCatalogId is null&&
+            (h.Tail.Field=="name"&&writer.IsLinkedNewKeyText&&!writer.IsLinkedRetainedCatalogText&&!writer.IsLinkedExistingKeyText&&writer.RetainedCatalogId is null&&
                 writer.NewKeyCreatedCatalogId is null&&writer.NewKeyCatalogBefore==(h.Tail.Native.Catalog.Value as long?)&&writer.NewKeyCatalogAfter is null):
             writer.IsLinkedRetainedCatalogText&&!writer.IsLinkedExistingKeyText&&!writer.IsLinkedNewKeyText&&writer.RetainedCatalogId==(h.Tail.Native.Catalog.Value as long?))&&
         prepared.Intent.AtomicGroupId is null&&prepared.Intent.ClientSessionId==h.Tail.Session&&prepared.Intent.Changes.SequenceEqual([h.Tail.Change]);

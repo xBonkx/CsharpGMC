@@ -43,7 +43,7 @@ public sealed class LinkedNewKeyLabelSourceTests
         var core=Source("GmcSmeta.Core","Db/SqlEstimateIdentityCommand.LinkedNewKeyLabel.cs");
         foreach(var guard in new[]{"internal enum LinkedCatalogKeyState { Invalid,Present,Absent }","if(probe.State==LinkedCatalogKeyState.Present)",
             "TryCreateLinkedExistingKeyLabel(conn,tx,opening,fresh,checkpoint","return existing;",
-            "probe.State!=LinkedCatalogKeyState.Absent||ProbeLinkedCatalogKey(conn,tx,key,token,named:true).State!=LinkedCatalogKeyState.Absent",
+            "if(field!=\"name\"||probe.State!=LinkedCatalogKeyState.Absent||ProbeLinkedCatalogKey(conn,tx,key,token,named:true).State!=LinkedCatalogKeyState.Absent","if(field!=\"name\")return null;",
             "TryCreateLinkedNewKeyLabel(conn,tx,opening,fresh,checkpoint","SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx,pin:tx.IsolationLevel==IsolationLevel.ReadCommitted)",
             "reader.FieldCount!=4","if(!reader.Read())return reader.NextResult()?new(LinkedCatalogKeyState.Invalid):new(LinkedCatalogKeyState.Absent)",
             "raw!=key||reader.Read()||reader.NextResult()","LinkedRestCopyWitness.Capture(conn,tx,fresh,checkpoint,[root],token)",
@@ -85,6 +85,7 @@ public sealed class LinkedNewKeyLabelSourceTests
         Assert.Contains("ui_input_deferred_linked_other_key_label",app);
         Assert.Contains("TryCreateLinkedOtherKeyLabel(conn,tx,identity,fresh,checkpoint",app);
         Assert.Contains("writer.NewKeyCreatedCatalogId is null",app);
+        Assert.Contains("h.Tail.Field==\"name\"&&writer.IsLinkedNewKeyText",app);
         Assert.Contains("writer.NewKeyCatalogAfter is null",app);
         Assert.Contains("prepared.Intent.Changes.SequenceEqual([h.Tail.Change])",app);
         Assert.Contains("preparedRecovery:tail.Recovery,linkedLabelDispatch:h",app);

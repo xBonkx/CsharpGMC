@@ -127,7 +127,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             if(retainCatalog||linkedRetainedLabel is not null||costTabRootText||companyAbsentProcurement||selected is not [var id]||before.Count!=1||after.Count!=1||
                 groupKey is not null||summaryGroupText||summaryGroupKey is not null||summaryGroupFamilies is not null||summaryGroupDraft is not null||
                 excelQuantity is not null||excelReplacementSections is not null||excelReplacementFamily is not null||excelReplacementTerms is not null||
-                linkedQuantity is not null||field!="name"||!existingKey.Matches(original,field,before[id],after[id]))
+                linkedQuantity is not null||field is not ("name" or "unit")||!existingKey.Matches(original,field,before[id],after[id]))
                 throw new SqlWriteDependencyException("Exact linked existing-key name required.");
             dependencies=dependencies.Append(new(Target(id,"estimate_linked_existing_old_catalog"),SqlWriteValue.From(existingKey.OldId)))
                 .Append(new(Target(id,"estimate_linked_existing_new_catalog"),SqlWriteValue.From(existingKey.NewId)))
