@@ -16,12 +16,14 @@ public partial class MainWindow
     private readonly GridSearchRequestSlot _cardSearchWork = new();
     private readonly GridSearchRequestSlot _cardSearchOpen = new();
 
-    private void ResetCardPositionSearch()
+    private void ResetCardPositionSearch(bool keepLayout)
     {
-        if (_cardSearchOwner is null) return;
+        if (_cardSearchOwner is null && CardSearchBar.Visibility == Visibility.Collapsed) return;
         _cardSearchOwner = null;
         _cardSearchWork.Cancel();
         _cardSearchOpen.Cancel();
+        // Invalidate async results now, clear the visible page only at publication.
+        if (keepLayout) return;
         CardSearchBar.Visibility = CardSearchResults.Visibility = Visibility.Collapsed;
         CardSearchResults.ItemsSource = CardSearchAgreement.ItemsSource = null;
         CardPositionSearch.Clear();
@@ -36,10 +38,18 @@ public partial class MainWindow
             .Select(g =>
             {
                 var legal = g.First().Document.LegalIdentity!;
-                return new SearchAgreement(g.Key, WorkspaceSearchPolicy.AgreementSelectionTitle(g.Key,
+                return new SearchAgreement(g.Key, WorkspaceSearchPolicy.AgreementFilterTitle(g.Key,
                     legal.Number, legal.Date), g.ToArray());
             }).ToArray();
         if (groups.Length == 0) return; // No explicit active card: never fall back to an object/name search.
+        foreach (var duplicate in groups.Select((group, index) => (group, index))
+                     .GroupBy(x => x.group.Label).Where(g => g.Count() > 1))
+        {
+            var ordinal = 0;
+            foreach (var (group, index) in duplicate.OrderBy(x => x.group.Id))
+                groups[index] = group with { Label = $"{group.Label} ({++ordinal})" };
+        }
+        CardSearchAgreement.Visibility = groups.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
         CardSearchAgreement.ItemsSource = groups;
         CardSearchAgreement.SelectedIndex = groups.Length == 1 ? 0 : -1;
         _cardSearchOwner = new(obj, docs, _navigationDataGeneration, connection, nonce, cursor, revision);

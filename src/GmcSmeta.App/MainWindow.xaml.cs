@@ -568,10 +568,11 @@ public partial class MainWindow : Window
         ++_estimateOpenGeneration; // Invalidate background navigation, including object/home switches.
         CancelNavigationRefresh();
         CancelEstimateCacheValidation();
-        CancelObjectCardRead();
         _objectCardTransitionPending = false;
+        CancelObjectCardRead();
         PageHost.Content = page;
         PageHost.IsEnabled = true;
+        ObjectPage.ClearValue(ResponsiveToolbarPanel.KeepInputColorProperty);
         EmptyPage.Visibility = page is null ? Visibility.Visible : Visibility.Collapsed;
         CommandManager.InvalidateRequerySuggested();
         ScheduleEstimateCacheTrim();

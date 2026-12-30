@@ -60,12 +60,36 @@ public sealed class KsMutationAccessSourceTests
     }
 
     [Fact]
+    public void NumberedSupplementNeedsItsExactBlankMainInTheSameCompleteAgreement()
+    {
+        SqlServerKsContractScope.Document main=new(1,7,"main","","first",null,"",22m,"");
+        var other=main with {Id=2};
+        var dop=main with {Id=3,Kind="dop",Number="3",BaseContractId=1};
+        var legal=new SqlServerKsContractScope.Scope(3,"",
+            SqlServerKsContractScope.ResolveDocuments(3,[main,other,dop]),[]) { LegalAgreementId=4 };
+        KsLegalScopePolicy.RequireOverview(legal,new Dictionary<long,long>{{1,4},{2,4},{3,4}});
+        SqlActChargeOriginal.RequireBlankMainLegalOwner(legal,3,4);
+        Assert.Throws<InvalidOperationException>(()=>KsLegalScopePolicy.RequireOverview(legal,
+            new Dictionary<long,long>{{1,5},{2,4},{3,4}}));
+        void Reject(params SqlServerKsContractScope.Document[] docs) =>
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireBlankMainLegalOwner(
+                legal with {Documents=docs},3,4));
+        Reject(other,dop);
+        Reject(main,main,dop);
+        Reject(main with {ObjectId=8},dop);
+        Reject(main with {Number=" "},dop);
+        Reject(main,dop with {BaseContractId=null});
+        Reject(main,dop with {Number=""});
+    }
+
+    [Fact]
     public void BlankMainKeepsHistoricalGroupingAndRequiresOneCompleteLegalOwner()
     {
         var sql=SqlActChargeOriginal.KsDocumentOwnerEligibility;
         Assert.Contains("DATALENGTH(c.number)=0",sql);
         Assert.Contains("DATALENGTH(d.number)=0",sql);
-        Assert.Contains("DATALENGTH(b.number)>0",sql); // no unsupported DS expansion
+        Assert.Contains("DATALENGTH(b.number)=0",sql);
+        Assert.DoesNotContain("DATALENGTH(b.number)=0",SqlActChargeOriginal.DocumentOwnerEligibility);
         Assert.Contains("LTRIM(RTRIM(d.number)) COLLATE Latin1_General_100_BIN2=",sql);
         Assert.Contains("c.company_id=g.company_id",sql);
         Assert.DoesNotContain("DATALENGTH(c.number)=0",SqlActChargeOriginal.DocumentOwnerEligibility);

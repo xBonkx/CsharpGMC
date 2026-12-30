@@ -76,7 +76,7 @@ public sealed class DisabledTextContrastSourceTests
         var doc = AppResourceSource.Load(Path.Combine(AppDirectory(), "App.xaml"));
         var style = Assert.Single(doc.Descendants(W + "Style").Where(e => (string?)e.Attribute(X + "Key") == key));
         XElement disabled;
-        if(key=="PythonToolbarPrimary")
+        if(key is "PythonToolbarPrimary" or "PrimaryButton")
         {
             disabled=Assert.Single(style.Descendants(W+"MultiTrigger").Where(e=>
                 e.Descendants(W+"Condition").Any(c=>(string?)c.Attribute("Property")=="IsEnabled" && (string?)c.Attribute("Value")=="False")));
@@ -87,7 +87,7 @@ public sealed class DisabledTextContrastSourceTests
             Assert.Contains("bool keep = !canExecute && _estimate is not null && !_serverConflict && _saveError is null",header);
             Assert.Contains("_scopedUnresolved is null && !HasCellRecovery",header);
             Assert.Contains("ResponsiveToolbarPanel.SetKeepInputColor(button, keep)",header);
-            Assert.Contains("new PropertyMetadata(false)",AppResourceSource.ReadSource("ResponsiveToolbarPanel.cs"));
+            Assert.Contains("new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits)",AppResourceSource.ReadSource("ResponsiveToolbarPanel.cs"));
         }
         else disabled = Assert.Single(style.Descendants(W + "Trigger").Where(e =>
             (string?)e.Attribute("Property") == "IsEnabled" && (string?)e.Attribute("Value") == "False"));

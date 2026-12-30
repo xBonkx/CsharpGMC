@@ -86,7 +86,7 @@ public partial class MainWindow
     private void CancelObjectCardRead()
     {
         _objectCardReadCancellation?.Cancel();
-        ResetCardPositionSearch();
+        ResetCardPositionSearch(keepLayout: _objectCardTransitionPending);
     }
 
     private async void ShowObject(ObjectRow o, Workspace.ScopedObjectNavigation? restored = null)
@@ -113,6 +113,8 @@ public partial class MainWindow
         CancelNavigationRefresh();
         CancelEstimateCacheValidation();
         _objectCardTransitionPending = true;
+        if (ReferenceEquals(PageHost.Content, ObjectPage))
+            ResponsiveToolbarPanel.SetKeepInputColor(ObjectPage, true);
         PageHost.IsEnabled = false;
 
         // Never execute contract scans, totals, finance and card projections

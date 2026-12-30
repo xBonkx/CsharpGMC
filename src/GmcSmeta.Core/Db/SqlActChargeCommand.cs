@@ -212,7 +212,12 @@ internal sealed class SqlActChargeOriginal
         // previous signed report semantics use the original number verbatim.
         const string blankMain="(c.kind COLLATE Latin1_General_100_BIN2=N'main' AND DATALENGTH(c.kind)=DATALENGTH(N'main') AND DATALENGTH(c.number)=0)";
         var selectedNumber=allowBlankMain ? "(DATALENGTH(c.number)>0 OR "+blankMain+")" : "DATALENGTH(c.number)>0";
-        var siblingNumber=allowBlankMain ? "((NOT "+blankMain+" AND DATALENGTH(d.number)>0) OR ("+blankMain+" AND DATALENGTH(d.number)=0))" : "DATALENGTH(d.number)>0";
+        // A numbered supplement uses the historical number of its explicit parent.
+        const string blankBase="(c.kind COLLATE Latin1_General_100_BIN2=N'dop' AND DATALENGTH(c.kind)=DATALENGTH(N'dop') AND b.kind COLLATE Latin1_General_100_BIN2=N'main' AND DATALENGTH(b.kind)=DATALENGTH(N'main') AND DATALENGTH(b.number)=0)";
+        var baseNumber=allowBlankMain ? "(DATALENGTH(b.number)>0 OR "+blankBase+")" : "DATALENGTH(b.number)>0";
+        var siblingNumber=allowBlankMain
+            ? "((DATALENGTH(COALESCE(b.number,c.number))>0 AND DATALENGTH(d.number)>0) OR (DATALENGTH(COALESCE(b.number,c.number))=0 AND DATALENGTH(d.number)=0))"
+            : "DATALENGTH(d.number)>0";
         return $"""
          AND pm.id=1 AND pm.protocol_version=2 AND o.archived=0 AND g.archived=0
               AND {selectedNumber} AND c.form IS NOT NULL
@@ -224,7 +229,7 @@ internal sealed class SqlActChargeOriginal
               AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) BETWEEN 0 AND 400)
                 OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
                     AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
-                    AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number) BETWEEN 0 AND 400
+                    AND b.stage_rest=0 AND {baseNumber} AND DATALENGTH(b.annex_number) BETWEEN 0 AND 400
                     AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))
                     AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                         WHERE ml.document_id=b.id AND ml.agreement_id<>g.id)))
@@ -289,10 +294,15 @@ internal sealed class SqlActChargeOriginal
 
     internal static void RequireBlankMainLegalOwner(SqlServerKsContractScope.Scope legal,long contract,long agreement)
     {
-        if(agreement<=0 || legal.SelectedDocumentId!=contract || legal.LegalAgreementId!=agreement ||
-            legal.AgreementNumber.Length!=0 || legal.Documents.Where(d=>d.Id==contract).Take(2).ToArray() is not
-                [{Kind:"main",Number.Length:0,BaseContractId:null}])
-            throw new SqlWriteDependencyException("Изменился исходный владелец КС с пустым номером.");
+        if(agreement>0 && legal.SelectedDocumentId==contract && legal.LegalAgreementId==agreement &&
+            legal.AgreementNumber.Length==0 && legal.Documents.Where(d=>d.Id==contract).Take(2).ToArray() is [var selected])
+        {
+            if(selected is {Kind:"main",Number.Length:0,BaseContractId:null}) return;
+            if(selected is {Kind:"dop",Number.Length:>0,BaseContractId:long parent} && parent>0 &&
+                legal.Documents.Where(d=>d.Id==parent).Take(2).ToArray() is
+                    [{Kind:"main",Number.Length:0,BaseContractId:null} main] && main.ObjectId==selected.ObjectId) return;
+        }
+        throw new SqlWriteDependencyException("Изменился исходный владелец КС с пустым номером.");
     }
 
     private const string FinancialMetadataEligibility = """
@@ -634,7 +644,7 @@ internal sealed class SqlActChargeOriginal
             token.ThrowIfCancellationRequested();
             return [];
         }
-        var blankOwner=result[0].Identity.DocumentNumber.Length==0 && result[0].Identity.DocumentKind=="main"
+        var blankOwner=(result[0].Identity.BaseNumber ?? result[0].Identity.DocumentNumber).Length==0
             ? ReadBlankMainLegalScope(conn,tx,contractId,result[0].Identity.AgreementId,token,readModel) : null;
         if(allowOrdinaryInitialOnly)
         {

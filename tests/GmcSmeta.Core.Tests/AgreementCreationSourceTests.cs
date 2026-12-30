@@ -41,7 +41,9 @@ public sealed class AgreementCreationSourceTests
         Assert.Contains("""x:Name="LegalAgreementCombo" TabIndex="0" DisplayMemberPath="SelectionCaption" SelectedValuePath="Id" """.TrimEnd(), dialogMarkup);
         Assert.Contains("DisplayMemberPath = nameof(ExcelImportLegalTarget.SelectionCaption)", excel);
         Assert.Contains("AgreementId = r.Kind == \"main\" ? (_legalAgreement.SelectedItem as ExcelImportLegalTarget)?.Id : null", excel);
-        Assert.Contains("WorkspaceSearchPolicy.AgreementSelectionTitle(g.Key,", search);
+        Assert.Contains("WorkspaceSearchPolicy.AgreementFilterTitle(g.Key,", search);
+        Assert.Contains("CardSearchAgreement.Visibility = groups.Length > 1 ? Visibility.Visible : Visibility.Collapsed", search);
+        Assert.Contains("CardSearchAgreement.SelectedIndex = groups.Length == 1 ? 0 : -1", search);
     }
 
     [Fact]

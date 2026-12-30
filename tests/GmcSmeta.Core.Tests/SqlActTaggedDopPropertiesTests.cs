@@ -10,7 +10,7 @@ public sealed class SqlActTaggedDopPropertiesTests
         var owner=SqlActAdjustedSignatureAdmissionTests.Source("SqlActChargeCommand");
         Assert.Contains("b.kind=N'main' AND b.object_id=c.object_id",owner);
         Assert.Contains("b.agreement_id=g.id AND b.base_contract_id IS NULL",owner);
-        Assert.Contains("b.stage_rest=0 AND DATALENGTH(b.number)>0",owner);
+        Assert.Contains("b.stage_rest=0 AND DATALENGTH(b.number)>0",SqlActChargeOriginal.DocumentOwnerEligibility);
         Assert.Contains("c.company_id=g.company_id",owner);
         var properties=SqlActAdjustedSignatureAdmissionTests.Source("SqlActPropertiesCommand");
         Assert.Contains("allowSpecialFinancialCharges:true",properties);

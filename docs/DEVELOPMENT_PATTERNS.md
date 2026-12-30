@@ -1,3 +1,8 @@
+<a id="contract-transition-3012"></a>
+### 30.12.2026 · Смена карточек договора
+
+В MainWindow.ObjectCards.cs при ShowObject прежняя страница остаётся в PageHost под IsEnabled=false. ResetCardPositionSearch(keepLayout: true) сразу сбрасывает владельца и отменяет запросы, сохраняя разметку. ShowPage завершает переход и очищает поиск перед новой привязкой. ResponsiveToolbarPanel.KeepInputColor наследуется только там, где задан. В автономном WPF проверены PrimaryButton и NewContractCardButton при блокировке, возврате и обычном отключении. Для КС по ДС см. [проверку основания](S1_KS_WORKSPACE_LIFECYCLE_20261217.md#dop-3012).
+
 Для холодного ввода сравнивать одну группу в отдельных процессах. Время синхронного Enter отделять от s01_sql_transaction и live_ui_p0_native_snapshot_worker. ReadyToRun сокращает компиляцию .NET, но не подготовку плана SQL. Проверять приём следующей ячейки до подтверждения первой. [Замеры 29.12](S1_INPUT_BURST.md#tvins-cold-2912).
 
 <a id="supplier-handoff-2912"></a>

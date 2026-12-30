@@ -164,7 +164,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         using var cmd=new SqlCommand($"""
             SELECT pm.epoch,g.id,{SqlSectionOrderOriginal.AgreementVersionHexSql},c.discount_percent,
                 c.vat_rate,c.form,o.name,ft.id,ft.[key],
-                CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.object_id,c.number
+                CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.object_id,COALESCE(b.number,c.number)
             """+" "+"""
             FROM dbo.contracts c
             """+" "+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" "+

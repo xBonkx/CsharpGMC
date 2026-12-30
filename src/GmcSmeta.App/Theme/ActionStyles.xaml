@@ -84,11 +84,15 @@
                             </Setter>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True"><Setter TargetName="PrimaryBorder" Property="Background" Value="#1E40AF"/></Trigger>
-                        <Trigger Property="IsEnabled" Value="False">
+                        <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsEnabled" Value="False"/>
+                                    <Condition Property="local:ResponsiveToolbarPanel.KeepInputColor" Value="False"/>
+                                </MultiTrigger.Conditions>
                                 <Setter Property="Foreground" Value="{StaticResource UiDisabledTextBrush}"/>
                                 <Setter TargetName="PrimaryBorder" Property="Background" Value="#F7F9FC"/>
                                 <Setter TargetName="PrimaryBorder" Property="BorderBrush" Value="#E4E8EF"/>
-                            </Trigger>
+                            </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value></Setter>

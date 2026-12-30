@@ -17,6 +17,9 @@ public sealed class ObjectCardTransitionSourceTests
         Assert.True(read > 0);
         var pending = cards[..read];
         Assert.Contains("PageHost.IsEnabled = false", pending);
+        Assert.Contains("SetKeepInputColor(ObjectPage, true)", pending);
+        Assert.Contains("ResetCardPositionSearch(keepLayout: _objectCardTransitionPending)", pending);
+        Assert.Contains("ObjectPage.ClearValue(ResponsiveToolbarPanel.KeepInputColorProperty)", main);
         Assert.Contains("++_estimateOpenGeneration", pending);
         Assert.Contains("CancelEstimateCacheValidation()", pending);
         Assert.DoesNotContain("ShowPage(ObjectPage)", pending);
