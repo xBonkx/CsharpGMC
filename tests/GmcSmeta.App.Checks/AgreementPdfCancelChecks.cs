@@ -59,7 +59,8 @@ internal static class AgreementPdfCancelChecks
                 { Hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("%PDF-1.7 synthetic B"u8)) }
         };
         bool availability = kind.StartsWith("availability-", StringComparison.Ordinal);
-        bool legacy = kind == "legacy" || kind == "revoked" || kind == "availability-legacy-first";
+        bool legacySelection = kind is "availability-legacy-selection-cleared" or "availability-legacy-selection-changed";
+        bool legacy = kind == "legacy" || kind == "revoked" || kind == "availability-legacy-first" || legacySelection;
         bool admitted = true;
         bool editable = kind != "readonly" && !availability;
         bool selectedOwner = kind != "availability-selection-only" && !createOwner;
@@ -73,7 +74,8 @@ internal static class AgreementPdfCancelChecks
         var snapshot = new SqlServerWorkspace.AgreementCardSnapshot(new ObjectProperties("Synthetic"), print, null, "", [], "displayed")
         {
             LegalEnabled = true, SelectedLegal = selectedOwner ? legal : null, RequiresLegalSelection = !selectedOwner && !createOwner,
-            LegalCards = createOwner ? [] : kind is "chooser-selection-changed" or "subject-owner-selection" ? [legal, legal with { Id = 18 }] : [legal],
+            LegalCards = createOwner ? [] : legacySelection || kind is "chooser-selection-changed" or "subject-owner-selection"
+                ? [legal, legal with { Id = 18 }] : [legal],
             SignedLegalFiles = createOwner ? [] : files,
             OwnedLegalCreateBasis = createOwner ? new(epoch, 13, "Synthetic", "") : null,
             ScopedPdfHistory = history ? new(new(17,13,@"C:\synthetic-pdf-owner",cursor),files) : null,
@@ -198,6 +200,41 @@ internal static class AgreementPdfCancelChecks
                         status.Text.Contains("Карточка изменилась", StringComparison.Ordinal),
                         "late subject refusal restored stale edit rights or lost its refusal status");
                 }
+                return;
+            }
+            if (legacySelection)
+            {
+                var selector = (ComboBox)page.FindName("LegalSelector");
+                var busy = typeof(AgreementCardView).GetField("_saving", Members)!;
+                Need(Equals(selector.SelectedValue, legal.Id) && add.IsEnabled && open.IsEnabled &&
+                    (bool)Invoke(page, "HasLegalPdfContext", snapshot)! && (bool)Invoke(page, "CanOpenLegalPdf", snapshot)!,
+                    "matching legacy selection must still admit its PDF actions");
+                if (kind == "availability-legacy-selection-cleared")
+                    selector.SelectedIndex = -1; // SelectionChanged ignores an absent legal ID.
+                else
+                {
+                    // The real selector can be rebound while a card is busy; its
+                    // SelectionChanged handler cannot start another load in that state.
+                    busy.SetValue(page, true);
+                    try { selector.SelectedValue = 18L; }
+                    finally { busy.SetValue(page, false); }
+                }
+                Need(!Equals(selector.SelectedValue, legal.Id) && ReferenceEquals(SnapshotField.GetValue(page), snapshot),
+                    "legacy selector did not retain the old snapshot while changing the visible ID");
+                // Baseline must fail here before forcing a command that might open a picker.
+                Need(!(bool)Invoke(page, "HasLegalPdfContext", snapshot)! && !(bool)Invoke(page, "CanOpenLegalPdf", snapshot)!,
+                    "legacy PDF context admitted a cleared or different legal selection");
+                var windowCount = Application.Current.Windows.Count;
+                add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Need(Application.Current.Windows.Count == windowCount && !(bool)busy.GetValue(page)! &&
+                    ReferenceEquals(SnapshotField.GetValue(page), snapshot),
+                    "wrong legacy agreement entered PDF UI/SQL work");
+                busy.SetValue(page, true);
+                try { selector.SelectedValue = legal.Id; }
+                finally { busy.SetValue(page, false); }
+                Need(Equals(selector.SelectedValue, legal.Id) && (bool)Invoke(page, "HasLegalPdfContext", snapshot)! &&
+                    (bool)Invoke(page, "CanOpenLegalPdf", snapshot)!, "restoring the exact legacy agreement did not restore admission");
                 return;
             }
             if (availability)
@@ -359,6 +396,22 @@ onexistent-qa-2.pdf", DateTime.UnixEpoch)
             Console.WriteLine("PASS PDF action availability: "+kind);
         }
         Console.WriteLine("PDF_ACTION_RESULT 5/5 availability cases; no SQL, file selection or shell launch");
+        var legacySelectionFailures = new List<string>();
+        foreach (var kind in new[] {"availability-legacy-selection-cleared", "availability-legacy-selection-changed"})
+        {
+            try
+            {
+                Check(kind);
+                Console.WriteLine("PASS PDF legacy selection owner: " + kind);
+            }
+            catch (Exception ex)
+            {
+                legacySelectionFailures.Add(kind + ": " + ex.Message);
+                Console.WriteLine("FAIL PDF legacy selection owner: " + kind + ": " + ex.Message);
+            }
+        }
+        Need(legacySelectionFailures.Count == 0, string.Join("; ", legacySelectionFailures));
+        Console.WriteLine("PDF_LEGACY_SELECTION_RESULT 2/2 actual legacy selector refusal and recovery; no SQL, file selection or shell launch");
         foreach (var kind in new[] {"availability-revoked-floor","availability-partial-floor","chooser-valid-continuation",
             "chooser-revoked-floor","chooser-epoch-changed","chooser-partial-floor","chooser-selection-changed"})
         {

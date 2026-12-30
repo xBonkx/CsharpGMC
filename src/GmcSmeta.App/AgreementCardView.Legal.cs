@@ -26,7 +26,9 @@ public partial class AgreementCardView
     // context, not from permission to edit unrelated card fields.
     private bool HasLegalPdfContext(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
         snapshot is { LegalEnabled: true, RequiresLegalSelection: false, SelectedLegal: not null } &&
-        (_scopedNonce is null || snapshot.ScopedPdfHistory is not null && LegalSelectionCurrent(snapshot));
+        (_scopedNonce is null
+            ? Equals(LegalSelector.SelectedValue, snapshot.SelectedLegal?.Id)
+            : snapshot.ScopedPdfHistory is not null && LegalSelectionCurrent(snapshot));
 
     private bool CanOpenLegalPdf(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
         HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0;

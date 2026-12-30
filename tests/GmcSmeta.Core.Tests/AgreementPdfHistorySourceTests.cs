@@ -82,7 +82,11 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("x:Name=\"OpenLegalPdfButton\" IsEnabled=\"False\"",xaml);
         var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
         Assert.Contains("snapshot is { LegalEnabled: true, RequiresLegalSelection: false, SelectedLegal: not null }",ui);
-        Assert.Contains("(_scopedNonce is null || snapshot.ScopedPdfHistory is not null && LegalSelectionCurrent(snapshot));",ui);
+        var context = ui[ui.IndexOf("private bool HasLegalPdfContext(", StringComparison.Ordinal)..
+            ui.IndexOf("private bool CanOpenLegalPdf(", StringComparison.Ordinal)].ReplaceLineEndings("\n");
+        Assert.Contains("(_scopedNonce is null\n" +
+            "            ? Equals(LegalSelector.SelectedValue, snapshot.SelectedLegal?.Id)\n" +
+            "            : snapshot.ScopedPdfHistory is not null && LegalSelectionCurrent(snapshot));", context);
         Assert.Contains("HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0",ui);
         Assert.Contains("AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);",ui);
         Assert.Contains("OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);",ui);
