@@ -264,6 +264,26 @@ class TranslationTests(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 2)
                 launch.assert_not_called()
 
+    def test_lab_preflight_fixed_shell_explicit_mode_and_args_only(self):
+        opts = ["--repo", "R path", "--manifest", "manifest.json", "--manifest-sha", "a"*64, "--log-dir", "fresh dir"]
+        with patch.object(gmc.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(gmc.main(["lab", "--preflight", *opts, "--expected-exe-sha", "b"*64]), 0)
+            run.assert_called_once_with([str(gmc.WINPS), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                         str(gmc.LAB_PREFLIGHT), "-Repo", "R path", "-Manifest", "manifest.json",
+                                         "-ManifestSha", "a"*64, "-LogDir", "fresh dir", "-ExpectedExeSha", "b"*64],
+                                        shell=False, check=False)
+        for args in (["lab", "--preflight", *opts, "--plan"], ["lab", "--preflight", *opts[:-2]],
+                     ["lab", "--preflight", *opts, "--exe", "custom.exe"], ["lab", "--preflight", *opts, "--run"],
+                     ["lab", "--preflight", *opts, "--sql"], ["lab", "--preflight", *opts, "--", "python"],
+                     ["lab", "--plan", "--repo", "R", "--case", "C", "--fixture", "F", "--run-dir", "D",
+                      "--exe", "E", "--manifest", "M"]):
+            with self.subTest(args=args), patch.object(gmc.subprocess, "run") as run, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(args)
+                self.assertEqual(failure.exception.code, 2)
+                run.assert_not_called()
+
     def test_exact_workspace_required_and_conflicting_rejected_without_launch(self):
         bad = [
             ["context", "R33"],

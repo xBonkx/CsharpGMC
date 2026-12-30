@@ -35,22 +35,28 @@ SCHEMA = "gmc-forge.lab-plan.v1"
 MANIFEST = "forge-lab-manifest.json"
 RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeOrdinaryTwoWpfClientsChecks.cs")
 TWIN_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeTwinTwoWpfClientsChecks.cs")
-# Only this separately approved A fixture has a reviewed durable native proof.
+# Only this separately approved B fixture has a reviewed durable native proof.
 # The actual identity/target path is independently pinned in the C# test runner.
 TWIN_FIXED_EVIDENCE = {
-    "approvedTarget": ("approved-target.json", "591f007aaf03fab44b8ac589222bd775f516f77f9f3682567b385d89fde9804d"),
-    "restore": ("restore-proof.json", "10ea96d1104b90cf61201a18eb74a5b44c4a2e59e5308fd0aaccc39944f7f5f1"),
-    "nativeJ0": ("native-twin-installed-j0-proof-v2.log", "2b2502019aafa933d926a8bf40d87584134555b3d2c2cc34d279f59c3647c345"),
-    "officialStatus": ("runtime-evidence/installation-status.json", "8ca1ecf460ae5d993373b35fe76863020e8576ee059009d7f5986e2ae2009fac"),
-    "naturalBinding": ("natural-twin-j0-binding.json", "78fd41dfd0654f788c6b7a505709184fbcef8f0af1219038bdff046d04794a78"),
+    "approvedTarget": ("approved-target.json", "7a9e4c7535afbc083b48f7286c8635d62b354a1349400734ee542f315af3c37e"),
+    "restore": ("restore-proof.json", "00f5b231baaad89a1cdf4b317116165473c24526178bcbd24269730f3e0a378b"),
+    "nativeJ0": ("native-twin-installed-j0-proof.log", "2b2502019aafa933d926a8bf40d87584134555b3d2c2cc34d279f59c3647c345"),
+    "officialStatus": ("runtime-evidence/installation-status.json", "4eedd40db19356c37f17b210e3e45acaebf9de3afab79b2338f20fd60535fc01"),
+    "naturalBinding": ("natural-twin-j0-binding.json", "9ffc3360b9e499b578aaef3229c11d06bbd36fbdb8b015aac60aae18578fc937"),
 }
-TWIN_PROOF = ("native-twin-installed-j0-proof-v2.sql", "23d0d1d51182fe5849506da573ffcd584e243f1394370ca559ff207ced504585")
+TWIN_PROOF = ("native-twin-installed-j0-proof.sql", "4850300558f280a60cceef4eff6ca2407314165df5f511c823f27ae0d958e11c")
 TWIN_BACKUP_SHA = "4669c2c8720642a8a8908255b42c67fe460abc25a01931e4456263783b69a499"
 EXECUTABLE = Path("tests/GmcSmeta.App.Checks/bin/Release/net10.0-windows/GmcSmeta.App.Checks.exe")
 OLD_DATABASE = "GmcSmetaPilot_Test_Dot_PosPairPeerWpf_20261226"
 OLD_GUID = "8023895e-e7d8-45a9-815c-b77081b836de"
 OLD_DEPLOYMENT = "4f1642f69da34cb7817f76b8801569af"
 OLD_EPOCH = "2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021"
+# A's outer attempt remains consumed despite the proven wrapper-only failure.
+# Neither its original J0 nor its unchanged business values permit a replay.
+CONSUMED_TWIN_A_DATABASE = "GmcSmetaPilot_Test_Dot_ForgeOrdinaryPair_20261230A"
+CONSUMED_TWIN_A_GUID = "a0004883-6dfd-4eb6-a6a1-926201aa2329"
+CONSUMED_TWIN_A_DEPLOYMENT = "fa4c6dbd89b5406e85b60e969a4282a8"
+CONSUMED_TWIN_A_EPOCH = "0205fe20-ced7-4167-9daa-aa7081422052"
 MAX_METADATA = 64 * 1024
 MAX_EVIDENCE = 16 * 1024 * 1024
 MAX_BINARY = 256 * 1024 * 1024
@@ -398,6 +404,9 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     deployment = identity["deploymentId"]
     need(isinstance(deployment, str) and re.fullmatch(r"[0-9a-f]{32}", deployment) is not None and int(deployment, 16) != 0, "DEPLOYMENT_REQUIRED")
     need(db != OLD_DATABASE and identity["databaseGuid"] != OLD_GUID and deployment != OLD_DEPLOYMENT and identity["epoch"] != OLD_EPOCH, "HISTORICAL_FIXTURE_CONSUMED")
+    need(db != CONSUMED_TWIN_A_DATABASE and identity["databaseGuid"] != CONSUMED_TWIN_A_GUID and
+         deployment != CONSUMED_TWIN_A_DEPLOYMENT and identity["epoch"] != CONSUMED_TWIN_A_EPOCH,
+         "CONSUMED_TWIN_A_FIXTURE")
     document, positions, rows = (20066, [57957, 57973], 1248) if case == TWIN_CASE else (30072, [71128, 71130], 47)
     if case == TWIN_CASE:
         need(identity["transport"] == "localhost", "LOCAL_WINDOWS_IDENTITY_REQUIRED")
@@ -443,6 +452,8 @@ def plan(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str)
     if case == TWIN_CASE:
         out["selector"] = TWIN_SELECTOR
         out["nativeTerminalMarker"] = "FORGE_NATURAL_TWIN_PAIR"
+        out["launcherPreflightRequired"] = True
+        out["launcherPreflightStatus"] = "SEPARATE_EXACT_MANIFEST_AND_EXE_PREFLIGHT_REQUIRED_BEFORE_ANY_ATTEMPT"
     return {**out, "status": "READY_FOR_REVIEW", "case": case, "mode": MODE, "repoSha": source,
             "roles": [{"role": role, "process": "independent-WPF", "log": f"role-{role}.log",
                        **({"claim": f"{role}-claimed", "profile": f"profile-{role}"} if case == TWIN_CASE else {})}
@@ -455,7 +466,8 @@ def plan(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str)
                            "existing isolated WPF launcher, fixed mode and explicit allowlisted process environment",
                            "both exit 0 plus distinct PASS WPF_PEER local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4",
                            "independent terminal J4 exactly two receipts per session, native pair restored"] +
-                          (["both FORGE_NATURAL_TWIN_PAIR terminal markers and independent original39/meta/retained procurement native postflight"] if case == TWIN_CASE else []),
+                          (["actual harmless launcher preflight PASS with this exact metadata manifest and App.Checks apphost SHA before creating any run-attempt marker; separate preflight, no automatic execution",
+                            "both FORGE_NATURAL_TWIN_PAIR terminal markers and independent original39/meta/retained procurement native postflight"] if case == TWIN_CASE else []),
             "onUnknown": "HOLD_FIXTURE_AND_LOGS_NO_RETRY_OR_CLEANUP"}
 
 

@@ -37,16 +37,19 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
     internal static int Run(string cs,SqlRuntimeInstallTarget target,string deployment,Guid epoch,int document)
     {
         var role=Environment.GetEnvironmentVariable("GMC_ORDINARY_WPF_ROLE");
+        bool naturalTwin=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN_NATURAL")=="1";
         bool stale=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_STALE")=="1";
         bool company=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_COMPANY")=="1";
         bool three=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN3")=="1";
         bool twinPair=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN")=="1";
-        bool twin=twinPair||three;
+        bool twin=twinPair||three||naturalTwin;
         bool grouped=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_GROUP_WORK")=="1";
         bool sameRoot=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_COMPANY_SAME_ROOT")=="1";
         bool companyStale=stale&&company;
         bool linked=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_LINKED_REST")=="1";
         bool linkedStale=linked&&stale;
+        Need(!naturalTwin||!twinPair&&!three&&!stale&&!company&&!grouped&&!sameRoot&&!linked,
+            "choose only the exact fresh independent natural Twin pair mode");
         Need(!three||!twinPair&&!stale,"choose only the exact fresh independent three-window mode");
         Need(!twin||!company&&!grouped&&!linked&&!sameRoot&&new SqlConnectionStringBuilder(cs).DataSource=="localhost",
             "choose exact Twin local retained-root independent or same-cell stale mode only");
@@ -61,23 +64,34 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             bBefore=twin?RuntimeTwinTwoWpfClientsChecks.BBefore:linked?2m:company||grouped?null:1m;
         decimal aAfter=twin?RuntimeTwinTwoWpfClientsChecks.AAfter:company||grouped?7m:2m,
             bAfter=twin?RuntimeTwinTwoWpfClientsChecks.BAfter:linked?3m:company||grouped?8m:4m;
-        var expectedDb=three?RuntimeTwinThreeWpfClientsChecks.Database:twin?RuntimeTwinTwoWpfClientsChecks.Database(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Database:linkedStale?"GmcSmetaPilot_Test_Dot_LinkedRestStaleNight_20261227":linked?"GmcSmetaPilot_Test_Dot_LinkedRestPeerSnapNight_20261227":companyStale?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfStaleD_20261226":sameRoot?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfSameB_20261226":company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
-        var expectedGuid=three?RuntimeTwinThreeWpfClientsChecks.DatabaseGuid:twin?RuntimeTwinTwoWpfClientsChecks.DatabaseGuid(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.DatabaseGuid:linkedStale?Guid.Parse("3478f36d-7be4-4129-a9a7-617a8eff2d89"):linked?Guid.Parse("6848dc5b-7c89-4e8d-a2c5-80e2c3c0b357"):companyStale?Guid.Parse("cc36eb2e-8639-4b0f-81af-ac35a5bf9d1c"):sameRoot?Guid.Parse("06daf583-bb6e-48dc-ae2b-ce628d5f1323"):company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
-        var expectedDeployment=three?RuntimeTwinThreeWpfClientsChecks.Deployment:twin?RuntimeTwinTwoWpfClientsChecks.Deployment(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Deployment:linkedStale?"2b7209c02fbe493f9101c427d01b8980":linked?"decfee9f95084f309e429128d102c63d":companyStale?"b4d92d29c09241a7a767806d6aea14bd":sameRoot?"733b0fba4557461ca0ad2b13865cbc13":company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
-        var expectedEpoch=three?RuntimeTwinThreeWpfClientsChecks.Epoch:twin?RuntimeTwinTwoWpfClientsChecks.Epoch(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Epoch:linkedStale?Guid.Parse("80f7b7b2-842f-4a91-9cea-43dbcc123692"):linked?Guid.Parse("f905e25d-e6ad-472c-909d-55894b46f6ec"):companyStale?Guid.Parse("095398c8-5c93-4b09-9e99-eeda1f2dbec3"):sameRoot?Guid.Parse("d5f40349-5b73-4579-a231-79dd98a38f37"):company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
+        var expectedDb=naturalTwin?RuntimeTwinTwoWpfClientsChecks.NaturalDb:three?RuntimeTwinThreeWpfClientsChecks.Database:twin?RuntimeTwinTwoWpfClientsChecks.Database(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Database:linkedStale?"GmcSmetaPilot_Test_Dot_LinkedRestStaleNight_20261227":linked?"GmcSmetaPilot_Test_Dot_LinkedRestPeerSnapNight_20261227":companyStale?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfStaleD_20261226":sameRoot?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfSameB_20261226":company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
+        var expectedGuid=naturalTwin?RuntimeTwinTwoWpfClientsChecks.NaturalGuid:three?RuntimeTwinThreeWpfClientsChecks.DatabaseGuid:twin?RuntimeTwinTwoWpfClientsChecks.DatabaseGuid(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.DatabaseGuid:linkedStale?Guid.Parse("3478f36d-7be4-4129-a9a7-617a8eff2d89"):linked?Guid.Parse("6848dc5b-7c89-4e8d-a2c5-80e2c3c0b357"):companyStale?Guid.Parse("cc36eb2e-8639-4b0f-81af-ac35a5bf9d1c"):sameRoot?Guid.Parse("06daf583-bb6e-48dc-ae2b-ce628d5f1323"):company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
+        var expectedDeployment=naturalTwin?RuntimeTwinTwoWpfClientsChecks.NaturalDeployment:three?RuntimeTwinThreeWpfClientsChecks.Deployment:twin?RuntimeTwinTwoWpfClientsChecks.Deployment(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Deployment:linkedStale?"2b7209c02fbe493f9101c427d01b8980":linked?"decfee9f95084f309e429128d102c63d":companyStale?"b4d92d29c09241a7a767806d6aea14bd":sameRoot?"733b0fba4557461ca0ad2b13865cbc13":company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
+        var expectedEpoch=naturalTwin?RuntimeTwinTwoWpfClientsChecks.NaturalEpoch:three?RuntimeTwinThreeWpfClientsChecks.Epoch:twin?RuntimeTwinTwoWpfClientsChecks.Epoch(stale):grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Epoch:linkedStale?Guid.Parse("80f7b7b2-842f-4a91-9cea-43dbcc123692"):linked?Guid.Parse("f905e25d-e6ad-472c-909d-55894b46f6ec"):companyStale?Guid.Parse("095398c8-5c93-4b09-9e99-eeda1f2dbec3"):sameRoot?Guid.Parse("d5f40349-5b73-4579-a231-79dd98a38f37"):company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
         Need((role is "a" or "b" || three&&role=="c") && target.Database==expectedDb && target.DatabaseGuid==expectedGuid &&
             deployment==expectedDeployment && epoch==expectedEpoch &&
             document==(twin?RuntimeTwinTwoWpfClientsChecks.Document:linked?13:company?37:30072) && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")== (three?RuntimeTwinThreeWpfClientsChecks.Positions:twin?RuntimeTwinTwoWpfClientsChecks.Positions:grouped?RuntimeGroupedSummaryTwoWpfClientsChecks.Positions:linked?"4496,4489":sameRoot||companyStale?"15866,15866":company?"15866,15867":"71128,71130"),
             "require exact fresh two-process disposable fixture and role");
+        if(naturalTwin)RuntimeTwinTwoWpfClientsChecks.RequireNaturalManifest();
         bool first=role=="a";string peer=first?"b":"a";
         string[] peers=three?RuntimeTwinThreeWpfClientsChecks.Roles.Where(x=>x!=role).ToArray():[peer];
         var barriers=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "GMC_S01_Dot_20261225",(three?"twinTripleWpf-barriers-":twin?"twinPeerWpf-barriers-":grouped?"groupWorkPeerWpf-barriers-":linkedStale?"linkedRestStaleWpf-barriers-":linked?"linkedRestPeerWpf-barriers-":companyStale?"workcompanyPeerWpfStaleD-barriers-":sameRoot?"workcompanyPeerWpfSameB-barriers-":company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
+            "GMC_S01_Dot_20261225",(naturalTwin?"forgeNaturalTwinWpf-barriers-":three?"twinTripleWpf-barriers-":twin?"twinPeerWpf-barriers-":grouped?"groupWorkPeerWpf-barriers-":linkedStale?"linkedRestStaleWpf-barriers-":linked?"linkedRestPeerWpf-barriers-":companyStale?"workcompanyPeerWpfStaleD-barriers-":sameRoot?"workcompanyPeerWpfSameB-barriers-":company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
         Directory.CreateDirectory(barriers);
         string Marker(string owner,string phase)=>Path.Combine(barriers,owner+"-"+phase);
         // Preflight before either role submits. A stale role cannot reuse this
         // directory or database. Only immutable, atomic marker publication.
         Need(!Directory.EnumerateFiles(barriers,role+"-*").Any(),"role already started; no replay");
+        if(naturalTwin)
+        {
+            // The one-shot exclusive role claim closes the race between two launchers
+            // that passed the preceding enumeration. No stale role or claim can be reused.
+            // A duplicate must fail before startup lease, application or peer-failure markers.
+            using(var claim=new StreamWriter(new FileStream(Marker(role!,"claimed"),FileMode.CreateNew,FileAccess.Write,FileShare.None)))
+                claim.WriteLine(expectedGuid.ToString("N")+"|"+Environment.ProcessId);
+            var profile=Path.Combine(barriers,"profile-"+role);
+            Need(!Directory.Exists(profile)&&!File.Exists(profile),"natural Twin role profile already exists; no replay");
+        }
         void Mark(string phase,string payload)
         {
             string path=Marker(role!,phase),temp=path+"."+Environment.ProcessId+".tmp";
@@ -154,6 +168,16 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 """,conn))
                 Need(Convert.ToInt32(check.ExecuteScalar())==1,"fixture no longer fresh; no replay");
 
+            void CheckNaturalTwin(long journal)
+            {
+                if(!naturalTwin)return;
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                using var check=new SqlCommand(RuntimeTwinTwoWpfClientsChecks.NaturalPairSql,conn);
+                check.Parameters.Add("@journal",SqlDbType.BigInt).Value=journal;
+                Need(Convert.ToInt32(check.ExecuteScalar())==1,
+                    "exact natural Twin owner, retained roots or journal differ; no replay");
+            }
+            CheckNaturalTwin(0);
             string? groupedRawDigest=null;
             SqlLinkedFinancialGraph.Snapshot Native()
             {
@@ -231,7 +255,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 State(name) is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> h?h.ToArray():[];
             var session=(Guid)(State("_scopedSession")??throw new InvalidOperationException("Missing actual WPF session"));
             Need(State("_estimate") is EstimateDocument {Locked:false} doc&&doc.ContractId==document&&
-                (twin?!doc.MoneyFromStages&&State("_scopedEstimateFinancial") is not null:
+                (twin?!doc.MoneyFromStages&&(!naturalTwin||doc.SmrMode=="sum")&&State("_scopedEstimateFinancial") is not null:
                     linked?doc.MoneyFromStages&&doc.SmrMode=="sum"&&State("_scopedEstimateFinancial") is not null:
                     company?doc.SmrMode=="sum"&&doc.VatRate==22m&&State("_scopedEstimateFinancial") is not null:
                     doc.SmrMode=="pos"&&State("_scopedCells") is not null) &&
@@ -958,7 +982,9 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 Need(Convert.ToInt32(check.ExecuteScalar())==1,"exact two own plus two peer durable group receipts");
             }
             if(twin)VerifyTwinJournal(4,session,Guid.ParseExact(peerReady[0],"N"));
+            CheckNaturalTwin(4);
             Mark("restored",Tag(session,own.Command.Intent.OperationId));_=PeerOperation("restored");
+            if(naturalTwin)Console.WriteLine($"FORGE_NATURAL_TWIN_PAIR role={role} exact_native_roots=True original_owner=True own2_peer2=True J4=True independent_full_native_postflight_required=True");
             Console.WriteLine($"PASS WPF_PEER twin={twin} role={role} company_summary={company} grouped_work={grouped} linked_rest={linked} same_root={sameRoot} session={session:N} local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4");
             return 0;
         }

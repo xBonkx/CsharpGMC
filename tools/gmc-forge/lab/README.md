@@ -67,11 +67,11 @@ No generic fresh-copy provisioning or automatic acceptance is implemented.
 
 ### Natural Twin (`natural-twin-two`)
 
-Distinct reviewed case, not an ordinary `pos` override: exact natural H copy
-A, company KP 20066/object 10016/company 2, 1248 rows, retained roots
+Distinct reviewed case, not an ordinary `pos` override: exact new natural H copy
+B, company KP 20066/object 10016/company 2, 1248 rows, retained roots
 57957/57973 and procurement 4587/4255. Use the same CLI with
-`--case natural-twin-two`. Historical ordinary/Twin fixtures and any prior
-claim/profile remain forbidden. The source must have the separate literal
+`--case natural-twin-two`. Historical ordinary/Twin fixtures, consumed A (despite its unchanged J0), and
+any prior claim/profile remain forbidden. The source must have the separate literal
 NaturalTwin fixture pin and approved-target SHA/path; no caller-supplied mode.
 
 For this case the metadata sidecar uses document 20066, positions `[57957,57973]`,
@@ -79,7 +79,7 @@ rowCount 1248 and transport `localhost`. `build` also requires `twinRunnerSha256
 (the separate Twin test source), and an observed `exitCode: 0`; the existing
 compact parser must verify the exact build log's complete terminal summary.
 Evidence adds `naturalBinding` (`natural-twin-j0-binding.json`). The approved
-fixture's exact restore proof, native-twin-installed-j0-proof-v2.log/SQL, official
+fixture's exact restore proof, native-twin-installed-j0-proof.log/SQL, official
 `runtime-evidence/installation-status.json` and binding hashes are pinned; the
 one exact nested status path is allowed, not arbitrary nested evidence. Native
 J0 must match the immutable binding and actual proof timestamp (<=15 minutes).
@@ -92,4 +92,8 @@ with WPF=1, no historical TWIN/stale/etc selectors. The existing runner uses
 `forgeNaturalTwinWpf-barriers-{guid N}` under its UserProfile temp base, with
 exclusive `a-claimed`/`b-claimed` and isolated `profile-a`/`profile-b`. Both
 actual terminal `FORGE_NATURAL_TWIN_PAIR` markers, own/peer J4 and independent
-native postflight remain required. This planner does not start either role.
+native postflight remain required. Before either role claims anything, the
+separate exact harmless launcher preflight must PASS with this manifest SHA
+and App.Checks SHA, using verified Windows PowerShell 5.1 portable SHA and
+process-local isolation. It is after manifest/plan creation, not a circular
+input to the planner. This planner never starts either role.

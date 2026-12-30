@@ -1,5 +1,7 @@
 using System.Data;
 using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -20,6 +22,60 @@ internal sealed class RuntimeTwinTwoWpfClientsChecks
     internal static string Deployment(bool stale)=>stale?"09d1e0633ac94e46aab51a71eb1587a5":"08f2fa1025dd4215a39842a0ae1bae53";
     internal static Guid Epoch(bool stale)=>Guid.Parse(stale?"7010598f-a283-43ed-b1dd-7695fdcd8bf6":"66f853fe-0f46-4f13-9872-c71d2b9a60ac");
     internal const string Positions="57957,57973";
+    internal const string NaturalDb="GmcSmetaPilot_Test_Dot_ForgeTwinPair_20261230B";
+    internal static readonly Guid NaturalGuid=Guid.Parse("70D797AC-E066-403F-BC60-C112655CC81D");
+    internal const string NaturalDeployment="3543fdc0aedb464b97cdca9f80e02021";
+    internal static readonly Guid NaturalEpoch=Guid.Parse("496faa82-a7fe-4cc6-bd09-85358f5e9c7e");
+    internal const string NaturalManifest=@"D:\GMC-S01-Dot-Cache-20261226\forge-twin-pair-fixture-3012b\approved-target.json";
+    internal const string NaturalManifestSha="7A9E4C7535AFBC083B48F7286C8635D62B354A1349400734EE542F315AF3C37E";
+
+    internal static void RequireNaturalManifest()
+    {
+        using var stream=File.OpenRead(NaturalManifest);
+        if(Convert.ToHexString(SHA256.HashData(stream))!=NaturalManifestSha)
+            throw new InvalidOperationException("Exact approved natural Twin fixture manifest required");
+    }
+
+    // Supplemental exact native witness for the pristine restored copy, also checked
+    // after J4. FreshSql and the existing retained-root graph oracle remain mandatory.
+    // These are the SQL binary(8) witnesses from the approved installed-J0 proof.
+    internal const string NaturalPairSql="""
+        SELECT CASE WHEN
+          (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)=@journal
+          AND (@journal<>0 OR ((SELECT COUNT_BIG(*) FROM dbo.change_log)=27657
+            AND (SELECT MAX(id) FROM dbo.change_log)=117193))
+          AND EXISTS(SELECT 1 FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
+            WHERE c.id=20066 AND c.object_id=10016 AND c.company_id=2 AND c.kind=N'kp' AND c.smr_mode=N'sum'
+            AND c.form=N'' AND DATALENGTH(c.annex_number)=0 AND c.locked=0 AND o.archived=0
+            AND c.stage_of IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
+            AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:20066' AND m.value IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.contracts x WHERE x.stage_of=c.id OR x.base_contract_id=c.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id))
+          AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=20066)=1248
+          AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+            JOIN (VALUES
+              (57957,34791,0x4000000000000000,0x40FC173000000000,0x40F0DAB666666666,0x40C3880000000000,4587),
+              (57973,55188,0x3FF0000000000000,0x409AD00000000000,0x408AD00000000000,0x407F400000000000,4255))
+              v(id,catalog,qty_bits,price_bits,planned_bits,work_bits,proc_id)
+              ON p.id=v.id AND p.catalog_item_id=v.catalog
+            JOIN dbo.procurement r ON r.position_id=p.id AND r.id=v.proc_id
+            WHERE s.contract_id=20066 AND p.system_id=32560 AND s.stage_sys_src IS NULL
+            AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.area_manual IS NULL AND p.out_of_kp=0
+            AND p.formulas=N'{}' AND p.work_price IS NULL AND p.work_sell IS NULL
+            AND CONVERT(binary(8),p.qty)=v.qty_bits AND CONVERT(binary(8),p.price)=v.price_bits
+            AND CONVERT(binary(8),p.purchase_price)=v.planned_bits AND CONVERT(binary(8),p.work_cost)=v.work_bits
+            AND r.cost_price IS NULL AND (SELECT COUNT_BIG(*) FROM dbo.procurement z WHERE z.position_id=p.id)=1
+            AND (p.extra_json IS NULL OR LTRIM(RTRIM(p.extra_json))=N'' OR
+              (ISJSON(p.extra_json,OBJECT)=1 AND NOT EXISTS(
+                SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.extra_json,OBJECT)=1 THEN p.extra_json ELSE N'{}' END) j
+                WHERE j.[key]=N'm2' AND j.type<>0)))
+            AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.movements mv WHERE mv.position_id=p.id))=2
+          THEN 1 ELSE 0 END;
+        """;
     internal const string FreshSql="""
         SELECT CASE WHEN (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)=0
           AND EXISTS(SELECT 1 FROM dbo.contracts WHERE id=20066 AND company_id>0 AND locked=0 AND stage_of IS NULL

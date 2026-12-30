@@ -227,7 +227,7 @@ class NaturalTwinPlanTests(unittest.TestCase):
         self.data["restore"]["sourceBackupSha256"] = lab.TWIN_BACKUP_SHA
         self.data["native"]["rowCount"] = 1248
         paths = {"approvedTarget": "approved-target.json", "restore": "restore-proof.json",
-                 "nativeJ0": "native-twin-installed-j0-proof-v2.log",
+                 "nativeJ0": "native-twin-installed-j0-proof.log",
                  "officialStatus": "runtime-evidence/installation-status.json",
                  "naturalBinding": "natural-twin-j0-binding.json", "build": "build.log"}
         evidence = {}
@@ -243,7 +243,7 @@ class NaturalTwinPlanTests(unittest.TestCase):
         native_log = self.fixture / paths["nativeJ0"]
         native_log.write_text("FORGE_NATURAL_TWIN_INSTALLED_J0_PASS|1248|2|39|0|1|1\n", encoding="utf-8")
         self.data["native"]["observedAtUtc"] = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.sql = self.fixture / "native-twin-installed-j0-proof-v2.sql"
+        self.sql = self.fixture / "native-twin-installed-j0-proof.sql"
         self.sql.write_text("synthetic proof text only; not executed", encoding="utf-8")
         self.build_log = self.fixture / paths["build"]
         self.build_log.write_text("Build succeeded.\n    0 Warning(s)\n    0 Error(s)\nTime Elapsed 00:00:01.00\n", encoding="utf-8")
@@ -315,6 +315,8 @@ class NaturalTwinPlanTests(unittest.TestCase):
         self.assertEqual("READY_FOR_REVIEW", result["status"], result)
         self.assertEqual(lab.TWIN_SELECTOR, result["selector"])
         self.assertEqual(1248, result["rowCount"])
+        self.assertTrue(result["launcherPreflightRequired"])
+        self.assertEqual("SEPARATE_EXACT_MANIFEST_AND_EXE_PREFLIGHT_REQUIRED_BEFORE_ANY_ATTEMPT", result["launcherPreflightStatus"])
         self.assertEqual(["a-claimed", "b-claimed"], [r["claim"] for r in result["roles"]])
         self.assertEqual(["profile-a", "profile-b"], [r["profile"] for r in result["roles"]])
         self.assertFalse(result["accepted"])
@@ -323,6 +325,17 @@ class NaturalTwinPlanTests(unittest.TestCase):
         self.assertEqual(0, result["wpfProcessesStarted"])
         self.assertNotIn("FAKE_SECRET", json.dumps(result))
         self.assertFalse(self.run_dir.exists())
+
+    def test_consumed_a_never_replay_even_if_native_j0_metadata(self):
+        for key, old in (("database", lab.CONSUMED_TWIN_A_DATABASE),
+                         ("databaseGuid", lab.CONSUMED_TWIN_A_GUID),
+                         ("deploymentId", lab.CONSUMED_TWIN_A_DEPLOYMENT),
+                         ("epoch", lab.CONSUMED_TWIN_A_EPOCH)):
+            with self.subTest(key=key):
+                original = self.data["identity"][key]
+                self.data["identity"][key] = old
+                self.blocked("CONSUMED_TWIN_A_FIXTURE")
+                self.data["identity"][key] = original
 
     def test_wrong_document(self):
         self.data["identity"]["documentId"] = 30072

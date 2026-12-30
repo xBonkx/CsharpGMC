@@ -21,6 +21,7 @@
   gmc index status|ensure --repo ROOT [--cache-home PATH] [--candidate-index PATH] [--mcp-snippet]
   gmc index ensure --repo ROOT --cache-home PATH --reuse-core ABS_PRIOR_INDEX
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
+  gmc lab --preflight --repo ROOT --manifest FILE --manifest-sha SHA --log-dir DIR [--expected-exe-sha SHA]
 
 Run as: python -B tools/gmc-forge/gmc.py ...
 The output commands never choose a build/test/audit command themselves.
@@ -36,7 +37,8 @@ The check-main command reads existing remote main/CI evidence; it never dispatch
 The mutation command runs only the explicitly reviewed tooling oracle on a disposable copy.
 The dispatch-plan command reads explicit scope JSON from stdin and proposes assignments only.
 The index command requires an explicit status (read-only) or ensure (local cache build) action.
-The lab command validates explicit fixture metadata for review only; it never runs WPF or SQL.
+The lab plan validates explicit fixture metadata for review only; it never runs WPF or SQL.
+The separate lab preflight runs only the fixed harmless isolated desktop echo and verifies hashes.
 """
 from __future__ import annotations
 
@@ -58,6 +60,8 @@ MUTATION_CLI = FORGE / "mutation" / "run_mutation.py"
 DISPATCH_CLI = FORGE / "dispatch" / "plan.py"
 INDEX_MANAGER_CLI = FORGE / "index_manager" / "manager.py"
 LAB_CLI = FORGE / "lab" / "lab_plan.py"
+LAB_PREFLIGHT = FORGE / "lab" / "launcher_preflight.ps1"
+WINPS = Path("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
 PERF_TRACE_CLI = FORGE / "perf" / "trace_report.py"
 DOC_AUDIT_CLI = FORGE / "doc_audit" / "audit.py"
 ARCH_AUDIT_CLI = FORGE / "arch" / "audit.py"
@@ -67,10 +71,12 @@ OUTPUT_KINDS = {"build": "build", "test": "test", "perf": "generic", "audit": "g
 def _launch(script: Path, args: Sequence[str]) -> int:
     # Each child uses its established CLI/parser. Inherit stdout/stderr and
     # preserve the exit code; no shell, output reconstruction or query runner.
+    return _launch_argv([sys.executable, "-B", str(script), *args])
+
+
+def _launch_argv(argv: Sequence[str]) -> int:
     try:
-        return subprocess.run(
-            [sys.executable, "-B", str(script), *args], shell=False, check=False,
-        ).returncode
+        return subprocess.run(argv, shell=False, check=False).returncode
     except OSError as error:
         print(f"FORGE UNKNOWN reason=ENTRYPOINT_UNAVAILABLE type={type(error).__name__}", file=sys.stderr)
         return 2
@@ -201,12 +207,18 @@ def _parser() -> argparse.ArgumentParser:
     index_manager.add_argument("--mcp-snippet", action="store_true")
 
     lab = sub.add_parser("lab", help="read-only metadata review; no execution", allow_abbrev=False)
-    lab.add_argument("--plan", action="store_true", required=True, help="explicit plan-only mode")
+    mode = lab.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plan", action="store_true", help="explicit plan-only mode")
+    mode.add_argument("--preflight", action="store_true", help="explicit fixed harmless launcher preflight")
     lab.add_argument("--repo", required=True)
-    lab.add_argument("--case", required=True)
-    lab.add_argument("--fixture", required=True)
-    lab.add_argument("--run-dir", required=True)
-    lab.add_argument("--exe", required=True)
+    lab.add_argument("--case")
+    lab.add_argument("--fixture")
+    lab.add_argument("--run-dir")
+    lab.add_argument("--exe")
+    lab.add_argument("--manifest")
+    lab.add_argument("--manifest-sha")
+    lab.add_argument("--log-dir")
+    lab.add_argument("--expected-exe-sha")
     return parser
 
 
@@ -342,6 +354,20 @@ def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("lab --plan does not use a semantic index")
     if opt.outer_repo is not None and opt.outer_repo != opt.repo:
         parser.error("conflicting --repo options")
+    plan_args = (opt.case, opt.fixture, opt.run_dir, opt.exe)
+    preflight_args = (opt.manifest, opt.manifest_sha, opt.log_dir)
+    if opt.preflight:
+        if not all(preflight_args) or any(x is not None for x in plan_args):
+            parser.error("preflight requires manifest, manifest-sha and log-dir; no plan options")
+        # Fixed system launcher; no arbitrary script, mode, executable or environment.
+        argv = [str(WINPS), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(LAB_PREFLIGHT),
+                "-Repo", opt.repo, "-Manifest", opt.manifest, "-ManifestSha", opt.manifest_sha,
+                "-LogDir", opt.log_dir]
+        if opt.expected_exe_sha is not None:
+            argv += ["-ExpectedExeSha", opt.expected_exe_sha]
+        return _launch_argv(argv)
+    if not all(plan_args) or any(x is not None for x in (*preflight_args, opt.expected_exe_sha)):
+        parser.error("plan requires case, fixture, run-dir and exe; no preflight options")
     # Delegate only the existing plan-only parser's explicit options; do not
     # pass arbitrary argv, commands, execution mode, environment or SQL flags.
     return _launch(LAB_CLI, ["--repo", opt.repo, "--case", opt.case,
