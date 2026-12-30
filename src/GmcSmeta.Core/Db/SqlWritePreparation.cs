@@ -52,6 +52,8 @@ internal static class SqlWritePreparation
                 else if (intent.Kind is SqlAgreementCompanyCommand.FixtureKind or SqlServerRateTransfer.OwnedCommand.FixtureKind or SqlCarActiveCommand.PersonFixtureKind or
                     SqlDirectoryReorderCommand.PersonFixtureKind or SqlDirectoryReorderCommand.FixtureKind or SqlPersonDeleteCommand.FixtureKind)
                     SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command, intent.Kind);
+                else if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind)
+                    SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command,intent.Kind);
                 else if (intent.Kind == SqlOwnedAgreementSubjectCommand.AddressKind)
                     SqlWriteProtocolAdmission.AppendAddressRecoveryFence(command);
                 else if (intent.Kind == SqlCatalogRenameCommand.FixtureKind)

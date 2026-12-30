@@ -93,6 +93,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlPersonDeleteCommand personDelete || !ReferenceEquals(personDelete.Intent,intent) ||
              fixtureNonce!=personDelete.FixtureNonce || !SqlPersonDeleteCommand.HasExactIntentShape(intent)))
             throw new InvalidOperationException("The exact unreferenced employee deletion command is required.");
+        if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
+            (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
+             fixtureNonce!=quantity.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact existing draft line quantity command is required.");
         if (intent.Kind == SqlAccessListIssueCommand.FixtureKind &&
             (adapter is not SqlAccessListIssueCommand listIssue || !ReferenceEquals(listIssue.Intent,intent) || fixtureNonce != listIssue.FixtureNonce))
             throw new InvalidOperationException("List issue requires the exact published plan adapter.");
@@ -173,6 +177,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlPersonDeleteCommand personDelete || !ReferenceEquals(personDelete.Intent,intent) ||
              personDelete.FixtureNonce!=prepared.FixtureNonce || !SqlPersonDeleteCommand.HasExactIntentShape(intent)))
             throw new InvalidOperationException("The exact unreferenced employee deletion command is required.");
+        if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
+            (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
+             quantity.FixtureNonce!=prepared.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))
+            throw new InvalidOperationException("The exact existing draft line quantity command is required.");
         if (intent.Kind == SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentRemoveRows shipmentRemoval ||
              !ReferenceEquals(shipmentRemoval.Intent,intent) || shipmentRemoval.FixtureNonce!=prepared.FixtureNonce))
@@ -436,6 +444,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(shipmentRemoveRows.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerShipments.OwnedShipmentAddRows shipmentAddRows)
                 return (SqlWriteJournalResult.Recorded(shipmentAddRows.ApplyAndRecord(conn, tx, intent)), false);
+            if(adapter is SqlServerShipments.OwnedShipmentDraftQuantity shipmentQuantity)
+                return (SqlWriteJournalResult.Recorded(shipmentQuantity.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlPositionOrderCommand { RequiresTerminalJournalProof:true } positionOrder)
                 return (SqlWriteJournalResult.Recorded(positionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
             SqlWriteReceipt receipt;

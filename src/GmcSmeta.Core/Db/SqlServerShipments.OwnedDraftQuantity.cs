@@ -196,8 +196,31 @@ public static partial class SqlServerShipments
                 Shared(SqlWriteEntity.Position,line.PositionId,SqlWriteScopeRole.Structure),
                 Shared(SqlWriteEntity.Position,line.PositionId,SqlWriteScopeRole.Aggregate)});
         }
+        internal static bool HasExactIntentShape(SqlWriteIntent intent)
+        {
+            if(intent.Kind!=FixtureKind || intent.ProtocolEpoch is not Guid epoch || epoch==Guid.Empty ||
+                intent.AtomicGroupId is not null || intent.Changes.Count!=1 || intent.Expectations.Count!=5)return false;
+            var change=intent.Changes[0];
+            const string prefix="line_qty_";
+            if(change.Target.Entity!=SqlWriteEntity.Shipment || !change.Target.Field.StartsWith(prefix,StringComparison.Ordinal) ||
+                !long.TryParse(change.Target.Field.AsSpan(prefix.Length),System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out var id) || id<=0 ||
+                change.Target.Field!=FormattableString.Invariant($"{prefix}{id}") ||
+                change.Expected.Value is not double old || change.Desired.Value is not double qty ||
+                !double.IsFinite(old) || !double.IsFinite(qty) || old<=0.000001d || qty<=0.000001d ||
+                qty>1_000_000_000d || qty==old ||
+                !decimal.TryParse(qty.ToString("R",System.Globalization.CultureInfo.InvariantCulture),System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,out var amount) || !ShipmentQuantityPolicy.IsValidEdit(amount))return false;
+            if(intent.Expectations.Any(e=>e.Target.Entity!=SqlWriteEntity.Shipment || e.Target.Id!=change.Target.Id))return false;
+            var expected=intent.Expectations.ToDictionary(e=>e.Target.Field,e=>e.Expected.Value,StringComparer.Ordinal);
+            bool Digest(string key)=>expected.TryGetValue(key,out var value) && value is string {Length:64} text &&
+                text.All(c=>c is >= '0' and <= '9' or >= 'A' and <= 'F');
+            return expected.TryGetValue("object_id",out var owner) && owner is long number && number>0 &&
+                expected.TryGetValue("fixed",out var fixedValue) && fixedValue is false &&
+                Digest("line_digest") && Digest("header_digest") && Digest("selected_source_digest");
+        }
         private void RequireIntent(SqlWriteIntent intent)
-        {if(!ReferenceEquals(intent,Intent))throw new ArgumentException("Exact draft quantity intent required.",nameof(intent));}
+        {if(!ReferenceEquals(intent,Intent) || !HasExactIntentShape(intent))throw new ArgumentException("Exact draft quantity intent required.",nameof(intent));}
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){RequireIntent(intent);return scope;}
         public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>

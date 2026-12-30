@@ -112,11 +112,12 @@ public sealed class SqlFixtureAdapterManifestTests
             ("@manifestPersonReorderKind",SqlDirectoryReorderCommand.PersonFixtureKind),
             ("@manifestCarReorderKind",SqlDirectoryReorderCommand.FixtureKind),
             ("@manifestPersonDeleteKind",SqlPersonDeleteCommand.FixtureKind),
-            ("@manifestThirdReceiptKind",SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind)
+            ("@manifestThirdReceiptKind",SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind),
+            ("@manifestShipmentDraftQuantityKind",SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind)
         ];
-        Assert.Equal(55, extensions.Length);
-        Assert.Equal(100, command.Parameters.Count); // 44 base keys + one count + 55 named optional extensions.
-        Assert.Equal(55, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(56, extensions.Length);
+        Assert.Equal(101, command.Parameters.Count); // 44 base keys + one count + 56 named optional extensions.
+        Assert.Equal(56, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
         var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
             .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
         Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
@@ -148,6 +149,10 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Contains(" + CASE WHEN flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 1 ELSE 0 END", sql);
         Assert.Contains(" + CASE WHEN flags.k45=1 AND flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 1 ELSE 0 END",sql);
         Assert.DoesNotContain(" + CASE WHEN flags.k45=1 THEN 1 ELSE 0 END",sql);
+        Assert.Contains(" + CASE WHEN flags.k55=1 AND flags.k45=1 AND flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 1 ELSE 0 END",sql);
+        Assert.DoesNotContain(" + CASE WHEN flags.k55=1 THEN 1 ELSE 0 END",sql);
+        Assert.DoesNotContain(SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
         // Same-count unknown/renamed keys fail: exact base set AND the
         // aggregate of recognized binary optional flags are required.
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);

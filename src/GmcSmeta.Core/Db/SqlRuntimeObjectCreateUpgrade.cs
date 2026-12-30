@@ -286,6 +286,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 SqlShipmentDraftAdditionRanges.ReviewedShape(c,t),
             (c,t)=>{ _=SqlShipmentDraftAdditionRanges.Ensure(c,t); });
 
+    internal static bool EnableShipmentDraftQuantity(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind,
+            (c,t)=>SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(c,t) && SqlShipmentDraftQuantityRanges.ReviewedShape(c,t));
+
     internal static bool EnableFirstReceipt(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlServerProcurement.OwnedFirstReceipt.FixtureKind,

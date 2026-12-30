@@ -129,6 +129,9 @@ public sealed partial class SqlWriteIntent
         if ((Kind is SqlDirectoryReorderCommand.FixtureKind or SqlDirectoryReorderCommand.PersonFixtureKind) &&
             !SqlDirectoryReorderCommand.HasExactIntentShape(this))
             throw new SqlWriteDependencyException("Directory reorder requires its exact reviewed native rank intent.");
+        if(Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
+            !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(this))
+            throw new SqlWriteDependencyException("Shipment quantity requires its exact reviewed native line intent.");
     }
 
     public SqlWriteIntent(Guid operationId, Guid clientSessionId, string kind, IEnumerable<SqlWriteChange> changes,

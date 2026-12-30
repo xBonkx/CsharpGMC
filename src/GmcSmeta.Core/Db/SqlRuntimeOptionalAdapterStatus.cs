@@ -48,7 +48,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlDirectoryReorderCommand.PersonFixtureKind,false),
         new(SqlDirectoryReorderCommand.FixtureKind,false),
         new(SqlPersonDeleteCommand.FixtureKind,false),
-        new(SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind,true)
+        new(SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind,true),
+        new(SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind,false)
     ]);
 
     // Separate opt-in inspection; the reviewed 18-kind office inventory and
@@ -203,6 +204,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 if (state == 1 && generated && capability.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind)
                     shipmentShape=SqlShipmentDraftAdditionRanges.RequiredAdaptersEnabled(conn,tx) &&
                         SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx);
+                if(state==1 && capability.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind)
+                    shipmentShape=SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx) &&
+                        SqlShipmentDraftQuantityRanges.ReviewedShape(conn,tx);
                 if (state == 1 && generated && capability.Kind == SqlAccessListIssueCommand.FixtureKind)
                     listIssueShape = SqlServerPeopleAccess.ReviewedAccessListIssueReadyShape(conn,tx);
                 if (state == 1 && generated && capability.Kind == SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind)
@@ -300,6 +304,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_NATIVE_RANGES_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerShipments.OwnedShipmentAddRows.FixtureKind && !shipmentShape =>
                 new(capability.Kind, "INCOMPATIBLE", "SHIPMENT_DRAFT_ADDITION_NATIVE_RANGES_NOT_VERIFIED", true),
+            _ when capability.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind && !shipmentShape =>
+                new(capability.Kind,"INCOMPATIBLE","SHIPMENT_DRAFT_QUANTITY_NATIVE_RANGES_NOT_VERIFIED",true),
             _ when capability.Kind == SqlCarActiveCommand.PersonFixtureKind && !personShape =>
                 new(capability.Kind, "INCOMPATIBLE", "PERSON_ACTIVE_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind && !nextReceiptShape =>

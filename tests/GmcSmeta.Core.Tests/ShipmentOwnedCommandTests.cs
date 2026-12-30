@@ -402,6 +402,18 @@ public sealed class ShipmentOwnedCommandTests
         Assert.Contains("if(_scopedNonce is not null){await EndScopedDraftQuantityEditAsync(e);return;}",pane);
         Assert.Contains("DraftQuantityRangesReady=SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled",loading);
         Assert.Contains("adapter is SqlServerShipments.OwnedShipmentDraftQuantity quantity",scoped);
+        var db=Path.Combine(root.FullName,"src","GmcSmeta.Core","Db");
+        var setup=File.ReadAllText(Path.Combine(root.FullName,"tools","runtime-setup","GmcSmeta.RuntimeSetup","Program.cs"));
+        Assert.Contains("--enable-shipment-draft-qty",setup);
+        Assert.Contains("Inspect --shipment-draft-qty-status; do not retry an uncertain activation.",setup);
+        var activation=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));
+        var only=activation[activation.IndexOf("internal static bool EnableShipmentDraftQuantity",StringComparison.Ordinal)..
+            activation.IndexOf("internal static bool EnableFirstReceipt",StringComparison.Ordinal)];
+        Assert.Contains("SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled",only);
+        Assert.Contains("SqlShipmentDraftQuantityRanges.ReviewedShape",only);
+        Assert.DoesNotContain("Ensure",only);Assert.DoesNotContain("GRANT",only);
+        Assert.DoesNotContain("EnableShipmentDraftQuantity",File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs")));
+        Assert.DoesNotContain("EnableShipmentDraftQuantity",File.ReadAllText(Path.Combine(root.FullName,"tools","runtime-setup","GmcSmeta.RuntimeSetup","RuntimeOfficeProtocolApply.cs")));
         Assert.Contains("FixedCheck.IsEnabled = false;", scoped);
         Assert.Contains("if (_scopedNonce is not null) { await CreateScopedShipmentAsync(); return; }", pane);
         Assert.Contains("if (_scopedNonce is not null) { await DeleteScopedShipmentAsync(); return; }", pane);

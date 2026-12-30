@@ -113,6 +113,23 @@ public sealed class ShipmentOwnedAdditionTests
         Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftQuantityLine(Draft,[line],evidence with{Candidate=A with{IsSub=true}},6m));
         var command=new Shipment.OwnedShipmentDraftQuantity(Nonce,Cursor,7,Draft,line,evidence,6m,Header(),QuantityNative(),operation,session);
         var change=Assert.Single(command.Intent.Changes);
+        Assert.True(Shipment.OwnedShipmentDraftQuantity.HasExactIntentShape(command.Intent));
+        command.Intent.RequireDurableTargets();
+        Assert.Equal(Nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(command.Kind,command));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(command.Kind,Command(Guid.NewGuid(),session)));
+        SqlWriteIntent Malformed(SqlWriteChange c,IEnumerable<SqlWriteExpectation>? expectations=null)=>
+            new(Guid.NewGuid(),session,command.Kind,[c],expectations??command.Intent.Expectations,protocolEpoch:Cursor.ProtocolEpoch);
+        foreach(var malformed in new[]{Malformed(change with{Desired=SqlWriteValue.From(0d)}),
+            Malformed(change with{Desired=SqlWriteValue.From(6.1234567d)}),
+            Malformed(change with{Target=new(SqlWriteEntity.Shipment,Draft.Id,"line_qty_017")}),
+            Malformed(change with{Expected=SqlWriteValue.From(2L)}),
+            Malformed(change,command.Intent.Expectations.Skip(1))})
+        {
+            Assert.False(Shipment.OwnedShipmentDraftQuantity.HasExactIntentShape(malformed));
+            Assert.Throws<SqlWriteDependencyException>(malformed.RequireDurableTargets);
+        }
+        var unrelatedIntent=Malformed(change);
+        Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.Prepare(unrelatedIntent,command));
         Assert.Equal("line_qty_17",change.Target.Field);
         Assert.Equal(2.5d,change.Expected.Value);Assert.Equal(6d,change.Desired.Value);
         var scope=command.PrepareScope(command.Intent).Requests;

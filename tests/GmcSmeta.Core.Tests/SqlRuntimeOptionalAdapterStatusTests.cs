@@ -9,9 +9,9 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [Fact]
     public void PreflightReportsOptionalKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create", "fixture32_supplier_directory_create", "fixture32_person_create", "fixture32_car_create", "fixture32_procurement_first_receipt", "runtime_letter_draft_file_append", "fixture32_person_reorder", "fixture32_car_reorder",  "fixture32_person_delete", "fixture32_procurement_third_receipt" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create", "fixture32_supplier_directory_create", "fixture32_person_create", "fixture32_car_create", "fixture32_procurement_first_receipt", "runtime_letter_draft_file_append", "fixture32_person_reorder", "fixture32_car_reorder",  "fixture32_person_delete", "fixture32_procurement_third_receipt", "fixture32_shipment_draft_qty" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, true },
+        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, true, false },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
@@ -55,6 +55,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_car_create", "@manifestCarCreateKind")]
     [InlineData("fixture32_person_delete", "@manifestPersonDeleteKind")]
     [InlineData("fixture32_procurement_third_receipt", "@manifestThirdReceiptKind")]
+    [InlineData("fixture32_shipment_draft_qty", "@manifestShipmentDraftQuantityKind")]
     [InlineData("fixture32_company_delete", "@manifestCompanyDeleteKind")]
     [InlineData("fixture32_company_metadata", "@manifestCompanyMetadataKind")]
     [InlineData("fixture32_kp_copy", "@manifestKpCopyKind")]
@@ -82,6 +83,13 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
             Assert.Contains(" + CASE WHEN "+ExactRuntimeFlag(predicate,"@manifestFirstReceiptKind")+
                 " AND "+ExactRuntimeFlag(predicate,"@manifestNextReceiptKind")+
                 " AND "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
+            Assert.DoesNotContain(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
+        }
+        else if(kind=="fixture32_shipment_draft_qty")
+        {
+            Assert.Contains(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" AND "+ExactRuntimeFlag(predicate,"@manifestShipmentAddRowsKind")+
+                " AND "+ExactRuntimeFlag(predicate,"@manifestShipmentRemoveRowsKind")+" AND "+ExactRuntimeFlag(predicate,"@manifestShipmentHeaderKind")+
+                " AND "+ExactRuntimeFlag(predicate,"@manifestShipmentDeleteKind")+" THEN 1 ELSE 0 END",predicate);
             Assert.DoesNotContain(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
         }
         else Assert.Contains(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
@@ -154,6 +162,31 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(row=>row.Kind==SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
         var result=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,true,generated,nextReceiptShape:shape);
         Assert.Equal(status,result.Status);Assert.Equal(reason,result.Reason);
+    }
+
+    [Theory]
+    [InlineData(true,0,true,false,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(true,2,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(false,1,true,true,"INCOMPATIBLE","DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED")]
+    [InlineData(true,1,false,true,"INCOMPATIBLE","TYPED_ADAPTER_NOT_REGISTERED")]
+    [InlineData(true,1,true,false,"INCOMPATIBLE","SHIPMENT_DRAFT_QUANTITY_NATIVE_RANGES_NOT_VERIFIED")]
+    [InlineData(true,1,true,true,"READY","METADATA_ONLY")]
+    public void DraftQuantityRequiresExactOptionalAdmissionAndNativeSignedOffRanges(bool installation,int state,
+        bool registered,bool shape,string status,string reason)
+    {
+        var kind=SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind;
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(row=>row.Kind==kind);
+        Assert.False(capability.RequiresGeneratedIdentity);
+        Assert.False(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        var result=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,registered,false,shipmentShape:shape);
+        Assert.Equal(status,result.Status);Assert.Equal(reason,result.Reason);
+        using var recovery=new SqlCommand();
+        SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(recovery,kind);
+        Assert.Equal(kind,recovery.Parameters["@catalogFenceKind"].Value);
+        Assert.Equal(kind,recovery.Parameters["@manifestShipmentDraftQuantityKind"].Value);
+        Assert.DoesNotContain(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate,recovery.CommandText);
     }
 
     [Theory]
@@ -272,7 +305,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind,capability.Kind);
         Assert.True(capability.RequiresGeneratedIdentity);
         Assert.DoesNotContain(capability,SqlRuntimeOptionalAdapterStatus.Kinds);
-        Assert.Equal(25,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
+        Assert.Equal(26,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind));
         Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(capability.Kind));
         var entry=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,registered,generated,
