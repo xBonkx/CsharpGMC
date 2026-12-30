@@ -25,7 +25,8 @@ DESCRIPTIONS = {
     "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
     "context_pack": "Read an exact project task ID with selected current repository rules and existing semantic route evidence.",
     "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
-    "query_batch": "Run up to six read-only Forge queries on one validated graph, with actual preflight and postflight freshness checks.",
+    "audit_docs": "Audit committed active documentation for exact broken paths and duplicate IDs; bounded evidence, no index rebuild or file edits.",
+    "query_batch": "Run up to six read-only Forge graph queries on one validated graph, with actual preflight and postflight freshness checks.",
     "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
 }
 LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
@@ -39,7 +40,7 @@ TASK_LIMIT = {"type": "integer", "minimum": 1, "maximum": 30, "default": 20}
 MAX_BATCH_ITEMS = 6
 MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
-BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in ("query_batch", "lab_evidence"))
+BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in ("query_batch", "lab_evidence", "audit_docs"))
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
 
 
@@ -50,6 +51,8 @@ def tool_spec(name):
         props, req = {"query": QUERY, "limit": LIMIT}, ["query"]
         if name == "xaml_routes":
             props["depth"] = {"type": "integer", "minimum": 1, "maximum": 3, "default": 3}
+    elif name == "audit_docs":
+        props, req = {"limit": LIMIT}, []
     elif name == "query_batch":
         props, req = {"queries": {"type": "array", "minItems": 1, "maxItems": MAX_BATCH_ITEMS,
             "items": {"type": "object", "properties": {
@@ -74,7 +77,7 @@ def tool_spec(name):
 def tools(store=None):
     return [tool_spec(n) for n in DESCRIPTIONS
             if (n != "lab_evidence" or (store is not None and store.lab_evidence_root is not None))
-            and (n not in ("xaml_routes", "task_context", "context_pack", "find_mechanism") or route_bridge.available(n))]
+            and (n not in ("xaml_routes", "task_context", "context_pack", "find_mechanism", "audit_docs") or route_bridge.available(n))]
 
 
 def _evidence_module():
@@ -205,6 +208,15 @@ def execute(store, name, args, check=lambda: None):
     store.verify_workspace(args["workspace"])
     if name == "query_batch":
         return _query_batch(store, args, check)
+    if name == "audit_docs":
+        # Committed documentation has its own pinned Git snapshot; no semantic graph is used.
+        check()
+        result = route_bridge.invoke_doc_audit(store.repo, args.get("limit", 20))
+        check()
+        result = dict(result, workspace=str(store.repo))
+        if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:
+            raise ValueError("Result exceeds the local context budget; lower the limit.")
+        return result
     return _single_query(store, name, args, check)
 
 

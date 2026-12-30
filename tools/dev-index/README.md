@@ -62,6 +62,8 @@ python -B tools/gmc-forge/gmc.py audit --docs --repo $repo
 python -B tools/gmc-forge/gmc.py perf --trace <exact-live-input.csv> --expected-sha <source-commit>
 ```
 
+В MCP `audit_docs` с `workspace` и необязательным `limit` (1–50) вызывает тот же аудит Git HEAD без чтения/перестроения индекса. Возвращает SHA документации, точные проблемы и незаконченные проверки; рабочие правки не проверяет. Отдельный вызов, не `query_batch`.
+
 `affected` — консервативные кандидаты, не разрешение пропускать тесты. `check-main` читает только существующий безопасный CI точного remote SHA, никогда не запускает сборку/релиз. `audit --docs` проверяет ограниченный перечень текущих документов по Git HEAD, не удаляет файлы. `perf --trace` не запускает приложение; peer/paint/SQL count без доказуемой корреляции остаются UNKNOWN.
 
 Дополнительные проверки:

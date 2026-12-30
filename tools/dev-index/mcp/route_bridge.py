@@ -7,11 +7,14 @@ INSTALLED = Path(__file__).resolve().parents[1]
 ROUTES = INSTALLED / "routes" / "routes.py"
 CONTEXT = INSTALLED / "routes" / "context_pack.py"
 MECHANISMS = INSTALLED.parent / "gmc-forge" / "mechanisms" / "registry.py"
+DOC_AUDIT = INSTALLED.parent / "gmc-forge" / "doc_audit" / "audit.py"
 
 
 def available(tool="xaml_routes"):
     if tool == "find_mechanism":
         return MECHANISMS.is_file()
+    if tool == "audit_docs":
+        return DOC_AUDIT.is_file()
     return ROUTES.is_file() and (tool != "context_pack" or CONTEXT.is_file())
 
 
@@ -45,3 +48,9 @@ def invoke_mechanism(store, args, check):
     if not available("find_mechanism"):
         raise ValueError("The optional local mechanism registry is not installed.")
     return _load("_gmc_forge_mechanisms", MECHANISMS).find_mechanism(store, **args, check=check)
+
+
+def invoke_doc_audit(repo, limit):
+    if not available("audit_docs"):
+        raise ValueError("The optional local documentation audit is not installed.")
+    return _load("_gmc_forge_doc_audit", DOC_AUDIT).audit(repo, limit)
