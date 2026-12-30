@@ -38,8 +38,8 @@ FIVE_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_FIVE_NATURAL"
 NATURAL_CASES = (TWIN_CASE, TRIPLE_CASE, FIVE_CASE)
 DIAGNOSTIC_CASE = "natural-doc27-diagnostic"
 REVIEWED_CASES = (*NATURAL_CASES, DIAGNOSTIC_CASE)
-DIAGNOSTIC_DB = "GmcSmetaPilot_Test_Dot_ForgePerf2500_20261231F"
-DIAGNOSTIC_GUID = "3244988f-c542-44d5-9683-25e8d850d181"
+DIAGNOSTIC_DB = "GmcSmetaPilot_Test_Dot_ForgeDoc27Diagnostic_20261231G"
+DIAGNOSTIC_GUID = "d5ecd5da-b995-4262-8e0b-d9b494dcde5c"
 DIAGNOSTIC_SELECTOR = "GMC_INPUT_PHYSICAL_MIXED"
 DIAGNOSTIC_SEED_FLAG = "GMC_INPUT_PHYSICAL_CHAOS_SEED"
 DIAGNOSTIC_SEED = 27001
@@ -47,18 +47,19 @@ DIAGNOSTIC_MODE = "--runtime-input-burst-check"
 DIAGNOSTIC_SCOPE = {"mode": DIAGNOSTIC_MODE, "physicalMixed": True, "strict2500": False,
                     "chaosSeed": DIAGNOSTIC_SEED, "tabs": ["Estimate","Materials","Summary"],
                     "numericQuota": 30, "textQuota": 6, "conditionalNotes": True}
+# G is a separately reviewed disposable diagnostic fixture; F remains consumed.
 DIAGNOSTIC_REVIEWED = {
-    "deployment": "973a72cedcc94ea496b68f70da7b7d11",
-    "epoch": "d6d88896-5433-4c11-b1f0-252bba559d37",
+    "deployment": "3dd3e42521484c63afc44fbb21e61170",
+    "epoch": "8ae2d522-3ea0-40e4-bf77-5fca65f82aef",
     "evidence": {
-        "approvedTarget": ("approved-target.json", "e73bd4f05b54eb528525eff0fce3b51bf4efacf2f00dee56f59b5de4d500e655"),
-        "restore": ("restore-proof.json", "2a213f64d3562c4b4e00c1951f82c4d263e924c7d0ee1153a94d49ae08db1e64"),
-        "nativeJ0": ("native-perf-doc27-installed-j0-proof.log", "e41ea51ae4bbd8e7c8b0cb707bf8e382e3cfa41c5f3573854367cbf8238e02e5"),
-        "officialStatus": ("runtime-evidence/installation-status.json", "ef02f8499df0d50f692391e383513edcf9448cbcd10852b6fd0e568984787b5e"),
-        "naturalBinding": ("natural-doc27-j0-binding.json", "8eaccc255b3a918ac108d0eebcdcb07a1e1a81d6dab835780368da5933329f9d"),
-        "baseline": ("native-perf-doc27-hash-baseline.json", "2aefa303767a53ade27a43ae7ebe588501f5a33c95f50496b79d474debd5fec7"),
+        "approvedTarget": ("approved-target.json", "d9240d6867a0a9f5f6157a5e84583e72da84b1111dd5c17a72f7f366bb63b060"),
+        "restore": ("restore-proof.json", "a86c797c5b22da0844ea80b0fc84f694a96bbf8ff0a1d17ac2f6adb1e863618b"),
+        "nativeJ0": ("native-perf-doc27-installed-j0-proof.log", "5d6faf1e8662e86ee39af68916c7a39735171bf9694e5b438d81f62cd1c0a279"),
+        "officialStatus": ("runtime-evidence/installation-status.json", "7a75612b8f440018349acf0872898c7ff865534979a1fea4f2407631e6e45e7e"),
+        "naturalBinding": ("natural-doc27-j0-binding.json", "73e1c87aee679f40c711211df5134e273729a9c7624f3b56298a3f4cb8ea1f08"),
+        "baseline": ("native-perf-doc27-hash-baseline.json", "8679fd2319e6e873de2d585e9d66c4b6e5bc1182084a0c9c2f94c883a742730f"),
     },
-    "proof": ("native-perf-doc27-installed-j0-proof.sql", "7e37f6f3bc8fa6f55c9c3817f4b07dfea7cfe2e155530090b1630bda25ba4b7c"),
+    "proof": ("native-perf-doc27-installed-j0-proof.sql", "b320ffd18fa8f3272b765da3a401f2c1a446912fa2d003ff40c95c7c9fa3a4dc"),
     "bindingStatus": "INSTALLED_NATURAL_DOC27_DIAGNOSTIC_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED",
     "nativeMarker": "FORGE_NATURAL_DOC27_DIAGNOSTIC_INSTALLED_J0_PASS|2323|154|39|0|1|1",
 }
@@ -469,7 +470,9 @@ def _diagnostic_source_pin(repo: Path, runner_hash: str, physical_hash: str, cha
         (DIAGNOSTIC_RUNNER, runner_hash, (
             r'^\s*_=RuntimePhysicalInputChecks\.ReadChaosSeed\(\); // refuse conflicting selectors before SQL\s*$',
             r'^\s*var deployment=Env\("GMC_COST_DEPLOYMENT"\); var epoch=Guid\.Parse\(Env\("GMC_COST_EPOCH"\)\); var document=int\.Parse\(Env\("GMC_COST_DOCUMENT"\)\);\s*$',
-            r'^\s*if\(physicalMixed\)return RuntimePhysicalInputChecks\.Run\(page,cs,lease\.Nonce,document\);\s*$',
+            r'^\s*if\(physicalMixed\)[ \t]*\r?\n[ \t]*\{[ \t]*\r?\n'
+            r'[ \t]*if\(Environment\.GetEnvironmentVariable\(RuntimePhysicalInputChecks\.ChaosSeedFlag\) is not null\)chaosShutdownPage=page;[ \t]*\r?\n'
+            r'[ \t]*return RuntimePhysicalInputChecks\.Run\(page,cs,lease\.Nonce,document\);[ \t]*\r?\n[ \t]*\}[ \t]*\r?$',
         )),
         (PHYSICAL_RUNNER, physical_hash, (
             r'^\s*var chaos=ReadChaosSeed\(\);\s*$',
@@ -576,9 +579,18 @@ DIAGNOSTIC_BASELINE_COUNTS = {"PositionRows":2323,"PositionFields":55752,"Positi
     "FormulaShapes":2323,"FormulaKeys":0,"ProcurementRows":847,"ProcurementFields":14399,
     "ProcurementColumns":17,"CatalogRows":5079,"PriceHistoryRows":10074,"JournalRows":0}
 DIAGNOSTIC_BASELINE_SQL = ("native-perf-doc27-hash-baseline.sql",
-                           "59fe75d6e676512b8bfaffa3e649d53916254859ed5d2a571f56d02de4e82262")
+                           "b2148c3c9d6c27ea827a0cb43b1143a288726ee2ae45942d6b57b2a626570a39")
 DIAGNOSTIC_BASELINE_LOG = ("native-perf-doc27-hash-baseline.log",
                            "996471f1d50a45d58bddc04534291d29ba41c9fac3e754d01e0656d069162abd")
+
+
+DIAGNOSTIC_PRIOR_F = {
+    "DatabaseGuid": CONSUMED_F[1], "Status": "INCOMPLETE_DIAGNOSTIC_FAILED_NOT_ACCEPTED",
+    "JournalRows": 41, "Accepted": False, "ReplayAllowed": False,
+    "TerminalResultSha256": "8E0BD95D3360BA6DE924D460A6ED9FB9B59622208D3B5CB9941A8848B59E44C3",
+    "AppExitCode": None, "WrapperExitCode": 2, "AuditRows": 41,
+    "ReceiptMembershipAndDigestExact": True,
+}
 
 
 def _diagnostic_binding_fields(root: Path, bound: dict, refs: dict) -> None:
@@ -591,6 +603,9 @@ def _diagnostic_binding_fields(root: Path, bound: dict, refs: dict) -> None:
              {"DatabaseGuid": old[1], "Status": "CONSUMED_FAILED_J1_NOT_ACCEPTED", "JournalRows": 1,
               "Accepted": False, "ReplayAllowed": False} for old in (CONSUMED_D, CONSUMED_E)],
          "DOC27_PRIOR_FAILURES_REQUIRED")
+    need(bound.get("PreviousIndependentFConsumed") is True and
+         bound.get("PriorDoc27Failure") == DIAGNOSTIC_PRIOR_F,
+         "DOC27_PRIOR_F_FAILURE_REQUIRED")
     name = refs["baseline"]["file"]
     need(name == "native-perf-doc27-hash-baseline.json" and bound.get("BaselineFile") == name and
          sha(bound.get("BaselineSha256"),SHA256,"DOC27_BASELINE_SHA_REQUIRED") == refs["baseline"]["sha256"].lower(),

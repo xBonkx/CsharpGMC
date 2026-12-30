@@ -774,7 +774,8 @@ class NaturalDoc27DiagnosticPlanTests(unittest.TestCase):
             "IndependentProofFile":proof.name,"IndependentProofSha256":digest(proof),
             "Scope":dict(lab.DIAGNOSTIC_SCOPE),"Owner":dict(lab.DIAGNOSTIC_OWNER),
             "NativeEligibility":dict(lab.DIAGNOSTIC_ELIGIBILITY),"Natural2500Feasibility":dict(lab.DIAGNOSTIC_FEASIBILITY),
-            **{f"PreviousIndependent{x}Consumed":True for x in "ABCDE"},
+            **{f"PreviousIndependent{x}Consumed":True for x in "ABCDEF"},
+            "PriorDoc27Failure":dict(lab.DIAGNOSTIC_PRIOR_F),
             "PriorFiveFailures":[{"DatabaseGuid":old[1],"Status":"CONSUMED_FAILED_J1_NOT_ACCEPTED","JournalRows":1,
                                   "Accepted":False,"ReplayAllowed":False} for old in (lab.CONSUMED_D,lab.CONSUMED_E)],
             "BaselineFile":self.baseline.name,"BaselineSha256":digest(self.baseline),"BaselineLogSha256":digest(base_log)}
@@ -794,7 +795,9 @@ class NaturalDoc27DiagnosticPlanTests(unittest.TestCase):
         chaos = self.repo / lab.CHAOS_RUNNER
         runner.write_text('_=RuntimePhysicalInputChecks.ReadChaosSeed(); // refuse conflicting selectors before SQL\n'
             'var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));\n'
-            'if(physicalMixed)return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);\n',encoding="utf-8")
+            'if(physicalMixed)\n{\n'
+            'if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.ChaosSeedFlag) is not null)chaosShutdownPage=page;\n'
+            'return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);\n}\n',encoding="utf-8")
         physical.write_text('var chaos=ReadChaosSeed();\nbool strict=StrictBurst;\n'
             'bool mixed=strict||Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";\n'
             'ClaimChaos(document,runSeed);\n'
@@ -941,12 +944,44 @@ class NaturalDoc27DiagnosticPlanTests(unittest.TestCase):
         self.data["evidence"]["naturalBinding"]["sha256"] = digest(self.binding)
         self.blocked("DOC27_EXACT_DIAGNOSTIC_SCOPE_REQUIRED")
 
+    def test_prior_f_consumption_and_failure_refused_even_beyond_binding_hash(self):
+        for key, changed in (("PreviousIndependentFConsumed", False),
+                             ("PriorDoc27Failure", {**lab.DIAGNOSTIC_PRIOR_F, "Accepted": True}),
+                             ("PriorDoc27Failure", {**lab.DIAGNOSTIC_PRIOR_F, "ReplayAllowed": True}),
+                             ("PriorDoc27Failure", {**lab.DIAGNOSTIC_PRIOR_F, "JournalRows": 0})):
+            with self.subTest(key=key, changed=changed):
+                original = self.bound[key]
+                self.bound[key] = changed
+                self.binding.write_text(json.dumps(self.bound),encoding="utf-8")
+                self.pins["evidence"]["naturalBinding"] = (self.binding.name,digest(self.binding))
+                self.data["evidence"]["naturalBinding"]["sha256"] = digest(self.binding)
+                self.blocked("DOC27_PRIOR_F_FAILURE_REQUIRED")
+                self.bound[key] = original
+
     def test_original_chaos_marker_already_consumed(self):
         d = self.marker_root / "GmcSmeta-physical-chaos-consumed"
         d.mkdir()
         marker = d / f"{uuid.UUID(self.guid).hex}-{uuid.UUID(self.epoch).hex}-27.consumed"
         marker.write_text("27001",encoding="utf-8")
         self.blocked("DOC27_NATIVE_CHAOS_CLAIM_EXISTS")
+
+    def test_obsolete_or_changed_physical_mixed_route_and_claim_are_refused(self):
+        runner = self.repo / lab.DIAGNOSTIC_RUNNER
+        physical = self.repo / lab.PHYSICAL_RUNNER
+        chaos = self.repo / lab.CHAOS_RUNNER
+        for path, before, after in (
+                (runner, "if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.ChaosSeedFlag) is not null)chaosShutdownPage=page;", ""),
+                (runner, "return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);", "return RuntimeOtherChecks.Run(page,cs,lease.Nonce,document);"),
+                (chaos, "FileMode.CreateNew", "FileMode.Create")):
+            with self.subTest(path=path.name, replacement=after):
+                source = path.read_bytes()
+                self.assertIn(before.encode(),source)
+                path.write_bytes(source.replace(before.encode(),after.encode(),1))
+                try:
+                    with self.assertRaisesRegex(lab.Blocked,"FRESH_REVIEWED_DOC27_SOURCE_PIN_REQUIRED"):
+                        lab._diagnostic_source_pin(self.repo,digest(runner),digest(physical),digest(chaos))
+                finally:
+                    path.write_bytes(source)
 
     def test_missing_chaos_source_hash_refused(self):
         del self.data["build"]["chaosRunnerSha256"]
