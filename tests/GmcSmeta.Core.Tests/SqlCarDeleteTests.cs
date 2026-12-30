@@ -52,7 +52,7 @@ public sealed class SqlCarDeleteTests
         Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.ExecutePrepared("never open SQL",forgedNonce));
         var personBasis=Basis() with {PersonDeletion=new(new Dictionary<long,DateTime>{{1,Created}},History(2))};
         var person=new SqlPersonDeleteCommand(nonce,personBasis,1,Guid.NewGuid(),session);
-        Assert.False(SqlDirectoryDeleteCommand.OwnsIntent(person,intent,nonce));Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.Prepare(intent,person));
+        Assert.False(SqlDirectoryDeleteCommand.OwnsIntent(person,intent,nonce));Assert.Equal("adapter",Assert.Throws<ArgumentException>(()=>SqlWriteExecutor.Prepare(intent,person)).ParamName);
         Assert.Throws<SqlWriteDependencyException>(()=>new SqlWriteIntent(Guid.NewGuid(),session,cmd.Kind,[c with {Desired=SqlWriteValue.From(false)}],protocolEpoch:floor.ProtocolEpoch).RequireDurableTargets());
         Assert.Throws<SqlWriteDependencyException>(()=>new SqlWriteIntent(Guid.NewGuid(),session,cmd.Kind,[c with {Target=new(SqlWriteEntity.Person,1,SqlCarDeleteCommand.DeleteField)}],protocolEpoch:floor.ProtocolEpoch).RequireDurableTargets());
         using var entry=new SqlCommand();SqlWriteProtocolAdmission.AppendEnter(entry,intent,schema32FixtureNonce:nonce);
