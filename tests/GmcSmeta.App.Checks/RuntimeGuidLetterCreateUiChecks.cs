@@ -15,18 +15,18 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// A single positive MAIN and one signed MAIN in the exact disposable V1.
+// A single positive MAIN and one signed MAIN in the exact disposable V2.
 // No synthesized DOP, legacy save, direct business DML, file/PDF or mail.
 // No replay on timeout or possible COMMIT: the separate fixture is consumed.
 internal static class RuntimeGuidLetterCreateUiChecks
 {
-    internal const string Database="GmcSmetaPilot_Test_Dot_LetterCreate_20261230V1";
-    internal const string Deployment="4caa82e3ef2046c6a1345749ea7940cd";
-    internal static readonly Guid DatabaseId=Guid.Parse("7e07a18a-b36c-46ce-be69-6e75618814ee");
-    internal static readonly Guid Epoch=Guid.Parse("e1d99a80-f829-4257-b77d-21c41314da0b");
+    internal const string Database="GmcSmetaPilot_Test_Dot_LetterCreate_20261230V2";
+    internal const string Deployment="3e7beea5219e4777b03424cb31339804";
+    internal static readonly Guid DatabaseId=Guid.Parse("a2ab5cc4-ed55-486c-b7bf-0d32bad2eef5");
+    internal static readonly Guid Epoch=Guid.Parse("cf686dd7-cc0e-4e2d-9389-ec2be6d98906");
     private const int Owner=10014,Document=20046,SignedOwner=6,SignedDocument=31;
-    private const string Profile=@"D:\GMC-S01-Dot-Cache-20261226\letter-create-fixture-3012-v1\isolated-wpf-profile";
-    private const string Subject="S-01 QA FirstDraft V1";
+    private const string Profile=@"D:\GMC-S01-Dot-Cache-20261226\letter-create-fixture-3012-v2\isolated-wpf-profile";
+    private const string Subject="S-01 QA FirstDraft V2";
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("LETTER_CREATE_UI: "+why);}
     private static string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
@@ -230,7 +230,7 @@ internal static class RuntimeGuidLetterCreateUiChecks
                 {phase=6;list.Close();}
             },"Cancel then create");
             Need(phase==6&&first is not null&&original is not null&&created!=Guid.Empty,"creation modal never completed");
-            phase=0;
+            phase=0;bool closed=false;var closeWait=new System.Diagnostics.Stopwatch();
             OpenModal(shell,LetterMenu(Owner,Document),list=>
             {
                 var grid=RuntimeArchivedAttachmentMenuChecks.Descendants<DataGrid>(list).Single();
@@ -256,11 +256,28 @@ internal static class RuntimeGuidLetterCreateUiChecks
                         Hash(next.Raw),first.Key.Revision,first.HistoryDigest,first.Created,first.Updated);
                     _=Receipt(second,intent,next.History[1].Id);NativeCreatedExact(cs,next);
                     Need(n.Journal.Single(j=>j.Operation==original.Operation).Receipt.SequenceEqual(original.Receipt),"original create receipt changed");
-                    phase=3;Click(Named<Button>(editor,"CloseButton"));
+                    // Basis/J2 can be published before the async handler's finally
+                    // re-enables buttons. Keep the receipt/native assertions above,
+                    // then wait for the real editor to become closable.
+                    phase=3;closeWait.Restart();
+                    Console.WriteLine("LETTER_CREATE_UI exact_J2_confirmed; waiting for settled editor");
                 }
-                else if(phase==3&&editor is null&&Button(list,"Новое письмо").IsEnabled){phase=4;list.Close();}
+                else if(phase==3)
+                {
+                    Need(editor is not null && closeWait.Elapsed<TimeSpan.FromSeconds(10),
+                        "confirmed rev2 but editor did not settle to enabled CloseButton");
+                    var close=Named<Button>(editor!,"CloseButton");
+                    if(!close.IsEnabled||!close.IsVisible||M(editor,"_busy") is not false)return;
+                    editor!.Closed+=(_,_)=>closed=true;
+                    phase=4;Click(close);
+                }
+                else if(phase==4&&editor is null&&closed&&Button(list,"Новое письмо").IsEnabled)
+                {
+                    Console.WriteLine($"LETTER_CREATE_UI actual_editor_closed=true settle_ms={closeWait.ElapsedMilliseconds}");
+                    phase=5;list.Close();
+                }
             },"reopen and normal edit");
-            Need(phase==4,"reopened edit did not complete");
+            Need(phase==5&&closed,"reopened edit did not complete/close through actual control");
             NativeExact(cs,created,2);
             Console.WriteLine("LETTER_CREATE_UI_RESULT signed_refusal=true cancel_J0=true create_J1=true history_rev1=true reopen_edit_J2=true prior_rows_exact=true no_release_send=true");
             return 0;
