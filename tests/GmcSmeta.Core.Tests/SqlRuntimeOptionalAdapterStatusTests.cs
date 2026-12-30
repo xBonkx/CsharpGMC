@@ -243,7 +243,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind,capability.Kind);
         Assert.True(capability.RequiresGeneratedIdentity);
         Assert.DoesNotContain(capability,SqlRuntimeOptionalAdapterStatus.Kinds);
-        Assert.Equal(22,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
+        Assert.Equal(23,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind));
         Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(capability.Kind));
         var entry=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,registered,generated,
