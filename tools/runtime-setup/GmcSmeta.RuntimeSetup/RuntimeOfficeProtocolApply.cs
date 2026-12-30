@@ -23,8 +23,8 @@ internal static class RuntimeOfficeProtocolApply
     private sealed record Proof(Guid Family,Guid BackupSet,string BackupSha,IReadOnlyList<MigrationFingerprint.Table> Tables,
         Dictionary<string,MigrationFingerprint.Digest> Originals);
     // Exact 11 former user-facing optional capabilities rehearsed on the
-    // restored schema32 copy. Shipment draft add/remove remain separately
-    // deferred. No blanket registry insertion or unchecked native shape.
+    // restored schema32 copy. Their required metadata remains unchanged;
+    // additional independently accepted capabilities are reviewed separately.
     private static readonly string[] ReviewedOldKinds=[
         SqlKpCopyCommand.FixtureKind,SqlServerRateTransfer.OwnedCommand.FixtureKind,SqlAreaBySystemCommand.FixtureKind,
         SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind,SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind,
@@ -77,6 +77,109 @@ internal static class RuntimeOfficeProtocolApply
         _=SqlRuntimeObjectCreateUpgrade.EnableKpTrash(conn,tx,target,deployment,epoch,SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind);
         RequireReviewedOldKinds(conn,tx);
         return copyUndoSchema;
+    }
+
+    // A2061 list issue, A2039 first independent receipt, A2060 selected-only
+    // draft composition. This is the explicit approved office cutover only:
+    // neither the default runtime installer nor the ordinary launcher adds them.
+    private static readonly string[] ReviewedAvailabilityKinds=[
+        SqlAccessListIssueCommand.FixtureKind,SqlServerProcurement.OwnedFirstReceipt.FixtureKind,
+        SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind,SqlServerShipments.OwnedShipmentAddRows.FixtureKind];
+    private sealed record AvailabilityDecision(string Kind,bool Enabled,string Reason);
+
+    // Keep an exact, small set of expected preflight refusals. An unexpected
+    // exception, timeout, lost connection or uncommittable transaction must
+    // leave the normal outer rollback/unknown-outcome handling in charge.
+    private static string? ReviewedAvailabilityRefusal(Exception error)
+    {
+        if(error.GetType()==typeof(InvalidOperationException))
+            return error.Message switch
+            {
+                "Не подтверждена нативная структура для этой операции; манифест не изменён."=>"NATIVE_SHAPE_NOT_VERIFIED",
+                "Exact native seek ranges not confirmed."=>"NATIVE_RANGES_NOT_VERIFIED",
+                _=>null
+            };
+        if(error is SqlException {Number:51006} &&
+            error.Message is "Cannot prepare the exact first receipt position index" or "Cannot prepare the exact catalog range index")
+            return "NATIVE_RANGE_NOT_PREPARABLE";
+        return null;
+    }
+
+    private static SqlRuntimeOptionalAdapterStatus.Capability[] ReviewedAvailabilityCapabilities() =>
+        ReviewedAvailabilityKinds.Select(kind=>SqlRuntimeOptionalAdapterStatus.Kinds.Single(c=>c.Kind==kind)).ToArray();
+
+    private static void RequireReviewedAvailability(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,IReadOnlyList<AvailabilityDecision> decisions)
+    {
+        Need(decisions.Select(d=>d.Kind).SequenceEqual(ReviewedAvailabilityKinds),
+            "Exact reviewed additional capability set changed.");
+        var status=SqlRuntimeOptionalAdapterStatus.Inspect(conn,tx,target,deployment,epoch,ReviewedAvailabilityCapabilities());
+        foreach(var decision in decisions)
+        {
+            var entry=status.Single(r=>r.Kind==decision.Kind);
+            Need(entry.TypedAdapterRegistered &&
+                (decision.Enabled ? entry is {Status:"READY",Reason:"METADATA_ONLY"}
+                    : entry is {Status:"MISSING",Reason:"ADAPTER_ROW_MISSING"}),
+                "Office optional capability metadata differs from its isolated preflight result: "+decision.Kind);
+        }
+    }
+
+    private static AvailabilityDecision[] PrepareReviewedAvailability(SqlConnection conn,SqlTransaction tx,
+        SqlRuntimeInstallTarget target,string deployment,Guid epoch)
+    {
+        var capabilities=ReviewedAvailabilityCapabilities();
+        var original=SqlRuntimeOptionalAdapterStatus.Inspect(conn,tx,target,deployment,epoch,capabilities);
+        Need(original.All(e=>e.TypedAdapterRegistered && e is {Status:"MISSING",Reason:"ADAPTER_ROW_MISSING"}),
+            "Unexpected initial metadata for additional reviewed office capabilities.");
+        var decisions=new List<AvailabilityDecision>(capabilities.Length);
+        foreach(var capability in capabilities)
+        {
+            var kind=capability.Kind;
+            // Do not admit add if the existing required remove route was
+            // refused. No independent add-only row can be stranded.
+            if(kind==SqlServerShipments.OwnedShipmentAddRows.FixtureKind &&
+                !decisions.Single(d=>d.Kind==SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind).Enabled)
+            {
+                decisions.Add(new(kind,false,"DRAFT_REMOVAL_NOT_ADMITTED"));
+                continue;
+            }
+
+            // Existing office range preparation also prepares the exact
+            // access_lists owner key shared with list issue. Its existing
+            // opt-in still proves its own native columns, FK, key and slot.
+            var savepoint="s01_office_optional_"+decisions.Count;
+            tx.Save(savepoint);
+            try
+            {
+                var added=kind switch
+                {
+                    SqlAccessListIssueCommand.FixtureKind=>SqlRuntimeObjectCreateUpgrade.EnableAccessListIssue(conn,tx,target,deployment,epoch),
+                    SqlServerProcurement.OwnedFirstReceipt.FixtureKind=>SqlRuntimeObjectCreateUpgrade.EnableFirstReceipt(conn,tx,target,deployment,epoch),
+                    SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind=>SqlRuntimeObjectCreateUpgrade.EnableShipmentDraftRemoval(conn,tx,target,deployment,epoch),
+                    SqlServerShipments.OwnedShipmentAddRows.FixtureKind=>SqlRuntimeObjectCreateUpgrade.EnableShipmentDraftAddition(conn,tx,target,deployment,epoch),
+                    _=>throw new InvalidOperationException("Unknown reviewed availability capability.")
+                };
+                Need(added,"Reviewed availability activation did not insert its one expected row.");
+                decisions.Add(new(kind,true,"METADATA_ONLY"));
+            }
+            catch(Exception error) when(ReviewedAvailabilityRefusal(error) is not null)
+            {
+                // Both prepared indexes and any adapter row must roll back
+                // together. Savepoint rollback is legal only for a known
+                // committable SQL transaction. No recovery by replay.
+                using(var state=new SqlCommand("SELECT CASE WHEN XACT_STATE()=1 AND @@TRANCOUNT=1 THEN 1 ELSE 0 END;",conn,tx))
+                    if(!Equals(state.ExecuteScalar(),1))throw;
+                tx.Rollback(savepoint);
+                var restored=SqlRuntimeOptionalAdapterStatus.Inspect(conn,tx,target,deployment,epoch,[capability]).Single();
+                Need(restored is {Status:"MISSING",Reason:"ADAPTER_ROW_MISSING",TypedAdapterRegistered:true},
+                    "Optional capability rollback or exact office deployment was not verified.");
+                decisions.Add(new(kind,false,ReviewedAvailabilityRefusal(error)!));
+            }
+        }
+        // The same native status reader will repeat these exact proofs after
+        // COMMIT. The outer fingerprint still covers all original values.
+        RequireReviewedAvailability(conn,tx,target,deployment,epoch,decisions);
+        return decisions.ToArray();
     }
 
     private static void Need(bool condition,string message){if(!condition)throw new InvalidOperationException(message);}
@@ -308,9 +411,17 @@ internal static class RuntimeOfficeProtocolApply
         }
         using var log=new FileStream(status,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
         Guid? rollbackBackupSet=null;
-        void Record(string stage,string? backup=null)
-        {var bytes=JsonSerializer.SerializeToUtf8Bytes(new{Stage=stage,AtUtc=DateTime.UtcNow,Backup=backup,RollbackBackupSetGuid=rollbackBackupSet,
-            RollbackBackupPosition=rollbackBackupSet.HasValue?(int?)1:null,c.Deployment,c.Epoch});log.Write(bytes);log.WriteByte(10);log.Flush(flushToDisk:true);}
+        void Record(string stage,string? backup=null,AvailabilityDecision? availability=null)
+        {
+            var bytes=availability is null ?
+                JsonSerializer.SerializeToUtf8Bytes(new{Stage=stage,AtUtc=DateTime.UtcNow,Backup=backup,RollbackBackupSetGuid=rollbackBackupSet,
+                    RollbackBackupPosition=rollbackBackupSet.HasValue?(int?)1:null,c.Deployment,c.Epoch}) :
+                JsonSerializer.SerializeToUtf8Bytes(new{Stage=stage,AtUtc=DateTime.UtcNow,Backup=backup,RollbackBackupSetGuid=rollbackBackupSet,
+                    RollbackBackupPosition=rollbackBackupSet.HasValue?(int?)1:null,c.Deployment,c.Epoch,availability.Kind,
+                    Status=availability.Enabled?"READY_METADATA_ONLY":"NOT_ENABLED",availability.Reason});
+            log.Write(bytes);log.WriteByte(10);log.Flush(flushToDisk:true);
+        }
+        AvailabilityDecision[] availability=[];
         var frozen=false;var installStarted=false;var commitAttempted=false;var committed=false;string? rollbackBackup=null;
         try
         {
@@ -339,6 +450,9 @@ internal static class RuntimeOfficeProtocolApply
                 var copyUndoSchema=PrepareReviewedOldKinds(conn,tx,target,c.Deployment,epoch);
                 Record(copyUndoSchema?"PRECOMMIT_11_REVIEWED_OLD_ADAPTER_ROWS_COPY_UNDO_SCHEMA_VERIFIED":
                     "PRECOMMIT_11_REVIEWED_OLD_ADAPTER_ROWS_COPY_UNDO_SCHEMA_NOT_VERIFIED",rollbackBackup);
+                availability=PrepareReviewedAvailability(conn,tx,target,c.Deployment,epoch);
+                RequireReviewedOldKinds(conn,tx);
+                foreach(var decision in availability)Record("PRECOMMIT_OPTIONAL_CAPABILITY",rollbackBackup,decision);
                 RuntimeOfficeAccessSetup.ProvisionApproved(conn,tx,role);
                 var allowed=SqlRuntimeInstaller.AddedTables.Select(t=>"[dbo].["+t+"]").ToHashSet(StringComparer.Ordinal);
                 MigrationFingerprint.RequireSame(before,MigrationFingerprint.Read(conn,originals,transaction:tx,allowedAddedTables:allowed,canonicalStorage:canonical,canonicalLegacy:legacy),"office original values before COMMIT");
@@ -352,8 +466,10 @@ internal static class RuntimeOfficeProtocolApply
                 Need(SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,c.Deployment,Guid.ParseExact(c.Epoch,"N"),c.ContractVersion)&&
                     RuntimeOfficeAccessSetup.VerifyProvisioned(conn,tx,role),"Post-COMMIT exact office installation or access role not verified.");
                 RequireReviewedOldKinds(conn,tx);
+                RequireReviewedAvailability(conn,tx,target,c.Deployment,Guid.ParseExact(c.Epoch,"N"),availability);
                 tx.Commit();
             }
+            foreach(var decision in availability)Record("COMMITTED_OPTIONAL_CAPABILITY",rollbackBackup,decision);
             Record("COMMITTED_EXACT_PROTOCOL_AND_ROLE_VERIFIED",rollbackBackup);SetAccess(false);frozen=false;
             Record("OFFICE_INSTALLED_MULTIPLE_CLIENT_ACCESS_RESTORED_GUEST_LIVE_PENDING",rollbackBackup);
             Console.WriteLine("OFFICE_INSTALLED_METADATA_AND_ORIGINALS_VERIFIED; old executables must not resume; actual guest/new client acceptance remains pending.");return 0;
