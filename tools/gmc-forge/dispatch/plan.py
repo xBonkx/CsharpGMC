@@ -14,6 +14,7 @@ MCP=HERE.parents[1]/"dev-index"/"mcp"
 sys.path.insert(0,str(MCP))
 sys.dont_write_bytecode=True
 from index_store import IndexStore, git
+from route_bridge import invoke_todo_card
 
 SHA=re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 TASK=re.compile(r"(?:[A-Za-z]+(?:-[A-Za-z]+)*-?[0-9]+|[0-9]+)(?:\.[0-9]+)*\Z")
@@ -199,10 +200,18 @@ def conflict(a,b):
 
 def task_gate(candidate,context):
     row=context.get("task")
+    records=context.get("records")
     if (not isinstance(row,dict) or not isinstance(row.get("id"),str) or row["id"].upper()!=candidate["id"] or
-        not row.get("exactRecords") or not context.get("records") or
+        type(row.get("exactRecords")) is not int or row["exactRecords"]<1 or
+        not isinstance(records,list) or row["exactRecords"]!=len(records) or
         row.get("acceptanceVerified") is not False):
         return "CURRENT_EXACT_TASK_RECORD_UNRESOLVED"
+    # The full set of dependency records must be visible. A compacted/dirty
+    # TODO can be useful for navigation, never for a coordination proposal.
+    if (context.get("truncated") is not False or context.get("dirtyDocs")!=[] or
+        context.get("sourceDocsMissing")!=[] or context.get("workingTreeAudited") is not False or
+        context.get("notes") or not isinstance(context.get("sectionDetails"),list)):
+        return "CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY"
     resolution=str(row.get("resolution","")).casefold()
     if "conflict" in resolution or "truncated" in resolution:
         return "CURRENT_TASK_STATUS_AMBIGUOUS"
@@ -266,12 +275,50 @@ def safe_excerpt(text):
     return text[:280]
 
 
+def read_task_cards(repo,head,candidates):
+    """Use the existing Git-only batched card reader, pinned to coordinator HEAD."""
+    result={}
+    for start in range(0,len(candidates),5):
+        ids=[r["id"] for r in candidates[start:start+5]]
+        batch=invoke_todo_card(repo,None,8,ids)
+        fields=batch.get("sharedFields")
+        cards=batch.get("cards")
+        if (batch.get("repoSha")!=head or batch.get("count")!=len(ids) or
+            not isinstance(fields,list) or not isinstance(cards,list) or len(cards)!=len(ids) or
+            not all(isinstance(k,str) and k in batch for k in fields)):
+            fail("TODO_SNAPSHOT_IDENTITY_MISMATCH")
+        shared={k:batch[k] for k in fields}
+        if shared.get("repoSha")!=head:
+            fail("TODO_SNAPSHOT_IDENTITY_MISMATCH")
+        for id,card in zip(ids,cards):
+            if not isinstance(card,dict) or shared.keys()&card.keys():
+                fail("TODO_SNAPSHOT_IDENTITY_MISMATCH")
+            result[id]=dict(shared,**card)
+    return result
+
+
 def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore):
     if index is None:
         return {},{"mode":"unavailable"}
+    candidates=[c for c in snapshot["candidates"] if c["authorization"]=="confirmed" and not c["dependencies"] and
+                not (c["domain"]=="optimization" and snapshot["optimizationState"]=="external-active") and
+                not any(conflict(c,active) for active in snapshot["claims"])]
+    evidence={}
+    # Gate on one Git snapshot per five IDs before loading the expensive graph.
+    # No semantic route is needed to read the canonical task and declared dependencies.
+    cards=read_task_cards(repo,snapshot["repoSha"],candidates)
+    eligible=[]
+    for candidate in candidates:
+        id=candidate["id"]
+        gate=task_gate(candidate,cards[id])
+        if gate:
+            evidence[id]={"ok":False,"reason":gate}
+        else:
+            eligible.append(candidate)
+    if not eligible:
+        return evidence,{"mode":"not-needed-task-gate"}
     store=store_factory(repo,index,verify_cache=verify_cache)
     store.verify_workspace(str(repo))
-    evidence={}
     # Reuse the installed verified store and its actual preflight/postflight, not
     # a duplicate graph, forged proof, or a stale cached context card.
     with store.batch_snapshot():
@@ -283,18 +330,9 @@ def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore
             fail("INDEX_IDENTITY_MISMATCH")
         if verify_cache and provenance.get("indexedAtSha")!=original:
             fail("INDEX_IDENTITY_MISMATCH")
-        for candidate in snapshot["candidates"]:
+        for candidate in eligible:
             id=candidate["id"]
-            # Don't consume index context for an already-known unapproved/dependent task.
-            if (candidate["authorization"]!="confirmed" or candidate["dependencies"] or
-                (candidate["domain"]=="optimization" and snapshot["optimizationState"]=="external-active") or
-                any(conflict(candidate,active) for active in snapshot["claims"])):
-                continue
-            context=store.query("context_pack",{"task_id":id,"limit":8})
-            gate=task_gate(candidate,context)
-            if gate:
-                evidence[id]={"ok":False,"reason":gate}
-                continue
+            context=cards[id]
             record=context["records"][0]
             semantic=semantic_scope(store,candidate)
             if semantic["ok"]:
