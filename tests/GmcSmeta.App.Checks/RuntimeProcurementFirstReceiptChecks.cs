@@ -16,9 +16,9 @@ namespace GmcSmeta.App.Checks;
 
 // 703: actual first shop arrival on one independent root and own stock-history
 // cancellation. Exact installed test copy, no retry after the attempt marker.
-internal static class RuntimeProcurementFirstReceiptChecks
+internal static partial class RuntimeProcurementFirstReceiptChecks
 {
-    private enum Scenario { FirstOnly, Positive, Stale, LegacyFirst, LegacyRefusal }
+    private enum Scenario { FirstOnly, Positive, Stale, LegacyFirst, LegacyRefusal, Manufactured }
     private sealed record Fixture(string Root,string Database,string Deployment,Guid DatabaseId,Guid Epoch,bool Partial,
         bool Next=false,Scenario Variant=Scenario.FirstOnly);
     private static readonly Fixture Full=new(@"D:\GMC-S01-Dot-Cache-20261226\procurement-first-receipt-fixture-2812q","GmcSmetaPilot_Test_Dot_ProcurementFirstReceipt_20261228Q","2359e7b407d544e3b281d1bc13f54307",Guid.Parse("a6235e21-903d-453e-867d-e609e4b94353"),Guid.Parse("478a157e-1d61-4a31-8fac-399b8d2a7c57"),false);
@@ -38,6 +38,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
             Scenario.Positive=>(NextRoot,NextDatabase,Guid.Parse("E7DE6E9F-E695-436A-9BE7-8F281D228E09")),
             Scenario.Stale=>(StaleRoot,StaleDatabase,Guid.Parse("315EE27E-C830-44A5-B6A0-AC972F834483")),
             Scenario.LegacyFirst or Scenario.LegacyRefusal=>(LegacyRoot,LegacyDatabase,Guid.Parse("4E2078E3-D0CB-4445-8BD9-E64E413CCAAA")),
+            Scenario.Manufactured=>(ManufacturedRoot,ManufacturedDatabase,ManufacturedDatabaseId),
             _=>throw new InvalidOperationException("Explicit receipt fixture variant required")
         };
         Need(Path.GetFullPath(manifest)==Path.Combine(root,"approved-target.json"),"next receipt fixture path mismatch");
@@ -78,6 +79,31 @@ internal static class RuntimeProcurementFirstReceiptChecks
     {Program.PumpUntil(()=>task.IsCompleted,label);return task.GetAwaiter().GetResult();}
     private static void Click(Button b)
     {Need(b.IsEnabled&&b.IsVisible&&b.IsLoaded,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));}
+
+    private static void SelectActualPosition(ProcurementPane pane,Func<bool> ready,ProcurementPreviewRow row)
+    {
+        var grid=Named<DataGrid>(pane,"BuyGrid");grid.ScrollIntoView(row);grid.UpdateLayout();
+        var column=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&c.IsReadOnly).OrderBy(c=>c.DisplayIndex).First();
+        Need(GridSelectionScope.SelectSingleCell(grid,new DataGridCellInfo(row,column)),"actual procurement selection not admitted");
+        // SelectedCellsChanged intentionally coalesces toolbar/detail
+        // publication at DispatcherPriority.Background. Await the
+        // real exact published selection, not an arbitrary sleep.
+        var button=Named<Button>(pane,"ProcurementStatusButton");
+        object? DetailTarget()=>pane.GetType().GetField("_detailTarget",Members)!.GetValue(pane);
+        bool SelectionPublished()=>ready()&&!Member<bool>(pane,"_buySelectionQueued")&&
+            !Member<bool>(pane,"_buySelectionNeedsResume")&&ReferenceEquals(DetailTarget(),row)&&
+            GridSelectionScope.Rows(grid).OfType<ProcurementPreviewRow>().SequenceEqual([row])&&
+            button.IsLoaded&&button.IsVisible&&button.IsEnabled;
+        try{Program.PumpUntil(SelectionPublished,"actual deferred procurement toolbar/detail selection");}
+        catch(TimeoutException)
+        {
+            Console.Error.WriteLine($"OWNED_FIRST_RECEIPT selection queued={Member<bool>(pane,"_buySelectionQueued")}"+
+                $" resume={Member<bool>(pane,"_buySelectionNeedsResume")} actual_detail={ReferenceEquals(DetailTarget(),row)}"+
+                $" selected={GridSelectionScope.Rows(grid).Length} status_visible={button.IsVisible} status_enabled={button.IsEnabled}"+
+                $" footer={Named<TextBlock>(pane,"FooterText").Text}");
+            throw;
+        }
+    }
 
     private static void CloseForReopen(ProcurementWindow window,ProcurementPane pane,Func<bool> ready,string label)
     {
@@ -146,8 +172,14 @@ internal static class RuntimeProcurementFirstReceiptChecks
 
     private sealed record Journal(Guid Operation,Guid Session,byte[] Hash,byte[] Payload,byte[] Generated,byte[] Notification);
     private sealed record Native(string Graph,SqlWriteValue[][] Movements,SqlWriteValue[][] Audit,Journal[] Journal);
-    private static Native Read(string cs,string nonce)
+    private sealed record NativeScope(int Object,int Contract,int System,bool WholeDocument=false,
+        long? AuditProcurementPosition=null,long? ExcludedProcurement=null,bool AllowScalarJournal=false);
+    private static Native Read(string cs,string nonce,NativeScope? scope=null)
     {
+        scope??=new(ObjectId,DocumentId,SystemId);
+        // Bind the same protected production fixture transport. The historical
+        // manufactured scenario additionally protects every system of its KP.
+        var positionWhere=scope.WholeDocument?"p.system_id IN (SELECT id FROM dbo.systems WHERE contract_id=@doc)":"p.system_id=@sys";
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -155,24 +187,27 @@ internal static class RuntimeProcurementFirstReceiptChecks
             "native reviewed first-receipt adapter/ranges absent");
         Need(SqlServerProcurement.OwnedFirstReceipt.IsNextEnabled(conn,tx)==FixtureForRun.Next,
             "native exact first-only/next capability mismatch");
-        using var cmd=new SqlCommand("""
+        using var cmd=new SqlCommand($"""
             SELECT * FROM dbo.objects WHERE id=@obj ORDER BY id;
             SELECT * FROM dbo.contracts WHERE id=@doc ORDER BY id;
             SELECT * FROM dbo.systems WHERE contract_id=@doc ORDER BY id;
-            SELECT * FROM dbo.positions WHERE system_id=@sys ORDER BY id;
-            SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id WHERE p.system_id=@sys ORDER BY pr.id;
+            SELECT p.* FROM dbo.positions p WHERE {positionWhere} ORDER BY p.id;
+            SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id
+                WHERE {positionWhere} AND (@excludedProcurement IS NULL OR pr.id<>@excludedProcurement) ORDER BY pr.id;
             SELECT * FROM dbo.shipments WHERE object_id=@obj ORDER BY id;
-            SELECT sl.* FROM dbo.shipment_lines sl JOIN dbo.positions p ON p.id=sl.position_id WHERE p.system_id=@sys ORDER BY sl.id;
+            SELECT sl.* FROM dbo.shipment_lines sl JOIN dbo.positions p ON p.id=sl.position_id WHERE {positionWhere} ORDER BY sl.id;
             SELECT * FROM dbo.acts WHERE contract_id=@doc ORDER BY id;
             SELECT m.id,m.position_id,m.kind,m.[date],m.qty,m.doc,m.shipment_id,m.note,m.[user],m.created_at
-                FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id WHERE p.system_id=@sys ORDER BY m.id;
+                FROM dbo.movements m JOIN dbo.positions p ON p.id=m.position_id WHERE {positionWhere} ORDER BY m.id;
             SELECT id,ts,[user],entity,entity_id,action,details,contract_id,object_id FROM dbo.change_log
-                WHERE contract_id=@doc ORDER BY id;
+                WHERE contract_id=@doc OR (@auditProcurementPosition IS NOT NULL AND entity=N'procurement' AND entity_id=@auditProcurementPosition) ORDER BY id;
             SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity,notification
                 FROM dbo.gmc_write_operations ORDER BY operation_id;
             """,conn,tx);
-        cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;
-        cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=SystemId;
+        cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=scope.Object;cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=scope.Contract;
+        cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=scope.System;
+        cmd.Parameters.Add("@excludedProcurement",SqlDbType.BigInt).Value=(object?)scope.ExcludedProcurement??DBNull.Value;
+        cmd.Parameters.Add("@auditProcurementPosition",SqlDbType.BigInt).Value=(object?)scope.AuditProcurementPosition??DBNull.Value;
         using var r=cmd.ExecuteReader();
         SqlWriteValue[] Row()=>Enumerable.Range(0,r.FieldCount).Select(j=>SqlWriteValue.From(r.IsDBNull(j)?null:r.GetValue(j))).ToArray();
         SqlWriteValue[][] Rows(){var list=new List<SqlWriteValue[]>();while(r.Read())list.Add(Row());return list.ToArray();}
@@ -189,9 +224,10 @@ internal static class RuntimeProcurementFirstReceiptChecks
         var journal=new List<Journal>();
         while(r.Read())
         {
-            Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&!r.IsDBNull(6)&&!r.IsDBNull(7),
-                "only exact confirmed own movement receipt allowed");
-            journal.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),(byte[])r.GetValue(6),(byte[])r.GetValue(7)));
+            Need(r.GetInt32(3)==SqlWriteReceiptCodec.Version&&r.GetByte(4)==1&&!r.IsDBNull(5)&&
+                (scope.AllowScalarJournal||!r.IsDBNull(6))&&!r.IsDBNull(7),"only exact confirmed receipt allowed");
+            journal.Add(new(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),(byte[])r.GetValue(5),
+                r.IsDBNull(6)?[]:(byte[])r.GetValue(6),(byte[])r.GetValue(7)));
         }
         Need(!r.NextResult(),"unexpected native result");r.Close();tx.Commit();
         return new(graph,movements,audit,journal.ToArray());
@@ -263,15 +299,15 @@ internal static class RuntimeProcurementFirstReceiptChecks
     }
 
     private static SqlServerProcurement.OwnedFirstReceipt.Acknowledgement VerifyReceipt(string cs,string nonce,Guid session,
-        object entry,Native state,bool undo,bool next=false)
+        object entry,Native state,bool undo,bool next=false,long position=Position)
     {
         var prepared=Member<SqlWritePreparedCommand>(entry,"Command");
         var result=Member<SqlWriteExecutionResult>(entry,"Result");
-        Need(prepared.Adapter is SqlServerProcurement.OwnedFirstReceipt command&&command.PositionId==Position&&command.IsUndo==undo,
+        Need(prepared.Adapter is SqlServerProcurement.OwnedFirstReceipt command&&command.PositionId==position&&command.IsUndo==undo,
             "wrong exact own history adapter");
         var owned=(SqlServerProcurement.OwnedFirstReceipt)prepared.Adapter;
         var receipt=SqlWriteReceipt.RequireConfirmed(session,prepared.Intent,result);
-        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,next?"procurement_next_receipt":"procurement_first_receipt"),
+        Need(receipt.Changes.Count==1&&receipt.Changes[0].Target==new SqlWriteTarget(SqlWriteEntity.Position,position,next?"procurement_next_receipt":"procurement_first_receipt"),
             "wrong owned transition target");
         var evidence=state.Journal.Single(j=>j.Operation==prepared.Intent.OperationId);
         Need(evidence.Session==session&&evidence.Hash.SequenceEqual(Convert.FromHexString(prepared.Intent.RequestFingerprint)),
@@ -292,7 +328,8 @@ internal static class RuntimeProcurementFirstReceiptChecks
         return ack;
     }
     private static void FillMovement(ProcurementWindow owner,Action activate,DateTime day,decimal received=0m,
-        decimal? editedQuantity=null,bool cancel=false,Action? whileHeld=null)
+        decimal? editedQuantity=null,bool cancel=false,Action? whileHeld=null,long position=Position,decimal planned=15m,
+        string? defaultDocument=null,string? documentOverride=null,string? noteOverride=null)
     {
         bool confirmed=false;Exception? failure=null;
         using var watchdog=new System.Threading.Timer(_=>{Console.Error.WriteLine("exact owned first arrival dialog timeout; never retry");Environment.Exit(3);},
@@ -310,9 +347,9 @@ internal static class RuntimeProcurementFirstReceiptChecks
                 var dialog=(ProcurementMovementDialog)fresh[0];
                 var document=Member<TextBox>(dialog,"_document");var note=Member<TextBox>(dialog,"_note");
                 var grid=Member<DataGrid>(dialog,"_grid");var date=Member<DatePicker>(dialog,"_date");
-                Need(document.IsVisible&&document.IsEnabled&&!document.IsReadOnly&&document.Text==(FixtureForRun.Partial?"":"из цеха")&&
+                Need(document.IsVisible&&document.IsEnabled&&!document.IsReadOnly&&document.Text==(defaultDocument??(FixtureForRun.Partial?"":"из цеха"))&&
                     date.SelectedDate?.Date==day&&grid.Items.OfType<ProcurementMovementDialog.Line>().Single() is
-                    {PositionId:Position,Planned:15m,Issued:0m} current&&current.Received==received&&current.Quantity==15m-received&&
+                    {Issued:0m} current&&current.PositionId==position&&current.Planned==planned&&current.Received==received&&current.Quantity==planned-received&&
                     !dialog.DirectToSite,"actual default shop document/quantity did not match");
                 var quantity=editedQuantity??ReceiptQuantity;
                 if(FixtureForRun.Partial)
@@ -329,10 +366,10 @@ internal static class RuntimeProcurementFirstReceiptChecks
                     var culture=System.Globalization.CultureInfo.GetCultureInfo(editor!.Language.IetfLanguageTag);
                     editor.SetCurrentValue(TextBox.TextProperty,quantity.ToString(culture));
                     Need(GridEditInteraction.TryCommitEditor(grid)&&line.Quantity==quantity,"actual partial quantity did not commit");
-                    Console.WriteLine($"OWNED_FIRST_RECEIPT actual quantity cell edited from {15m-received} to {line.Quantity}");
+                    Console.WriteLine($"OWNED_FIRST_RECEIPT actual quantity cell edited from {planned-received} to {line.Quantity}");
                 }
-                var documentText=received==0m?Document:NextDocument;
-                var noteText=received==0m?Note:NextNote;
+                var documentText=documentOverride??(received==0m?Document:NextDocument);
+                var noteText=noteOverride??(received==0m?Note:NextNote);
                 document.Text=documentText;note.Text=noteText;
                 Need(dialog.Document==documentText&&dialog.Note==noteText,"document/note not editable");
                 if(cancel){confirmed=true;timer.Stop();dialog.DialogResult=false;return;}
@@ -437,30 +474,7 @@ internal static class RuntimeProcurementFirstReceiptChecks
             SqlServerProcurement.BuyRow Row(long id)=>Basis().Snapshot.Rows.Single(r=>r.PositionId==id);
             IList History(bool undo)=>Member<IList>(pane,undo?"_scopedBuyUndo":"_scopedBuyRedo");
             ProcurementPreviewRow Shown(long id)=>Named<DataGrid>(pane,"BuyGrid").Items.OfType<ProcurementPreviewRow>().Single(r=>r.PositionId==id);
-            void Select(long id)
-            {
-                var grid=Named<DataGrid>(pane,"BuyGrid");var row=Shown(id);grid.ScrollIntoView(row);grid.UpdateLayout();
-                var column=grid.Columns.Where(c=>c.Visibility==Visibility.Visible&&c.IsReadOnly).OrderBy(c=>c.DisplayIndex).First();
-                Need(GridSelectionScope.SelectSingleCell(grid,new DataGridCellInfo(row,column)),"actual procurement selection not admitted");
-                // SelectedCellsChanged intentionally coalesces toolbar/detail
-                // publication at DispatcherPriority.Background. Await the
-                // real exact published selection, not an arbitrary sleep.
-                var button=Named<Button>(pane,"ProcurementStatusButton");
-                object? DetailTarget()=>pane.GetType().GetField("_detailTarget",Members)!.GetValue(pane);
-                bool SelectionPublished()=>Ready()&&!Member<bool>(pane,"_buySelectionQueued")&&
-                    !Member<bool>(pane,"_buySelectionNeedsResume")&&ReferenceEquals(DetailTarget(),row)&&
-                    GridSelectionScope.Rows(grid).OfType<ProcurementPreviewRow>().SequenceEqual([row])&&
-                    button.IsLoaded&&button.IsVisible&&button.IsEnabled;
-                try{Program.PumpUntil(SelectionPublished,"actual deferred procurement toolbar/detail selection");}
-                catch(TimeoutException)
-                {
-                    Console.Error.WriteLine($"OWNED_FIRST_RECEIPT selection queued={Member<bool>(pane,"_buySelectionQueued")}"+
-                        $" resume={Member<bool>(pane,"_buySelectionNeedsResume")} actual_detail={ReferenceEquals(DetailTarget(),row)}"+
-                        $" selected={GridSelectionScope.Rows(grid).Length} status_visible={button.IsVisible} status_enabled={button.IsEnabled}"+
-                        $" footer={Named<TextBlock>(pane,"FooterText").Text}");
-                    throw;
-                }
-            }
+            void Select(long id)=>SelectActualPosition(pane,Ready,Shown(id));
             Program.PumpUntil(Ready,"complete native procurement pane");
             Need(Basis().ContractId==DocumentId&&
                 Row(Position) is {ProcurementId:Procurement,Qty:15m,Issued:0m,Stage:"ordered",Work:false,OutOfKp:false}&&
