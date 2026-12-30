@@ -26,12 +26,8 @@ public static class SqlServerSuppliers
     internal static string InsertSql(string output) =>
         "INSERT dbo.suppliers(name, note) OUTPUT " + output + " VALUES(@name, N'')";
 
-    // Match legacy Trim + native collation semantics; only the scoped path
-    // needs the exact stored name and an OUTPUT target legal with triggers.
-    internal static Identity? FindScoped(SqlConnection conn, SqlTransaction tx, string name)
-    {
-        using var command = new SqlCommand("""
-            IF NOT EXISTS(SELECT 1 FROM sys.indexes i
+    internal const string ReviewedNameKeyPredicate = """
+        EXISTS(SELECT 1 FROM sys.indexes i
                 JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id AND ic.key_ordinal=1
                 JOIN sys.columns col ON col.object_id=ic.object_id AND col.column_id=ic.column_id
                 WHERE i.object_id=OBJECT_ID(N'dbo.suppliers',N'U') AND i.type IN (1,2)
@@ -40,8 +36,15 @@ public static class SqlServerSuppliers
                   AND col.max_length=510 AND col.is_nullable=0
                   AND NOT EXISTS(SELECT 1 FROM sys.index_columns tail WHERE tail.object_id=i.object_id
                       AND tail.index_id=i.index_id AND tail.key_ordinal>1))
-              THROW 51006,'Native unique supplier name key is required',1;
-            """ + FindByNameSql("id,name", seek: true), conn, tx);
+        """;
+
+    // Match legacy Trim + native collation semantics; only the scoped path
+    // needs the exact stored name and an OUTPUT target legal with triggers.
+    internal static Identity? FindScoped(SqlConnection conn, SqlTransaction tx, string name)
+    {
+        using var command = new SqlCommand("IF NOT "+ReviewedNameKeyPredicate+
+            " THROW 51006,'Native unique supplier name key is required',1; "+
+            FindByNameSql("id,name",seek:true),conn,tx);
         command.Parameters.Add("@name", SqlDbType.NVarChar, NameLimit).Value = name;
         using (var reader = command.ExecuteReader())
         {
@@ -65,6 +68,20 @@ public static class SqlServerSuppliers
         if (matchOriginal && current != expected)
             throw new SqlWriteDependencyException("Supplier directory key changed after workbook preflight.");
         if (current is {} existing) return existing;
+        return InsertScoped(conn,tx,name);
+    }
+
+    // Separate directory creation refuses any existing native collation key;
+    // it must not claim another supplier's ID as a newly created row.
+    internal static Identity CreateOnlyScoped(SqlConnection conn,SqlTransaction tx,string name)
+    {
+        if (FindScoped(conn,tx,name) is not null)
+            throw new SqlWriteDependencyException("A supplier with the same name already exists.");
+        return InsertScoped(conn,tx,name);
+    }
+
+    private static Identity InsertScoped(SqlConnection conn,SqlTransaction tx,string name)
+    {
         using var command = new SqlCommand("DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY); " +
             InsertSql("inserted.id INTO @created") + "; SELECT id FROM @created;", conn, tx);
         command.Parameters.Add("@name", SqlDbType.NVarChar, NameLimit).Value = name;

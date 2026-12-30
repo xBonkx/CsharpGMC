@@ -75,26 +75,36 @@ public sealed class SqlSupplierChoice
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, observed, out _, SqlPositionFeedFields.Supplier);
-            using var cmd = new SqlCommand("""
-                SELECT TOP (@limit) id,name FROM dbo.suppliers
-                WHERE id>@after
-                ORDER BY id;
-                """, conn, tx) { CommandTimeout = 5 };
-            cmd.Parameters.Add("@limit", SqlDbType.Int).Value = DirectoryPageSize + 1;
-            cmd.Parameters.Add("@after", SqlDbType.BigInt).Value = afterId;
-            using var cancellation = SqlReadCancellation.Register(cmd, ct);
-            using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
-            var rows = new List<(long Id, string Name)>(DirectoryPageSize + 1);
-            while (reader.Read())
-            {
-                ct.ThrowIfCancellationRequested();
-                if (rows.Count > DirectoryPageSize || reader.IsDBNull(1))
-                    throw new InvalidDataException("Некорректная страница справочника поставщиков.");
-                rows.Add((SqlInteger.ReadInt64(reader, 0), reader.GetString(1)));
-            }
-            if (reader.NextResult()) throw new InvalidDataException("Unexpected supplier directory result.");
-            return MakeDirectoryPage(afterId, rows, cursor.ProtocolEpoch, search);
+            return ReadDirectoryPage(conn,tx,cursor.ProtocolEpoch,search,afterId,ct);
         }, token);
+    }
+
+    internal static DirectoryPage ReadDirectoryPage(SqlConnection conn,SqlTransaction tx,Guid epoch,
+        string search,long afterId,CancellationToken ct)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        search=search.Trim();
+        if (afterId<0 || search.Length>SqlServerSuppliers.NameLimit || epoch==Guid.Empty)
+            throw new ArgumentException("Invalid supplier directory page.");
+        using var cmd = new SqlCommand("""
+            SELECT TOP (@limit) id,name FROM dbo.suppliers
+            WHERE id>@after
+            ORDER BY id;
+            """, conn, tx) { CommandTimeout = 5 };
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = DirectoryPageSize + 1;
+        cmd.Parameters.Add("@after", SqlDbType.BigInt).Value = afterId;
+        using var cancellation = SqlReadCancellation.Register(cmd, ct);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
+        var rows = new List<(long Id, string Name)>(DirectoryPageSize + 1);
+        while (reader.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (rows.Count > DirectoryPageSize || reader.IsDBNull(1))
+                throw new InvalidDataException("Некорректная страница справочника поставщиков.");
+            rows.Add((SqlInteger.ReadInt64(reader, 0), reader.GetString(1)));
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected supplier directory result.");
+        return MakeDirectoryPage(afterId,rows,epoch,search);
     }
 
     internal static DirectoryPage MakeDirectoryPage(long afterId, IReadOnlyList<(long Id, string Name)> rows, Guid epoch,

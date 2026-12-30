@@ -126,6 +126,8 @@ public static class SqlServerWorkspaceReferenceWrites
         Log(conn,tx,"company",id,"update",name);
     }
 
+    internal static void RecordSupplierCreation(SqlConnection conn,SqlTransaction tx,long id,string name)=>
+        Log(conn,tx,"supplier",id,"create",name);
     internal static void RecordCompanyCreation(SqlConnection conn,SqlTransaction tx,long id,string name)=>
         Log(conn,tx,"company",id,"create",name);
     internal static void RecordCompanyDeletion(SqlConnection conn,SqlTransaction tx,long id,string name)=>
