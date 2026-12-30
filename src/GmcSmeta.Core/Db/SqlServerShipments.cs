@@ -780,8 +780,10 @@ public static partial class SqlServerShipments
     // Native statement parts are shared by the old transaction and the
     // scoped pair. The scoped writer inserts OUTPUT INTO between the same
     // target/values and additionally proves exact generated identities.
-    private const string FixMovementInsertTarget="INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user],shipment_id)";
-    private const string FixMovementInsertValues="VALUES (@id,N'out',@qty,@date,@doc,@note,@user,@shipment)";
+    private const string FixMovementInsertColumns="position_id,kind,qty,[date],doc,note,[user],shipment_id";
+    private const string FixMovementValues="@id,N'out',@qty,@date,@doc,@note,@user,@shipment";
+    private const string FixMovementInsertTarget="INSERT dbo.movements ("+FixMovementInsertColumns+")";
+    private const string FixMovementInsertValues="VALUES ("+FixMovementValues+")";
     private const string FixHeaderSet="UPDATE dbo.shipments SET fixed=1, fixed_at=SYSDATETIME(), fixed_by=@user";
     private const string FixHeaderWhere="WHERE id=@id AND object_id=@object AND fixed=0";
     private const string UnfixMovementDelete="DELETE FROM dbo.movements WHERE shipment_id=@id AND kind=N'out'";

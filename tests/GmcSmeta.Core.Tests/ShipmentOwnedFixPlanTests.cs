@@ -243,6 +243,10 @@ public sealed class ShipmentOwnedFixPlanTests
     {
         Assert.Contains("OUTPUT INSERTED.position_id,INSERTED.id",Shipment.ScopedFixMovementSql);
         Assert.Contains("INSERTED.created_at,INSERTED.shipment_id INTO @created",Shipment.ScopedFixMovementSql);
+        Assert.Contains("[user],shipment_id,created_at)",Shipment.ScopedFixMovementSql);
+        Assert.Contains("@user,@shipment,SYSDATETIME())",Shipment.ScopedFixMovementSql);
+        Assert.DoesNotContain("sys.default_constraints",Shipment.DraftFixNativeShapeSql);
+        Assert.Contains("c.name=N'created_at' AND c.system_type_id=TYPE_ID(N'datetime2') AND c.scale IN(6,7) AND c.is_nullable=0",Shipment.DraftFixNativeShapeSql);
         Assert.Contains("fixed_at=SYSDATETIME()",Shipment.ScopedFixHeaderSql);
         Assert.Contains("INSERTED.fixed_at,INSERTED.fixed_by INTO @marked",Shipment.ScopedFixHeaderSql);
         Assert.Contains("id=@movement AND position_id=@position",Shipment.ScopedUnfixMovementSql);

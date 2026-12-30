@@ -36,7 +36,9 @@ public static partial class SqlServerShipments
     // The existing draft range admission proves movement identity and
     // shipment/position keys. Fix additionally writes every native movement
     // metadata field, three fixation fields and one native audit identity.
-    // Unknown generated columns/defaults/deletion cascades remain refused.
+    // Unknown generated columns and deletion cascades remain refused. The
+    // scoped INSERT explicitly supplies its server created_at; the reviewed
+    // native column may lack a DEFAULT, just as the shipment header does.
     internal const string DraftFixNativeShapeSql="""
         SELECT CASE WHEN
           (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.movements',N'U'))=10 AND
@@ -53,10 +55,7 @@ public static partial class SqlServerShipments
               OR (c.name=N'qty' AND c.system_type_id=TYPE_ID(N'float') AND c.precision=53 AND c.max_length=8 AND c.is_nullable=0)
               OR (c.name IN(N'kind',N'doc',N'note',N'user') AND c.system_type_id=TYPE_ID(N'nvarchar'))
               OR (c.name=N'date' AND (c.system_type_id=TYPE_ID(N'date') OR (c.system_type_id=TYPE_ID(N'datetime2') AND c.scale IN(6,7))))
-              OR (c.name=N'created_at' AND c.system_type_id=TYPE_ID(N'datetime2') AND c.scale IN(6,7) AND c.is_nullable=0
-                AND EXISTS(SELECT 1 FROM sys.default_constraints d WHERE d.object_id=c.default_object_id
-                    AND LOWER(REPLACE(REPLACE(REPLACE(d.definition,N'(',N''),N')',N''),N' ',N'')) IN
-                      (N'sysdatetime',N'sysutcdatetime',N'getdate',N'getutcdate')))))=10 AND
+              OR (c.name=N'created_at' AND c.system_type_id=TYPE_ID(N'datetime2') AND c.scale IN(6,7) AND c.is_nullable=0)))=10 AND
           (SELECT COUNT(*) FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'dbo.shipments')
             AND ((c.name=N'id' AND c.system_type_id=TYPE_ID(N'bigint') AND c.is_identity=1 AND c.is_nullable=0)
               OR (c.name=N'object_id' AND c.system_type_id=TYPE_ID(N'bigint') AND c.is_nullable=0 AND c.is_identity=0)
@@ -97,10 +96,10 @@ public static partial class SqlServerShipments
     internal const string ScopedFixMovementSql="""
         DECLARE @created TABLE(position_id bigint,id bigint,kind nvarchar(max),qty float,[date] datetime2(7),
             doc nvarchar(max),note nvarchar(max),[user] nvarchar(max),created_at datetime2(7),shipment_id bigint);
-        """ + FixMovementInsertTarget + """
+        """ + "INSERT dbo.movements ("+FixMovementInsertColumns+",created_at)" + """
          OUTPUT INSERTED.position_id,INSERTED.id,INSERTED.kind,INSERTED.qty,INSERTED.[date],
             INSERTED.doc,INSERTED.note,INSERTED.[user],INSERTED.created_at,INSERTED.shipment_id INTO @created
-        """ + " " + FixMovementInsertValues + """
+        """ + " VALUES ("+FixMovementValues+",SYSDATETIME())" + """
         ;
         SELECT position_id,id,kind,qty,[date],doc,note,[user],created_at,shipment_id FROM @created;
         """;
