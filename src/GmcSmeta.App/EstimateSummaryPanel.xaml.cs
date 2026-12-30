@@ -11,6 +11,7 @@ public partial class EstimateSummaryPanel : Grid
     private MainWindow? _sidebarHost;
     private object? _quantityRefusalItem;
     private DataGridColumn? _quantityRefusalColumn;
+    private string? _idleSummaryTitle;
 
     public EstimateSummaryPanel()
     {
@@ -55,6 +56,23 @@ public partial class EstimateSummaryPanel : Grid
         SummaryQuantityRefusal.Text=reason;
         SummaryTitle.Visibility=Visibility.Hidden;
         SummaryQuantityRefusal.Visibility=Visibility.Visible;
+    }
+
+    // The title frame is already measured; one pending caption does not
+    // introduce another row or replace the actual confirmed total values.
+    internal void SetLinkedWorkPendingStatus(bool pending)
+    {
+        if(pending)
+        {
+            if(_idleSummaryTitle is not null)return;
+            _idleSummaryTitle=SummaryTitle.Text;
+            SummaryTitle.Text="СМР сохраняется · итоги после сверки";
+        }
+        else if(_idleSummaryTitle is {} title)
+        {
+            _idleSummaryTitle=null;
+            SummaryTitle.Text=title;
+        }
     }
 
     private void ClearQuantityRefusal()

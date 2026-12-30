@@ -9,7 +9,7 @@ public partial class EstimateView
 {
     private bool SummaryRoundTripCurrent(SummaryRoundTripUi.Target target) =>
         _scopedReadNonce is null && MainWindow.LegacySummaryRoundTripCurrent(target.ConnectionString) &&
-        _visibleEstimateMode == "summary" && SummarySnapshotReady && !_summaryCellWorkerActive &&
+        _visibleEstimateMode == "summary" && !LinkedSummaryWorkPending && SummarySnapshotReady && !_summaryCellWorkerActive &&
         _sqlConnectionString == target.ConnectionString && _contractId == target.ContractId &&
         _summaryRevision == target.Revision;
 
@@ -19,7 +19,7 @@ public partial class EstimateView
 
     internal void SummaryExcelMenu_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || _summaryExcelCancellation is not null || !SummarySnapshotReady || _summaryCellWorkerActive) return;
+        if (sender is not Button button || _summaryExcelCancellation is not null || LinkedSummaryWorkPending || !SummarySnapshotReady || _summaryCellWorkerActive) return;
         // Both downloads reuse their existing exporters. Never expose the
         // legacy import in an owned session, even though Excel is editable locally.
         if (_scopedReadNonce is not null)
@@ -28,7 +28,7 @@ public partial class EstimateView
             var visit = _summaryFeedVisit;
             var cursor = _scopedSummaryCursor;
             var document = _doc;
-            bool Current() => nonce == _scopedReadNonce && visit == _summaryFeedVisit &&
+            bool Current() => !LinkedSummaryWorkPending && nonce == _scopedReadNonce && visit == _summaryFeedVisit &&
                 ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(document, _doc);
             SummaryRoundTripUi.OpenMenu(button, false,
                 () => { if (Current()) _ = ExportSummaryExcelAsync(calculation: true); },
@@ -92,7 +92,7 @@ public partial class EstimateView
         {
             _summaryExcelCancellation = null;
             if (!_detached && SummaryExcelButton is { } current)
-                current.IsEnabled = SummarySnapshotReady;
+                current.IsEnabled = !LinkedSummaryWorkPending && SummarySnapshotReady;
         }
     }
 }

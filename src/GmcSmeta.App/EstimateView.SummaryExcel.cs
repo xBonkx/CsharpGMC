@@ -19,7 +19,7 @@ public partial class EstimateView
     private async Task ExportSummaryExcelAsync(bool calculation)
     {
         if (_summaryExcelCancellation is not null) return;
-        if (!SummarySnapshotReady || _summaryCellWorkerActive ||
+        if (!SummarySnapshotReady || LinkedSummaryWorkPending || _summaryCellWorkerActive ||
             SummaryGrid?.ItemsSource is not ObservableCollection<SummaryRow> rows)
         {
             SetStatus("Обновите сводную перед выгрузкой.", true);
@@ -44,7 +44,7 @@ public partial class EstimateView
         var options = nonce is null ? null : CaptureSummaryProjectionOptions();
         bool CurrentOwnedBasis() =>
             nonce is not null && nonce == _scopedReadNonce && IsLoaded && IsVisible &&
-            _visibleEstimateMode == "summary" && SummarySnapshotReady && !_summaryCellWorkerActive &&
+            _visibleEstimateMode == "summary" && !LinkedSummaryWorkPending && SummarySnapshotReady && !_summaryCellWorkerActive &&
             !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
             _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
             GridEditInteraction.EditingCellContent(SummaryGrid) is null &&
@@ -139,7 +139,7 @@ public partial class EstimateView
         {
             _summaryExcelCancellation = null;
             if (!_detached && SummaryExcelButton is { } current)
-                current.IsEnabled = SummarySnapshotReady;
+                current.IsEnabled = !LinkedSummaryWorkPending && SummarySnapshotReady;
         }
     }
 }

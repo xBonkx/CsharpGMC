@@ -2334,7 +2334,7 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedSummarySinglePriceAsync(ScopedSummaryInlineEdit edit, string input, SummaryRateInput? native = null,
-        Func<bool>? selectionCurrent = null,bool linkedWorkFollowing=false,CellEditRecoveryLedger.Attempt? linkedWorkRecovery=null,SqlWriteChange? linkedWorkChange=null)
+        Func<bool>? selectionCurrent = null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null)
     {
         LinkedSummaryWorkLane? linkedWork=null;
         var ids = edit.MemberIds;
@@ -2344,12 +2344,13 @@ public partial class EstimateView
             edit.SinglePlanOriginal is null ? "price" : "purchase_price";
         var field = native?.Field ?? graphField;
         var name = edit.Row.Name;
-        var recovery = linkedWorkRecovery??_cellRecovery.Begin(ids, field, input, name);
+        var recovery = linkedWorkDispatch?.Tail.Recovery??_cellRecovery.Begin(ids, field, input, name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
         CostPurchasePaint? quantityPaint=null;
         (IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket)? selected=null;
         bool Current() => session == _scopedSession && selectionCurrent?.Invoke() != false && ScopedSummaryInlineAdmissionCurrent(edit) &&
+            (linkedWorkDispatch is null || OwnsLinkedSummaryWorkDispatch(linkedWorkDispatch)) &&
             (native is null || native.Name == edit.Row.Name && native.Unit == edit.Row.Unit) &&
             (selected is not {} exact || exact.Ticket.Field==field && ReferenceEquals(exact.Plans,_scopedSummaryPlans) &&
                 _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered && SummaryDisplayOwnerCurrent &&
@@ -2413,7 +2414,7 @@ public partial class EstimateView
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
-                if(linkedWorkChange is {} reserved && (basis is null || command.Adapter is not SqlFinancialGraphCommand exactWork ||
+                if(linkedWorkDispatch?.Tail.Change is {} reserved && (basis is null || command.Adapter is not SqlFinancialGraphCommand exactWork ||
                     !ReferenceEquals(exactWork.Original,basis.Original) || !command.Intent.Changes.SequenceEqual([reserved]) ||
                     !SqlLinkedFinancialGraph.Same(basis.Original.Graph.ProjectCell(reserved),exactWork.ExpectedGraph)))
                     throw new SqlWriteDependencyException("Linked Summary deferred exact command changed.");
@@ -2433,11 +2434,17 @@ public partial class EstimateView
             Interlocked.Decrement(ref _pendingWrites);
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Сводная изменилась во время подготовки цены.");
+            if(linkedWorkDispatch is {} dispatch)
+            {
+                if(!OwnsLinkedSummaryWorkDispatch(dispatch) || dispatch.Prepared is not null)
+                    throw new SqlWriteDependencyException("Linked Summary deferred ticket changed.");
+                dispatch.Prepared=prepared;
+            }
             if (edit.IsComplexGroup)
             {
                 // The native group and canonical dependent rows stay detached
                 // until this actual command is admitted, not merely prepared.
-                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkRecovery,
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkDispatch?.Tail.Recovery, linkedWorkDispatch:linkedWorkDispatch,
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if (!Current()) return;
@@ -2450,7 +2457,7 @@ public partial class EstimateView
             }
             else
             {
-                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkRecovery,
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkDispatch?.Tail.Recovery, linkedWorkDispatch:linkedWorkDispatch,
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if(quantityPaint is not null)
@@ -2472,7 +2479,7 @@ public partial class EstimateView
                         var exact=BeginAdmittedSummarySingleRate(edit,rates,money,prepared);
                         if(!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected);return; }
                         pricePreview=WithSummaryAggregate(exact,prepared,exact is null ? null : money);
-                        if(!linkedWorkFollowing && exact is not null && pricePreview is not null && field is ("work_cost" or "work_sell")) linkedWork=AnchorLinkedSummaryWork(edit,prepared);
+                        if(linkedWorkDispatch is null && exact is not null && pricePreview is not null && field is ("work_cost" or "work_sell")) linkedWork=AnchorLinkedSummaryWork(edit,prepared);
                     });
             }
         }

@@ -3515,7 +3515,7 @@ public partial class EstimateView
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
         Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         CellEditRecoveryLedger.Attempt? preparedRecovery=null,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,
-        DeferredLinkedQuantityReservation? deferredQuantityOwner=null)
+        DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null)
     {
         var outcomePublished = false;
         void PublishOutcome(PendingCellOutcome outcome)
@@ -3527,7 +3527,7 @@ public partial class EstimateView
         {
             await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids,
                 ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome,
-                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery,deferredOwner:deferredOwner,deferredQuantityOwner:deferredQuantityOwner);
+                displayAccepted: displayAccepted,preparedRecovery:preparedRecovery,deferredOwner:deferredOwner,deferredQuantityOwner:deferredQuantityOwner,linkedWorkDispatch:linkedWorkDispatch);
         }
         catch (Exception ex)
         {

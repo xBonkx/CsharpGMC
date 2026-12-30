@@ -674,7 +674,7 @@ public partial class EstimateView
         _summaryIndexedData = data;
         try
         {
-            if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
+            if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = !LinkedSummaryWorkPending && _summaryExcelCancellation is null;
             if (!ContinuePublication()) return;
             SummaryFillSystemFilter();
             if (!ContinuePublication()) return;

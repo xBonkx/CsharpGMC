@@ -1710,9 +1710,10 @@ public partial class EstimateView
 
     private bool ScopedEstimateReady(EstimateDocument estimate) => ScopedEstimateReadyForDeferred(estimate,null);
 
-    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null) =>
+    private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
-        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null && !LinkedSummaryWorkPending &&
+        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null &&
+        (linkedWorkDispatch is null ? !LinkedSummaryWorkPending : deferredOwner is null && deferredQuantityOwner is null && OwnsLinkedSummaryWorkDispatch(linkedWorkDispatch)) &&
         (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner) || OwnsDeferredQuantityDrain(deferredQuantityOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&
@@ -2462,11 +2463,12 @@ public partial class EstimateView
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
         SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null, SystemTransferFrame? systemFrame = null,
         Action<PendingCellOutcome>? writeSettled = null,CellEditRecoveryLedger.Attempt? preparedRecovery=null,
-        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,DeferredLinkedQuantityReservation? deferredQuantityOwner=null)
+        SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner=null,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null)
     {
         var trace = IdentityQuantityTrace(prepared);
         using var submission = trace?.Phase("identity_qty_submit");
-        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner,deferredQuantityOwner) ||
+        if (_estimate is not { } estimate || !ScopedEstimateReadyForDeferred(estimate,deferredOwner,deferredQuantityOwner,linkedWorkDispatch) ||
+            linkedWorkDispatch is not null && (historyDirection!=0 || !LinkedSummaryWorkPreparedCurrent(linkedWorkDispatch,prepared)) ||
             deferredOwner is not null && (!OwnsDeferredFinancialDrain(deferredOwner)||prepared.Adapter is not SqlFinancialGraphCommand deferredGraph||
                 _scopedEstimateFinancial is not {} deferredBasis||!deferredOwner.MatchesPrepared(deferredBasis.Original,deferredGraph)) ||
             deferredQuantityOwner is not null&&(deferredOwner is not null||!OwnsDeferredQuantityDrain(deferredQuantityOwner)||
