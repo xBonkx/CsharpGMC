@@ -13,11 +13,11 @@ namespace GmcSmeta.App.Checks;
 // WPF, or automatic retry. Phase B separately drives real document letters UI.
 internal static class RuntimeGuidDopLetterFixtureChecks
 {
-    internal const string Root=@"D:\GMC-S01-Dot-Cache-20261226\letter-create-dop-fixture-3012-v3";
-    internal const string Database="GmcSmetaPilot_Test_Dot_LetterCreateDop_20261230V3";
-    internal static readonly Guid DatabaseId=Guid.Parse("38f8ca96-fdb8-4a08-93f8-6ca849b125c5");
+    internal const string Root=@"D:\GMC-S01-Dot-Cache-20261226\letter-create-dop-fixture-3012-v4";
+    internal const string Database="GmcSmetaPilot_Test_Dot_LetterCreateDop_20261230V4";
+    internal static readonly Guid DatabaseId=Guid.Parse("30e96906-3c2d-4fdc-8c23-2563af9be6b4");
     private const int Owner=20020,Parent=30074,Peer=30075,Legal=12,Company=1;
-    private const string Number="S01-QA-LETTER-DOP-V3",Date="30.12.2026",Name="S-01 QA FirstDraft DOP V3";
+    private const string Number="S01-QA-LETTER-DOP-V4",Date="30.12.2026",Name="S-01 QA FirstDraft DOP V4";
     internal static bool LetterRequested=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_DOP_LETTER")=="1";
     private static string Attempt=>Path.Combine(Root,"typed-dop-attempt.json");
     private static string ProofPath=>Path.Combine(Root,"typed-dop-baseline.json");
@@ -31,17 +31,17 @@ internal static class RuntimeGuidDopLetterFixtureChecks
     private static Pin ReadPin(string connection)
     {
         Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
-            Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId&&Environment.MachineName=="WIN-03810OJ4GLM","exact disposable V3 approval required");
+            Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId&&Environment.MachineName=="WIN-03810OJ4GLM","exact disposable V4 approval required");
         using var config=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"approved-target.json")));
         var c=config.RootElement;
         Need(Text(c,"Database")==Database&&Guid.Parse(Text(c,"DatabaseGuid"))==DatabaseId&&Text(c,"Server")==Environment.MachineName&&
-            Text(c,"ConnectionString")==connection,"wrong approved V3 target");
+            Text(c,"ConnectionString")==connection,"wrong approved V4 target");
         using var install=ReadResult(Path.Combine(Root,"install-result.log"));
         var i=install.RootElement;var deployment=Text(i,"Deployment");var epoch=Guid.Parse(Text(i,"Epoch"));
         Need(Text(i,"Database")==Database&&Guid.Parse(Text(i,"DatabaseGuid"))==DatabaseId&&Text(i,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&
             i.GetProperty("ContractVersion").GetInt32()==SqlRuntimeSecurity.GuidContractVersion&&i.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean()&&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment)&&deployment==Env("GMC_COST_DEPLOYMENT")&&
-            epoch!=Guid.Empty&&epoch==Guid.Parse(Env("GMC_COST_EPOCH")),"wrong exact V3 installed generation");
+            epoch!=Guid.Empty&&epoch==Guid.Parse(Env("GMC_COST_EPOCH")),"wrong exact V4 installed generation");
         // Both explicit optional activations must be recorded before fixture writes or letter UI.
         foreach(var (file,operation) in new[]{("dop-activation-result.log","--enable-empty-dop"),("activation-result.log","--enable-letter-draft-create")})
         {
@@ -97,19 +97,38 @@ internal static class RuntimeGuidDopLetterFixtureChecks
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         using var cmd=new SqlCommand("""
             SELECT
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.objects ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.companies ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.tags ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.systems ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.positions ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.acts ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.act_lines ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.agreement_files ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.agreement_migration_links ORDER BY document_id FOR JSON PATH,INCLUDE_NULL_VALUES)),2),
-              CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT * FROM dbo.procurement ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES)),2);
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.objects ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.companies ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.tags ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.systems ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.positions ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.acts ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.act_lines ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.agreement_files ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.agreement_migration_links ORDER BY document_id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.procurement ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2),
+              (SELECT COUNT_BIG(*) FROM dbo.objects),
+              (SELECT COUNT_BIG(*) FROM dbo.companies),
+              (SELECT COUNT_BIG(*) FROM dbo.tags),
+              (SELECT COUNT_BIG(*) FROM dbo.systems),
+              (SELECT COUNT_BIG(*) FROM dbo.positions),
+              (SELECT COUNT_BIG(*) FROM dbo.acts),
+              (SELECT COUNT_BIG(*) FROM dbo.act_lines),
+              (SELECT COUNT_BIG(*) FROM dbo.agreement_files),
+              (SELECT COUNT_BIG(*) FROM dbo.agreement_migration_links),
+              (SELECT COUNT_BIG(*) FROM dbo.procurement);
             """,conn,tx);
         using var r=cmd.ExecuteReader();Need(r.Read(),"missing auxiliary projection");
-        var result=Enumerable.Range(0,10).Select(r.GetString).ToArray();
+        // Scalar FOR JSON can be SQL NULL on an empty set. Pin both the
+        // exact canonical empty bytes and the native count; a nonempty
+        // table must never be treated as an empty projection.
+        var empty=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.Unicode.GetBytes("[]")));
+        var result=Enumerable.Range(0,10).Select(i=>
+        {
+            var hash=r.GetString(i);var count=r.GetInt64(10+i);
+            Need(count>=0&&hash.Length==64&&(count==0)==(hash==empty),"aux hash/count mismatch");
+            return hash+":"+count.ToString(CultureInfo.InvariantCulture);
+        }).ToArray();
         Need(!r.Read()&&!r.NextResult(),"unexpected auxiliary projection");r.Close();tx.Commit();return result;
     }
 
@@ -195,26 +214,26 @@ internal static class RuntimeGuidDopLetterFixtureChecks
     {
         Need(LetterRequested&&File.Exists(Attempt)&&File.Exists(ProofPath),"exact prior typed DOP receipt required");
         var pin=ReadPin(cs);
-        var proof=JsonSerializer.Deserialize<Baseline>(File.ReadAllText(ProofPath))??throw new InvalidDataException("missing V3 proof");
+        var proof=JsonSerializer.Deserialize<Baseline>(File.ReadAllText(ProofPath))??throw new InvalidDataException("missing V4 proof");
         using var attempt=JsonDocument.Parse(File.ReadAllText(Attempt));var a=attempt.RootElement;
         Need(Text(a,"Database")==Database&&Guid.Parse(Text(a,"DatabaseId"))==DatabaseId&&Text(a,"Deployment")==pin.Deployment&&
             Guid.Parse(Text(a,"Epoch"))==pin.Epoch&&Guid.Parse(Text(a,"Operation"))==proof.Receipt.Operation&&
             Guid.Parse(Text(a,"Session"))==proof.Receipt.Session,"typed preparation marker and receipt differ");
         Need(proof.Deployment==pin.Deployment&&proof.Epoch==pin.Epoch&&proof.Document>0&&
             proof.Receipt.Version==SqlWriteReceiptCodec.Version&&proof.Receipt.Outcome==1&&proof.Fixed.Length==6&&
-            proof.Fixed.Take(5).SequenceEqual(Letter.Fixed.Take(5))&&proof.Aux.Length==10,"wrong typed V3 proof");
+            proof.Fixed.Take(5).SequenceEqual(Letter.Fixed.Take(5))&&proof.Aux.Length==10,"wrong typed V4 proof");
         var identity=new SqlWriteGeneratedIds.RequestIdentity(proof.Receipt.Operation,proof.Receipt.Session,pin.Epoch,
             Convert.ToHexString(proof.Receipt.Fingerprint));
         Need(SqlWriteGeneratedIds.Decode(proof.Receipt.Generated,identity,pin.Deployment,1).Single()==proof.Document,
             "proof generated DOP ID differs");
         return new(Database,DatabaseId,pin.Deployment,pin.Epoch,Owner,proof.Document,Legal,"dop",Parent,
-            Path.Combine(Root,"isolated-wpf-profile"),"S-01 QA FirstDraft DOP V3 letter",proof.Fixed,[proof.Receipt]);
+            Path.Combine(Root,"isolated-wpf-profile"),"S-01 QA FirstDraft DOP V4 letter",proof.Fixed,[proof.Receipt]);
     }
 
     internal static void RequireAuxiliaryUnchanged(string cs,Letter.Scenario scenario)
     {
         Need(scenario.Kind=="dop"&&scenario.DatabaseId==DatabaseId&&scenario.Prior.Length==1,"wrong DOP-only check");
-        var proof=JsonSerializer.Deserialize<Baseline>(File.ReadAllText(ProofPath))??throw new InvalidDataException("missing V3 proof");
+        var proof=JsonSerializer.Deserialize<Baseline>(File.ReadAllText(ProofPath))??throw new InvalidDataException("missing V4 proof");
         Need(proof.Document==scenario.Document&&proof.Deployment==scenario.Deployment&&proof.Epoch==scenario.Epoch&&
             Letter.SameJournal(proof.Receipt,scenario.Prior[0])&&
             CheckDop(cs,scenario.Deployment,scenario.Document)==proof.NativeDopDigest&&
