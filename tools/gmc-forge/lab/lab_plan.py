@@ -105,19 +105,19 @@ FIVE_D_HISTORICAL = {
 }
 FIVE_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeFiveWpfClientsChecks.cs")
 COMPANY_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeCompanySummaryTwoWpfClientsChecks.cs")
-TRIPLE_DB = "GmcSmetaPilot_Test_Dot_ForgeTwinTriple_20261230C"
-TRIPLE_GUID = "30e55c4d-636c-4eb4-b611-ccb00539c5bb"
+TRIPLE_DB = "GmcSmetaPilot_Test_Dot_ForgeTripleOneCommand_20261231H"
+TRIPLE_GUID = "c5a2525c-d010-44f2-a44e-f88e56423ae7"
 TRIPLE_REVIEWED = {
-    "deployment": "6bfa33fb98524dc68699e5bcdf6ce8b2",
-    "epoch": "d786b352-70b5-4e66-a695-2c22e4af6a59",
+    "deployment": "698ef19c7d644ab990cc108105db287d",
+    "epoch": "74a46f63-051d-4992-a6e2-af248cfc8bd0",
     "evidence": {
-        "approvedTarget": ("approved-target.json", "b3e1445e33282836bd7fc159c878d245e249f0b052eb398737eaf043cfb7adfe"),
-        "restore": ("restore-proof.json", "cac65a00d54cdea3c0cdf47a0f792ccbdcd351ef69136dfad1d512f87814a671"),
-        "nativeJ0": ("native-twin-installed-j0-proof.log", "b1cd9fe341cbcd08d38c6409cf65c8416a56070af17d67b95f9ac68cbf967e38"),
-        "officialStatus": ("runtime-evidence/installation-status.json", "f06bd9573d94ca93cc81d6fa6f3bf81dd640e6bcd9565dd158d4934244bed6b5"),
-        "naturalBinding": ("natural-twin-j0-binding.json", "5f103133bec412d1b8918079f250aca21ca415e484a8ba7e5ca98eae45b1238b"),
+        "approvedTarget": ("approved-target.json", "772fbd1af08cff45166eaced04697de69dd951e7f2c27dea2ca1d238809a0ded"),
+        "restore": ("restore-proof.json", "faf786ec76132de05d8c79236a446b0319f4f66d3a91f8bbc9617935a2a0cd15"),
+        "nativeJ0": ("native-twin-installed-j0-proof.log", "6f2874609c71e2164a0c9941564dc779c3bc6a3ba446820af421ff023c7e0606"),
+        "officialStatus": ("runtime-evidence/installation-status.json", "1cba400b099943ace1f462f9ca4385a9183989b0eb86dd248d37a05037222399"),
+        "naturalBinding": ("natural-twin-j0-binding.json", "e2c7f074c01d9ae1767037f5b5a5fe169a6913394f4165f237008196100d6c5c"),
     },
-    "proof": ("native-twin-installed-j0-proof.sql", "7c31b3ca58a1ff8091b384c606452f56627038ab5b55416d4b326edab32308c0"),
+    "proof": ("native-twin-installed-j0-proof.sql", "aee741927905fd013d2617edc9495ec2cba7dff7590477cb95ef8dc47b4c3ed9"),
     "bindingStatus": "INSTALLED_TWIN_TRIPLE_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED",
     "nativeMarker": "FORGE_NATURAL_TWIN_TRIPLE_INSTALLED_J0_PASS|1248|3|39|0|1|1",
 }
@@ -406,7 +406,7 @@ def _triple_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str,
         )),
         (RUNNER, (
             rf'^\s*bool naturalTriple=Environment\.GetEnvironmentVariable\("{TRIPLE_SELECTOR}"\)=="1";\s*$',
-            r'^\s*bool three=oldThree\|\|naturalTriple;\s*$',
+            r'^\s*bool three=oldThree\|\|naturalTriple\|\|fivePlan\?\.Twin==true;\s*$',
             r'^\s*Need\(!naturalTriple\|\|!naturalTwin&&!oldThree&&!twinPair&&!stale&&!company&&!grouped&&!sameRoot&&!linked,',
             r'^\s*(?:else )?if\(naturalTriple\)RuntimeTwinThreeWpfClientsChecks\.RequireNaturalManifest\(\);\s*$',
             r'^\s*"GMC_S01_Dot_20261225",\(naturalTriple\?"forgeNaturalTwinTripleWpf-barriers-":naturalTwin\?"forgeNaturalTwinWpf-barriers-":',

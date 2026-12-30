@@ -440,6 +440,7 @@ class NaturalTriplePlanTests(unittest.TestCase):
     when = LabPlanTests.when
     repin_build = NaturalTwinPlanTests.repin_build
     blocked = NaturalTwinPlanTests.blocked
+    test_consumed_bc_any_identity_pin_never_replay = NaturalTwinPlanTests.test_consumed_bc_any_identity_pin_never_replay
 
     def setUp(self):
         NaturalTwinPlanTests.setUp(self)
@@ -499,7 +500,7 @@ class NaturalTriplePlanTests(unittest.TestCase):
         for field in ("Db","Guid","Deployment","Epoch"):
             body = body.replace(f'expected{field}=naturalTwin?',f'expected{field}=naturalTriple?RuntimeTwinThreeWpfClientsChecks.Natural{field}:naturalTwin?')
         body += (f'bool naturalTriple=Environment.GetEnvironmentVariable("{lab.TRIPLE_SELECTOR}")=="1";\n'
-                 'bool three=oldThree||naturalTriple;\n'
+                 'bool three=oldThree||naturalTriple||fivePlan?.Twin==true;\n'
                  'Need(!naturalTriple||!naturalTwin&&!oldThree&&!twinPair&&!stale&&!company&&!grouped&&!sameRoot&&!linked,\n'
                  'if(naturalTwin||naturalTriple)\n'
                  'Console.WriteLine($"FORGE_NATURAL_TWIN_TRIPLE role={role} exact_native_roots=True original_owner=True own2_each=True J6=True independent_full_native_postflight_required=True");\n')
@@ -527,7 +528,7 @@ class NaturalTriplePlanTests(unittest.TestCase):
         self.assertFalse(result["executionAllowed"])
         self.assertFalse(result["accepted"])
 
-    def test_no_reviewed_c_pin_or_wrong_case(self):
+    def test_no_reviewed_triple_pin_or_wrong_case(self):
         with mock.patch.object(lab,"TRIPLE_REVIEWED",None):
             self.blocked("TWIN_THREE_REVIEWED_PIN_REQUIRED")
         self.data["case"] = lab.TWIN_CASE
@@ -544,6 +545,14 @@ class NaturalTriplePlanTests(unittest.TestCase):
         barrier = self.home / "GMC_S01_Dot_20261225" / ("forgeNaturalTwinTripleWpf-barriers-" + uuid.UUID(lab.TRIPLE_GUID).hex)
         (barrier / "profile-c").mkdir(parents=True)
         self.blocked("NATIVE_ROLE_BARRIER_EXISTS")
+
+    def test_stale_triple_expression_refuses_even_with_reapproved_hash(self):
+        body = self.runner.read_text(encoding="utf-8")
+        current = "bool three=oldThree||naturalTriple||fivePlan?.Twin==true;"
+        self.assertEqual(1, body.count(current))
+        self.runner.write_text(body.replace(current, "bool three=oldThree||naturalTriple;"), encoding="utf-8")
+        self.repin_triple()
+        self.blocked("FRESH_REVIEWED_TRIPLE_SOURCE_PIN_REQUIRED")
 
     def test_missing_triple_source_hash_refuses(self):
         del self.data["build"]["tripleRunnerSha256"]
