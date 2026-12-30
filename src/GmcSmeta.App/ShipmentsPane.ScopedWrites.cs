@@ -133,10 +133,10 @@ public partial class ShipmentsPane
         DeleteShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind) &&
             !current.Fixed;
         // Draft additions are admitted only after the current native snapshot
-        // and exact row scope are published. Inline quantity and Fix remain disabled.
+        // and exact row scope are published. Fix remains disabled.
         AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;
         RemoveRowsButton.IsEnabled = ScopedCanRemoveDraftRows(current, obj);
-        QtyColumn.IsReadOnly = true;
+        QtyColumn.IsReadOnly = !ScopedCanEditDraftQuantity(current,obj) || !_rows.Any(row=>row.CanEditDraftQuantity);
         FixedCheck.IsEnabled = false;
     }
 
@@ -163,7 +163,7 @@ public partial class ShipmentsPane
         selectionGeneration == _shipmentSelectionGeneration && ReferenceEquals(_objectSnapshot?.Cursor, basis);
 
     private async Task RunScopedShipmentPrepareAsync(Func<Task<SqlWritePreparedCommand>> prepare,
-        long targetShipmentId, string successMessage, Func<bool>? targetCurrent = null)
+        long targetShipmentId, string successMessage, Func<bool>? targetCurrent = null,bool deferGridEdit=false)
     {
         if (!CanStartScopedWrite || _scopedNonce is not { } nonce ||
             _objectSnapshot is not { Cursor: { IsPartial: false } cursor } basis ||
@@ -173,12 +173,23 @@ public partial class ShipmentsPane
         var visit = _receiptVisibilityGeneration;
         var selection = _shipmentSelectionGeneration;
         _quantityBusy = true;
-        IsEnabled = false;
+        if(!deferGridEdit)IsEnabled=false;
         _shipmentSnapshotMayReuse = false;
         CancelScopedShipmentPoll();
-        SetStatus("Сохранение…");
         try
         {
+            if(deferGridEdit)
+            {
+                // Reserve before yielding, just as the old single-cell edit.
+                // Never disable/rebind the DataGrid inside CellEditEnding.
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                if(!ScopedVisitCurrent(attachment,load,cursor,selection) || targetCurrent?.Invoke()==false ||
+                    GridEditInteraction.EditingCellContent(LinesGrid) is not null ||
+                    !LinesGrid.CommitEdit(System.Windows.Controls.DataGridEditingUnit.Row,true) || HasShipmentGridEdit())
+                { SetStatus("Ввод не подтверждён. В SQL ничего не записано.");return; }
+            }
+            IsEnabled = false;
+            SetStatus("Сохранение…");
             var prepared = await prepare();
             if (!ScopedVisitCurrent(attachment, load, cursor, selection) || _pendingScopedShipment is not null ||
                 targetCurrent?.Invoke() == false) return;
@@ -486,6 +497,9 @@ public partial class ShipmentsPane
         if (adapter is SqlServerShipments.OwnedShipmentAddRows added)
             return snapshot.ShipmentId == pending.TargetShipmentId &&
                 added.MatchesReadback(snapshot.Object.Shipments,snapshot.PrintLines,_scopedShipmentSession,result);
+        if(adapter is SqlServerShipments.OwnedShipmentDraftQuantity quantity)
+            return snapshot.ShipmentId==pending.TargetShipmentId &&
+                quantity.MatchesReadback(snapshot.Object.Shipments,snapshot.PrintLines,_scopedShipmentSession,result);
         return false;
     }
 }

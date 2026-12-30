@@ -157,7 +157,7 @@ public partial class ShipmentsPane
         List<SqlServerShipments.IssuableRow> Candidates,
         IReadOnlyDictionary<long, string> DocumentTitles, SqlWriteFeedCursor? Cursor = null,
         IReadOnlySet<string>? EnabledKinds = null, DateTime? Day = null, bool FixedHeaderRangesReady = false,
-        bool DraftAdditionRangesReady = false);
+        bool DraftAdditionRangesReady = false, bool DraftQuantityRangesReady = false);
 
     private IReadOnlyList<SqlServerShipmentPrintData.NativeLine>? _scopedPublishedPrintLines;
     private sealed record ShipmentSnapshot(ObjectSnapshot Object, long ShipmentId,
@@ -253,24 +253,30 @@ public partial class ShipmentsPane
                 obj.Shipments.Any(sh=>!sh.Fixed && sh.Lines is >=0 and <SqlServerShipments.MaxOwnedDraftAdditionLines))
                 obj=obj with { DraftAdditionRangesReady=SqlShipmentDraftAdditionRanges.RequiredAdaptersEnabled(conn,tx) &&
                     SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx) };
+            if(!reuse && checkpoint.EnabledKinds.Contains(SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind) &&
+                obj.Shipments.Any(sh=>!sh.Fixed && sh.Lines is >0 and <=SqlServerShipments.MaxOwnedDraftRemovalLines))
+                obj=obj with { DraftQuantityRangesReady=SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx) &&
+                    SqlShipmentDraftQuantityRanges.ReviewedShape(conn,tx) };
             var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ?? obj.Shipments.LastOrDefault();
             var unchanged = reuse && allowUnchanged && (current?.Id ?? 0) == requestedId;
             var printLines = unchanged ? null : new List<SqlServerShipmentPrintData.NativeLine>();
             var lines = unchanged ? null : current is null ? new List<SqlServerShipments.ShipmentLineRow>() :
                 SqlServerShipments.LinesOf(conn, current.Id, positionIds: null, token: ct, transaction: tx,
                     printEvidence: printLines);
+            var quantityRows=!unchanged && current is {Fixed:false} && obj.DraftQuantityRangesReady
+                ? SqlServerShipments.ReadOwnedDraftQuantityCandidates(conn,tx,_objectId,current,ct) : null;
             if (DateTime.Today != day)
                 throw new InvalidOperationException("Дата изменилась во время загрузки ведомости.");
-            return (Object: obj, Current: current, Lines: lines, PrintLines: printLines?.AsReadOnly());
+            return (Object: obj, Current: current, Lines: lines, PrintLines: printLines?.AsReadOnly(), QuantityRows:quantityRows);
         }, token);
         return data.Lines is null
             ? new ShipmentSnapshot(data.Object, requestedId, [], 0, default, ReusePublished: true)
-            : BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token) with { PrintLines = data.PrintLines };
+            : BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token, data.QuantityRows) with { PrintLines = data.PrintLines };
     }
 
     private static ShipmentSnapshot BuildShipmentSnapshot(ObjectSnapshot obj,
         SqlServerShipments.ShipmentInfo? current, List<SqlServerShipments.ShipmentLineRow> lines,
-        long editingFixedId, CancellationToken token)
+        long editingFixedId, CancellationToken token,IReadOnlySet<long>? quantityRows=null)
     {
         var rows = new List<ShipmentPreviewRow>(current is null ? 0 : obj.Candidates.Count);
         var lineCount = 0;
@@ -290,7 +296,8 @@ public partial class ShipmentsPane
                     unmatched.Remove(row.PositionId);
                 var label = row.SystemName + (multipleDocs && documentTitles.TryGetValue(row.ContractId, out var title)
                     ? $" · {title}" : "");
-                rows.Add(BuildPreviewRow(row, line, current, editable, label));
+                rows.Add(BuildPreviewRow(row,line,current,editable,label,
+                    line is not null && quantityRows?.Contains(row.PositionId)==true));
             }
             // Historical lines remain visible even if the current
             // issuable query no longer contains their positions.

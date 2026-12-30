@@ -15,19 +15,22 @@ public static partial class SqlServerShipments
     internal static string OwnedDraftRemovalSql(SqlShipmentDraftRemovalRanges.Indexes indexes, bool hold) =>
         OwnedShipmentWitnessSql(indexes, hold, 1);
 
-    private static string OwnedShipmentWitnessSql(SqlShipmentDraftRemovalRanges.Indexes indexes, bool hold, int movementLimit)
+    private static string OwnedShipmentWitnessSql(SqlShipmentDraftRemovalRanges.Indexes indexes, bool hold, int movementLimit,
+        bool oneQuantity = false)
     {
         var pk = hold ? " WITH (HOLDLOCK,ROWLOCK,FORCESEEK)" : " WITH (FORCESEEK)";
-        var line = SqlCatalogFillWorkRanges.Seek(indexes.Lines, "shipment_id", hold);
+        var line = SqlCatalogFillWorkRanges.Seek(indexes.Lines, oneQuantity ? "position_id" : "shipment_id", hold);
         var movement = SqlCatalogFillWorkRanges.Seek(indexes.Movements, "shipment_id", hold);
         return ShipmentRemovalSql
             .Replace("FROM dbo.shipments sh JOIN dbo.objects o ON", "FROM dbo.shipments sh" + pk + " JOIN dbo.objects o" + pk + " ON", StringComparison.Ordinal)
-            .Replace("SELECT sl.position_id,", FormattableString.Invariant($"SELECT TOP({MaxOwnedDraftRemovalLines+1}) sl.position_id,"), StringComparison.Ordinal)
+            .Replace("SELECT sl.position_id,", FormattableString.Invariant($"SELECT TOP({(oneQuantity ? 2 : MaxOwnedDraftRemovalLines+1)}) sl.position_id,"), StringComparison.Ordinal)
             .Replace("FROM dbo.shipment_lines sl", "FROM dbo.shipment_lines sl " + line, StringComparison.Ordinal)
             .Replace("JOIN dbo.positions p ON", "JOIN dbo.positions p" + pk + " ON", StringComparison.Ordinal)
             .Replace("JOIN dbo.systems sy ON", "JOIN dbo.systems sy" + pk + " ON", StringComparison.Ordinal)
             .Replace("JOIN dbo.contracts c ON", "JOIN dbo.contracts c" + pk + " ON", StringComparison.Ordinal)
-            .Replace("WHERE sl.shipment_id=@id ORDER BY sl.id;", "WHERE sl.shipment_id=@id ORDER BY sl.id OPTION(FORCE ORDER,LOOP JOIN);", StringComparison.Ordinal)
+            .Replace("WHERE sl.shipment_id=@id ORDER BY sl.id;", "WHERE sl.shipment_id=@id" + (oneQuantity
+                ? " AND sl.position_id=@pid AND " + DraftQuantityOrdinaryPositionSql
+                : "") + " ORDER BY sl.id OPTION(FORCE ORDER,LOOP JOIN);", StringComparison.Ordinal)
             .Replace("SELECT m.position_id,", FormattableString.Invariant($"SELECT TOP({movementLimit}) m.position_id,"), StringComparison.Ordinal)
             .Replace("FROM dbo.movements m WHERE", "FROM dbo.movements m " + movement + " WHERE", StringComparison.Ordinal);
     }

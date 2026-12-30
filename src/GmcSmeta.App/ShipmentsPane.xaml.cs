@@ -42,6 +42,7 @@ public sealed class ShipmentPreviewRow
     public string LeftText { get; init; } = "";
     public bool InShipment { get; init; }
     public bool CanChange { get; init; }
+    internal bool CanEditDraftQuantity { get; init; }
     public decimal Remaining { get; init; }
     public decimal Stock { get; init; }
     public decimal Suggested { get; init; }
@@ -50,7 +51,8 @@ public sealed class ShipmentPreviewRow
     public bool StockOverrun { get; init; }
     public bool Planned { get; init; }
     public bool FullyIssued { get; init; }
-    public string QtyHint => !CanChange ? "" : StockOverrun
+    public string QtyHint => CanEditDraftQuantity ? "Изменить количество существующей строки — двойной щелчок. Для удаления используйте «Убрать из ведомости»." :
+        !CanChange ? "" : StockOverrun
         ? $"Выдаём больше, чем есть на складе (на складе {(string.IsNullOrEmpty(StockText) ? "0" : StockText)})"
         : InShipment ? "Поправить — двойной щелчок" : "Двойной щелчок — вписать, сколько выдаём";
 }
@@ -357,7 +359,9 @@ public partial class ShipmentsPane : UserControl
         UpdateShipmentSteps(current, scopedBindCurrent);
         if (!CurrentBind()) return;
         FooterText.Text = _scopedNonce is not null ? (ScopedCanAddDraftRows(current,snapshot.Object)
-            ? "S-01: выберите строки для добавления или удаления. Без выделения складская кнопка добавляет позиции текущего фильтра."
+            ? (ScopedCanEditDraftQuantity(current,snapshot.Object) && _rows.Any(row=>row.CanEditDraftQuantity)
+                ? "S-01: добавляйте и убирайте выбранные строки; изменяйте количество существующих доступных строк. Без выделения добавляются позиции текущего фильтра."
+                : "S-01: выберите строки для добавления или удаления. Без выделения добавляются позиции текущего фильтра.")
             : ScopedCanRemoveDraftRows(current, snapshot.Object)
             ? "S-01: из черновика можно убирать выбранные строки."
             : "S-01: доступны создание, удаление и изменение реквизитов ведомости.") :
@@ -372,7 +376,7 @@ public partial class ShipmentsPane : UserControl
 
     private static ShipmentPreviewRow BuildPreviewRow(SqlServerShipments.IssuableRow row,
         SqlServerShipments.ShipmentLineRow? line, SqlServerShipments.ShipmentInfo current,
-        bool editable, string systemLabel)
+        bool editable, string systemLabel,bool draftQuantity=false)
     {
         var now = line?.Qty ?? 0m;
         var stock = Math.Max(0m, row.Received - row.Issued);
@@ -397,6 +401,7 @@ public partial class ShipmentsPane : UserControl
             LeftText = Math.Abs(left) <= 0.000001m ? "всё" : Num(left),
             InShipment = line is not null,
             CanChange = editable,
+            CanEditDraftQuantity=draftQuantity && !row.IsSub && now>0.000001m && remaining>0.000001m,
             RecordedQty = now,
             WriteEvidence = new(row, line),
             StockOverrun = !current.Fixed && ShipmentQuantityPolicy.ExceedsStock(row.Received, row.Issued, now),
@@ -894,6 +899,7 @@ public partial class ShipmentsPane : UserControl
     {
         if (_building || _quantityBusy) { e.Cancel = true; return; }
         _quantityEditSnapshot = null;
+        if(_scopedNonce is not null){BeginScopedDraftQuantityEdit(e);return;}
         if (!CanStartWrite || !IsEditable || !RequireSavedHeader() ||
             !ReferenceEquals(e.Column, QtyColumn) || e.Row.Item is not ShipmentPreviewRow { CanChange: true } row ||
             !CurrentShipmentRow(row) || Current is not { } current)
@@ -908,7 +914,8 @@ public partial class ShipmentsPane : UserControl
 
     private async void LinesGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        if (e.EditAction != DataGridEditAction.Commit) { _quantityEditSnapshot = null; return; }
+        if (e.EditAction != DataGridEditAction.Commit) { _quantityEditSnapshot = null; _scopedQuantityEdit=null; return; }
+        if(_scopedNonce is not null){await EndScopedDraftQuantityEditAsync(e);return;}
         if (_building || !CanStartWrite || !IsEditable || !RequireSavedHeader()) { e.Cancel = true; return; }
         if (e.Row.Item is not ShipmentPreviewRow { CanChange: true } row ||
             !CurrentShipmentRow(row) || Current is not { } current) { e.Cancel = true; return; }

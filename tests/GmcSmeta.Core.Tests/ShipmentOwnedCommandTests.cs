@@ -391,6 +391,17 @@ public sealed class ShipmentOwnedCommandTests
         Assert.Contains("targetCurrent?.Invoke() == false", scoped);
         Assert.Contains("removed.MatchesReadback(snapshot.Object.Shipments, snapshot.PrintLines", scoped);
         Assert.Contains("QtyColumn.IsReadOnly = true;", scoped);
+        Assert.Contains("QtyColumn.IsReadOnly = !ScopedCanEditDraftQuantity(current,obj)", scoped);
+        var quantity=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","ShipmentsPane.ScopedQuantity.cs"));
+        Assert.Contains("ScopedKindEnabled(obj,SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind)",quantity);
+        Assert.Contains("CanEditDraftQuantity:true,InShipment:true",quantity);
+        Assert.Contains("PrepareOwnedShipmentDraftQuantityAsync",quantity);
+        Assert.Contains("CurrentShipmentSourceRow(edit.Row)",quantity);
+        Assert.Contains("deferGridEdit:true",quantity);
+        Assert.Contains("if(_scopedNonce is not null){BeginScopedDraftQuantityEdit(e);return;}",pane);
+        Assert.Contains("if(_scopedNonce is not null){await EndScopedDraftQuantityEditAsync(e);return;}",pane);
+        Assert.Contains("DraftQuantityRangesReady=SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled",loading);
+        Assert.Contains("adapter is SqlServerShipments.OwnedShipmentDraftQuantity quantity",scoped);
         Assert.Contains("FixedCheck.IsEnabled = false;", scoped);
         Assert.Contains("if (_scopedNonce is not null) { await CreateScopedShipmentAsync(); return; }", pane);
         Assert.Contains("if (_scopedNonce is not null) { await DeleteScopedShipmentAsync(); return; }", pane);

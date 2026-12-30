@@ -84,6 +84,67 @@ public sealed class ShipmentOwnedAdditionTests
         Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftAdditions(almostFull,originals,[E(A),E(B)]));
     }
 
+    private static Shipment.ShipmentLineSnapshot QuantityLine()=>New(17,2,2.5d,31,41,"main") with{Note="keep "};
+    private static Shipment.RowWriteEvidence QuantityEvidence()=>new(A,
+        new Shipment.ShipmentLineRow(17,2,Draft.Id,A.Name,A.Unit,2.5m,A.Price,A.Qty,A.Issued){ContractId=A.ContractId});
+    private static Shipment.DraftAdditionNativeWitness QuantityNative()
+    {
+        var all=Native();
+        return new([all.Sources[0]],all.Ledger.Where(row=>row[0].MatchesNative(A.PositionId)).ToArray());
+    }
+
+    [Theory]
+    [InlineData("0")][InlineData("-1")][InlineData("0.000001")][InlineData("8.0001")][InlineData("2.5")][InlineData("1.2345678")]
+    public void DraftQuantityRequiresExistingPositiveChangedQuantityWithinNativeRemaining(string input)
+    {
+        var quantity=decimal.Parse(input,System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftQuantityLine(Draft,[QuantityLine()],QuantityEvidence(),quantity));
+    }
+
+    [Fact]
+    public void DraftQuantityOwnExactFieldReceiptDoesNotConflictWithOtherLineReadback()
+    {
+        var line=QuantityLine();var session=Guid.NewGuid();var operation=Guid.NewGuid();
+        var evidence=QuantityEvidence();
+        Assert.Equal(line,Shipment.SelectOwnedDraftQuantityLine(Draft,[line],evidence,6m));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftQuantityLine(Draft with{Fixed=true},[line],evidence,6m));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftQuantityLine(Draft,[line],evidence with{Line=null},6m));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftQuantityLine(Draft,[line with{Kind="kp"}],evidence,6m));
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.SelectOwnedDraftQuantityLine(Draft,[line],evidence with{Candidate=A with{IsSub=true}},6m));
+        var command=new Shipment.OwnedShipmentDraftQuantity(Nonce,Cursor,7,Draft,line,evidence,6m,Header(),QuantityNative(),operation,session);
+        var change=Assert.Single(command.Intent.Changes);
+        Assert.Equal("line_qty_17",change.Target.Field);
+        Assert.Equal(2.5d,change.Expected.Value);Assert.Equal(6d,change.Desired.Value);
+        var scope=command.PrepareScope(command.Intent).Requests;
+        Assert.Equal(SqlWriteScopeKey.ForField(change.Target),Assert.Single(scope.Where(r=>r.Mode==SqlWriteLockMode.Exclusive)).Key);
+        Assert.Contains(scope,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Shipment,Draft.Id,SqlWriteScopeRole.Aggregate)&&r.Mode==SqlWriteLockMode.Shared);
+        var receipt=new SqlWriteReceipt(command.Intent,[new(change.Target,change.Expected,change.Desired)]);
+        var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var after=line with{QtyBits=BitConverter.DoubleToInt64Bits(6d)};
+        // Independent peer changed or even added a different line. Do not
+        // compare or overwrite its native payload in this quantity readback.
+        var peer=Old with{QtyBits=BitConverter.DoubleToInt64Bits(99d)};
+        Assert.True(command.MatchesReadback([Draft with{Lines=2}],[Print(after),Print(peer)],session,confirmed));
+        Assert.False(command.MatchesReadback([Draft],[Print(after with{QtyBits=BitConverter.DoubleToInt64Bits(Math.BitIncrement(6d))})],session,confirmed));
+        Assert.False(command.MatchesReadback([Draft],[Print(after with{Note="keep"})],session,confirmed));
+        Assert.False(command.MatchesReadback([Draft with{Fixed=true}],[Print(after)],session,confirmed));
+        Assert.Throws<InvalidOperationException>(()=>command.MatchesReadback([Draft],[Print(after)],Guid.NewGuid(),confirmed));
+    }
+
+    [Fact]
+    public void DraftQuantityWitnessUsesOnlyAddressedNativeLineRangeAndRefusesLinkedGraph()
+    {
+        var sql=Shipment.OwnedDraftQuantitySql(new(new(new("shipment_range","empty_movements"),"stock_range"),"line_position_range"),true);
+        Assert.Contains("TOP(2) sl.position_id",sql);
+        Assert.Contains("FORCESEEK ([line_position_range] (position_id))",sql);
+        Assert.Contains("WHERE sl.shipment_id=@id AND sl.position_id=@pid",sql);
+        Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL AND c.stage_of IS NULL AND c.stage_rest=0",sql);
+        Assert.Contains("TOP(1) m.position_id",sql);
+        Assert.Contains("WHERE id=@line AND shipment_id=@sid AND position_id=@pid",Shipment.DraftQuantityUpdateSql);
+        Assert.Contains("CONVERT(binary(8),qty)=CONVERT(binary(8),@old)",Shipment.DraftQuantityUpdateSql);
+        Assert.DoesNotContain("meta.rev",Shipment.DraftQuantityUpdateSql);
+    }
+
     [Theory]
     [InlineData("fixed")][InlineData("already-present")][InlineData("duplicate")][InlineData("no-remaining")]
     [InlineData("line-evidence")][InlineData("empty")][InlineData("large")][InlineData("foreign-original")]
