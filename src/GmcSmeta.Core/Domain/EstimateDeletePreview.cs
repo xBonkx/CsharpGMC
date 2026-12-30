@@ -63,6 +63,15 @@ public static partial class EstimateDeletePreview
         if (originalIds.Count != before.Totals.Positions || originalIds.Count != before.Positions ||
             currentIds.Count != current.Totals.Positions || currentIds.Count != current.Positions ||
             current.Rows.Count(row => !row.IsSystem) != currentIds.Count) return null;
+        // A count-compatible but contradictory reader partition cannot establish
+        // which IDs remain. Do not report a deletion as observed from one list
+        // when the other no longer contains the exact authoritative row slots.
+        if (before.PositionsInOrder.Count != before.Positions ||
+            current.PositionsInOrder.Count != current.Positions ||
+            before.Rows.Where(row => !row.IsSystem)
+                .Where((row,index) => !MatchesPositionSlot(before,row,index)).Any() ||
+            current.Rows.Where(row => !row.IsSystem)
+                .Where((row,index) => !MatchesPositionSlot(current,row,index)).Any()) return null;
         originalIds.ExceptWith(hidden.PositionsInOrder.Select(row => row.Id));
         return (originalIds.Count, originalIds.Count(currentIds.Contains));
     }

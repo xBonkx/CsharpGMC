@@ -168,5 +168,33 @@ public sealed class EstimateDeletePreviewTests
         Assert.Null(EstimateDeletePreview.CompareReadback(doc, result with { ContractId = 99 }, new long[] { 1 }));
         Assert.Null(EstimateDeletePreview.CompareReadback(doc, result with { Totals = doc.Totals }, new long[] { 1 }));
         Assert.Null(EstimateDeletePreview.CompareReadback(doc, result, new long[] { 999 }));
+        // Equal position counts alone do not prove a complete immutable readback.
+        // The two reader partitions must agree on each exact ordered row instance.
+        var brokenBefore = new[]
+        {
+            doc with { PositionsInOrder = [a, child, b] }, // missing slot
+            doc with { PositionsInOrder = [child, a, b, outside] }, // reordered
+            doc with { PositionsInOrder = [a, a, b, outside] }, // duplicate
+            doc with { PositionsInOrder = [a with { }, child, b, outside] } // equal, not same
+        };
+        foreach (var contradictory in brokenBefore)
+            Assert.Null(EstimateDeletePreview.CompareReadback(contradictory, result, [1L]));
+
+        var brokenCurrent = new[]
+        {
+            result with { PositionsInOrder = [b] }, // missing slot
+            result with { PositionsInOrder = [a, child] }, // same count, but "removed" IDs remain
+            result with { PositionsInOrder = [outside, b] }, // reordered
+            result with { PositionsInOrder = [b, b] }, // duplicate
+            result with { PositionsInOrder = [b with { }, outside] } // equal, not same
+        };
+        foreach (var contradictory in brokenCurrent)
+            Assert.Null(EstimateDeletePreview.CompareReadback(doc, contradictory, [1L]));
+
+        var empty = Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc, [1L, 2L, 3L, 4L]));
+        Assert.Empty(empty.PositionsInOrder);
+        Assert.Equal((4, 0), EstimateDeletePreview.CompareReadback(doc, empty, [1L, 2L, 3L, 4L])!.Value);
+        Assert.Null(EstimateDeletePreview.CompareReadback(doc,
+            empty with { PositionsInOrder = [a] }, [1L, 2L, 3L, 4L]));
     }
 }
