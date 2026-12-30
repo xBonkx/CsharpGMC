@@ -460,6 +460,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment,Guid epoch,Action readOriginalValues)=>
         PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlSupplierDirectoryCreateCommand.EnsureRequiredRanges);
 
+    internal static bool PrepareShipmentDraftQuantityRange(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,Action readOriginalValues)=>
+        PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlShipmentDraftQuantityRanges.EnsurePositionRange);
+
     internal static bool PrepareDocumentLifecycleRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch,Action readOriginalValues)=>
         PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlDocumentLifecycleRanges.Ensure);

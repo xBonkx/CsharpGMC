@@ -35,6 +35,26 @@ internal static class SqlShipmentDraftQuantityRanges
         try{_=Require(conn,tx);return true;}
         catch(SqlWriteDependencyException){return false;}
     }
+    internal sealed record RangeStatus(bool PrerequisitesReady,bool PositionRangeReady)
+    {
+        internal bool Ready=>PrerequisitesReady&&PositionRangeReady;
+    }
+    internal static RangeStatus ReadRangeStatus(SqlConnection conn,SqlTransaction tx)=>new(
+        RequiredAdaptersEnabled(conn,tx)&&SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx),
+        SqlAdministrativeLeadingRanges.ReadMissing(conn,tx,1,LineRangeProof).Length==0);
+
+    // Explicit, idle administrative range preparation only. Reuse the same
+    // reviewed position-leading index as FirstReceipt; never enable a kind or
+    // prepare other catalog ranges as a side effect of quantity admission.
+    internal static bool EnsurePositionRange(SqlConnection conn,SqlTransaction tx)
+    {
+        if(!RequiredAdaptersEnabled(conn,tx)||!SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx))
+            throw new SqlWriteDependencyException("Сначала подтвердите штатные Add/Remove и нативные диапазоны черновика.");
+        var added=SqlAdministrativeLeadingRanges.Ensure(conn,tx,1,LineRangeProof,slot=>
+            slot==1?SqlRuntimeObjectCreateUpgrade.FirstReceiptPositionIndexDdl(movements:false):throw new ArgumentOutOfRangeException(nameof(slot)));
+        _=Require(conn,tx);
+        return added;
+    }
 }
 
 public static partial class SqlServerShipments
@@ -199,7 +219,7 @@ public static partial class SqlServerShipments
         internal static bool HasExactIntentShape(SqlWriteIntent intent)
         {
             if(intent.Kind!=FixtureKind || intent.ProtocolEpoch is not Guid epoch || epoch==Guid.Empty ||
-                intent.AtomicGroupId is not null || intent.Changes.Count!=1 || intent.Expectations.Count!=5)return false;
+                intent.AtomicGroupId is not null || intent.Changes.Count!=1 || intent.Expectations.Count!=6)return false;
             var change=intent.Changes[0];
             const string prefix="line_qty_";
             if(change.Target.Entity!=SqlWriteEntity.Shipment || !change.Target.Field.StartsWith(prefix,StringComparison.Ordinal) ||
@@ -215,7 +235,11 @@ public static partial class SqlServerShipments
             var expected=intent.Expectations.ToDictionary(e=>e.Target.Field,e=>e.Expected.Value,StringComparer.Ordinal);
             bool Digest(string key)=>expected.TryGetValue(key,out var value) && value is string {Length:64} text &&
                 text.All(c=>c is >= '0' and <= '9' or >= 'A' and <= 'F');
-            return expected.TryGetValue("object_id",out var owner) && owner is long number && number>0 &&
+            // SqlWriteIntent also canonicalizes the changed field's original
+            // into Expectations: require it in addition to the five explicit
+            // dependencies, with the exact native old FLOAT bits.
+            return expected.TryGetValue(change.Target.Field,out var original) && change.Expected.MatchesNative(original) &&
+                expected.TryGetValue("object_id",out var owner) && owner is long number && number>0 &&
                 expected.TryGetValue("fixed",out var fixedValue) && fixedValue is false &&
                 Digest("line_digest") && Digest("header_digest") && Digest("selected_source_digest");
         }

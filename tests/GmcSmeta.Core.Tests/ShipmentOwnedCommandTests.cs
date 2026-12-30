@@ -412,6 +412,16 @@ public sealed class ShipmentOwnedCommandTests
         Assert.Contains("SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled",only);
         Assert.Contains("SqlShipmentDraftQuantityRanges.ReviewedShape",only);
         Assert.DoesNotContain("Ensure",only);Assert.DoesNotContain("GRANT",only);
+        var prep=activation[activation.IndexOf("internal static bool PrepareShipmentDraftQuantityRange",StringComparison.Ordinal)..
+            activation.IndexOf("internal static bool PrepareDocumentLifecycleRanges",StringComparison.Ordinal)];
+        Assert.Contains("PrepareAdministrativeRanges",prep);Assert.Contains("SqlShipmentDraftQuantityRanges.EnsurePositionRange",prep);
+        var qty=File.ReadAllText(Path.Combine(db,"SqlServerShipments.OwnedDraftQuantity.cs"));
+        Assert.Contains("SqlAdministrativeLeadingRanges.Ensure(conn,tx,1,LineRangeProof",qty);
+        Assert.Contains("FirstReceiptPositionIndexDdl(movements:false)",qty);
+        Assert.Contains("--prepare-shipment-draft-qty-range",setup);
+        Assert.Contains("Inspect --shipment-draft-qty-range-status; do not retry an uncertain preparation.",setup);
+        Assert.Contains("SHIPMENT_DRAFT_QUANTITY_RANGE_CREATED",setup);
+        Assert.Contains("OriginalValuesVerifiedBeforeCommit=true,AdapterActivated=false",setup);
         Assert.DoesNotContain("EnableShipmentDraftQuantity",File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs")));
         Assert.DoesNotContain("EnableShipmentDraftQuantity",File.ReadAllText(Path.Combine(root.FullName,"tools","runtime-setup","GmcSmeta.RuntimeSetup","RuntimeOfficeProtocolApply.cs")));
         Assert.Contains("FixedCheck.IsEnabled = false;", scoped);
