@@ -409,6 +409,23 @@ class LocalMcp(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "overall context budget"):
                 execute(store, "query_batch", self._batch_args(*([("status", {})] * 6)))
 
+    def test_compact_batch_single_shared_identity_and_same_results(self):
+        store=IndexStore(self.repo,self.index)
+        args=self._batch_args(("definition",{"symbol":"One"}),("status",{}),
+                              ("references",{"symbol":"One"}),("definition",{"symbol":"One","limit":999}))
+        full=execute(store,"query_batch",args)
+        small=execute(store,"query_batch",dict(args,compact=True))
+        identity={k:small[k] for k in small["sharedIdentityKeys"]}
+        for old,new in zip(full["results"],small["results"]):
+            if "result" in old:
+                self.assertFalse(set(new["result"]) & set(identity))
+                self.assertEqual(old["result"],dict(new["result"],**identity))
+            else:
+                self.assertEqual(old,new)
+        self.assertLess(len(json.dumps(small)),len(json.dumps(full)))
+        with self.assertRaises(ValueError):
+            execute(store,"query_batch",dict(args,compact="true"))
+
     def test_batch_proof_checked_twice(self):
         store, proof, expected = self._cache_fixture()
         args = self._batch_args(("status", {}), ("definition", {"symbol": "One"}),
@@ -421,9 +438,15 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual(batch["indexedAtSha"], proof["indexedAtSha"])
         self.assertEqual(batch["verifiedRepoSha"], proof["verifiedRepoSha"])
         self.assertTrue(all(r["result"]["verificationMode"] == batch["verificationMode"] for r in batch["results"]))
+        with patch("index_store.run_engine_verifier",return_value=proof) as verifier:
+            small=execute(store,"query_batch",dict(args,compact=True))
+            self.assertEqual(verifier.call_count,2)
+        identity={k:small[k] for k in small["sharedIdentityKeys"]}
+        for old,new in zip(batch["results"],small["results"]):
+            self.assertEqual(old["result"],dict(new["result"],**identity))
         with patch("index_store.run_engine_verifier", side_effect=[proof, IndexErrorDetail("postflight proof refused")]) as verifier:
             with self.assertRaisesRegex(IndexErrorDetail, "postflight proof refused"):
-                execute(store, "query_batch", args)
+                execute(store, "query_batch", dict(args,compact=True))
             self.assertEqual(verifier.call_count, 2)
         self.assertIsNone(store._batch_snapshot)
         self.assertIsNone(store.cache_proof)

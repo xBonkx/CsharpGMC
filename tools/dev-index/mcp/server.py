@@ -31,7 +31,7 @@ DESCRIPTIONS = {
     "audit_arch": "Review resolved contacts of changed files to shared queue, writer, receipt and Undo safeguards using the existing graph. Review candidates, not architectural acceptance.",
     "todo_queue": "Discover committed product TODO development/acceptance candidates, or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
     "todo_card": "Read exact committed TODO ID status, criterion, residual and evidence pointers without Roslyn or route inference. Use context_pack when semantic routes are needed.",
-    "query_batch": "Run up to six read-only Forge graph queries on one validated graph, with actual preflight and postflight freshness checks.",
+    "query_batch": "Run up to six read-only graph queries with actual preflight/postflight; compact=true returns shared identity once.",
     "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
 }
 LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
@@ -80,7 +80,8 @@ def tool_spec(name):
             "items": {"type": "object", "properties": {
                 "name": {"type": "string", "enum": list(BATCH_TOOLS)},
                 "arguments": {"type": "object", "description": "Arguments for the named tool, without workspace."}},
-                "required": ["name", "arguments"], "additionalProperties": False}}}, ["queries"]
+                "required": ["name", "arguments"], "additionalProperties": False}},
+            "compact": {"type":"boolean","default":False,"description":"Return the same graph identity once in the outer envelope."}}, ["queries"]
     elif name == "lab_evidence":
         props, req = {"evidence_id": {"type": "string", "minLength": 1, "maxLength": 42,
                                     "description": "Exact registered forge-run ID (basename only)."}}, ["evidence_id"]
@@ -185,7 +186,10 @@ def _query_batch(store, args, check):
             prepared.append((name, inner, _batch_error(name, exc)))
 
     results = []
+    shared_identity = None
     with store.batch_snapshot(check):
+        if args.get("compact",False):
+            shared_identity=_identity_fields(store,batch=True)
         for name, inner, invalid in prepared:
             check()
             if invalid is not None:
@@ -215,12 +219,24 @@ def _query_batch(store, args, check):
                 if name in ROUTE_TOOLS:
                     raise IndexErrorDetail(message) from exc
                 entry = _batch_error(name, message)
+            if shared_identity is not None and "result" in entry:
+                # _single_query appended the exact same verified envelope to each success.
+                # Strip only keys whose values match; an observed discrepancy aborts the batch.
+                body=entry["result"]
+                if any(k not in body or body[k]!=v for k,v in shared_identity.items()):
+                    raise IndexErrorDetail("Batch item identity differs from verified shared envelope.")
+                entry["result"]={k:v for k,v in body.items() if k not in shared_identity}
             if len(compact(entry).encode("utf-8")) > MAX_BATCH_ITEM_BYTES:
                 entry = _batch_error(name, "Batch item exceeds its 8 KiB budget; narrow the query or call it alone.")
             results.append(entry)
     # Reached only after the actual postflight and exact same graph/proof.
     check()
-    result = {"snapshotValidation": "preflight_postflight", "results": results, **_identity_fields(store, batch=True)}
+    identity=_identity_fields(store,batch=True)
+    if shared_identity is not None and shared_identity!=identity:
+        raise IndexErrorDetail("Shared graph identity changed during batch postflight.")
+    result = {"snapshotValidation": "preflight_postflight", "results": results, **identity}
+    if shared_identity is not None:
+        result["sharedIdentityKeys"]=sorted(shared_identity)
     # Count the escaped MCP text envelope as well as raw CLI JSON.
     envelope = {"content": [{"type": "text", "text": compact(result)}]}
     if len(compact(envelope).encode("utf-8")) > MAX_BATCH_BYTES - 1024:
