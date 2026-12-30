@@ -4,8 +4,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -327,8 +331,121 @@ internal static class ScopedLetterEditorChecks
         finally{CloseOffline(window);}
     }
 
+    private static void CheckSendingMetadataDialog()
+    {
+        const string initialDate="25.12.2026", initialRecipient="Initial recipient";
+        var owner=new Window {Title="Detached sending metadata check",Width=300,Height=180,ShowInTaskbar=false};
+        IEnumerable<T> Walk<T>(DependencyObject root) where T:DependencyObject
+        {
+            if(root is T found)yield return found;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                foreach(var child in Walk<T>(VisualTreeHelper.GetChild(root,i)))yield return child;
+        }
+        try
+        {
+            owner.Show();
+            foreach(var (name,day,channelIndex,destination,warning) in new (string Name,string Day,int Channel,string Destination,string? Warning)[]
+            {
+                ("invalid date","31.02.2026",0,"Recipient","Дата должна быть в формате ДД.ММ.ГГГГ."),
+                ("blank recipient","03.04.2026",0,"   ","Укажите способ отправки и получателя."),
+                ("missing channel","03.04.2026",-1,"Recipient","Укажите способ отправки и получателя."),
+                ("valid"," 03.04.2026 ",1,"  Exact recipient  ",null)
+            })
+            {
+                // Only the real metadata modal, never the outer Build/MarkSent flow.
+                var (dialog,accepted)=LetterEditorWindow.CreateSendingDialog(owner,initialDate,initialRecipient);
+                dialog.ShowInTaskbar=false;
+                string phase="show",warningText="";
+                bool warned=false;
+                Exception? failure=null;
+                TextBox[]? inputs=null;
+                ComboBox? channel=null;
+                var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+                timer.Tick+=(_,_)=>
+                {
+                    var prompt=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsVisible&&ReferenceEquals(w.Owner,dialog));
+                    if(prompt is null)return;
+                    var content=Walk<TextBlock>(prompt).Select(t=>t.Text).ToArray();
+                    warningText=string.Join(" | ",content);
+                    phase="owned warning "+warningText;
+                    try
+                    {
+                        Check(!warned&&prompt.Title==dialog.Title&&warning is not null&&content.Contains(warning),
+                            "Unexpected own metadata warning: "+warningText);
+                        warned=true;
+                        Walk<Button>(prompt).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    catch(Exception ex){failure=ex;prompt.DialogResult=false;}
+                };
+                dialog.Loaded+=(_,_)=>dialog.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
+                {
+                    try
+                    {
+                        phase="edit";
+                        var form=(StackPanel)dialog.Content;
+                        inputs=form.Children.OfType<TextBox>().ToArray();channel=form.Children.OfType<ComboBox>().Single();
+                        Check(inputs.Length==2&&inputs[0].Text==initialDate&&inputs[1].Text==initialRecipient&&
+                            channel.SelectedIndex==0&&accepted() is null,"Metadata modal defaults changed or already published a result.");
+                        inputs[0].Text=day;inputs[1].Text=destination;channel.SelectedIndex=channelIndex;
+                        Check(inputs[0].Text==day&&inputs[1].Text==destination&&channel.SelectedIndex==channelIndex,
+                            "Metadata draft did not match test inputs.");
+                        var confirm=Walk<Button>(dialog).Single(b=>Equals(b.Content,"Отметить отправленным"));
+                        Check(!confirm.IsDefault,"Sending status must still require explicit confirmation.");
+                        phase="confirm";
+                        timer.Start();
+                        try{confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+                        finally{timer.Stop();}
+                        phase="confirm returned";
+                        if(failure is not null)throw new InvalidOperationException("Owned metadata warning mismatch: "+warningText,failure);
+                        if(warning is not null)
+                        {
+                            Check(warned&&dialog.IsVisible&&dialog.DialogResult!=true&&accepted() is null&&
+                                inputs[0].Text==day&&inputs[1].Text==destination&&channel.SelectedIndex==channelIndex,
+                                "Invalid sending metadata closed the modal, published output or lost draft.");
+                            var cancel=Walk<Button>(dialog).Single(b=>b.IsCancel);
+                            var invoke=new ButtonAutomationPeer(cancel).GetPattern(PatternInterface.Invoke) as IInvokeProvider;
+                            Check(invoke is not null,"Metadata Cancel has no actual invoke provider.");
+                            phase="cancel requested";
+                            invoke!.Invoke();
+                        }
+                        else
+                            Check(!dialog.IsVisible&&dialog.DialogResult==true&&!warned&&accepted() is not null,
+                                "Valid sending metadata did not close with accepted result: "+warningText);
+                    }
+                    catch(Exception ex)
+                    {
+                        failure=ex;
+                        phase="failed "+phase+": "+ex.Message;
+                        if(dialog.IsVisible)dialog.DialogResult=false;
+                    }
+                }));
+                using var watchdog=new System.Threading.Timer(_=>
+                {
+                    Console.Error.WriteLine("Detached sending metadata timed out: "+name+" at "+phase+"; no external prompt touched.");
+                    Environment.Exit(1);
+                },null,TimeSpan.FromSeconds(15),Timeout.InfiniteTimeSpan);
+                var result=dialog.ShowDialog();
+                if(failure is not null)throw new InvalidOperationException("Sending metadata "+name,failure);
+                if(warning is not null)
+                    Check(result!=true&&warned&&accepted() is null,"Invalid metadata Cancel returned accepted input.");
+                else
+                {
+                    var exact=accepted();
+                    Check(result==true&&!warned&&exact is {Date:"03.04.2026",Channel:"ЭДО",Destination:"Exact recipient"},
+                        "Valid sending metadata did not preserve the exact trimmed inputs.");
+                    inputs![0].Text="27.12.2026";inputs[1].Text="Other";channel!.SelectedIndex=0;
+                    Check(ReferenceEquals(accepted(),exact),"Accepted metadata changed after its dialog closed.");
+                }
+                Console.WriteLine("PASS detached letter sending metadata: "+name);
+            }
+            Console.WriteLine("Letter sending metadata 4/4: invalid drafts retained/cancelled, exact accepted snapshot frozen (no SQL or sending).");
+        }
+        finally { owner.Close(); }
+    }
+
     internal static void Run()
     {
+        CheckSendingMetadataDialog();
         // This is the real scoped window/formatting button and the command
         // factory used by Save, Ctrl+S and Close. No SQL or filesystem writes.
         var doc=new LetterDocument{Id=Guid.NewGuid(),ObjectId=9,ContractId=12,AgreementId=3,

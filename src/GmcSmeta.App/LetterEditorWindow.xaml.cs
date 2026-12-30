@@ -528,37 +528,13 @@ public partial class LetterEditorWindow : Window
         // A fresh immutable release prevents sending a stale snapshot.
         var release = await BuildAsync();
         if (release is null) return;
-        var dialog = new Window
-        {
-            Owner = this, Title = "Учёт отправки", Width = 540, SizeToContent = SizeToContent.Height, MinHeight = 315,
-            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
-        };
-        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutReviewInset") };
-        panel.Children.Add(new TextBlock { Text = "Дата отправки" });
-        var date = new TextBox { Text = _letter.Date, Margin = LayoutSpacing.Get("LayoutLetterSendFieldGap") };
-        panel.Children.Add(date);
-        panel.Children.Add(new TextBlock { Text = "Способ" });
-        var channel = new ComboBox { Margin = LayoutSpacing.Get("LayoutLetterSendFieldGap") };
-        foreach (var item in new[] { "Электронная почта", "ЭДО", "Бумажное письмо", "Мессенджер", "Иное" })
-            channel.Items.Add(item);
-        channel.SelectedIndex = 0;
-        panel.Children.Add(channel);
-        panel.Children.Add(new TextBlock { Text = "Получатель / адрес отправки" });
-        var destination = new TextBox { Text = _letter.Recipient, Margin = LayoutSpacing.Get("LayoutLetterRecipientFieldGap") };
-        panel.Children.Add(destination);
-        var confirm = new Button { Content = "Отметить отправленным", Padding = LayoutSpacing.Get("LayoutLetterSendActionPadding"),
-            HorizontalAlignment = HorizontalAlignment.Right };
-        confirm.Click += (_, _) => dialog.DialogResult = true;
-        var cancel = ModalFormKeyboard.Cancel();
-        panel.Children.Add(ModalFormKeyboard.Footer(confirm, cancel));
-        dialog.Content = panel;
-        ModalFormKeyboard.Configure(dialog, date, cancel, date, channel, destination, confirm, cancel);
-        if (dialog.ShowDialog() != true) return;
+        var (dialog, accepted) = CreateSendingDialog(this, _letter.Date, _letter.Recipient);
+        if (dialog.ShowDialog() != true || accepted() is not { } sending) return;
         try
         {
-            var sentDate = date.Text.Trim();
-            var sentChannel = channel.SelectedItem?.ToString() ?? "";
-            var sentDestination = destination.Text.Trim();
+            var sentDate = sending.Date;
+            var sentChannel = sending.Channel;
+            var sentDestination = sending.Destination;
             RequireLegacyAdmission();
             await Task.Run(() => _archive.Sql.MarkSent(_letter, sentDate, sentChannel, sentDestination, release));
             LoadLetter();
@@ -572,6 +548,59 @@ public partial class LetterEditorWindow : Window
         catch (Exception ex) { if (ex is DBConcurrencyException) _revisionConflict = true; MessageBox.Show(this, ex.Message, "Учёт отправки"); }
     });
 
+
+    internal sealed record SendingMetadata(string Date, string Channel, string Destination);
+
+    internal static (Window Dialog, Func<SendingMetadata?> Accepted) CreateSendingDialog(
+        Window owner, string initialDate, string recipient)
+    {
+        SendingMetadata? accepted = null;
+        var dialog = new Window
+        {
+            Owner = owner, Title = "Учёт отправки", Width = 540, SizeToContent = SizeToContent.Height, MinHeight = 315,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutReviewInset") };
+        panel.Children.Add(new TextBlock { Text = "Дата отправки" });
+        var date = new TextBox { Text = initialDate, Margin = LayoutSpacing.Get("LayoutLetterSendFieldGap") };
+        panel.Children.Add(date);
+        panel.Children.Add(new TextBlock { Text = "Способ" });
+        var channel = new ComboBox { Margin = LayoutSpacing.Get("LayoutLetterSendFieldGap") };
+        foreach (var item in new[] { "Электронная почта", "ЭДО", "Бумажное письмо", "Мессенджер", "Иное" })
+            channel.Items.Add(item);
+        channel.SelectedIndex = 0;
+        panel.Children.Add(channel);
+        panel.Children.Add(new TextBlock { Text = "Получатель / адрес отправки" });
+        var destination = new TextBox { Text = recipient, Margin = LayoutSpacing.Get("LayoutLetterRecipientFieldGap") };
+        panel.Children.Add(destination);
+        var confirm = new Button { Content = "Отметить отправленным", Padding = LayoutSpacing.Get("LayoutLetterSendActionPadding"),
+            HorizontalAlignment = HorizontalAlignment.Right };
+        confirm.Click += (_, _) =>
+        {
+            var sentDate = date.Text.Trim();
+            var sentChannel = channel.SelectedItem?.ToString()?.Trim() ?? "";
+            var sentDestination = destination.Text.Trim();
+            try
+            {
+                // Match the native metadata validator before losing the draft.
+                LettersRules.ParseDate(sentDate);
+                if (string.IsNullOrWhiteSpace(sentChannel) || string.IsNullOrWhiteSpace(sentDestination))
+                    throw new ArgumentException("Укажите способ отправки и получателя.");
+            }
+            catch (ArgumentException ex)
+            {
+                MessageBox.Show(dialog, ex.Message, dialog.Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            accepted = new SendingMetadata(sentDate, sentChannel, sentDestination);
+            dialog.DialogResult = true;
+        };
+        var cancel = ModalFormKeyboard.Cancel();
+        panel.Children.Add(ModalFormKeyboard.Footer(confirm, cancel));
+        dialog.Content = panel;
+        ModalFormKeyboard.Configure(dialog, date, cancel, date, channel, destination, confirm, cancel);
+        return (dialog, () => accepted);
+    }
 
     private async void History_Click(object sender, RoutedEventArgs e)
     => await RunAsync(allowHistorySnapshot:true,action:async () =>

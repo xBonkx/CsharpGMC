@@ -592,4 +592,30 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("c.id=@contract AND c.object_id=@object", context);
         Assert.Contains("WITH(HOLDLOCK)", context);
     }
+    [Fact]
+    public void SendingMetadataDialogValidatesVisibleDraftBeforePublishingAcceptedSnapshot()
+    {
+        var code=Source("LetterEditorWindow.xaml.cs");
+        var start=code.IndexOf("internal static (Window Dialog, Func<SendingMetadata?> Accepted) CreateSendingDialog(",StringComparison.Ordinal);
+        var end=code.IndexOf("private async void History_Click",start,StringComparison.Ordinal);
+        var helper=code[start..end];
+        var date=helper.IndexOf("LettersRules.ParseDate(sentDate)",StringComparison.Ordinal);
+        var required=helper.IndexOf("string.IsNullOrWhiteSpace(sentChannel) || string.IsNullOrWhiteSpace(sentDestination)",StringComparison.Ordinal);
+        var result=helper.IndexOf("accepted = new SendingMetadata(sentDate, sentChannel, sentDestination)",StringComparison.Ordinal);
+        var close=helper.IndexOf("dialog.DialogResult = true;",StringComparison.Ordinal);
+        Assert.True(date>=0&&date<required&&required<result&&result<close);
+        Assert.Contains("var sentDate = date.Text.Trim();",helper);
+        Assert.Contains("var sentDestination = destination.Text.Trim();",helper);
+        Assert.Contains("return;",helper[required..result]);
+        Assert.Contains("ModalFormKeyboard.Configure(dialog, date, cancel, date, channel, destination, confirm, cancel)",helper);
+        var sent=code[code.IndexOf("private async void Sent_Click",StringComparison.Ordinal)..start];
+        Assert.Contains("var release = await BuildAsync();",sent);
+        Assert.Contains("if (dialog.ShowDialog() != true || accepted() is not { } sending) return;",sent);
+        Assert.Contains("var sentDate = sending.Date;",sent);
+        Assert.Contains("var sentChannel = sending.Channel;",sent);
+        Assert.Contains("var sentDestination = sending.Destination;",sent);
+        AssertBefore(code,"private async void Sent_Click","dialog.ShowDialog()","RequireLegacyAdmission();");
+        AssertBefore(code,"private async void Sent_Click","RequireLegacyAdmission();","await Task.Run(() => _archive.Sql.MarkSent");
+    }
+
 }
