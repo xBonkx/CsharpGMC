@@ -76,6 +76,35 @@ class PlanTests(unittest.TestCase):
             other=dict(self.row,variantId="R25.21.other")
             self.assertEqual(self.plan("№563",catalog=self.catalog(self.row,other))["planStatus"],"AMBIGUOUS_SCENARIO")
 
+    def test_standalone_reference_lookup_pinned_and_nonexecuting(self):
+        from reference_catalog import lookup_references
+        catalog=self.catalog()
+        with patch("reference_catalog.load_catalog",return_value=catalog):
+            result=lookup_references(self.repo,"№563")
+            self.assertEqual(result["repoSha"],self.sha)
+            self.assertEqual(result["scenarioReferences"]["status"],"POINTERS_RESOLVED")
+            self.assertFalse(result["currentPass"])
+            self.assertFalse(result["executionAllowed"])
+            self.assertEqual(result["scenarioReferences"]["testReference"]["line"],1)
+            unknown=lookup_references(self.repo,"missing")
+            self.assertEqual(unknown["scenarioReferences"]["status"],"UNKNOWN_SCENARIO")
+        first=dict(self.row,aliases=["variant-one"])
+        second=dict(first,variantId="R25.21.other",aliases=["variant-two"])
+        with patch("reference_catalog.load_catalog",return_value=self.catalog(first,second)):
+            result=lookup_references(self.repo,"R25.21",1)
+            refs=result["scenarioReferences"]
+            self.assertEqual(refs["candidateCount"],2)
+            self.assertTrue(refs["variantCandidatesTruncated"])
+            self.assertNotIn("runnerFlag",refs)
+        with patch("reference_catalog.load_catalog",return_value=catalog):
+            before=(self.repo/"src/GmcSmeta.App/Entry.cs").read_bytes()
+            try:
+                (self.repo/"src/GmcSmeta.App/Entry.cs").write_text("dirty",encoding="utf-8")
+                blocked=lookup_references(self.repo,"№563")
+                self.assertEqual(blocked["scenarioReferences"]["status"],"BLOCKED_SOURCE_REFERENCE")
+            finally:
+                (self.repo/"src/GmcSmeta.App/Entry.cs").write_bytes(before)
+
     def test_historical_anchor_not_pass_without_exact_id(self):
         ref=dict(self.row["historicalReference"],acceptanceId="A2064",passMarker="**A2064** — PASS")
         with patch.object(v,"query_context",return_value={"resolution":"resolved","records":[{}]}):

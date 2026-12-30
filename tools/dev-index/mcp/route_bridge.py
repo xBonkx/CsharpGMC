@@ -8,6 +8,7 @@ ROUTES = INSTALLED / "routes" / "routes.py"
 CONTEXT = INSTALLED / "routes" / "context_pack.py"
 MECHANISMS = INSTALLED.parent / "gmc-forge" / "mechanisms" / "registry.py"
 DOC_AUDIT = INSTALLED.parent / "gmc-forge" / "doc_audit" / "audit.py"
+SCENARIO_REFS = INSTALLED.parent / "gmc-forge" / "scenarios" / "reference_catalog.py"
 
 
 def available(tool="xaml_routes"):
@@ -15,6 +16,8 @@ def available(tool="xaml_routes"):
         return MECHANISMS.is_file()
     if tool == "audit_docs":
         return DOC_AUDIT.is_file()
+    if tool == "scenario_refs":
+        return SCENARIO_REFS.is_file()
     return ROUTES.is_file() and (tool != "context_pack" or CONTEXT.is_file())
 
 
@@ -54,3 +57,9 @@ def invoke_doc_audit(repo, limit):
     if not available("audit_docs"):
         raise ValueError("The optional local documentation audit is not installed.")
     return _load("_gmc_forge_doc_audit", DOC_AUDIT).audit(repo, limit)
+
+
+def invoke_scenario_refs(repo, task_id, limit):
+    if not available("scenario_refs"):
+        raise ValueError("The optional local scenario catalog is not installed.")
+    return _load("_gmc_forge_scenario_refs", SCENARIO_REFS).lookup_references(repo, task_id, limit)
