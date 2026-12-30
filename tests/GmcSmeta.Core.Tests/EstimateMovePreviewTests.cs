@@ -300,6 +300,59 @@ public sealed class EstimateMovePreviewTests
             new[] { current, next.PositionsInOrder[0] }, 1));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReusedRootArrowOrderMatchesFreshPlacementAcrossMixedMoves(bool manual)
+    {
+        var original = Document(manual, extraComponents: true);
+        var current = original;
+        for (var i = 0; i < 32; i++)
+        {
+            var roots = current.PositionsInOrder.Where(r => r.SystemId == 7 && r.ParentPositionId is null).ToArray();
+            // Alternate multi-root and singleton moves with their inverse.
+            var (selection, direction) = (i % 4) switch
+            {
+                0 => (roots.Take(2).ToArray(), 1),
+                1 => (roots.Skip(1).ToArray(), -1),
+                2 => (new[] { roots[1] }, -1),
+                _ => (new[] { roots[0] }, 1)
+            };
+            var before = current.Rows.ToArray();
+            var arrow = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+                EstimateMovePreview.TryPlanArrowStep(current, selection, direction));
+            var destination = arrow.Destination;
+            // The public placement route has no prepared vector: it builds a
+            // fresh one after the same complete snapshot validation.
+            var fresh = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreate(current,
+                destination.Roots, destination.SystemId, destination.AfterId));
+            Assert.Equal(fresh.Rows.ToArray(), arrow.Preview.Rows.ToArray());
+            Assert.Equal(fresh.PositionsInOrder.ToArray(), arrow.Preview.PositionsInOrder.ToArray());
+            Assert.Same(original.Totals, arrow.Preview.Totals);
+            Assert.Equal(before, current.Rows.ToArray());
+            current = arrow.Preview;
+        }
+        Assert.Equal(original.Rows.ToArray(), current.Rows.ToArray());
+    }
+
+    [Fact]
+    public void PreparedRootOrderDoesNotBypassCompleteSnapshotOrBoundaryChecks()
+    {
+        var doc = Document(false, extraComponents: true);
+        var selected = new[] { doc.PositionsInOrder.Single(r => r.Id == 2) };
+        Assert.IsType<EstimateMovePreview.PositionsArrowStep>(EstimateMovePreview.TryPlanArrowStep(doc, selected, 1));
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(doc with
+        { PositionsInOrder = doc.PositionsInOrder.Reverse().ToArray() }, selected, 1));
+        var duplicate = doc.Rows.Select(r => r.Id == 3 && !r.IsSystem ? r with { Id = 1 } : r).ToArray();
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(doc with
+        { Rows = duplicate, PositionsInOrder = duplicate.Where(r => !r.IsSystem).ToArray() }, selected, 1));
+        var sparse = doc.Rows.Select(r => r.Id == 4 && !r.IsSystem ? r with { SortKey = 999 } : r).ToArray();
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(doc with
+        { Rows = sparse, PositionsInOrder = sparse.Where(r => !r.IsSystem).ToArray() }, selected, 1));
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(doc, new[] { doc.PositionsInOrder.Single(r => r.Id == 3) }, 1));
+        Assert.Null(EstimateMovePreview.TryPlanArrowStep(doc, new[] { selected[0], doc.PositionsInOrder.Single(r => r.Id == 4) }, 1));
+    }
+
     [Fact]
     public void SingleRootStepUsesTheSamePreviewWithoutMovingAComponentAlone()
     {

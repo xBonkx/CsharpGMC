@@ -10,7 +10,12 @@ public static class EstimateMovePreview
         TryCreate(source, selected, targetSystem, after, allowCrossSystem: false, out _);
 
     public static EstimateDocument? TryCreate(EstimateDocument source, IReadOnlyList<long> selected,
-        long targetSystem, long? after, bool allowCrossSystem, out bool moneyPending)
+        long targetSystem, long? after, bool allowCrossSystem, out bool moneyPending) =>
+        TryCreatePositionPreview(source, selected, targetSystem, after, allowCrossSystem, null, out moneyPending);
+
+    private static EstimateDocument? TryCreatePositionPreview(EstimateDocument source, IReadOnlyList<long> selected,
+        long targetSystem, long? after, bool allowCrossSystem, EstimateDragPlan.Position[]? preparedOrder,
+        out bool moneyPending)
     {
         moneyPending = false;
         var headers = source.Rows.Where(r => r.IsSystem).ToArray();
@@ -20,13 +25,29 @@ public static class EstimateMovePreview
         {
             var sections = headers.Select(r => new EstimateDragPlan.Section(r.SystemId,
                 r.ParentSystemId, r.SortKey, r.Name)).ToArray();
-            var order = positions.Select(r => new EstimateDragPlan.Position(r.Id,
-                r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
+            // Arrow planning already made an order vector. Reuse it only
+            // after the full snapshot guard and exact ordered tuple comparison.
+            var order = preparedOrder is not null && MatchesPositionOrder(preparedOrder, positions)
+                ? preparedOrder : positions.Select(r => new EstimateDragPlan.Position(r.Id,
+                    r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
             var plan = EstimateDragPlan.PlacePositions(order, sections, selected, targetSystem, after);
             return RenderPlacement(source,headers,positions,plan,allowCrossSystem,out moneyPending);
         }
         catch (ArgumentException) { return null; }
         catch (InvalidOperationException) { return null; }
+    }
+
+    private static bool MatchesPositionOrder(EstimateDragPlan.Position[] order, EstimateRow[] positions)
+    {
+        if (order.Length != positions.Length) return false;
+        for (var i = 0; i < order.Length; i++)
+        {
+            var prepared = order[i];
+            var current = positions[i];
+            if (prepared.Id != current.Id || prepared.SystemId != current.SystemId ||
+                prepared.ParentId != current.ParentPositionId || prepared.Order != current.SortKey) return false;
+        }
+        return true;
     }
 
     // Display-only; never supplies membership/order evidence to a writer.
@@ -274,7 +295,8 @@ public static class EstimateMovePreview
         if (order.Select(r => r.Id).Distinct().Count() != order.Length) return null;
         var destination = EstimateDragPlan.PlanStep(order, selected.Select(r => (long)r.Id).ToArray(), direction);
         if (destination is null) return null;
-        var next = TryCreate(source, destination.Roots, destination.SystemId, destination.AfterId);
+        var next = TryCreatePositionPreview(source, destination.Roots, destination.SystemId,
+            destination.AfterId, false, order, out _);
         return next is not null ? new PositionsArrowStep(destination, next) : null;
     }
 
