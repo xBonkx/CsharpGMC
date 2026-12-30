@@ -347,21 +347,5 @@ public static partial class SqlServerWorkspace
             return receipt;
         }
 
-        // Reconciliation can consume the durable receipt, never repeat a date
-        // UPDATE. If the witnessed row version is superseded, show fresh data
-        // with no own inverse instead of inventing a replacement history step.
-        internal bool MatchesPublished(SqlConnection conn,SqlTransaction tx,Guid owner,
-            SqlWriteExecutionResult result,CancellationToken token)
-        {
-            _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-            SqlFeedSnapshot.RequireSnapshot(conn,tx);
-            if(witnessed is null || !DateKindEnabled(conn,tx,token) || !ReviewedDateShape(conn,tx,token)) return false;
-            try
-            {
-                return witnessed.Same(Read(conn,tx,original.Epoch,original.ObjectId,original.AgreementId,
-                    original.MainId,original.DopId,token).Basis);
-            }
-            catch(Exception ex) when(ex is SqlWriteDependencyException or DBConcurrencyException) { return false; }
-        }
     }
 }
