@@ -2,12 +2,13 @@
 import argparse
 import concurrent.futures
 import json
+from pathlib import Path
 import sys
 import threading
 
 # Do not create pycache in a developer's checkout during normal usage.
 sys.dont_write_bytecode = True
-from index_store import IndexStore, IndexErrorDetail, MAX_LIMIT, MAX_RESULT_BYTES, compact
+from index_store import IndexStore, IndexErrorDetail, MAX_LIMIT, MAX_RESULT_BYTES, compact, git
 import route_bridge
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
@@ -25,6 +26,7 @@ DESCRIPTIONS = {
     "context_pack": "Read an exact project task ID with selected current repository rules and existing semantic route evidence.",
     "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
     "query_batch": "Run up to six read-only Forge queries on one validated graph, with actual preflight and postflight freshness checks.",
+    "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
 }
 LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
 QUERY = {"type": "string", "minLength": 1, "maxLength": 256}
@@ -37,7 +39,7 @@ TASK_LIMIT = {"type": "integer", "minimum": 1, "maximum": 30, "default": 20}
 MAX_BATCH_ITEMS = 6
 MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
-BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n != "query_batch")
+BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in ("query_batch", "lab_evidence"))
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
 
 
@@ -54,6 +56,9 @@ def tool_spec(name):
                 "name": {"type": "string", "enum": list(BATCH_TOOLS)},
                 "arguments": {"type": "object", "description": "Arguments for the named tool, without workspace."}},
                 "required": ["name", "arguments"], "additionalProperties": False}}}, ["queries"]
+    elif name == "lab_evidence":
+        props, req = {"evidence_id": {"type": "string", "minLength": 1, "maxLength": 42,
+                                    "description": "Exact registered forge-run ID (basename only)."}}, ["evidence_id"]
     elif name == "context_pack":
         props, req = {"task_id": QUERY, "limit": TASK_LIMIT}, ["task_id"]
     elif name == "find_mechanism":
@@ -66,13 +71,20 @@ def tool_spec(name):
             "inputSchema": {"type": "object", "properties": props, "required": req, "additionalProperties": False}}
 
 
-def tools():
+def tools(store=None):
     return [tool_spec(n) for n in DESCRIPTIONS
-            if n not in ("xaml_routes", "task_context", "context_pack", "find_mechanism") or route_bridge.available(n)]
+            if (n != "lab_evidence" or (store is not None and store.lab_evidence_root is not None))
+            and (n not in ("xaml_routes", "task_context", "context_pack", "find_mechanism") or route_bridge.available(n))]
 
 
-def validate_arguments(name, args):
-    if not isinstance(name, str) or name not in {x["name"] for x in tools()}:
+def _evidence_module():
+    # Trusted installed module only. Never import from the queried checkout.
+    installed = Path(__file__).resolve().parents[2] / "gmc-forge"
+    return route_bridge._load("_gmc_forge_lab_evidence", installed / "lab_evidence" / "evidence.py")
+
+
+def validate_arguments(name, args, store=None):
+    if not isinstance(name, str) or name not in {x["name"] for x in tools(store)}:
         raise RpcError(-32602, "Unknown tool")
     schema = tool_spec(name)["inputSchema"]
     if isinstance(args, dict) and "workspace" not in args:
@@ -97,7 +109,18 @@ def _identity_fields(store, batch=False):
 
 
 def _single_query(store, name, args, check, batch=False):
-    result = store.query(name, {k: v for k, v in args.items() if k != "workspace"}, check)
+    if name == "lab_evidence":
+        # No raw fixture/log lookup and no batch access. Establish actual
+        # verified workspace/HEAD exactly as for existing semantic queries.
+        data = store.fresh(check)
+        head = store.provenance_result().get("verifiedRepoSha", data["repoSha"])
+        check()
+        result = _evidence_module().read_evidence(store.lab_evidence_root, store.repo, head, args["evidence_id"])
+        check()
+        if git(store.repo, "rev-parse", "--verify", "HEAD").strip() != head:
+            raise IndexErrorDetail("HEAD changed while reading redacted evidence; retry explicitly.")
+    else:
+        result = store.query(name, {k: v for k, v in args.items() if k != "workspace"}, check)
     result = dict(result, **_identity_fields(store, batch))
     if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:
         # Preserve evidence rather than silently cutting nested JSON mid-row.
@@ -121,13 +144,13 @@ def _query_batch(store, args, check):
                 not isinstance(item["name"], str) or not isinstance(item["arguments"], dict)):
             raise ValueError("Each batch item needs a tool name and an arguments object.")
         name, inner = item["name"], item["arguments"]
-        if name not in BATCH_TOOLS or name not in {t["name"] for t in tools()}:
+        if name not in BATCH_TOOLS or name not in {t["name"] for t in tools(store)}:
             raise RpcError(-32602, "Unknown or unsupported batch tool")
         if "workspace" in inner:
             raise ValueError("Batch items cannot specify a workspace; use the single outer assertion.")
         inner = dict(inner, workspace=args["workspace"])
         try:
-            validate_arguments(name, inner)
+            validate_arguments(name, inner, store)
             prepared.append((name, inner, None))
         except ValueError as exc:
             prepared.append((name, inner, _batch_error(name, exc)))
@@ -177,7 +200,7 @@ def _query_batch(store, args, check):
 
 
 def execute(store, name, args, check=lambda: None):
-    validate_arguments(name, args)
+    validate_arguments(name, args, store)
     # Verify the explicit workspace once before reading any cache bytes.
     store.verify_workspace(args["workspace"])
     if name == "query_batch":
@@ -290,7 +313,7 @@ def serve(store):
                 elif method == "tools/list":
                     if params.get("cursor"):
                         raise RpcError(-32602, "No such tools page")
-                    send(rid, result={"tools": tools()})
+                    send(rid, result={"tools": tools(store)})
                 elif method == "tools/call":
                     with lock:
                         if len(pending) >= 16:
@@ -313,6 +336,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="exact local Git checkout root")
     parser.add_argument("--index", required=True, help="local engine-generated JSON file, outside repository")
+    parser.add_argument("--lab-evidence-root", help="explicit approved local redacted evidence directory; no raw fixture access")
     parser.add_argument("--verify-cache", action="store_true",
                         help="opt in to full installed engine cache verification on each query, even at matching HEAD")
     sub = parser.add_subparsers(dest="mode")
@@ -322,7 +346,13 @@ def main(argv=None):
     cli.add_argument("arguments", nargs="?", default="{}", help="JSON object")
     opt = parser.parse_args(argv)
     try:
-        store = IndexStore(opt.repo, opt.index, verify_cache=opt.verify_cache)
+        lab_root = None
+        if opt.lab_evidence_root is not None:
+            try:
+                lab_root = _evidence_module().configured_root(opt.lab_evidence_root)
+            except Exception:
+                raise ValueError("Approved local redacted lab-evidence root unavailable.") from None
+        store = IndexStore(opt.repo, opt.index, verify_cache=opt.verify_cache, lab_evidence_root=lab_root)
         if opt.mode in (None, "stdio"):
             serve(store)
         else:

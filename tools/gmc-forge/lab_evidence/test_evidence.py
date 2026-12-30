@@ -1,0 +1,154 @@
+"""Synthetic exact artifact pins; never reads or publishes real B evidence."""
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from evidence import (REVIEWED_B, canonical, configured_root, publish, read_evidence,
+                      MAX_REDACTED, lab)
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="forge-evidence-test-")
+        self.addCleanup(self.temp.cleanup)
+        home = Path(self.temp.name).resolve()
+        self.workspace, self.fixture, self.root = (home / p for p in ("repo", "private-fixture", "redacted"))
+        for p in (self.workspace, self.fixture, self.root):
+            p.mkdir()
+        self.git("init", "--quiet")
+        (self.workspace / "source.txt").write_text("fixture source", encoding="utf-8")
+        self.commit("build")
+        build = self.git("rev-parse", "HEAD")
+        (self.workspace / "note.md").write_text("historical review", encoding="utf-8")
+        self.commit("review")
+        accepted = self.git("rev-parse", "HEAD")
+        pins = []
+        self.secret = "SECRET_TEST_ONLY_CONNECTION"
+        for key, rel, _ in REVIEWED_B.artifacts:
+            p = self.fixture / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            data = ("opaque " + key + " " + self.secret).encode()
+            p.write_bytes(data)
+            pins.append((key, rel, hashlib.sha256(data).hexdigest()))
+        self.case = replace(REVIEWED_B, workspace=self.workspace, fixture=self.fixture, artifacts=tuple(pins),
+                            build_sha=build, accepted_at_sha=accepted)
+        self.doc = self.root / (self.case.evidence_id + ".json")
+        self.sidecar = self.root / (self.case.evidence_id + ".sha256")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.workspace), *args],
+                                       stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20).decode().strip()
+
+    def commit(self, msg):
+        self.git("add", "--all")
+        self.git("-c", "user.name=Local fixture", "-c", "user.email=fixture@localhost",
+                 "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(self.workspace.parent / "nohooks"),
+                 "commit", "--quiet", "-m", msg)
+
+    def publish(self):
+        return publish(self.workspace, self.root, case=self.case, approved_root=self.root)
+
+    def read(self, **kw):
+        return read_evidence(kw.pop("root", self.root), kw.pop("workspace", self.workspace),
+                             kw.pop("head", self.case.accepted_at_sha), kw.pop("id", self.case.evidence_id),
+                             case=self.case, approved_root=self.root)
+
+    def test_exact_published_record_and_historical_no_raw_payload(self):
+        result = self.publish()
+        self.assertEqual(result["status"], "PUBLISHED")
+        raw, witness = self.doc.read_bytes(), self.sidecar.read_bytes()
+        self.assertEqual(result["manifestSha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(self.publish()["status"], "ALREADY_PUBLISHED")
+        self.assertEqual(self.doc.read_bytes(), raw)
+        self.assertEqual(self.sidecar.read_bytes(), witness)
+        # No raw evidence reads or digesting on MCP path.
+        with patch.object(lab, "_digest", side_effect=AssertionError("fixture read forbidden")):
+            history = self.read()
+            self.assertEqual(history["status"], "ACCEPTED")
+            self.assertFalse(history["acceptedCurrent"])
+            self.assertEqual(history["proofAge"], "HISTORICAL")
+            self.assertTrue(history["attemptConsumed"])
+            self.assertFalse(history["replayAllowed"])
+            self.assertFalse(history["executionAllowed"])
+            self.assertFalse(history["performanceAccepted"])
+            self.assertFalse(history["freshRunClaim"])
+            self.assertEqual(history["metrics"]["journalApplied"], 4)
+            self.assertEqual(history["metrics"]["auditRows"], 4)
+            exact = self.read(head=self.case.build_sha)
+            self.assertTrue(exact["acceptedCurrent"])
+            self.assertEqual(exact["proofAge"], "EXACT_BUILD")
+        dump = canonical(history)
+        self.assertNotIn(self.secret.encode(), raw + dump)
+        self.assertNotIn(str(self.fixture).encode(), raw + dump)
+        self.assertNotIn(b".log", raw + dump)
+        self.assertNotIn(b".sql", raw + dump)
+        self.assertLess(len(dump), MAX_REDACTED)
+
+    def test_hash_refusal_missing_preflight_and_native_no_publish(self):
+        key, rel, _ = next(x for x in self.case.artifacts if x[0] == "preflight")
+        p = self.fixture / rel
+        original = p.read_bytes()
+        p.write_bytes(b"wrong preflight")
+        with self.assertRaisesRegex(lab.Blocked, "HASH_MISMATCH"):
+            self.publish()
+        self.assertEqual(list(self.root.iterdir()), [])
+        p.write_bytes(original)
+        _, native, _ = next(x for x in self.case.artifacts if x[0] == "terminalResult")
+        (self.fixture / native).unlink()
+        with self.assertRaisesRegex(lab.Blocked, "MISSING"):
+            self.publish()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_altered_manifest_with_recomputed_hash_is_not_reviewed(self):
+        self.publish()
+        raw = self.doc.read_bytes()
+        for change in ({"status": "ACCEPTED", "database": self.secret},
+                       {"metrics": {"journalApplied": 0}},
+                       {"attemptConsumed": False},
+                       {"status": "PREFLIGHT_PASS"}):
+            tampered = dict(json.loads(raw), **change)
+            data = canonical(tampered)
+            self.doc.write_bytes(data)
+            self.sidecar.write_bytes((hashlib.sha256(data).hexdigest() + "\n").encode())
+            result = self.read()
+            self.assertEqual(result["status"], "UNKNOWN")
+            self.assertEqual(result["reason"], "REDACTED_RECORD_NOT_REVIEWED")
+            self.assertNotIn(self.secret, json.dumps(result))
+            with self.assertRaisesRegex(lab.Blocked, "NOT_REVIEWED"):
+                self.publish()
+            self.assertEqual(self.doc.read_bytes(), data)
+        self.doc.write_bytes(b'{"status":"ACCEPTED","status":"ACCEPTED"}')
+        data = self.doc.read_bytes()
+        self.sidecar.write_bytes((hashlib.sha256(data).hexdigest() + "\n").encode())
+        self.assertEqual(self.read()["status"], "UNKNOWN")
+
+    def test_missing_sidecar_and_oversize_never_auto_repair(self):
+        self.assertEqual(self.read()["status"], "UNKNOWN")
+        self.publish()
+        self.sidecar.unlink()
+        self.assertEqual(self.read()["status"], "UNKNOWN")
+        with self.assertRaisesRegex(lab.Blocked, "PROOF_MISSING"):
+            self.publish()
+        self.assertFalse(self.sidecar.exists())
+        self.doc.write_bytes(b"x" * (MAX_REDACTED + 1))
+        self.assertEqual(self.read()["status"], "UNKNOWN")
+
+    def test_bad_id_root_workspace_or_head_denied_before_reads(self):
+        self.publish()
+        with patch.object(lab, "_read_metadata", side_effect=AssertionError("must not read")):
+            for bad in ("../forge-run-evil", r"D:\file", "forge-run-" + "0" * 32, "x" * 1000):
+                self.assertEqual(self.read(id=bad)["status"], "UNKNOWN")
+            self.assertEqual(self.read(workspace=self.fixture)["reason"], "EVIDENCE_WORKSPACE_MISMATCH")
+            self.assertEqual(self.read(head="bad")["reason"], "VERIFIED_HEAD_REQUIRED")
+            self.assertEqual(self.read(root=self.fixture)["reason"], "EVIDENCE_ROOT_NOT_APPROVED")
+        with self.assertRaisesRegex(lab.Blocked,"ROOT_NOT_APPROVED"):
+            configured_root(self.fixture, approved=self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()

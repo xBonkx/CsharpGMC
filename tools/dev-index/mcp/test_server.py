@@ -10,7 +10,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 from index_store import IndexStore, IndexErrorDetail
-from server import execute, Cancelled, RpcError
+from server import execute, Cancelled, RpcError, tools
 
 SERVER = Path(__file__).with_name("server.py")
 SOURCE = "src/GmcSmeta.Core/A.cs"
@@ -411,6 +411,46 @@ class LocalMcp(unittest.TestCase):
         self.assertTrue(normal["results"][0]["result"]["ambiguous"])
         self.assertTrue(normal["results"][1]["isError"])
 
+    def test_lab_evidence_opt_in_workspace_and_nonbatch(self):
+        default = IndexStore(self.repo, self.index)
+        args = {"workspace": str(self.repo.resolve()), "evidence_id": "forge-run-" + "a" * 32}
+        self.assertNotIn("lab_evidence", {t["name"] for t in tools(default)})
+        with self.assertRaises(RpcError):
+            execute(default, "lab_evidence", args)
+        redacted = self.home / "redacted"
+        redacted.mkdir()
+        enabled = IndexStore(self.repo, self.index, lab_evidence_root=redacted)
+        listing = {t["name"]: t for t in tools(enabled)}
+        self.assertEqual(len(listing), len(tools(default)) + 1)
+        self.assertIn("lab_evidence", listing)
+        self.assertNotIn("lab_evidence", listing["query_batch"]["inputSchema"]["properties"]["queries"]["items"]["properties"]["name"]["enum"])
+        # Mock only the already independently tested redacted reader. The
+        # transport must assert current workspace/HEAD before invoking it.
+        with patch("server._evidence_module") as loader:
+            reader = loader.return_value.read_evidence
+            reader.return_value = {"status": "ACCEPTED", "acceptedCurrent": False, "attemptConsumed": True}
+            result = execute(enabled, "lab_evidence", args)
+            self.assertEqual(result["status"], "ACCEPTED")
+            self.assertFalse(result["acceptedCurrent"])
+            reader.assert_called_once_with(redacted, self.repo.resolve(), self.data["repoSha"], args["evidence_id"])
+            reader.reset_mock()
+            with self.assertRaisesRegex(IndexErrorDetail, "Workspace mismatch"):
+                execute(enabled, "lab_evidence", dict(args, workspace=str(self.home)))
+            with self.assertRaisesRegex(ValueError, "Invalid tool arguments"):
+                execute(enabled, "lab_evidence", dict(args, path="arbitrary"))
+            with self.assertRaises(RpcError):
+                execute(enabled, "query_batch", self._batch_args(("lab_evidence", {"evidence_id": args["evidence_id"]})))
+            self.file.write_bytes(b"dirty")
+            with self.assertRaisesRegex(IndexErrorDetail, "Stale"):
+                execute(enabled, "lab_evidence", args)
+            reader.assert_not_called()
+        # Explicit startup cannot select arbitrary fixture/cache roots.
+        command = [sys.executable, "-B", str(SERVER), "--repo", str(self.repo), "--index", str(self.index),
+                   "--lab-evidence-root", str(redacted), "query", "status"]
+        refused = subprocess.run(command, capture_output=True, timeout=20)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("redacted lab-evidence root unavailable", json.loads(refused.stdout)["error"])
+
     def test_external_source_pointer_refused(self):
         self.data["definitions"][0]["file"] = "../outside.cs"
         self.save()
@@ -460,6 +500,7 @@ class LocalMcp(unittest.TestCase):
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
                                   "implementations", "impact", "context_pack", "find_mechanism", "query_batch"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
+            self.assertNotIn("lab_evidence", names)  # default 13 read-only tools unchanged
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)
             self.assertTrue(read(21)["result"]["isError"])
             send("tools/call", {"name": "status", "arguments": {"workspace": str(self.home)}}, 22)
