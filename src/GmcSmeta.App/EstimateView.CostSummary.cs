@@ -2175,6 +2175,7 @@ public partial class EstimateView
         internal string RecoveryLabel { get; init; } = "";
         internal string? RecoveredDraft { get; set; }
         internal string? HandedOffInput { get; set; }
+        internal LinkedSummaryWorkRole? LinkedWorkRole { get; init; }
     }
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
@@ -2333,8 +2334,9 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedSummarySinglePriceAsync(ScopedSummaryInlineEdit edit, string input, SummaryRateInput? native = null,
-        Func<bool>? selectionCurrent = null)
+        Func<bool>? selectionCurrent = null,bool linkedWorkFollowing=false,CellEditRecoveryLedger.Attempt? linkedWorkRecovery=null,SqlWriteChange? linkedWorkChange=null)
     {
+        LinkedSummaryWorkLane? linkedWork=null;
         var ids = edit.MemberIds;
         var session = _scopedSession;
         var quantity=edit.CostCurrentQuantity;
@@ -2342,7 +2344,7 @@ public partial class EstimateView
             edit.SinglePlanOriginal is null ? "price" : "purchase_price";
         var field = native?.Field ?? graphField;
         var name = edit.Row.Name;
-        var recovery = _cellRecovery.Begin(ids, field, input, name);
+        var recovery = linkedWorkRecovery??_cellRecovery.Begin(ids, field, input, name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
         CostPurchasePaint? quantityPaint=null;
@@ -2411,6 +2413,10 @@ public partial class EstimateView
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
+                if(linkedWorkChange is {} reserved && (basis is null || command.Adapter is not SqlFinancialGraphCommand exactWork ||
+                    !ReferenceEquals(exactWork.Original,basis.Original) || !command.Intent.Changes.SequenceEqual([reserved]) ||
+                    !SqlLinkedFinancialGraph.Same(basis.Original.Graph.ProjectCell(reserved),exactWork.ExpectedGraph)))
+                    throw new SqlWriteDependencyException("Linked Summary deferred exact command changed.");
                 // The selected quantity painter already owns its exact
                 // single-row money. Do not prepare the same result twice.
                 var rows = quantity is not null ? new Dictionary<long,CostSummaryRow>() :
@@ -2431,7 +2437,7 @@ public partial class EstimateView
             {
                 // The native group and canonical dependent rows stay detached
                 // until this actual command is admitted, not merely prepared.
-                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkRecovery,
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if (!Current()) return;
@@ -2444,7 +2450,7 @@ public partial class EstimateView
             }
             else
             {
-                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkRecovery,
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if(quantityPaint is not null)
@@ -2466,6 +2472,7 @@ public partial class EstimateView
                         var exact=BeginAdmittedSummarySingleRate(edit,rates,money,prepared);
                         if(!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected);return; }
                         pricePreview=WithSummaryAggregate(exact,prepared,exact is null ? null : money);
+                        if(!linkedWorkFollowing && exact is not null && pricePreview is not null && field is ("work_cost" or "work_sell")) linkedWork=AnchorLinkedSummaryWork(edit,prepared);
                     });
             }
         }
@@ -2483,6 +2490,7 @@ public partial class EstimateView
                 _scopedWritePending = false;
                 Interlocked.Decrement(ref _pendingWrites);
             }
+            if(linkedWork is not null) await FinishLinkedSummaryWorkAsync(linkedWork);
             if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
         }
     }
@@ -2648,6 +2656,12 @@ public partial class EstimateView
         if (_mixedSummaryDraft is { Suspended: true, Reopening: false } parked) parked.Interrupted=true;
         _scopedSummaryInlineEdit = null;
         var column = SummaryColumnKey(e.Column);
+        if(_linkedSummaryWorkLane is not null)
+        {
+            _addressedSummaryPurchase=null;
+            _scopedSummaryInlineEdit=ReferenceEquals(sender,SummaryGrid)?BeginLinkedSummaryWork(e,column):null;
+            e.Cancel=_scopedSummaryInlineEdit is null;return;
+        }
         if(StartupTrace.LiveInputEnabled)
         {
             var field=column is "name" or "unit" or "qty" or "m_ucost" or "m_uprice" or "w_ucost" or "w_usell" or "markup" or "supplier"?column:"other";
@@ -2979,6 +2993,12 @@ public partial class EstimateView
             ClearEdit(draft);ResolvedNativeEditor(raw);
             if(!unchanged)SetStatus("Ввод не отправлен; значение сохранено в «Несохранённых правках». Повторите после сверки.",true);
             return true;
+        }
+        if(originalEdit is {LinkedWorkRole:not null} linkedWork)
+        {
+            if(ReserveLinkedSummaryWork(linkedWork,editor.Text))HandedOff(linkedWork,editor.Text);
+            else e.Cancel=true;
+            return;
         }
         void RefuseUnsubmittedSummaryInput() => e.Cancel=!ResolveUnsubmittedSummaryGroup();
         if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column) && !SummaryGroupWorkAvailable(row,column)) { RefuseUnsubmittedSummaryInput(); return; }

@@ -1712,7 +1712,7 @@ public partial class EstimateView
 
     private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
-        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null &&
+        ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null && !LinkedSummaryWorkPending &&
         (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner) || OwnsDeferredQuantityDrain(deferredQuantityOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&

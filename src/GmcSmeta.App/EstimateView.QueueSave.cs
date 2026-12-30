@@ -22,7 +22,7 @@ public partial class EstimateView
     private bool HasScopedCloseBarrier => _scopedReadNonce is not null &&
         (_blankBurst is { Entries.Count: > 1 } || _scopedWritePending || ScopedQueuePending > 0 || _scopedUnresolved is not null ||
          _scopedConfirmedReadback is not null || _scopedCellReadbacks.Count != 0 ||
-         _scopedStageReadbacks.Count != 0 || _saveAwaitingReadback || _stageReadbackRequired || DeferredFinancialPending);
+         _scopedStageReadbacks.Count != 0 || _saveAwaitingReadback || _stageReadbackRequired || DeferredFinancialPending || LinkedSummaryWorkPending);
 
     // Invoked by ContractCellSaveQueue on a background worker; all estimate
     // mutations, not just cell writes, share the same per-contract semaphore.

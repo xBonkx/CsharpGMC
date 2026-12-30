@@ -33,7 +33,7 @@ public partial class EstimateView : UserControl
     internal bool HasUnsettledCacheWrites => _blankBurst is { Entries.Count: > 1 } || _deletePreview is not null || _moveReadbackPending ||
         _bulkInsertPreview is not null || _stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || ScopedQueueBlocked ||
-        _saveAwaitingReadback || _saveError is not null || DeferredFinancialPending;
+        _saveAwaitingReadback || _saveError is not null || DeferredFinancialPending || LinkedSummaryWorkPending;
     // Eviction is stricter than ordinary estimate revision validation: nested
     // editors can own independent operations and uncommitted input.
     internal bool NestedCacheAsyncInProgress => _summaryBusy || _costTabSavingMode is not null || _materialsBusy ||
