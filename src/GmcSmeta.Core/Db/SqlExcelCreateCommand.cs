@@ -325,7 +325,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         var final = Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default);
         if (!Matches(original, final, NewObject ? null : applied.ContractIds.ToHashSet()) ||
             firstMain && (!NewMainAvailable(conn, tx, default) || final.CompanyName != original.CompanyName) ||
-            SqlWriteGeneratedIds.ReadPayload(conn, tx, intent, generated.Length, default) is not { } stored ||
+            SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), generated.Length, default) is not { } stored ||
             !generated.AsSpan().SequenceEqual(stored))
             throw new SqlWriteDependencyException("Изменился исходный состав или квитанция импорта Excel.");
         return receipt;
@@ -338,7 +338,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, original.Cursor);
             if (cursor.IsPartial) throw new SqlWriteDependencyException("Не подтверждён снимок объекта Excel.");
-            var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent,
+            var payload = SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent),
                 SqlWriteGeneratedIds.PayloadBytes(firstMain ? choices.Length + 1 : choices.Length) + (NewObject ? ObjectIdentityPrefix : 0), token);
             var (objectId, ids) = NewObject
                 ? ReadNewObjectIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, firstMain ? choices.Length + 1 : choices.Length, withAgreement: firstMain)

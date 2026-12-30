@@ -297,6 +297,24 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void ExcelCreateMandatoryIdentityUsesStaticExactReaderAfterJournalAndAtPublication()
+    {
+        var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlExcelCreateCommand.cs");
+        var record=source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)",StringComparison.Ordinal);
+        var native=source.IndexOf("SqlServerExcelImport.VerifyApplied(conn, tx, applied, default)",record,StringComparison.Ordinal);
+        var stored=source.IndexOf("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(intent), generated.Length, default)",native,StringComparison.Ordinal);
+        var readback=source.IndexOf("internal Task<PublishedResult> ReadConfirmedAsync",stored,StringComparison.Ordinal);
+        Assert.True(record>=0&&native>record&&stored>native&&readback>stored);
+        Assert.Contains("!generated.AsSpan().SequenceEqual(stored)",source[stored..readback]);
+        var publication=source[readback..];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner, Intent, result)",publication);
+        Assert.Contains("SqlWriteGeneratedIds.ReadRequiredPayload(conn, tx, new(Intent),",publication);
+        Assert.Contains("SqlWriteGeneratedIds.PayloadBytes(firstMain ? choices.Length + 1 : choices.Length) + (NewObject ? ObjectIdentityPrefix : 0)",publication);
+        Assert.Contains("ReadNewObjectIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity",publication);
+        Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayload(",source);
+    }
+
+    [Fact]
     public void ExcelObjectAndDocumentIdsMayCoincideAcrossTablesButRemainTyped()
     {
         var intent = Intent();
