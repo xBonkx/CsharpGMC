@@ -30,10 +30,17 @@ public partial class EstimateView
     private sealed record LinkedSummarySystemWorkOffer(ScopedFinancialBasis Parent,ScopedFinancialBasis Tab,
         SqlFinancialGraphCommand.LinkedSystemWorkOpening Native,Func<bool> Owner);
 
-    private LinkedSummarySystemWorkOffer? CaptureLinkedSummarySystemWork(SummaryRow row,string column,EstimateDocument document)
+    private LinkedSummarySystemWorkOffer? CaptureLinkedSummarySystemWork(SummaryRow row,string column,EstimateDocument document,
+        LinkedSummaryWorkLane? continuation=null,LinkedSummarySystemTail? rebasing=null)
     {
-        if(column is not ("w_ucost" or "w_usell")||!LinkedSummaryWorkSurface()||!ScopedSummaryInputReady(document)||
-            _linkedSummaryWorkLane is not null||document.SmrMode!="sum"||row is not
+        // Only this concrete lane/terminal tail may use the borrowed opening
+        // or its exactly confirmed fresh native rebase. No generic predicate.
+        bool ContinuationCurrent()=>continuation is {} lane&&(rebasing is null ?
+            LinkedSummaryWorkOpeningCurrent(lane)&&lane.Following.Count==0&&lane.SystemFollowing is null :
+            _scopedEstimateFinancial is {} parentNow&&_scopedSummaryFinancial is {} tabNow&&OwnsLinkedSystemTail(lane,rebasing,parentNow,tabNow));
+        if(column is not ("w_ucost" or "w_usell")||!LinkedSummaryWorkSurface()||
+            (continuation is null ? rebasing is not null||!ScopedSummaryInputReady(document)||_linkedSummaryWorkLane is not null : !ContinuationCurrent())||
+            document.SmrMode!="sum"||row is not
                 {Kind:"system",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,SupplierGroupKey:null,MemberIds.Length:>=2 and <=8}||
             row.SystemId<=0||!SummaryRowMounted(row)||!SummaryDisplayOwnerCurrent||
             _scopedEstimateFinancial is not {} parent||_scopedSummaryFinancial is not {} tab||
@@ -71,7 +78,7 @@ public partial class EstimateView
             ScopedSummaryNumericField(column)!,ids,proofs) is not {} native)return null;
         var session=_scopedSession;var nonce=_scopedReadNonce;var connection=_sqlConnectionString;var contract=_contractId;
         var visit=_summaryFeedVisit;var filter=_summaryTransportFilterVersion;var load=_summaryLoadVersion;
-        bool Owner()=>LinkedSummaryWorkSurface()&&ReferenceEquals(document,_estimate)&&document.SmrMode=="sum"&&
+        bool Owner()=>LinkedSummaryWorkSurface()&&(continuation is null||ContinuationCurrent())&&ReferenceEquals(document,_estimate)&&document.SmrMode=="sum"&&
             session==_scopedSession&&nonce==_scopedReadNonce&&connection==_sqlConnectionString&&contract==_contractId&&
             visit==_summaryFeedVisit&&filter==_summaryTransportFilterVersion&&load==_summaryLoadVersion&&
             ReferenceEquals(parent,_scopedEstimateFinancial)&&ReferenceEquals(tab,_scopedSummaryFinancial)&&

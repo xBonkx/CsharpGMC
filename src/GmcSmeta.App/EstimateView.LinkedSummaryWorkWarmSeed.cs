@@ -22,7 +22,7 @@ public partial class EstimateView
         SqlWriteFeedCursor? floor,(SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? pending)
     {
         if(!LinkedSummaryWorkPending || _linkedSummaryWorkLane is not {} lane ||
-            !LinkedSummaryWorkWarmSurfaceCurrent() ||
+            lane.SystemFollowing is not null || !LinkedSummaryWorkWarmSurfaceCurrent() ||
             pending is not {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedRestCopyPlanningWork:true} writer} own ||
             _scopedConfirmedReadback is not {} acknowledged || !ReferenceEquals(acknowledged.Command,own.Command) ||
             !ReferenceEquals(acknowledged.Receipt,own.Receipt) || before is null || floor is null ||
@@ -108,7 +108,7 @@ public partial class EstimateView
         // Summary worker is still running. No NEW head may have been admitted.
         bool sameHead=lane.Completed==o.Completed && ReferenceEquals(lane.Active,o.Active) ||
             o.Active is not null && lane.Completed==o.Completed+1 && lane.Active is null;
-        return sameHead && ReferenceEquals(_linkedSummaryWorkLane,lane) && LinkedSummaryWorkPending &&
+        return sameHead && ReferenceEquals(_linkedSummaryWorkLane,lane) && LinkedSummaryWorkPending && lane.SystemFollowing is null &&
             LinkedSummaryWorkWarmSurfaceCurrent() && _summaryFeedVisit==o.Visit && _summaryLoadVersion>o.OldLoadVersion &&
             ReferenceEquals(seed.Document,document) && ReferenceEquals(document,_estimate) &&
             ReferenceEquals(seed.Parent,_scopedEstimateFinancial) &&

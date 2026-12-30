@@ -2193,6 +2193,7 @@ public partial class EstimateView
         internal string? HandedOffInput { get; set; }
         internal LinkedSummaryWorkRole? LinkedWorkRole { get; init; }
         internal LinkedSummarySystemWorkOffer? LinkedSystemWorkGroup { get; init; }
+        internal bool DeferredLinkedSystemGroup { get; init; }
     }
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
@@ -2362,7 +2363,7 @@ public partial class EstimateView
             edit.SinglePlanOriginal is null ? "price" : "purchase_price";
         var field = native?.Field ?? graphField;
         var name = edit.Row.Name;
-        var recovery = linkedWorkDispatch?.Tail.Recovery??_cellRecovery.Begin(ids, field, input, name);
+        var recovery = linkedWorkDispatch?.Recovery??_cellRecovery.Begin(ids, field, input, name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
         CostPurchasePaint? quantityPaint=null;
@@ -2383,7 +2384,7 @@ public partial class EstimateView
             if(native is null)selected=CaptureCostCurrentLiteralPrice(edit,input);
             var addressedPlanningWork = native is null && selected is null && quantity is null && ids.Length==1 &&
                 !edit.IsComplexGroup && edit.SinglePlanOriginal is null && field is ("work_cost" or "work_sell")
-                ? CaptureLinkedSummaryWorkNativeOffer(edit,input,linkedWorkDispatch?.Tail.Change):null;
+                ? CaptureLinkedSummaryWorkNativeOffer(edit,input,linkedWorkDispatch?.Tail?.Change):null;
             if(quantity is not null)
             {
                 if(selected is not {} exact || basis is null ||
@@ -2451,7 +2452,7 @@ public partial class EstimateView
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
-                if(linkedWorkDispatch?.Tail.Change is {} reserved && (basis is null || command.Adapter is not SqlFinancialGraphCommand exactWork ||
+                if(linkedWorkDispatch?.Tail?.Change is {} reserved && (basis is null || command.Adapter is not SqlFinancialGraphCommand exactWork ||
                     !ReferenceEquals(exactWork.Original,basis.Original) || !command.Intent.Changes.SequenceEqual([reserved]) ||
                     !SqlLinkedFinancialGraph.Same(basis.Original.Graph.ProjectCell(reserved),exactWork.ExpectedGraph)))
                     throw new SqlWriteDependencyException("Linked Summary deferred exact command changed.");
@@ -2481,7 +2482,7 @@ public partial class EstimateView
             {
                 // The native group and canonical dependent rows stay detached
                 // until this actual command is admitted, not merely prepared.
-                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkDispatch?.Tail.Recovery, linkedWorkDispatch:linkedWorkDispatch,
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkDispatch?.Recovery, linkedWorkDispatch:linkedWorkDispatch,
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if (!Current()) return;
@@ -2498,7 +2499,7 @@ public partial class EstimateView
             }
             else
             {
-                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkDispatch?.Tail.Recovery, linkedWorkDispatch:linkedWorkDispatch,
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current, preparedRecovery: linkedWorkDispatch?.Recovery, linkedWorkDispatch:linkedWorkDispatch,
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if(quantityPaint is not null)
@@ -3042,6 +3043,12 @@ public partial class EstimateView
             ClearEdit(draft);ResolvedNativeEditor(raw);
             if(!unchanged)SetStatus("Ввод не отправлен; значение сохранено в «Несохранённых правках». Повторите после сверки.",true);
             return true;
+        }
+        if(originalEdit is {DeferredLinkedSystemGroup:true} systemTail)
+        {
+            if(ReserveLinkedSystemTail(systemTail,editor.Text))HandedOff(systemTail,editor.Text);
+            else e.Cancel=true;
+            return;
         }
         if(originalEdit is {LinkedWorkRole:not null} linkedWork)
         {

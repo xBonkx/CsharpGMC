@@ -50,7 +50,7 @@ public sealed class LinkedSummaryWorkContinuationSourceTests
         Assert.Contains("command.Intent.Changes.SequenceEqual([reserved])",summary);
         Assert.Contains("SqlLinkedFinancialGraph.Same(basis.Original.Graph.ProjectCell(reserved),exactWork.ExpectedGraph)",summary);
         Assert.Contains("dispatch.Prepared=prepared",summary);
-        Assert.Contains("linkedWorkDispatch?.Tail.Recovery",summary);
+        Assert.Contains("linkedWorkDispatch?.Recovery",summary);
         Assert.Contains("if(linkedWork is not null) await FinishLinkedSummaryWorkAsync(linkedWork)",summary);
         var source=AppResourceSource.ReadSource("EstimateView.CostSummary.LinkedWorkContinuation.cs");
         Assert.Contains("ReferenceEquals(exact.Lane.Active,exact)",source);

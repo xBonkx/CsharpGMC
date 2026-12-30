@@ -27,6 +27,8 @@ public partial class EstimateView
         internal readonly int HistoryCount=historyCount;
         internal readonly SummarySalePreviewOwner PaintOwner=paint;
         internal readonly List<LinkedSummaryWorkTail> Following=new(LinkedSummaryWorkMaxEntries-1);
+        // Only one terminal System cohort, never mixed with scalar suffixes.
+        internal LinkedSummarySystemTail? SystemFollowing;
         internal int Completed;
         internal bool Draining;
         internal LinkedSummaryWorkDispatch? Active;
@@ -34,18 +36,25 @@ public partial class EstimateView
     // Only the current head of this exact lane may borrow its readiness barrier.
     // Prepared identity is installed once, after normal background preparation
     // and exact scalar/graph validation, before any native FIFO admission.
-    private sealed class LinkedSummaryWorkDispatch(LinkedSummaryWorkLane lane,LinkedSummaryWorkTail tail,
-        ScopedFinancialBasis parent,ScopedFinancialBasis tab,ScopedSummaryInlineEdit edit)
+    private sealed class LinkedSummaryWorkDispatch
     {
-        internal readonly LinkedSummaryWorkLane Lane=lane;
-        internal readonly LinkedSummaryWorkTail Tail=tail;
-        internal readonly ScopedFinancialBasis Parent=parent;
-        internal readonly ScopedFinancialBasis Tab=tab;
-        internal readonly ScopedSummaryInlineEdit Edit=edit;
+        internal readonly LinkedSummaryWorkLane Lane;
+        internal readonly LinkedSummaryWorkTail? Tail;
+        internal readonly LinkedSummarySystemTail? SystemTail;
+        internal readonly ScopedFinancialBasis Parent;
+        internal readonly ScopedFinancialBasis Tab;
+        internal readonly ScopedSummaryInlineEdit Edit;
+        internal CellEditRecoveryLedger.Attempt Recovery=>Tail?.Recovery??SystemTail!.Recovery;
         internal SqlWritePreparedCommand? Prepared;
+        internal LinkedSummaryWorkDispatch(LinkedSummaryWorkLane lane,LinkedSummaryWorkTail tail,
+            ScopedFinancialBasis parent,ScopedFinancialBasis tab,ScopedSummaryInlineEdit edit)
+        {Lane=lane;Tail=tail;Parent=parent;Tab=tab;Edit=edit;}
+        internal LinkedSummaryWorkDispatch(LinkedSummaryWorkLane lane,LinkedSummarySystemTail tail,
+            ScopedFinancialBasis parent,ScopedFinancialBasis tab,ScopedSummaryInlineEdit edit)
+        {Lane=lane;SystemTail=tail;Parent=parent;Tab=tab;Edit=edit;}
     }
     private LinkedSummaryWorkLane? _linkedSummaryWorkLane;
-    private bool LinkedSummaryWorkPending=>_linkedSummaryWorkLane is {Following.Count:>0};
+    private bool LinkedSummaryWorkPending=>_linkedSummaryWorkLane is {Following.Count:>0} or {SystemFollowing:not null};
 
     private bool LinkedSummaryWorkSurface()=> !_detached && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
         !HasCellRecovery && _scopedCellBurst is null && _visibleEstimateMode=="summary" && SummaryPanel.IsVisible &&
@@ -90,7 +99,7 @@ public partial class EstimateView
         a.Root!=b.Root && a.Root!=b.Copy && a.Copy!=b.Root && a.Copy!=b.Copy;
 
     private static bool LinkedSummaryWorkDisjoint(LinkedSummaryWorkLane lane,LinkedSummaryWorkRole role)=>
-        DisjointLinkedSummaryWork(lane.Role,role) && lane.Following.All(p=>DisjointLinkedSummaryWork(p.Role,role));
+        lane.SystemFollowing is null && DisjointLinkedSummaryWork(lane.Role,role) && lane.Following.All(p=>DisjointLinkedSummaryWork(p.Role,role));
 
     private LinkedSummaryWorkLane? AnchorLinkedSummaryWork(ScopedSummaryInlineEdit edit,SqlWritePreparedCommand prepared)
     {
@@ -114,9 +123,10 @@ public partial class EstimateView
 
     private ScopedSummaryInlineEdit? BeginLinkedSummaryWork(DataGridBeginningEditEventArgs e,string column)
     {
-        if(_linkedSummaryWorkLane is not {} lane || !LinkedSummaryWorkOpeningCurrent(lane) || e.Row.Item is not SummaryRow row ||
-            !ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row),row) ||
-            lane.Opening.SingleSaleBasis is not {} tab || CaptureLinkedSummaryWorkRole(row,column,lane.Parent,tab) is not {} role ||
+        if(_linkedSummaryWorkLane is not {} lane || !LinkedSummaryWorkOpeningCurrent(lane) || lane.SystemFollowing is not null ||
+            e.Row.Item is not SummaryRow row || !ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row),row))return null;
+        if(row.Kind=="system")return BeginLinkedSystemTail(lane,e,column,row);
+        if(lane.Opening.SingleSaleBasis is not {} tab || CaptureLinkedSummaryWorkRole(row,column,lane.Parent,tab) is not {} role ||
             !LinkedSummaryWorkDisjoint(lane,role) || !SummaryCommandPolicy.CanEdit(row.Kind,column,false,false,1,role.Root,false))return null;
         var captured=CaptureSummaryEdit(row,e.Column,lane.Opening.Nonce,lane.Opening.Cursor,lane.Opening.Owner,lane.Opening.Observed);
         return captured is null?null:captured with {SingleSaleBasis=tab,LinkedWorkRole=role};
@@ -157,7 +167,9 @@ public partial class EstimateView
 
     private bool OwnsLinkedSummaryWorkDispatch(LinkedSummaryWorkDispatch? dispatch)=>
         dispatch is {} exact && LinkedSummaryWorkLaneCurrent(exact.Lane) && ReferenceEquals(exact.Lane.Active,exact) &&
-        exact.Lane.Completed<exact.Lane.Following.Count && ReferenceEquals(exact.Lane.Following[exact.Lane.Completed],exact.Tail) &&
+        (exact.SystemTail is {} system ? exact.Tail is null && OwnsLinkedSystemTail(exact.Lane,system,exact.Parent,exact.Tab) :
+            exact.Lane.SystemFollowing is null && exact.Tail is not null && exact.Lane.Completed<exact.Lane.Following.Count &&
+            ReferenceEquals(exact.Lane.Following[exact.Lane.Completed],exact.Tail)) &&
         _scopedUndo.Count==exact.Lane.HistoryCount+1+exact.Lane.Completed &&
         ReferenceEquals(_scopedEstimateFinancial,exact.Parent) && ReferenceEquals(_scopedSummaryFinancial,exact.Tab) &&
         ReferenceEquals(_scopedCursor,exact.Parent.Cursor) && ReferenceEquals(_scopedSummaryCursor,exact.Tab.Cursor) &&
@@ -167,7 +179,12 @@ public partial class EstimateView
     private bool LinkedSummaryWorkPreparedCurrent(LinkedSummaryWorkDispatch? dispatch,SqlWritePreparedCommand prepared)=>
         OwnsLinkedSummaryWorkDispatch(dispatch) && dispatch is {} exact && ReferenceEquals(exact.Prepared,prepared) &&
         prepared.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(graph.Original,exact.Tab.Original) &&
-        prepared.Intent.ClientSessionId==_scopedSession && prepared.Intent.Changes.SequenceEqual([exact.Tail.Change]);
+        prepared.Intent.ClientSessionId==_scopedSession &&
+        (exact.SystemTail is {} system ? graph.IsLinkedSystemWorkGroup &&
+            prepared.Intent.Changes.OrderBy(c=>c.Target.Id).SequenceEqual(system.Changes) &&
+            SqlLinkedFinancialGraph.Same(exact.Tab.Original.Graph.ProjectLinkedSystemWorkCells(system.Offer.Native.System,
+                system.Offer.Native.Field,system.Changes),graph.ExpectedGraph) :
+            exact.Tail is not null&&prepared.Intent.Changes.SequenceEqual([exact.Tail.Change]));
 
     private async Task WaitLinkedSummaryWorkRefreshAsync(LinkedSummaryWorkLane lane)
     {
@@ -231,7 +248,7 @@ public partial class EstimateView
     private async Task FinishLinkedSummaryWorkAsync(LinkedSummaryWorkLane lane)
     {
         if(!ReferenceEquals(_linkedSummaryWorkLane,lane))return;
-        if(lane.Following.Count==0){_linkedSummaryWorkLane=null;return;}
+        if(lane.Following.Count==0&&lane.SystemFollowing is null){_linkedSummaryWorkLane=null;return;}
         lane.Draining=true;
         SqlWritePreparedCommand prior=lane.Command;var floor=lane.Parent.Cursor;
         try
@@ -242,6 +259,11 @@ public partial class EstimateView
                 if(!LinkedSummaryWorkCheckpoint(lane,prior,floor,out var parent,out var tab) || parent is null || tab is null)
                     throw new SqlWriteDependencyException("Linked Summary work receipt/readback changed.");
                 // Last terminal command still owes its exact fresh full graph.
+                if(lane.SystemFollowing is {} systemTail)
+                {
+                    await FinishLinkedSystemTailAsync(lane,systemTail,parent,tab);
+                    break;
+                }
                 if(lane.Completed==lane.Following.Count)break;
                 if(RepaintLinkedSummaryWorkSuffix(lane,parent,tab) is not [var row,..] ||
                     _scopedSummaryCursor is not {} cursor || _scopedCursor is not {} owner || _summaryFeedObserved is not {} observed ||
@@ -275,6 +297,13 @@ public partial class EstimateView
             // ticket's ordinary writer retains its own unknown/failed status;
             // it is never re-enqueued. Ledger deduplicates an already recorded
             // failure by the original attempt sequence.
+            if(lane.Completed==0&&lane.SystemFollowing is {} systemTail)
+            {
+                systemTail.Paint?.Invoke(PendingCellOutcome.Rejected);systemTail.Paint=null;
+                bool unknown=lane.Active is {} active&&ReferenceEquals(active.SystemTail,systemTail)&&active.Prepared is {} pending&&
+                    _scopedUnresolved is {} unresolved&&ReferenceEquals(unresolved.Command,pending);
+                _cellRecovery.RecordFailure(systemTail.Recovery,unknown,ex.Message);
+            }
             for(int i=lane.Completed;i<lane.Following.Count;i++)
             {
                 var tail=lane.Following[i];tail.Paint?.Invoke(PendingCellOutcome.Rejected);tail.Paint=null;
