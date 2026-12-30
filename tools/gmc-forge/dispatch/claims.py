@@ -16,6 +16,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import warnings
 from urllib.parse import urlsplit
@@ -31,6 +32,15 @@ REQUEST_LIMIT=plan.MAX_INPUT
 RESPONSE_LIMIT=plan.MAX_CLAIMS*(REQUEST_LIMIT+1024)+1024  # complete list, never partial
 FIELDS={"id","domain","owner","scopeConfirmed","writePaths","readPaths","writeMechanisms",
         "readMechanisms","writeSymbols","readSymbols","priority","authorization","continuationConfirmed","dependencies"}
+# One exact normalized claim per page. The wire cap stays bounded even if an
+# individual stored claim is near REQUEST_LIMIT; the assembled list is at most
+# MAX_CLAIMS and must fit the existing complete-list response bound internally.
+SNAPSHOT_DIGEST=re.compile(r"[a-f0-9]{64}\Z")
+SNAPSHOT_PAGE_LIMIT=REQUEST_LIMIT+2048
+SNAPSHOT_DESCRIPTOR_LIMIT=2048
+SNAPSHOT_DEADLINE_SECONDS=45
+SNAPSHOT_FIELDS={"status","repository","repoSha","owner","snapshotDigest","totalClaims","pageCount","pageSize","claimsComplete"}
+
 
 
 def hold(reason,**extra):
@@ -108,6 +118,83 @@ def grants(raw):
         result[owner]=(token(row["token"]),frozenset(domains))
     refuse_unless(len({k for k,_ in result.values()})==len(result),"SHARED_OWNER_CREDENTIAL_DENIED")
     return result
+
+
+def snapshot_digest(sha,owner,rows):
+    body=json.dumps({"repository":REPO_ID,"repoSha":sha,"owner":owner,"claims":rows},
+                    ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False).encode("ascii")
+    refuse_unless(len(body)<=RESPONSE_LIMIT,"CLAIMS_SNAPSHOT_TOTAL_BOUND")
+    return hashlib.sha256(body).hexdigest()
+
+
+def snapshot_header(sha,owner,rows):
+    refuse_unless(len(rows)<=plan.MAX_CLAIMS,"CLAIMS_SNAPSHOT_COUNT_BOUND")
+    return {"status":"CLAIMS_SNAPSHOT","repository":REPO_ID,"repoSha":sha,"owner":owner,
+            "snapshotDigest":snapshot_digest(sha,owner,rows),"totalClaims":len(rows),
+            "pageCount":len(rows),"pageSize":1,"claimsComplete":False}
+
+
+def verify_snapshot_header(value,sha,owner):
+    refuse_unless(isinstance(value,dict) and set(value)==SNAPSHOT_FIELDS and value.get("status")=="CLAIMS_SNAPSHOT"
+                  and value.get("repository")==REPO_ID and value.get("repoSha")==sha and value.get("owner")==owner
+                  and isinstance(value.get("snapshotDigest"),str) and SNAPSHOT_DIGEST.fullmatch(value["snapshotDigest"])
+                  and type(value.get("totalClaims")) is int and 0<=value["totalClaims"]<=plan.MAX_CLAIMS
+                  and type(value.get("pageCount")) is int and value["pageCount"]==value["totalClaims"]
+                  and type(value.get("pageSize")) is int and value["pageSize"]==1
+                  and value.get("claimsComplete") is False,"CLAIMS_SNAPSHOT_DESCRIPTOR_UNVERIFIED")
+    return value
+
+
+def verify_snapshot_page(value,header,page):
+    refuse_unless(isinstance(value,dict) and set(value)==SNAPSHOT_FIELDS|{"pageIndex","claims"}
+                  and value.get("status")=="CLAIMS_SNAPSHOT_PAGE" and type(value.get("pageIndex")) is int
+                  and value["pageIndex"]==page and isinstance(value.get("claims"),list) and len(value["claims"])==1,
+                  "CLAIMS_SNAPSHOT_PAGE_UNVERIFIED")
+    expected=dict(header,status="CLAIMS_SNAPSHOT_PAGE")
+    refuse_unless(all(value[k]==v and type(value[k]) is type(v) for k,v in expected.items()),
+                  "CLAIMS_SNAPSHOT_CHANGED_OR_PAGE_MISMATCH")
+    refuse_unless(len(json.dumps(value,ensure_ascii=True,separators=(",",":")).encode("ascii"))<=SNAPSHOT_PAGE_LIMIT,
+                  "CLAIMS_SNAPSHOT_PAGE_BOUND")
+    return value["claims"][0]
+
+
+def verify_snapshot_claim(root,sha,row):
+    refuse_unless(isinstance(row,dict) and isinstance(row.get("claimId"),str) and CLAIM_ID.fullmatch(row["claimId"]),
+                  "CLAIMS_SNAPSHOT_SCOPE_UNVERIFIED")
+    normalized=plan.scope(root,row,claim=True)
+    refuse_unless(row==dict(normalized,scopeConfirmed=True,claimId=row["claimId"],repoSha=sha),
+                  "CLAIMS_SNAPSHOT_SCOPE_UNVERIFIED")
+    return row
+
+
+def snapshot_request(sha,action="snapshot",**fields):
+    return {"schemaVersion":1,"repository":REPO_ID,"repoSha":sha,"action":action,**fields}
+
+
+def complete_snapshot(root,sha,owner,fetch,check=lambda:None):
+    """No partial success: every ordered, normalized row plus final live digest."""
+    deadline=time.monotonic()+SNAPSHOT_DEADLINE_SECONDS
+    def get(request):
+        check();remaining=deadline-time.monotonic()
+        refuse_unless(remaining>0,"CLAIMS_SNAPSHOT_DEADLINE")
+        value=fetch(request,min(5.0,remaining))
+        refuse_unless(time.monotonic()<=deadline,"CLAIMS_SNAPSHOT_DEADLINE")
+        refuse_unless(isinstance(value,dict) and value.get("status")!="HOLD","CLAIMS_SNAPSHOT_INCOMPLETE_OR_STALE")
+        return value
+    header=verify_snapshot_header(get(snapshot_request(sha)),sha,owner)
+    rows=[];ids=set();claim_ids=set()
+    for page in range(header["pageCount"]):
+        value=get(snapshot_request(sha,"snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=page))
+        row=verify_snapshot_claim(root,sha,verify_snapshot_page(value,header,page))
+        refuse_unless(row["id"] not in ids and row["claimId"] not in claim_ids
+                      and (not rows or rows[-1]["claimId"]<row["claimId"])
+                      and not any(plan.conflict(row,old) for old in rows),"CLAIMS_SNAPSHOT_DUPLICATE_OR_CONFLICT")
+        ids.add(row["id"]);claim_ids.add(row["claimId"]);rows.append(row)
+    refuse_unless(len(rows)==header["totalClaims"] and snapshot_digest(sha,owner,rows)==header["snapshotDigest"],
+                  "CLAIMS_SNAPSHOT_DIGEST_OR_COUNT_MISMATCH")
+    final=verify_snapshot_header(get(snapshot_request(sha)),sha,owner)
+    refuse_unless(final==header,"CLAIMS_SNAPSHOT_CHANGED")
+    return header,rows
 
 
 def canonical(root,index,sha,candidate):
@@ -212,7 +299,8 @@ class Claims:
             refuse_unless(raw.get("repository")==REPO_ID and raw.get("repoSha")==self.sha,"STALE_OR_FOREIGN_REPOSITORY")
             action=raw.get("action")
             common={"schemaVersion","repository","repoSha","action"}
-            fields={"acquire":{"candidate"},"list":set(),"dashboard":set(),"release":{"claimId","id"}}
+            fields={"acquire":{"candidate"},"list":set(),"dashboard":set(),"release":{"claimId","id"},
+                    "snapshot":set(),"snapshot-page":{"snapshotDigest","pageIndex"}}
             refuse_unless(isinstance(action,str) and action in fields and set(raw)==common|fields[action],"INVALID_CLAIMS_REQUEST")
             identity(self.root,self.sha)
             candidate=None
@@ -238,12 +326,16 @@ class Claims:
                 payload=json.dumps(stored,ensure_ascii=True,separators=(",",":"))
                 refuse_unless(len(payload.encode("ascii"))<=REQUEST_LIMIT,"NORMALIZED_SCOPE_TOO_LARGE")
                 refuse_unless(self.verify(self.root,self.index,self.sha,candidate) is True,"CANONICAL_TASK_OR_SEMANTIC_SCOPE_NOT_VERIFIED")
+            elif action=="snapshot-page":
+                refuse_unless(isinstance(raw["snapshotDigest"],str) and SNAPSHOT_DIGEST.fullmatch(raw["snapshotDigest"])
+                              and type(raw["pageIndex"]) is int and 0<=raw["pageIndex"]<plan.MAX_CLAIMS,
+                              "CLAIMS_SNAPSHOT_PAGE_REQUEST_INVALID")
             elif action=="release":
                 refuse_unless(isinstance(raw["claimId"],str) and CLAIM_ID.fullmatch(raw["claimId"]),"EXACT_CLAIM_ID_REQUIRED")
                 task_id=plan.exact_id(raw["id"])
             db=self.connect()
             try:
-                db.execute("BEGIN" if action=="dashboard" else "BEGIN IMMEDIATE")
+                db.execute("BEGIN" if action in ("dashboard","snapshot","snapshot-page") else "BEGIN IMMEDIATE")
                 # The durable registry is the sole authority: even identical
                 # independently generated plans are serialized and rechecked.
                 identity(self.root,self.sha)
@@ -251,7 +343,16 @@ class Claims:
                 if action=="dashboard":
                     db.commit()  # release read snapshot before rendering/projection
                     return dashboard.join(snapshot,active,self.sha,REPO_ID)
-                if action=="list":
+                if action in ("snapshot","snapshot-page"):
+                    header=snapshot_header(self.sha,owner,active)
+                    if action=="snapshot":result=header
+                    else:
+                        refuse_unless(raw["snapshotDigest"]==header["snapshotDigest"],"CLAIMS_SNAPSHOT_CHANGED")
+                        page=raw["pageIndex"]
+                        refuse_unless(page<header["pageCount"],"CLAIMS_SNAPSHOT_PAGE_REQUEST_INVALID")
+                        result=dict(header,status="CLAIMS_SNAPSHOT_PAGE",pageIndex=page,claims=[active[page]])
+                        refuse_unless(len(json.dumps(result,ensure_ascii=True,separators=(",",":")).encode("ascii"))<=min(SNAPSHOT_PAGE_LIMIT,RESPONSE_LIMIT),"CLAIMS_SNAPSHOT_PAGE_BOUND")
+                elif action=="list":
                     result={"status":"CLAIMS_COMPLETE","claims":active,"claimsComplete":True,"repoSha":self.sha,"repository":REPO_ID}
                 elif action=="release":
                     matches=[c for c in active if c["claimId"]==raw["claimId"] and c["id"]==task_id and c["owner"]==owner]
@@ -380,7 +481,7 @@ def make_server(claims,bind="127.0.0.1",port=8765,cert=None,key=None,enrollment_
         server.server_close(); raise
 
 
-def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None):
+def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
     try:
         u=urlsplit(url)
         refuse_unless(u.scheme in {"http","https"} and u.hostname and not u.username and not u.password and u.path in ("",ROUTE) and not u.query and not u.fragment,"INVALID_CLAIMS_ENDPOINT")
@@ -389,9 +490,9 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None):
         if u.scheme=="https":
             context=ssl.create_default_context(cafile=str(ca) if ca else None)
             context.minimum_version=ssl.TLSVersion.TLSv1_2
-            connection=http.client.HTTPSConnection(u.hostname,u.port or 443,timeout=60,context=context)
+            connection=http.client.HTTPSConnection(u.hostname,u.port or 443,timeout=timeout,context=context)
         else:
-            connection=http.client.HTTPConnection(u.hostname,u.port or 80,timeout=60)
+            connection=http.client.HTTPConnection(u.hostname,u.port or 80,timeout=timeout)
         try:
             if leaf_sha256 is not None:
                 refuse_unless(u.scheme=="https" and isinstance(leaf_sha256,str) and re.fullmatch(r"[a-f0-9]{64}",leaf_sha256),"CLAIMS_TLS_PIN_REQUIRED")
@@ -401,14 +502,23 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None):
             body=json.dumps(request,ensure_ascii=True,separators=(",",":")).encode()
             refuse_unless(len(body)<=REQUEST_LIMIT,"INPUT_TOO_LARGE")
             connection.request("POST",ROUTE,body=body,headers={"Content-Type":"application/json","Authorization":"Bearer "+secret,"X-Forge-Owner":owner})
-            response=connection.getresponse(); result=read_json(response.read(RESPONSE_LIMIT+1),RESPONSE_LIMIT)
+            response=connection.getresponse()
+            limit={"snapshot":SNAPSHOT_DESCRIPTOR_LIMIT,"snapshot-page":SNAPSHOT_PAGE_LIMIT}.get(request.get("action"),RESPONSE_LIMIT)
+            result=read_json(response.read(limit+1),limit)
             refuse_unless(response.status in (200,400,401,404,405),"UNEXPECTED_CLAIMS_RESPONSE")
-            refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE"),"INVALID_CLAIMS_RESPONSE")
+            refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE","CLAIMS_SNAPSHOT","CLAIMS_SNAPSHOT_PAGE"),"INVALID_CLAIMS_RESPONSE")
             if result["status"]!="HOLD":
                 refuse_unless(result.get("repoSha")==request.get("repoSha"),"SERVER_BASE_SHA_MISMATCH")
                 action=request.get("action")
                 if action=="dashboard":
                     refuse_unless(result["status"]=="DASHBOARD_COMPLETE" and result.get("claimsComplete") is True and result.get("repository")==REPO_ID and isinstance(result.get("rows"),list) and len(result["rows"])<=5000 and result.get("executionAllowed") is False,"INCOMPLETE_DASHBOARD_RESPONSE")
+                elif action=="snapshot":
+                    verify_snapshot_header(result,request["repoSha"],owner)
+                elif action=="snapshot-page":
+                    header={k:v for k,v in result.items() if k in SNAPSHOT_FIELDS};header["status"]="CLAIMS_SNAPSHOT"
+                    verify_snapshot_header(header,request["repoSha"],owner)
+                    refuse_unless(header["snapshotDigest"]==request["snapshotDigest"],"CLAIMS_SNAPSHOT_CHANGED_OR_PAGE_MISMATCH")
+                    verify_snapshot_page(result,header,request["pageIndex"])
                 elif action=="list":
                     refuse_unless(result["status"]=="CLAIMS_COMPLETE" and result.get("claimsComplete") is True and result.get("repository")==REPO_ID and isinstance(result.get("claims"),list) and len(result["claims"])<=plan.MAX_CLAIMS,"INCOMPLETE_REGISTRY_RESPONSE")
                 else:

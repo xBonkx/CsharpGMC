@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import claims as c
 
@@ -110,6 +111,77 @@ class ClaimsTests(unittest.TestCase):
         self.assertEqual(len(self.request("alice","list")["claims"]),2)
         self.assertEqual(self.release(acquired)["status"],"RELEASED")
         self.assertEqual(self.release(separate)["status"],"RELEASED")
+
+    def snapshot_fetch(self,request,timeout):
+        return c.remote(self.endpoint,"alice",self.tokens["alice"],request,timeout=timeout)
+
+    def snapshot_claims(self):
+        first=self.request("alice","acquire",candidate=self.candidate("BUG-1","alice","src/A.cs",readPaths=[f"src/R{i}.cs" for i in range(39)]))
+        second=self.request("bob","acquire",candidate=self.candidate("BUG-2","bob","src/B.cs"))
+        self.assertEqual(first["status"],"ACQUIRED");self.assertEqual(second["status"],"ACQUIRED")
+        return first,second
+
+    def test_snapshot_real_server_owner_pin_page_and_changed_digest(self):
+        empty,rows=c.complete_snapshot(self.repo,self.sha,"alice",self.snapshot_fetch)
+        self.assertEqual(empty["totalClaims"],0);self.assertEqual(rows,[])
+        first,second=self.snapshot_claims()
+        header=self.request("alice","snapshot")
+        self.assertEqual(header["status"],"CLAIMS_SNAPSHOT");self.assertFalse(header["claimsComplete"])
+        self.assertNotIn("claims",header);self.assertEqual(header["pageCount"],2)
+        page=self.request("alice","snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=0)
+        self.assertEqual(page["status"],"CLAIMS_SNAPSHOT_PAGE");self.assertFalse(page["claimsComplete"])
+        self.assertEqual(len(page["claims"]),1)
+        self.assertEqual(self.request("bob","snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=0)["reason"],"CLAIMS_SNAPSHOT_CHANGED")
+        self.assertEqual(self.request("alice","snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=True)["status"],"HOLD")
+        self.assertEqual(self.request("alice","snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=2)["status"],"HOLD")
+        complete,rows=c.complete_snapshot(self.repo,self.sha,"alice",self.snapshot_fetch)
+        self.assertEqual(complete,header);self.assertEqual(rows,self.request("alice","list")["claims"])
+        self.assertEqual(len(rows),2);self.assertEqual(len(next(r for r in rows if r["id"]=="BUG-1")["readPaths"]),39)
+        self.assertEqual(self.release(first)["status"],"RELEASED")
+        self.assertEqual(self.request("alice","snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=0)["reason"],"CLAIMS_SNAPSHOT_CHANGED")
+
+    def test_snapshot_client_omitted_reordered_duplicate_owner_scope_and_digest_hold(self):
+        self.snapshot_claims()
+        first=self.request("alice","snapshot")
+        firstrow=self.request("alice","snapshot-page",snapshotDigest=first["snapshotDigest"],pageIndex=0)["claims"][0]
+        secondrow=self.request("alice","snapshot-page",snapshotDigest=first["snapshotDigest"],pageIndex=1)["claims"][0]
+        def tamper(kind,request,timeout):
+            value=self.snapshot_fetch(request,timeout)
+            if request["action"]=="snapshot" and kind=="descriptor-owner":value["owner"]="bob"
+            if request["action"]=="snapshot-page":
+                if kind=="omitted" and request["pageIndex"]==1:value["claims"]=[]
+                if kind=="reordered" and request["pageIndex"]==0:value["claims"]=[secondrow]
+                if kind=="duplicate" and request["pageIndex"]==1:value["claims"]=[firstrow]
+                if kind=="page-index":value["pageIndex"]=1-request["pageIndex"]
+                if kind=="page-owner":value["owner"]="bob"
+                if kind=="digest":value["snapshotDigest"]="0"*64
+                if kind=="scope":value["claims"][0]["scopeConfirmed"]=False
+                if kind=="digest-content":value["claims"][0]["readPaths"]=[]
+            return value
+        for kind in ("descriptor-owner","omitted","reordered","duplicate","page-index","page-owner","digest","scope","digest-content"):
+            with self.subTest(kind=kind):
+                with self.assertRaises(c.plan.Refusal):
+                    c.complete_snapshot(self.repo,self.sha,"alice",lambda request,timeout:tamper(kind,request,timeout))
+        self.assertEqual(len(self.request("alice","list")["claims"]),2)
+
+    def test_snapshot_final_recheck_changed_and_page_bound(self):
+        first,second=self.snapshot_claims();seen=0
+        def changed(request,timeout):
+            nonlocal seen
+            if request["action"]=="snapshot":
+                seen+=1
+                if seen==2:self.assertEqual(self.release(first)["status"],"RELEASED")
+            return self.snapshot_fetch(request,timeout)
+        with self.assertRaisesRegex(c.plan.Refusal,"CLAIMS_SNAPSHOT_CHANGED"):
+            c.complete_snapshot(self.repo,self.sha,"alice",changed)
+        header=self.request("alice","snapshot")
+        with patch.object(c,"SNAPSHOT_PAGE_LIMIT",256):
+            result=self.request("alice","snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=0)
+            self.assertEqual(result["status"],"HOLD")
+        with patch.object(c.time,"monotonic",side_effect=[0,0,46]):
+            with self.assertRaisesRegex(c.plan.Refusal,"CLAIMS_SNAPSHOT_DEADLINE"):
+                c.complete_snapshot(self.repo,self.sha,"alice",lambda *_:header)
+        self.assertEqual(len(self.request("alice","list")["claims"]),1)
 
     def test_two_cli_processes_with_distinct_checkouts_share_one_registry(self):
         clients={}

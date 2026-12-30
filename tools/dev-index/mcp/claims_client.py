@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,8 @@ import subprocess
 import route_bridge
 
 DISPATCH = Path(__file__).resolve().parents[2] / "gmc-forge" / "dispatch"
-TOOLS = ("claims_status", "claims_acquire", "claims_release")
+TOOLS = ("claims_status", "claims_acquire", "claims_release", "claims_plan")
+MAX_PLAN_CANDIDATES = 6
 CONFIG_FIELDS = {"endpoint", "repoSha", "owner", "leafSha256", "authFile", "caFile"}
 
 
@@ -226,9 +228,14 @@ def rebind(repo, old_sha, new_sha, config):
 
 
 def request(store, tool, args, check, *, result_limit):
-    """Explicit mutation only; HOLD is not an acquisition or release receipt."""
+    """Read-only advisory planning and explicit mutations; HOLD is never authority."""
+    def failure(reason):
+        result={"status":"HOLD","reason":reason}
+        if tool=="claims_plan":result.update(planOnly=True,dispatchCount=0,proposed=[],claimsComplete=False)
+        elif tool=="claims_status":result["claimsComplete"]=False
+        return result
     if store.claims_config is None:
-        return {"status": "HOLD", "reason": "CLAIMS_CLIENT_NOT_CONFIGURED"}
+        return failure("CLAIMS_CLIENT_NOT_CONFIGURED")
     try:
         protocol, pairing = installed()
         sha = args["repo_sha"]
@@ -240,10 +247,19 @@ def request(store, tool, args, check, *, result_limit):
                 "CLAIMS_TLS_PIN_REQUIRED")
         owner = protocol.owner_key(pin["owner"])
         pairing.public_ca(ca)
-        action = {"claims_status":"list", "claims_acquire":"acquire", "claims_release":"release"}[tool]
+        action = {"claims_status":"list", "claims_acquire":"acquire", "claims_release":"release", "claims_plan":"snapshot"}[tool]
         payload = {"schemaVersion": 1, "repository": protocol.REPO_ID, "repoSha": sha, "action": action}
-        if action != "list":
+        candidates = None
+        if action in ("acquire", "release"):
             require(args.get("confirmed") is True, "CLAIMS_EXPLICIT_CONFIRMATION_REQUIRED")
+        if tool == "claims_plan":
+            candidates = args["candidates"]
+            require(isinstance(candidates,list) and 1<=len(candidates)<=MAX_PLAN_CANDIDATES,
+                    "CLAIMS_PLAN_CANDIDATES_BOUND")
+            for candidate in candidates:
+                require(isinstance(candidate,dict) and set(candidate)==protocol.FIELDS,"INVALID_CLAIM_SCOPE_FIELDS")
+                normalized=protocol.plan.scope(root,candidate)
+                require(normalized["owner"]==owner,"CLAIMS_PLAN_OWNER_MISMATCH")
         if action == "acquire":
             candidate = args["candidate"]
             require(isinstance(candidate, dict) and set(candidate) == protocol.FIELDS, "INVALID_CLAIM_SCOPE_FIELDS")
@@ -259,11 +275,53 @@ def request(store, tool, args, check, *, result_limit):
         auth = protocol.file_json(auth_file, root)
         require(set(auth) == {"owner", "token"} and auth["owner"] == owner, "CLAIMS_CONFIG_OWNER_MISMATCH")
         secret = protocol.token(auth["token"])
-        require(secret not in json.dumps(payload, ensure_ascii=True), "CLAIMS_CREDENTIAL_IN_REQUEST_DENIED")
+        require(secret not in json.dumps(payload, ensure_ascii=True) and
+                (candidates is None or secret not in json.dumps(candidates,ensure_ascii=True)),
+                "CLAIMS_CREDENTIAL_IN_REQUEST_DENIED")
+        def fetch_snapshot(req,timeout):
+            response=protocol.remote(pin["endpoint"].rstrip("/"),owner,secret,req,ca,
+                                     leaf_sha256=pin["leafSha256"],timeout=timeout)
+            require(secret not in json.dumps(response,ensure_ascii=True),"CLAIMS_RESPONSE_REDACTED_RECONCILE_LIST")
+            return response
+        def verified_snapshot():
+            try:
+                return protocol.complete_snapshot(root,sha,owner,fetch_snapshot,check)
+            except protocol.plan.Refusal:
+                raise ClientRefusal("CLAIMS_SNAPSHOT_INCOMPLETE_OR_STALE") from None
+        def snapshot_summary(header):
+            # This response does NOT contain the complete scope list. Never
+            # present an internally verified digest/count as complete claims.
+            return {"claimsComplete":False,"snapshotVerified":True,"snapshotDigest":header["snapshotDigest"],
+                    "snapshotClaimCount":header["totalClaims"],"repoSha":sha,"configuredOwner":owner}
+        def bounded(value):
+            return len(json.dumps(value,ensure_ascii=True).encode("utf-8"))<=result_limit
         # Recheck exact checkout directly before the remote request. Never send
         # token to a caller-supplied target, never retry unknown mutation outcome.
         protocol.identity(root, sha)
         check()
+        if tool == "claims_plan":
+            header,rows=verified_snapshot()
+            protocol.identity(root,sha)
+            now=datetime.now(timezone.utc)
+            snapshot={"schemaVersion":1,"repoSha":sha,"source":"central-verified-snapshot",
+                      "createdAt":now.isoformat(),"expiresAt":(now+timedelta(minutes=2)).isoformat(),
+                      "claimsComplete":True,"claims":rows,"candidates":candidates,
+                      "optimizationState":"external-active" if any(r["domain"]=="optimization" for r in rows) else "released-by-coordinator"}
+            planned=protocol.plan.plan_dispatch(root,store.index,snapshot,verify_cache=True)
+            check()
+            try:
+                final=protocol.verify_snapshot_header(fetch_snapshot(protocol.snapshot_request(sha),5.0),sha,owner)
+                require(final==header,"CLAIMS_SNAPSHOT_CHANGED_DURING_PLAN")
+            except protocol.plan.Refusal:
+                raise ClientRefusal("CLAIMS_SNAPSHOT_CHANGED_DURING_PLAN") from None
+            protocol.identity(root,sha)
+            require(type(planned.get("dispatchCount")) is int and planned["dispatchCount"]==0 and planned.get("planOnly") is True,
+                    "CLAIMS_PLAN_ADVISORY_PROOF_UNVERIFIED")
+            result=dict(planned,**snapshot_summary(header))
+            require(secret not in json.dumps(result,ensure_ascii=True),"CLAIMS_RESPONSE_REDACTED_RECONCILE_LIST")
+            if not bounded(result):
+                return dict(snapshot_summary(header),status="HOLD",reason="OUTPUT_BUDGET",planOnly=True,dispatchCount=0,proposed=[])
+            return result
         result = protocol.remote(pin["endpoint"].rstrip("/"), owner, secret, payload, ca, leaf_sha256=pin["leafSha256"])
         try:
             protocol.identity(root, sha)
@@ -274,13 +332,20 @@ def request(store, tool, args, check, *, result_limit):
         # No credential echoes, even if a misbehaving peer returns arbitrary data.
         if secret in json.dumps(result, ensure_ascii=True):
             return {"status":"HOLD", "reason":"CLAIMS_RESPONSE_REDACTED_RECONCILE_LIST"}
-        if len(json.dumps(result, ensure_ascii=True).encode("utf-8")) > result_limit:
-            return {"status":"HOLD", "reason":"COMPLETE_LIST_OUTPUT_BOUND", "claimsComplete":False}
         if result.get("status") == "CLAIMS_COMPLETE":
-            result = dict(result, configuredOwner=owner)
+            result = dict(result,configuredOwner=owner)
+            if not bounded(result):
+                header,rows=verified_snapshot()
+                protocol.identity(root,sha)
+                whole={"status":"CLAIMS_COMPLETE","claims":rows,"claimsComplete":True,"repoSha":sha,
+                       "repository":protocol.REPO_ID,"configuredOwner":owner,"snapshotDigest":header["snapshotDigest"]}
+                if bounded(whole):return whole
+                return dict(snapshot_summary(header),status="HOLD",reason="COMPLETE_LIST_OUTPUT_BOUND")
+        if not bounded(result):
+            return {"status":"HOLD", "reason":"COMPLETE_LIST_OUTPUT_BOUND", "claimsComplete":False}
         return result
     except ClientRefusal as exc:
-        return {"status":"HOLD", "reason":str(exc)}
+        return failure(str(exc))
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError):
         # Fixed code only: no paths, credential strings or arbitrary exception text.
-        return {"status":"HOLD", "reason":"CLAIMS_CLIENT_CONFIG_SCOPE_OR_PIN_UNVERIFIED"}
+        return failure("CLAIMS_CLIENT_CONFIG_SCOPE_OR_PIN_UNVERIFIED")

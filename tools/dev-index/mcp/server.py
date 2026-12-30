@@ -16,6 +16,7 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 DESCRIPTIONS = {
     "status": "Verify source bytes against the index; report SHA, totals and semantic limitations.",
     "claims_status": "Read exact authenticated central LAN claims at the pinned repo SHA. HOLD means do not start; no fallback. Reconcile here before retrying an unknown operation.",
+    "claims_plan": "Read-only bounded advisory plan from an internally verified complete paged central claims snapshot and exact local graph. No partial claims, no acquire or dispatch; only a separate live ACQUIRED receipt authorizes work.",
     "claims_acquire": "Explicitly reserve one authorized canonical task and precise scope on the central LAN service. Only ACQUIRED is a receipt. No automatic authorization, local fallback, work launch or completion. Reconcile claims_status after cancellation or uncertain outcome.",
     "claims_release": "Release only the configured owner's exact task ID and claim receipt after verified work. Never release by age or other owner; reconcile claims_status after cancellation or uncertain outcome.",
     "search_symbols": "Find source symbols by name (case-insensitive); exact names rank first. Returns stable IDs.",
@@ -65,10 +66,10 @@ def tool_spec(name):
     elif name in claims_client.TOOLS:
         props, req = {"repo_sha":{"type":"string","minLength":40,"maxLength":64,
                       "description":"Exact pinned local HEAD SHA; must match enrolled client and LAN registry."}}, ["repo_sha"]
-        if name != "claims_status":
+        if name in ("claims_acquire", "claims_release"):
             props["confirmed"] = {"type":"boolean","description":"True only with explicit coordinator authorization for this exact action/scope."}
             req.append("confirmed")
-        if name == "claims_acquire":
+        if name in ("claims_acquire", "claims_plan"):
             candidate = {"id":{"type":"string","minLength":1,"maxLength":96},
                          "domain":{"type":"string","enum":["functional","legacy","optimization","forge","acceptance"],"maxLength":12},
                          "owner":{"type":"string","minLength":1,"maxLength":96},
@@ -80,8 +81,13 @@ def tool_spec(name):
                     ("writeSymbols",0,6,800),("readSymbols",0,6,800),("dependencies",0,12,96)):
                 candidate[field]={"type":"array","minItems":low,"maxItems":high,
                                   "items":{"type":"string","minLength":1,"maxLength":length}}
-            props["candidate"]={"type":"object","properties":candidate,"required":list(candidate),"additionalProperties":False}
-            req.append("candidate")
+            candidate_schema={"type":"object","properties":candidate,"required":list(candidate),"additionalProperties":False}
+            if name == "claims_plan":
+                props["candidates"]={"type":"array","minItems":1,"maxItems":claims_client.MAX_PLAN_CANDIDATES,"items":candidate_schema}
+                req.append("candidates")
+            else:
+                props["candidate"]=candidate_schema
+                req.append("candidate")
         elif name == "claims_release":
             props.update(id={"type":"string","minLength":1,"maxLength":96},
                          claim_id={"type":"string","minLength":32,"maxLength":32})
@@ -143,7 +149,7 @@ def tool_spec(name):
         schema["oneOf"]=[{"required":["task_id"]},{"required":["task_ids"]}]
     result = {"name": name, "description": DESCRIPTIONS[name], "inputSchema": schema}
     if name in claims_client.TOOLS:
-        result["annotations"] = {"readOnlyHint": name == "claims_status", "destructiveHint": name == "claims_release", "idempotentHint": name == "claims_status", "openWorldHint": True}
+        result["annotations"] = {"readOnlyHint": name in ("claims_status", "claims_plan"), "destructiveHint": name == "claims_release", "idempotentHint": name in ("claims_status", "claims_plan"), "openWorldHint": True}
     return result
 
 
@@ -349,7 +355,10 @@ def execute(store, name, args, check=lambda: None):
         try:
             store.verify_workspace(args["workspace"])
         except IndexErrorDetail:
-            return {"status":"HOLD", "reason":"CLAIMS_WORKSPACE_MISMATCH"}
+            result={"status":"HOLD", "reason":"CLAIMS_WORKSPACE_MISMATCH"}
+            if name=="claims_plan":result.update(planOnly=True,dispatchCount=0,proposed=[],claimsComplete=False)
+            elif name=="claims_status":result["claimsComplete"]=False
+            return result
         return claims_client.request(store, name, args, check, result_limit=MAX_RESULT_BYTES - 1024)
     store.verify_workspace(args["workspace"])
     if name == "query_batch":

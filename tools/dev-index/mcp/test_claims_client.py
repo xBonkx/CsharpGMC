@@ -336,8 +336,55 @@ class ClaimsMcp(unittest.TestCase):
         self.assertEqual(len(complete["claims"]),6)
         self.assertTrue(all(len(row["readPaths"])==50 for row in complete["claims"]))
         result=self.call("claims_status")
-        self.assertEqual(result,{"status":"HOLD","reason":"COMPLETE_LIST_OUTPUT_BOUND","claimsComplete":False})
-        self.assertNotIn("claims",result)
+        self.assertEqual(result["status"],"HOLD");self.assertEqual(result["reason"],"COMPLETE_LIST_OUTPUT_BOUND")
+        self.assertFalse(result["claimsComplete"]);self.assertTrue(result["snapshotVerified"])
+        self.assertEqual(result["snapshotClaimCount"],6);self.assertNotIn("claims",result)
+        # Actual TLS page assembly supplies all 6×50 scopes internally to the
+        # existing planner. Only the semantic task/graph proof is a synthetic
+        # fixture; conflict selection, bounded output and registry are real.
+        disjoint=dict(self.candidate(),id="BUG-7",writePaths=["src/Separate.cs"])
+        overlap=dict(self.candidate(),id="BUG-8",writePaths=[complete["claims"][-1]["readPaths"][-1]])
+        seen=[]
+        def evidence(root,index,snapshot,verify_cache):
+            self.assertTrue(verify_cache)
+            self.assertEqual(snapshot["claims"],[self.protocol.plan.scope(self.repo,r,claim=True) for r in complete["claims"]])
+            seen.append(len(snapshot["claims"]))
+            return {r["id"]:{"ok":True,"exactSymbols":1,"knownDirectConsumerFiles":0} for r in snapshot["candidates"]},{"mode":"fixture-complete"}
+        with patch.object(self.protocol.plan,"evidence_for",side_effect=evidence):
+            planned=self.call("claims_plan",candidates=[disjoint,overlap])
+        self.assertEqual(seen,[6]);self.assertEqual(planned["status"],"PROPOSALS_ONLY")
+        self.assertEqual(planned["dispatchCount"],0);self.assertTrue(planned["planOnly"])
+        self.assertEqual([r["id"] for r in planned["proposed"]],["BUG-7"])
+        self.assertEqual(planned["held"][0]["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(planned["snapshotDigest"],result["snapshotDigest"])
+        self.assertFalse(planned["claimsComplete"]);self.assertNotIn("claims",planned)
+        self.assertEqual(len(self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,"repoSha":self.sha,"action":"list"})["claims"]),6)
+        remote=self.protocol.remote
+        def omitted(url,owner,secret,request,ca=None,**kw):
+            value=remote(url,owner,secret,request,ca,**kw)
+            if request["action"]=="snapshot-page" and request["pageIndex"]==1:value["claims"]=[]
+            return value
+        with patch.object(self.protocol,"remote",side_effect=omitted):
+            incomplete=self.call("claims_status")
+        self.assertEqual(incomplete["status"],"HOLD");self.assertFalse(incomplete["claimsComplete"])
+        self.assertNotIn("claims",incomplete);self.assertNotIn("snapshotVerified",incomplete)
+
+    def test_claims_plan_changed_after_internal_snapshot_and_owner_mismatch_hold(self):
+        row=self.candidate();receipt=self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,"repoSha":self.sha,"action":"acquire","candidate":row})
+        self.assertEqual(receipt["status"],"ACQUIRED")
+        proposal=dict(row,id="BUG-2",writePaths=["src/Separate.cs"])
+        def changed(root,index,snapshot,verify_cache):
+            self.assertEqual(len(snapshot["claims"]),1)
+            self.assertEqual(self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,"repoSha":self.sha,"action":"release","id":receipt["id"],"claimId":receipt["claimId"]})["status"],"RELEASED")
+            return {proposal["id"]:{"ok":True,"exactSymbols":1,"knownDirectConsumerFiles":0}},{"mode":"fixture-complete"}
+        with patch.object(self.protocol.plan,"evidence_for",side_effect=changed):
+            result=self.call("claims_plan",candidates=[proposal])
+        self.assertEqual(result["reason"],"CLAIMS_SNAPSHOT_CHANGED_DURING_PLAN")
+        self.assertEqual(result["proposed"],[]);self.assertEqual(result["dispatchCount"],0);self.assertFalse(result["claimsComplete"])
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
+            result=self.call("claims_plan",candidates=[dict(proposal,owner="bob")])
+        self.assertEqual(result["reason"],"CLAIMS_PLAN_OWNER_MISMATCH")
+        self.assertFalse(result["claimsComplete"]);self.assertEqual(result["proposed"],[])
 
     def test_real_cli_status_and_private_file_acl(self):
         server=Path(__file__).with_name("server.py")

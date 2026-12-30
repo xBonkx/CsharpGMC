@@ -166,6 +166,16 @@ ACL-private каталоге, не в Git, не на общем диске, бе
    точных файлов (как existing impact limit); все direct files должны быть в scope.
    Обрезанный/неполный/oversized proof или слишком большой полный ответ — HOLD,
    не частичный scope и не частичный список claims.
+   Если `claims_status` не помещается в 32 KiB, он возвращает HOLD с
+   `claimsComplete=false`, `snapshotVerified=true`, count/digest (только если весь
+   snapshot проверен). Для планирования используйте **`claims_plan(workspace,
+   repo_sha,candidates=[...])`** (1–6 точных candidate, тот же owner): инструмент
+   сам проверяет полный authenticated snapshot (1 claim/page, до 24, один SHA/owner,
+   unique canonical scope/digest, повторная сверка до/после plan), передаёт все rows
+   существующему planner. Никаких частичных claims, `dispatchCount=0`, output budget
+   без усечения; при изменении/потере страницы HOLD. Не подставлять compact count/digest
+   вместо `claimsComplete=true`. Только отдельный `claims_acquire` и server recheck
+   дают право работать.
 3. После собственной проверенной работы: `claims_release(workspace, repo_sha, id,
    claim_id, confirmed=true)`. Только точный owner+ID+claimId. При timeout/disconnect,
    отменённом запросе или потерянном ответе **сначала claims_status** (операция могла
