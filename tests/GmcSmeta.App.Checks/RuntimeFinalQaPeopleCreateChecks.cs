@@ -153,7 +153,7 @@ internal static class RuntimeFinalQaPeopleCreateChecks
     private static bool Ready(PeopleView view)=>view.IsLoaded&&view.IsVisible&&view.ScopedAdmissionCurrent&&view.Content is UIElement {IsEnabled:true}&&
         !view.HasPendingMutation&&!F<bool>(view,"_loading")&&F<object?>(view,"_initialCancellation") is null&&F<object?>(view,"_reloadCancellation") is null&&
         F<SqlCarActiveCommand.Snapshot?>(view,"_scopedBasis") is {PersonCreateReady:true,CarCreateReady:true};
-    private static void Click(Button button)
+    internal static void Click(Button button)
     {
         button.BringIntoView();Need(button.IsLoaded&&button.IsVisible&&button.IsEnabled&&PresentationSource.FromVisual(button) is not null,"actual button unavailable");
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -164,20 +164,22 @@ internal static class RuntimeFinalQaPeopleCreateChecks
         ((IValueProvider)new TextBoxAutomationPeer(editor).GetPattern(PatternInterface.Value)!).SetValue(value);
         Need(editor.Text==value,"actual editor did not retain typed input");
     }
-    private static PeopleView Open(MainWindow shell)
+    internal static PeopleView Open(MainWindow shell,Func<PeopleView,bool>? ready=null)
     {
+        ready??=Ready;
         var top=(MenuItem)shell.FindName("MainMenuItem");top.IsSubmenuOpen=true;
         var entry=top.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,MenuCaption));
         Need(shell.IsLoaded&&shell.IsVisible&&top.IsEnabled&&entry.IsEnabled,"actual directory menu unavailable");
         try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));}finally{top.IsSubmenuOpen=false;}
-        Program.PumpUntil(()=>F<PeopleView?>(shell,"_peopleWorkspace") is { } view&&Ready(view),"actual directory menu and enabled native creation");
+        Program.PumpUntil(()=>F<PeopleView?>(shell,"_peopleWorkspace") is { } view&&ready(view),"actual directory menu and reviewed native capability");
         var opened=F<PeopleView>(shell,"_peopleWorkspace");
         Need(ReferenceEquals(((ContentControl)shell.FindName("PeopleWorkspaceHost")).Content,opened)&&!Named<CheckBox>(opened,"ShowInactive").IsChecked.GetValueOrDefault(),"wrong opening/current inactive filter");
         return opened;
     }
-    private static void CloseDirectory(MainWindow shell,PeopleView view)
+    internal static void CloseDirectory(MainWindow shell,PeopleView view,Func<PeopleView,bool>? ready=null)
     {
-        Need(Ready(view),"do not close unknown or pending write");
+        ready??=Ready;
+        Need(ready(view),"do not close unknown or pending write");
         Click(RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(view).Single(b=>Equals(b.Content,Close)));
         Program.PumpUntil(()=>F<PeopleView?>(shell,"_peopleWorkspace") is null&&((ContentControl)shell.FindName("PeopleWorkspaceHost")).Content is null,"actual directory close");
     }
