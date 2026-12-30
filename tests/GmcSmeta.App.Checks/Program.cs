@@ -112,6 +112,7 @@ internal static class Program
         if (args is ["--final-qa-excel-preserved-check", var preservedExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(preservedExcelManifest);
         if (args is ["--final-qa-excel-linked-bundle-check", var linkedBundleManifest]) return RuntimeExcelQuantityReviewChecks.RunLinkedBundle(linkedBundleManifest);
         if (args is ["--final-qa-excel-peer-delete-check", var peerDeleteExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(peerDeleteExcelManifest,peerDelete:true);
+        if (args is ["--final-qa-excel-peer-substitution-check", var peerSubstitutionExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(peerSubstitutionExcelManifest,peerSubstitution:true);
         if (args is ["--final-qa-tag-note-check", var tagNoteManifest]) return RuntimeFinalQaTagNoteChecks.Run(tagNoteManifest);
         if (args is ["--final-qa-catalog-rename-check", var catalogRenameManifest]) return RuntimeFinalQaCatalogRenameChecks.Run(catalogRenameManifest);
         if (args is ["--runtime-finalqa-people-directory-check",var peopleManifest]) return RuntimeFinalQaPeopleDirectoryChecks.Run(peopleManifest);

@@ -27,6 +27,10 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     private const long PreservedA=81366,PreservedB=81367,PreservedC=81368,PreservedP=81369;
     private const string PreservedAName="S01 QA R45 item A 3012A",PreservedBName="S01 QA R45 item B 3012A",PreservedCName="S01 QA R45 item C 3012A",PreservedSection="S01 QA R45 section 3012A",PreservedUnit="\u0448\u0442";
     private const string PreservedSourceSha="396ACAB1453574D079CECE59886445A829EA9E915A90E2D3AE18BF82C0EFBA8E";
+    private const string PreservedPName="S01 QA R45 item P 3012A";
+    private const long PreservedBCatalog=65282,PreservedPCatalog=65284;
+    private const string SubstituteRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-peer-substitution-fixture-3012c";
+    private const string SubstituteDatabase="GmcSmetaPilot_Test_Dot_ExcelPeerSubstitution_20261230C";
     private static readonly Guid PreservedGuid=Guid.Parse("C54A3181-D13E-4586-AF02-65F2EC65754B");
     private sealed record PreservedCollateral(string ProcHash,string SupplierHash,string CatalogHash,string OldAuditHash,long AuditCount,long OwnAuditCount);
     private static bool ImagesEqual(IReadOnlyDictionary<(string Table,long Id,string Field),SqlWriteValue> a,IReadOnlyDictionary<(string Table,long Id,string Field),SqlWriteValue> b)=>
@@ -54,28 +58,44 @@ internal static partial class RuntimeExcelQuantityReviewChecks
         using var rd=cmd.ExecuteReader();Need(rd.Read()&&rd.GetBoolean(6),"native synthetic supplier/plan shape or selected B changed");
         var result=new PreservedCollateral(rd.GetString(0),rd.GetString(1),rd.GetString(2),rd.GetString(3),rd.GetInt64(4),rd.GetInt64(5));Need(!rd.Read(),"ambiguous native collateral frame");rd.Close();tx.Commit();return result;
     }
-    internal static int RunPreservedRows(string manifestPath,bool peerDelete=false)
+    internal static int RunPreservedRows(string manifestPath,bool peerDelete=false,bool peerSubstitution=false)
     {
+        Need(!(peerDelete&&peerSubstitution),"one distinct stale peer scenario required");
+        bool peerConflict=peerDelete||peerSubstitution;
         Application? app=null;MainWindow? window=null;string phase="preflight";string? marker=null;var priorProfile=EstimateUiSettings.CheckProfileDirectory;
         using var watch=new System.Threading.Timer(_=>{Console.Error.WriteLine("R45_PRESERVED TIMEOUT phase="+phase+"; inspect exact native journal; never replay");Console.Error.Flush();Environment.Exit(1);},null,TimeSpan.FromSeconds(180),Timeout.InfiniteTimeSpan);
         try
         {
-            string root=peerDelete?@"D:\GMC-S01-Dot-Cache-20261226\excel-peer-delete-fixture-3012b":PreservedRoot;
-            string database=peerDelete?"GmcSmetaPilot_Test_Dot_ExcelPeerDelete_20261230B":PreservedDatabase;
-            Guid databaseGuid=peerDelete?Guid.Parse("6D8443FF-416C-400C-8B42-5BC25D7C9460"):PreservedGuid;
-            string scenario=peerDelete?"EXCEL_PEER_DELETE":"EXCEL_PRESERVED";
+            string root=peerSubstitution?SubstituteRoot:peerDelete?@"D:\GMC-S01-Dot-Cache-20261226\excel-peer-delete-fixture-3012b":PreservedRoot;
+            string database=peerSubstitution?SubstituteDatabase:peerDelete?"GmcSmetaPilot_Test_Dot_ExcelPeerDelete_20261230B":PreservedDatabase;
+            string scenario=peerSubstitution?"EXCEL_PEER_SUBSTITUTION":peerDelete?"EXCEL_PEER_DELETE":"EXCEL_PRESERVED";
             var guidPin=Env("GMC_FINALQA_"+scenario+"_GUID");var depPin=Env("GMC_FINALQA_"+scenario+"_DEPLOYMENT");var epochPin=Env("GMC_FINALQA_"+scenario+"_EPOCH");
+            // New fixture is assigned a server-generated GUID only on a fresh
+            // reviewed restore. Require its exact separate manifest and launcher
+            // pin, never infer or reuse the already consumed delete/P50 GUID.
+            var deletedGuid=Guid.Parse("6D8443FF-416C-400C-8B42-5BC25D7C9460");
+            Guid databaseGuid=peerSubstitution?Guid.ParseExact(guidPin,"N"):peerDelete?deletedGuid:PreservedGuid;
+            if(peerSubstitution)Need(databaseGuid!=Guid.Empty&&databaseGuid!=deletedGuid&&databaseGuid!=PreservedGuid,
+                "fresh independently restored substitution GUID required");
             Need(Env("GMC_INPUT_FINAL_QA_"+scenario)=="1"&&Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Environment.MachineName==PreservedServer&&
                 Path.GetFullPath(manifestPath)==Path.Combine(root,"approved-target.json")&&Guid.TryParseExact(guidPin,"N",out var guid)&&guid==databaseGuid&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(depPin)&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(epochPin),"exact isolated synthetic retained Excel copy required");
-            marker=Path.Combine(root,peerDelete?"excel-peer-delete-wpf-attempt.json":"excel-preserved-wpf-attempt.json");Need(!File.Exists(marker),"consumed Excel retained-row fixture; never replay");
+            marker=Path.Combine(root,peerSubstitution?"excel-peer-substitution-wpf-attempt.json":peerDelete?"excel-peer-delete-wpf-attempt.json":"excel-preserved-wpf-attempt.json");Need(!File.Exists(marker),"consumed Excel retained-row fixture; never replay");
             string Text(JsonElement e,string k)=>e.GetProperty(k).GetString()??"";
+            if(peerSubstitution)
+            {
+                using var restored=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"restore-attempt.json")));
+                var r=restored.RootElement;
+                Need(Text(r,"Database")==database&&Text(r,"BackupSha256")=="9323CDB0E4A25D1DD2EFC483CD407DE3DD1C26302B2C9BF4E25C6292845B9FAA"&&
+                    !r.GetProperty("UseReplace").GetBoolean()&&File.Exists(Path.Combine(root,"native-postseed-proof.log")),
+                    "reviewed original synthetic preinstall restore required; no new seed or reused fixture");
+            }
             using var approval=JsonDocument.Parse(File.ReadAllText(manifestPath));var m=approval.RootElement;var cs=Text(m,"ConnectionString");string evidence=Path.Combine(root,"runtime-evidence");
             Need(Text(m,"Server")==PreservedServer&&Text(m,"Database")==database&&Guid.Parse(Text(m,"DatabaseGuid"))==databaseGuid&&Text(m,"EvidenceDirectory")==evidence,"wrong approved fixture target");
             using var installed=JsonDocument.Parse(File.ReadAllText(Path.Combine(evidence,"installation-status.json")));var st=installed.RootElement;var epoch=Guid.ParseExact(epochPin,"N");
             Need(Text(st,"Status")=="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED"&&Text(st,"Server")==PreservedServer&&Text(st,"Database")==database&&Guid.Parse(Text(st,"DatabaseGuid"))==databaseGuid&&Text(st,"Deployment")==depPin&&Guid.Parse(Text(st,"Epoch"))==epoch&&st.GetProperty("ContractVersion").GetInt32() is (1 or 2)&&st.GetProperty("OriginalValuesVerifiedBeforeCommit").GetBoolean(),"wrong official installation evidence");
             var target=new SqlRuntimeInstallTarget(cs,PreservedServer,database,databaseGuid);using(var conn=new SqlConnection(target.ConnectionString)){conn.Open();target.RequireIdentity(conn);}
             using var book=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"workbook-manifest.json")));var b=book.RootElement;var path=Path.Combine(root,"repeat-preserved.xlsx");
-            Need(Text(b,"Scenario")== (peerDelete?"SYNTHETIC_PEER_DELETE_CONFLICT_NOT_HISTORICAL_OR_LATENCY":"SYNTHETIC_FUNCTIONAL_ACCEPTANCE_NOT_HISTORICAL_OR_LATENCY")&&Guid.Parse(Text(b,"DatabaseGuid"))==databaseGuid&&Text(b,"File")==path&&Text(b,"Sha256")==PreservedSourceSha&&new FileInfo(path).Length==b.GetProperty("Length").GetInt64()&&
+            Need(Text(b,"Scenario")== (peerSubstitution?"SYNTHETIC_PEER_SUBSTITUTION_CONFLICT_NOT_HISTORICAL_OR_LATENCY":peerDelete?"SYNTHETIC_PEER_DELETE_CONFLICT_NOT_HISTORICAL_OR_LATENCY":"SYNTHETIC_FUNCTIONAL_ACCEPTANCE_NOT_HISTORICAL_OR_LATENCY")&&Guid.Parse(Text(b,"DatabaseGuid"))==databaseGuid&&Text(b,"File")==path&&Text(b,"Sha256")==PreservedSourceSha&&new FileInfo(path).Length==b.GetProperty("Length").GetInt64()&&
                 b.GetProperty("Document").GetInt32()==PreservedDocument&&b.GetProperty("Owner").GetInt32()==PreservedOwner&&b.GetProperty("System").GetInt32()==PreservedSystem&&b.GetProperty("PeerDocument").GetInt32()==PreservedPeerDocument&&b.GetProperty("PeerOwner").GetInt32()==PreservedPeerOwner,"exact frozen workbook binding differs");
             var (fingerprint,parsed)=ExcelWorkbookReader.ReadWithFingerprint(path,default);var block=parsed.Blocks.Single();var sources=ExcelExistingUpdatePlan.Flatten([block]).ToArray();
             Need(fingerprint.Equals(PreservedSourceSha,StringComparison.OrdinalIgnoreCase)&&block is {Sheet:"R45-preserved",Ok:true,HasUnusableFormulaCache:false,HasWork:false,PositionCount:2,MaterialSum:278m}&&block.Warnings.Count==0&&block.Sections.Single().Name==PreservedSection&&sources.Length==2&&
@@ -89,6 +109,24 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 collateral.AuditCount==27657&&collateral.OwnAuditCount==0&&Equals(P(PreservedA,"qty"),2d)&&Equals(P(PreservedA,"price"),10d)&&Equals(P(PreservedA,"purchase_price"),4d)&&Equals(P(PreservedA,"note"),"QA retained A")&&Equals(P(PreservedB,"qty"),3d)&&Equals(P(PreservedB,"price"),20d)&&Equals(P(PreservedB,"purchase_price"),3d)&&Equals(P(PreservedC,"qty"),5d)&&Equals(P(PreservedC,"price"),7d)&&Equals(P(PreservedC,"note"),"QA omitted C")&&
                 new[]{PreservedA,PreservedB,PreservedC}.All(id=>P(id,"parent_id") is null&&P(id,"stage_src") is null&&P(id,"area_manual") is null&&P(id,"work_price") is null&&Equals(P(id,"unit"),PreservedUnit))&&
                 Convert.ToInt64(P(PreservedA,"qa_proc"))==1&&Convert.ToInt64(P(PreservedB,"qa_proc"))==0&&Convert.ToInt64(P(PreservedC,"qa_proc"))==1,"exact synthetic native owner values not proven");
+            if(peerSubstitution)
+            {
+                Need(Equals(P(PreservedB,"name"),PreservedBName)&&Convert.ToInt64(P(PreservedB,"catalog_item_id"))==PreservedBCatalog&&
+                    peerInitial[("p",PreservedP,"name")].MatchesNative(PreservedPName)&&peerInitial[("p",PreservedP,"unit")].MatchesNative(PreservedUnit)&&
+                    peerInitial[("p",PreservedP,"catalog_item_id")].MatchesNative(PreservedPCatalog),"exact old/new independent catalog identity absent");
+                using var catalogConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var catalogTx=catalogConn.BeginTransaction(IsolationLevel.Snapshot);
+                using var catalog=new SqlCommand("""
+                    SELECT id,name,unit,[key] FROM dbo.catalog_items WHERE id IN (65282,65284) ORDER BY id;
+                    """,catalogConn,catalogTx);
+                using(var rd=catalog.ExecuteReader())
+                {
+                    Need(rd.Read()&&SqlInteger.ReadInt64(rd,0)==PreservedBCatalog&&rd.GetString(1)==PreservedBName&&rd.GetString(2)==PreservedUnit&&
+                        rd.GetString(3)==Catalog.Key(PreservedBName,PreservedUnit)&&rd.Read()&&SqlInteger.ReadInt64(rd,0)==PreservedPCatalog&&
+                        rd.GetString(1)==PreservedPName&&rd.GetString(2)==PreservedUnit&&rd.GetString(3)==Catalog.Key(PreservedPName,PreservedUnit)&&!rd.Read(),
+                        "existing catalog B/P exact keys absent; no peer substitution");
+                }
+                catalogTx.Commit();
+            }
             string oldExtra=(string)P(PreservedB,"extra_json")!,newExtra=ExcelSourceIdentity.Applied(oldExtra,PreservedBName,4m);
             var json=JsonNode.Parse(oldExtra)!.AsObject();Need(json["src"]!.GetValue<string>()==PreservedBName&&json["excel_source_name"]!.GetValue<string>()==PreservedBName&&json["excel_imported_qty"]!.GetValue<string>()=="3","expected imported quantity baseline absent");
             json["excel_imported_qty"]="4";Need(JsonNode.DeepEquals(json,JsonNode.Parse(newExtra)),"unexpected provenance delta");
@@ -102,8 +140,8 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             bool Idle()=>page.CanTransferDocument&&!page.HasUnsettledCacheWrites&&!page.HasCellRecovery&&Member(page,"_serverConflict") is false&&window.IsCurrentEstimatePage(PreservedDocument,PreservedOwner,page);
             bool Visible(bool changed)=>Member(page,"_estimate") is EstimateDocument d&&d.Positions==3&&d.Systems==1&&d.PositionsInOrder.Single(p=>p.Id==PreservedB).Qty==(changed?4m:3m)&&d.PositionsInOrder.Single(p=>p.Id==PreservedA) is {Qty:2m,Price:10m,PurchasePrice:4m,Note:"QA retained A"}&&d.PositionsInOrder.Single(p=>p.Id==PreservedC) is {Qty:5m,Price:7m,PurchasePrice:2m,Note:"QA omitted C"}&&d.Totals.Materials==(changed?135m:115m);
             Need(Idle()&&Visible(false)&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&Member(page,"_scopedFeedKinds") is IReadOnlySet<string> kinds&&kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),"actual existing native quantity route unavailable");
-            // The independent writer prepares the same existing typed Del command
-            // against the complete displayed snapshot, not an injected SQL DELETE.
+            // The independent writer prepares the existing typed Del or one-slot
+            // Excel replacement against the complete displayed snapshot, not injected SQL.
             SqlWritePreparedCommand? peerPrepared=null;SqlWriteExecutionResult? peerReceipt=null;
             SqlEstimateIdentityOriginal? peerIdentity=null;SqlFinancialGraphOriginal? peerFinancial=null;
             Guid peerSession=Guid.NewGuid();var held=Field<EstimateDocument>(page,"_estimate");var heldCursor=Field<SqlWriteFeedCursor>(page,"_scopedCursor");
@@ -113,45 +151,86 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 " mode="+Member(page,"_visibleEstimateMode")+" estimateVisible="+Named<FrameworkElement>(page,"EstimateTablePanel").IsVisible+
                 " enabled="+page.IsEnabled+" visible="+page.IsVisible+" refresh="+Member(page,"_refreshing")+" cache="+Member(page,"CacheReadOrWriteInProgress")+
                 " nested="+Member(page,"NestedCacheAsyncInProgress")+" sameHeld="+ReferenceEquals(held,Member(page,"_estimate"))+" sameCursor="+ReferenceEquals(heldCursor,Member(page,"_scopedCursor"));
-            if(peerDelete)
+            if(peerConflict)
             {
-                phase="actual specification and independent typed deletion readiness";
+                phase="actual specification and independent typed peer readiness";
                 // The native Del projection does not prove that the real Excel
                 // action has admitted its separate structure/settlement gate.
                 // Observe that actual gate before freezing the owner image.
                 try{Program.PumpUntil(()=>Idle()&&ActualComparisonReady()&&Member(page,"_scopedEstimateIdentity") is SqlEstimateIdentityOriginal&&
-                    Member(Member(page,"_scopedEstimateFinancial"),"Original") is SqlFinancialGraphOriginal,"exact actual comparison and native peer deletion basis");}
+                    Member(Member(page,"_scopedEstimateFinancial"),"Original") is SqlFinancialGraphOriginal,"exact actual comparison and native peer identity basis");}
                 catch(Exception ex){throw new InvalidOperationException("Actual comparison readiness did not settle: "+CommandState(),ex);}
                 held=Field<EstimateDocument>(page,"_estimate");heldCursor=Field<SqlWriteFeedCursor>(page,"_scopedCursor");
                 peerIdentity=Field<SqlEstimateIdentityOriginal>(page,"_scopedEstimateIdentity");
                 peerFinancial=Field<SqlFinancialGraphOriginal>(Member(page,"_scopedEstimateFinancial")!,"Original");
                 Need(peerSession!=session&&Visible(false)&&!heldCursor.IsPartial&&Field<IReadOnlySet<string>>(page,"_scopedFeedKinds").Contains(SqlSchema32NoteCommand.CommandKind)&&
-                    SqlEstimateIdentityCommand.SupportsPositionRemoval(peerIdentity,peerFinancial,[PreservedB],held),"existing typed Del lacks exact independent synthetic B proof; no peer write");
-                Console.WriteLine("R45_PEER_DELETE actual menu readiness "+CommandState());
+                    (peerSubstitution?SqlEstimateIdentityCommand.SupportsExcelReplacement(peerIdentity,[PreservedB])&&
+                        SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(peerIdentity,peerFinancial):
+                        SqlEstimateIdentityCommand.SupportsPositionRemoval(peerIdentity,peerFinancial,[PreservedB],held)),
+                    "existing typed peer route lacks exact independent synthetic B proof; no peer write");
+                Console.WriteLine((peerSubstitution?"R45_PEER_SUBSTITUTION":"R45_PEER_DELETE")+" actual menu readiness "+CommandState());
             }
-            // Peer-only after-image: native Del compacts the touched section;
-            // C's precise physical rank 2->1 is not an Excel operation.
-            var deleted=initial.Where(x=>x.Key.Table!="p"||x.Key.Id!=PreservedB).ToDictionary(x=>x.Key,x=>x.Value);
-            if(peerDelete)deleted[("p",PreservedC,"order")]=SqlWriteValue.From(P(PreservedC,"order") switch {int => (object)1,long => 1L,_=>throw new InvalidOperationException("unexpected native rank representation")});
-            void VerifyPeerDeleteOnly()
+            // Exact peer-only native after-image. Delete compacts C's rank;
+            // substitution retains B's physical ID, qty, price, provenance and
+            // note while binding its name to the already-existing catalog P.
+            var peerExpected=initial.ToDictionary(x=>x.Key,x=>x.Value);
+            if(peerDelete)
             {
-                Need(peerPrepared is not null&&peerReceipt is not null&&peerPrepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true},"peer typed deletion not confirmed");
-                var intent=peerPrepared!.Intent;var receipt=peerReceipt!.Receipt!;var change=receipt.Changes.Single();
-                Need(SqlWriteReceipt.IsConfirmed(peerSession,intent,peerReceipt)&&!peerReceipt.AlreadyRecorded&&JournalCount(cs,nonce)==1&&receipt.Changes.Count==1&&change.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"position_deletion")&&change.After.MatchesNative("absent"),"not exact sole peer deletion receipt");
-                var shape=receipt.GeneratedIdentity!;var bytes=SqlWriteGeneratedIds.PayloadBytes(1);Need(shape.Length==bytes+33&&shape[^1]==0&&SqlWriteGeneratedIds.Decode(shape[..bytes],new SqlWriteGeneratedIds.RequestIdentity(intent),nonce,1).SequenceEqual(new[]{PreservedB}),"deletion artifact does not prove exact retired B identity");
+                peerExpected=initial.Where(x=>x.Key.Table!="p"||x.Key.Id!=PreservedB).ToDictionary(x=>x.Key,x=>x.Value);
+                peerExpected[("p",PreservedC,"order")]=SqlWriteValue.From(P(PreservedC,"order") switch {int => (object)1,long => 1L,_=>throw new InvalidOperationException("unexpected native rank representation")});
+            }
+            if(peerSubstitution)
+            {
+                peerExpected[("p",PreservedB,"name")]=SqlWriteValue.From(PreservedPName);
+                peerExpected[("p",PreservedB,"catalog_item_id")]=peerInitial[("p",PreservedP,"catalog_item_id")];
+            }
+            bool ExactSubstitution(SqlWriteIntent intent)=>intent.Changes.Count==2&&
+                intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"name")&&
+                    c.Expected.MatchesNative(PreservedBName)&&c.Desired.MatchesNative(PreservedPName))&&
+                intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"catalog_item_id")&&
+                    c.Expected.MatchesNative(PreservedBCatalog)&&c.Desired.MatchesNative(PreservedPCatalog));
+            void VerifyPeerOnly()
+            {
+                Need(peerPrepared is not null&&peerReceipt is not null&&peerPrepared.Adapter is SqlEstimateIdentityCommand,
+                    "peer typed identity operation not confirmed");
+                var adapter=(SqlEstimateIdentityCommand)peerPrepared!.Adapter;
+                var intent=peerPrepared.Intent;var receipt=peerReceipt!.Receipt!;
+                Need(SqlWriteReceipt.IsConfirmed(peerSession,intent,peerReceipt)&&!peerReceipt.AlreadyRecorded&&JournalCount(cs,nonce)==1,
+                    "not exact sole peer receipt");
+                var shape=receipt.GeneratedIdentity!;string auditAction,auditDetails;
+                if(peerSubstitution)
+                {
+                    Need(adapter.IsExcelReplacementHistory&&!adapter.IsPositionRemoval&&ExactSubstitution(intent)&&
+                        receipt.Changes.Count==2&&receipt.Changes.All(ch=>intent.Changes.Any(i=>i.Target==ch.Target&&i.Expected.Equals(ch.Before)&&i.Desired.Equals(ch.After))),
+                        "peer replacement must only rebind ordinary B name/catalog ID");
+                    var decoded=adapter.DecodeProof(shape,new(intent));
+                    Need(decoded.Count==1&&decoded.TryGetValue(PreservedB,out var delta)&&
+                        delta==new SqlEstimateIdentityCommand.CatalogDelta(PreservedBCatalog,PreservedPCatalog),
+                        "peer typed artifact lacks exact old/new existing catalog binding");
+                    auditAction="update";
+                    auditDetails="Замена из Excel: "+string.Join("; ",intent.Changes.Select(c=>c.Target.Field+": «"+
+                        Convert.ToString(c.Expected.Value,System.Globalization.CultureInfo.InvariantCulture)+"» → «"+
+                        Convert.ToString(c.Desired.Value,System.Globalization.CultureInfo.InvariantCulture)+"»"));
+                }
+                else
+                {
+                    var change=receipt.Changes.Single();Need(adapter.IsPositionRemoval&&change.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"position_deletion")&&change.After.MatchesNative("absent"),"wrong sole peer deletion receipt");
+                    var bytes=SqlWriteGeneratedIds.PayloadBytes(1);Need(shape.Length==bytes+33&&shape[^1]==0&&SqlWriteGeneratedIds.Decode(shape[..bytes],new SqlWriteGeneratedIds.RequestIdentity(intent),nonce,1).SequenceEqual(new[]{PreservedB}),"deletion artifact does not prove exact retired B identity");
+                    auditAction="delete";auditDetails=SqlActLifecycleCommand.CreationMarker(intent.OperationId);
+                }
                 using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
                 {
-                    var values=((SqlEstimateIdentityCommand)peerPrepared.Adapter).ReadReceiptValues(conn,tx,PreservedDocument,default);
-                    Need(values is not null&&values.Count==1&&values.TryGetValue(change.Target,out var absent)&&absent.MatchesNative("absent"),"peer exact typed native deletion readback refused");
+                    var values=adapter.ReadReceiptValues(conn,tx,PreservedDocument,default);
+                    Need(values is not null&&values.Count==receipt.Changes.Count&&receipt.Changes.All(ch=>values.TryGetValue(ch.Target,out var value)&&value.Equals(ch.After)),"peer exact typed native readback refused");
                     using var cmd=new SqlCommand("""
                         SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification,generated_identity,
-                            (SELECT COUNT(*) FROM dbo.change_log WHERE contract_id=40076 AND object_id=30022 AND entity_id=81367 AND entity=N'position' AND action=N'delete' AND details=@marker)
+                            (SELECT COUNT(*) FROM dbo.change_log WHERE contract_id=40076 AND object_id=30022 AND entity_id=81367 AND entity=N'position' AND action=@action AND details=@marker)
                         FROM dbo.gmc_write_operations;
-                        """,conn,tx);cmd.Parameters.AddWithValue("@marker",SqlActLifecycleCommand.CreationMarker(intent.OperationId));using var rd=cmd.ExecuteReader();
+                        """,conn,tx);cmd.Parameters.AddWithValue("@action",auditAction);cmd.Parameters.AddWithValue("@marker",auditDetails);using var rd=cmd.ExecuteReader();
                     Need(rd.Read()&&rd.GetGuid(0)==intent.OperationId&&rd.GetGuid(1)==peerSession&&rd.GetGuid(1)!=session&&((byte[])rd.GetValue(2)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))&&rd.GetInt32(3)==SqlWriteReceiptCodec.Version&&rd.GetByte(4)==1&&
                         SqlWriteReceiptCodec.Decode((byte[])rd.GetValue(5),intent).Changes.SequenceEqual(receipt.Changes)&&((byte[])rd.GetValue(6)).SequenceEqual(SqlWriteNotificationCodec.Encode(receipt,epoch))&&((byte[])rd.GetValue(7)).SequenceEqual(shape)&&rd.GetInt32(8)==1&&!rd.Read(),"native journal contains other/owner evidence or incorrect peer artifact/audit");rd.Close();tx.Commit();
                 }
-                Need(ImagesEqual(deleted,ReadImage(cs,nonce,PreservedDocument,PreservedOwner))&&ImagesEqual(peerInitial,ReadImage(cs,nonce,PreservedPeerDocument,PreservedPeerOwner))&&ReadPreservedCollateral(cs,nonce)==(collateral with {AuditCount=collateral.AuditCount+1}),"native peer deletion changed more than B and deterministic C rank, or owner wrote quantity");
+                Need(ImagesEqual(peerExpected,ReadImage(cs,nonce,PreservedDocument,PreservedOwner))&&ImagesEqual(peerInitial,ReadImage(cs,nonce,PreservedPeerDocument,PreservedPeerOwner))&&ReadPreservedCollateral(cs,nonce)==(collateral with {AuditCount=collateral.AuditCount+1}),"native peer changed more than reviewed B fields/Del closure, or owner wrote quantity");
                 Need(SqlServerExcelExistingUpdate.FileFingerprint(path).Equals(PreservedSourceSha,StringComparison.OrdinalIgnoreCase),"frozen workbook changed during held confirmation");
             }
             SqlServerExcelExistingUpdate.ScopedSpecificationPreview? heldComparison=null;
@@ -161,29 +240,43 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 phase="held actual comparison independent peer commit";
                 Need(peerPrepared is null&&peerReceipt is null&&peerIdentity is not null&&peerFinancial is not null&&heldComparison is not null&&heldGate is not null&&heldGate.Current(heldComparison.Cursor)&&ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&
                     heldComparison.Cursor.IsSameCompletedCheckpoint(heldCursor)&&JournalCount(cs,nonce)==0,"actual stale confirmation not frozen at exact peer preimage; no peer submission");
-                // Prepare the actual independent typed Del only after the real
+                // Prepare the actual independent typed route only after the real
                 // confirmation is held. No dispatcher pumping during either
                 // independent preparation or execution; no synthetic SQL peer.
                 var row=held.PositionsInOrder.Single(p=>p.Id==PreservedB);
-                peerPrepared=Task.Run(()=>SqlEstimateIdentityCommand.PreparePositionRemovalAsync(cs,peerIdentity!,peerFinancial!,held,[row],heldCursor,peerSession)).GetAwaiter().GetResult();
-                Need(peerPrepared.Adapter is SqlEstimateIdentityCommand {IsPositionRemoval:true}&&peerPrepared.Intent.ClientSessionId==peerSession&&peerPrepared.Intent.Changes is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"position_deletion")&&change.Desired.MatchesNative("absent")&&JournalCount(cs,nonce)==0&&
-                    ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&heldGate.Current(heldComparison.Cursor),"prepared peer deletion scope or held display differs; no submission");
+                if(peerSubstitution)
+                {
+                    Need(row.Name==PreservedBName&&row.Qty==3m,"held owner B is not the selected old catalog identity");
+                    var replacement=new SqlEstimateIdentityCommand.ExcelReplacement(
+                        new(PreservedB,PreservedPName,null,null,null,null),Convert.ToInt32(P(PreservedB,"order")));
+                    peerPrepared=Task.Run(()=>SqlEstimateIdentityCommand.PrepareExcelReplacementAsync(cs,peerIdentity!,peerFinancial!,
+                        [replacement],heldCursor,peerSession)).GetAwaiter().GetResult();
+                }
+                else peerPrepared=Task.Run(()=>SqlEstimateIdentityCommand.PreparePositionRemovalAsync(cs,peerIdentity!,peerFinancial!,held,[row],heldCursor,peerSession)).GetAwaiter().GetResult();
+                Need(peerPrepared.Adapter is SqlEstimateIdentityCommand typed&&peerPrepared.Intent.ClientSessionId==peerSession&&
+                    (peerSubstitution?typed.IsExcelReplacementHistory&&!typed.IsPositionRemoval&&ExactSubstitution(peerPrepared.Intent):
+                        typed.IsPositionRemoval&&peerPrepared.Intent.Changes is [var change]&&change.Target==new SqlWriteTarget(SqlWriteEntity.Position,PreservedB,"position_deletion")&&change.Desired.MatchesNative("absent"))&&JournalCount(cs,nonce)==0&&
+                    ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&heldGate.Current(heldComparison.Cursor),"prepared peer identity scope or held display differs; no submission");
                 // ApproveText clicks the real already-visible Yes only after exact J1 proof.
                 peerReceipt=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,peerPrepared!)).GetAwaiter().GetResult();
-                VerifyPeerDeleteOnly();
+                VerifyPeerOnly();
                 Need(ReferenceEquals(held,Member(page,"_estimate"))&&ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))&&heldGate.Current(heldComparison.Cursor),"owner display was not held while peer committed");
-                Console.WriteLine($"R45_PEER_DELETE J1 peer={peerSession:N} operation={peerPrepared.Intent.OperationId:N} removed={PreservedB} C_rank=2->1 original_confirmation_still_open=true");
+                Console.WriteLine(peerSubstitution?$"R45_PEER_SUBSTITUTION J1 peer={peerSession:N} operation={peerPrepared.Intent.OperationId:N} preserved={PreservedB} catalog={PreservedBCatalog}->{PreservedPCatalog} original_confirmation_still_open=true":
+                    $"R45_PEER_DELETE J1 peer={peerSession:N} operation={peerPrepared.Intent.OperationId:N} removed={PreservedB} C_rank=2->1 original_confirmation_still_open=true");
             }
             void VerifyStaleRefusal(string reason)
             {
-                phase="actual original Yes refused";VerifyPeerDeleteOnly();
+                phase="actual original Yes refused";VerifyPeerOnly();
                 Need(History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&!File.Exists(strict.ReportPath)&&Member(page,"_estimate") is EstimateDocument visible&&
-                    (Visible(false)||visible.Positions==2&&visible.Systems==1&&visible.PositionsInOrder.All(p=>p.Id!=PreservedB)&&
+                    (peerSubstitution?Visible(false)&&(visible.PositionsInOrder.Single(p=>p.Id==PreservedB).Name is PreservedBName or PreservedPName):
+                        Visible(false)||visible.Positions==2&&visible.Systems==1&&visible.PositionsInOrder.All(p=>p.Id!=PreservedB)&&
                         visible.PositionsInOrder.Single(p=>p.Id==PreservedA).Qty==2m&&visible.PositionsInOrder.Single(p=>p.Id==PreservedC).Qty==5m&&visible.Totals.Materials==55m),"owner published unconfirmed quantity or unexpected history/native state");
-                Console.WriteLine($"R45.06_PEER_DELETE_PASS peer-only J1 own={session:N} peer={peerSession:N} B_deleted=true C_rank_only=true original_yes_submitted=true refusal=<{reason}> owner_no_partial=true no_meta_rev=true");Console.Out.Flush();Environment.Exit(0);
+                Console.WriteLine(peerSubstitution?$"R45.06_PEER_SUBSTITUTION_PASS peer-only J1 own={session:N} peer={peerSession:N} B_physical_retained=true catalog={PreservedBCatalog}->{PreservedPCatalog} original_yes_submitted=true refusal=<{reason}> owner_no_partial=true no_meta_rev=true":
+                    $"R45.06_PEER_DELETE_PASS peer-only J1 own={session:N} peer={peerSession:N} B_deleted=true C_rank_only=true original_yes_submitted=true refusal=<{reason}> owner_no_partial=true no_meta_rev=true");
+                Console.Out.Flush();Environment.Exit(0);
             }
             Click(Named<Button>(page,"MoreActionsButton"));var menu=Field<ContextMenu>(page,"_documentActionsMenu");var entry=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"\u0421\u0440\u0430\u0432\u043d\u0438\u0442\u044c \u041a\u041f \u0441\u043e \u0441\u043f\u0435\u0446\u0438\u0444\u0438\u043a\u0430\u0446\u0438\u0435\u0439 Excel\u2026"));
-            if(peerDelete)
+            if(peerConflict)
             {
                 phase="actual menu enabled at retained checkpoint";
                 try{Program.PumpUntil(()=>!menu.IsOpen||!ReferenceEquals(held,Member(page,"_estimate"))||!ReferenceEquals(heldCursor,Member(page,"_scopedCursor"))||entry.IsEnabled,"actual specification menu command readiness");}
@@ -195,7 +288,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             int staleException=0;
             const string SnapshotChanged="\u0421\u043d\u0438\u043c\u043e\u043a \u0438\u043b\u0438 \u0434\u043e\u043f\u0443\u0441\u043a S-01 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f \u043f\u043e\u0441\u043b\u0435 \u0441\u0440\u0430\u0432\u043d\u0435\u043d\u0438\u044f. \u0421\u0440\u0430\u0432\u043d\u0438\u0442\u0435 \u0437\u0430\u043d\u043e\u0432\u043e.";
             const string SelectionChanged="\u0421\u0440\u0430\u0432\u043d\u0435\u043d\u0438\u0435 \u0438\u043b\u0438 \u0432\u044b\u0431\u043e\u0440 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0437\u0430\u043d\u043e\u0432\u043e.";
-            void Observe(object? _,FirstChanceExceptionEventArgs args){if(peerDelete&&args.Exception is SqlWriteDependencyException&&args.Exception.Message==SnapshotChanged)Interlocked.Increment(ref staleException);}
+            void Observe(object? _,FirstChanceExceptionEventArgs args){if(peerConflict&&args.Exception is SqlWriteDependencyException&&args.Exception.Message==SnapshotChanged)Interlocked.Increment(ref staleException);}
             var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
             timer.Tick+=(_,_)=>
             {
@@ -225,11 +318,11 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                         var box=Boxes(editDiff).Single();Need(box.IsEnabled&&box.IsChecked==false,"actual B-only checkbox not independently selectable");box.IsChecked=true;box.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                         Need(editDiff.Apply&&!a.Apply&&!c.Apply&&Field<Button>(preview,"_confirm").IsEnabled,"actual B checkbox did not exclusively enable Apply");
                         Console.WriteLine("R45_PRESERVED_PREVIEW_PASS A reference-only qty2 price/note differs; B qty3->4 only selectable; C absent retained; supplier plans exist");
-                        if(peerDelete){heldComparison=result;heldGate=Field<ExcelExistingUpdatePreviewWindow.ScopedComparison>(preview,"_scopedComparison");Need(heldGate.Current(result.Cursor)&&result.Cursor.IsSameCompletedCheckpoint(heldCursor),"actual retained comparison differs from independently prepared Del checkpoint");}
+                        if(peerConflict){heldComparison=result;heldGate=Field<ExcelExistingUpdatePreviewWindow.ScopedComparison>(preview,"_scopedComparison");Need(heldGate.Current(result.Cursor)&&result.Cursor.IsSameCompletedCheckpoint(heldCursor),"actual retained comparison differs from independently prepared peer checkpoint");}
                         stage=3;preview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Field<Button>(preview,"_confirm"))));return;
                     }
-                    if(stage==3&&preview is not null&&Approve(thread,preview,null,peerDelete?CommitPeerBeforeYes:null)){stage=4;return;}
-                    if(stage==4&&peerDelete)
+                    if(stage==3&&preview is not null&&Approve(thread,preview,null,peerConflict?CommitPeerBeforeYes:null)){stage=4;return;}
+                    if(stage==4&&peerConflict)
                     {
                         string? warning=ActualPostApprovalWarning(thread,window);bool opening=Member(page,"_specificationUpdateOpening") is true;
                         bool settled=Member(page,"_scopedWritePending") is false&&Field<int>(page,"_pendingWrites")==0&&Member(page,"_scopedUnresolved") is null&&!page.HasCellRecovery&&!page.HasUnsettledCacheWrites;
@@ -245,12 +338,12 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                     }
                     else if(stage==4&&ActualPostApprovalWarning(thread,window) is { } warning){Console.Error.WriteLine("R45_PRESERVED actual post-approval warning: "+warning+"; no replay");Environment.Exit(1);}
                 }
-                catch(Exception ex){failure=ex;timer.Stop();if(peerDelete&&stage>=3){Console.Error.WriteLine("R45_PEER_DELETE_RED held phase="+phase+"; inspect exact native journal; never replay: "+ex);Console.Error.Flush();Environment.Exit(1);}if(stage<3&&preview is {IsVisible:true})preview.Close();}
+                catch(Exception ex){failure=ex;timer.Stop();if(peerConflict&&stage>=3){Console.Error.WriteLine(scenario+"_RED held phase="+phase+"; inspect exact native journal; never replay: "+ex);Console.Error.Flush();Environment.Exit(1);}if(stage<3&&preview is {IsVisible:true})preview.Close();}
             };
             AppDomain.CurrentDomain.FirstChanceException+=Observe;
-            timer.Start();try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));menuReturned=true;Program.PumpUntil(()=>failure is not null||!peerDelete&&stage==4&&Member(page,"_specificationUpdateOpening") is false&&Idle()&&History("_scopedUndo").Length==1,"actual B-only compare checkbox confirmation and receipt");}finally{timer.Stop();AppDomain.CurrentDomain.FirstChanceException-=Observe;}
+            timer.Start();try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));menuReturned=true;Program.PumpUntil(()=>failure is not null||!peerConflict&&stage==4&&Member(page,"_specificationUpdateOpening") is false&&Idle()&&History("_scopedUndo").Length==1,"actual B-only compare checkbox confirmation and receipt");}finally{timer.Stop();AppDomain.CurrentDomain.FirstChanceException-=Observe;}
             if(failure is not null)throw new InvalidOperationException("actual preserved-row comparison failed",failure);
-            Need(!peerDelete,"held stale peer scenario did not reach explicit refusal; no replay");
+            Need(!peerConflict,"held stale peer scenario did not reach explicit refusal; no replay");
             Need(stage==4&&History("_scopedUndo").Length==1,"missing own confirmed comparison receipt; no replay");
             var receipts=new HashSet<Guid>();
             void Confirm(bool changed,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int count)
