@@ -37,9 +37,14 @@ public sealed class SqlAgreementDateCandidateTests
         Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Agreement,17,"agreement_date"),change.Target);
         Assert.True(change.Expected.MatchesNative(clear?Day:null));
         Assert.True(change.Desired.MatchesNative(clear?null:Day));
-        var owner=Assert.Single(edit.Intent.Expectations);
-        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Agreement,17,"agreement_date_owner"),owner.Target);
-        Assert.Equal(before.OwnerDigest,owner.Expected.Value);
+        // SqlWriteIntent folds each changed field's original into Expectations
+        // alongside explicit dependency witnesses. Both must remain exact.
+        Assert.Equal(2,edit.Intent.Expectations.Count);
+        var dateExpectation=Assert.Single(edit.Intent.Expectations,x=>x.Target==change.Target);
+        Assert.Equal(change.Expected,dateExpectation.Expected);
+        var ownerTarget=new SqlWriteTarget(SqlWriteEntity.Agreement,17,"agreement_date_owner");
+        var owner=Assert.Single(edit.Intent.Expectations,x=>x.Target==ownerTarget);
+        Assert.Equal(SqlWriteValue.From(before.OwnerDigest),owner.Expected);
 
         var encoded=SqlWriteReceiptCodec.Encode(new(edit.Intent,[new(change.Target,change.Expected,change.Desired)]));
         var decoded=SqlWriteReceiptCodec.Decode(encoded,edit.Intent);
