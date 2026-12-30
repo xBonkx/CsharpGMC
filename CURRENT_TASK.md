@@ -1,9 +1,11 @@
 # Текущая работа S‑01
 
 - 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
-- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): действующие LAN claims/MCP, 5 реальных броней через MCP; rebind нового pin без нового токена, 122/122 MCP+dispatcher+CLI; физический PC2 и полнота inventory отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
+- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): действующие LAN/MCP, actual authenticated rebind без нового токена, полный direct scope 39 файлов (+3 явных) при cap50, omissions/conflicts/oversize HOLD, 128/128 MCP+dispatcher+CLI; PC2/paged complete snapshot отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
 
-- 31.12 — [Седьмая параллельная волна](docs/EXECUTION_TODO_20261128.md): PERF-063.01, PERF-062.01, CTX-008.01, CTX-045.01, GRAND-KS-01.04; integrated Core175/175, App.Checks build и actual letter metadata/offline WPF PASS без SQL. Отдельно существующий keyboard oracle 17/18 (CTX-041.05), native live acceptance открыта.
+- 31.12 — [Восьмая параллельная волна](docs/EXECUTION_TODO_20261128.md): CTX-041.05 DONE (test only, 19/19), CTX-008.07, CTX-045.01, GRAND-KS-01.02, PERF-062.01 (formula allocation −97,8…100% Core). Integrated 161/161, App.Checks 0 ошибок, actual KS/supplier/full offline WPF PASS без SQL; native acceptance отдельно.
+
+- 31.12 — [Седьмая параллельная волна](docs/EXECUTION_TODO_20261128.md): PERF-063.01, PERF-062.01, CTX-008.01, CTX-045.01, GRAND-KS-01.04; integrated Core175/175, App.Checks build и actual letter metadata/offline WPF PASS без SQL. Keyboard oracle 17/18 исправлен в восьмой волне, native live acceptance открыта.
 
 - 31.12 — [Параллельные TODO](docs/EXECUTION_TODO_20261128.md): PERF-060.01 (выбор при отказе), CTX-008.03 (повтор AddExtra), PERF-053.05 (raw clocks), PERF-007.02 (ненужный snapshot), PERF-050.05 (history batch) — интегрированная адресная проверка Core 104/104, App.Checks build 0 ошибок, WPF grid-unification exit0 (без SQL); native live приёмка отдельно.
 
