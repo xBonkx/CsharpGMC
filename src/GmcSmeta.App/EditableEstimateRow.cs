@@ -516,7 +516,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             OnPropertyChanged(nameof(DisplayAmountText));
         }
         if (field is null or "purchase_price") OnPropertyChanged(nameof(PreviewPurchaseText));
-        if (field is null or "work_price") OnPropertyChanged(nameof(PreviewWorkText));
+        if (field is null or "work_price")
+        {
+            OnPropertyChanged(nameof(PreviewWorkText));
+            if (!IsVirtual && !IsSystem && !IsSub && !OutOfKp &&
+                (field == "work_price" || _numericPreviews?.ContainsKey("work_price") == true))
+                OnPropertyChanged(nameof(HasNoWorkPrice));
+        }
         if (field is null or "qty" or "work_price")
         {
             OnPropertyChanged(nameof(DisplayWorkAmount));
@@ -662,7 +668,11 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // Python: money(p.work_price) if p.work_price else "—" (СМР «по поз.»); subs stay empty.
     public bool HasNoWorkPrice => !IsSystem && !IsSub &&
         (IsGroup || (!IsVirtual && !OutOfKp)) &&
-        (string.IsNullOrWhiteSpace(_work) || _parsedWork.Get(_work) == 0m);
+        // Only a proved numeric preview may remove or add the physical-row
+        // missing-rate marker. An unknown COMMIT retains the prior marker.
+        (!IsVirtual && _numericPreviews?.GetValueOrDefault("work_price") is
+            { HasForecast: true, Current.Number: decimal work } ? work == 0m :
+            string.IsNullOrWhiteSpace(_work) || _parsedWork.Get(_work) == 0m);
 
     public string WorkDisplayText => IsSystem || IsSub || IsTypeHeader ? "" :
         string.IsNullOrWhiteSpace(_work) || _parsedWork.Get(_work) == 0m ? "—" : _work;

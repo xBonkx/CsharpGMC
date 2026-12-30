@@ -19,7 +19,124 @@ internal static class GridEditingChecks
         RunSupplierCompletion();
         RunSupplierPromptAndLateNames();
         RunProcurementOrderSupplierList();
+        RunProcurementMovementVisibleDate();
         Console.WriteLine("PASS supplier completion checks");
+    }
+
+    private static void RunProcurementMovementVisibleDate()
+    {
+        var row=new ProcurementPreviewRow {PositionId=1,Name="Movement",BuyName="Movement",Unit="pc",Qty="1",QuantityValue=1m};
+        var owner=new Window {Title="Detached procurement date check",Width=300,Height=180,ShowInTaskbar=false};
+        var oldDate=new DateTime(2026,1,7);
+        var exactDate=new DateTime(2026,4,3);
+        var priorProfile=TableColumnMenu.TestProfileDirectory;
+        var profile=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"GmcSmeta-movement-date-"+Guid.NewGuid().ToString("N"));
+        TableColumnMenu.TestProfileDirectory=profile;
+        try
+        {
+            owner.Show();
+            foreach(var (text,expected) in new (string Text,DateTime? Expected)[]
+                {("not-a-date",null),("",null),("03.04.2026",exactDate)})
+            {
+                var dialog=new ProcurementMovementDialog("in",[row]) {Owner=owner,ShowInTaskbar=false};
+                var date=(DatePicker)typeof(ProcurementMovementDialog)
+                    .GetField("_date",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.GetValue(dialog)!;
+                date.Language=System.Windows.Markup.XmlLanguage.GetLanguage("ru-RU");
+                date.SelectedDate=oldDate;
+                Exception? failure=null;
+                bool warned=false, visibleDateCorrect=false;
+                string phase="show dialog", warningText="";
+                var warningTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+                warningTimer.Tick+=(_,_)=>
+                {
+                    var warning=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsVisible&&
+                        ReferenceEquals(w.Owner,dialog));
+                    if(warning is null)return;
+                    warningText=string.Join(" | ",Descendants<TextBlock>(warning).Select(t=>t.Text));
+                    phase="owned warning "+warning.Title+": "+warningText;
+                    try
+                    {
+                        Require(!warned&&warning.Title=="Движение"&&Descendants<TextBlock>(warning).Any(t=>t.Text=="Укажите дату движения."),
+                            "Movement validation showed an unexpected owned warning: "+warningText);
+                        warned=true;
+                        var dismiss=Descendants<Button>(warning).Single(b=>b.IsDefault);
+                        dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        phase="warning dismissed";
+                    }
+                    catch(Exception ex){failure=ex;warning.DialogResult=false;}
+                };
+                dialog.Loaded+=(_,_)=>dialog.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
+                {
+                    try
+                    {
+                        phase="initial visible date";
+                        Require(dialog.MovementDate==oldDate,"Valid held movement must expose its initial visible date.");
+                        var movementGrid=Descendants<DataGrid>(dialog).Single();
+                        Require(movementGrid.Items.OfType<ProcurementMovementDialog.Line>().ToArray() is [var line]&&
+                            line.PositionId==1&&line.Quantity==1m,"Synthetic movement lacks the real numeric planned quantity.");
+                        date.ApplyTemplate();
+                        var editor=Descendants<DatePickerTextBox>(date).Single();
+                        Require(editor.Focus(),"Movement date input did not acquire keyboard focus.");
+                        phase="typed date "+text;
+                        editor.Text=text;
+                        Require(date.Text==text&&date.SelectedDate==oldDate,"Test did not retain the old selected date beneath visible typed input.");
+                        visibleDateCorrect=dialog.MovementDate==expected;
+                        var conduct=Descendants<Button>(dialog).Single(b=>Equals(b.Content,"Провести"));
+                        phase="conduct "+text;
+                        warningTimer.Start();
+                        try{conduct.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+                        finally{warningTimer.Stop();}
+                        phase="conduct returned "+text;
+                        if(failure is not null)throw new InvalidOperationException("Owned movement warning mismatch: "+warningText,failure);
+                        if(expected is null)
+                        {
+                            Require(warned&&dialog.IsVisible&&dialog.DialogResult!=true&&dialog.Items.Count==0&&visibleDateCorrect,
+                                "Invalid or blank visible movement date admitted the stale selected date.");
+                            var cancel=Descendants<Button>(dialog).Single(b=>Equals(b.Content,"Отмена"));
+                            Require(cancel.IsCancel,"Actual movement Cancel is not a WPF cancel action.");
+                            var peer=new System.Windows.Automation.Peers.ButtonAutomationPeer(cancel);
+                            var invoke=peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                                as System.Windows.Automation.Provider.IInvokeProvider;
+                            Require(invoke is not null,"Actual Cancel has no invoke provider.");
+                            phase="cancel requested "+text;
+                            invoke!.Invoke();
+                        }
+                        else
+                            Require(!dialog.IsVisible&&dialog.DialogResult==true&&!warned,
+                                "Valid movement did not close with an accepted result: "+warningText);
+                    }
+                    catch(Exception ex)
+                    {
+                        failure=ex;
+                        phase="failed "+phase+": "+ex.Message;
+                        if(dialog.IsVisible)dialog.DialogResult=false;
+                    }
+                }));
+                using var watchdog=new System.Threading.Timer(_=>
+                {
+                    Console.Error.WriteLine("Detached procurement movement date modal timed out at "+phase+"; no external prompt touched.");
+                    Environment.Exit(1);
+                },null,TimeSpan.FromSeconds(15),Timeout.InfiniteTimeSpan);
+                var result=dialog.ShowDialog();
+                if(failure is not null)throw new InvalidOperationException("Actual procurement movement date modal failed",failure);
+                if(expected is null)
+                    Require(result!=true&&warned&&dialog.Items.Count==0,"Invalid date or Cancel returned movement output.");
+                else
+                {
+                    Require(result==true&&!warned&&visibleDateCorrect&&dialog.MovementDate==expected&&dialog.Items is [var item]&&
+                        item.PositionId==1&&item.Quantity==1m,"Valid visible ru-RU date did not become the exact accepted movement date.");
+                    date.SelectedDate=oldDate.AddDays(1);
+                    Require(dialog.MovementDate==expected,"Closed movement date result followed a later picker change.");
+                }
+            }
+            Console.WriteLine("PASS actual procurement movement date: stale invalid/blank refused, exact ru-RU visible date frozen, Cancel no output (no SQL).");
+        }
+        finally
+        {
+            owner.Close();
+            TableColumnMenu.TestProfileDirectory=priorProfile;
+            if(System.IO.Directory.Exists(profile))System.IO.Directory.Delete(profile,recursive:true);
+        }
     }
 
     private static void RunProcurementOrderSupplierList()

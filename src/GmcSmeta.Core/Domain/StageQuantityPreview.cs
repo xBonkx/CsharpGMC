@@ -24,16 +24,23 @@ public static class StageQuantityPreview
             // SQL deletes quantities at/below epsilon and stores the other values as FLOAT.
             var stored = prepared.Quantity <= StageAllocationPresentation.Epsilon
                 ? 0m : Money.FromDouble((double)prepared.Quantity);
-            var values = (decimal[])source.PerStage.Clone();
-            var formulas = Enumerable.Range(0, values.Length)
-                .Select(i => source.StageFormulas.ElementAtOrDefault(i) ?? "").ToArray();
-            var old = values[index];
-            values[index] = stored;
-            formulas[index] = stored == 0m ? "" : formula ?? "";
+            var values = new decimal[source.PerStage.Length];
+            var formulas = new string[values.Length];
+            var old = source.PerStage[index];
+            decimal total = 0m;
+            // Build the independent projected vectors and their sum in the
+            // original stage order. Do not derive rest from a rounded delta.
+            for (var i = 0; i < values.Length; i++)
+            {
+                var previousFormula = source.StageFormulas.ElementAtOrDefault(i) ?? "";
+                values[i] = i == index ? stored : source.PerStage[i];
+                formulas[i] = i == index ? (stored == 0m ? "" : formula ?? "") : previousFormula;
+                total += values[i];
+            }
             return new(source with
             {
                 PerStage = values,
-                Rest = StageAllocationPresentation.Remaining(source.Qty, values),
+                Rest = source.Qty - total,
                 StageFormulas = Array.AsReadOnly(formulas)
             }, old, source.Rest, prepared.Quantity, formula);
         }

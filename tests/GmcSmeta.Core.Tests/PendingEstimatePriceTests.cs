@@ -93,6 +93,105 @@ public sealed class PendingEstimatePriceTests
         Assert.True(state.Complete(second, PendingCellOutcome.Confirmed));
     }
 
+    [Theory]
+    [InlineData(0, 120)]
+    [InlineData(120, 0)]
+    public void PhysicalWorkPriceMarkerUsesExactAcceptedForecastUntilReadback(int before, int next)
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 3m, 6m, null, false, "") { WorkPrice = before };
+        var row = new EditableEstimateRow(source);
+        int notifications = 0;
+        row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EditableEstimateRow.HasNoWorkPrice)) notifications++; };
+
+        Assert.Equal(before == 0, row.HasNoWorkPrice);
+        var settle = row.BeginNumericPreview("work_price", next == 0 ? "—" : $"{next},00", next);
+        Assert.True(row.HasNoWorkPrice == (next == 0) && notifications == 1,
+            $"forecast marker={row.HasNoWorkPrice}, notifications={notifications}");
+        Assert.Same(source, row.Source);
+        settle(PendingCellOutcome.Confirmed);
+        Assert.Equal(next == 0, row.HasNoWorkPrice);
+        Assert.Equal(2, notifications);
+        row.ClearPricePreview();
+        Assert.Equal(before == 0, row.HasNoWorkPrice);
+        Assert.Equal(3, notifications);
+        Assert.Equal((decimal)before, row.Source.WorkPrice);
+    }
+
+    [Theory]
+    [InlineData(0, 120, (int)PendingCellOutcome.Rejected)]
+    [InlineData(120, 0, (int)PendingCellOutcome.Rejected)]
+    [InlineData(0, 120, (int)PendingCellOutcome.Uncertain)]
+    [InlineData(120, 0, (int)PendingCellOutcome.Uncertain)]
+    public void PhysicalWorkPriceMarkerRefusalOrUnknownRestoresAuthoritativeState(int before, int next, int outcome)
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 3m, 6m, null, false, "") { WorkPrice = before };
+        var row = new EditableEstimateRow(source);
+        int changes = 0;
+        row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EditableEstimateRow.HasNoWorkPrice)) changes++; };
+
+        var settle = row.BeginNumericPreview("work_price", next == 0 ? "—" : $"{next},00", next);
+        Assert.Equal(next == 0, row.HasNoWorkPrice);
+        settle((PendingCellOutcome)outcome);
+        Assert.Equal(before == 0, row.HasNoWorkPrice);
+        Assert.Equal(2, changes);
+        Assert.Same(source, row.Source);
+    }
+
+    [Fact]
+    public void PhysicalWorkPriceMarkerIgnoresStaleAndUnrelatedTokens()
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 3m, 6m, null, false, "") { WorkPrice = 120m };
+        var row = new EditableEstimateRow(source);
+        int changes = 0;
+        row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EditableEstimateRow.HasNoWorkPrice)) changes++; };
+
+        var old = row.BeginNumericPreview("work_price", "—", 0m);
+        var current = row.BeginNumericPreview("work_price", "—", 0m);
+        Assert.True(row.HasNoWorkPrice);
+        old(PendingCellOutcome.Rejected);
+        Assert.True(row.HasNoWorkPrice);
+        Assert.Equal(2, changes);
+        var qty = row.BeginNumericPreview("qty", "3", 3m);
+        qty(PendingCellOutcome.Confirmed);
+        Assert.Equal(2, changes);
+        current(PendingCellOutcome.Uncertain);
+        Assert.False(row.HasNoWorkPrice);
+        Assert.Equal(3, changes);
+    }
+
+    [Fact]
+    public void WorkPriceMarkerDoesNotBroadenExcludedOrUnprovedRows()
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 3m, 6m, null, false, "") { WorkPrice = 0m };
+        var unproved = new EditableEstimateRow(source);
+        unproved.BeginNumericPreview("work_price", "120,00");
+        Assert.True(unproved.HasNoWorkPrice);
+        var group = new EditableEstimateRow(source) { GroupMemberIds = [1L, 2L] };
+        group.BeginNumericPreview("work_price", "120,00", 120m);
+        Assert.True(group.HasNoWorkPrice);
+
+        var excluded = new[]
+        {
+            new EditableEstimateRow(source with { OutOfKp = true }),
+            new EditableEstimateRow(source with { IsSub = true }),
+            new EditableEstimateRow(source with { Kind = RowKind.System }),
+            new EditableEstimateRow(source) { IsTypeHeader = true },
+            new EditableEstimateRow(source) { IsPendingInsert = true }
+        };
+        foreach (var row in excluded)
+        {
+            int changes = 0;
+            row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EditableEstimateRow.HasNoWorkPrice)) changes++; };
+            row.BeginNumericPreview("work_price", "—", 0m)(PendingCellOutcome.Confirmed);
+            Assert.False(row.HasNoWorkPrice);
+            Assert.Equal(0, changes);
+        }
+    }
+
     [Fact]
     public void ExactIndependentPendingAmountsComposeAndRollbackOnlyTheirOwnField()
     {

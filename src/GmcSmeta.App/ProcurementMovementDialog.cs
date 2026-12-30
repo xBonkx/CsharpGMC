@@ -29,6 +29,7 @@ public sealed class ProcurementMovementDialog : Window
 
     private readonly DataGrid _grid;
     private readonly DatePicker _date;
+    private DateTime? _acceptedMovementDate;
     private readonly TextBox _document;
     private readonly TextBox _note;
     private readonly CheckBox _direct;
@@ -37,7 +38,10 @@ public sealed class ProcurementMovementDialog : Window
 
     public IReadOnlyList<SqlServerProcurement.MovementInput> Items { get; private set; } =
         Array.Empty<SqlServerProcurement.MovementInput>();
-    public DateTime? MovementDate => _date.SelectedDate;
+    // Before confirmation, expose only valid visible input to the held-dialog
+    // view. After confirmation, return the accepted date, not the live picker.
+    public DateTime? MovementDate => _acceptedMovementDate ??
+        (KsCreateActDialog.TryParseVisibleDate(_date, out var date) ? date.Date : null);
     public string Document => _document.Text.Trim();
     public string Note => _note.Text.Trim();
     public bool DirectToSite => _direct.IsChecked == true;
@@ -254,7 +258,7 @@ public sealed class ProcurementMovementDialog : Window
             MessageBox.Show(this, "Исправьте некорректное количество.", "Движение");
             return;
         }
-        if (_date.SelectedDate is null)
+        if (!KsCreateActDialog.TryParseVisibleDate(_date, out var date))
         {
             MessageBox.Show(this, "Укажите дату движения.", "Движение");
             return;
@@ -284,6 +288,7 @@ public sealed class ProcurementMovementDialog : Window
             MessageBox.Show(this,"Количество возврата не может превышать выданное.", "Проверка",MessageBoxButton.OK,MessageBoxImage.Warning);
             return;
         }
+        _acceptedMovementDate = date.Date;
         DialogResult = true;
     }
 }

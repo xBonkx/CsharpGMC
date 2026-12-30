@@ -113,6 +113,30 @@ python -B $forge claims dashboard @common --open --refresh 15
 
 Читать `REVIEW_REQUIRED` буквально. `ID свободен; scope не проверен` — нет совпадающей брони по ID/parent-child, но это **не разрешение начать**; потенциальные пересечения по файлам/методам требуют полного scope и `ACQUIRED`. Agent status не телеметрия: показываются только реальные держатели claims и их scope. Отдельные родительские, дочерние и acceptance ID не суммируются. Прямой LAN browser GET по-прежнему не UI (405), private CA warning не обходить.
 
+## 4. Одноразовое подключение второго ПК (без копирования папки)
+
+Если оба ПК уже связаны доверенной идентификацией, используйте существующий авторизованный канал для выдачи отдельного owner-auth. Не выдавать доступ только по локальному IP. При отсутствии предварительного доверия нужен **один** короткоживущий pairing string, переданный напрямую между пользователем/координаторами доверенным способом; никакого TOFU, паролей/ключей в URL, чатах или журналах.
+
+Опциональный режим `--enrollment-ca` включается только при **согласованном** развёртывании TLS-сервера (существующий host до rollout не принимает enrollment): тот же `claims serve` и дополнительно `--enrollment-ca "$claimsHome\ca.pem"`. Собственный публичный одиночный CA + server cert/key остаются отдельно, private key не передаётся. Код создаётся только для заранее настроенного owner (например `pc2`), без расширения domains и только когда у этого owner нет активных claims. Выдача кода и потребление проверяют тот же durable DB pin. Host-local консоль, без pipe/transcript/redirect; CLI отказывается печатать код в неинтерактивное окружение:
+
+```powershell
+python -B $forge claims pair-code --repo $repo --sha $sha --db $db --index $index --grants $grants --owner pc2 --endpoint https://192.168.1.50:8765 --cert "$claimsHome\server-cert.pem" --enrollment-ca "$claimsHome\ca.pem" --ttl 180
+```
+
+Передайте только выданную pairing строку (`GMCFORGE1.…`) напрямую. Она содержит endpoint, публичный fingerprint точного leaf, pin, owner и одноразовый секрет; expiry 60–600 секунд, один активный код на owner, код хранится в DB только в виде hash. После использования строку больше не применять. На другом ПК checkout должен быть точного SHA. В его локальной консоли:
+
+```powershell
+$repo = 'C:\work\CsharpGMC-PC2'
+$sha = (git -C $repo rev-parse HEAD).Trim()
+$forge = Join-Path $repo 'tools\gmc-forge\gmc.py'
+$clientDir = Join-Path $env:LOCALAPPDATA 'GMCForgeClient'
+python -B $forge claims enroll --repo $repo --sha $sha --enroll-dir $clientDir
+```
+
+Вставьте pairing string в приглашение без эха, не в аргументы/историю команд. Клиент до отправки секрета проверяет точный заранее переданный TLS leaf pin; после ответа повторно проверяет обычную CA/SAN TLS и тот же pin авторизованным `list`. Только затем создаёт `auth.json`, `ca.pem`, `client-pin.json` в **новом** локальном ACL-private каталоге (Windows native protected DACL только user+SYSTEM; никакой перезаписи или linked/foreign output). CA не импортируется глобально. Для обычных команд из раздела 2 используйте `$auth=Join-Path $clientDir 'auth.json'`, `$ca=Join-Path $clientDir 'ca.pem'`; endpoint/pin сохранены в `client-pin.json`, секрет только в `auth.json`. Визуальный список — та же команда `claims dashboard @common --open`.
+
+Неверный pin/CA, stale SHA, незнакомый owner, активная owner-бронь, просроченный/replay код, превышение 5 попыток и bounded per-source/global rate → HOLD. При прерванном ответе код мог быть потреблён; не повторять его вслепую, host проверит и создаст новый только в безопасном состоянии. Повторная выдача кода не ротирует ранее выданный owner-token и не отбирает его у уже доверенного устройства: замена/отзыв credential требует отдельного согласованного обновления grants. Enrollment никогда не создаёт/освобождает task claims. Изолированные localhost TLS проверки не являются доказательством реального второго ПК; rollout только после release всех claims и проверки нового pin.
+
 ## Проверки и остаток
 
 Протокол/CLI проверяется локально синтетическими HTTP-race тестами: обе заявки доходят до одного atomic recheck конкурентно; конфликтующая пара — 1 ACQUIRED + 1 HOLD, независимая — 2 ACQUIRED; exact release, persist/reopen, stale/foreign/unauthorized, no service. Отдельно два CLI-процесса из двух разных checkout конкурируют за одну заявку на том же сервере. TLS loopback проверен с одноразовым сертификатом; чужой CA/неверное имя дают HOLD. Semantic proof в гонках тестовый, отдельно проверяется fail-closed реальный canonical gate. 31.12 один выделенный Windows host на 1607daa развёрнут: собственный CA/IP SAN, exact host index proof, живой HTTPS по адресу Ethernet с того же ПК, оба owner-ключа → CLAIMS_COMPLETE/0, неверный token HOLD, browser GET 405; процесс оставлен запущенным. Адрес/секреты/локальные пути не фиксировать в Git, второй физический ПК ещё не испытан. При выключенном Private Firewall новый узкий rule не установлен (OS Access Denied); настройки не менять, при включении понадобится согласованное узкое правило. Реальный scope и MCP-клиент остаются отдельными шагами. Dashboard до согласованного rollout проверяется отдельно на synthetic localhost и generated inventory; direct browser GET не UI. Браузер без доверенного CA не предназначен для работы, не обходить проверку сертификата. Не объявлять весь DEV-DISPATCH-15 закрытым.
