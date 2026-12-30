@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import argparse
 import collections
-from contextlib import contextmanager
 import json
-import os
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
@@ -321,40 +319,21 @@ def cap_payload(result, limit):
     return result
 
 
-@contextmanager
-def local_git_only():
-    # The MCP worker is serialized. Do not leave process-wide Git options
-    # changed after a query; inherited verifier subprocesses also get them.
-    settings={"GIT_NO_LAZY_FETCH":"1","GIT_TERMINAL_PROMPT":"0"}
-    prior={name:os.environ.get(name) for name in settings}
-    try:
-        os.environ.update(settings)
-        yield
-    finally:
-        for name,value in prior.items():
-            if value is None:
-                os.environ.pop(name,None)
-            else:
-                os.environ[name]=value
-
-
 def affected(repo, index, base, limit=30, *, verify_cache=False, catalog=None):
     if type(verify_cache) is not bool:
         raise ValueError("verify_cache must be bool.")
     if not Path(repo).is_absolute():
         raise ValueError("Use the absolute checkout root.")
-    with local_git_only():
-        store = IndexStore(repo, index, verify_cache=verify_cache)
-        store.verify_workspace(str(Path(repo)))
-        return _affected_store(store, base, limit, catalog=catalog)
+    store = IndexStore(repo, index, verify_cache=verify_cache)
+    store.verify_workspace(str(Path(repo)))
+    return _affected_store(store, base, limit, catalog=catalog)
 
 
 def affected_with_store(store, base, limit=30, *, catalog=None, check=lambda: None):
     """Reuse the already workspace-validated MCP store; no nested graph or process."""
     if store._batch_snapshot is not None:
         raise ValueError("affected requires its own stable clean-checkout comparison, not a batch.")
-    with local_git_only():
-        return _affected_store(store,base,limit,catalog=catalog,check=check)
+    return _affected_store(store,base,limit,catalog=catalog,check=check)
 
 
 def _affected_store(store, base, limit=30, *, catalog=None, check=lambda: None):

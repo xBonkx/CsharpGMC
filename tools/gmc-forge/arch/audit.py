@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[1] / "dev-index" / "mcp"))
 try:
-    from affected.affected import FULL_SHA, clean_checkout, change_list, category, local_git_only
+    from affected.affected import FULL_SHA, clean_checkout, change_list, category
     from index_store import IndexStore, IndexErrorDetail, compact, git
     from mechanisms.registry import SEEDS
 finally:
@@ -218,18 +218,16 @@ def audit_arch(repo, index, base, limit=30, *, verify_cache=False):
         raise ValueError("verify_cache must be bool")
     if not Path(repo).is_absolute():
         raise ValueError("Use an absolute checkout root.")
-    with local_git_only():
-        store=IndexStore(repo,index,verify_cache=verify_cache)
-        store.verify_workspace(str(Path(repo)))
-        return _audit_arch_store(store,base,limit)
+    store=IndexStore(repo,index,verify_cache=verify_cache)
+    store.verify_workspace(str(Path(repo)))
+    return _audit_arch_store(store,base,limit)
 
 
 def audit_arch_with_store(store,base,limit=30,*,check=lambda: None):
     """Reuse the configured MCP graph and the existing architecture audit boundaries."""
     if store._batch_snapshot is not None:
         raise ValueError("architecture audit requires its own clean checkout snapshot")
-    with local_git_only():
-        return _audit_arch_store(store,base,limit,check=check)
+    return _audit_arch_store(store,base,limit,check=check)
 
 
 def _audit_arch_store(store,base,limit=30,*,check=lambda: None):

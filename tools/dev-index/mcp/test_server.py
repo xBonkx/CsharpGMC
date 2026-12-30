@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import queue
 import threading
 import subprocess
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from index_store import IndexStore, IndexErrorDetail
+from index_store import IndexStore, IndexErrorDetail, git, local_git_environment
 from server import execute, Cancelled, RpcError, tools
 
 SERVER = Path(__file__).with_name("server.py")
@@ -67,6 +68,37 @@ class LocalMcp(unittest.TestCase):
         p = subprocess.run(self.command + ["query", tool, json.dumps(args or {})], capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2 if fail else 0, (p.stdout, p.stderr))
         return json.loads(p.stdout)
+
+    def test_partial_clone_git_reads_never_fetch(self):
+        # Real local-only promisor fixture. A missing blob may be lazily
+        # downloaded even by cat-file; ordinary local queries must not do so.
+        from route_bridge import _load, ROUTES
+        Repo = _load("routes", ROUTES).Repo
+        def run(root, *args, env=None, check=True):
+            return subprocess.run(["git", "-C", str(root), *args], env=env,
+                                  capture_output=True, timeout=20, check=check)
+        run(self.repo, "config", "uploadpack.allowFilter", "true")
+        run(self.repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+        oid=run(self.repo,"rev-parse","HEAD:"+SOURCE).stdout.decode().strip()
+        allowed=dict(os.environ,GIT_NO_LAZY_FETCH="0",GIT_TERMINAL_PROMPT="0")
+        for name in ("guarded", "positive-control"):
+            clone=self.home/name
+            run(self.home,"clone","--quiet","--filter=blob:none","--no-checkout",self.repo.as_uri(),str(clone))
+            self.assertNotEqual(run(clone,"cat-file","-e",oid,env=local_git_environment(),check=False).returncode,0)
+            if name=="guarded":
+                route=Repo.__new__(Repo)
+                route.root=clone
+                with patch.dict(os.environ,{"GIT_NO_LAZY_FETCH":"0","GIT_TERMINAL_PROMPT":"1"}):
+                    before=dict(os.environ)
+                    with self.assertRaises(IndexErrorDetail):
+                        git(clone,"cat-file","blob",oid)
+                    with self.assertRaises(ValueError):
+                        route.git("cat-file","blob",oid)
+                    self.assertEqual(os.environ,before)
+                self.assertNotEqual(run(clone,"cat-file","-e",oid,env=local_git_environment(),check=False).returncode,0)
+            else:
+                self.assertEqual(run(clone,"cat-file","blob",oid,env=allowed).stdout,self.file.read_bytes())
+                self.assertEqual(run(clone,"cat-file","-e",oid,env=local_git_environment()).returncode,0)
 
     def test_cli_and_bounds(self):
         self.assertTrue(self.query("status")["fresh"])

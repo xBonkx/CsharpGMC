@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from collections import defaultdict
@@ -46,15 +47,21 @@ def bounded_result(rows, total, **extra):
     return result
 
 
+def local_git_environment():
+    """Only a child may inherit these settings: no fetch, prompt or optional writes."""
+    return dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+
+
 def git(repo, *args):
     try:
         # Never change Git configuration, update the index, run hooks or contact a remote.
         out = subprocess.run(["git", "--no-optional-locks", "-C", str(repo), *args],
-                             stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+                             env=local_git_environment())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IndexErrorDetail("Cannot inspect the local Git checkout.") from exc
     if out.returncode:
-        raise IndexErrorDetail("Git refused the local checkout. Verify its path and ownership under your account.")
+        raise IndexErrorDetail("Git refused the local checkout or a required object is unavailable locally. Verify path, ownership and local objects.")
     return out.stdout.decode("utf-8", "strict")
 
 
@@ -71,7 +78,8 @@ def run_engine_verifier(repo, index, check):
     check()
     try:
         done = subprocess.run(["dotnet", str(dll), "verify-cache", "--repo", str(repo), "--index", str(index)],
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
+                              env=local_git_environment())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IndexErrorDetail("Engine cache verification unavailable or timed out; rebuild before querying.") from exc
     check()
