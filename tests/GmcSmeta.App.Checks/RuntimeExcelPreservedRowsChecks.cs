@@ -31,6 +31,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
     private const long PreservedBCatalog=65282,PreservedPCatalog=65284;
     private const string SubstituteRoot=@"D:\GMC-S01-Dot-Cache-20261226\excel-peer-substitution-fixture-3012c";
     private const string SubstituteDatabase="GmcSmetaPilot_Test_Dot_ExcelPeerSubstitution_20261230C";
+    private static readonly Guid SubstituteGuid=Guid.Parse("4B13909F-699C-421B-AE0D-FB47F1783145");
     private static readonly Guid PreservedGuid=Guid.Parse("C54A3181-D13E-4586-AF02-65F2EC65754B");
     private sealed record PreservedCollateral(string ProcHash,string SupplierHash,string CatalogHash,string OldAuditHash,long AuditCount,long OwnAuditCount);
     private static bool ImagesEqual(IReadOnlyDictionary<(string Table,long Id,string Field),SqlWriteValue> a,IReadOnlyDictionary<(string Table,long Id,string Field),SqlWriteValue> b)=>
@@ -70,13 +71,10 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             string database=peerSubstitution?SubstituteDatabase:peerDelete?"GmcSmetaPilot_Test_Dot_ExcelPeerDelete_20261230B":PreservedDatabase;
             string scenario=peerSubstitution?"EXCEL_PEER_SUBSTITUTION":peerDelete?"EXCEL_PEER_DELETE":"EXCEL_PRESERVED";
             var guidPin=Env("GMC_FINALQA_"+scenario+"_GUID");var depPin=Env("GMC_FINALQA_"+scenario+"_DEPLOYMENT");var epochPin=Env("GMC_FINALQA_"+scenario+"_EPOCH");
-            // New fixture is assigned a server-generated GUID only on a fresh
-            // reviewed restore. Require its exact separate manifest and launcher
-            // pin, never infer or reuse the already consumed delete/P50 GUID.
+            // The independently restored C target now has its own exact
+            // server-generated GUID; no dynamic or already consumed fixture.
             var deletedGuid=Guid.Parse("6D8443FF-416C-400C-8B42-5BC25D7C9460");
-            Guid databaseGuid=peerSubstitution?Guid.ParseExact(guidPin,"N"):peerDelete?deletedGuid:PreservedGuid;
-            if(peerSubstitution)Need(databaseGuid!=Guid.Empty&&databaseGuid!=deletedGuid&&databaseGuid!=PreservedGuid,
-                "fresh independently restored substitution GUID required");
+            Guid databaseGuid=peerSubstitution?SubstituteGuid:peerDelete?deletedGuid:PreservedGuid;
             Need(Env("GMC_INPUT_FINAL_QA_"+scenario)=="1"&&Env("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Environment.MachineName==PreservedServer&&
                 Path.GetFullPath(manifestPath)==Path.Combine(root,"approved-target.json")&&Guid.TryParseExact(guidPin,"N",out var guid)&&guid==databaseGuid&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(depPin)&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(epochPin),"exact isolated synthetic retained Excel copy required");
             marker=Path.Combine(root,peerSubstitution?"excel-peer-substitution-wpf-attempt.json":peerDelete?"excel-peer-delete-wpf-attempt.json":"excel-preserved-wpf-attempt.json");Need(!File.Exists(marker),"consumed Excel retained-row fixture; never replay");
@@ -86,7 +84,9 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                 using var restored=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"restore-attempt.json")));
                 var r=restored.RootElement;
                 Need(Text(r,"Database")==database&&Text(r,"BackupSha256")=="9323CDB0E4A25D1DD2EFC483CD407DE3DD1C26302B2C9BF4E25C6292845B9FAA"&&
-                    !r.GetProperty("UseReplace").GetBoolean()&&File.Exists(Path.Combine(root,"native-postseed-proof.log")),
+                    !r.GetProperty("UseReplace").GetBoolean()&&File.Exists(Path.Combine(root,"native-postseed-proof.log"))&&
+                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(manifestPath)))=="E2C9F8F9365DC9426B62342B542752F63A9CE1A5837F9422B1335A7B84D46119"&&
+                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(root,"fresh-substitution-pin.json"))))=="E67A691774C2A89F7F4887AA70C80ECD6CDD263DB5AD741FB6709EBDB9202A59",
                     "reviewed original synthetic preinstall restore required; no new seed or reused fixture");
             }
             using var approval=JsonDocument.Parse(File.ReadAllText(manifestPath));var m=approval.RootElement;var cs=Text(m,"ConnectionString");string evidence=Path.Combine(root,"runtime-evidence");
