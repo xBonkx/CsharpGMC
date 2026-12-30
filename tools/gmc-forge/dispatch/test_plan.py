@@ -1,0 +1,204 @@
+"""Synthetic dispatcher scope/semantic proofs. Never launches an agent or product."""
+from contextlib import contextmanager
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import plan as p
+
+
+HEAD="a"*40
+NOW=datetime(2026,12,30,12,0,tzinfo=timezone.utc)
+
+
+def candidate(n,**changes):
+    id=f"R{n}.01"
+    path=f"src/GmcSmeta.App/F{n}.cs"
+    c=dict(id=id,domain="functional",owner=f"coordinator-{n}",scopeConfirmed=True,priority="P1",
+           authorization="confirmed",continuationConfirmed=False,dependencies=[],writePaths=[path],readPaths=[],
+           writeMechanisms=[],readMechanisms=[],writeSymbols=[f"GMC-Smeta-Next:M:Example.F{n}"],readSymbols=[])
+    return dict(c,**changes)
+
+
+def claim(n,**changes):
+    return dict(candidate(n),**changes)
+
+
+def raw(candidates,claims=None,**changes):
+    return dict(dict(schemaVersion=1,repoSha=HEAD,source="coordinator:s01",
+                    createdAt=(NOW-timedelta(minutes=1)).isoformat(),expiresAt=(NOW+timedelta(minutes=10)).isoformat(),
+                    claimsComplete=True,optimizationState="released-by-coordinator",claims=claims or [],
+                    candidates=candidates),**changes)
+
+
+def proof(rows):
+    return {r["id"]:{"ok":True,"exactSymbols":1,"knownDirectConsumerFiles":1} for r in rows}
+
+
+class Fixtures(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.root=Path(self.tmp.name).resolve()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def choose(self,rows,claims=None,**changes):
+        snapshot=p.snapshot_schema(self.root,raw(rows,claims,**changes),HEAD,NOW)
+        return p.select_batch(snapshot,proof(snapshot["candidates"]))
+
+    def test_limit_deterministic_seven_candidates(self):
+        a,b=self.choose([candidate(i) for i in reversed(range(1,8))])
+        self.assertEqual(len(a),6)
+        self.assertEqual([x["id"] for x in a],[f"R{i}.01" for i in range(1,7)])
+        self.assertEqual(b,[{"id":"R7.01","state":"held","reason":"BATCH_LIMIT"}])
+        self.assertTrue(all(x["state"]=="proposed" and x["requiresLiveCoordinatorConfirmation"] for x in a))
+
+    def test_windows_casefold_write_write_and_read(self):
+        a={**candidate(1),"writePaths":["src/GmcSmeta.App/Foo.cs"]}
+        b={**candidate(2),"writePaths":["SRC/gmcsmeta.app/foo.CS"]}
+        c={**candidate(3),"readPaths":["src/gmcsmeta.app/FOO.cs"]}
+        selected,held=self.choose([a,b,c])
+        self.assertEqual([r["id"] for r in selected],["R1.01"])
+        self.assertEqual([r["reason"] for r in held],["FILE_SCOPE_OVERLAP","FILE_SCOPE_OVERLAP"])
+
+    def test_separate_files_shared_mechanism_and_symbol(self):
+        rows=[candidate(1,writeMechanisms=["FIFO"]),candidate(2,readMechanisms=["fifo"]),
+              candidate(3,readSymbols=["GMC-Smeta-Next:M:Example.F1"])]
+        selected,held=self.choose(rows)
+        self.assertEqual(len(selected),1)
+        self.assertEqual([r["reason"] for r in held],["SHARED_MECHANISM_OVERLAP","SHARED_SYMBOL_OVERLAP"])
+
+    def test_parent_child_no_co_run_and_dependency_cycle(self):
+        rows=[candidate(1,id="R1"),candidate(2,id="R1.01"),candidate(3,dependencies=["R4.01"]),
+              candidate(4,dependencies=["R3.01"])]
+        selected,held=self.choose(rows)
+        self.assertEqual([r["id"] for r in selected],["R1"])
+        self.assertEqual(held[0]["reason"],"SAME_OR_PARENT_CHILD_TASK")
+        self.assertTrue(all(r["reason"]=="DECLARED_DEPENDENCY_REQUIRES_VERIFIED_CLEARANCE" for r in held[1:]))
+
+    def test_external_optimization_owner_and_claim_overlap(self):
+        external=claim(99,domain="optimization",writeMechanisms=["queue"])
+        rows=[candidate(1,domain="optimization"),candidate(2,readMechanisms=["queue"]),candidate(3)]
+        selected,held=self.choose(rows,[external],optimizationState="external-active")
+        self.assertEqual([r["id"] for r in selected],["R3.01"])
+        self.assertEqual(held[0]["reason"],"OPTIMIZATION_OWNED_BY_OTHER_AGENT")
+        self.assertEqual(held[1]["conflictsWithId"],"R99.01")
+        with self.assertRaises(p.Refusal):
+            p.snapshot_schema(self.root,raw(rows,optimizationState="external-active"),HEAD,NOW)
+        with self.assertRaises(p.Refusal):
+            p.snapshot_schema(self.root,raw(rows,[claim(99,domain="optimization")],optimizationState="external-active"),HEAD,NOW)
+
+    def test_approval_and_missing_semantics_held(self):
+        ss=p.snapshot_schema(self.root,raw([candidate(1,authorization="required"),candidate(2)]),HEAD,NOW)
+        selected,held=p.select_batch(ss,{})
+        self.assertFalse(selected)
+        self.assertEqual([r["reason"] for r in held],["OWNER_APPROVAL_REQUIRED","SEMANTIC_PROOF_UNAVAILABLE"])
+
+    def test_expired_unknown_or_unsafe_snapshot(self):
+        for change in ({"repoSha":"b"*40},{"claimsComplete":False},{"expiresAt":NOW.isoformat()},
+                       {"optimizationState":"unknown"},{"source":"https://external/token"}):
+            with self.subTest(change=change),self.assertRaises(p.Refusal):
+                p.snapshot_schema(self.root,raw([candidate(1)],**change),HEAD,NOW)
+        for bad in ("../secret.txt","src/../file.cs","C:/secret.txt","src/CON.cs","src/file.cs:ads","src/data.db","src/*"):
+            with self.subTest(path=bad),self.assertRaises(p.Refusal):
+                p.snapshot_schema(self.root,raw([candidate(1,writePaths=[bad])]),HEAD,NOW)
+
+    def test_missing_index_and_head_change_never_propose(self):
+        def fake_git(root,*args):
+            if args==("rev-parse","--show-toplevel"):
+                return str(self.root)
+            return HEAD
+        with patch.object(p,"git",side_effect=fake_git):
+            result=p.plan_dispatch(self.root,None,raw([candidate(1)]),now=NOW)
+        self.assertEqual(result["dispatchCount"],0)
+        self.assertEqual(result["status"],"HOLD")
+        self.assertFalse(result["proposed"])
+        self.assertEqual(result["held"][0]["reason"],"SEMANTIC_PROOF_UNAVAILABLE")
+        with patch.object(p,"git",side_effect=[str(self.root),HEAD,"b"*40]),patch.object(p,"evidence_for",return_value=(proof([candidate(1)]),{})):
+            result=p.plan_dispatch(self.root,"cache",raw([candidate(1)]),now=NOW)
+        self.assertEqual(result["reason"],"HEAD_OR_SCOPE_CHANGED_DURING_PLAN")
+        self.assertFalse(result["proposed"])
+
+    def test_failed_index_preflight_never_propose(self):
+        with patch.object(p,"git",side_effect=[str(self.root),HEAD,HEAD]),patch.object(p,"evidence_for",side_effect=ValueError("stale")):
+            result=p.plan_dispatch(self.root,"cache",raw([candidate(1)]),now=NOW)
+        self.assertEqual(result["indexProof"]["mode"],"unavailable-or-stale")
+        self.assertFalse(result["proposed"])
+
+
+class SemanticTests(unittest.TestCase):
+    def test_existing_store_batch_proof_contract(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name).resolve()
+            row=candidate(1)
+            snap=p.snapshot_schema(root,raw([row]),HEAD,NOW)
+            sid=row["writeSymbols"][0]
+            history=[]
+            class Store:
+                def __init__(self,repo,index,verify_cache):
+                    self.repo=repo
+                    self.verify_cache=verify_cache
+                    history.append("one-store")
+                def verify_workspace(self,value):
+                    assert value==str(self.repo)
+                @contextmanager
+                def batch_snapshot(self):
+                    history.append("preflight")
+                    yield
+                    history.append("postflight")
+                def provenance_result(self):
+                    return {"verifiedRepoSha":HEAD,"indexedAtSha":"b"*40}
+                def query(self,name,args):
+                    if name=="status":
+                        return {"repoSha":"b"*40}
+                    if name=="context_pack":
+                        return {"task":{"id":row["id"],"exactRecords":1,"acceptanceVerified":False,"reportedStatus":"NOT STARTED","reportedPriority":"P1"},
+                                "records":[{"file":"docs/MASTER_TODO.md","line":8,"criterion":{"text":"criterion"}}]}
+                    if name=="definition":
+                        return {"rows":[{"id":sid,"file":row["writePaths"][0]}],"truncated":False}
+                    return {"rows":[],"scope":"direct","indexed":True,"truncated":False}
+            result,identity=p.evidence_for(root,"cache",snap,verify_cache=True,store_factory=Store)
+            self.assertTrue(result[row["id"]]["ok"])
+            self.assertEqual(identity["indexedAtSha"],"b"*40)
+            self.assertEqual(history,["one-store","preflight","postflight"])
+
+    def test_task_gate_exact_status_dependencies(self):
+        r=candidate(1)
+        ctx={"task":{"id":r["id"],"exactRecords":1,"acceptanceVerified":False,
+                     "reportedStatus":"NOT STARTED","reportedPriority":"P1","checkboxStates":[]},
+             "records":[{"file":"docs/MASTER_TODO.md","line":3,"criterion":{"text":"actual"}}]}
+        self.assertIsNone(p.task_gate(r,ctx))
+        for status in ("DONE","BLOCKED","IN PROGRESS","CODE READY"):
+            bad=dict(ctx,task=dict(ctx["task"],reportedStatus=status))
+            with self.subTest(status=status):
+                self.assertIsNotNone(p.task_gate(r,bad))
+        dep=dict(ctx,records=[dict(ctx["records"][0],reportedDependencies={"text":"R2"})])
+        self.assertEqual(p.task_gate(r,dep),"CURRENT_TODO_DEPENDENCY_REQUIRES_CLEARANCE")
+        missing=dict(ctx,records=[])
+        self.assertIsNotNone(p.task_gate(r,missing))
+
+    def test_definition_positive_and_impact_within_scope(self):
+        row=candidate(1,readPaths=["src/GmcSmeta.App/Other.cs"])
+        sid=row["writeSymbols"][0]
+        class Store:
+            def query(self,name,args):
+                if name=="definition":
+                    return {"rows":[{"id":sid,"file":row["writePaths"][0]}],"truncated":False}
+                return {"rows":[{"file":"src/GmcSmeta.App/Other.cs"}],"indexed":True,"scope":"direct","truncated":False}
+        self.assertTrue(p.semantic_scope(Store(),row)["ok"])
+        self.assertEqual(p.semantic_scope(Store(),dict(row,readPaths=[]))["reason"],"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE")
+        self.assertEqual(p.semantic_scope(Store(),dict(row,writeSymbols=[]))["reason"],"NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE")
+        class Truncated(Store):
+            def query(self,name,args):
+                result=super().query(name,args)
+                if name=="impact":
+                    result["truncated"]=True
+                return result
+        self.assertFalse(p.semantic_scope(Truncated(),row)["ok"])
+
+
+if __name__=="__main__":
+    unittest.main()

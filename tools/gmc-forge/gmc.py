@@ -6,6 +6,7 @@
   gmc perf --trace PART.csv --expected-sha SHA [--trace NEXT.csv] [--log LOG --exit-code 0]
   gmc audit --log audit.log
   gmc audit --docs --repo ROOT [--limit N]
+  gmc audit --arch --repo ROOT --index CACHE --base FULL_LOCAL_SHA [--verify-cache] [--limit N]
   gmc --repo ROOT --index CACHE query status '{}'
   gmc find --repo ROOT --index CACHE --mechanism queue
   gmc context --repo ROOT --index CACHE R33
@@ -15,6 +16,8 @@
   gmc verify ID --repo ROOT --index CACHE
   gmc affected --base FULL_LOCAL_SHA --repo ROOT --index CACHE
   gmc check-main --repo ROOT [--verified-base SHA] [--no-ci]
+  gmc mutation FORGE-EXIT-01 --repo ROOT --sha FULL_CURRENT_SHA
+  gmc dispatch-plan --repo ROOT [--index CACHE] [--verify-cache]  < scope.json
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
 
 Run as: python -B tools/gmc-forge/gmc.py ...
@@ -22,11 +25,14 @@ The output commands never choose a build/test/audit command themselves.
 Without an explicit '-- executable ...', they only summarize the named log.
 The perf --trace mode is strictly offline and must not be mixed with execution.
 The audit --docs mode inspects committed documents only and never deletes anything.
+The audit --arch mode reads exact committed delta graph evidence without running tests.
 Semantic commands never build or refresh an index; use an existing exact index.
 --verify-cache opts into the installed engine's additional proof check.
 The verify command produces a read-only scenario plan; it never runs the scenario.
 The affected command returns bounded candidates from an explicit local base; no implicit checks or runs.
 The check-main command reads existing remote main/CI evidence; it never dispatches, pushes or releases.
+The mutation command runs only the explicitly reviewed tooling oracle on a disposable copy.
+The dispatch-plan command reads explicit scope JSON from stdin and proposes assignments only.
 The lab command validates explicit fixture metadata for review only; it never runs WPF or SQL.
 """
 from __future__ import annotations
@@ -45,9 +51,12 @@ SERVER_CLI = FORGE.parent / "dev-index" / "mcp" / "server.py"
 VERIFY_CLI = FORGE / "scenarios" / "verify_plan.py"
 AFFECTED_CLI = FORGE / "affected" / "affected.py"
 CHECK_MAIN_CLI = FORGE / "check_main" / "check_main.py"
+MUTATION_CLI = FORGE / "mutation" / "run_mutation.py"
+DISPATCH_CLI = FORGE / "dispatch" / "plan.py"
 LAB_CLI = FORGE / "lab" / "lab_plan.py"
 PERF_TRACE_CLI = FORGE / "perf" / "trace_report.py"
 DOC_AUDIT_CLI = FORGE / "doc_audit" / "audit.py"
+ARCH_AUDIT_CLI = FORGE / "arch" / "audit.py"
 OUTPUT_KINDS = {"build": "build", "test": "test", "perf": "generic", "audit": "generic"}
 
 
@@ -68,19 +77,29 @@ def _launch(script: Path, args: Sequence[str]) -> int:
 def _output(command: str, args: Sequence[str]) -> int:
     kind = OUTPUT_KINDS[command]
     options = args[:args.index("--")] if "--" in args else args
-    if command == "audit" and any(arg.split("=", 1)[0] == "--docs" for arg in options):
-        if "--" in args:
-            print("FORGE UNKNOWN reason=DOC_AUDIT_DISALLOWS_EXECUTION", file=sys.stderr)
+    audit_modes = {arg.split("=", 1)[0] for arg in options} & {"--docs", "--arch"}
+    if command == "audit" and audit_modes:
+        if len(audit_modes) != 1 or "--" in args:
+            print("FORGE UNKNOWN reason=EXCLUSIVE_READ_ONLY_AUDIT_MODE_REQUIRED", file=sys.stderr)
             return 2
-        cli = argparse.ArgumentParser(prog="gmc audit --docs", allow_abbrev=False)
-        cli.add_argument("--docs", action="store_true", required=True)
+        mode = next(iter(audit_modes))
+        cli = argparse.ArgumentParser(prog="gmc audit " + mode, allow_abbrev=False)
+        cli.add_argument(mode, action="store_true", required=True)
         cli.add_argument("--repo", required=True)
         cli.add_argument("--limit", type=int)
+        if mode == "--arch":
+            cli.add_argument("--index", required=True)
+            cli.add_argument("--base", required=True)
+            cli.add_argument("--verify-cache", action="store_true")
         opt = cli.parse_args(args)
         delegated = ["--repo", opt.repo]
+        if mode == "--arch":
+            delegated += ["--index", opt.index, "--base", opt.base]
+            if opt.verify_cache:
+                delegated.append("--verify-cache")
         if opt.limit is not None:
             delegated += ["--limit", str(opt.limit)]
-        return _launch(DOC_AUDIT_CLI, delegated)
+        return _launch(ARCH_AUDIT_CLI if mode == "--arch" else DOC_AUDIT_CLI, delegated)
     if command == "perf" and any(arg.split("=", 1)[0] in {"--trace", "--expected-sha"} for arg in options):
         if "--" in args:
             print("FORGE UNKNOWN reason=TRACE_MODE_DISALLOWS_EXECUTION", file=sys.stderr)
@@ -161,6 +180,14 @@ def _parser() -> argparse.ArgumentParser:
     check_main.add_argument("--verified-base", help="explicit prior verified SHA")
     check_main.add_argument("--no-ci", action="store_true")
 
+    mutation = sub.add_parser("mutation", help="explicit reviewed tooling oracle on a disposable copy", allow_abbrev=False)
+    mutation.add_argument("case", choices=["FORGE-EXIT-01"])
+    mutation.add_argument("--repo", required=True)
+    mutation.add_argument("--sha", required=True)
+
+    dispatch = sub.add_parser("dispatch-plan", help="read scope JSON from stdin; propose assignments only", allow_abbrev=False)
+    _semantic_options(dispatch)
+
     lab = sub.add_parser("lab", help="read-only metadata review; no execution", allow_abbrev=False)
     lab.add_argument("--plan", action="store_true", required=True, help="explicit plan-only mode")
     lab.add_argument("--repo", required=True)
@@ -182,7 +209,7 @@ def _workspace(opt: argparse.Namespace, parser: argparse.ArgumentParser, require
     index = index if index is not None else opt.outer_index
     if not repo or (require_index and not index):
         parser.error("semantic queries require explicit --repo and --index" if require_index
-                     else "scenario planning requires explicit --repo")
+                     else "planning requires explicit --repo")
     return repo, index
 
 
@@ -255,6 +282,28 @@ def _check_main(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int
     return _launch(CHECK_MAIN_CLI, cli)
 
 
+def _mutation(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if opt.outer_index is not None or opt.outer_verify_cache:
+        parser.error("mutation does not use a semantic index")
+    if opt.outer_repo is not None and opt.outer_repo != opt.repo:
+        parser.error("conflicting --repo options")
+    # Only the reviewed case; the existing runner independently validates
+    # the exact current SHA, clean checkout and disposable tooling fixture.
+    return _launch(MUTATION_CLI, [opt.case, "--repo", opt.repo, "--sha", opt.sha])
+
+
+def _dispatch_plan(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    repo, index = _workspace(opt, parser, require_index=False)
+    cli = ["--repo", repo]
+    if index is not None:
+        cli += ["--index", index]
+    if opt.outer_verify_cache or opt.verify_cache:
+        cli.append("--verify-cache")
+    # Inherit stdin unchanged; the bounded planner consumes and validates it.
+    # No execution or agent launch action exists here.
+    return _launch(DISPATCH_CLI, cli)
+
+
 def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if opt.outer_index is not None or opt.outer_verify_cache:
         parser.error("lab --plan does not use a semantic index")
@@ -280,6 +329,10 @@ def main(args: Sequence[str] | None = None) -> int:
         return _affected(opt, parser)
     if opt.command == "check-main":
         return _check_main(opt, parser)
+    if opt.command == "mutation":
+        return _mutation(opt, parser)
+    if opt.command == "dispatch-plan":
+        return _dispatch_plan(opt, parser)
     if opt.command == "lab":
         return _lab(opt, parser)
     return _semantic(opt, parser)

@@ -1,0 +1,414 @@
+"""Read-only coordinator batch suggestions. Does not launch agents or claim files."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone, timedelta
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+
+HERE=Path(__file__).resolve().parent
+MCP=HERE.parents[1]/"dev-index"/"mcp"
+# Only installed local Forge code, not the checkout being inspected.
+sys.path.insert(0,str(MCP))
+sys.dont_write_bytecode=True
+from index_store import IndexStore, git
+
+SHA=re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
+TASK=re.compile(r"(?:[A-Za-z]+(?:-[A-Za-z]+)*-?[0-9]+|[0-9]+)(?:\.[0-9]+)*\Z")
+OPAQUE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}\Z")
+SYMBOL=re.compile(r"[A-Za-z0-9_.-]+:[MTPEF]:[^\x00-\x20\\/]{1,800}\Z")
+DOMAINS={"functional","legacy","optimization","forge","acceptance"}
+PRIORITIES={"P0","P1","P2","P3"}
+MAX_INPUT=65536
+MAX_OUTPUT=32768
+MAX_CANDIDATES=12
+MAX_CLAIMS=24
+MAX_BATCH=6
+ALLOWED_TOP={"src","tests","tools","docs",".github"}
+ALLOWED_ROOT={"AGENTS.md","CURRENT_TASK.md","GmcSmeta.slnx","Directory.Build.props","Directory.Build.targets",
+              "Directory.Packages.props","README.md","global.json","NuGet.Config"}
+DISALLOWED_SUFFIX={".db",".mdf",".ldf",".bak",".zip",".pfx",".pem",".key",".dll",".exe"}
+RESERVED=re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)",re.I)
+
+
+class Refusal(ValueError):
+    """Fixed refusal code only; avoid printing arbitrary user input."""
+
+
+def fail(code):
+    raise Refusal(code)
+
+
+def exact_id(value):
+    if not isinstance(value,str) or len(value)>80 or not TASK.fullmatch(value):
+        fail("UNSAFE_OR_AMBIGUOUS_TASK_ID")
+    return value.upper()
+
+
+def timestamp(value):
+    if not isinstance(value,str) or len(value)>40:
+        fail("INVALID_SCOPE_TIME")
+    try:
+        dt=datetime.fromisoformat(value.replace("Z","+00:00"))
+    except ValueError:
+        fail("INVALID_SCOPE_TIME")
+    if dt.tzinfo is None or dt.utcoffset()!=timedelta():
+        fail("SCOPE_TIME_MUST_BE_UTC")
+    return dt
+
+
+def exact_path(root,value):
+    if (not isinstance(value,str) or len(value)>220 or "\\" in value or ":" in value or
+        any(ord(c)<32 for c in value) or any(c in value for c in "*?[]<>|\"") or value.startswith("/")):
+        fail("UNSAFE_SCOPE_PATH")
+    parts=value.split("/")
+    if any(not p or p in (".","..") or p.endswith((" ",".")) or RESERVED.match(p) or
+           p.casefold() in {"bin","obj",".git","node_modules",".venv"} for p in parts):
+        fail("UNSAFE_SCOPE_PATH")
+    if len(parts)==1 and value.casefold() not in {p.casefold() for p in ALLOWED_ROOT}:
+        fail("UNKNOWN_ROOT_SCOPE")
+    if len(parts)>1 and parts[0].casefold() not in ALLOWED_TOP:
+        fail("UNKNOWN_ROOT_SCOPE")
+    if PurePosixPath(value).suffix.casefold() in DISALLOWED_SUFFIX or PurePosixPath(value).name.casefold() in {".env","secrets.json","credentials.json","passwords.json"}:
+        fail("NON_SOURCE_OR_SENSITIVE_SCOPE")
+    if value.casefold()==".github/workflows/csharp-release.yml":
+        fail("RELEASE_SCOPE_REQUIRES_SEPARATE_OWNER_TASK")
+    # Reject symlinks/junctions and directory scopes; a specifically named prospective
+    # source file may be absent. Paths never leave the supplied checkout.
+    p=root
+    for part in parts:
+        p=p/part
+        if p.is_symlink() or getattr(p,"is_junction",lambda:False)():
+            fail("LINKED_SCOPE_PATH")
+    try:
+        if not p.resolve(strict=False).is_relative_to(root) or p.is_dir():
+            fail("NOT_EXACT_REPOSITORY_FILE")
+        if not p.suffix:
+            fail("NOT_EXACT_REPOSITORY_FILE")
+    except OSError:
+        fail("SCOPE_PATH_UNAVAILABLE")
+    return value
+
+
+def bounded_list(value,max_len,validator,allow_empty=True):
+    if not isinstance(value,list) or len(value)>max_len or (not allow_empty and not value):
+        fail("MISSING_OR_UNBOUNDED_SCOPE")
+    out=[validator(v) for v in value]
+    if len({v.casefold() for v in out})!=len(out):
+        fail("DUPLICATE_SCOPE_ENTRY")
+    return out
+
+
+def mechanism(value):
+    if not isinstance(value,str) or not OPAQUE.fullmatch(value):
+        fail("UNSAFE_MECHANISM_KEY")
+    return value.casefold()
+
+
+def symbol_id(value):
+    if not isinstance(value,str) or not SYMBOL.fullmatch(value):
+        fail("EXACT_ROSLYN_SYMBOL_ID_REQUIRED")
+    return value
+
+
+def scope(root,row,claim=False):
+    if not isinstance(row,dict):
+        fail("INVALID_SCOPE_ROW")
+    id=exact_id(row.get("id"))
+    if row.get("scopeConfirmed") is not True:
+        fail("UNCONFIRMED_SCOPE")
+    domain=row.get("domain")
+    if domain not in DOMAINS:
+        fail("UNKNOWN_SCOPE_DOMAIN")
+    owner=row.get("owner")
+    if not isinstance(owner,str) or not OPAQUE.fullmatch(owner):
+        fail("UNKNOWN_SCOPE_OWNER")
+    result={"id":id,"domain":domain,"owner":owner,
+            "writePaths":bounded_list(row.get("writePaths"),12,lambda v:exact_path(root,v),False),
+            "readPaths":bounded_list(row.get("readPaths"),30,lambda v:exact_path(root,v)),
+            "writeMechanisms":bounded_list(row.get("writeMechanisms"),12,mechanism),
+            "readMechanisms":bounded_list(row.get("readMechanisms"),12,mechanism),
+            "writeSymbols":bounded_list(row.get("writeSymbols"),6,symbol_id),
+            "readSymbols":bounded_list(row.get("readSymbols"),6,symbol_id)}
+    if claim:
+        # A claim may cover a non-indexed file; explicit paths and shared keys
+        # are still protected. Never auto-release a claim on elapsed time.
+        return result
+    priority=row.get("priority")
+    if priority not in PRIORITIES or row.get("authorization") not in {"confirmed","required"} or (
+        type(row.get("continuationConfirmed")) is not bool):
+        fail("MISSING_COORDINATOR_APPROVAL_OR_PRIORITY")
+    result.update(priority=priority,authorization=row["authorization"],
+                  continuationConfirmed=row["continuationConfirmed"],
+                  dependencies=bounded_list(row.get("dependencies"),12,exact_id))
+    return result
+
+
+def snapshot_schema(root,raw,head,now):
+    if not isinstance(raw,dict) or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"]!=1:
+        fail("INVALID_SCOPE_SNAPSHOT_SCHEMA")
+    if raw.get("repoSha")!=head or not SHA.fullmatch(str(head)):
+        fail("STALE_SCOPE_SNAPSHOT_SHA")
+    if (raw.get("claimsComplete") is not True or not isinstance(raw.get("source"),str) or
+        not OPAQUE.fullmatch(raw["source"])):
+        fail("OWNERSHIP_SNAPSHOT_UNCONFIRMED")
+    created,expires=timestamp(raw.get("createdAt")),timestamp(raw.get("expiresAt"))
+    if (created>now or expires<=now or expires<=created or expires-created>timedelta(minutes=30)):
+        fail("SCOPE_SNAPSHOT_EXPIRED_OR_INVALID")
+    claims,candidates=raw.get("claims"),raw.get("candidates")
+    if (not isinstance(claims,list) or len(claims)>MAX_CLAIMS or not isinstance(candidates,list) or
+        not 1<=len(candidates)<=MAX_CANDIDATES):
+        fail("MISSING_OR_UNBOUNDED_CANDIDATES_OR_CLAIMS")
+    claims=[scope(root,r,True) for r in claims]
+    candidates=[scope(root,r) for r in candidates]
+    for collection in (claims,candidates):
+        if len({r["id"] for r in collection})!=len(collection):
+            fail("DUPLICATE_TASK_SCOPE")
+    opt=raw.get("optimizationState")
+    if opt not in {"external-active","released-by-coordinator"}:
+        fail("OPTIMIZATION_OWNERSHIP_UNKNOWN")
+    optimization_claims=[r for r in claims if r["domain"]=="optimization"]
+    if bool(optimization_claims)!=(opt=="external-active"):
+        fail("OPTIMIZATION_SCOPE_CONTRADICTORY_OR_MISSING")
+    if any(not (r["writeMechanisms"] or r["readMechanisms"]) for r in optimization_claims):
+        fail("OPTIMIZATION_SHARED_SCOPE_UNKNOWN")
+    return {"repoSha":head,"source":raw["source"],"expiresAt":expires,"optimizationState":opt,
+            "claims":claims,"candidates":candidates}
+
+
+def related_tasks(a,b):
+    return a==b or a.startswith(b+".") or b.startswith(a+".")
+
+
+def conflict(a,b):
+    if related_tasks(a["id"],b["id"]):
+        return "SAME_OR_PARENT_CHILD_TASK"
+    for write,read,reason in (("writePaths","readPaths","FILE_SCOPE_OVERLAP"),
+                              ("writeMechanisms","readMechanisms","SHARED_MECHANISM_OVERLAP"),
+                              ("writeSymbols","readSymbols","SHARED_SYMBOL_OVERLAP")):
+        aw={v.casefold() for v in a[write]}
+        ar={v.casefold() for v in a[read]}
+        bw={v.casefold() for v in b[write]}
+        br={v.casefold() for v in b[read]}
+        if aw & (bw|br) or bw & ar:
+            return reason
+    return None
+
+
+def task_gate(candidate,context):
+    row=context.get("task")
+    if (not isinstance(row,dict) or not isinstance(row.get("id"),str) or row["id"].upper()!=candidate["id"] or
+        not row.get("exactRecords") or not context.get("records") or
+        row.get("acceptanceVerified") is not False):
+        return "CURRENT_EXACT_TASK_RECORD_UNRESOLVED"
+    resolution=str(row.get("resolution","")).casefold()
+    if "conflict" in resolution or "truncated" in resolution:
+        return "CURRENT_TASK_STATUS_AMBIGUOUS"
+    if (any(r.get("reportedDependencies",{}).get("text") for r in context["records"] if isinstance(r,dict)) or
+        any(str(d.get("kind","")).casefold()=="зависимости" for d in context.get("sectionDetails",[]) if isinstance(d,dict))):
+        return "CURRENT_TODO_DEPENDENCY_REQUIRES_CLEARANCE"
+    priority=row.get("reportedPriority")
+    if priority and priority!=candidate["priority"]:
+        return "CURRENT_PRIORITY_CONFLICT"
+    states=row.get("checkboxStates",[])
+    status=str(row.get("reportedStatus","")).upper()
+    if "BLOCKED" in status or "DONE" in status or "ACCEPTED" in status or "DUPLICATE" in status:
+        return "TASK_NOT_OPEN_FOR_DISPATCH"
+    if "CODE READY" in status and candidate["domain"]!="acceptance":
+        return "CODE_READY_NEEDS_ACCEPTANCE_SCOPE"
+    if "IN PROGRESS" in status and not candidate["continuationConfirmed"]:
+        return "ACTIVE_TASK_OWNER_NOT_CONFIRMED"
+    if states and states!=["unchecked"]:
+        return "CHECKLIST_ALREADY_CHECKED_OR_AMBIGUOUS"
+    if not status and states!=["unchecked"]:
+        return "CURRENT_TASK_STATUS_NOT_ESTABLISHED"
+    if status and not any(s in status for s in ("CODE READY","IN PROGRESS","NOT STARTED","PARTIAL","UNVERIFIED")):
+        return "CURRENT_TASK_STATUS_NOT_ESTABLISHED"
+    return None
+
+
+def semantic_scope(store,candidate):
+    """Positive definition evidence + declared read coverage for known direct incoming writes."""
+    paths={p.casefold() for p in candidate["writePaths"]+candidate["readPaths"]}
+    writes={p.casefold() for p in candidate["writePaths"]}
+    ws=set(candidate["writeSymbols"])
+    rs=set(candidate["readSymbols"])
+    symbols=sorted(ws|rs)
+    if not symbols:
+        return {"ok":False,"reason":"NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE"}
+    direct=set()
+    for sid in symbols:
+        result=store.query("definition",{"symbol":sid,"limit":20})
+        rows=result.get("rows",[])
+        # Exact stable ID only: a same-named method never certifies this scope.
+        if (result.get("truncated") or not rows or any(r.get("id")!=sid for r in rows) or
+            any(str(r.get("file","")).casefold() not in (writes if sid in ws else paths) for r in rows)):
+            return {"ok":False,"reason":"SEMANTIC_DECLARATION_OUTSIDE_CONFIRMED_SCOPE"}
+        if sid in ws:
+            impact=store.query("impact",{"symbol":sid,"limit":50})
+            if impact.get("truncated") or not impact.get("indexed") or impact.get("scope")!="direct":
+                return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
+            for hit in impact.get("rows",[]):
+                path=str(hit.get("file","")).casefold()
+                if not path or path not in paths:
+                    return {"ok":False,"reason":"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE"}
+                direct.add(path)
+    return {"ok":True,"exactSymbols":len(symbols),"knownDirectConsumerFiles":len(direct),
+            "basis":"coordinator-confirmed scope + exact indexed definitions/direct known consumers; not complete runtime dependency proof"}
+
+
+def safe_excerpt(text):
+    # Source evidence is still traceable by file/line; never echo local absolute paths or inline credentials.
+    text=re.sub(r"(?i)\b[A-Z]:[\\/][^\s)\]\"']+","<local-path>",text)
+    text=re.sub(r"(?i)\b(password|pwd|token|secret|connectionstring)\s*=\s*[^;\s]+",r"\1=<redacted>",text)
+    return text[:280]
+
+
+def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore):
+    if index is None:
+        return {},{"mode":"unavailable"}
+    store=store_factory(repo,index,verify_cache=verify_cache)
+    store.verify_workspace(str(repo))
+    evidence={}
+    # Reuse the installed verified store and its actual preflight/postflight, not
+    # a duplicate graph, forged proof, or a stale cached context card.
+    with store.batch_snapshot():
+        provenance=store.provenance_result()
+        status=store.query("status",{})
+        original=status.get("repoSha")
+        verified=provenance.get("verifiedRepoSha")
+        if (not SHA.fullmatch(str(original)) or (verified if verify_cache else original)!=snapshot["repoSha"]):
+            fail("INDEX_IDENTITY_MISMATCH")
+        if verify_cache and provenance.get("indexedAtSha")!=original:
+            fail("INDEX_IDENTITY_MISMATCH")
+        for candidate in snapshot["candidates"]:
+            id=candidate["id"]
+            # Don't consume index context for an already-known unapproved/dependent task.
+            if (candidate["authorization"]!="confirmed" or candidate["dependencies"] or
+                (candidate["domain"]=="optimization" and snapshot["optimizationState"]=="external-active") or
+                any(conflict(candidate,active) for active in snapshot["claims"])):
+                continue
+            context=store.query("context_pack",{"task_id":id,"limit":8})
+            gate=task_gate(candidate,context)
+            if gate:
+                evidence[id]={"ok":False,"reason":gate}
+                continue
+            record=context["records"][0]
+            semantic=semantic_scope(store,candidate)
+            if semantic["ok"]:
+                criterion=record.get("criterion",{}).get("text") or record.get("text","")
+                if not isinstance(criterion,str) or not criterion.strip():
+                    evidence[id]={"ok":False,"reason":"CURRENT_TASK_CRITERION_UNRESOLVED"}
+                    continue
+                semantic.update(sourceRecord={"file":record["file"],"line":record["line"],
+                                               "criterionExcerpt":safe_excerpt(criterion)},
+                                reportedStatus=context["task"].get("reportedStatus"),
+                                checkboxStates=context["task"].get("checkboxStates",[]))
+            evidence[id]=semantic
+    return evidence,{"mode":"verified-engine" if verify_cache else "strict-current",
+                     "indexedAtSha":original,"currentRepoSha":snapshot["repoSha"]}
+
+
+def select_batch(snapshot,evidence):
+    proposed,held=[],[]
+    order=sorted(snapshot["candidates"],key=lambda r:(r["priority"],not r["continuationConfirmed"],r["id"]))
+    selected=[]
+    for row in order:
+        id=row["id"]
+        reason=None
+        other=None
+        if row["authorization"]!="confirmed":
+            reason="OWNER_APPROVAL_REQUIRED"
+        elif row["dependencies"]:
+            # No dependency is 'done' just because an ID is absent from TODO.
+            reason="DECLARED_DEPENDENCY_REQUIRES_VERIFIED_CLEARANCE"
+        elif row["domain"]=="optimization" and snapshot["optimizationState"]=="external-active":
+            reason="OPTIMIZATION_OWNED_BY_OTHER_AGENT"
+        else:
+            for active in snapshot["claims"]:
+                reason=conflict(row,active)
+                if reason:
+                    other=active["id"]
+                    break
+        if not reason:
+            proof=evidence.get(id,{})
+            if proof.get("ok") is not True:
+                reason=proof.get("reason","SEMANTIC_PROOF_UNAVAILABLE")
+        if not reason:
+            for active in selected:
+                reason=conflict(row,active)
+                if reason:
+                    other=active["id"]
+                    break
+        if not reason and len(selected)>=MAX_BATCH:
+            reason="BATCH_LIMIT"
+        if reason:
+            out={"id":id,"state":"held","reason":reason}
+            if other:
+                out["conflictsWithId"]=other
+            held.append(out)
+            continue
+        selected.append(row)
+        proposed.append({"id":id,"state":"proposed","priority":row["priority"],"domain":row["domain"],
+                         "writePaths":row["writePaths"],"readPaths":row["readPaths"],
+                         "writeMechanisms":row["writeMechanisms"],"readMechanisms":row["readMechanisms"],
+                         "requiresLiveCoordinatorConfirmation":True,"evidence":evidence[id]})
+    return proposed,held
+
+
+def plan_dispatch(repo,index,raw,*,verify_cache=False,now=None):
+    """Pure plan. A failed freshness or scope check produces no proposals."""
+    result={"planOnly":True,"dispatchCount":0,"status":"HOLD","proposed":[],"held":[],
+            "agentTelemetry":"not accessed; only coordinator-supplied scope snapshot"}
+    try:
+        if type(verify_cache) is not bool:
+            fail("INVALID_VERIFY_CACHE_FLAG")
+        root=Path(repo).resolve(strict=True)
+        if Path(git(root,"rev-parse","--show-toplevel").strip()).resolve(strict=True)!=root:
+            fail("EXACT_CHECKOUT_ROOT_REQUIRED")
+        head=git(root,"rev-parse","--verify","HEAD").strip()
+        checked_at=now or datetime.now(timezone.utc)
+        snapshot=snapshot_schema(root,raw,head,checked_at)
+        try:
+            proofs,indexProof=evidence_for(root,index,snapshot,verify_cache)
+        except (ValueError,OSError,KeyError,TypeError):
+            proofs,indexProof={},{"mode":"unavailable-or-stale"}
+        rechecked_head=git(root,"rev-parse","--verify","HEAD").strip()
+        if rechecked_head!=head or (now or datetime.now(timezone.utc))>=snapshot["expiresAt"]:
+            fail("HEAD_OR_SCOPE_CHANGED_DURING_PLAN")
+        proposed,held=select_batch(snapshot,proofs)
+        result.update(status="PROPOSALS_ONLY" if proposed else "HOLD",
+                      currentRepoSha=head,scopeSource=snapshot["source"],scopeExpiresAt=snapshot["expiresAt"].isoformat(),
+                      indexProof=indexProof,proposed=proposed,held=held)
+        if len(json.dumps(result,ensure_ascii=False,separators=(",",":")).encode())>MAX_OUTPUT:
+            # Drop no scope from a proposal. Hold all instead of presenting a partial assignment.
+            result.update(status="HOLD",reason="OUTPUT_BUDGET",proposed=[],held=[{"id":r["id"],"state":"held","reason":"OUTPUT_BUDGET"} for r in snapshot["candidates"]])
+        return result
+    except (Refusal,OSError,ValueError,TypeError,KeyError) as exc:
+        result["reason"]=str(exc) if isinstance(exc,Refusal) else "CHECKOUT_OR_SCOPE_UNAVAILABLE"
+        return result
+
+
+def main(argv=None):
+    cli=argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--repo",required=True)
+    cli.add_argument("--index",help="exact existing local Roslyn index")
+    cli.add_argument("--verify-cache",action="store_true",help="opt in to installed engine verification")
+    args=cli.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        raw=sys.stdin.buffer.read(MAX_INPUT+1)
+        if len(raw)>MAX_INPUT:
+            fail("SCOPE_INPUT_TOO_LARGE")
+        snapshot=json.loads(raw)
+        result=plan_dispatch(args.repo,args.index,snapshot,verify_cache=args.verify_cache)
+    except (Refusal,ValueError,UnicodeError):
+        result={"planOnly":True,"dispatchCount":0,"status":"HOLD","proposed":[],"held":[],"reason":"INVALID_OR_UNBOUNDED_SCOPE_INPUT"}
+    print(json.dumps(result,ensure_ascii=False,separators=(",",":")))
+    return 0 if result["status"]=="PROPOSALS_ONLY" else 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

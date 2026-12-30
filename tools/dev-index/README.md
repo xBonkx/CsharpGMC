@@ -58,6 +58,16 @@ python -B tools/gmc-forge/gmc.py perf --trace <exact-live-input.csv> --expected-
 
 `affected` — консервативные кандидаты, не разрешение пропускать тесты. `check-main` читает только существующий безопасный CI точного remote SHA, никогда не запускает сборку/релиз. `audit --docs` проверяет ограниченный перечень текущих документов по Git HEAD, не удаляет файлы. `perf --trace` не запускает приложение; peer/paint/SQL count без доказуемой корреляции остаются UNKNOWN.
 
+Дополнительные проверки:
+
+```powershell
+python -B tools/gmc-forge/gmc.py audit --arch --repo $repo --index $index --base <local-full-ancestor-SHA> --verify-cache
+python -B tools/gmc-forge/gmc.py mutation FORGE-EXIT-01 --repo $repo --sha <exact-current-SHA>
+Get-Content <coordinator-scope.json> -Raw | python -B tools/gmc-forge/gmc.py dispatch-plan --repo $repo --index $index --verify-cache
+```
+
+Архитектурный аудит выводит точные контакты и существующие тесты-кандидаты, но не запускает их и не объявляет защиту принятой. Mutation проверяет один фиксированный тест инструмента на временной копии (исходник → дефект → восстановление); продукт и исходный checkout неизменны. Dispatch-plan принимает только явно подтверждённую текущую карту владения/файлов/механизмов; неполные данные дают HOLD, запусков агентов нет.
+
 ## Границы
 
 - Индекс v1: tracked C# Core/App + явно связанный launcher source, доступные reference packs/локальные зависимости. К нему привязаны исходные файлы и SHA. Динамические вызовы, незагруженные WPF generated members/BAML и неподтверждённые binding/SQL/Undo связи не реконструируются. Статические compiler diagnostics индекса не являются ошибками сборки приложения.

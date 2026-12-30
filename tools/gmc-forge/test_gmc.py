@@ -73,6 +73,24 @@ class TranslationTests(unittest.TestCase):
         self.assert_launch(["audit", "--log", "existing.log", "--", "child", "--docs"],
                            gmc.OUTPUT_CLI, ["run", "--kind", "generic", "--log", "existing.log", "--", "child", "--docs"])
 
+    def test_audit_arch_delegates_only_read_only_options(self):
+        opts = ["--repo", "R path", "--index", "I path", "--base", "a"*40, "--verify-cache", "--limit", "3"]
+        self.assert_launch(["audit", "--arch", *opts], gmc.ARCH_AUDIT_CLI, opts)
+        for args in (["--arch", *opts, "--", "python"], ["--arch", "--docs", *opts], ["--arch", "--"]):
+            with self.subTest(args=args), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gmc.main(["audit", *args]), 2)
+                launch.assert_not_called()
+        for args in (["--arch", "--repo", "R", "--index", "I"], ["--arch", *opts, "--log", "other.log"],
+                     ["--arch", "--repo", "R", "--base", "a"*40], ["--arch", *opts, "--run"],
+                     ["--arch", *opts, "--lim", "2"]):
+            with self.subTest(args=args), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(["audit", *args])
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+        self.assert_launch(["audit", "--log", "existing.log", "--", "child", "--arch"],
+                           gmc.OUTPUT_CLI, ["run", "--kind", "generic", "--log", "existing.log", "--", "child", "--arch"])
+
     def test_generic_query_passes_existing_schema_and_raw_json(self):
         raw = '{"symbol":"Type.Member; x","limit":7}'
         self.assert_launch(
@@ -162,6 +180,40 @@ class TranslationTests(unittest.TestCase):
                     gmc.main(argv)
                 self.assertEqual(failure.exception.code, 2)
                 launch.assert_not_called()
+
+    def test_mutation_one_reviewed_case_and_only_explicit_args(self):
+        opts = ["FORGE-EXIT-01", "--repo", "R path", "--sha", "a"*40]
+        self.assert_launch(["mutation", *opts], gmc.MUTATION_CLI, opts)
+        for argv in (["mutation"], ["mutation", *opts[:-2]], ["mutation", *opts[:1], "--sha", "a"*40],
+                     ["mutation", "OTHER", *opts[1:]], ["mutation", *opts, "--path", "arbitrary"],
+                     ["mutation", *opts, "--command", "arbitrary"], ["mutation", *opts, "--", "python"],
+                     ["--repo", "other", "mutation", *opts], ["--index", "I", "mutation", *opts],
+                     ["--verify-cache", "mutation", *opts]):
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
+    def test_dispatch_plan_delegates_only_proposals_and_inherits_stdin(self):
+        opts = ["--repo", "R path", "--index", "I path", "--verify-cache"]
+        self.assert_launch(["dispatch-plan", *opts], gmc.DISPATCH_CLI, opts)
+        self.assert_launch(["dispatch-plan", "--repo", "R"], gmc.DISPATCH_CLI, ["--repo", "R"])
+        self.assert_launch(["--verify-cache", "dispatch-plan", *opts], gmc.DISPATCH_CLI, opts)
+        for argv in (["dispatch-plan"], ["dispatch-plan", *opts, "--run"],
+                     ["dispatch-plan", *opts, "--scope", "arbitrary"],
+                     ["dispatch-plan", *opts, "--launch-agents"], ["dispatch-plan", *opts, "--", "python"],
+                     ["--repo", "other", "dispatch-plan", *opts]):
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+        with patch.object(gmc.subprocess, "run") as run:
+            run.return_value.returncode = 2
+            self.assertEqual(gmc.main(["dispatch-plan", "--repo", "R"]), 2)
+            run.assert_called_once_with([sys.executable, "-B", str(gmc.DISPATCH_CLI), "--repo", "R"],
+                                        shell=False, check=False)
 
     def test_lab_requires_explicit_plan_and_only_allows_review_options(self):
         opts = ["--repo", "R path", "--case", "ordinary-two-wpf",
@@ -277,6 +329,37 @@ class EntryPointTests(unittest.TestCase):
         proc = self.cli("audit", "--docs", "--repo", missing)
         self.assertEqual(proc.returncode, 2)
         self.assertIn("error", json.loads(proc.stdout))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_real_mutation_refuses_invalid_sha_before_execution(self):
+        proc = self.cli("mutation", "FORGE-EXIT-01", "--repo", self.root, "--sha", "main")
+        self.assertEqual(proc.returncode, 2)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["outcome"], "BLOCKED")
+        self.assertFalse(result["currentProductPass"])
+        self.assertFalse(result["releaseReady"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_real_dispatch_plan_malformed_stdin_returns_hold_without_actions(self):
+        proc = subprocess.run(
+            [sys.executable, "-B", str(Path(gmc.__file__)), "dispatch-plan", "--repo", str(self.root)],
+            input=b"not a scope JSON", stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+        self.assertEqual(proc.returncode, 2)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertTrue(result["planOnly"])
+        self.assertEqual(result["dispatchCount"], 0)
+        self.assertEqual(result["proposed"], [])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_real_audit_arch_missing_checkout_refuses_without_creation(self):
+        proc = self.cli("audit", "--arch", "--repo", self.root / "missing-checkout",
+                        "--index", self.root / "missing-index", "--base", "main")
+        self.assertEqual(proc.returncode, 2)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertFalse(result["testsRun"])
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_real_lab_plan_refuses_missing_fixture_without_creation(self):
