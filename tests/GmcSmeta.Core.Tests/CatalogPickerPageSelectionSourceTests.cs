@@ -47,6 +47,33 @@ public sealed class CatalogPickerPageSelectionSourceTests
     }
 
     [Fact]
+    public void PageActionCoalescesCounterButRetainsEffectiveSelectionNotifications()
+    {
+        var source=AppResourceSource.ReadSource("CatalogPickerWindow.cs");
+        var selected=Slice(source,"public bool Selected","public string Qty");
+        var noChange=selected.IndexOf("if (_selected == value) return;",StringComparison.Ordinal);
+        var set=selected.IndexOf("_selected = value;",StringComparison.Ordinal);
+        var notify=selected.IndexOf("Changed();",StringComparison.Ordinal);
+        Assert.True(noChange>=0&&set>noChange&&notify>set);
+
+        var changed=Slice(source,"private void SelectedRowChanged","private void RefreshSelectionCount()");
+        Assert.Contains("if (row.Selected) _chosen[row.Id] = row;",changed);
+        Assert.Contains("else _chosen.Remove(row.Id);",changed);
+        Assert.Contains("if (_pageReady && !_bulkSelection) RefreshSelectionCount();",changed);
+
+        var handler=Slice(source,"private void SelectCurrentPage(bool selected)","private void SavePageState()");
+        var guard=handler.IndexOf("if (_bulkSelection) return;",StringComparison.Ordinal);
+        var fence=handler.IndexOf("!ReferenceEquals(_rows, page) || !CanChangeCurrentPageSelection()",StringComparison.Ordinal);
+        var begin=handler.IndexOf("_bulkSelection = true;",StringComparison.Ordinal);
+        var batch=handler.IndexOf("try { SetSelectedOnPage(_rows, selected); }",StringComparison.Ordinal);
+        var end=handler.IndexOf("finally { _bulkSelection = false; }",StringComparison.Ordinal);
+        var save=handler.IndexOf("SavePageState();",StringComparison.Ordinal);
+        var count=handler.IndexOf("RefreshSelectionCount();",StringComparison.Ordinal);
+        Assert.True(guard>=0&&fence>guard&&begin>fence&&batch>begin&&end>batch&&save>end&&count>save);
+        Assert.Equal(count,handler.LastIndexOf("RefreshSelectionCount();",StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void PageActionRechecksExactPageAfterEditorCommitAndPreservesOffPageSelections()
     {
         var source=AppResourceSource.ReadSource("CatalogPickerWindow.cs");

@@ -24,7 +24,7 @@ public sealed class CatalogPickRow : INotifyPropertyChanged
     public string PriceText => Price.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
     public string PurchaseText => ScopedOffer?.PurchaseText ?? PurchasePrice.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
 
-    public bool Selected { get => _selected; set { _selected = value; Changed(); } }
+    public bool Selected { get => _selected; set { if (_selected == value) return; _selected = value; Changed(); } }
     public string Qty { get => _qty; set { _qty = value; Changed(); } }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -59,6 +59,7 @@ public sealed class CatalogPickerWindow : Window
     private readonly GridSearchRequestSlot _pageRequest = new();
     private bool _closed;
     private bool _pageReady;
+    private bool _bulkSelection;
     private readonly string _expectedRevision;
 
     private readonly Func<string,int,int,CancellationToken,Task<IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry>>>? _readScoped;
@@ -290,7 +291,7 @@ public sealed class CatalogPickerWindow : Window
             return;
         if (row.Selected) _chosen[row.Id] = row;
         else _chosen.Remove(row.Id);
-        if (_pageReady) RefreshSelectionCount();
+        if (_pageReady && !_bulkSelection) RefreshSelectionCount();
     }
 
     private void RefreshSelectionCount() =>
@@ -304,6 +305,7 @@ public sealed class CatalogPickerWindow : Window
 
     private void SelectCurrentPage(bool selected)
     {
+        if (_bulkSelection) return;
         var page = _rows;
         if (!CanChangeCurrentPageSelection() || !CommitPageEdit() ||
             !ReferenceEquals(_rows, page) || !CanChangeCurrentPageSelection())
@@ -311,7 +313,11 @@ public sealed class CatalogPickerWindow : Window
             RefreshPageSelectionActions();
             return;
         }
-        SetSelectedOnPage(_rows, selected);
+        // Individual bindings still receive actual selection changes; the page
+        // counter is painted only once after the batch, not once per row.
+        _bulkSelection = true;
+        try { SetSelectedOnPage(_rows, selected); }
+        finally { _bulkSelection = false; }
         SavePageState();
         RefreshSelectionCount();
     }
