@@ -449,17 +449,18 @@ public partial class EstimateView
         if (realSelected)
         {
             var bulkPositions = nSel > 1 && positionsOnly;
-            var singleRow = ordinaryAnchor;
+            var areaDelete=singleReal && selected!.IsAreaSummary && _scopedReadNonce is not null;
+            var singleRow = ordinaryAnchor || areaDelete;
             var scopedCopy = _scopedReadNonce is not null && singleRow && selected is { IsSystem: true };
             Add(scopedCopy && CanDeleteOwnScopedSystemCopy(selected) ? "Удалить свою копию системы…" : bulkPositions ? $"Удалить выделенные ({nSel})…" : "Удалить",
                 singleRow && selected is { IsSystem: true }
                     ? () => DeleteSection_Click(this, new RoutedEventArgs())
                     : () => DeletePosition_Click(this, new RoutedEventArgs()),
                 scopedCopy ? CanDeleteScopedSection(selected) :
-                    (singleRow || bulkPositions) && (positionsOnly ? CanQueuePositionDelete(selection) : canWrite), "Del",
+                    (singleRow || bulkPositions) && (positionsOnly || areaDelete ? CanQueuePositionDelete(selection) : canWrite), "Del",
                 needsAnchor: !bulkPositions, glyph: "Trash", danger: true,
                 writeGuard: scopedCopy ? () => CanDeleteScopedSection(selected) :
-                    positionsOnly ? () => CanQueuePositionDelete(selection) : null);
+                    positionsOnly || areaDelete ? () => CanQueuePositionDelete(selection) : null);
         }
         // Python: висячий разделитель в конце меню не рисуется.
         while (menu.Items.Count > 0 && menu.Items[^1] is Separator)

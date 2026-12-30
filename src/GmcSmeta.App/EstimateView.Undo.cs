@@ -494,7 +494,8 @@ public partial class EstimateView
                 return !IsMovePickerPinned && DragSelectionCurrent(selection) && selection.All(row => !row.IsSystem);
         }
         var reorder = modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down;
-        if (!CommandSelectionCurrent(selection, allowAreaSummary: reorder) || !selection.Any(row => ReferenceEquals(row, anchor)))
+        var areaDelete=key==Key.Delete && _scopedReadNonce is not null && selection.Length==1;
+        if (!CommandSelectionCurrent(selection, allowAreaSummary: reorder || areaDelete) || !selection.Any(row => ReferenceEquals(row, anchor)))
             return false;
         if (scopedCatalog)
             return !anchor.IsPendingInsert && selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);

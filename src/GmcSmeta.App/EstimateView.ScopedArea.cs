@@ -14,7 +14,7 @@ public partial class EstimateView
     private sealed record ScopedAreaPublication(EstimateDocument Displayed, SqlWriteFeedCursor Cursor, string Nonce,
         SqlAreaBySystemCommand.Original? Original, Guid? CanUndo, Guid? CanRedo, SqlWriteExecutionResult? PendingResult,
         string? ScopeRefusal = null, Guid? CanExpand = null, SqlAreaBySystemCommand.ReopenedSource? Reopened = null,
-        string? CollapseRefusal = null);
+        string? CollapseRefusal = null, SqlAreaBySystemCommand.ReopenedSource.Removal? Removal = null);
 
     private ScopedAreaPublication? _scopedPublishedArea;
 
@@ -116,6 +116,9 @@ public partial class EstimateView
             ReferenceEquals(expand.Command,undo.Command) && ReferenceEquals(expand.Result,undo.Result)
             ? canUndo : VerifyHistoryProbe(expand,recheckSource:true);
         SqlAreaBySystemCommand.ReopenedSource? reopened=null;
+        // Deletion history owns only its inverse. Explicit Expand still
+        // belongs to the original V2 locator after an exact restoration.
+        if(expand?.Command.IsRemovalHistory==true) canExpand=null;
         // An older retained local step may no longer own the current image.
         // A selected-group Redo owns only that group's inverse, not its
         // still-collapsed siblings. Resolve only the marker in THIS native
@@ -126,7 +129,20 @@ public partial class EstimateView
             catch (Exception ex) when (AreaExpectedOwnerRefusal(ex) || ex is EndOfStreamException)
             { /* no exact source or authenticated owner: do not offer a write */ }
         }
-        return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult,CanExpand:canExpand,Reopened:reopened,CollapseRefusal:collapseRefusal);
+        SqlAreaBySystemCommand.ReopenedSource.Removal? removal=null;
+        if(original is null && document.Rows.Where(r=>r.IsAreaSummary).Take(2).ToArray() is [var summary])
+        {
+            try
+            {
+                var plan=SqlAreaBySystemCommand.ReadRemoval(conn,tx,nonce,inspection,session,summary.Id,token);
+                if(plan is not null && summary.SystemId==plan.Section &&
+                    document.Rows.Where(r=>r.ParentPositionId==summary.Id).Select(r=>(long)r.Id).Order()
+                        .SequenceEqual(plan.Children.Order())) removal=plan;
+            }
+            catch(Exception ex) when(AreaExpectedOwnerRefusal(ex) || ex is EndOfStreamException) { }
+        }
+        return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult,CanExpand:canExpand,Reopened:reopened,
+            CollapseRefusal:collapseRefusal,Removal:removal);
     }
 
     private static bool AreaExpectedOwnerRefusal(Exception ex) =>
@@ -383,12 +399,20 @@ public partial class EstimateView
         var session = _scopedSession;
         var prepared = await Task.Run(() =>
         {
-            var command = areaCommand.IsExpansion
+            var command = areaCommand.IsRemovalHistory
+                ? areaCommand.ReverseRemoval(previous.Result,Guid.NewGuid(),session)
+                : areaCommand.IsExpansion
                 ? areaCommand.PrepareOwnRedo(previous.Result, Guid.NewGuid(), session)
                 : areaCommand.PrepareOwnExpand(previous.Result, Guid.NewGuid(), session);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         });
         if (session != _scopedSession || !Handoff() || !ScopedHistoryReady(undo)) return true;
+        if(areaCommand.IsRemovalHistory)
+        {
+            await SubmitScopedEstimateAsync(prepared,areaCommand.RestoresRemoval?"Удаление группы м²":"Восстановление группы м²",
+                "m2_mode",areaCommand.RestoresRemoval?"":"Группа м²",undo ? -1 : 1,ownerBeforeAdmission:Handoff);
+            return true;
+        }
         await SubmitScopedEstimateAsync(prepared,
             areaCommand.IsExpansion ? "Сворачивание м²" : "Разворачивание м²", "m2_mode",
             !areaCommand.IsExpansion ? "Исходные строки" : ScopedAreaModeLabel(areaCommand.RectangularOnly, areaCommand.WholeContract),

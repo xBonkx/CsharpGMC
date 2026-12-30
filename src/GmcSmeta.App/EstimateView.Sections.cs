@@ -780,7 +780,7 @@ public partial class EstimateView
             await DeletePendingDraftsAsync(selected);
             return;
         }
-        if (!CommandSelectionCurrent(selected) || selected.Any(row => row.IsSystem))
+        if (!CommandSelectionCurrent(selected,allowAreaSummary:_scopedReadNonce is not null && selected.Length==1) || selected.Any(row => row.IsSystem))
         {
             ShowPositionDeleteError("Выдели только обычные позиции или комплектующие, без разделов и групп.");
             return;
