@@ -28,10 +28,24 @@ import uuid
 from typing import Any, Sequence
 
 CASE = "ordinary-two-wpf"
+TWIN_CASE = "natural-twin-two"
+TWIN_SELECTOR = "GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN_NATURAL"
 MODE = "--runtime-financial-root-series-concurrent-check"
 SCHEMA = "gmc-forge.lab-plan.v1"
 MANIFEST = "forge-lab-manifest.json"
 RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeOrdinaryTwoWpfClientsChecks.cs")
+TWIN_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeTwinTwoWpfClientsChecks.cs")
+# Only this separately approved A fixture has a reviewed durable native proof.
+# The actual identity/target path is independently pinned in the C# test runner.
+TWIN_FIXED_EVIDENCE = {
+    "approvedTarget": ("approved-target.json", "591f007aaf03fab44b8ac589222bd775f516f77f9f3682567b385d89fde9804d"),
+    "restore": ("restore-proof.json", "10ea96d1104b90cf61201a18eb74a5b44c4a2e59e5308fd0aaccc39944f7f5f1"),
+    "nativeJ0": ("native-twin-installed-j0-proof-v2.log", "2b2502019aafa933d926a8bf40d87584134555b3d2c2cc34d279f59c3647c345"),
+    "officialStatus": ("runtime-evidence/installation-status.json", "8ca1ecf460ae5d993373b35fe76863020e8576ee059009d7f5986e2ae2009fac"),
+    "naturalBinding": ("natural-twin-j0-binding.json", "78fd41dfd0654f788c6b7a505709184fbcef8f0af1219038bdff046d04794a78"),
+}
+TWIN_PROOF = ("native-twin-installed-j0-proof-v2.sql", "23d0d1d51182fe5849506da573ffcd584e243f1394370ca559ff207ced504585")
+TWIN_BACKUP_SHA = "4669c2c8720642a8a8908255b42c67fe460abc25a01931e4456263783b69a499"
 EXECUTABLE = Path("tests/GmcSmeta.App.Checks/bin/Release/net10.0-windows/GmcSmeta.App.Checks.exe")
 OLD_DATABASE = "GmcSmetaPilot_Test_Dot_PosPairPeerWpf_20261226"
 OLD_GUID = "8023895e-e7d8-45a9-815c-b77081b836de"
@@ -193,22 +207,143 @@ def _source_pin(repo: Path, actual: dict, expected_hash: str) -> None:
         need(len(re.findall(expression, body, re.MULTILINE)) == 1, "FRESH_REVIEWED_SOURCE_PIN_REQUIRED")
 
 
-def _artifacts(root: Path, evidence: Any) -> None:
-    records = fields(evidence, {"approvedTarget", "restore", "nativeJ0", "officialStatus", "build"}, "EVIDENCE_REQUIRED")
+def _twin_source_pin(repo: Path, fixture: Path, actual: dict, main_hash: str, twin_hash: str,
+                     approved_hash: str) -> None:
+    main_content = _read_metadata(repo / RUNNER, MAX_EVIDENCE, "RUNNER_SOURCE_MISSING")
+    twin_content = _read_metadata(repo / TWIN_RUNNER, MAX_EVIDENCE, "TWIN_RUNNER_SOURCE_MISSING")
+    need(hashlib.sha256(main_content).hexdigest() == main_hash and
+         hashlib.sha256(twin_content).hexdigest() == twin_hash, "RUNNER_SOURCE_SHA_MISMATCH")
+    body, twin = main_content.decode("utf-8-sig"), twin_content.decode("utf-8-sig")
+    _git(repo, "ls-files", "--error-unmatch", "--", TWIN_RUNNER.as_posix())
+    # Exact separate NaturalTwin constants, not the historical Db/DbGuid
+    # fallback or a caller-provided mode. Only the reviewed source owns the path.
+    checks = (
+        rf'^\s*internal const string NaturalDb="{re.escape(actual["database"])}";\s*$',
+        rf'^\s*internal static readonly Guid NaturalGuid=Guid\.Parse\("(?i:{re.escape(actual["databaseGuid"])})"\);\s*$',
+        rf'^\s*internal const string NaturalDeployment="{re.escape(actual["deploymentId"])}";\s*$',
+        rf'^\s*internal static readonly Guid NaturalEpoch=Guid\.Parse\("(?i:{re.escape(actual["epoch"])})"\);\s*$',
+        rf'^\s*internal const string NaturalManifest=@"{re.escape(str(fixture / "approved-target.json"))}";\s*$',
+        rf'^\s*internal const string NaturalManifestSha="(?i:{re.escape(approved_hash)})";\s*$',
+        r'^\s*internal const long A=57957,B=57973;\s*$',
+        r'^\s*internal const int Document=20066;\s*$',
+        r'^\s*internal const string Positions="57957,57973";\s*$',
+        r'^\s*using var stream=File\.OpenRead\(NaturalManifest\);\s*$',
+        r'^\s*if\(Convert\.ToHexString\(SHA256\.HashData\(stream\)\)!=NaturalManifestSha\)\s*$',
+    )
+    for expression in checks:
+        need(len(re.findall(expression, twin, re.MULTILINE)) == 1, "FRESH_REVIEWED_TWIN_SOURCE_PIN_REQUIRED")
+    main_checks = (
+        rf'^\s*bool naturalTwin=Environment\.GetEnvironmentVariable\("{TWIN_SELECTOR}"\)=="1";\s*$',
+        r'^\s*if\(naturalTwin\)RuntimeTwinTwoWpfClientsChecks\.RequireNaturalManifest\(\);\s*$',
+        r'^\s*Need\(!naturalTwin\|\|!twinPair&&!three&&!stale&&!company&&!grouped&&!sameRoot&&!linked,',
+        r'^\s*var profile=Path\.Combine\(barriers,"profile-"\+role\);\s*$',
+        r'^\s*"GMC_S01_Dot_20261225",\(naturalTwin\?"forgeNaturalTwinWpf-barriers-":',
+        r'^\s*using\(var claim=new StreamWriter\(new FileStream\(Marker\(role!,"claimed"\),FileMode\.CreateNew,FileAccess\.Write,FileShare\.None\)\)\)',
+    ) + tuple(rf'^\s*var expected{field}=naturalTwin\?RuntimeTwinTwoWpfClientsChecks\.Natural{field}:'
+              for field in ("Db", "Guid", "Deployment", "Epoch"))
+    for expression in main_checks:
+        need(len(re.findall(expression, body, re.MULTILINE)) == 1, "FRESH_REVIEWED_TWIN_SOURCE_PIN_REQUIRED")
+
+
+def _json_evidence(path: Path) -> dict:
+    data = json.loads(_read_metadata(path, MAX_METADATA, "EVIDENCE_FILE_MISSING").decode("utf-8-sig"),
+                      object_pairs_hook=_unique_pairs)
+    need(type(data) is dict, "TWIN_METADATA_REQUIRED")
+    return data
+
+
+def _twin_binding(root: Path, top: dict, refs: dict) -> None:
+    """The binding is the exact reviewed proof record, not arbitrary approved:true."""
+    identity, native, restore = top["identity"], top["native"], top["restore"]
+    bound = _json_evidence(root / refs["naturalBinding"]["file"])
+    need(bound.get("Status") == "INSTALLED_TWIN_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED" and
+         bound.get("Case") == TWIN_CASE and bound.get("Identity") == identity and bound.get("Native") == native and
+         bound.get("RuntimeStartupVerified") is False and bound.get("WpfAttempt") is False and
+         bound.get("Accepted") is False and bound.get("ExecutionAllowed") is False and
+         bound.get("AuthoredFreshSqlExactMatch") is True and bound.get("NativeStructuralAbsenceGuardsPassed") is True and
+         bound.get("CanonicalOriginalTables") == 39 and bound.get("RawMetaRevUnchanged") is True and
+         bound.get("OriginalAuditCount") == 27657 and bound.get("OriginalAuditMax") == 117193,
+         "TWIN_NATIVE_BINDING_MISMATCH")
+    need(sha(restore["sourceBackupSha256"], SHA256, "BACKUP_SHA_REQUIRED") == TWIN_BACKUP_SHA and
+         sha(bound.get("SourceBackupSha256"), SHA256, "BACKUP_SHA_REQUIRED") == TWIN_BACKUP_SHA and
+         sha(bound.get("ApprovedTargetSha256"), SHA256, "EVIDENCE_SHA_REQUIRED") == refs["approvedTarget"]["sha256"].lower() and
+         sha(bound.get("OfficialStatusSha256"), SHA256, "EVIDENCE_SHA_REQUIRED") == refs["officialStatus"]["sha256"].lower() and
+         bound.get("IndependentProofLog") == refs["nativeJ0"]["file"] and
+         sha(bound.get("IndependentProofLogSha256"), SHA256, "EVIDENCE_SHA_REQUIRED") == refs["nativeJ0"]["sha256"].lower() and
+         (bound.get("IndependentProofFile"), sha(bound.get("IndependentProofSha256"), SHA256, "EVIDENCE_SHA_REQUIRED")) == TWIN_PROOF,
+         "TWIN_NATIVE_EVIDENCE_MISMATCH")
+    need(_digest(root / TWIN_PROOF[0], MAX_EVIDENCE, "TWIN_NATIVE_SQL_PROOF_MISSING") == TWIN_PROOF[1],
+         "TWIN_NATIVE_EVIDENCE_MISMATCH")
+    need(bound.get("Owner") == {"ObjectId": 10016, "CompanyId": 2, "SmrMode": "sum", "StageRest": 0,
+         "Locked": 0, "Form": "", "AnnexBytes": 0, "StageOf": None, "BaseContractId": None,
+         "AgreementId": None, "ObjectArchived": 0, "OwnerActs": 0}, "TWIN_EXACT_OWNER_REQUIRED")
+    positions = bound.get("Positions")
+    expected = [
+        (57957, 34791, 2, 115059, 69035.4, 10000, "4000000000000000", "40FC173000000000", "40F0DAB666666666", "40C3880000000000", 4587),
+        (57973, 55188, 1, 1716, 858, 500, "3FF0000000000000", "409AD00000000000", "408AD00000000000", "407F400000000000", 4255),
+    ]
+    position_keys = ("Id", "CatalogId", "Quantity", "SalePrice", "PurchasePrice", "WorkCost", "QtySqlIeeeHex", "SaleSqlIeeeHex", "PlanSqlIeeeHex", "WorkCostSqlIeeeHex", "RetainedProcurementId")
+    need(type(positions) is list and len(positions) == 2, "TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
+    for actual, witness in zip(positions, expected):
+        need(type(actual) is dict and tuple(actual.get(key) for key in position_keys) == witness and
+             actual.get("SystemId") == 32560 and all(key in actual and actual[key] is None for key in ("WorkPrice", "WorkSell", "RetainedCostFact")) and
+             actual.get("FormulaEmptyObject") is True, "TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
+    official = _json_evidence(root / refs["officialStatus"]["file"])
+    need(official.get("Status") == "INSTALLED_NOT_FUNCTIONALLY_ACCEPTED" and official.get("Server") == identity["machine"] and
+         official.get("Database") == identity["database"] and guid(official.get("DatabaseGuid"), "DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
+         official.get("Deployment") == identity["deploymentId"] and guid(official.get("Epoch"), "EPOCH_REQUIRED") == identity["epoch"] and
+         official.get("OriginalValuesVerifiedBeforeCommit") is True and official.get("ContractVersion") == 1,
+         "TWIN_OFFICIAL_STATUS_MISMATCH")
+    restored = _json_evidence(root / refs["restore"]["file"])
+    need(restored.get("Database") == identity["database"] and guid(restored.get("DatabaseGuid"), "DATABASE_GUID_REQUIRED") == identity["databaseGuid"] and
+         sha(restored.get("BackupSha256"), SHA256, "BACKUP_SHA_REQUIRED") == TWIN_BACKUP_SHA and restored.get("RestoreExit") == 0 and
+         restored.get("UseReplace") is False, "TWIN_RESTORE_METADATA_MISMATCH")
+    native_log = root / refs["nativeJ0"]["file"]
+    entry = _read_metadata(native_log, MAX_EVIDENCE, "EVIDENCE_FILE_MISSING").decode("utf-8-sig").splitlines()
+    need("FORGE_NATURAL_TWIN_INSTALLED_J0_PASS|1248|2|39|0|1|1" in entry, "TWIN_NATIVE_J0_PROOF_REQUIRED")
+    stamp = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    need(stamp == native["observedAtUtc"], "TWIN_NATIVE_TIMESTAMP_MISMATCH")
+
+
+def _reviewed_build_log(repo: Path, file: Path) -> None:
+    # Existing compact-output parser already recognizes complete terminal build
+    # summaries without guessing/echoing raw data. Never choose a build command.
+    script = Path(__file__).resolve().parents[1] / "output" / "compact_output.py"
+    try:
+        result = subprocess.run([sys.executable, "-B", str(script), "summary", "--kind", "build", "--log", str(file),
+                                 "--root", str(repo), "--exit-code", "0", "--json"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False, shell=False)
+        data = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Blocked("BUILD_LOG_NOT_VERIFIED") from None
+    need(result.returncode == 0 and type(data) is dict and data.get("status") == "PASS" and
+         data.get("exit_code") == 0 and data.get("build_errors") == 0, "BUILD_LOG_NOT_VERIFIED")
+
+
+def _artifacts(root: Path, evidence: Any, case: str) -> dict:
+    keys = {"approvedTarget", "restore", "nativeJ0", "officialStatus", "build"}
+    if case == TWIN_CASE:
+        keys.add("naturalBinding")
+    records = fields(evidence, keys, "EVIDENCE_REQUIRED")
     seen: set[str] = set()
     for kind, raw in records.items():
         ref = fields(raw, {"file", "sha256"}, "EVIDENCE_REQUIRED")
         name = ref["file"]
-        need(isinstance(name, str) and SAFE_FILE.fullmatch(name) is not None and ".." not in name, "EVIDENCE_PATH_UNSAFE")
+        # Only the official installer status has this single reviewed nested path.
+        allowed_status = case == TWIN_CASE and kind == "officialStatus" and name == "runtime-evidence/installation-status.json"
+        need(isinstance(name, str) and (allowed_status or SAFE_FILE.fullmatch(name) is not None) and ".." not in name, "EVIDENCE_PATH_UNSAFE")
         need(name.lower() not in seen and name != MANIFEST and not name.lower().endswith("attempt.json"), "EVIDENCE_FILE_REUSE")
         if kind == "approvedTarget":
             need(name == "approved-target.json", "APPROVED_TARGET_REQUIRED")
         seen.add(name.lower())
         expected = sha(ref["sha256"], SHA256, "EVIDENCE_SHA_REQUIRED")
+        if case == TWIN_CASE and kind in TWIN_FIXED_EVIDENCE:
+            need((name, expected) == TWIN_FIXED_EVIDENCE[kind], "TWIN_REVIEWED_EVIDENCE_PIN_MISMATCH")
         need(_digest(root / name, MAX_EVIDENCE, "EVIDENCE_FILE_MISSING") == expected, "EVIDENCE_SHA_MISMATCH")
+    return records
 
 
-def _freshness(root: Path, run: Path, identity: dict, native: dict) -> None:
+def _freshness(root: Path, run: Path, identity: dict, native: dict, case: str) -> None:
     need(run.parent == root and RUN_NAME.fullmatch(run.name) is not None and
          uuid.UUID(hex=run.name.removeprefix("forge-run-")).int != 0, "RUN_DIR_OUTSIDE_FIXTURE")
     _no_reparse(run, missing_leaf=True)
@@ -218,12 +353,19 @@ def _freshness(root: Path, run: Path, identity: dict, native: dict) -> None:
     for entry in root.iterdir():
         name = entry.name.lower()
         need(not name.startswith("forge-run-") and not (
-            ("wpf" in name or "lab" in name or name.startswith("run-")) and "attempt" in name
+            ("wpf" in name or "lab" in name or name.startswith("run-") or (case == TWIN_CASE and "twin" in name)) and "attempt" in name
         ) and name not in {"terminal-evidence.json", "wpf-return-confirmed.json"}, "ATTEMPT_ALREADY_EXISTS")
     # Check exact native role barrier directory used by the existing runner;
     # even a known empty directory is conservative evidence of possible use.
-    barrier = Path.home() / "GMC_S01_Dot_20261225" / ("pospairPeerWpf-barriers-" + uuid.UUID(identity["databaseGuid"]).hex)
-    need(not barrier.exists() and not barrier.is_symlink(), "NATIVE_ROLE_BARRIER_EXISTS")
+    prefixes = ["pospairPeerWpf-barriers-"]
+    if case == TWIN_CASE:
+        # Any prior role claim / profile in this exact GUID's natural or legacy
+        # role directory consumes the fixture for this plan; never remove it.
+        prefixes += ["forgeNaturalTwinWpf-barriers-", "twinPeerWpf-barriers-",
+                     "twinTripleWpf-barriers-", "forgeNaturalPairWpf-barriers-"]
+    for prefix in prefixes:
+        barrier = Path.home() / "GMC_S01_Dot_20261225" / (prefix + uuid.UUID(identity["databaseGuid"]).hex)
+        need(not barrier.exists() and not barrier.is_symlink(), "NATIVE_ROLE_BARRIER_EXISTS")
     stamp = native["observedAtUtc"]
     need(isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp) is not None, "FRESH_J0_TIMESTAMP_REQUIRED")
     try:
@@ -235,7 +377,7 @@ def _freshness(root: Path, run: Path, identity: dict, native: dict) -> None:
 
 
 def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> str:
-    need(case == CASE, "UNKNOWN_CASE")
+    need(case in (CASE, TWIN_CASE), "UNKNOWN_CASE")
     repo = _no_reparse(repo)
     manifest = _file(manifest, MAX_METADATA, "MANIFEST_MISSING")
     need(manifest.name == MANIFEST, "METADATA_ONLY_MANIFEST_REQUIRED")
@@ -256,18 +398,31 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     deployment = identity["deploymentId"]
     need(isinstance(deployment, str) and re.fullmatch(r"[0-9a-f]{32}", deployment) is not None and int(deployment, 16) != 0, "DEPLOYMENT_REQUIRED")
     need(db != OLD_DATABASE and identity["databaseGuid"] != OLD_GUID and deployment != OLD_DEPLOYMENT and identity["epoch"] != OLD_EPOCH, "HISTORICAL_FIXTURE_CONSUMED")
-    need(type(identity["documentId"]) is int and identity["documentId"] == 30072 and type(identity["positions"]) is list and all(type(x) is int for x in identity["positions"]) and identity["positions"] == [71128, 71130], "EXACT_SCENARIO_POSITIONS_REQUIRED")
+    document, positions, rows = (20066, [57957, 57973], 1248) if case == TWIN_CASE else (30072, [71128, 71130], 47)
+    if case == TWIN_CASE:
+        need(identity["transport"] == "localhost", "LOCAL_WINDOWS_IDENTITY_REQUIRED")
+    need(type(identity["documentId"]) is int and identity["documentId"] == document and type(identity["positions"]) is list and all(type(x) is int for x in identity["positions"]) and identity["positions"] == positions, "EXACT_SCENARIO_POSITIONS_REQUIRED")
     restore = fields(top["restore"], {"newDatabase", "withReplace", "sourceBackupSha256", "headerOnly", "verifyOnlyWithChecksum"}, "RESTORE_PROOF_REQUIRED")
     need(restore["newDatabase"] is True and restore["withReplace"] is False and restore["headerOnly"] is True and restore["verifyOnlyWithChecksum"] is True, "FRESH_RESTORE_PROOF_REQUIRED")
     sha(restore["sourceBackupSha256"], SHA256, "BACKUP_SHA_REQUIRED")
     native = fields(top["native"], {"verifiedIdentity", "journalCount", "originalEqual", "runtimeReady", "rowCount", "observedAtUtc"}, "NATIVE_J0_PROOF_REQUIRED")
-    need(native["verifiedIdentity"] is True and type(native["journalCount"]) is int and native["journalCount"] == 0 and native["originalEqual"] is True and native["runtimeReady"] is True and type(native["rowCount"]) is int and native["rowCount"] == 47, "NATIVE_J0_PROOF_REQUIRED")
-    _freshness(root, run, identity, native)
-    _artifacts(root, top["evidence"])
-    build = fields(top["build"], {"repoSha", "apphostSha256", "managedSha256", "runnerSha256"}, "BUILD_PROOF_REQUIRED")
+    need(native["verifiedIdentity"] is True and type(native["journalCount"]) is int and native["journalCount"] == 0 and native["originalEqual"] is True and native["runtimeReady"] is True and type(native["rowCount"]) is int and native["rowCount"] == rows, "NATIVE_J0_PROOF_REQUIRED")
+    _freshness(root, run, identity, native, case)
+    keys = {"repoSha", "apphostSha256", "managedSha256", "runnerSha256"}
+    if case == TWIN_CASE:
+        keys.update({"twinRunnerSha256", "exitCode"})
+    build = fields(top["build"], keys, "BUILD_PROOF_REQUIRED")
+    refs = _artifacts(root, top["evidence"], case)
     commit = sha(build["repoSha"], SHA1, "BUILD_SOURCE_SHA_REQUIRED")
     _repo_pin(repo, commit)
-    _source_pin(repo, identity, sha(build["runnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"))
+    main_hash = sha(build["runnerSha256"], SHA256, "RUNNER_SHA_REQUIRED")
+    if case == TWIN_CASE:
+        _twin_binding(root, top, refs)
+        _twin_source_pin(repo, root, identity, main_hash, sha(build["twinRunnerSha256"], SHA256, "RUNNER_SHA_REQUIRED"), refs["approvedTarget"]["sha256"].lower())
+        need(type(build["exitCode"]) is int and build["exitCode"] == 0, "BUILD_LOG_NOT_VERIFIED")
+        _reviewed_build_log(repo, root / refs["build"]["file"])
+    else:
+        _source_pin(repo, identity, main_hash)
     need(exe == repo / EXECUTABLE, "EXECUTABLE_PATH_NOT_ALLOWLISTED")
     need(_digest(exe, MAX_BINARY, "APPHOST_MISSING") == sha(build["apphostSha256"], SHA256, "APPHOST_SHA_REQUIRED"), "APPHOST_SHA_MISMATCH")
     need(_digest(exe.with_suffix(".dll"), MAX_BINARY, "MANAGED_ASSEMBLY_MISSING") == sha(build["managedSha256"], SHA256, "MANAGED_SHA_REQUIRED"), "MANAGED_ASSEMBLY_SHA_MISMATCH")
@@ -285,17 +440,22 @@ def plan(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str)
         return {**out, "reason": str(error)}
     except (OSError, ValueError, UnicodeError, TypeError, RecursionError):
         return {**out, "reason": "INVALID_OR_UNREADABLE_METADATA"}
-    return {**out, "status": "READY_FOR_REVIEW", "case": CASE, "mode": MODE, "repoSha": source,
-            "roles": [{"role": "a", "process": "independent-WPF", "log": "role-a.log"},
-                      {"role": "b", "process": "independent-WPF", "log": "role-b.log"}],
-            "rowCount": 47, "perfAcceptance": False,
+    if case == TWIN_CASE:
+        out["selector"] = TWIN_SELECTOR
+        out["nativeTerminalMarker"] = "FORGE_NATURAL_TWIN_PAIR"
+    return {**out, "status": "READY_FOR_REVIEW", "case": case, "mode": MODE, "repoSha": source,
+            "roles": [{"role": role, "process": "independent-WPF", "log": f"role-{role}.log",
+                       **({"claim": f"{role}-claimed", "profile": f"profile-{role}"} if case == TWIN_CASE else {})}
+                      for role in ("a", "b")],
+            "rowCount": 1248 if case == TWIN_CASE else 47, "perfAcceptance": False,
             "evidence": "HASHES_MATCH_METADATA_ONLY",
             "mustReview": ["approved-target identity and native J0 via existing SqlRuntimeInstallTarget.RequireIdentity",
                            "review existing restore, checksum, official runtime status and build provenance",
                            "new run-attempt marker atomically before either role; no reset or replay",
                            "existing isolated WPF launcher, fixed mode and explicit allowlisted process environment",
                            "both exit 0 plus distinct PASS WPF_PEER local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4",
-                           "independent terminal J4 exactly two receipts per session, native pair restored"],
+                           "independent terminal J4 exactly two receipts per session, native pair restored"] +
+                          (["both FORGE_NATURAL_TWIN_PAIR terminal markers and independent original39/meta/retained procurement native postflight"] if case == TWIN_CASE else []),
             "onUnknown": "HOLD_FIXTURE_AND_LOGS_NO_RETRY_OR_CLEANUP"}
 
 

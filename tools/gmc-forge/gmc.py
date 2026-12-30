@@ -18,6 +18,8 @@
   gmc check-main --repo ROOT [--verified-base SHA] [--no-ci]
   gmc mutation FORGE-EXIT-01 --repo ROOT --sha FULL_CURRENT_SHA
   gmc dispatch-plan --repo ROOT [--index CACHE] [--verify-cache]  < scope.json
+  gmc index status|ensure --repo ROOT [--cache-home PATH] [--candidate-index PATH] [--mcp-snippet]
+  gmc index ensure --repo ROOT --cache-home PATH --reuse-core ABS_PRIOR_INDEX
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
 
 Run as: python -B tools/gmc-forge/gmc.py ...
@@ -33,6 +35,7 @@ The affected command returns bounded candidates from an explicit local base; no 
 The check-main command reads existing remote main/CI evidence; it never dispatches, pushes or releases.
 The mutation command runs only the explicitly reviewed tooling oracle on a disposable copy.
 The dispatch-plan command reads explicit scope JSON from stdin and proposes assignments only.
+The index command requires an explicit status (read-only) or ensure (local cache build) action.
 The lab command validates explicit fixture metadata for review only; it never runs WPF or SQL.
 """
 from __future__ import annotations
@@ -53,6 +56,7 @@ AFFECTED_CLI = FORGE / "affected" / "affected.py"
 CHECK_MAIN_CLI = FORGE / "check_main" / "check_main.py"
 MUTATION_CLI = FORGE / "mutation" / "run_mutation.py"
 DISPATCH_CLI = FORGE / "dispatch" / "plan.py"
+INDEX_MANAGER_CLI = FORGE / "index_manager" / "manager.py"
 LAB_CLI = FORGE / "lab" / "lab_plan.py"
 PERF_TRACE_CLI = FORGE / "perf" / "trace_report.py"
 DOC_AUDIT_CLI = FORGE / "doc_audit" / "audit.py"
@@ -188,6 +192,14 @@ def _parser() -> argparse.ArgumentParser:
     dispatch = sub.add_parser("dispatch-plan", help="read scope JSON from stdin; propose assignments only", allow_abbrev=False)
     _semantic_options(dispatch)
 
+    index_manager = sub.add_parser("index", help="explicit local cache status or ensure", allow_abbrev=False)
+    index_manager.add_argument("action", choices=["status", "ensure"])
+    index_manager.add_argument("--repo", required=True)
+    index_manager.add_argument("--cache-home")
+    index_manager.add_argument("--candidate-index")
+    index_manager.add_argument("--reuse-core", help="explicit prior index for ensure only; manager verifies proof")
+    index_manager.add_argument("--mcp-snippet", action="store_true")
+
     lab = sub.add_parser("lab", help="read-only metadata review; no execution", allow_abbrev=False)
     lab.add_argument("--plan", action="store_true", required=True, help="explicit plan-only mode")
     lab.add_argument("--repo", required=True)
@@ -304,6 +316,27 @@ def _dispatch_plan(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> 
     return _launch(DISPATCH_CLI, cli)
 
 
+def _index_manager(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if opt.outer_index is not None or opt.outer_verify_cache:
+        parser.error("index status/ensure uses its own explicit reviewed cache options")
+    if opt.outer_repo is not None and opt.outer_repo != opt.repo:
+        parser.error("conflicting --repo options")
+    # The manager independently validates local paths and the trusted installed
+    # engine. There is no default action, arbitrary engine or config mutation.
+    if opt.reuse_core is not None and (opt.action != "ensure" or opt.candidate_index is not None):
+        parser.error("--reuse-core requires ensure without --candidate-index")
+    cli = [opt.action, "--repo", opt.repo]
+    if opt.cache_home is not None:
+        cli += ["--cache-home", opt.cache_home]
+    if opt.candidate_index is not None:
+        cli += ["--candidate-index", opt.candidate_index]
+    if opt.reuse_core is not None:
+        cli += ["--reuse-core", opt.reuse_core]
+    if opt.mcp_snippet:
+        cli.append("--mcp-snippet")
+    return _launch(INDEX_MANAGER_CLI, cli)
+
+
 def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if opt.outer_index is not None or opt.outer_verify_cache:
         parser.error("lab --plan does not use a semantic index")
@@ -333,6 +366,8 @@ def main(args: Sequence[str] | None = None) -> int:
         return _mutation(opt, parser)
     if opt.command == "dispatch-plan":
         return _dispatch_plan(opt, parser)
+    if opt.command == "index":
+        return _index_manager(opt, parser)
     if opt.command == "lab":
         return _lab(opt, parser)
     return _semantic(opt, parser)

@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -211,6 +212,173 @@ class LabPlanTests(unittest.TestCase):
         with self.runner.open("a", encoding="utf-8") as stream:
             stream.write("// edited after build\n")
         self.blocked("TRACKED_SOURCE_DIRTY")
+
+
+class NaturalTwinPlanTests(unittest.TestCase):
+    git = LabPlanTests.git
+    when = LabPlanTests.when
+
+    def setUp(self):
+        # Every positive fixture is synthetic. Production's immutable reviewed
+        # evidence pin is replaced *only* inside this test process.
+        LabPlanTests.setUp(self)
+        self.data["case"] = lab.TWIN_CASE
+        self.data["identity"].update(documentId=20066, positions=[57957, 57973])
+        self.data["restore"]["sourceBackupSha256"] = lab.TWIN_BACKUP_SHA
+        self.data["native"]["rowCount"] = 1248
+        paths = {"approvedTarget": "approved-target.json", "restore": "restore-proof.json",
+                 "nativeJ0": "native-twin-installed-j0-proof-v2.log",
+                 "officialStatus": "runtime-evidence/installation-status.json",
+                 "naturalBinding": "natural-twin-j0-binding.json", "build": "build.log"}
+        evidence = {}
+        identity = self.data["identity"]
+        restore = self.fixture / paths["restore"]
+        restore.write_text(json.dumps({"Database": self.db, "DatabaseGuid": self.guid,
+                         "BackupSha256": lab.TWIN_BACKUP_SHA, "RestoreExit": 0, "UseReplace": False}), encoding="utf-8")
+        official = self.fixture / paths["officialStatus"]
+        official.parent.mkdir()
+        official.write_text(json.dumps({"Status": "INSTALLED_NOT_FUNCTIONALLY_ACCEPTED", "Server": identity["machine"],
+                            "Database": self.db, "DatabaseGuid": self.guid, "Deployment": self.deployment, "Epoch": self.epoch,
+                            "OriginalValuesVerifiedBeforeCommit": True, "ContractVersion": 1}), encoding="utf-8")
+        native_log = self.fixture / paths["nativeJ0"]
+        native_log.write_text("FORGE_NATURAL_TWIN_INSTALLED_J0_PASS|1248|2|39|0|1|1\n", encoding="utf-8")
+        self.data["native"]["observedAtUtc"] = datetime.fromtimestamp(native_log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.sql = self.fixture / "native-twin-installed-j0-proof-v2.sql"
+        self.sql.write_text("synthetic proof text only; not executed", encoding="utf-8")
+        self.build_log = self.fixture / paths["build"]
+        self.build_log.write_text("Build succeeded.\n    0 Warning(s)\n    0 Error(s)\nTime Elapsed 00:00:01.00\n", encoding="utf-8")
+        positions = [
+            {"Id":57957,"SystemId":32560,"CatalogId":34791,"Quantity":2,"SalePrice":115059,"PurchasePrice":69035.4,"WorkCost":10000,
+             "QtySqlIeeeHex":"4000000000000000","SaleSqlIeeeHex":"40FC173000000000","PlanSqlIeeeHex":"40F0DAB666666666","WorkCostSqlIeeeHex":"40C3880000000000",
+             "WorkPrice":None,"WorkSell":None,"RetainedCostFact":None,"RetainedProcurementId":4587,"FormulaEmptyObject":True},
+            {"Id":57973,"SystemId":32560,"CatalogId":55188,"Quantity":1,"SalePrice":1716,"PurchasePrice":858,"WorkCost":500,
+             "QtySqlIeeeHex":"3FF0000000000000","SaleSqlIeeeHex":"409AD00000000000","PlanSqlIeeeHex":"408AD00000000000","WorkCostSqlIeeeHex":"407F400000000000",
+             "WorkPrice":None,"WorkSell":None,"RetainedCostFact":None,"RetainedProcurementId":4255,"FormulaEmptyObject":True},
+        ]
+        self.binding_data = {"Status":"INSTALLED_TWIN_NATIVE_J0_REVIEWED_NOT_FUNCTIONALLY_ACCEPTED", "Case":lab.TWIN_CASE,
+            "Identity":identity,"Native":self.data["native"],"RuntimeStartupVerified":False,"WpfAttempt":False,"Accepted":False,"ExecutionAllowed":False,
+            "AuthoredFreshSqlExactMatch":True,"NativeStructuralAbsenceGuardsPassed":True,"CanonicalOriginalTables":39,"RawMetaRevUnchanged":True,"OriginalAuditCount":27657,"OriginalAuditMax":117193,
+            "SourceBackupSha256":lab.TWIN_BACKUP_SHA,"ApprovedTargetSha256":digest(self.fixture / paths["approvedTarget"]),
+            "OfficialStatusSha256":digest(official),"IndependentProofLog":paths["nativeJ0"],"IndependentProofLogSha256":digest(native_log),
+            "IndependentProofFile":self.sql.name,"IndependentProofSha256":digest(self.sql),"Positions":positions,
+            "Owner":{"ObjectId":10016,"CompanyId":2,"SmrMode":"sum","StageRest":0,"Locked":0,"Form":"","AnnexBytes":0,"StageOf":None,"BaseContractId":None,"AgreementId":None,"ObjectArchived":0,"OwnerActs":0}}
+        self.binding_file = self.fixture / paths["naturalBinding"]
+        self.binding_file.write_text(json.dumps(self.binding_data), encoding="utf-8")
+        for kind, filename in paths.items():
+            evidence[kind] = {"file":filename, "sha256":digest(self.fixture / filename)}
+        self.fixed = {k:(v["file"], v["sha256"]) for k,v in evidence.items() if k != "build"}
+        for patch in (mock.patch.object(lab, "TWIN_FIXED_EVIDENCE", self.fixed), mock.patch.object(lab,"TWIN_PROOF", (self.sql.name,digest(self.sql)))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.data["evidence"] = evidence
+        self.twin_runner = self.repo / lab.TWIN_RUNNER
+        self.twin_runner.write_text(
+            f'internal const string NaturalDb="{self.db}";\n'
+            f'internal static readonly Guid NaturalGuid=Guid.Parse("{self.guid.upper()}");\n'
+            f'internal const string NaturalDeployment="{self.deployment}";\n'
+            f'internal static readonly Guid NaturalEpoch=Guid.Parse("{self.epoch}");\n'
+            f'internal const string NaturalManifest=@"{self.fixture / paths["approvedTarget"]}";\n'
+            f'internal const string NaturalManifestSha="{evidence["approvedTarget"]["sha256"].upper()}";\n'
+            'internal const long A=57957,B=57973;\ninternal const int Document=20066;\ninternal const string Positions="57957,57973";\n'
+            'using var stream=File.OpenRead(NaturalManifest);\nif(Convert.ToHexString(SHA256.HashData(stream))!=NaturalManifestSha)\n', encoding="utf-8")
+        with self.runner.open("a", encoding="utf-8") as source:
+            source.write(f'bool naturalTwin=Environment.GetEnvironmentVariable("{lab.TWIN_SELECTOR}")=="1";\n'
+                         'if(naturalTwin)RuntimeTwinTwoWpfClientsChecks.RequireNaturalManifest();\n'
+                         'Need(!naturalTwin||!twinPair&&!three&&!stale&&!company&&!grouped&&!sameRoot&&!linked,\n'
+                         'var profile=Path.Combine(barriers,"profile-"+role);\n'
+                         '"GMC_S01_Dot_20261225",(naturalTwin?"forgeNaturalTwinWpf-barriers-":Other)\n'
+                         'using(var claim=new StreamWriter(new FileStream(Marker(role!,"claimed"),FileMode.CreateNew,FileAccess.Write,FileShare.None)))\n')
+            for field in ("Db", "Guid", "Deployment", "Epoch"):
+                source.write(f'var expected{field}=naturalTwin?RuntimeTwinTwoWpfClientsChecks.Natural{field}:Other;\n')
+        self.repin_build()
+
+    def repin_build(self):
+        self.git("add", "--", lab.RUNNER.as_posix(), lab.TWIN_RUNNER.as_posix())
+        self.git("-c", "user.name=Forge Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "-qm", "synthetic Twin pin only")
+        self.data["build"].update(repoSha=self.git("rev-parse", "HEAD").strip(), runnerSha256=digest(self.runner), twinRunnerSha256=digest(self.twin_runner), exitCode=0)
+
+    def result(self, *, case=lab.TWIN_CASE, run=None):
+        self.manifest.write_text(json.dumps(self.data), encoding="utf-8")
+        return lab.plan(self.repo, self.manifest, run or self.run_dir, self.exe, case)
+
+    def blocked(self, code, **kwargs):
+        result = self.result(**kwargs)
+        self.assertEqual("BLOCKED", result["status"], result)
+        self.assertEqual(code, result["reason"], result)
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["accepted"])
+        self.assertFalse(self.run_dir.exists())
+        self.assertNotIn("FAKE_SECRET", json.dumps(result))
+
+    def test_twin_exact_review_only(self):
+        result = self.result()
+        self.assertEqual("READY_FOR_REVIEW", result["status"], result)
+        self.assertEqual(lab.TWIN_SELECTOR, result["selector"])
+        self.assertEqual(1248, result["rowCount"])
+        self.assertEqual(["a-claimed", "b-claimed"], [r["claim"] for r in result["roles"]])
+        self.assertEqual(["profile-a", "profile-b"], [r["profile"] for r in result["roles"]])
+        self.assertFalse(result["accepted"])
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["nativeFreshnessLiveVerified"])
+        self.assertEqual(0, result["wpfProcessesStarted"])
+        self.assertNotIn("FAKE_SECRET", json.dumps(result))
+        self.assertFalse(self.run_dir.exists())
+
+    def test_wrong_document(self):
+        self.data["identity"]["documentId"] = 30072
+        self.blocked("EXACT_SCENARIO_POSITIONS_REQUIRED")
+
+    def test_wrong_mode(self):
+        self.blocked("MANIFEST_CASE_MISMATCH", case=lab.CASE)
+
+    def test_build_proof_absent(self):
+        self.data["build"] = None
+        self.blocked("BUILD_PROOF_REQUIRED")
+
+    def test_build_log_failed_even_when_metadata_exit_zero(self):
+        self.build_log.write_text("Build FAILED.\n    0 Warning(s)\n    1 Error(s)\n", encoding="utf-8")
+        self.data["evidence"]["build"]["sha256"] = digest(self.build_log)
+        self.blocked("BUILD_LOG_NOT_VERIFIED")
+
+    def test_stale_claim_and_profile(self):
+        barrier = self.home / "GMC_S01_Dot_20261225" / ("forgeNaturalTwinWpf-barriers-" + uuid.UUID(self.guid).hex)
+        (barrier / "profile-a").mkdir(parents=True)
+        (barrier / "a-claimed").write_text("synthetic consumed", encoding="utf-8")
+        self.blocked("NATIVE_ROLE_BARRIER_EXISTS")
+
+    def test_wrong_source_guid_even_after_clean_synthetic_commit(self):
+        self.twin_runner.write_text(self.twin_runner.read_text(encoding="utf-8").replace(self.guid.upper(), str(uuid.uuid4())), encoding="utf-8")
+        self.repin_build()
+        self.blocked("FRESH_REVIEWED_TWIN_SOURCE_PIN_REQUIRED")
+
+    def test_wrong_selector_even_after_clean_synthetic_commit(self):
+        self.runner.write_text(self.runner.read_text(encoding="utf-8").replace(lab.TWIN_SELECTOR,"GMC_FINANCIAL_ROOT_CONCURRENT_WPF_TWIN"), encoding="utf-8")
+        self.repin_build()
+        self.blocked("FRESH_REVIEWED_TWIN_SOURCE_PIN_REQUIRED")
+
+    def test_cross_fixture_path_even_with_exact_copied_evidence(self):
+        self.manifest.write_text(json.dumps(self.data), encoding="utf-8")
+        other = self.root / "other-fixture"
+        shutil.copytree(self.fixture, other)
+        result = lab.plan(self.repo, other/lab.MANIFEST, other/self.run_dir.name, self.exe, lab.TWIN_CASE)
+        self.assertEqual("FRESH_REVIEWED_TWIN_SOURCE_PIN_REQUIRED", result["reason"], result)
+        self.assertFalse(result["executionAllowed"])
+
+    def test_wrong_retained_procurement_even_if_test_binding_hash_reapproved(self):
+        self.binding_data["Positions"][0]["RetainedProcurementId"] = 9999
+        self.binding_file.write_text(json.dumps(self.binding_data), encoding="utf-8")
+        new_hash = digest(self.binding_file)
+        self.fixed["naturalBinding"] = (self.binding_file.name, new_hash)
+        self.data["evidence"]["naturalBinding"]["sha256"] = new_hash
+        self.blocked("TWIN_EXACT_RETAINED_ROOTS_REQUIRED")
+
+    def test_wrong_nested_evidence(self):
+        self.data["evidence"]["officialStatus"]["file"] = "runtime-evidence/other.json"
+        self.blocked("EVIDENCE_PATH_UNSAFE")
+
+    def test_stale_native_j0(self):
+        self.data["native"]["observedAtUtc"] = self.when(16)
+        self.blocked("J0_PROOF_STALE")
 
 
 if __name__ == "__main__":

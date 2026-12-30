@@ -215,6 +215,37 @@ class TranslationTests(unittest.TestCase):
             run.assert_called_once_with([sys.executable, "-B", str(gmc.DISPATCH_CLI), "--repo", "R"],
                                         shell=False, check=False)
 
+    def test_index_manager_explicit_action_and_reviewed_args_only(self):
+        opts = ["--repo", "R path", "--cache-home", "C path", "--candidate-index", "I path", "--mcp-snippet"]
+        for action in ("status", "ensure"):
+            self.assert_launch(["index", action, *opts], gmc.INDEX_MANAGER_CLI, [action, *opts])
+        self.assert_launch(["index", "status", "--repo", "R"],
+                           gmc.INDEX_MANAGER_CLI, ["status", "--repo", "R"])
+        for argv in (["index", *opts], ["index", "status"], ["index", "build", *opts],
+                     ["index", "status", *opts, "--engine", "untrusted.dll"],
+                     ["index", "status", *opts, "--trust"], ["index", "status", *opts, "--save-config"],
+                     ["index", "status", *opts, "--cache-h", "other"],
+                     ["index", "ensure", *opts, "--", "python"],
+                     ["--repo", "other", "index", "status", *opts],
+                     ["--index", "I", "index", "status", *opts],
+                     ["--verify-cache", "index", "status", *opts]):
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
+    def test_index_reuse_core_explicit_ensure_only(self):
+        opts = ["--repo", "R path", "--cache-home", "C path", "--reuse-core", "C:/cache/prior/index.json"]
+        self.assert_launch(["index", "ensure", *opts], gmc.INDEX_MANAGER_CLI, ["ensure", *opts])
+        for argv in (["index", "status", *opts], ["index", "ensure", *opts, "--candidate-index", "I path"],
+                     ["index", "ensure", "--repo", "R", "--reuse-core"]):
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
     def test_lab_requires_explicit_plan_and_only_allows_review_options(self):
         opts = ["--repo", "R path", "--case", "ordinary-two-wpf",
                 "--fixture", "F path", "--run-dir", "D path", "--exe", "E path"]
@@ -360,6 +391,14 @@ class EntryPointTests(unittest.TestCase):
         result = json.loads(proc.stdout)
         self.assertEqual(result["status"], "UNKNOWN")
         self.assertFalse(result["testsRun"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_real_index_status_missing_workspace_refuses_without_creation(self):
+        proc = self.cli("index", "status", "--repo", self.root / "missing-checkout",
+                        "--cache-home", self.root / "missing-cache")
+        self.assertEqual(proc.returncode, 2)
+        result = json.loads(proc.stdout)
+        self.assertNotIn(result["status"], ("READY", "NEEDS_BUILD"))
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_real_lab_plan_refuses_missing_fixture_without_creation(self):
