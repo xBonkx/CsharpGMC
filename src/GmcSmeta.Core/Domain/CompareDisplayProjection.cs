@@ -27,8 +27,9 @@ public static class CompareDisplayProjection
     {
         token.ThrowIfCancellationRequested();
         var all = new List<ComparePreviewRow>(result.Rows.Count);
-        var changed = new List<ComparePreviewRow>(Math.Min(result.Rows.Count,
-            result.Added + result.Removed + result.ChangedCount));
+        // Until an unchanged row is encountered, both filters show exactly
+        // the same sequence. Materialize a second list only if they diverge.
+        List<ComparePreviewRow>? changed = null;
         foreach (var r in result.Rows)
         {
             token.ThrowIfCancellationRequested();
@@ -50,18 +51,28 @@ public static class CompareDisplayProjection
                     _ => "White",
                 },
             };
+            if (r.Kind == "same")
+            {
+                if (changed is null)
+                {
+                    changed = new List<ComparePreviewRow>(Math.Min(result.Rows.Count,
+                        result.Added + result.Removed + result.ChangedCount));
+                    changed.AddRange(all); // all prior rows are non-"same"
+                }
+            }
+            else changed?.Add(row);
             all.Add(row);
-            if (r.Kind != "same") changed.Add(row);
         }
         var empty = new ComparePreviewRow
         {
             Name = "Отличий нет — документы совпадают по строкам, количествам и ценам.",
         };
         if (all.Count == 0) all.Add(empty);
-        if (changed.Count == 0) changed.Add(empty);
+        if (changed is { Count: 0 }) changed.Add(empty);
         var d = result.TotalB - result.TotalA;
         token.ThrowIfCancellationRequested();
-        return new CompareDisplaySnapshot(all.AsReadOnly(), changed.AsReadOnly(),
+        var allRows = all.AsReadOnly();
+        return new CompareDisplaySnapshot(allRows, changed?.AsReadOnly() ?? allRows,
             Money.Format(result.MatB) + Delta(result.MatB - result.MatA),
             Money.Format(result.SmrB) + Delta(result.SmrB - result.SmrA),
             Money.Format(result.TotalB) + Delta(d),

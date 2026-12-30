@@ -297,7 +297,8 @@ public partial class CompareDialog : Window
         if (!Current()) return;
         TileCountValue.Text = display.Count;
         if (!Current()) return;
-        CompareGrid.ItemsSource = ShowSameCheck.IsChecked == true ? display.AllRows : display.ChangedRows;
+        var rows = ShowSameCheck.IsChecked == true ? display.AllRows : display.ChangedRows;
+        if (!ReferenceEquals(CompareGrid.ItemsSource, rows)) CompareGrid.ItemsSource = rows;
         if (!Current()) return;
         InfoText.Text = display.Info;
         _ = Current();

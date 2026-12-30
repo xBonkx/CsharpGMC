@@ -94,6 +94,12 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("CompareDisplayProjection.Build(result, token)", source);
         Assert.Contains("_display = null;", source);
         Assert.Contains("display.AllRows : display.ChangedRows", source);
+        var showResult = source[source.IndexOf("private void ShowResult()", StringComparison.Ordinal)..
+            source.IndexOf("private async void Export_Click", StringComparison.Ordinal)];
+        var chooseRows = showResult.IndexOf("var rows = ShowSameCheck.IsChecked == true ? display.AllRows : display.ChangedRows;", StringComparison.Ordinal);
+        var rebind = showResult.IndexOf("if (!ReferenceEquals(CompareGrid.ItemsSource, rows)) CompareGrid.ItemsSource = rows;", StringComparison.Ordinal);
+        var postBind = showResult.IndexOf("if (!Current()) return;", rebind, StringComparison.Ordinal);
+        Assert.True(chooseRows >= 0 && rebind > chooseRows && postBind > rebind);
         Assert.DoesNotContain("new ObservableCollection<ComparePreviewRow>", source);
     }
 
