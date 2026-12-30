@@ -263,6 +263,26 @@ public partial class EstimateView
 
     private CellReadback? CollectCellReadbackCore(ConfirmedReadbackFailure? retained)
     {
+        if(StartupTrace.Enabled&&_deferredLinkedNavigation is {Mode:"estimate"}&&
+            _scopedCellBurst is {DeferredFinancial:not null,Accepted:[var diagnostic]} diagnosticBurst)
+        {
+            // Fixed flags only; no values, no new authority or different read.
+            long flags=0;
+            if(_scopedCells is not null)flags|=1;
+            if(_scopedCursor is {} readCursor&&ReferenceEquals(diagnosticBurst.Cursor,readCursor)&&
+                ReferenceEquals(_scopedIdentityCursor,readCursor))flags|=2;
+            if(OwnCellReceipt(diagnosticBurst,diagnostic))flags|=4;
+            if(diagnostic.ConfirmedReceipt is {} own&&diagnostic.Command.Adapter is SqlEstimateIdentityCommand writer&&
+                _scopedEstimateIdentity is {} identity&&writer.OwnLiteralCompanyQuantity(own,_scopedSession,identity)?.Target.Id==diagnostic.Id)flags|=8;
+            if(diagnosticBurst.CompanyRows?.SetEquals([diagnostic.Id])==true&&_scopedCellReadbacks.Count==1)flags|=16;
+            if(_publishedEstimateRevision.Length>0&&_publishedEstimateRevision==_serverRevision)flags|=32;
+            if(!_serverConflict&&_saveError is null&&_scopedUnresolved is null)flags|=64;
+            if(!HasCellRecovery)flags|=128;
+            if(!diagnosticBurst.Running&&ReferenceEquals(diagnosticBurst.Document,_estimate)&&
+                diagnosticBurst.Nonce==_scopedReadNonce&&diagnosticBurst.Connection==_sqlConnectionString&&
+                _scopedConfirmedReadback is null&&_scopedCellReadbackEpoch==_scopedCursor?.ProtocolEpoch)flags|=256;
+            StartupTrace.Sample("returned_parent_qty_readback_owner_flags",flags);
+        }
         var refusedPrefix=_scopedCellBurst is {} afterRefusal && CanCollectGroupPrefixAfterRefusal(afterRefusal);
         if (_inlineStagesOn || (_serverConflict || _saveError is not null) && !refusedPrefix || _scopedUnresolved is not null ||
             (_publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision) &&

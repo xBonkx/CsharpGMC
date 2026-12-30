@@ -35,9 +35,11 @@ public sealed class DeferredLinkedQuantitySourceTests
         Assert.Contains("series.MatchesForwardCommand(writer,identity,prior.Id)",navigation);
         Assert.Contains("ScopedQueueIntentCurrent(prior.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch)",navigation);
         Assert.Contains("e.PriceToken is {} token&&e.Row.OwnsPendingNumericEdit(e.Field,token)",navigation);
+        Assert.Contains("returned_parent_qty_lease_refused_",qty);
+        Assert.Contains("returned_parent_qty_anchor_ticket_flags",qty);
         Assert.Contains("nav.Origin.Ordered().Select(t=>t.Change)",navigation);
         Assert.Contains("nav.Origin.Ordered().Select(t=>t.Change)",Source("EstimateView.DeferredLinkedSummary.cs"));
-        Assert.Contains("borrowedNavigation is null?_deferredLinkedNavigation is not null:",qty);
+        Assert.Contains("borrowedNavigation is null?returnedNavigation is not null&&!DeferredReturnedParentQuantityCurrent(returnedNavigation):",qty);
         Assert.Contains("_deferredFinancialReadback is not null||_deferredFinancialDrain is not null)return Refuse(\"navigation_or_drain\");",qty);
     }
 
@@ -50,7 +52,7 @@ public sealed class DeferredLinkedQuantitySourceTests
             "!DeferredBorrowedQuantityNavigationCurrent(borrowedNavigation,borrowedMode)",
             "(borrowedNavigation is null)!=(borrowedMode is null)",
             "borrowedNavigation is not null&&!ReferenceEquals(borrowedNavigation.Origin,origin)",
-            "borrowedNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin)",
+            "borrowedNavigation is null&&returnedNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin)",
             "linkedCost:borrowedNavigation is not null", "(borrowedNavigation is null)!=(borrowedPaint is null)",
             "row.BeginNumericPreview(\"qty\",EstimateVisualPolicy.Quantity(value),value,capturePriceEdit:edit=>tail.PriceToken=edit)",
             "!row.OwnsPendingNumericEdit(\"qty\",token)", "borrowedPaint?.Invoke(change)!=true", "RejectDeferredFinancial(tail,ex.Message)"})
@@ -115,6 +117,37 @@ public sealed class DeferredLinkedQuantitySourceTests
         Assert.Contains("PaintDeferredMaterials(nav,next,aggregate)",nav);
         Assert.DoesNotContain("new ContractCellSaveQueue",nav);
         Assert.DoesNotContain("ExecutePrepared",nav);
+    }
+
+    [Fact]
+    public void ReturnedParentQuantityRequiresTheOnceObservedCurrentVisitAndExactExistingPrefix()
+    {
+        var qty=Source("EstimateView.DeferredLinkedQuantity.cs");
+        foreach(var guard in new[]{"Mode:\"estimate\",Active:false,ReturnFromVisit:{} from,Draft:null,SummaryDraft:null",
+            "ReferenceEquals(_deferredLinkedNavigation,nav)||!DeferredLinkedNavigationCurrent(nav.Origin.Burst)",
+            "from!=unchecked(nav.SourceVisit+1)||_scopedEstimateVisit!=unchecked(from+1)",
+            "_financialRootPassiveCover is not null||_financialRootPassive is not null",
+            "nav.Paints.Count!=0||nav.FrozenControls.Count!=0", "EstimateGrid.GetValue(WaitingTextProperty) is not null",
+            "HasCellRecovery||_deferredFinancialReadback is not null||_deferredFinancialDrain is not null",
+            "nav.SourceVisit!=origin.Visit||!DeferredOriginVisitCurrent(origin)",
+            "if(!DeferredLinkedAnchorTicketCurrent(origin,burst))",
+            "prior.PricePreview is null", "anchor.PreviewQtyText!=EstimateVisualPolicy.Quantity(Money.FromDouble(amount))",
+            "e.Visit==nav.SourceVisit||e.Visit==from||e.Visit==_scopedEstimateVisit",
+            "e.Row.OwnsPendingNumericEdit(e.Field,token)",
+            "returnedNavigation is not null&&!ReferenceEquals(returnedNavigation.Origin,origin)",
+            "returnedNavigation is null?_deferredLinkedNavigation is null:DeferredReturnedParentQuantityCurrent(returnedNavigation,tail)",
+            "ReferenceEquals(tail.Items,EstimateGrid.ItemsSource)&&tail.Visit==_scopedEstimateVisit",
+            "returned_parent_qty_reserve_exact"})
+            Assert.Contains(guard,qty);
+        foreach(var guard in new[]{"TryDiscardUntouchedReturnedParentQuantity",
+            "HandedOffInput:null,OtherRoute:false,Committing:false,PreserveUntouched:true,GroupFifo:null",
+            "box.Text!=edit.InitialInput", "ReferenceEquals(edit.Cursor,_scopedCursor)", "edit.Originals is not [var original]",
+            "original.SameOwner(current)", "original.Value.Equals(current.Value)", "original.Formula.Equals(current.Formula)",
+            "ReferenceEquals(head,nav.Origin)", "binding.ParentBinding.UpdateSourceTrigger!=System.Windows.Data.UpdateSourceTrigger.Explicit",
+            "returned_parent_qty_untouched_cancel_exact"})Assert.Contains(guard,qty);
+        Assert.Contains("if(TryDiscardUntouchedReturnedParentQuantity(e,endingBox))return;",Source("EstimateView.Cells.cs"));
+        Assert.DoesNotContain("ExecutePrepared",qty);
+        Assert.DoesNotContain("new ContractCellSaveQueue",qty);
     }
 
     [Fact]

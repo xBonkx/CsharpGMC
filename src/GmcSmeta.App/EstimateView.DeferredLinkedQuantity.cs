@@ -1,3 +1,4 @@
+using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -62,6 +63,97 @@ public partial class EstimateView
             _=>false
         });
 
+    // Only the actual once-observed pre-ACK parent return can lend the
+    // retained opening to a new visible KP quantity editor. Its old visit
+    // identifies the existing literals; the new literal owns today's visit.
+    // The prepared slot may have no token until its own preview callback,
+    // but every other accepted slot must still own its exact parent paint.
+    private bool DeferredReturnedParentQuantityCurrent(DeferredLinkedNavigation nav,DeferredFinancialTail? preparing=null)
+    {
+        bool Refuse(string reason){StartupTrace.Mark("returned_parent_qty_lease_refused_"+reason);return false;}
+        if(nav is not {Mode:"estimate",Active:false,ReturnFromVisit:{} from,Draft:null,SummaryDraft:null}||
+            !ReferenceEquals(_deferredLinkedNavigation,nav)||!DeferredLinkedNavigationCurrent(nav.Origin.Burst))
+            return Refuse("navigation_mode_or_owner");
+        if(from!=unchecked(nav.SourceVisit+1)||_scopedEstimateVisit!=unchecked(from+1))return Refuse("visit_delta");
+        if(_financialRootPassiveCover is not null||_financialRootPassive is not null||
+            nav.Paints.Count!=0||nav.FrozenControls.Count!=0||nav.Summary is {} summary&&summary.Paints.Count!=0)
+            return Refuse("cost_cover_or_paints");
+        if(!EstimateTablePanel.IsVisible||EstimateGrid.IsReadOnly)return Refuse("parent_grid");
+        if(EstimateGrid.GetValue(WaitingTextProperty) is not null)return Refuse("waiting_text");
+        if(HasCellRecovery||_deferredFinancialReadback is not null||_deferredFinancialDrain is not null)
+            return Refuse("recovery_or_drain");
+        if(_scopedCellBurst is not {Running:true,DeferredFinancial:{} origin} burst||!ReferenceEquals(origin,nav.Origin)||
+            !ReferenceEquals(origin.Burst,burst)||nav.SourceVisit!=origin.Visit||!DeferredOriginVisitCurrent(origin)||
+            origin.Session!=_scopedSession||!ReferenceEquals(origin.Items,EstimateGrid.ItemsSource))return Refuse("origin_or_items");
+        if(!DeferredLinkedAnchorTicketCurrent(origin,burst))
+        {
+            if(StartupTrace.Enabled&&burst.Accepted is [var priorInput])
+            {
+                long flags=0;
+                if(!priorInput.Completion.IsCompleted)flags|=1;
+                if(priorInput.ConfirmedReceipt is null)flags|=2;
+                if(priorInput.Command.Adapter is SqlEstimateIdentityCommand {IsLinkedRestCopyQuantity:true} writer&&
+                    ReferenceEquals(priorInput.Command.Intent,writer.Intent)&&_scopedEstimateIdentity is {} anchorIdentity&&
+                    burst.LinkedQuantities?.MatchesForwardCommand(writer,anchorIdentity,priorInput.Id)==true)flags|=4;
+                if(ScopedQueueIntentCurrent(priorInput.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch))flags|=8;
+                StartupTrace.Sample("returned_parent_qty_anchor_ticket_flags",flags);
+            }
+            return Refuse("anchor_ticket");
+        }
+        if(!ScopedCellBurstCurrent(burst))return Refuse("burst_current");
+        if(_scopedConfirmedReadback is not null||_scopedCursor is not {IsPartial:false} cursor||
+            _scopedEstimateFinancial is not {} parent||!ReferenceEquals(parent,origin.Basis)||
+            !ReferenceEquals(cursor,burst.Cursor)||!FinancialBasisCurrent(parent,cursor)||
+            _estimateProjectionPublishing||_estimateReadbackPublicationPending)return Refuse("parent_basis");
+        if(burst.Accepted is not [var prior]||prior.PricePreview is null||
+            prior.Id is <=0 or >int.MaxValue||!RowViewIndex.ByPositionId.TryGetValue((int)prior.Id,out var anchor)||
+            !DeferredWriterRowCurrent(burst,anchor)||
+            prior.Command.Intent.Changes.Where(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,prior.Id,"qty")).ToArray() is not [var qty]||
+            qty.Desired.Value is not double amount||!double.IsFinite(amount)||Math.Abs(amount)>=(double)decimal.MaxValue||
+            anchor.PreviewQtyText!=EstimateVisualPolicy.Quantity(Money.FromDouble(amount)))return Refuse("anchor_paint");
+        foreach(var e in origin.Ordered())
+        {
+            if(ReferenceEquals(e,preparing))continue;
+            if(e.FixedRootOnly||!ReferenceEquals(e.Basis,parent)||!ReferenceEquals(e.Burst,burst)||e.Session!=nav.Session||
+                !ReferenceEquals(e.Items,origin.Items)||!(e.Visit==nav.SourceVisit||e.Visit==from||e.Visit==_scopedEstimateVisit)||
+                !ReferenceEquals(e.Source,e.Row.Source)||!DeferredWriterRowCurrent(burst,e.Row))return Refuse("prefix_owner");
+            if(e.Preview is null||e.PriceToken is not {} token||!e.Row.OwnsPendingNumericEdit(e.Field,token))return Refuse("prefix_token");
+        }
+        return true;
+    }
+
+    // The returned root can open a real editor without creating a write.
+    // Escape of that untouched native editor is a local discard, not reason
+    // to invalidate the whole retained parent revision or its sparse reader.
+    // Linked quantity formula editors aren't DirectNumeric origins; use the
+    // actual still-mounted ScopedFormulaEdit and its native identity operand.
+    private bool TryDiscardUntouchedReturnedParentQuantity(DataGridCellEditEndingEventArgs e,TextBox? box)
+    {
+        if(e.EditAction!=DataGridEditAction.Cancel||Field(e.Column)!="qty"||
+            _deferredLinkedNavigation is not {Mode:"estimate"} nav||
+            _scopedFormulaEdit is not {HandedOffInput:null,OtherRoute:false,Committing:false,PreserveUntouched:true,GroupFifo:null} edit||
+            e.Row.Item is not EditableEstimateRow row||!ReferenceEquals(edit.Row,row)||!ReferenceEquals(edit.Column,e.Column)||
+            !ReferenceEquals(edit.Editor,box)||box is null||!ReferenceEquals(box.DataContext,row)||box.Text!=edit.InitialInput||
+            !ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(EstimateGrid)),box)||
+            edit.Contract!=_contractId||edit.Nonce!=_scopedReadNonce||edit.Connection!=_sqlConnectionString||edit.Session!=_scopedSession||
+            !ReferenceEquals(edit.Cursor,_scopedCursor)||edit.Ids is not [var id]||id!=row.Id||edit.Originals is not [var original]||
+            !ReferenceEquals(edit.Financial,EstimateFormulaFinancialBasis(edit.Ids,"qty"))||
+            !TryGetFormulaEditorOriginal(id,"qty",edit.Financial,out var current)||!original.SameOwner(current)||
+            !original.Value.Equals(current.Value)||!original.Formula.Equals(current.Formula)||
+            !DeferredReturnedParentQuantityCurrent(nav)||
+            !TryDeferredLinkedQuantity(row,out var head,out _,out _,out _)||!ReferenceEquals(head,nav.Origin)||
+            box.GetBindingExpression(TextBox.TextProperty) is not {} binding||
+            binding.ParentBinding.UpdateSourceTrigger!=System.Windows.Data.UpdateSourceTrigger.Explicit)return false;
+        // Exact same untouched editor only; no draft recovery, ticket, edit
+        // source update, readback or ownership replacement is synthesized.
+        if(_estimateTabDraft is {} draft&&ReferenceEquals(draft.Row,row)&&ReferenceEquals(draft.Column,e.Column)&&
+            ReferenceEquals(draft.Element,e.EditingElement))_estimateTabDraft=null;
+        _scopedAreaEdit=null;EndScopedTextEdit();EndEstimateFormulaEdit();
+        binding.UpdateTarget();
+        StartupTrace.Mark("returned_parent_qty_untouched_cancel_exact");
+        return true;
+    }
+
     private static void TraceBorrowedQuantity(string? mode,string phase)
     {
         if(mode=="summary")StartupTrace.Mark("borrowed_summary_qty_"+phase);
@@ -72,17 +164,24 @@ public partial class EstimateView
         out SqlEstimateIdentityOriginal? identity,out long copy,DeferredLinkedNavigation? borrowedNavigation=null,string? borrowedMode=null)
     {
         head=null;basis=null;identity=null;copy=0;
-        bool Refuse(string reason){if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"parent_refused_"+reason);return false;}
-        // Only a named, exact active cost projection of the existing copied
-        // anchor and financial tail. No extra native writer or cross-tab lease.
+        var returnedNavigation=borrowedNavigation is null?_deferredLinkedNavigation:null;
+        bool Refuse(string reason)
+        {
+            if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"parent_refused_"+reason);
+            else if(returnedNavigation is {Mode:"estimate"})StartupTrace.Mark("returned_parent_qty_offer_refused_"+reason);
+            return false;
+        }
+        // Only a named active cost projection or the same once-returned
+        // parent opening. No extra native writer or expanded visit lease.
         if((borrowedNavigation is null)!=(borrowedMode is null)||
-            (borrowedNavigation is null?_deferredLinkedNavigation is not null:
+            (borrowedNavigation is null?returnedNavigation is not null&&!DeferredReturnedParentQuantityCurrent(returnedNavigation):
                 !DeferredBorrowedQuantityNavigationCurrent(borrowedNavigation,borrowedMode))||
             _deferredFinancialReadback is not null||_deferredFinancialDrain is not null)return Refuse("navigation_or_drain");
         if(_scopedCellBurst is not {Running:true,CompanyRows:{Count:1} roots,LinkedQuantities:{} series,DeferredFinancial:{} origin,
                 CostTabOwner:null,StageSnapshot:null,Arrival:null,GroupLane:null,PurchasePair:null,FinancialRootBasis:null,
                 CrossNotesJoined:false,LinkedPriceSeries:null,AddressedPurchaseLane:false,ReadbackFailure:null} burst||
             borrowedNavigation is not null&&!ReferenceEquals(borrowedNavigation.Origin,origin)||
+            returnedNavigation is not null&&!ReferenceEquals(returnedNavigation.Origin,origin)||
             origin.Reservation is not {Offer.FixedRootOnly:false} money||
             _scopedEstimateFinancial is not {} parent||_estimate is not {} document||_scopedEstimateIdentity is not {} original||
             !ReferenceEquals(parent.LinkedQuantities,series)||!ReferenceEquals(origin.Basis,parent)||
@@ -91,7 +190,7 @@ public partial class EstimateView
         // The observed cost navigation advances the parent's hidden visit
         // exactly once. Only its original retained tail may name that old
         // visit. An ordinary KP edit still requires the live parent visit.
-        if(borrowedNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin))
+        if(borrowedNavigation is null&&returnedNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin))
             return Refuse("parent_visit");
         if(!ScopedCellBurstCurrent(burst)||!DeferredFinancialViewCurrent(row,"qty",parent,document,linkedCost:borrowedNavigation is not null)||!NeedsIdentityQuantity(row.Id))return Refuse("burst_or_view_or_identity");
         if(!series.HasRestCopy(row.Id)||!series.CanReserve(original,parent.Original,document,parent.Cursor,row.Source)||
@@ -103,6 +202,7 @@ public partial class EstimateView
                 t.Source.Id==row.Id||t.Source.Id==child||t.Copy==row.Id||t.Copy==child))return Refuse("native_pair_disjoint");
         head=origin;basis=parent;identity=original;copy=child;
         if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"parent_exact");
+        else if(returnedNavigation is not null)StartupTrace.Mark("returned_parent_qty_offer_exact");
         return true;
     }
 
@@ -111,7 +211,13 @@ public partial class EstimateView
     private bool ReserveDeferredLinkedQuantity(EditableEstimateRow row,string input,Func<bool>? editorCurrent,Action? editorAccepted,
         DeferredLinkedNavigation? borrowedNavigation=null,string? borrowedMode=null,Func<SqlWriteChange,bool>? borrowedPaint=null)
     {
-        bool Refuse(string reason){if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"reserve_refused_"+reason);return false;}
+        var returnedNavigation=borrowedNavigation is null?_deferredLinkedNavigation:null;
+        bool Refuse(string reason)
+        {
+            if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"reserve_refused_"+reason);
+            else if(returnedNavigation is {Mode:"estimate"})StartupTrace.Mark("returned_parent_qty_reserve_refused_"+reason);
+            return false;
+        }
         if((borrowedNavigation is null)!=(borrowedPaint is null)||
             !TryDeferredLinkedQuantity(row,out var head,out var basis,out var identity,out var copy,borrowedNavigation,borrowedMode)||editorCurrent?.Invoke()==false)
             return Refuse("owner");
@@ -127,7 +233,8 @@ public partial class EstimateView
         bool Current()=>ReferenceEquals(burst,_scopedCellBurst)&&ReferenceEquals(head,burst.DeferredFinancial)&&head.Following.Contains(tail)&&
             burst.Running&&ScopedCellBurstCurrent(burst)&&ReferenceEquals(basis,_scopedEstimateFinancial)&&ReferenceEquals(identity,_scopedEstimateIdentity)&&
             ReferenceEquals(document,_estimate)&&DeferredFinancialViewCurrent(row,"qty",basis,document,linkedCost:borrowedNavigation is not null)&&
-            (borrowedNavigation is null||DeferredBorrowedQuantityNavigationCurrent(borrowedNavigation,borrowedMode))&&
+            (borrowedNavigation is not null?DeferredBorrowedQuantityNavigationCurrent(borrowedNavigation,borrowedMode):
+                returnedNavigation is null?_deferredLinkedNavigation is null:DeferredReturnedParentQuantityCurrent(returnedNavigation,tail))&&
             ReferenceEquals(tail.Items,EstimateGrid.ItemsSource)&&tail.Visit==_scopedEstimateVisit&&tail.Session==_scopedSession&&
             ReferenceEquals(reservation.Source,row.Source)&&editorCurrent?.Invoke()!=false;
         try
@@ -150,6 +257,7 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Borrowed native quantity projection changed.");
             }
             if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"reserve_exact");
+            else if(returnedNavigation is not null)StartupTrace.Mark("returned_parent_qty_reserve_exact");
             try{editorAccepted?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
             StartupTrace.Mark("ui_input_deferred_linked_quantity");
             return true;
@@ -157,6 +265,7 @@ public partial class EstimateView
         catch(Exception ex)
         {
             if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"reserve_rollback");
+            else if(returnedNavigation is not null)StartupTrace.Mark("returned_parent_qty_reserve_rollback");
             head.Following.Remove(tail);RejectDeferredFinancial(tail,ex.Message);return false;
         }
     }
