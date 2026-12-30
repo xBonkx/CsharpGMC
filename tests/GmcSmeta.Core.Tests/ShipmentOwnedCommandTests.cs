@@ -379,6 +379,8 @@ public sealed class ShipmentOwnedCommandTests
         Assert.Contains("LinesGrid.SelectedCells.Count==0",scoped);
         Assert.Contains("!row.InShipment && row.WriteEvidence is { Line:null }",scoped);
         Assert.Contains("if (_scopedNonce is not null) { await AddScopedDraftRowsAsync(); return; }",pane);
+        Assert.DoesNotContain("AddRowsButton.Content=\"Добавить выбранные\"",pane);
+        Assert.Contains("Добавить выделенные или все отфильтрованные позиции, отсутствующие в черновике (до 64)",pane);
         Assert.Contains("PrepareOwnedShipmentAddRowsAsync",scoped);
         Assert.Contains("addition!.HydrateConfirmedAsync",scoped);
         Assert.Contains("added.MatchesReadback(snapshot.Object.Shipments,snapshot.PrintLines",scoped);

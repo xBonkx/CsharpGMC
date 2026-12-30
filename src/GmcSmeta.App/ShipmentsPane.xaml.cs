@@ -177,8 +177,7 @@ public partial class ShipmentsPane : UserControl
         if (_scopedNonce is not null)
         {
             AddRowsButton.IsEnabled=false;
-            AddRowsButton.Content="Добавить выбранные";
-            AddRowsButton.ToolTip="Только явно выбранные отсутствующие в черновике позиции (до 64).";
+            AddRowsButton.ToolTip="Добавить выделенные или все отфильтрованные позиции, отсутствующие в черновике (до 64): со склада или остаток, если склада нет.";
             LinesGrid.SelectedCellsChanged += (_,_)=>RefreshScopedDraftAddButton();
             NumberBox.TextChanged += (_,_)=>RefreshScopedDraftAddButton();
             RecipientBox.TextChanged += (_,_)=>RefreshScopedDraftAddButton();

@@ -101,7 +101,7 @@
 
 - [ ] **№07.** Подключить редактор писем, вложения и отправку с сохранением истории. [R49](#s01-queue-r49)
 - [ ] 07.3 Создание и повторное открытие нового черновика активного MAIN, сохранение темы и отказ для подписанного MAIN приняты [A2064](S1_COMPLETED.md#s01-accept-a2064). Новое письмо в действительном пустом ДС, exact typed setup + реальный редактор приняты [A2070](S1_COMPLETED.md#s01-accept-a2070). Остаток: смешанные последовательности правок/own Undo и живая инъекция unknown COMMIT без replay. Текстовый и скан-PDF предпросмотр уже принят: [A2004](S1_COMPLETED.md#s01-accept-a2004), [A2009](S1_COMPLETED.md#s01-accept-a2009); создание/редактирование состава и отправка отдельно. Read-only текстовый PDF, rich History и защищённый скан-PDF приняты [A2027](S1_COMPLETED.md#s01-accept-a2027), [A2038](S1_COMPLETED.md#s01-accept-a2038). Совместная ручная дата/номер и изменение метаданных существующих вложений со своей историей приняты [A2021](S1_COMPLETED.md#s01-accept-a2021).
-- [ ] 07.5 Сохранять вложения вместе с письмом, проверять их содержимое после открытия, отмены и повтора. Открытие двух подтверждённых оригиналов в native read-only черновике принято [A2015](S1_COMPLETED.md#s01-accept-a2015); сохранение состава отдельно.
+- [ ] 07.5 Сохранять вложения вместе с письмом, проверять их содержимое после открытия, отмены и повтора. Открытие двух подтверждённых оригиналов в native read-only черновике принято [A2015](S1_COMPLETED.md#s01-accept-a2015); добавление одного PDF, Cancel, сохранение и повторное открытие приняты [A2074](S1_COMPLETED.md#s01-accept-a2074). Остаток: несколько вложений, удаление, повтор/duplicate, stale/unknown — без replay; отправка отдельно.
 - [ ] 07.6 Подключить отправку с проверкой истории, исключить повторную отправку при неопределённом результате.
 
 ### Закупки и выдача — P2
@@ -112,7 +112,7 @@
 - [ ] **P2.2.** Провести выдачу на объект, возврат с объекта и возврат поставщику. Нужен подтверждаемый реестр движений и связанной выдачи: прежняя команда ещё использует общую ревизию, штатная запись первого прихода эти движения не покрывает. [R33](#s01-queue-r33)
 - [ ] **P2.4.** Изменять и удалять движения из истории с защищённым пересчётом остатков. [R33](#s01-queue-r33)
 - [ ] **P2.5.** Довести импорт контроля оборудования из Excel для остальных сочетаний полей. Для статусов прихода и выдачи нужны защищённые движения. Заданные поля не заменять. [R46](#s01-queue-r46)
-- [ ] **P2.6.** Ведомость: ввод количества, «Весь остаток» вне точного selected-only маршрута и прочие filtered variants. Обычный selected-only draft Add/Remove [A2060](S1_COMPLETED.md#s01-accept-a2060) и штатное «Отметить всё, что на складе» в точном текущем фильтре [A2062](S1_COMPLETED.md#s01-accept-a2062) приняты; не включать непроверенные команды. [R34](#s01-queue-r34)
+- [ ] **P2.6.** Ведомость: оставшийся ввод количества и прочие filtered/historical variants. Штатный «Весь остаток» без выделения в точном текущем фильтре принят [A2075](S1_COMPLETED.md#s01-accept-a2075). Обычный selected-only draft Add/Remove [A2060](S1_COMPLETED.md#s01-accept-a2060) и штатное «Отметить всё, что на складе» в точном текущем фильтре [A2062](S1_COMPLETED.md#s01-accept-a2062) приняты; не включать непроверенные команды. [R34](#s01-queue-r34)
 - [ ] **P2.7.** Фиксировать ведомость и снимать фиксацию: нужен защищённый реестр выдачи. [R34](#s01-queue-r34)
 - [ ] **P2.8.** Порционная отрисовка закупок/выдачи: BuyGrid adaptive, PrepareBuyRows сейчас готовит весь список; применить общий viewport+4 с сохранением факта, редактирования и фильтров. Это не прежний NaN-gate Сводной. Не назначать без отдельного поручения (P2).
 
@@ -254,7 +254,7 @@
 ### R34 · №023 · [Исходная карточка](https://github.com/xBonkx/CsharpGMC/blob/b3b0831d1a6fc87d8427b00052035e84e77b8048/docs/S1_R34.md)
 
 - [ ] R34 **(№ 023)** ([S-1.28](S1_SQL_4.md#sql-28)) — **P2** (исходно P1; вкладки отложены владельцем) · Перенести действующую выдачу remaining all-filtered AddRows / broader RemoveRows / Fix/Unfix с атомарным реестром и подтверждением.
-  - [ ] R34.01 - Remaining all-filtered/other variants outside exact selected ordinary draft [A2060](S1_COMPLETED.md#s01-accept-a2060) and witnessed filtered stock [A2062](S1_COMPLETED.md#s01-accept-a2062).
+  - [ ] R34.01 - Remaining quantity and broader historical/fixed variants outside exact selected ordinary draft [A2060](S1_COMPLETED.md#s01-accept-a2060), witnessed filtered stock [A2062](S1_COMPLETED.md#s01-accept-a2062) and exact all-filtered whole remainder [A2075](S1_COMPLETED.md#s01-accept-a2075).
   - [ ] R34.02 - RemoveRows wider protected/other draft variants; exact selected ordinary draft removal [A2060](S1_COMPLETED.md#s01-accept-a2060).
   - [ ] R34.03 — Fix с точным составом реестра.
   - [ ] R34.04 — Unfix с защитой зависимостей.
@@ -325,7 +325,7 @@
   - [ ] R42.02 — Создание соглашения и привязка к договору. Оформление обычного КП приложением к существующему unnumbered legal принято [A2020](S1_COMPLETED.md#s01-accept-a2020); остальные формы отдельно.
   - [ ] R42.03 — Копирование договора с картой ID. Строгое обычное копирование КП и копирование защищённого regular-stage как самостоятельного КП с точной картой приняты [A2034](S1_COMPLETED.md#s01-accept-a2034), [A2037](S1_COMPLETED.md#s01-accept-a2037); собственный inverse пока требует reviewed полного native schema с metal tables, не включать без доказательства.
   - [ ] R42.05 — Перемещение договора или соглашения с проверкой обеих сторон.
-    - [ ] R42.20 — Штатное перемещение договора. Existing typed route and exact generated legal receipt reader now code-ready, explicit `--owned-legal-transfer-status` / `--enable-owned-legal-transfer` reviewed prerequisites; no default enable. Official explicit preparation of IX_s1_agreement_files_history and IX_s1_attachments_owner and `--enable-owned-legal-transfer` on fresh isolated schema32 confirmed READY/METADATA_ONLY with original native graph and J0 unchanged. Exact clean active source MAIN+direct DOP and empty destination WPF proof remains required. Fresh typed setup stopped after confirmed J1 empty agreement creation: existing `SqlOwnedEmptyAgreementCreate.ReadExactCreatedId` uses dynamic `SqlWriteGeneratedIds.ReadPayloadCore` blocked by strict guard, no J2/transfer or replay. Reuse reviewed static generated receipt reader, then new verified fixture. No default activation. Signed/staged/linked histories remain protected.
+    - [ ] R42.20 — Штатное перемещение договора. Existing typed route and exact generated legal receipt reader now code-ready, explicit `--owned-legal-transfer-status` / `--enable-owned-legal-transfer` reviewed prerequisites; no default enable. Official explicit preparation of IX_s1_agreement_files_history and IX_s1_attachments_owner and `--enable-owned-legal-transfer` on fresh isolated schema32 confirmed READY/METADATA_ONLY with original native graph and J0 unchanged. Exact clean active source MAIN+direct DOP and empty destination WPF proof remains required. Old J1 reader defect fixed by reusing existing static `ReadRequiredPayload`. Fresh independent typed setup J1–J4 accepted (legal10013, MAIN40075, direct DOP40076; original graph and meta unchanged), transfer capture valid. Actual tree WPF preflight stopped before context/menu/confirm on MAIN40075 because the fresh owner branch was not expanded (lazy materialization); independent full 40-table J4/72,718 rows, four original receipts and audit117197/meta exact, no transfer or replay. Use existing real year/owner expansion on a fresh fixture, then actual Cancel/No/Yes and terminal receipt proof. No default activation. Signed/staged/linked histories remain protected.
   - [ ] R42.06 — Удаление договора с точным каскадом. Actual first empty tagged DOP move/restore and stale confirmation [№766](S1_COMPLETED.md#s01-accept-766); other legal forms separate.
 
 Архив и восстановление связанных документов — [A1771](S1_ACCEPT_A1000.md#s01-accept-a1771); это не передача всех структурных операций договора.
@@ -336,7 +336,7 @@
 
 - [ ] R43 **(№ 030)** ([S-1.33](S1_SQL_4.md#sql-33)) — **P1** · Перенести действующие справочники и их ссылочные зависимости, включая поставщиков.
   - [ ] R43.01 — Действующие операции справочника поставщиков и защита ссылок.
-  - [ ] R43.02 — Действующие операции справочника людей и автомобилей.
+  - [ ] R43.02 — Оставшиеся операции справочника людей и автомобилей: удаление/импорт и связанные варианты. Создание [A2069](S1_COMPLETED.md#s01-accept-a2069) и штатные стрелки порядка с независимой stale-проверкой [A2073](S1_COMPLETED.md#s01-accept-a2073) приняты.
   - [ ] R43.03 — Действующие операции тегов/каталога по матрице.
     - [ ] R43.26 — Одна оставшаяся штатная операция каталога номенклатуры по R50.
   - [ ] R43.04 — Оставшиеся активные справочники по R50 и защита их ссылок.
@@ -390,7 +390,6 @@
 - [ ] R49 **(№ 034)** ([S-1.35](S1_SQL_4.md#sql-35)) — **P2** · Перенести оставшиеся действующие служебные writers и метаданные по матрице; отключённые модули не включать.
   - [ ] R49.02 — Служебные записи метаданных рабочего пространства.
   - [ ] R49.03 — Остальные активные служебные writer-маршруты по матрице.
-    - [ ] R49.20 — Один действующий writer архива писем, не повторяя R49.04.
   - [ ] R49.04 — Точные связи, права и журнал без legacy fallback.
 
 Открытие архива без транзакции не доказывает запись при восстановлении. Списки людей/допуска остаются P1; письма — [P2](#s01-mail-p2).

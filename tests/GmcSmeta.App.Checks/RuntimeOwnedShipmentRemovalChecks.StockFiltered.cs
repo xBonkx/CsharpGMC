@@ -14,8 +14,9 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     // One new independent preinstall clone, not the consumed A2060 copy.
     private const string StockFilteredRoot=@"D:\GMC-S01-Dot-Cache-20261226\shipment-stock-filtered-fixture-3012a";
     private const string StockFilteredDatabase="GmcSmetaPilot_Test_Dot_ShipmentStockFiltered_20261230A";
-    private const string AllFilteredRoot=@"D:\GMC-S01-Dot-Cache-20261226\shipment-all-filtered-fixture-3012b";
-    private const string AllFilteredDatabase="GmcSmetaPilot_Test_Dot_ShipmentAllFiltered_20261230B";
+    private const string AllFilteredRoot=@"D:\GMC-S01-Dot-Cache-20261226\shipment-all-filtered-fixture-3012c";
+    private const string AllFilteredDatabase="GmcSmetaPilot_Test_Dot_ShipmentAllFiltered_20261230C";
+    private static readonly Guid AllFilteredDatabaseId=Guid.Parse("2cf72f6e-c19c-4ce0-a1fe-2b4bb76cb526");
     private static readonly Guid StockFilteredDatabaseId=Guid.Parse("c7c48c97-9ae5-4399-91e6-1b7249ea0d6c");
     private const int OutsideCount=65;
     private const long FirstOutside=PositionD+1,PeerOutsideLine=8;
@@ -32,7 +33,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
         var id=t.GetProperty("DatabaseGuid").GetGuid();var epoch=i.GetProperty("Epoch").GetGuid();
         var nonce=i.GetProperty("Deployment").GetString()!;
         Need(id!=Guid.Empty&&id!=AddDatabaseId&&epoch!=Guid.Empty&&
-            (all?id!=StockFilteredDatabaseId:id==StockFilteredDatabaseId)&&
+            (all?id==AllFilteredDatabaseId:id==StockFilteredDatabaseId)&&
             t.GetProperty("Database").GetString()==database&&t.GetProperty("Server").GetString()==Server&&
             i.GetProperty("Database").GetString()==database&&i.GetProperty("DatabaseGuid").GetGuid()==id&&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)&&
