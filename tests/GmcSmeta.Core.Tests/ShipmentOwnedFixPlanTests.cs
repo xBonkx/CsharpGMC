@@ -298,6 +298,9 @@ public sealed class ShipmentOwnedFixPlanTests
         Assert.Equal(2,SqlShipmentFixAdmission.GeneratedMovementCount(fix.Intent));
         Assert.Equal(Nonce,SqlShipmentFixAdmission.FixtureNonce(fix.Kind,fix));
         Assert.True(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,fix,Nonce));
+        fix.Intent.RequireDurableTargets();
+        _=SqlWriteExecutor.Prepare(fix.Intent,fix);
+        Assert.Equal(Nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(fix.Kind,fix));
         var unrelated=new Shipment.OwnedShipmentFix(plan,Nonce,Guid.NewGuid(),session,"actor","Object");
         Assert.False(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,unrelated,Nonce));
         Assert.False(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,fix,"0123456789abcdef0123456789abcdef"));
@@ -309,6 +312,9 @@ public sealed class ShipmentOwnedFixPlanTests
         var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
         var undo=new Shipment.OwnedShipmentUnfix(plan,Nonce,fix.Intent,confirmed,proof,bytes,Cursor,Guid.NewGuid(),"actor","Object");
         Assert.True(SqlShipmentFixAdmission.MatchesBinding(undo.Intent,undo,Nonce));
+        undo.Intent.RequireDurableTargets();
+        _=SqlWriteExecutor.Prepare(undo.Intent,undo);
+        Assert.Equal(Nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(undo.Kind,undo));
         Assert.Equal(2,SqlShipmentFixAdmission.GeneratedMovementCount(undo.Intent));
         Assert.Null(SqlShipmentFixAdmission.FixtureNonce(SqlShipmentFixAdmission.FixKind,undo));
         Assert.False(SqlShipmentFixAdmission.MatchesBinding(fix.Intent,undo,Nonce));

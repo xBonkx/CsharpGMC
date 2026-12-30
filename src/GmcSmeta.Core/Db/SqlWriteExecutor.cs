@@ -92,6 +92,8 @@ public static class SqlWriteExecutor
         if ((intent.Kind is SqlPersonDeleteCommand.FixtureKind or SqlCarDeleteCommand.FixtureKind) &&
             !SqlDirectoryDeleteCommand.OwnsIntent(adapter,intent,fixtureNonce))
             throw new InvalidOperationException("The exact unreferenced directory deletion command is required.");
+        if(SqlShipmentFixAdmission.IsKind(intent.Kind)&&!SqlShipmentFixAdmission.MatchesBinding(intent,adapter,fixtureNonce))
+            throw new InvalidOperationException("The exact registered shipment Fix/Unfix command and nonce are required.");
         if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
              fixtureNonce!=quantity.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))
@@ -175,6 +177,8 @@ public static class SqlWriteExecutor
         if ((intent.Kind is SqlPersonDeleteCommand.FixtureKind or SqlCarDeleteCommand.FixtureKind) &&
             !SqlDirectoryDeleteCommand.OwnsIntent(adapter,intent,prepared.FixtureNonce))
             throw new InvalidOperationException("The exact unreferenced directory deletion command is required.");
+        if(SqlShipmentFixAdmission.IsKind(intent.Kind)&&!SqlShipmentFixAdmission.MatchesBinding(intent,adapter,prepared.FixtureNonce))
+            throw new InvalidOperationException("The exact registered shipment Fix/Unfix command and nonce are required.");
         if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
              quantity.FixtureNonce!=prepared.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))
@@ -444,6 +448,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(shipmentAddRows.ApplyAndRecord(conn, tx, intent)), false);
             if(adapter is SqlServerShipments.OwnedShipmentDraftQuantity shipmentQuantity)
                 return (SqlWriteJournalResult.Recorded(shipmentQuantity.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlServerShipments.OwnedShipmentFix shipmentFix)
+                return (SqlWriteJournalResult.Recorded(shipmentFix.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlServerShipments.OwnedShipmentUnfix shipmentUnfix)
+                return (SqlWriteJournalResult.Recorded(shipmentUnfix.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlPositionOrderCommand { RequiresTerminalJournalProof:true } positionOrder)
                 return (SqlWriteJournalResult.Recorded(positionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
             SqlWriteReceipt receipt;

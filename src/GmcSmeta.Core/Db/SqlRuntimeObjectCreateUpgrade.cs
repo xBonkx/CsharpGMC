@@ -294,6 +294,12 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind,
             (c,t)=>SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(c,t) && SqlShipmentDraftQuantityRanges.ReviewedShape(c,t));
 
+    // Existing atomic opt-in of two exact rows. No index creation, default
+    // installation or individual Fix/Unfix enable operation.
+    internal static bool EnableShipmentFixPair(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlShipmentFixAdmission.FixKind,
+            SqlShipmentFixAdmission.ReviewedNativeShape,pairedKind:SqlShipmentFixAdmission.UnfixKind);
+
     internal static bool EnableFirstReceipt(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlServerProcurement.OwnedFirstReceipt.FixtureKind,

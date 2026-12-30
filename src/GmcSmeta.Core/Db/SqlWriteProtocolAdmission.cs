@@ -97,6 +97,7 @@ internal static class SqlWriteProtocolAdmission
         if (intent.Kind is SqlCarActiveCommand.PersonFixtureKind or SqlPersonCreateCommand.FixtureKind or SqlCarCreateCommand.FixtureKind or
             SqlDirectoryReorderCommand.PersonFixtureKind or SqlDirectoryReorderCommand.FixtureKind or SqlPersonDeleteCommand.FixtureKind or SqlCarDeleteCommand.FixtureKind or
             SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind) intent.RequireDurableTargets();
+        if(SqlShipmentFixAdmission.IsKind(intent.Kind)) intent.RequireDurableTargets();
         if (schema32FixtureNonce is null) SqlWriteClientAdmission.RequireLegacyProcess();
         else DemoMode.RequireOwnedProcessNonce(schema32FixtureNonce);
         AppendRequireEpoch(command, intent);
@@ -259,7 +260,7 @@ internal static class SqlWriteProtocolAdmission
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or
             SqlServerShipments.OwnedShipmentAddRows.FixtureKind or SqlAccessListIssueCommand.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind or
-            SqlServerLetters.DraftCreateCommand.FixtureKind or SqlServerLetters.DraftCommand.FileAppendFixtureKind;
+            SqlServerLetters.DraftCreateCommand.FixtureKind or SqlServerLetters.DraftCommand.FileAppendFixtureKind or SqlShipmentFixAdmission.FixKind or SqlShipmentFixAdmission.UnfixKind;
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
@@ -329,11 +330,11 @@ internal static class SqlWriteProtocolAdmission
             // is false in CASE WHEN, just like missing rows. Keep every
             // dependency and the base binary set/physical shape checks.
             var flags = new List<string>();
-            string BindExtension(string parameter, string kind)
+            string BindExtension(string parameter, string kind,bool enabledOnly=false)
             {
                 command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kind;
                 var alias = "k" + flags.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                flags.Add("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" +
+                flags.Add("MAX(CASE WHEN protocol_version=2"+(enabledOnly?" AND enabled=1":"")+" AND DATALENGTH(kind)=DATALENGTH(" +
                     parameter + ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter +
                     ") THEN 1 ELSE 0 END) AS " + alias);
                 return "flags." + alias + "=1";
@@ -398,6 +399,9 @@ internal static class SqlWriteProtocolAdmission
             var thirdReceipt=BindExtension("@manifestThirdReceiptKind",SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind);
             var shipmentQuantity=BindExtension("@manifestShipmentDraftQuantityKind",SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind);
             var carDelete=BindExtension("@manifestCarDeleteKind",SqlCarDeleteCommand.FixtureKind);
+            // No single or disabled direction is an admitted optional pair.
+            var shipmentFix=BindExtension("@manifestShipmentFixKind",SqlShipmentFixAdmission.FixKind,enabledOnly:true);
+            var shipmentUnfix=BindExtension("@manifestShipmentUnfixKind",SqlShipmentFixAdmission.UnfixKind,enabledOnly:true);
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
@@ -445,7 +449,8 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + personDelete + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " AND " + thirdReceipt + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + shipmentQuantity + " AND " + shipmentAddRows + " AND " + shipmentRemoveRows + " AND " + shipmentHeader + " AND " + shipmentDelete + " THEN 1 ELSE 0 END"+
-                " + CASE WHEN " + carDelete + " THEN 1 ELSE 0 END)";
+                " + CASE WHEN " + carDelete + " THEN 1 ELSE 0 END"+
+                " + CASE WHEN " + shipmentFix + " AND " + shipmentUnfix + " AND " + shipmentAddRows + " AND " + shipmentRemoveRows + " AND " + shipmentHeader + " AND " + shipmentDelete + " THEN 2 ELSE 0 END)";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
                 " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
         }
@@ -516,6 +521,7 @@ internal static class SqlWriteProtocolAdmission
                 SqlServerShipments.OwnedShipmentAddRows.FixtureKind =>
                     (adapter as SqlServerShipments.OwnedShipmentAddRows)?.FixtureNonce,
                 SqlAccessListIssueCommand.FixtureKind => (adapter as SqlAccessListIssueCommand)?.FixtureNonce,
+                SqlShipmentFixAdmission.FixKind or SqlShipmentFixAdmission.UnfixKind => SqlShipmentFixAdmission.FixtureNonce(kind,adapter),
                 _ => null
             };
         else

@@ -134,6 +134,8 @@ public sealed partial class SqlWriteIntent
         if(Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
             !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(this))
             throw new SqlWriteDependencyException("Shipment quantity requires its exact reviewed native line intent.");
+        if(SqlShipmentFixAdmission.IsKind(Kind)&&!SqlShipmentFixAdmission.HasExactIntentShape(this))
+            throw new SqlWriteDependencyException("Shipment fixation requires its exact reviewed paired lifecycle intent.");
     }
 
     public SqlWriteIntent(Guid operationId, Guid clientSessionId, string kind, IEnumerable<SqlWriteChange> changes,
