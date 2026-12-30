@@ -44,9 +44,9 @@ RUN = "forge-run-1bb2a4125c9f480e8ae14aa1275701b4"
 RUN_C = "forge-run-346d727aa73a4b7c84b1f46802bbab84"
 RUN_D = "forge-run-fda4fb3601f041b7adaeafb18eee21de"
 RUN_E = "forge-run-07d6928d554c4644a0d0a1e16e53057b"
-# Separate terminal contract for future explicitly reviewed physical mixed
-# diagnostics. No F evidence ID, actual exit, journal count or artifact pins
-# are registered until independent terminal evidence exists.
+RUN_F = "forge-run-d88711b2f261438da4784e5ebb1eb689"
+# Physical mixed diagnostic is a distinct negative terminal review, never
+# strict >=2500-row performance acceptance.
 PHYSICAL_DIAGNOSTIC_CASE = "physical-mixed-chaos-diagnostic"
 
 # B's previously published canonical fields are immutable. Reuse shared
@@ -247,7 +247,80 @@ REVIEWED_E = ReviewedCase(
                 ("unobservedComponents", "UNKNOWN"), ("productBugEstablished", False)),
 )
 
-REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E)}
+# Consumed F single-client generic chaos failed, not strict performance or
+# functional acceptance. Independent terminal readback bound all 41 receipts;
+# formulas and per-operation audit attribution remain unclassified. Wrapper
+# exit 2 and own process absence are observed; app exit is still unknown.
+REVIEWED_F = ReviewedCase(
+    REVIEWED_B.workspace,
+    Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-perf2500-fixture-3112f"),
+    RUN_F,
+    "c5364fe174e2cf04016fe28f891c403e8fcdd603",
+    "520f8227a7f25acb894a7d2549a11b5f7cc2ccee",
+    (
+        ("labManifest", "forge-lab-manifest.json", "f5cdf0b8062069a6884c1a812cc5168e5ea59dbfe9ebbbf0671f32472aeae905"),
+        ("buildLog", "app-checks-build-c5364fe1.log", "37232a981ac8943d662fbc421baf55ef0f50cda3c27ef56c4bec0ba35e93a6e5"),
+        ("approvedTarget", "approved-target.json", "e73bd4f05b54eb528525eff0fce3b51bf4efacf2f00dee56f59b5de4d500e655"),
+        ("restoreProof", "restore-proof.json", "2a213f64d3562c4b4e00c1951f82c4d263e924c7d0ee1153a94d49ae08db1e64"),
+        ("officialInstall", "runtime-evidence/installation-status.json", "ef02f8499df0d50f692391e383513edcf9448cbcd10852b6fd0e568984787b5e"),
+        ("nativeJ0Result", "native-perf-doc27-installed-j0-proof.log", "e41ea51ae4bbd8e7c8b0cb707bf8e382e3cfa41c5f3573854367cbf8238e02e5"),
+        ("nativeJ0Binding", "natural-doc27-j0-binding.json", "8eaccc255b3a918ac108d0eebcdcb07a1e1a81d6dab835780368da5933329f9d"),
+        ("baselineManifest", "native-perf-doc27-hash-baseline.json", "2aefa303767a53ade27a43ae7ebe588501f5a33c95f50496b79d474debd5fec7"),
+        ("baselineProof", "native-perf-doc27-hash-baseline.sql", "59fe75d6e676512b8bfaffa3e649d53916254859ed5d2a571f56d02de4e82262"),
+        ("baselineResult", "native-perf-doc27-hash-baseline.log", "996471f1d50a45d58bddc04534291d29ba41c9fac3e754d01e0656d069162abd"),
+        ("plan", "forge-plan-result.json", "7ec2b542d4e6bd24484befc51c84d3067adfe74c00567533d78dabe3da5ba35c"),
+        ("preflight", "forge-launcher-preflight-F-d88711b2/preflight-result.json", "eafb7f17834f3bf5eea19b0cfafd803903e27913e3e4e5a075c18abcf830b95c"),
+        ("freshGate", "native-perf-doc27-launch-gate.log", "e41ea51ae4bbd8e7c8b0cb707bf8e382e3cfa41c5f3573854367cbf8238e02e5"),
+        ("outerAttempt", "forge-lab-attempt.json", "599b76fafd10be2a13d3e92990ae97ca5efb11056b43cdbeb30ae19f11a48519"),
+        ("attempt", RUN_F + "/run-attempt.json", "728df1f6ad0828af516198b28e8bbcd0c77e51b3b3e10d5fff969e181a314bcd"),
+        ("processResult", RUN_F + "/observed-wrapper-result.json", "ec7e8c82dda553596ad71836db703e11007352fb6ad72bfb7a67b024252884c6"),
+        ("ownProcessAbsence", RUN_F + "/own-process-absence.json", "a2da592d6948bc451750b73a235dab4cd716cbf6dc3b8317aba92b39a67e5c22"),
+        ("physicalLog", RUN_F + "/role-diagnostic.log", "ad2ba6cc427cb5a3214f5d69ae0b72b2851bc009abbc181f1885153116bcb688"),
+        ("observedReport", RUN_F + "/forge-perf-observed-report.json", "2a1a852bf904af953c94c7e704cbc70ae433c4226ccaa5c32f08c4455c5c0363"),
+        ("nativeComparator", "native_perf_doc27_compare.py", "438d9cb669bce581a69f0eaa9efa8b3f330fd99fddaa9887647d01575fe3d6a5"),
+        ("nativeTerminalProof", "native-perf-doc27-terminal-observation.sql", "b3f717e244b251afcd97ea282cd3d3cabe351ddbd3976e20be4680a3d36efed3"),
+        ("nativeTerminalLog", "native-perf-doc27-terminal-observation.log", "b6a89c2bd81de8872f7d83f0412024bcf8686134a8e489823c26e4aac2e331f7"),
+        ("nativeTerminalResult", "native-perf-doc27-terminal-result.json", "8e0bd95d3360ba6de924d460a6ed9fb9b59622208d3b5cb9941a8848b59e44c3"),
+    ),
+    case_name=PHYSICAL_DIAGNOSTIC_CASE,
+    scope="bounded_single_live_wpf_generic_mixed_failed_j41_not_accepted",
+    roles="WRAPPER_FAILED_APP_EXIT_UNKNOWN",
+    native_postflight="INDEPENDENT_TERMINAL_NATIVE_READBACK",
+    metrics=(
+        ("clients", 1), ("documentRows", 2323), ("systems", 154), ("chaosSeed", 27001),
+        ("attemptedSlots", 114), ("verifiedMarkerSlots", 41), ("editorRefusals", 73),
+        ("markerSessions", 1), ("journalApplied", 41), ("distinctReceiptSessions", 1),
+        ("receiptBindingsExact", 41), ("receiptAcksExact", 41), ("receiptMembershipAndDigestExact", True),
+        ("unmatchedNativeReceipts", 0), ("duplicateReceiptBindings", 0),
+        ("auditRows", 41), ("auditRowsInMatchedPositionScope", 41), ("perOperationAuditAttributionEstablished", False),
+        ("originalCanonicalTables", 39), ("changedCanonicalTables", 2), ("changedPositionRows", 41),
+        ("changedPositionFields", 49), ("unclassifiedFormulaChanges", 2), ("newCatalogRows", 6),
+        ("newCatalogRowsBoundByExactIdentityDelta", 6), ("unexpectedTableChanges", 0),
+        ("addedPositionRows", 0), ("removedPositionRows", 0), ("changedProcurementRows", 0),
+        ("newPriceHistoryRows", 0), ("oldCatalogRowsChanged", 0), ("foreignPositionsEqual", True),
+        ("foreignProcurementEqual", True), ("metaUnchanged", True), ("oldAuditPrefixUnchanged", True),
+        ("fullComparatorInvoked", False), ("autoUndo", False), ("nativeRestored", False),
+        ("independentSqlExitCode", 0), ("wrapperExitCode", 2), ("wrapperExitObserved", True),
+        ("appExitCode", None), ("appExitObserved", False), ("ownProcessAbsentVerified", True),
+        ("nativeTerminalObserved", True), ("strictScope", False), ("fullAcceptance", False),
+        ("preflightAppStarted", False), ("preflightSqlAccessed", False),
+    ),
+    oracle_review="exact_native_receipts_scope_only_two_formula_deltas_and_per_operation_audit_unclassified",
+    binaries=(
+        ("apphost", "c5f2133af38101b6d277b956a31ffc5fdc93ea0b4f62e3912a9f83d9a8c25292"),
+        ("managed", "eaf4c4941c31ff3187e316cc4de98f5f16c47657887f54bd9d3985d830d860a6"),
+    ),
+    status="FAILED_NOT_ACCEPTED",
+    diagnostic=(("mode", "GENERIC_MIXED_DIAGNOSTIC"), ("finishMarker", "CHAOS_FINISH_FAIL"),
+                ("terminalType", "WRAPPER_FAILED_APP_EXIT_UNKNOWN"),
+                ("nativeVerdict", "INCOMPLETE_DIAGNOSTIC_FAILED_NOT_ACCEPTED"),
+                ("wrapperReason", "F_ONE_SHOT_MARKER_OR_RUN_FAILED"),
+                ("changedTables", "CATALOG_AND_POSITIONS"),
+                ("productBugEstablished", False), ("latencyAcceptance", False)),
+)
+
+
+REVIEWED_CASES = {case.evidence_id: case for case in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F)}
 
 
 def canonical(record):

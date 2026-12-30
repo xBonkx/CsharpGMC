@@ -22,6 +22,7 @@ internal static class RuntimeInputBurstChecks
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         Application? app=null; MainWindow? window=null;
+        EstimateView? chaosShutdownPage=null;
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
@@ -734,7 +735,11 @@ internal static class RuntimeInputBurstChecks
             if(summaryWorkBurst)return RuntimeSummaryWorkBurstChecks.Run(page,cs,lease.Nonce,document);
             if(warmPlanPair)return RuntimeWarmPlanPairChecks.Run(page,cs,lease.Nonce,document);
             if(RuntimeTwinTotalsInputChecks.RunRequested) return RuntimeTwinTotalsInputChecks.Run(page,cs,lease.Nonce,document);
-            if(physicalMixed)return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);
+            if(physicalMixed)
+            {
+                if(Environment.GetEnvironmentVariable(RuntimePhysicalInputChecks.ChaosSeedFlag) is not null)chaosShutdownPage=page;
+                return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);
+            }
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_PURCHASE_ONLY")=="1") return RuntimeAddressedCostPurchaseChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")=="1") return RuntimeLinkedPriceSeriesChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_FULL_SALE_READBACK_ONLY")=="1") return RuntimeLinkedFullSaleReadbackChecks.Run(page,cs,lease.Nonce,document);
@@ -796,7 +801,19 @@ internal static class RuntimeInputBurstChecks
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally
         {
-            try {window?.Close();app?.Shutdown();}
+            try
+            {
+                if(chaosShutdownPage is not null)
+                {
+                    RuntimePhysicalInputChecks.ChaosShutdownEvidence(chaosShutdownPage,app,"close_begin");
+                    RuntimePhysicalInputChecks.RequestChaosTraceDrain();
+                }
+                window?.Close();
+                if(chaosShutdownPage is not null)RuntimePhysicalInputChecks.ChaosShutdownEvidence(chaosShutdownPage,app,"close_returned");
+                if(chaosShutdownPage is not null)Console.WriteLine("FORGE_PHYSICAL_SHUTDOWN phase=shutdown_begin");
+                app?.Shutdown();
+                if(chaosShutdownPage is not null)Console.WriteLine("FORGE_PHYSICAL_SHUTDOWN phase=shutdown_returned");
+            }
             finally {EstimateUiSettings.CheckProfileDirectory=previousProfile;}
         }
         static int RunMountedBurst(EstimateView page,string cs,string nonce,bool owned)

@@ -297,6 +297,66 @@ internal static partial class RuntimePhysicalInputChecks
     }
     private const string ComposedQuantityReason="Количество составной позиции в Сводной пока нельзя изменить: требуется проверка дочерних строк.";
     private const string DerivedAreaQuantityReason="Площадь м² рассчитывается автоматически. В Смете раскройте строку стрелкой и измените количество или м² за ед. вложенных позиций.";
+    // Only read the same WPF objects and the existing owned draft state.
+    // UNKNOWN is not a denied native guard and never earns acceptance credit.
+    private static bool? ChaosWaitingDraft(DataGrid grid)
+    {
+        try
+        {
+            var slot=typeof(EstimateView).GetField("WaitingTextProperty",
+                System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)?.GetValue(null) as DependencyProperty;
+            return slot is null?null:grid.GetValue(slot) is not null;
+        }
+        catch(Exception){return null;}
+    }
+    private static string EvidenceFlag(bool? value)=>value is null?"UNKNOWN":value.Value?"true":"false";
+    private static string CaptureChaosEditorEvidence(string tab,EstimateView page,DataGrid grid,DataGridCell cell,DataGridColumn column,
+        Sample sample,int beginningCount,bool? canceled,bool handled,bool current,bool sameSource,TextBox? editor,bool firstMatches,
+        Func<string,object?> state)
+    {
+        try
+        {
+            var burst=state("_scopedCellBurst");var queue=state("_scopedQueue") as ContractCellSaveQueue;
+            bool? FieldBool(string name)=>state(name) as bool?;
+            bool? BurstFlag(string name)=>burst is null?null:Member(burst,name) as bool?;
+            Func<bool?,string> f=EvidenceFlag;
+            return FormattableString.Invariant($"PHYSICAL_EDITOR_EVIDENCE {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} pre_clean_click={f(sample.ClickClean)} first_handled={f(handled)} beginning_count={beginningCount} beginning_canceled={f(canceled)} same_current={f(current)} same_source={f(sameSource)} grid_focus={f(grid.IsKeyboardFocusWithin)} cell_focus={f(cell.IsKeyboardFocusWithin)} cell_editing={f(cell.IsEditing)} grid_enabled={f(grid.IsEnabled)} grid_readonly={f(grid.IsReadOnly)} cell_enabled={f(cell.IsEnabled)} cell_readonly={f(cell.IsReadOnly)} column_readonly={f(column.IsReadOnly)} editor_present={f(editor is not null)} editor_visible={f(editor?.IsVisible)} editor_enabled={f(editor?.IsEnabled)} editor_focus={f(editor?.IsKeyboardFocusWithin)} editor_readonly={f(editor?.IsReadOnly)} editor_first_matches={f(editor is null?null:firstMatches)} waiting_draft={f(ChaosWaitingDraft(grid))} scoped_pending={f(FieldBool("_scopedWritePending"))} awaiting_readback={f(FieldBool("_saveAwaitingReadback"))} refreshing={f(FieldBool("_refreshing"))} input_readback={f(state("_inputReadback") is not null)} burst_present={f(burst is not null)} addressed_lane={f(BurstFlag("AddressedPurchaseLane"))} financial_root_basis={f(burst is null?null:Member(burst,"FinancialRootBasis") is not null)} queue_pending={queue?.PendingCount.ToString(CultureInfo.InvariantCulture)??"UNKNOWN"} queue_blocked={f(queue?.Blocked)} queue_failed={f(queue is null?null:queue.FirstFailure is not null)} recovery={f(page.HasCellRecovery)} materials_editor={f(state("_scopedMaterialsEditor") is not null)} summary_editor={f(state("_scopedSummaryInlineEdit") is not null)} addressed_materials={f(state("_addressedMaterialsPurchase") is not null)} addressed_summary={f(state("_addressedSummaryPurchase") is not null)}");
+        }
+        catch(Exception error){return $"PHYSICAL_EDITOR_EVIDENCE {tab} index={sample.Slot.Index} observation_error={error.GetType().Name}";}
+    }
+
+    internal static void ChaosShutdownEvidence(EstimateView page,Application? app,string phase)
+    {
+        try
+        {
+            var queue=Member(page,"_scopedQueue") as ContractCellSaveQueue;
+            var windows=app?.Windows.Cast<Window>().ToArray();
+            Func<bool?,string> f=EvidenceFlag;
+            Console.WriteLine(FormattableString.Invariant($"FORGE_PHYSICAL_SHUTDOWN phase={phase} recovery={f(page.HasCellRecovery)} close_barrier={f(Member(page,"HasScopedCloseBarrier") as bool?)} scoped_pending={f(Member(page,"_scopedWritePending") as bool?)} awaiting_readback={f(Member(page,"_saveAwaitingReadback") as bool?)} queue_pending={queue?.PendingCount.ToString(CultureInfo.InvariantCulture)??"UNKNOWN"} queue_blocked={f(queue?.Blocked)} unresolved={f(Member(page,"_scopedUnresolved") is not null)} save_error={f(Member(page,"_saveError") is not null)} conflict={f(Member(page,"_serverConflict") as bool?)} windows={windows?.Length.ToString(CultureInfo.InvariantCulture)??"UNKNOWN"} visible_windows={windows?.Count(w=>w.IsVisible).ToString(CultureInfo.InvariantCulture)??"UNKNOWN"} active_windows={windows?.Count(w=>w.IsActive).ToString(CultureInfo.InvariantCulture)??"UNKNOWN"} window_types={(windows is null?"UNKNOWN":string.Join(",",windows.Select(w=>w.GetType().Name)))}"));
+        }
+        catch(Exception error){Console.WriteLine($"FORGE_PHYSICAL_SHUTDOWN phase={phase} observation_error={error.GetType().Name}");}
+    }
+    internal static void RequestChaosTraceDrain()
+    {
+        // After the logical diagnostic campaign ends, stop the opt-in writer.
+        // Never block the UI/close path on I/O; task completion alone is not
+        // a proof that a CSV is complete, independently validate its contents.
+        try
+        {
+            if(StartupTrace.LiveInputDirectory is null)
+            {Console.WriteLine("FORGE_PHYSICAL_TRACE_DRAIN requested=false reason=no_live_writer");return;}
+            Console.WriteLine($"FORGE_PHYSICAL_TRACE_DRAIN requested=true writer_failed_before={EvidenceFlag(StartupTrace.LiveInputFailed)}");
+            var started=Stopwatch.GetTimestamp();
+            var drain=StartupTrace.DisableLiveInput();
+            _=drain.ContinueWith(t=>
+            {
+                try{Console.WriteLine(FormattableString.Invariant($"FORGE_PHYSICAL_TRACE_DRAIN completed_task={t.Status} elapsed_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F3} trace_validity=UNKNOWN"));}
+                catch(Exception){}
+            },CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default);
+        }
+        catch(Exception error){Console.WriteLine("FORGE_PHYSICAL_TRACE_DRAIN observation_error="+error.GetType().Name);}
+    }
+
     private static bool ChaosDenialEvidence(string tab,int document,int seed,List<Sample> samples,
         Dictionary<(long Id,string Field),object?> before,Dictionary<(long Id,string Field),object?> after)
     {

@@ -42,6 +42,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal bool ChaosComposedQuantity,ChaosSimpleQuantity,ChaosSimpleQuantityHasHint,ChaosDeniedNoOwnReceipt;
         internal bool ChaosAnchorPending,ChaosAnchorBeforeAck,ChaosAnchorCatalogExact;
         internal ChaosRefusal? ChaosEditorRefusal;
+        internal string? ChaosEditorEvidence;
         internal ChaosQuantityShape? ChaosSummaryQuantityShape;
         internal Guid OperationId;
         internal PriceSeriesObservation? RowPrice;
@@ -736,10 +737,20 @@ internal static partial class RuntimePhysicalInputChecks
                         ObserveChaosAnchorPending(sample,anchorBurst,page,State);
                     var observation=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,
                         sample.RowPricePhases is {} priceSymbolPhases?priceSymbolPhases.RecordFirst:sample.ColdEditorPhase):null;
+                    DataGridBeginningEditEventArgs? beginning=null;int beginningCount=0;
+                    void ObserveBeginning(object? sender,DataGridBeginningEditEventArgs e)
+                    {
+                        if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,column)){beginning=e;beginningCount++;}
+                    }
+                    if(chaos.HasValue)grid.BeginningEdit+=ObserveBeginning;
                     var symbol=Stopwatch.StartNew();
                     TextCompositionEventArgs firstEvent;
                     try{firstEvent=GridEditingChecks.TypeAtCell(cell,first);}
-                    finally{observation?.Dispose();}
+                    finally
+                    {
+                        if(chaos.HasValue)grid.BeginningEdit-=ObserveBeginning;
+                        observation?.Dispose();
+                    }
                     var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
                     sample.FirstSymbolMs=symbol.Elapsed.TotalMilliseconds;
                     sample.InputMs=input.Elapsed.TotalMilliseconds;
@@ -748,6 +759,11 @@ internal static partial class RuntimePhysicalInputChecks
                     if(sample.RowPrice is {} priceNext)priceNext.AfterEnterReturnMs=previousEnterReturn==0?double.NaN:Stopwatch.GetElapsedTime(previousEnterReturn).TotalMilliseconds;
                     sample.Ready=firstEvent.Handled && Current() && cell.IsEditing &&
                         editor is {IsKeyboardFocusWithin:true,IsReadOnly:false} && editor.Text==first;
+                    // Observation only, after the measured first-symbol/next-editor
+                    // endpoints. Never wait for a draft, replay input, or bypass a gate.
+                    if(chaos.HasValue)sample.ChaosEditorEvidence=CaptureChaosEditorEvidence(tab,page,grid,cell,column,sample,
+                        beginningCount,beginning?.Cancel,firstEvent.Handled,Current(),ReferenceEquals(grid.ItemsSource,source),
+                        editor,editor?.Text==first,State);
                     if(sample.ChaosSimpleQuantity)sample.ChaosSimpleQuantityHasHint=SummaryQuantityHintDisplayed(page);
                     if(!sample.Ready)
                     {
@@ -1933,6 +1949,7 @@ internal static partial class RuntimePhysicalInputChecks
             $"clicked={s.Clicked} click_clean={s.ClickClean} initially_visible={s.InitiallyVisible} visible_at_input={s.VisibleAtInput} "+
             $"attempted={s.Attempted} editor_ready={s.Ready} commit_attempted={s.CommitAttempted} commit_events={s.CommitEvents} committed={s.Committed} immediate={s.Immediate} "+
             $"queue_ms={s.QueueMs:F1} scroll_ms={s.ScrollMs:F1} click_ms={s.ClickMs:F1} first_symbol_ms={s.FirstSymbolMs:F1} input_ms={s.InputMs:F1} visible_response_ms={s.QueueMs+s.InputMs:F1} next_ms={s.NextMs:F1} enter_ms={s.EnterMs:F1} previous_enter_index={(s.PreviousEnterIndex>0?s.PreviousEnterIndex.ToString(CultureInfo.InvariantCulture):"UNKNOWN")} attempt_utc={s.AttemptUtc:O} commit_utc={s.CommitUtc:O} reason={s.Reason}");
+        if(s.ChaosEditorEvidence is {} editorEvidence)Console.WriteLine(editorEvidence);
         if(s.ScrollPhase is {} phase)
             Console.WriteLine(FormattableString.Invariant(
                 $"PHYSICAL_SCROLL_PHASE {tab} index={s.Slot.Index} native_ms={phase.NativeMs:F2} explicit_layout_ms={phase.LayoutMs:F2} aggregate_ms={s.ScrollMs:F2} row_after_scroll={phase.BeforeLayout.Realized} row_template_after_scroll={phase.BeforeLayout.Template} row_measure_after_scroll={phase.BeforeLayout.MeasureValid} row_arrange_after_scroll={phase.BeforeLayout.ArrangeValid} row_after_layout={phase.AfterLayout.Realized} row_template_after_layout={phase.AfterLayout.Template} row_measure_after_layout={phase.AfterLayout.MeasureValid} row_arrange_after_layout={phase.AfterLayout.ArrangeValid} grid_template={phase.GridTemplate} rows_enabled={phase.RowsEnabled} columns_enabled={phase.ColumnsEnabled} virtualizing={phase.Virtualizing} mode={phase.Mode} unit={phase.Unit}"));

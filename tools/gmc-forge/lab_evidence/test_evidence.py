@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
+from evidence import (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F, REVIEWED_CASES, canonical, configured_root, publish, read_evidence,
                       reviewed_record, main, MAX_REDACTED, PHYSICAL_DIAGNOSTIC_CASE, lab)
 
 
@@ -169,7 +169,9 @@ class Evidence(unittest.TestCase):
                              "2681afbeead6396929c8a852c038906852284d8c28b2015348cf56a25d11b222")
             self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_E))).hexdigest(),
                              "f4914ce3f0ded0750cf264a855fa33150c2d1c33ef8f75368e1fd7a3596448b1")
-        self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E)})
+            self.assertEqual(hashlib.sha256(canonical(reviewed_record(REVIEWED_F))).hexdigest(),
+                             "9e1c06fbad5871892f52da66c7a8efacba6276ec5182f5a8de6fead948c3fb1a")
+        self.assertEqual(set(REVIEWED_CASES), {c.evidence_id for c in (REVIEWED_B, REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F)})
         self.assertEqual(REVIEWED_D.fixture.name, "forge-five-fixture-3112d")
         self.assertEqual(REVIEWED_E.fixture.name, "forge-five-fixture-3112e")
         self.assertEqual(self.publish()["status"], "PUBLISHED")
@@ -214,7 +216,7 @@ class Evidence(unittest.TestCase):
         with patch("evidence.publish", return_value={"status": "PUBLISHED"}) as pub, redirect_stdout(io.StringIO()):
             self.assertEqual(main(args), 0)
             self.assertIs(pub.call_args.kwargs["case"], REVIEWED_B)
-            for known in (REVIEWED_C, REVIEWED_D, REVIEWED_E):
+            for known in (REVIEWED_C, REVIEWED_D, REVIEWED_E, REVIEWED_F):
                 self.assertEqual(main(args + ["--evidence-id", known.evidence_id]), 0)
                 self.assertIs(pub.call_args.kwargs["case"], known)
             pub.reset_mock()
@@ -285,9 +287,8 @@ class Evidence(unittest.TestCase):
         self.assertFalse((self.root / (d.evidence_id + ".json")).exists())
 
     def _physical_fixture(self, tag):
-        # Entirely synthetic terminal contract; not the actual F run or its
-        # unobserved exit/journal. The production registry must not add F
-        # until root supplies reviewed independent evidence.
+        # Entirely synthetic terminal contract, not the actual F run or its
+        # exact independently reviewed journal. No real artifacts are read.
         artifact_keys = ("buildLog", "attempt", "processResult", "physicalLog", "ownProcessAbsence",
                          "nativeTerminalProof", "nativeTerminalResult")
         template = replace(REVIEWED_E,
@@ -316,7 +317,7 @@ class Evidence(unittest.TestCase):
     def test_physical_incomplete_or_unobserved_process_never_publishable(self):
         case = self._physical_fixture("wrapper")
         self.assertNotIn(case.evidence_id, REVIEWED_CASES)
-        self.assertEqual(len(REVIEWED_CASES), 4)
+        self.assertEqual(len(REVIEWED_CASES), 5)
         metrics = dict(case.metrics)
         variants = [
             replace(case, status="UNKNOWN"),
@@ -373,6 +374,30 @@ class Evidence(unittest.TestCase):
                 self.assertTrue(row["metrics"]["appExitObserved"])
                 self.assertEqual(row["diagnostic"]["terminalType"], "APP_EXIT_OBSERVED")
             self.assertNotIn(self.secret, json.dumps(row))
+
+    def test_f_reviewed_negative_exact_binding_does_not_promote_acceptance(self):
+        case = self._synthetic_case(REVIEWED_F, "f")
+        result = publish(self.workspace, self.root, case=case, approved_root=self.root)
+        self.assertEqual(result["evidenceStatus"], "FAILED_NOT_ACCEPTED")
+        for head in (case.build_sha, case.accepted_at_sha):
+            record = read_evidence(self.root, self.workspace, head, case.evidence_id,
+                                   case=case, approved_root=self.root)
+            self.assertEqual(record["status"], "FAILED_NOT_ACCEPTED")
+            self.assertFalse(record["acceptedCurrent"])
+            self.assertFalse(record["performanceAccepted"])
+            self.assertFalse(record["replayAllowed"])
+            self.assertFalse(record["executionAllowed"])
+            self.assertEqual(record["metrics"]["journalApplied"], 41)
+            self.assertEqual(record["metrics"]["receiptBindingsExact"], 41)
+            self.assertEqual(record["metrics"]["unclassifiedFormulaChanges"], 2)
+            self.assertFalse(record["metrics"]["fullComparatorInvoked"])
+            self.assertFalse(record["metrics"]["perOperationAuditAttributionEstablished"])
+            self.assertIsNone(record["metrics"]["appExitCode"])
+            self.assertEqual(record["metrics"]["wrapperExitCode"], 2)
+            self.assertTrue(record["metrics"]["ownProcessAbsentVerified"])
+            self.assertFalse(record["metrics"]["strictScope"])
+            self.assertNotIn(self.secret, json.dumps(record))
+            self.assertLess(len(canonical(record)), MAX_REDACTED)
 
     def test_bad_id_root_workspace_or_head_denied_before_reads(self):
         self.publish()
