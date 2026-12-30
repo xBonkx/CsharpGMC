@@ -54,6 +54,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     private static bool CreateDraft=>fixture.CreateDraft;
     private static bool FixedHeaderEdit=>fixture.FixedHeaderEdit;
     private static bool FilteredAddition=>Database==StockFilteredDatabase||Database==AllFilteredDatabase;
+    private static bool DraftQuantity=>Database==DraftQtyDatabase;
     private static string Manifest=>fixture.Manifest;
     private static string Attempt=>fixture.Attempt;
     private const int ObjectId=30021,DocumentId=40075,SystemId=52991;
@@ -114,8 +115,11 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             (FullDelete||HeaderEdit||CreateDraft?!kinds.Contains(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind):
                 kinds.Contains(SqlServerShipments.OwnedShipmentRemoveRows.FixtureKind)&&SqlShipmentDraftRemovalRanges.ReviewedShape(conn,tx)),
             "native capability differs from exact fixture mode");
-        if(Database==AddDatabase||FilteredAddition)Need(kinds.Contains(SqlServerShipments.OwnedShipmentAddRows.FixtureKind)&&
+        if(Database==AddDatabase||FilteredAddition||DraftQuantity)Need(kinds.Contains(SqlServerShipments.OwnedShipmentAddRows.FixtureKind)&&
             SqlShipmentDraftAdditionRanges.ReviewedShape(conn,tx),"Add native capability/ranges mismatch");
+        if(DraftQuantity)Need(kinds.Contains(SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind)&&
+            SqlShipmentDraftQuantityRanges.RequiredAdaptersEnabled(conn,tx)&&SqlShipmentDraftQuantityRanges.ReviewedShape(conn,tx),
+            "quantity native capability/ranges mismatch");
         var shipments=SqlServerShipments.ShipmentsOf(conn,ObjectId,transaction:tx).ToArray();
         Need(!CreateDraft||kinds.Contains(SqlServerShipments.OwnedShipmentCreate.FixtureKind)&&
             SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default),"generated draft identity not admitted");
@@ -144,7 +148,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations ORDER BY operation_id;
             SELECT COUNT(*) FROM dbo.shipment_lines WHERE id IN (@lineA,@lineB) OR (@full=1 AND id=@lineC);
             """,conn,tx);
-        cmd.Parameters.Add("@allMovements",SqlDbType.Bit).Value=Database==AddDatabase||FilteredAddition;
+        cmd.Parameters.Add("@allMovements",SqlDbType.Bit).Value=Database==AddDatabase||FilteredAddition||DraftQuantity;
         cmd.Parameters.Add("@obj",SqlDbType.BigInt).Value=ObjectId;
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=DocumentId;
         cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=SystemId;
@@ -313,7 +317,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
                 lease.Documents.Any(d=>d.Id==DocumentId&&d.ObjectId==ObjectId&&d.Kind=="main"&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived),
                 "exact active synthetic document owner not admitted");
             using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,Deployment);
-            var before=Read(cs,Deployment,lease.Cursor);if(FilteredAddition)CheckStockFilteredBaseline(before);else if(addition)CheckAddBaseline(before);else CheckBaseline(before);
+            var before=Read(cs,Deployment,lease.Cursor);if(DraftQuantity)CheckDraftQuantityBaseline(before);else if(FilteredAddition)CheckStockFilteredBaseline(before);else if(addition)CheckAddBaseline(before);else CheckBaseline(before);
             using(var marker=new FileStream(Attempt,FileMode.CreateNew,FileAccess.Write))
                 JsonSerializer.Serialize(marker,new{Database,DatabaseId,Deployment,Epoch,ObjectId,Positive,StartedUtc=DateTime.UtcNow});
             if(!addition&&!HeaderEdit&&!CreateDraft&&!FixedHeaderEdit)StalePreparation(cs,Deployment,before);
@@ -324,7 +328,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
             Environment.SetEnvironmentVariable("GMC_SMETA_AUTO_RESTART","0");
             app=Program.CreateApplication();GridEditInteraction.Install();
             window=Open(lease,before.Cursor);
-            if(addition){var addWindow=window;window=null;return FilteredAddition?
+            if(addition){var addWindow=window;window=null;return DraftQuantity?RunDraftQuantity(addWindow,lease,before,guard.ReportPath):FilteredAddition?
                 RunFilteredAddition(addWindow,lease,before,guard.ReportPath):RunAddition(addWindow,lease,before,guard.ReportPath);}
             var pane=Pane(window);
             Program.PumpUntil(()=>Ready(pane,3),"actual admitted draft opening");

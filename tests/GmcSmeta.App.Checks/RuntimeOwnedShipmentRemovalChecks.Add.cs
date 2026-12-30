@@ -20,6 +20,7 @@ internal static partial class RuntimeOwnedShipmentRemovalChecks
     private static Fixture AddFixtureFromEvidence(string manifest)
     {
         var path=Path.GetFullPath(manifest);
+        if(path==Path.Combine(DraftQtyRoot,"approved-target.json"))return DraftQuantityFixtureFromEvidence(path);
         if(path==Path.Combine(StockFilteredRoot,"approved-target.json")||path==Path.Combine(AllFilteredRoot,"approved-target.json"))
             return FilteredFixtureFromEvidence(path);
         Need(path==Path.Combine(AddRoot,"approved-target.json"),"unknown Add manifest");
