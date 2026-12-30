@@ -68,6 +68,47 @@ class TraceTests(unittest.TestCase):
                          {"reversed": 1, "duplicate_or_conflicting": 1})
         self.assertEqual(report["intervals"]["dequeue_to_receipt_confirmed"]["n"], 0)
 
+    def test_queue_outcomes_require_unique_ordered_admission_and_terminal(self):
+        admitted="s01_queue_admitted"; dequeued="s01_queue_dequeued"
+        confirmed="s01_queue_receipt_confirmed"; unknown="s01_queue_receipt_unknown"
+        refused="s01_queue_receipt_refused"; skipped="s01_queue_not_dispatched"
+        cases=[[(admitted,1),(dequeued,2),(confirmed,3)],
+               [(admitted,1),(dequeued,2),(unknown,3)],
+               [(admitted,1),(dequeued,2),(refused,3)],
+               [(admitted,1),(skipped,2)],
+               [(admitted,1),(dequeued,2)],
+               [(dequeued,2),(confirmed,3)],
+               [(admitted,1),(dequeued,2),(unknown,3),(unknown,4)],
+               [(admitted,3),(dequeued,2),(confirmed,4)],
+               [(admitted,1),(dequeued,2),(confirmed,3),(skipped,4)],
+               [("ui_input_EstimateGrid_enter",1)]]
+        rows=[]
+        for op,events in enumerate(cases,1):
+            for phase,tick in events:
+                rows.append(row(len(rows)+1,op,phase,tick))
+        # A duplicate sequence excludes the entire second session; identical op ID
+        # does not correlate with the first session.
+        rows.extend([row(1,1,admitted,1,session=B),row(1,1,confirmed,2,session=B)])
+        report=summarize([self.write(rows)],SHA)
+        q=report["queueOperationOutcomes"]
+        self.assertEqual(q["counts"],{"observedConfirmed":1,"observedUnknown":1,"observedRefused":1,
+                         "observedNotDispatched":1,"missingTerminal":1,"incomplete":1,
+                         "ambiguous":2,"reversed":1,"withoutQueueMarkers":1})
+        self.assertEqual(q["trustedOperations"],10)
+        self.assertEqual(q["excludedOperations"],1)
+        self.assertEqual(report["receiptMarkers"][unknown],3)  # raw markers stay visible, not 3 operations
+        self.assertEqual(report["intervals"]["dequeue_to_receipt_confirmed"]["issues"]["duplicate_or_conflicting"],2)
+        self.assertEqual(report["status"],"PARTIAL")
+
+    def test_duplicate_unknown_markers_do_not_establish_outcome(self):
+        report=summarize([self.write([row(1,7,"s01_queue_execute",1,duration=1),
+                            row(2,7,"s01_queue_receipt_unknown",2),
+                            row(3,7,"s01_queue_receipt_unknown",3)])],SHA)
+        self.assertEqual(report["receiptMarkers"]["s01_queue_receipt_unknown"],2)
+        self.assertEqual(report["queueOperationOutcomes"]["counts"]["observedUnknown"],0)
+        self.assertEqual(report["queueOperationOutcomes"]["counts"]["ambiguous"],1)
+        self.assertEqual(report["status"],"PARTIAL")
+
     def test_rotation_drop_duplicate_frequency_exclude_only_bad_session(self):
         rows = [
             row(2, 1, "s01_queue_admitted", 1, drop=1),

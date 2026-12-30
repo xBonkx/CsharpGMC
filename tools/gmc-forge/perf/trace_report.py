@@ -35,7 +35,11 @@ TIMINGS |= {"s01_sql_" + phase for phase in ("prepare_scope", "execute_prepared"
     "transaction", "client_admission", "open", "begin_transaction", "lock_admission_lookup",
     "work", "commit", "rollback", "cleanup")}
 RECEIPTS = ("s01_queue_receipt_confirmed", "s01_queue_receipt_unknown", "s01_queue_receipt_refused")
-MARKERS = set(RECEIPTS) | {"s01_queue_admitted", "s01_queue_dequeued", "s01_queue_not_dispatched"}
+ADMITTED, DEQUEUED, NOT_DISPATCHED = "s01_queue_admitted", "s01_queue_dequeued", "s01_queue_not_dispatched"
+TERMINALS = (*RECEIPTS, NOT_DISPATCHED)
+MARKERS = set(TERMINALS) | {ADMITTED, DEQUEUED}
+OUTCOMES = ("observedConfirmed", "observedUnknown", "observedRefused", "observedNotDispatched",
+            "missingTerminal", "incomplete", "ambiguous", "reversed", "withoutQueueMarkers")
 MARKERS |= {f"ui_input_{grid}_{phase}" for grid in GRIDS for phase in UI_MARKERS}
 ENTER = {f"ui_input_{grid}_enter" for grid in GRIDS}
 # "editor_ready" belongs to a gesture, but is not proof of next independent input
@@ -125,12 +129,44 @@ def stats(values):
             "max_ms": round(values[-1], 3)}
 
 
+def queue_outcome(found):
+    """Classify one same-session gesture only with a unique, ordered queue path.
+
+    A gesture may contain several queue entries: repeated admission/dequeue or
+    terminal markers are ambiguous, not several proved operations.
+    """
+    admitted=found[ADMITTED]
+    dequeued=found[DEQUEUED]
+    terminal=[(phase,tick) for phase in TERMINALS for tick in found[phase]]
+    if not admitted and not dequeued and not terminal:
+        return "withoutQueueMarkers"
+    if len(admitted)>1 or len(dequeued)>1 or len(terminal)>1:
+        return "ambiguous"
+    if not admitted:
+        return "incomplete"
+    if dequeued and dequeued[0]<admitted[0]:
+        return "reversed"
+    if not terminal:
+        return "missingTerminal"
+    phase,tick=terminal[0]
+    if phase==NOT_DISPATCHED:
+        if dequeued:
+            return "ambiguous"
+        return "reversed" if tick<admitted[0] else "observedNotDispatched"
+    if not dequeued:
+        return "incomplete"
+    if tick<dequeued[0]:
+        return "reversed"
+    return {RECEIPTS[0]:"observedConfirmed", RECEIPTS[1]:"observedUnknown", RECEIPTS[2]:"observedRefused"}[phase]
+
+
 def summarize(files, expected_sha):
     sessions, rows, ignored, uncorrelated = collect(files, expected_sha)
     issues = Counter()
     timings, endpoints = defaultdict(list), defaultdict(list)
     endpoint_issues = {k: Counter() for k in ENDPOINTS}
     receipt_counts = Counter()
+    outcomes = Counter()
     ops_total = 0
     for s in sessions.values():
         missing_sequence = max(s["seq"]) - len(s["seq"])
@@ -154,21 +190,26 @@ def summarize(files, expected_sha):
                     timings[phase].append(duration)
                 if phase in RECEIPTS:
                     receipt_counts[phase] += 1
-            any_receipts = sum(len(found[p]) for p in RECEIPTS)
+            outcomes[queue_outcome(found)] += 1
+            ambiguous_terminal = sum(len(found[p]) for p in TERMINALS)>1
+            ambiguous_queue_path = len(found[ADMITTED])>1 or len(found[DEQUEUED])>1
             for label, (start, end) in ENDPOINTS.items():
                 a = [tick for p in start for tick in found[p]]
                 b = [tick for p in end for tick in found[p]]
                 if not a and not b:
                     continue
-                if len(a) > 1 or len(b) > 1 or (RECEIPTS[0] in end and any_receipts > 1):
+                if len(a) > 1 or len(b) > 1 or (RECEIPTS[0] in end and ambiguous_terminal):
                     endpoint_issues[label]["duplicate_or_conflicting"] += 1
                 elif len(a) != 1 or len(b) != 1:
                     endpoint_issues[label]["missing"] += 1
                 elif b[0] < a[0]:
                     endpoint_issues[label]["reversed"] += 1
+                elif RECEIPTS[0] in end and ambiguous_queue_path:
+                    endpoint_issues[label]["duplicate_or_conflicting"] += 1
                 else:
                     endpoints[label].append((b[0] - a[0]) * 1000 / freq)
-    partial = bool(any(issues.values()) or any(any(v.values()) for v in endpoint_issues.values()))
+    partial = bool(any(issues.values()) or any(any(v.values()) for v in endpoint_issues.values()) or
+                   any(outcomes[k] for k in ("missingTerminal","incomplete","ambiguous","reversed")))
     has_metrics = any(timings.values()) or any(endpoints.values())
     return {
         "status": "PARTIAL" if partial or not has_metrics else "OBSERVED_ONLY",
@@ -178,6 +219,10 @@ def summarize(files, expected_sha):
         "phaseDurations": {phase: stats(v) for phase, v in sorted(timings.items())},
         "intervals": {name: dict(stats(endpoints[name]), issues=dict(endpoint_issues[name])) for name in ENDPOINTS},
         "receiptMarkers": {p: receipt_counts[p] for p in RECEIPTS},
+        "queueOperationOutcomes": {"counts":{k:outcomes[k] for k in OUTCOMES},
+            "trustedOperations":sum(outcomes.values()),
+            "excludedOperations":ops_total-sum(outcomes.values()),
+            "boundary":"Unique ordered admitted/dequeued/terminal markers in one intact session; not native receipt readback. Raw marker counts are not operation counts."},
         "peerLatency": {"status": "UNKNOWN", "reason": "NO_SHARED_CROSS_SESSION_OPERATION_ID"},
         "paintLatency": {"status": "UNKNOWN", "reason": "COMMIT_MARKER_NOT_PAINT"},
         "nextIndependentEditorLatency": {"status": "UNKNOWN", "reason": "NO_UNAMBIGUOUS_NEXT_GESTURE_ENDPOINT"},
