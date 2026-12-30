@@ -119,7 +119,9 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("tx.IsolationLevel!=IsolationLevel.ReadCommitted || !ReviewedShape(conn,tx)", core);
         Assert.DoesNotContain("CanOfferFirstReceiptAsync", core);
         Assert.Contains("subsequent && !displayed.NextReceiptRegistered",core);
-        Assert.Contains("row.SingleIndependentArrival && row.Received>0m",core);
+        Assert.Contains("third ? !row.SingleIndependentArrival : row.SingleIndependentArrival",core);
+        Assert.Contains("row.Received>0m && row.Received<row.Qty",core);
+        Assert.Contains("bool third=false",core);
     }
 
     [Fact]

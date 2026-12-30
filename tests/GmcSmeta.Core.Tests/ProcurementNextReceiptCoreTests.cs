@@ -77,7 +77,8 @@ public sealed class ProcurementNextReceiptCoreTests
         Assert.Contains("return !reader.Read() && !reader.NextResult() ? journal : null",prior);
         Assert.Contains("exact.Previous.ReadNativeProof(conn,tx,native,exact.Proof.AuditId,locked:false,retainedText:true)!=exact.Proof",prior);
         Assert.DoesNotContain("SqlWriteExecutor.Execute",prior);
-        Assert.Contains("receiptRows: firstReceipt ? 1 : 2",Source("SqlServerProcurement.FirstReceiptStock.cs"));
+        Assert.Contains("receiptRows: firstReceipt ? 1 : thirdReceipt ? 3 : 2",Source("SqlServerProcurement.FirstReceiptStock.cs"));
+        Assert.Contains("bool firstReceipt,bool thirdReceipt=false",Source("SqlServerProcurement.FirstReceiptStock.cs"));
         var writer=Source("SqlServerProcurement.FirstReceiptWrite.cs");
         Assert.Contains("SqlWriteFingerprint.ComputeJsonEvidence(retained.Evidence)",writer);
         Assert.Contains("WITH(HOLDLOCK,FORCESEEK)",writer);
@@ -511,6 +512,175 @@ public sealed class ProcurementNextReceiptCoreTests
         Assert.Throws<SqlWriteDependencyException>(()=>next.CreateInverse(owner,Result(next),Ack(next,proof) with { MatchesCurrent=false },Guid.NewGuid()));
         Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,4.000m),planned,Day,
             Doc,Note,Actor,owner,Guid.NewGuid(),source:new(new(undo.Intent),undoProof),retained:a,nextOrigin:true));
+    }
+
+    [Fact]
+    public void ThirdLocatorUsesOneBoundedNextProbeForTwoPhysicalIdsAndThenExactFirstPk()
+    {
+        var original=Original(Guid.NewGuid());var planned=Bits(15);
+        var second=Second with { Id=First.Id-1,QuantityBits=Bits(4) };
+        var firstAdd=new OwnedFirstReceipt(Nonce,original,new(11,6.2500m),planned,Day,Doc,Note,Actor,
+            Guid.NewGuid(),Guid.NewGuid(),initialOrigin:true);
+        var firstProof=new OwnedFirstReceipt.Proof(First.Id,101,new string('A',64));
+        var firstJournal=Journal(firstAdd,firstProof);
+        var a=OwnedFirstReceipt.RetainedFirstArrival.ResolveInitialEvidence(Nonce,original,planned,First,Day,Doc,Note,Actor,firstJournal);
+        Assert.NotNull(a);
+        var b=new OwnedFirstReceipt(Nonce,original,new(11,4.0000m),planned,Day,Doc,Note,Actor,
+            Guid.NewGuid(),Guid.NewGuid(),retained:a,nextOrigin:true);
+        var proof=new OwnedFirstReceipt.Proof(second.Id,102,new string('B',64));
+        var next=Journal(b,proof);
+        var keys=OwnedFirstReceipt.ResolvePriorLocators(Nonce,original,planned,second,First,next);
+        Assert.NotNull(keys);
+        Assert.Equal(First,keys.Value.First);
+        Assert.Equal(second,keys.Value.Second);
+        Assert.Equal(firstAdd.Intent.OperationId,keys.Value.FirstOperation);
+        Assert.Equal(keys,OwnedFirstReceipt.ResolvePriorLocators(Nonce,original,planned,First,second,next));
+        Assert.Null(OwnedFirstReceipt.ResolvePriorLocators(Nonce,original,planned,First,second with { Id=99 },next));
+        Assert.Null(OwnedFirstReceipt.ResolvePriorLocators(Nonce,original,planned,First,First,next));
+        Assert.Null(OwnedFirstReceipt.ResolvePriorLocators(Nonce,original,planned,First,second with { Shipment=1 },next));
+        Assert.Null(OwnedFirstReceipt.ResolvePriorLocators(Nonce,original,planned,First,second,next with { Generated=next.Generated[..152] }));
+        Assert.Null(OwnedFirstReceipt.ResolvePriorLocators("0123456789abcdef0123456789abcdef",original,planned,First,second,next));
+        using var probe=new SqlCommand(OwnedFirstReceipt.NextPriorReceiptCandidateSql);
+        OwnedFirstReceipt.BindNextPriorReceiptLookup(probe,11,First.Id,second.Id);
+        var moveAt=(int)probe.Parameters["@movementOffset"].Value-1;
+        var targetAt=(int)probe.Parameters["@targetOffset"].Value-1;
+        Assert.Equal(firstJournal.Generated[moveAt..(moveAt+sizeof(long))],(byte[])probe.Parameters["@movement"].Value);
+        Assert.Equal(next.Generated[moveAt..(moveAt+sizeof(long))],(byte[])probe.Parameters["@otherMovement"].Value);
+        Assert.Equal(next.Notification[targetAt..],(byte[])probe.Parameters["@target"].Value);
+        Assert.Equal(next.Generated.Length,probe.Parameters["@proofBytes"].Value);
+        Assert.Equal(next.Receipt.Length,probe.Parameters["@receiptBytes"].Value);
+        Assert.Equal(next.Notification.Length,probe.Parameters["@notificationBytes"].Value);
+        Assert.Equal(OwnedFirstReceipt.PriorReceiptJournalLimit,probe.Parameters["@journalLimit"].Value);
+        Assert.Contains("SELECT TOP(2)",probe.CommandText);
+        Assert.Contains("OFFSET @journalLimit ROWS FETCH NEXT 1 ROWS ONLY",probe.CommandText);
+        Assert.Contains("IN(@movement,@otherMovement)",probe.CommandText);
+        Assert.DoesNotContain("HOLDLOCK",probe.CommandText);
+        Assert.DoesNotContain("created_at",probe.CommandText);
+        Assert.Throws<SqlWriteDependencyException>(()=>OwnedFirstReceipt.BindNextPriorReceiptLookup(new SqlCommand(),11,First.Id,First.Id));
+
+        foreach(var locked in new[]{false,true})
+        {
+            using var pk=new SqlCommand(OwnedFirstReceipt.PriorReceiptByOperationSql(locked));
+            OwnedFirstReceipt.BindPriorReceiptByOperation(pk,11,First.Id,keys.Value.FirstOperation,next:false);
+            Assert.Equal(firstAdd.Intent.OperationId,pk.Parameters["@operation"].Value);
+            Assert.Equal(firstJournal.Generated.Length,pk.Parameters["@proofBytes"].Value);
+            Assert.Equal(firstJournal.Notification[targetAt..],(byte[])pk.Parameters["@target"].Value);
+            Assert.DoesNotContain("OFFSET",pk.CommandText);
+            Assert.DoesNotContain("otherMovement",pk.CommandText);
+            Assert.Contains("operation_id=@operation",pk.CommandText);
+            Assert.Equal(locked,pk.CommandText.Contains("WITH(HOLDLOCK,FORCESEEK)",StringComparison.Ordinal));
+            using var pkB=new SqlCommand(OwnedFirstReceipt.PriorReceiptByOperationSql(locked));
+            OwnedFirstReceipt.BindPriorReceiptByOperation(pkB,11,second.Id,b.Intent.OperationId,next:true);
+            Assert.Equal(next.Generated.Length,pkB.Parameters["@proofBytes"].Value);
+            Assert.Equal(next.Notification[targetAt..],(byte[])pkB.Parameters["@target"].Value);
+        }
+    }
+
+    [Fact]
+    public void ThirdIntentAndOwnUndoRedoUseTheSameWriterWithBothPriorEvidenceAndNoFourthOrigin()
+    {
+        var original=Original(Guid.NewGuid());var planned=Bits(15);var second=Second with { QuantityBits=Bits(4) };
+        var firstAdd=new OwnedFirstReceipt(Nonce,original,new(11,6.25m),planned,Day,Doc,Note,Actor,
+            Guid.NewGuid(),Guid.NewGuid(),initialOrigin:true);
+        var firstJournal=Journal(firstAdd,new(First.Id,101,new string('A',64)));
+        var a=OwnedFirstReceipt.RetainedFirstArrival.ResolveInitialEvidence(Nonce,original,planned,First,Day,Doc,Note,Actor,firstJournal);
+        Assert.NotNull(a);
+        var b=new OwnedFirstReceipt(Nonce,original,new(11,4.00m),planned,Day,Doc,Note,Actor,
+            Guid.NewGuid(),Guid.NewGuid(),retained:a,nextOrigin:true);
+        var secondJournal=Journal(b,new(second.Id,102,new string('B',64)));
+        var pair=OwnedFirstReceipt.RetainedArrivalPair.Resolve(Nonce,original,planned,First,Day,Doc,Note,Actor,firstJournal,
+            second,Day,Doc,Note,Actor,secondJournal);
+        Assert.NotNull(pair);
+        var thirdOwner=Guid.NewGuid();
+        var c=new OwnedFirstReceipt(Nonce,original,new(11,2m),planned,Day,Doc,Note,Actor,thirdOwner,Guid.NewGuid(),retainedPair:pair);
+        Assert.Equal(OwnedFirstReceipt.ThirdFixtureKind,c.Kind);
+        Assert.Equal("procurement_third_receipt",Assert.Single(c.Intent.Changes).Target.Field);
+        var expectedA=c.Intent.Expectations.Single(x=>x.Target.Field=="procurement_receipt_retained");
+        var expectedB=c.Intent.Expectations.Single(x=>x.Target.Field=="procurement_receipt_retained_second");
+        Assert.Equal(SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(pair.First.Evidence)),expectedA.Expected);
+        Assert.Equal(SqlWriteValue.From(SqlWriteFingerprint.ComputeJsonEvidence(pair.Second.Evidence)),expectedB.Expected);
+        Assert.NotEqual(expectedA.Expected,expectedB.Expected);
+        Assert.DoesNotContain(c.Intent.Expectations,x=>x.Target.Field is "procurement_receipt_origin_v2" or "procurement_receipt_origin_v3");
+        Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,4.750001m),planned,Day,
+            Doc,Note,Actor,thirdOwner,Guid.NewGuid(),retainedPair:pair));
+        Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,2m),planned,Day,
+            Doc,Note,Actor,thirdOwner,Guid.NewGuid(),retained:a,retainedPair:pair));
+        Assert.Throws<SqlWriteDependencyException>(()=>new OwnedFirstReceipt(Nonce,original,new(11,2m),planned,Day,
+            Doc,Note,Actor,thirdOwner,Guid.NewGuid(),retainedPair:pair,nextOrigin:true));
+        var proof=new OwnedFirstReceipt.Proof(99,103,new string('C',64));
+        var inverseProof=new OwnedFirstReceipt.Proof(99,104,new string('D',64));
+        var cursor=new SqlWriteFeedCursor(original.ProtocolEpoch,15,5,6);
+        SqlWriteExecutionResult Result(OwnedFirstReceipt command)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        OwnedFirstReceipt.Acknowledgement Ack(OwnedFirstReceipt command,OwnedFirstReceipt.Proof evidence)=>
+            new(command.Intent.OperationId,evidence.MovementId,true,cursor,evidence);
+        var bytes=c.EncodeCurrentProof(proof);
+        Assert.Equal(152,bytes.Length);
+        var undo=c.CreateInverse(thirdOwner,Result(c),Ack(c,proof),Guid.NewGuid());
+        Assert.True(undo.IsUndo);
+        Assert.Equal(c.Kind,undo.Kind);
+        Assert.Equal(proof,undo.VerifyGeneratedProof(bytes,new(c.Intent)));
+        Assert.Contains(expectedA,undo.Intent.Expectations);
+        Assert.Contains(expectedB,undo.Intent.Expectations);
+        var redo=undo.CreateInverse(thirdOwner,Result(undo),Ack(undo,inverseProof),Guid.NewGuid());
+        Assert.False(redo.IsUndo);
+        Assert.Equal(inverseProof,redo.VerifyGeneratedProof(undo.EncodeCurrentProof(inverseProof),new(undo.Intent)));
+        Assert.Contains(expectedA,redo.Intent.Expectations);
+        Assert.Contains(expectedB,redo.Intent.Expectations);
+        Assert.Equal(152,redo.EncodeCurrentProof(new(100,105,new string('E',64))).Length);
+        Assert.Throws<InvalidOperationException>(()=>c.CreateInverse(Guid.NewGuid(),Result(c),Ack(c,proof),Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>c.CreateInverse(thirdOwner,new(SqlWriteExecutionState.Unconfirmed),Ack(c,proof),Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>c.CreateInverse(thirdOwner,Result(c),Ack(c,proof) with { MatchesCurrent=false },Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void ThirdRequiresSeparateClientCandidateAndExactServerGateWithTheExistingOwnerAndStockPredicates()
+    {
+        var original=Original(Guid.NewGuid());
+        var row=new BuyRow(11,"System","material A","m",15m,2m,"part_stock","","","",null,"","","",
+            null,null,"","",false,10.25m,0m,false,false,[],SystemId:8)
+            { ProcurementId=original.ProcurementId,SingleIndependentArrival=false };
+        var basis=new ScopedBuySnapshot(new([row],[],"",Day),new(original.ProtocolEpoch,15,5,6),
+            new[]{original}.ToImmutableDictionary(o=>(o.PositionId,o.Field)),null,17,true,true)
+            { FirstReceiptRegistered=true,NextReceiptRegistered=true };
+        ScopedBuySnapshot WithRow(BuyRow changed)=>basis with { Snapshot=basis.Snapshot with { Rows=[changed] } };
+        Assert.True(CanSelectThirdReceipt(basis,11,true,true));
+        Assert.False(CanSelectThirdReceipt(basis,11,false,true));
+        Assert.False(CanSelectThirdReceipt(basis,11,true,false));
+        Assert.False(CanSelectNextReceipt(basis,11));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { SingleIndependentArrival=true }),11,true,true));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { Received=15m }),11,true,true));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { Issued=1m }),11,true,true));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { ProcurementId=91 }),11,true,true));
+        Assert.False(CanSelectThirdReceipt(basis with { HistoryLost=true },11,true,true));
+        Assert.False(CanSelectThirdReceipt(basis with { NextReceiptRegistered=false },11,true,true));
+        Assert.False(CanSelectThirdReceipt(basis with { FirstReceiptRegistered=false },11,true,true));
+        Assert.False(CanSelectThirdReceipt(basis with { ProjectionAdmitted=false },11,true,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+        {
+            _=PrepareThirdReceiptAsync("no connection",Nonce,basis,basis.Cursor,new(11,2m),
+                Day,Doc,Note,Guid.NewGuid(),thirdRegistered:false,twoIndependentCandidate:true);
+        });
+
+        using var gate=new SqlCommand();
+        var predicate=OwnedFirstReceipt.BindThirdEnabledPredicate(gate);
+        Assert.Equal(OwnedFirstReceipt.ThirdFixtureKind,gate.Parameters["@thirdReceiptKind"].Value);
+        Assert.Contains("protocol_version=2 AND enabled=1",predicate);
+        Assert.Contains("c.name=N'operation_id'",predicate);
+        Assert.Contains("i.is_primary_key=1",predicate);
+        Assert.Contains("AND z.key_ordinal>1",predicate);
+        var continuation=Source("SqlServerProcurement.NextReceipt.Continuation.cs");
+        Assert.Contains("IsThirdEnabled(conn,tx) || !OwnedFirstReceipt.ReviewedShape(conn,tx)",continuation);
+        Assert.Contains("ReadReceiptStock(conn,tx,row.PositionId,lockRows:false,firstReceipt:false,thirdReceipt:true)",continuation);
+        Assert.Contains("First.MatchesCompleteNative(conn,tx,locked,next:false)",continuation);
+        Assert.Contains("Second.MatchesCompleteNative(conn,tx,locked,next:true)",continuation);
+        Assert.Contains("ReadPriorArrivalJournalByOperation(conn,tx,previous.original",continuation);
+        Assert.Contains("VerifyPriorAdd(previous,Ledger,journal)",continuation);
+        Assert.DoesNotContain("ApplyIndependentMovementBatch",continuation); // no new writer
+        var route=Source("SqlServerProcurement.NextReceipt.cs");
+        Assert.Contains("retainedPair.MatchesLedger(ReadReceiptStock(conn,tx,PositionId,lockRows,firstReceipt:false,thirdReceipt:true),own)",route);
+        Assert.Contains("retainedPair.MatchesNative(conn,tx,lockRows)",route);
+        Assert.DoesNotContain("meta.rev",continuation);
     }
 
     private static string Source(string name)
