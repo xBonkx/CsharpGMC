@@ -59,11 +59,12 @@ public static class GrandSmetaKs2Reader
                 }
                 var cells = Enumerable.Range(0, Columns).Select(Cell).ToArray();
                 var a = cells[0]; var b = cells[1]; var c3 = cells[2]; var d4 = cells[3];
-                // Numbered column legend, not the first act row. Some groups are merged.
-                if (row == lastHeaderRow + 1 && a == "1" && b == "2" && c3 == "3" && d4 == "4" &&
-                    IsPositive(cells[6]) && IsPositive(cells[7]) &&
-                    (xml is null ? cells.Select((cell, i) => cell == (i + 1).ToString(CultureInfo.InvariantCulture)).All(matches => matches)
-                        : !xml[b].Any(p => p.Code == c3 && p.Caption == d4))) continue;
+                // Require the complete numbered A:O legend in both routes.
+                // A partial number pattern is still evidence for manual review,
+                // even if the provided XML cannot identify its B/C/D fields.
+                if (row == lastHeaderRow + 1 &&
+                    cells.Select((cell, i) => cell == (i + 1).ToString(CultureInfo.InvariantCulture)).All(matches => matches) &&
+                    (xml is null || !xml[b].Any(p => p.Code == c3 && p.Caption == d4))) continue;
                 // Keep source evidence for review, separately from matched positions.
                 // A section, printed total or footer must never be treated as another position or summed automatically.
                 bool detail = d4.Length != 0 && cells[6].Length != 0 && cells[7].Length != 0;

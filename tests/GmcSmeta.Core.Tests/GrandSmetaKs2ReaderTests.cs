@@ -147,6 +147,41 @@ public sealed class GrandSmetaKs2ReaderTests
             Assert.Null(ambiguous.MatchedPosition);
             Assert.Contains(ambiguous.ReviewReasons,x=>x.Contains("ручное сопоставление"));
             Assert.Contains(ambiguous.ReviewReasons,x=>x.Contains("(B)"));
+
+            // The same partial number pattern is not a legend merely because
+            // the provided XML has no matching Code/Caption at B=2.
+            var withXml=GrandSmetaKs2Reader.ReadFile(path, Estimate());
+            Assert.True(withXml.HasXmlBasis);
+            Assert.Equal(47,withXml.Rows.Count);
+            var unresolved=withXml.Rows[0];
+            Assert.Equal(10,unresolved.SheetRow);
+            Assert.Equal("2",unresolved.EstimateNumber);
+            Assert.Equal("3",unresolved.Code);
+            Assert.Equal("4",unresolved.Caption);
+            Assert.Equal(8m,unresolved.ActualQuantity.DecimalValue);
+            Assert.Null(unresolved.MatchedPosition);
+            foreach(var field in new[]{"(A)","(B)","Code","Caption","Units"})
+                Assert.Contains(unresolved.ReviewReasons,x=>x.Contains(field));
+            var duplicate=Assert.Single(withXml.Rows.Skip(1),r=>r.EstimateNumber=="2");
+            Assert.Null(duplicate.MatchedPosition);
+            Assert.Contains(duplicate.ReviewReasons,x=>x.Contains("(B)"));
+            Assert.NotNull(Assert.Single(withXml.Rows,r=>r.EstimateNumber=="3").MatchedPosition);
+
+            // Even a complete ordinal legend must remain evidence if XML
+            // identifies its B/C/D as an actual position.
+            var numericIdentity=Estimate(rows=>
+            {
+                var position=rows.Single(x=>(string?)x.Attribute("Number")=="2");
+                position.SetAttributeValue("Code","3");
+                position.SetAttributeValue("Caption","4");
+                position.SetAttributeValue("Units","7");
+                return rows;
+            });
+            var identified=GrandSmetaKs2Reader.ReadFile(Fixture("xlsx"),numericIdentity);
+            Assert.Equal(47,identified.Rows.Count);
+            Assert.Equal(10,identified.Rows[0].SheetRow);
+            Assert.Null(identified.Rows[0].MatchedPosition);
+            Assert.Contains(identified.Rows[0].ReviewReasons,x=>x.Contains("(B)"));
         }
         finally { File.Delete(path); }
     }
