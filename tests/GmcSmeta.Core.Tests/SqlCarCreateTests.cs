@@ -117,6 +117,41 @@ public sealed class SqlCarCreateTests
     }
 
     [Theory]
+    [InlineData("{\"person_id\":21,\"people\":[],\"cars\":[],\"intro\":\"\",\"requisites\":\"\",\"files\":[]}")]
+    [InlineData("{\"cars\":[],\"people\":[],\"person_id\":21}")]
+    [InlineData("{\"person_id\":21,\"people\":[]}")]
+    [InlineData("{\"person_id\":21,\"cars\":[]}")]
+    public void ReviewedHistoricalOrderEmptyGroupsKeepExactPersonAndNoCarReference(string payload)
+    {
+        Assert.Equal(21L,Assert.Single(SqlServerPeopleAccess.PersonHistoryReferences("order",payload)));
+        Assert.Empty(SqlServerPeopleAccess.CarHistoryReferences("order",payload));
+    }
+
+    [Theory]
+    [InlineData("{\"person_id\":21,\"people\":[{\"id\":44}]}")]
+    [InlineData("{\"person_id\":21,\"cars\":[{\"id\":45}]}")]
+    [InlineData("{\"person_id\":21,\"people\":[],\"people\":[]}")]
+    [InlineData("{\"person_id\":21,\"cars\":[],\"CARS\":[]}")]
+    [InlineData("{\"person_id\":21,\"People\":[]}")]
+    [InlineData("{\"PersonId\":21,\"people\":[],\"cars\":[]}")]
+    [InlineData("{\"PERSON_ID\":21,\"people\":[]}")]
+    [InlineData("{\"person_id\":21,\"PersonId\":21,\"cars\":[]}")]
+    [InlineData("{\"person_id\":\"21\",\"people\":[]}")]
+    [InlineData("{\"person_id\":21.5,\"people\":[]}")]
+    [InlineData("{\"person_id\":21,\"people\":null}")]
+    [InlineData("{\"person_id\":21,\"cars\":{}}")]
+    [InlineData("{\"person_id\":21,\"cars\":[]")]
+    public void EmptyGroupExceptionNeverInterpretsAmbiguousOrUnknownReferenceAsAbsent(string payload)
+    {
+        foreach(var person in new[]{true,false})
+        {
+            var ex=Record.Exception(()=>person?SqlServerPeopleAccess.PersonHistoryReferences("order",payload):
+                SqlServerPeopleAccess.CarHistoryReferences("order",payload));
+            Assert.True(ex is SqlWriteDependencyException or InvalidDataException or JsonException);
+        }
+    }
+
+    [Theory]
     [InlineData("order","{\"PersonId\":22,\"CarId\":45}")]
     [InlineData("order","{\"PersonId\":22,\"cars\":[]}")]
     [InlineData("order","{\"PersonId\":22,\"person_id\":23}")]

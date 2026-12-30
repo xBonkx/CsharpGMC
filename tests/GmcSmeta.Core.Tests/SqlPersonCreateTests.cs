@@ -93,6 +93,8 @@ public sealed class SqlPersonCreateTests
     [InlineData("list","{\"people\":[{\"id\":12,\"fio\":\"A\",\"post\":\"B\"}],\"cars\":[]}",12)]
     [InlineData("list","{\"People\":[{\"Id\":13,\"Fio\":\"A\",\"Post\":\"B\"}],\"Cars\":[]}",13)]
     [InlineData("order","{\"person_id\":21}",21)]
+    [InlineData("order","{\"person_id\":21,\"people\":[],\"cars\":[],\"intro\":\"\",\"requisites\":\"\",\"files\":[]}",21)]
+    [InlineData("order","{\"person_id\":21,\"cars\":[]}",21)]
     [InlineData("order","{\"PersonId\":22}",22)]
     public void ExistingHistoryNativeIdsAreNotReusable(string kind,string data,long id)=>
         Assert.Equal(id,Assert.Single(SqlServerPeopleAccess.PersonHistoryReferences(kind,data)));

@@ -203,20 +203,41 @@ public sealed partial class SqlServerPeopleAccess
         using var json=JsonDocument.Parse(data);
         if (json.RootElement.ValueKind!=JsonValueKind.Object) throw DirectoryCreateChanged(person);
         long? selectedPerson=null;
+        var legacyScalar=false;
+        var peopleEmpty=false;
+        var carsEmpty=false;
         foreach (var property in json.RootElement.EnumerateObject())
         {
-            if (property.Name.Equals("people",StringComparison.OrdinalIgnoreCase) || (!person &&
-                (property.Name.Equals("cars",StringComparison.OrdinalIgnoreCase) ||
-                 property.Name.Equals("CarId",StringComparison.OrdinalIgnoreCase) ||
-                 property.Name.Equals("car_id",StringComparison.OrdinalIgnoreCase))))
+            // Old native order snapshots may retain the two empty selection
+            // arrays alongside the scalar person_id. They carry no directory
+            // references; prove their exact spelling, array type, emptiness
+            // and uniqueness rather than treating unknown aliases as empty.
+            if (property.Name.Equals("people",StringComparison.OrdinalIgnoreCase))
+            {
+                if (peopleEmpty || property.Name!="people" || property.Value.ValueKind!=JsonValueKind.Array ||
+                    property.Value.GetArrayLength()!=0) throw DirectoryCreateChanged(person);
+                peopleEmpty=true;
+                continue;
+            }
+            if (property.Name.Equals("cars",StringComparison.OrdinalIgnoreCase))
+            {
+                if (carsEmpty || property.Name!="cars" || property.Value.ValueKind!=JsonValueKind.Array ||
+                    property.Value.GetArrayLength()!=0) throw DirectoryCreateChanged(person);
+                carsEmpty=true;
+                continue;
+            }
+            if (property.Name.Equals("CarId",StringComparison.OrdinalIgnoreCase) ||
+                property.Name.Equals("car_id",StringComparison.OrdinalIgnoreCase))
                 throw DirectoryCreateChanged(person);
             if (!property.Name.Equals("PersonId",StringComparison.OrdinalIgnoreCase) &&
                 !property.Name.Equals("person_id",StringComparison.OrdinalIgnoreCase)) continue;
             if (selectedPerson.HasValue || property.Value.ValueKind!=JsonValueKind.Number ||
                 !property.Value.TryGetInt64(out var id) || id<=0) throw DirectoryCreateChanged(person);
             selectedPerson=id;
+            legacyScalar=property.Name=="person_id";
         }
-        if (selectedPerson is not long selected) throw DirectoryCreateChanged(person);
+        if (selectedPerson is not long selected || (peopleEmpty || carsEmpty) && !legacyScalar)
+            throw DirectoryCreateChanged(person);
         // Orders are issued only for a person and cannot refer to a car.
         return person ? [selected] : [];
     }
