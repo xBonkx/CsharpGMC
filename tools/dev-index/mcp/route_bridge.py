@@ -82,6 +82,16 @@ def invoke_affected(store, base, limit, check):
 def invoke_todo_queue(repo, args):
     if not available("todo_queue"):
         raise ValueError("The optional local TODO queue parser is not installed.")
+    args=dict(args)
+    scope=args.pop("scope","product")
+    if scope=="forge":
+        if set(args)-{"mode"} or args.get("mode","development")!="development":
+            raise ValueError("Forge queue does not accept product group/family/acceptance options.")
+        if not available("audit_docs"):
+            raise ValueError("The optional local Forge queue parser is not installed.")
+        return _load("_gmc_forge_doc_audit", DOC_AUDIT).forge_queue(repo)
+    if scope!="product":
+        raise ValueError("scope must be product or forge")
     root = _load("_gmc_forge_scenario_refs", SCENARIO_REFS).Pinned(repo)
     return _load("_gmc_forge_todo_queue", TODO_QUEUE).pinned_summary(root,**args)
 

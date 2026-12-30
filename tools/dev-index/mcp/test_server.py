@@ -135,6 +135,8 @@ class LocalMcp(unittest.TestCase):
         self.index.unlink()
         result=self.query("todo_queue", {}, True)  # Fixture has no authoritative docs.
         self.assertIn("TODO source",result["error"])
+        self.assertIn("Forge TODO source",self.query("todo_queue",{"scope":"forge"},True)["error"])
+        self.assertIn("error",self.query("todo_queue",{"scope":"forge","group":1},True))
         self.assertIn("error",self.query("todo_queue",{"group":0},True))
         self.assertIn("error",self.query("todo_queue",{"mode":"invalid"},True))
         self.assertIn("error",self.query("todo_queue",{"workspace":str(self.home)},True))

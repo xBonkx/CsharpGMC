@@ -28,7 +28,7 @@ DESCRIPTIONS = {
     "audit_docs": "Audit committed docs, exact broken paths, duplicate IDs and MASTER totals; scenarios=true also audits registered current pointers. No index or edits.",
     "scenario_refs": "Find exact registered scenario variants, entry/test/runner pointers and historical evidence, without loading Roslyn or running tests. Not full task context.",
     "affected": "Conservative affected projects and scenarios from a full local ancestor SHA to clean HEAD, using the existing graph. Candidates only; never authorizes skipping tests or execution.",
-    "todo_queue": "Discover bounded development or CODE READY acceptance candidates from the committed four product TODO sections. No graph, no task claims or execution.",
+    "todo_queue": "Discover committed product TODO development/acceptance candidates, or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
     "todo_card": "Read exact committed TODO ID status, criterion, residual and evidence pointers without Roslyn or route inference. Use context_pack when semantic routes are needed.",
     "query_batch": "Run up to six read-only Forge graph queries on one validated graph, with actual preflight and postflight freshness checks.",
     "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
@@ -65,7 +65,8 @@ def tool_spec(name):
     elif name == "todo_card":
         props, req = {"task_id": {"type":"string","minLength":1,"maxLength":160}, "limit": {"type":"integer","minimum":1,"maximum":30,"default":8}}, ["task_id"]
     elif name == "todo_queue":
-        props, req = {"mode":{"type":"string","minLength":1,"maxLength":11,
+        props, req = {"scope":{"type":"string","minLength":1,"maxLength":7,"enum":["product","forge"],"default":"product"},
+                      "mode":{"type":"string","minLength":1,"maxLength":11,
                               "enum":["development","acceptance"],"default":"development"},
                       "group":{"type":"integer","minimum":1,"maximum":99},
                       "requested_family":{"type":"string","minLength":1,"maxLength":32}}, []
