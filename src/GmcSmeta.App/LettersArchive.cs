@@ -104,6 +104,7 @@ public sealed class LettersArchive
         private readonly string root,relative,digest;
         private readonly Guid id;
         internal string Path {get;}
+        internal long Bytes=>stream.Length;
         internal VerifiedAttachment(FileStream stream,string root,string path,LetterAttachment file)
             =>(this.stream,this.root,Path,relative,digest,id)=(stream,root,path,file.Path,file.Sha256,file.Id);
         internal string RequireCurrent(string currentRoot,LetterAttachment file)
@@ -164,61 +165,124 @@ public sealed class LettersArchive
         return 1;
     }
 
-    public LetterAttachment AddFile(LetterDocument letter, string input, string kind)
+    private sealed record ArchivePublication(LetterAttachment File,string Destination);
+
+    private static ArchivePublication PublishOriginal(string root,LetterDocument letter,string input,string kind,bool scoped)
     {
         if (letter.Sent is not null && kind != "Подтверждение отправки")
             throw new InvalidOperationException("После отправки можно добавлять только подтверждение.");
         if (kind is not ("Приложение" or "Скан письма" or "Подтверждение отправки"))
             throw new ArgumentException("Неизвестное назначение вложения.");
-        var ext = Path.GetExtension(input).ToLowerInvariant();
-        if (ext is not (".pdf" or ".png" or ".jpg" or ".jpeg"))
-            throw new InvalidDataException("Допустимы PDF, PNG и JPEG.");
-        var pages = Pages(input);
-        var id = Guid.NewGuid();
-        var relative = $"files/{id:N}{ext}";
-        var dest = Resolve(relative, "files");
-        var temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(dest + ".tmp-" + Guid.NewGuid().ToString("N"));
-        var hash = "";
-        var ownsTemporary = false;
-        var published = false;
+        var ext=Path.GetExtension(input).ToLowerInvariant();
+        if(ext is not (".pdf" or ".png" or ".jpg" or ".jpeg") || scoped && ext!=".pdf")
+            throw new InvalidDataException(scoped?"Для черновика доступно одно вложение PDF.":"Допустимы PDF, PNG и JPEG.");
+        if(scoped && (letter.Sent is not null || letter.Releases.Count!=0 || kind!="Приложение"))throw new InvalidDataException("Письмо не является черновиком.");
+        var title=Path.GetFileNameWithoutExtension(input);
+        if(scoped && (string.IsNullOrWhiteSpace(title)||title.Length>255))throw new InvalidDataException("Недопустимое название вложения.");
+        var id=Guid.NewGuid();var relative=$"files/{id:N}{ext}";
+        var dest=Resolve(root,relative,"files");
+        string CheckedPath(string path)=>scoped?GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,path):
+            GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+        var temporary=CheckedPath(dest+".tmp-"+Guid.NewGuid().ToString("N"));
+        bool ownsTemporary=false;
         try
         {
-            using (var source = File.OpenRead(input))
-            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            // The chosen input is pinned across reading and validation. Scoped
+            // PDF pages are taken from the very same staged bytes as the SHA.
+            using var source=File.OpenRead(input);
+            if(scoped && (source.Length is <=0 or >SqlServerLetters.DraftFileAppendDelta.MaxPdfBytes))
+                throw new InvalidDataException("Размер PDF должен быть не более 32 МБ.");
+            int pages=scoped?0:Pages(input);
+            using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {
-                ownsTemporary = true;
-                source.CopyTo(output);
-                output.Flush(true);
+                ownsTemporary=true;source.CopyTo(output);output.Flush(true);
             }
-            using (var stream = File.OpenRead(temporary))
-                hash = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
-            if (letter.Files.Any(f => f.Sha256.Equals(hash, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("Этот файл уже добавлен.");
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(dest);
-            File.Move(temporary, dest); // unique target; publication precedes SQL commit
-            published = true;
-            var item = new LetterAttachment
+            string hash;
+            using(var stream=File.OpenRead(temporary))
             {
-                Id = id, Title = Path.GetFileNameWithoutExtension(input), Kind = kind,
-                Path = relative, Pages = pages, Sha256 = hash, Included = kind == "Приложение"
-            };
+                hash=Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+                if(scoped)
+                {
+                    if(stream.Length!=source.Length)throw new IOException("Изменились байты исходного файла.");
+                    using var pdf=PdfReader.Open(temporary,PdfDocumentOpenMode.Import);
+                    pages=pdf.PageCount;
+                    if(pages<1)throw new InvalidDataException("PDF не содержит страниц.");
+                }
+            }
+            if(letter.Files.Any(f=>f.Sha256.Equals(hash,StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Этот файл уже добавлен.");
+            var file=new LetterAttachment{Id=id,Title=title,Kind=kind,Path=relative,Pages=pages,Sha256=hash,Included=kind=="Приложение"};
+            CheckedPath(temporary);CheckedPath(dest);
+            File.Move(temporary,dest); // unique target; no overwrite, publication precedes SQL
+            ownsTemporary=false;
+            return new(file,dest);
+        }
+        finally
+        {
+            if(ownsTemporary&&File.Exists(temporary))File.Delete(CheckedPath(temporary));
+        }
+    }
+
+    public LetterAttachment AddFile(LetterDocument letter,string input,string kind)
+    {
+        var publication=PublishOriginal(Root,letter,input,kind,false);
+        var item=publication.File;
+        try
+        {
             letter.Files.Add(item);
             try { Sql.Save(letter); }
-            catch (LetterCommitUncertainException) { throw; }
-            catch { letter.Files.Remove(item); throw; }
+            catch(LetterCommitUncertainException){throw;}
+            catch {letter.Files.Remove(item);throw;}
             return item;
         }
-        catch (LetterCommitUncertainException ex)
+        catch(LetterCommitUncertainException ex)
         {
-            throw new LetterCommitUncertainException(ex.Message + "\nФайл сохранён: " + dest, ex) { SaveAttempt = ex.SaveAttempt };
+            throw new LetterCommitUncertainException(ex.Message+"\nФайл сохранён: "+publication.Destination,ex){SaveAttempt=ex.SaveAttempt};
         }
         catch
         {
-            if (published && File.Exists(dest)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(dest));
+            if(File.Exists(publication.Destination))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));
             throw;
         }
-        finally { if (ownsTemporary && File.Exists(temporary)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary)); }
+    }
+
+    internal sealed class ScopedPublishedAppend : SqlServerLetters.IDraftFileAppendEvidence
+    {
+        private readonly VerifiedAttachment lease;
+        private readonly string root;
+        public LetterAttachment File{get;}
+        public long Bytes{get;}
+        public string RootDigest{get;}
+        internal string Path=>lease.Path;
+        internal ScopedPublishedAppend(string root,LetterAttachment file,VerifiedAttachment lease)
+        {
+            this.root=root;File=file;this.lease=lease;Bytes=lease.Bytes;
+            RootDigest=Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(root)));
+        }
+        public void RequireCurrent(LetterAttachment expected)
+        {
+            if(!string.Equals(root,LettersWindow.ExistingArchiveRoot(),StringComparison.OrdinalIgnoreCase) || lease.Bytes!=Bytes)
+                throw new IOException("Архив черновика или байты вложения изменились.");
+            lease.RequireCurrent(root,expected);
+        }
+        public void Dispose()=>lease.Dispose(); // Never delete a published immutable original on a possibly raced result.
+    }
+
+    internal static ScopedPublishedAppend PublishScopedPdf(string root,LetterDocument frozen,string input)
+    {
+        if(!string.Equals(root,LettersWindow.ExistingArchiveRoot(),StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Архив черновика изменился.");
+        var publication=PublishOriginal(RequireExistingOpenRoot(root),frozen,input,"Приложение",true);
+        try
+        {
+            return new(root,publication.File,OpenExistingVerifiedAttachment(root,publication.File));
+        }
+        catch(Exception ex)
+        {
+            // Publication exists. Do not delete/reuse it if the final
+            // verified lease cannot be acquired; no SQL has been requested.
+            throw new IOException("Вложение не записано в SQL. Исходный файл сохранён: "+publication.Destination,ex);
+        }
     }
 
     private static void Required(LetterDocument d)

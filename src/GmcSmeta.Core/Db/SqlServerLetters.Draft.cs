@@ -13,7 +13,7 @@ public sealed partial class SqlServerLetters
     internal sealed record DraftHistory(long Id,long Revision,DateTime SavedUtc,long Bytes,string Digest);
     internal sealed record DraftBasis(string Nonce,SqlWriteFeedCursor Cursor,CardKey Key,ObjectLetterHeader Header,
         string Raw,DateTime Created,DateTime Updated,IReadOnlyList<DraftHistory> History,bool NumberingReady=false,
-        bool FileMetadataReady=false,bool FileOrderReady=false)
+        bool FileMetadataReady=false,bool FileOrderReady=false,bool FileAppendReady=false)
     {
         internal LetterDocument Document()
         {
@@ -23,7 +23,7 @@ public sealed partial class SqlServerLetters
         }
         internal bool SameImage(DraftBasis other)=>Nonce==other.Nonce && other.Cursor.IsCompletedContinuationOf(Cursor) &&
             Key==other.Key && Header==other.Header && NumberingReady==other.NumberingReady &&
-            FileMetadataReady==other.FileMetadataReady && FileOrderReady==other.FileOrderReady &&
+            FileMetadataReady==other.FileMetadataReady && FileOrderReady==other.FileOrderReady && FileAppendReady==other.FileAppendReady &&
             Raw==other.Raw && Created==other.Created && Updated==other.Updated && History.SequenceEqual(other.History);
         internal string Digest=>Hash(Raw);
         internal string HistoryDigest=>Hash(JsonSerializer.Serialize(History));
@@ -65,17 +65,19 @@ public sealed partial class SqlServerLetters
     {
         if(key.BoundObject!=key.ObjectId || key.BoundContract is <=0 || key.LetterId==Guid.Empty || cursor.IsPartial ||
             (write?tx.IsolationLevel!=IsolationLevel.ReadCommitted:tx.IsolationLevel!=IsolationLevel.Snapshot))throw Changed();
-        bool numberingReady,fileMetadataReady,fileOrderReady;
+        bool numberingReady,fileMetadataReady,fileOrderReady,fileAppendReady;
         // Same initial metadata request: no extra SQL roundtrip on an
         // ordinary edit or when a previously proved file is selected.
         using(var probe=new SqlCommand("SELECT CASE WHEN "+SqlLetterOwnerRanges.NativeOwnerPredicate+
             " THEN 1+CASE WHEN "+DraftNumberingShapeSql+" THEN 2 ELSE 0 END"+
             "+CASE WHEN "+DraftFileMetadataShapeSql+" THEN 4 ELSE 0 END"+
-            "+CASE WHEN "+DraftFileOrderShapeSql+" THEN 8 ELSE 0 END ELSE 0 END;",conn,tx))
+            "+CASE WHEN "+DraftFileOrderShapeSql+" THEN 8 ELSE 0 END"+
+            "+CASE WHEN "+DraftFileAppendKindSql+" THEN 16 ELSE 0 END ELSE 0 END;",conn,tx))
         {
-            if(SqlReadCancellation.Scalar(probe,token) is not int shape || (shape&1)==0 || shape>15)throw Changed();
+            if(SqlReadCancellation.Scalar(probe,token) is not int shape || (shape&1)==0 || shape>31)throw Changed();
             numberingReady=(shape&2)!=0;fileMetadataReady=(shape&4)!=0;
             fileOrderReady=fileMetadataReady && (shape&8)!=0;
+            fileAppendReady=fileOrderReady && (shape&16)!=0;
         }
         var indexes=SqlCatalogFillWorkRanges.IndexNames(conn,tx,SqlLetterOwnerRanges.RangeProofSql,token);
         if(SqlLetterOwnerRanges.Missing(indexes.Keys).Length!=0)throw Changed();
@@ -115,7 +117,7 @@ public sealed partial class SqlServerLetters
             history.Select(h=>h.Revision).Distinct().Count()!=history.Count ||
             history.SingleOrDefault(h=>h.Revision==revision) is not {} latest ||
             latest.Bytes!=root.Raw.Length*2L || latest.Digest!=Hash(root.Raw))throw Changed();
-        return new(nonce,cursor,root.Key,root.Header,root.Raw,root.Created,root.Updated,history.AsReadOnly(),numberingReady,fileMetadataReady,fileOrderReady);
+        return new(nonce,cursor,root.Key,root.Header,root.Raw,root.Created,root.Updated,history.AsReadOnly(),numberingReady,fileMetadataReady,fileOrderReady,fileAppendReady);
     }
 
     private static void RequireDraftHistoryWitness(DraftBasis basis,DraftHistory witness)
@@ -197,7 +199,8 @@ public sealed partial class SqlServerLetters
     internal sealed class DraftCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind="runtime_letter_draft";
-        public string Kind=>FixtureKind;
+        internal const string FileAppendFixtureKind="runtime_letter_draft_file_append";
+        public string Kind=>fileAppend is null?FixtureKind:FileAppendFixtureKind;
         internal string FixtureNonce=>before.Nonce;
         public SqlWriteIntent Intent {get;}
         private readonly DraftBasis before;
@@ -205,11 +208,14 @@ public sealed partial class SqlServerLetters
         private readonly bool numberingChanged,numberingKeyChanged,ownInverse;
         private readonly string desiredDate,desiredNumber;
         private readonly DraftFileMetadataDelta? fileMetadata;
+        private readonly DraftFileAppendDelta? fileAppend;
+        internal bool AppendsFile=>fileAppend is not null;
+        internal void ReleaseFileAppendLease()=>fileAppend?.Release();
         private readonly Lazy<PayloadDelta?> payloadDelta;
         internal bool RequiresNumberAllocation {get;}
         internal IReadOnlyList<int> NumberingYears {get;}
 
-        private DraftCommand(DraftBasis basis,string raw,Guid operation,Guid session,bool ownInverse=false)
+        private DraftCommand(DraftBasis basis,string raw,Guid operation,Guid session,bool ownInverse=false,DraftFileAppendDelta? append=null)
         {
             before=basis;desired=raw;this.ownInverse=ownInverse;
             var old=basis.Document();var next=ReadNativeLetter(raw,old.Id)??throw Changed();
@@ -227,11 +233,16 @@ public sealed partial class SqlServerLetters
                 numberingChanged && !basis.NumberingReady ||
                 basis.History.Count>=MaxDraftHistory || raw.Length>4_194_304)
                 throw new SqlWriteDependencyException("Доступна только правка реквизитов и текста существующего черновика.");
-            fileMetadata=DraftFileMetadataDelta.Create(basis,old,next,ownInverse);
-            Intent=SqlWriteIntent.CreateLetterDraft(operation,session,basis.Cursor.ProtocolEpoch,old.Id,
-                basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes);
+            fileAppend=append;
+            if(append is not null && (ownInverse || numberingChanged || raw!=append.AppendRaw(basis)))throw Changed();
+            fileMetadata=append is null?DraftFileMetadataDelta.Create(basis,old,next,ownInverse):null;
+            Intent=append is null?SqlWriteIntent.CreateLetterDraft(operation,session,basis.Cursor.ProtocolEpoch,old.Id,
+                basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes):
+                SqlWriteIntent.CreateLetterFileAppend(operation,session,basis.Cursor.ProtocolEpoch,old.Id,basis.Digest,Hash(raw),
+                    basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,append.File(),append.Position,append.Bytes,append.RootDigest,append.Digest);
             payloadDelta=new(()=>
             {
+                if(fileAppend is not null)return null;
                 // Manual date/number and the one admitted file delta are exact
                 // members of the same receipt. Every inverse still validates
                 // both-year locks, native uniqueness and file membership.
@@ -270,6 +281,15 @@ public sealed partial class SqlServerLetters
             return JsonSerializer.Serialize(basis.Document(),LettersRules.Json)==raw?null:new(basis,raw,operation,session);
         }
 
+        internal static bool CanAppendFile(DraftBasis basis,int fileCount)=>basis.FileAppendReady&&basis.FileMetadataReady&&
+            basis.FileOrderReady&&basis.History.Count<MaxDraftHistory&&fileCount is >=0 and <1000&&basis.Raw.Length<=4_190_000;
+
+        internal static DraftCommand CreateFileAppend(DraftBasis basis,IDraftFileAppendEvidence evidence,Guid operation,Guid session)
+        {
+            var append=new DraftFileAppendDelta(basis,evidence);
+            return new(basis,append.AppendRaw(basis),operation,session,append:append);
+        }
+
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
         {
             RequireIntent(intent);
@@ -278,7 +298,7 @@ public sealed partial class SqlServerLetters
             {
                 new(new(SqlWriteEntity.Letter,id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.Letter,id,SqlWriteScopeRole.Membership),
-                    fileMetadata?.IsOrderChange==true?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared),
+                    fileAppend is not null || fileMetadata?.IsOrderChange==true?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Object,before.Key.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared)
             };
             if(before.Key.BoundContract is long contract)
@@ -286,6 +306,8 @@ public sealed partial class SqlServerLetters
             if(fileMetadata is not null)
                 requests.AddRange(fileMetadata.Changes.Select(c=>c.Target.GuidId!.Value).Distinct().Select(file=>
                     new SqlWriteScopeRequest(new(SqlWriteEntity.LetterFile,file,SqlWriteScopeRole.State),SqlWriteLockMode.Shared)));
+            if(fileAppend is not null)
+                requests.Add(new(new(SqlWriteEntity.LetterFile,fileAppend.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive));
             requests.AddRange(intent.Changes.Select(c=>new SqlWriteScopeRequest(SqlWriteScopeKey.ForField(c.Target),SqlWriteLockMode.Exclusive)));
             return new(requests);
         }
@@ -302,6 +324,7 @@ public sealed partial class SqlServerLetters
             // the same transaction, even for an unchanged outgoing number.
             foreach(var year in NumberingYears)Lock(conn,tx,"GMC.Letters.Number."+year);
             if(!before.SameImage(ReadDraftImage(conn,tx,FixtureNonce,before.Cursor,before.Key,write:true)))throw Changed();
+            fileAppend?.RequireAbsent(conn,tx);
             if(numberingChanged)
             {
                 var proposed=ReadNativeLetter(desired,before.Key.LetterId)??throw Changed();
@@ -323,6 +346,7 @@ public sealed partial class SqlServerLetters
             return image.Nonce==before.Nonce && image.Cursor.IsCompletedContinuationOf(before.Cursor) &&
                 (!numberingChanged || image.NumberingReady && image.Header.Date==desiredDate &&
                     image.Header.Number==desiredNumber) &&
+                (fileAppend is null || image.FileAppendReady) &&
                 (fileMetadata is null || image.FileMetadataReady && (!fileMetadata.IsOrderChange || image.FileOrderReady)) && image.Key==(before.Key with {Revision=expectedRevision}) && image.Raw==desired && image.Created==before.Created &&
                 image.History.Count==before.History.Count+1 &&
                 image.History.Where(h=>h.Id!=historyId).SequenceEqual(before.History) &&
@@ -337,14 +361,18 @@ public sealed partial class SqlServerLetters
             var rev=checked(before.Key.Revision+1);
             var historyId=WriteLetterAndHistory(conn,tx,document,LettersRules.ParseDate(document.Date),rev,desired,before.Key.Revision);
             fileMetadata?.Apply(conn,tx);
+            fileAppend?.Apply(conn,tx,before.Key.LetterId);
             var terminal=ReadDraftImage(conn,tx,FixtureNonce,before.Cursor,before.Key,write:true);
             if(!MatchesPostimage(terminal,historyId))throw Changed();
+            fileAppend?.RequirePhysical();
             var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
                 {GeneratedIdentity=SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[historyId])};
             SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
             if(!terminal.SameImage(ReadDraftImage(conn,tx,FixtureNonce,before.Cursor,before.Key,write:true)) ||
-                SqlWriteGeneratedIds.Read(conn,tx,intent,1,default) is not {} persisted ||
+                (AppendsFile?SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(intent),SqlWriteGeneratedIds.PayloadBytes(1),default):
+                    SqlWriteGeneratedIds.Read(conn,tx,intent,1,default)) is not {} persisted ||
                 !persisted.AsSpan().SequenceEqual(receipt.GeneratedIdentity!))throw Changed();
+            fileAppend?.RequirePhysical();
             return receipt;
         }
 
@@ -355,11 +383,13 @@ public sealed partial class SqlServerLetters
             return SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,ct)=>
             {
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,before.Cursor);
-                var payload=SqlWriteGeneratedIds.Read(conn,tx,Intent,1,ct)??throw Changed();
+                var payload=(AppendsFile?SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),ct):
+                    SqlWriteGeneratedIds.Read(conn,tx,Intent,1,ct))??throw Changed();
                 if(receipt.GeneratedIdentity is {} sent && !sent.AsSpan().SequenceEqual(payload))throw Changed();
                 var id=SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,1).Single();
                 var observed=ReadDraftImage(conn,tx,FixtureNonce,cursor,before.Key,ct);
                 if(!MatchesPostimage(observed,id))throw Changed();
+                fileAppend?.RequirePhysical();
                 return new Confirmed(this,result,observed,id);
             },token);
         }
@@ -376,6 +406,7 @@ public sealed partial class SqlServerLetters
         // neither the original nor generated history row is ever overwritten.
         internal DraftCommand CreateInverse(Guid session,Confirmed confirmed,Guid operation)
         {
+            if(AppendsFile)throw new InvalidOperationException("Physical attachment creation has no automatic inverse.");
             RequireOwnConfirmed(session,confirmed);
             return new(confirmed.Basis,before.Raw,operation,session,ownInverse:true);
         }
@@ -528,6 +559,9 @@ public sealed partial class SqlServerLetters
                 command.RequireOwnConfirmed(session,confirmed);
                 if(!ReferenceEquals(command.before,current) || LastAccepted is {} last && !ReferenceEquals(last.Basis,current) ||
                     direction is not (-1 or 0 or 1) || (direction!=0)!=command.ownInverse)throw Changed();
+                // Physical insertion has no automatic delete/inverse. Later edits
+                // start a fresh own chain rather than crossing that membership.
+                if(command.AppendsFile){Clear();return;}
                 var entry=Entry.From(confirmed);
                 if(direction==0)
                 {

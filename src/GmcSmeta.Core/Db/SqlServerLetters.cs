@@ -488,18 +488,7 @@ END;
         for (var i = 0; i < document.Files.Count; i++)
         {
             var file = document.Files[i];
-            using var cmd = new SqlCommand(
-                "INSERT INTO dbo.gmc_letter_files(id,letter_id,title,kind,relative_path,pages,sha256,included,position) " +
-                "VALUES(@id,@letter,@title,@kind,@path,@pages,@hash,@included,@position)", conn, tx);
-            cmd.Parameters.AddWithValue("@id", file.Id);
-            cmd.Parameters.AddWithValue("@letter", document.Id);
-            cmd.Parameters.AddWithValue("@title", file.Title);
-            cmd.Parameters.AddWithValue("@kind", file.Kind);
-            cmd.Parameters.AddWithValue("@path", file.Path);
-            cmd.Parameters.AddWithValue("@pages", file.Pages);
-            cmd.Parameters.AddWithValue("@hash", file.Sha256);
-            cmd.Parameters.AddWithValue("@included", file.Included);
-            cmd.Parameters.AddWithValue("@position", i);
+            using var cmd = InsertLetterFile(conn,tx,document.Id,file,i);
             cmd.ExecuteNonQuery();
         }
         if (existing?.Sent is null && document.Sent is { } sent)
@@ -524,6 +513,24 @@ END;
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
+    }
+
+    // Same physical child DML for legacy archive saves and a single scoped append.
+    private static SqlCommand InsertLetterFile(SqlConnection conn,SqlTransaction tx,Guid letter,LetterAttachment file,int position)
+    {
+        var cmd=new SqlCommand(
+            "INSERT INTO dbo.gmc_letter_files(id,letter_id,title,kind,relative_path,pages,sha256,included,position) " +
+            "VALUES(@id,@letter,@title,@kind,@path,@pages,@hash,@included,@position)",conn,tx);
+        cmd.Parameters.AddWithValue("@id",file.Id);
+        cmd.Parameters.AddWithValue("@letter",letter);
+        cmd.Parameters.AddWithValue("@title",file.Title);
+        cmd.Parameters.AddWithValue("@kind",file.Kind);
+        cmd.Parameters.AddWithValue("@path",file.Path);
+        cmd.Parameters.AddWithValue("@pages",file.Pages);
+        cmd.Parameters.AddWithValue("@hash",file.Sha256);
+        cmd.Parameters.AddWithValue("@included",file.Included);
+        cmd.Parameters.AddWithValue("@position",position);
+        return cmd;
     }
 
     // Same physical root DML and BIGINT history OUTPUT for legacy and S-01.

@@ -83,7 +83,7 @@ public partial class LetterEditorWindow : Window
         {
             ConfigureReadOnlyAttachmentOpen();ConfigureReadOnlyPreview();
         }
-        Closed += (_, _) => { _closed = true; _numberRequest++; };
+        Closed += (_, _) => { _closed = true; _numberRequest++; _scopedDraft?.Pending?.Command.ReleaseFileAppendLease(); };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);
         PreviewKeyDown += async (_, args) =>
         {
@@ -352,7 +352,8 @@ public partial class LetterEditorWindow : Window
     private async void FileAdd_Click(object sender, RoutedEventArgs e)
     => await RunAsync(async () =>
     {
-        if (_scopedDraft is not null || !await TrySaveAsync()) return;
+        if (_scopedDraft is not null){await AddScopedDraftPdfAsync();return;}
+        if (!await TrySaveAsync()) return;
         var kind = (RoleBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Приложение";
         if (_letter.Sent is not null) kind = "Подтверждение отправки";
         var dlg = new OpenFileDialog

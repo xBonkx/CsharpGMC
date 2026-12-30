@@ -47,7 +47,7 @@ public partial class LetterEditorWindow
         _scopedHistoryOnly is {} history && SqlRuntimeAdmission.GuidReaderReady &&
         history.Owner() && history.View.Owns(_letter);
     private Button? _draftUndo,_draftRedo;
-    private string? _scopedOpenRoot;
+    private string? _scopedOpenRoot,_scopedAppendRoot;
     private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?
         !_closed && draft.Owner() && SqlRuntimeAdmission.GuidReaderReady:LegacyAdmissionCurrent;
     private bool ScopedNumberingCurrent=>_scopedDraft is {Basis.NumberingReady:true,Pending:null} &&
@@ -297,7 +297,8 @@ public partial class LetterEditorWindow
     {
         if(_scopedDraft is not {} draft)return;
         FileCommands.Visibility=draft.Basis.FileMetadataReady?Visibility.Visible:Visibility.Collapsed;
-        FileAddButton.Visibility=Visibility.Collapsed;
+        _scopedAppendRoot=draft.Basis.FileAppendReady?LettersWindow.ExistingArchiveRoot():null;
+        FileAddButton.Visibility=_scopedAppendRoot is not null?Visibility.Visible:Visibility.Collapsed;
         _scopedOpenRoot=ScopedFilesCurrent && _letter.Files.Any(LettersArchive.IsCanonicalOpenAttachment)
             ?LettersWindow.ExistingArchiveRoot():null;
         FileOpenButton.Visibility=_scopedOpenRoot is null?Visibility.Collapsed:Visibility.Visible;
@@ -422,6 +423,7 @@ public partial class LetterEditorWindow
     private void RefreshDraftButtons()
     {
         if(_scopedDraft is not {} draft)return;
+        FileAddButton.IsEnabled=ScopedFilesCurrent && SqlServerLetters.DraftCommand.CanAppendFile(draft.Basis,_letter.Files.Count) && _scopedAppendRoot is not null;
         if(_draftUndo is not null)_draftUndo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanUndo;
         if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanRedo;
         bool scan=ScanMode.IsChecked==true;
@@ -535,7 +537,8 @@ public partial class LetterEditorWindow
             {
                 if(!ack.Saved)
                 {
-                    draft.Pending=null;StatusText.Text="Запись отклонена. Откройте актуальную версию.";
+                    draft.Pending=null;command.ReleaseFileAppendLease();StatusText.Text=command.AppendsFile?
+                        "Запись отклонена. Файл сохранён в архиве; проверьте актуальную версию.":"Запись отклонена. Откройте актуальную версию.";
                     _revisionConflict=true;RefreshDraftButtons();return false;
                 }
                 draft.Pending=pending with {Result=ack.ScopedResult};
@@ -560,7 +563,8 @@ public partial class LetterEditorWindow
             pending.Command.FixtureNonce,pending.Command.Intent));
         if(SqlWriteReceipt.IsConfirmedNonApplication(draft.Session,pending.Command.Intent,result,journalOnly:true))
         {
-            draft.Pending=null;RefreshDraftButtons();StatusText.Text="Запись не выполнена. Ввод сохранён в редакторе.";return false;
+            draft.Pending=null;pending.Command.ReleaseFileAppendLease();RefreshDraftButtons();StatusText.Text=pending.Command.AppendsFile?
+                "Вложение не записано в SQL. Исходный файл сохранён в архиве.":"Запись не выполнена. Ввод сохранён в редакторе.";return false;
         }
         if(!SqlWriteReceipt.IsConfirmed(draft.Session,pending.Command.Intent,result))
         {
@@ -578,13 +582,16 @@ public partial class LetterEditorWindow
             draft.Basis=confirmed.Basis;
             _letter=confirmed.Basis.Document();
             draft.Pending=null;
+            pending.Command.ReleaseFileAppendLease();
             LoadLetter();
             return true;
         }
-        catch(SqlWriteDependencyException)
+        catch(Exception ex) when(ex is SqlWriteDependencyException || pending.Command.AppendsFile && (ex is System.IO.IOException or UnauthorizedAccessException))
         {
-            draft.Pending=null;draft.History.Clear();_revisionConflict=true;
-            RefreshDraftButtons();StatusText.Text="Запись подтверждена, но текущая версия изменилась. Откройте письмо заново.";
+            draft.Pending=null;pending.Command.ReleaseFileAppendLease();draft.History.Clear();_revisionConflict=true;
+            RefreshDraftButtons();StatusText.Text=pending.Command.AppendsFile?
+                "Запись вложения подтверждена. Текущее письмо или архив изменились; откройте письмо заново, не добавляйте повторно.":
+                "Запись подтверждена, но текущая версия изменилась. Откройте письмо заново.";
             return false;
         }
     }
