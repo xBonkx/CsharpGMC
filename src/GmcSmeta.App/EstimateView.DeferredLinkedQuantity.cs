@@ -117,7 +117,7 @@ public partial class EstimateView
     }
 
     private bool OwnsDeferredQuantityDrain(DeferredLinkedQuantityReservation? reservation)=>
-        reservation is not null&&_deferredFinancialDrain is {} drain&&ReferenceEquals(drain.Active.Quantity,reservation);
+        OwnsReverseNoteQtyDispatch(reservation)||reservation is not null&&_deferredFinancialDrain is {} drain&&ReferenceEquals(drain.Active.Quantity,reservation);
 
     private async Task SubmitDeferredLinkedQuantityAsync(DeferredFinancialTail entry,EditableEstimateRow row,ScopedFinancialBasis basis,
         SqlEstimateIdentityOriginal identity,EstimateDocument document,Func<bool> current,PendingCellDisplay.Edit? token)

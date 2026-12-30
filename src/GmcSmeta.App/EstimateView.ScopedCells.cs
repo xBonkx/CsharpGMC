@@ -129,6 +129,7 @@ public partial class EstimateView
         internal SqlEstimateIdentityCommand.LinkedQuantitySeries? LinkedQuantities;
         internal DeferredFinancialTail? DeferredFinancial;
         internal DeferredLinkedNoteTail? DeferredLinkedNote;
+        internal ReverseNoteQtyTail? ReverseNoteQty;
         internal DeferredLinkedNoteTransfer? DeferredLinkedNoteTransfer;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
@@ -2271,6 +2272,8 @@ public partial class EstimateView
             if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
                 RejectDeferredFinancialTail(burst,"Предыдущая правка не подтверждена; отложенная цена не отправлена.");
             if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
+                RejectReverseNoteQtyTail(burst,"Deferred quantity not sent after preceding note failure.");
+            if(_serverConflict||_saveError is not null||_scopedUnresolved is not null||queue.Blocked)
                 RejectDeferredLinkedNoteTail(burst,"Deferred note not sent after preceding quantity failure.");
             burst.Running = false;
             _scopedWritePending = false;
@@ -3065,6 +3068,8 @@ public partial class EstimateView
     private bool CanEditScopedCell(EditableEstimateRow row, string? field,GroupFifoEditorOwner? groupFifo=null)
     {
         if(DeferredLinkedNotePending||_scopedCellBurst?.DeferredLinkedNoteTransfer is not null)return false;
+        if(ReverseNoteQtyPending)return false;
+        if(field=="qty"&&ReverseNoteQtyEditorReady(row))return true;
         if(field=="note"&&DeferredLinkedNoteEditorReady(row))return true;
         if (DeferredFinancialPending) return field=="qty"?DeferredLinkedQuantityEditorReady(row):field is ("price" or "purchase_price")&&DeferredFinancialEditorReady(row,out _,field);
         // A pinned company editor cannot fall into a different graph route
@@ -3256,6 +3261,8 @@ public partial class EstimateView
         if(StartupTrace.LiveInputEnabled && row.IsGroup && field is ("price" or "purchase_price" or "work_price"))
             StartupTrace.LiveMark("live_ui_estimate_group_member_count_"+row.GroupMemberIds.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (!CanEditScopedCell(row, field,_scopedFormulaEdit?.GroupFifo) || _scopedReadNonce is not { } nonce) return false;
+        if(field=="qty"&&ReverseNoteQtyEditorReady(row))
+            return ReserveReverseNoteQty(row,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()!=false,directEditorAccepted);
         if(field=="note"&&_scopedCellBurst?.LinkedQuantities is not null)
             return ReserveDeferredLinkedNote(row,input,()=>ownerBeforeAdmission?.Invoke()!=false&&financialEditorCurrent?.Invoke()==true);
         if(DeferredFinancialPending)

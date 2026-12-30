@@ -112,7 +112,7 @@ public partial class EstimateView
         SqlSectionCreateCommand.Original? SectionDeleteOriginal=null,SummaryGroupReceiptProof? SummaryGroupProof=null,
         Guid? SummaryIndependentWorkReadbackOperation=null,
         SqlWriteReceipt? VerifiedPaletteReceipt=null,
-        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? VerifiedPaletteFifo=null,LinkedSummaryWorkWarmSeed? LinkedSummaryWorkWarmSeed=null);
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? VerifiedPaletteFifo=null,LinkedSummaryWorkWarmSeed? LinkedSummaryWorkWarmSeed=null,ReverseNoteQtyNative? ReverseNoteQtyNative=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -148,6 +148,7 @@ public partial class EstimateView
             StartupTrace.Mark(capturedCost is {CrossTab:true}?"financial_root_cross_cost_capture_exact":"financial_root_cross_cost_capture_refused");
         var displayedIdentity = requiredDisplayed is not null && ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)
             ? _scopedEstimateIdentity : null;
+        var reverseNoteQtyOpening=CaptureReverseNoteQtyOpening(displayedFinancial,displayedIdentity,requiredDisplayed,sparse);
         var literalSession = _scopedSession;
         var confirmedReadback = _scopedConfirmedReadback;
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
@@ -611,7 +612,7 @@ public partial class EstimateView
             bool addressedNoteHistory=addressedNoteOnly && pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSchema32NoteCommand noteHistory} ownNoteHistory &&
                 sparse?.Writes is [(var noteWrite,var addressedNoteReceipt)] && ReferenceEquals(noteWrite,noteHistory) && ReferenceEquals(addressedNoteReceipt,ownNoteHistory.Receipt);
             if(capturedCost is not null)StartupTrace.Mark($"addressed_cost_worker_{document is null}_{checkCells}_{pending is null}_{!checkpoint.HistoryLost}_{probeKinds is not null && enabled.SetEquals(probeKinds)}_{checkpoint.Window is not null}");
-            if (document is null && checkCells && (pending is null || addressedHistory || addressedNoteHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead &&
+            if (reverseNoteQtyOpening is null && document is null && checkCells && (pending is null || addressedHistory || addressedNoteHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead &&
                 !(addressedRead.SummaryGroupWork && addressedRead.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand)) && requiredDisplayed is {} floor &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 (!addressedRead.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand) || enabled.Contains(SqlSchema32NoteCommand.CommandKind)) &&
@@ -1665,6 +1666,7 @@ public partial class EstimateView
             }
             var linkedWorkWarmSeed=PrepareLinkedSummaryWorkWarmSeed(linkedWorkWarmOpening,conn,tx,checkpoint,financialBasis,document,ct);
             if(linkedWorkWarmOpening is not null && linkedWorkWarmSeed is null)StartupTrace.Mark("linked_summary_work_warm_native_seed_refused");
+            var reverseNoteQtyNative=ConfirmReverseNoteQtyNative(reverseNoteQtyOpening,conn,tx,checkpoint,financialBasis,identityCells,document,cells,ct);
             var result = new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
@@ -1702,6 +1704,7 @@ public partial class EstimateView
                 SummaryGroupProof:summaryGroupProof,SummaryIndependentWorkReadbackOperation:independentWorkReceipt?.OperationId,
                 VerifiedPaletteReceipt:verifiedPalette,VerifiedPaletteFifo:verifiedPaletteFifo,
                 LinkedSummaryWorkWarmSeed:linkedWorkWarmSeed,
+                ReverseNoteQtyNative:reverseNoteQtyNative,
                 AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
                 LinkedSaleHistoryOperation: linkedSaleHistoryOperation,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
@@ -1717,6 +1720,7 @@ public partial class EstimateView
     private bool ScopedEstimateReadyForDeferred(EstimateDocument estimate,SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation? deferredOwner,DeferredLinkedQuantityReservation? deferredQuantityOwner=null,LinkedSummaryWorkDispatch? linkedWorkDispatch=null) =>
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
         ReferenceEquals(estimate, _estimate) && !_detached && _deferredFinancialReadback is null && !DeferredLinkedNotePending &&
+        (!ReverseNoteQtyPending || deferredOwner is null && linkedWorkDispatch is null && OwnsReverseNoteQtyDispatch(deferredQuantityOwner)) &&
         (linkedWorkDispatch is null ? !LinkedSummaryWorkPending : deferredOwner is null && deferredQuantityOwner is null && OwnsLinkedSummaryWorkDispatch(linkedWorkDispatch)) &&
         (_deferredFinancialDrain is null || OwnsDeferredFinancialDrain(deferredOwner) || OwnsDeferredQuantityDrain(deferredQuantityOwner)) &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
@@ -2391,6 +2395,7 @@ public partial class EstimateView
         _clearPreparedGroupPricePreview?.Invoke();
         if(_scopedCellBurst is {} burst)RejectDeferredFinancialTail(burst,"Отложенная цена не получила подтверждённый новый снимок.");
         if(_scopedCellBurst is {} noteBurst)RejectDeferredLinkedNoteTail(noteBurst,"Deferred note not sent before queue owner changed.");
+        if(_scopedCellBurst is {} reverseBurst)RejectReverseNoteQtyTail(reverseBurst,"Deferred quantity not sent before queue owner changed.");
         _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }

@@ -57,7 +57,7 @@ public partial class EstimateView
         internal bool Published {get;set;}
     }
     private DeferredFinancialReadback? _deferredFinancialReadback;
-    private bool DeferredFinancialPending=>_deferredFinancialReadback is not null||_scopedCellBurst?.DeferredFinancial is not null||_deferredFinancialDrain is not null||DeferredLinkedNotePending;
+    private bool DeferredFinancialPending=>ReverseNoteQtyPending||_deferredFinancialReadback is not null||_scopedCellBurst?.DeferredFinancial is not null||_deferredFinancialDrain is not null||DeferredLinkedNotePending;
 
     private const int MaxLinkedLiteralBurstSteps=100;
     private const int MaxDeferredFinancialLiterals=MaxLinkedLiteralBurstSteps-1; // anchor quantity is the first step
@@ -387,6 +387,7 @@ public partial class EstimateView
         if(read is null||!ReferenceEquals(read.Estimate,document)||!ReferenceEquals(read.ScopedCursor,_scopedCursor)||
             !ReferenceEquals(read.Financial,_scopedEstimateFinancial)||read.Financial is not {} basis||
             _serverConflict||_saveError is not null)return null;
+        if(CaptureReverseNoteQtyOverlay(document,read,request) is {} reverseOverlay)return reverseOverlay;
         IEnumerable<DeferredFinancialTail> entries;
         SqlWriteAppliedChange? first=null;
         DeferredFinancialDrain? captureDrain=null;DeferredDrainPublication? captured=null;

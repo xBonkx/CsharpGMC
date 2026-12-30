@@ -12,7 +12,7 @@ public partial class EstimateView
     private bool CompanyRowAvailable(long id, string mode,bool addressed,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null, ScopedFinancialBasis? financialRoot=null,
         SqlEstimateIdentityCommand.LinkedQuantitySeries? linkedQty=null,string? financialField=null) =>
-        _scopedCellBurst?.DeferredLinkedNoteTransfer is null && (addressed || linkedPrice is not null || linkedQty is not null ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
+        !ReverseNoteQtyPending && _scopedCellBurst?.DeferredLinkedNoteTransfer is null && (addressed || linkedPrice is not null || linkedQty is not null ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
             _estimate is { Locked:false } : OrdinaryEstimateMoneyOwner) && _estimate is { } document && _visibleEstimateMode == mode &&
         (_scopedCellBurst is null ? ScopedEstimateReady(document) :
             _scopedCellBurst is { CompanyRows: { } rows } burst && burst.AddressedPurchaseLane==addressed &&
