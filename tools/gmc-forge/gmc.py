@@ -3,7 +3,9 @@
   gmc build --log build.log --exit-code 0
   gmc test --log tests.log -- python -c "print('...')"
   gmc perf --log perf.log -- <explicit executable and arguments>
+  gmc perf --trace PART.csv --expected-sha SHA [--trace NEXT.csv] [--log LOG --exit-code 0]
   gmc audit --log audit.log
+  gmc audit --docs --repo ROOT [--limit N]
   gmc --repo ROOT --index CACHE query status '{}'
   gmc find --repo ROOT --index CACHE --mechanism queue
   gmc context --repo ROOT --index CACHE R33
@@ -11,14 +13,20 @@
   gmc refs --repo ROOT --index CACHE SYMBOL
   gmc find --verify-cache --repo ROOT --index CACHE --mechanism queue
   gmc verify ID --repo ROOT --index CACHE
+  gmc affected --base FULL_LOCAL_SHA --repo ROOT --index CACHE
+  gmc check-main --repo ROOT [--verified-base SHA] [--no-ci]
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
 
 Run as: python -B tools/gmc-forge/gmc.py ...
 The output commands never choose a build/test/audit command themselves.
 Without an explicit '-- executable ...', they only summarize the named log.
+The perf --trace mode is strictly offline and must not be mixed with execution.
+The audit --docs mode inspects committed documents only and never deletes anything.
 Semantic commands never build or refresh an index; use an existing exact index.
 --verify-cache opts into the installed engine's additional proof check.
 The verify command produces a read-only scenario plan; it never runs the scenario.
+The affected command returns bounded candidates from an explicit local base; no implicit checks or runs.
+The check-main command reads existing remote main/CI evidence; it never dispatches, pushes or releases.
 The lab command validates explicit fixture metadata for review only; it never runs WPF or SQL.
 """
 from __future__ import annotations
@@ -35,7 +43,11 @@ FORGE = Path(__file__).resolve().parent
 OUTPUT_CLI = FORGE / "output" / "compact_output.py"
 SERVER_CLI = FORGE.parent / "dev-index" / "mcp" / "server.py"
 VERIFY_CLI = FORGE / "scenarios" / "verify_plan.py"
+AFFECTED_CLI = FORGE / "affected" / "affected.py"
+CHECK_MAIN_CLI = FORGE / "check_main" / "check_main.py"
 LAB_CLI = FORGE / "lab" / "lab_plan.py"
+PERF_TRACE_CLI = FORGE / "perf" / "trace_report.py"
+DOC_AUDIT_CLI = FORGE / "doc_audit" / "audit.py"
 OUTPUT_KINDS = {"build": "build", "test": "test", "perf": "generic", "audit": "generic"}
 
 
@@ -55,6 +67,27 @@ def _launch(script: Path, args: Sequence[str]) -> int:
 
 def _output(command: str, args: Sequence[str]) -> int:
     kind = OUTPUT_KINDS[command]
+    options = args[:args.index("--")] if "--" in args else args
+    if command == "audit" and any(arg.split("=", 1)[0] == "--docs" for arg in options):
+        if "--" in args:
+            print("FORGE UNKNOWN reason=DOC_AUDIT_DISALLOWS_EXECUTION", file=sys.stderr)
+            return 2
+        cli = argparse.ArgumentParser(prog="gmc audit --docs", allow_abbrev=False)
+        cli.add_argument("--docs", action="store_true", required=True)
+        cli.add_argument("--repo", required=True)
+        cli.add_argument("--limit", type=int)
+        opt = cli.parse_args(args)
+        delegated = ["--repo", opt.repo]
+        if opt.limit is not None:
+            delegated += ["--limit", str(opt.limit)]
+        return _launch(DOC_AUDIT_CLI, delegated)
+    if command == "perf" and any(arg.split("=", 1)[0] in {"--trace", "--expected-sha"} for arg in options):
+        if "--" in args:
+            print("FORGE UNKNOWN reason=TRACE_MODE_DISALLOWS_EXECUTION", file=sys.stderr)
+            return 2
+        # The existing trace-report parser validates exact paths, SHA and
+        # optional observed log options. This branch cannot launch a command.
+        return _launch(PERF_TRACE_CLI, args)
     if "--" not in args:
         return _launch(OUTPUT_CLI, ["summary", "--kind", kind, *args])
     separator = args.index("--")
@@ -117,6 +150,16 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--index", help="existing local index, optional for a blocked plan")
     verify.add_argument("--verify-cache", action="store_true", help="explicitly verify the installed engine's cache proof")
     verify.add_argument("--limit", type=int)
+
+    affected = sub.add_parser("affected", help="read-only impact candidates for an explicit local base", allow_abbrev=False)
+    _semantic_options(affected)
+    affected.add_argument("--base", required=True, help="full local ancestor commit SHA")
+    affected.add_argument("--limit", type=int)
+
+    check_main = sub.add_parser("check-main", help="read existing exact remote main/CI evidence", allow_abbrev=False)
+    check_main.add_argument("--repo", required=True)
+    check_main.add_argument("--verified-base", help="explicit prior verified SHA")
+    check_main.add_argument("--no-ci", action="store_true")
 
     lab = sub.add_parser("lab", help="read-only metadata review; no execution", allow_abbrev=False)
     lab.add_argument("--plan", action="store_true", required=True, help="explicit plan-only mode")
@@ -187,6 +230,31 @@ def _verify(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return _launch(VERIFY_CLI, cli)
 
 
+def _affected(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    repo, index = _workspace(opt, parser)
+    cli = ["--base", opt.base, "--repo", repo, "--index", index]
+    # The existing affected parser validates exact local SHA/ancestry,
+    # clean checkout and index freshness; no default base or extra commands.
+    if opt.outer_verify_cache or opt.verify_cache:
+        cli.append("--verify-cache")
+    if opt.limit is not None:
+        cli += ["--limit", str(opt.limit)]
+    return _launch(AFFECTED_CLI, cli)
+
+
+def _check_main(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if opt.outer_index is not None or opt.outer_verify_cache:
+        parser.error("check-main does not use a semantic index")
+    if opt.outer_repo is not None and opt.outer_repo != opt.repo:
+        parser.error("conflicting --repo options")
+    cli = ["--repo", opt.repo]
+    if opt.verified_base is not None:
+        cli += ["--verified-base", opt.verified_base]
+    if opt.no_ci:
+        cli.append("--no-ci")
+    return _launch(CHECK_MAIN_CLI, cli)
+
+
 def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if opt.outer_index is not None or opt.outer_verify_cache:
         parser.error("lab --plan does not use a semantic index")
@@ -208,6 +276,10 @@ def main(args: Sequence[str] | None = None) -> int:
         parser.error("put the output command first; use its --log options")
     if opt.command == "verify":
         return _verify(opt, parser)
+    if opt.command == "affected":
+        return _affected(opt, parser)
+    if opt.command == "check-main":
+        return _check_main(opt, parser)
     if opt.command == "lab":
         return _lab(opt, parser)
     return _semantic(opt, parser)

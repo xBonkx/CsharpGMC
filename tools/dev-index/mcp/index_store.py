@@ -6,6 +6,8 @@ import json
 import re
 import subprocess
 from collections import defaultdict
+from contextlib import contextmanager
+from threading import get_ident
 from pathlib import Path, PurePosixPath
 
 ROOTS = ("src/GmcSmeta.App/", "src/GmcSmeta.Core/")
@@ -95,6 +97,8 @@ class IndexStore:
         self.verify_cache = verify_cache
         self.graph_digest = None
         self.cache_proof = None
+        self._batch_snapshot = None
+        self._batch_owner = None
 
     def verify_workspace(self, workspace):
         # The request is a checkout assertion, not a way to select another repo.
@@ -119,16 +123,13 @@ class IndexStore:
             if identity == self.identity:
                 return
             with self.index.open("rb") as stream:
-                if self.verify_cache:
-                    # Bind the actual parsed bytes, not just stat identity, to
-                    # the engine's graphSha256. No graph rewrite or new graph.
-                    raw = stream.read()
-                    graph_digest = hashlib.sha256(raw).hexdigest()
-                    data = json.loads(raw)
-                    del raw
-                else:
-                    graph_digest = None
-                    data = json.load(stream)
+                # Bind the exact parsed bytes to a digest on load. The explicit
+                # batch checks this even in strict mode; cache-proof mode
+                # additionally binds it to the installed engine's verifier.
+                raw = stream.read()
+                graph_digest = hashlib.sha256(raw).hexdigest()
+                data = json.loads(raw)
+                del raw
         except (OSError, ValueError, UnicodeError) as exc:
             raise IndexErrorDetail("Index missing or unreadable; build an index for this checkout.") from exc
         if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
@@ -170,7 +171,56 @@ class IndexStore:
         p = self.cache_proof
         return {k: p[k] for k in ("indexedAtSha", "verifiedRepoSha", "verificationMode")}
 
+    def _batch_stamp(self, check):
+        check()
+        try:
+            st = self.index.stat()
+            identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+            if identity != self.identity:
+                raise IndexErrorDetail("Index changed during batch; no batch results returned.")
+            if self.cache_proof is None:
+                # Strict mode's ordinary source checks do not read the entire
+                # cached graph again; explicitly bind the batch to its bytes.
+                with self.index.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest != self.graph_digest:
+                    raise IndexErrorDetail("Graph bytes changed during batch; no batch results returned.")
+            # In proof mode the installed verifier hashes the graph itself.
+            end = self.index.stat()
+            if (end.st_dev, end.st_ino, end.st_size, end.st_mtime_ns) != identity:
+                raise IndexErrorDetail("Index changed during batch; no batch results returned.")
+        except OSError as exc:
+            raise IndexErrorDetail("Index changed or became unreadable during batch; no batch results returned.") from exc
+        check()
+        return (identity, self.graph_digest, self.data["repoSha"], self.data["sourceFingerprint"],
+                frozenset(self.verified_files), dict(self.cache_proof) if self.cache_proof else None)
+
+    @contextmanager
+    def batch_snapshot(self, check=lambda: None):
+        # Only the single MCP worker executing this explicit batch may reuse
+        # its read-only loaded graph. The private state always clears on error
+        # or cancellation, and a real postflight precedes any returned results.
+        if self._batch_snapshot is not None:
+            raise IndexErrorDetail("Nested or concurrent batch is not supported.")
+        data = self.fresh(check)
+        before = self._batch_stamp(check)
+        self._batch_snapshot, self._batch_owner = data, get_ident()
+        try:
+            yield
+        finally:
+            self._batch_snapshot = self._batch_owner = None
+        check()
+        post = self.fresh(check)
+        after = self._batch_stamp(check)
+        if post is not data or before != after:
+            raise IndexErrorDetail("Checkout or index changed during batch; no batch results returned.")
+
     def fresh(self, check=lambda: None):
+        if self._batch_snapshot is not None:
+            if self._batch_owner != get_ident():
+                raise IndexErrorDetail("Concurrent batch snapshot access refused.")
+            check()
+            return self._batch_snapshot
         self.cache_proof = None
         self._load()
         data = self.data

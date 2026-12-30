@@ -47,6 +47,17 @@ python -B tools/gmc-forge/gmc.py build --log D:\build.log --exit-code 0
 
 Для планирования сценария: `gmc verify ID --repo ROOT --index CACHE --verify-cache`. `READY_PLAN_ONLY` не является запуском или приёмкой. Для стенда — `gmc lab --plan`; точные обязательные поля metadata-only manifest и границы текущего runner описаны в [контракте lab](../gmc-forge/lab/README.md). До fresh fixture/native допуска реальный запуск запрещён.
 
+Для нескольких связанных read-only запросов MCP используйте `query_batch` с одним `workspace` и до шести `{name, arguments}`. Проверка снимка до и после пачки обязательна; обнаруженный конфликт свежести отменяет всю пачку. Один реальный warm batch: шесть одинаковых ответов за 3,69 с вместо 10,80 с по отдельности (байты немного выросли, токены не измерены).
+
+```powershell
+python -B tools/gmc-forge/gmc.py affected --base <local-full-ancestor-SHA> --repo $repo --index $index --verify-cache
+python -B tools/gmc-forge/gmc.py check-main --repo $repo
+python -B tools/gmc-forge/gmc.py audit --docs --repo $repo
+python -B tools/gmc-forge/gmc.py perf --trace <exact-live-input.csv> --expected-sha <source-commit>
+```
+
+`affected` — консервативные кандидаты, не разрешение пропускать тесты. `check-main` читает только существующий безопасный CI точного remote SHA, никогда не запускает сборку/релиз. `audit --docs` проверяет ограниченный перечень текущих документов по Git HEAD, не удаляет файлы. `perf --trace` не запускает приложение; peer/paint/SQL count без доказуемой корреляции остаются UNKNOWN.
+
 ## Границы
 
 - Индекс v1: tracked C# Core/App + явно связанный launcher source, доступные reference packs/локальные зависимости. К нему привязаны исходные файлы и SHA. Динамические вызовы, незагруженные WPF generated members/BAML и неподтверждённые binding/SQL/Undo связи не реконструируются. Статические compiler diagnostics индекса не являются ошибками сборки приложения.

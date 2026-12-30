@@ -7,7 +7,7 @@ import threading
 
 # Do not create pycache in a developer's checkout during normal usage.
 sys.dont_write_bytecode = True
-from index_store import IndexStore, MAX_LIMIT, MAX_RESULT_BYTES, compact
+from index_store import IndexStore, IndexErrorDetail, MAX_LIMIT, MAX_RESULT_BYTES, compact
 import route_bridge
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
@@ -24,6 +24,7 @@ DESCRIPTIONS = {
     "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
     "context_pack": "Read an exact project task ID with selected current repository rules and existing semantic route evidence.",
     "find_mechanism": "Find bounded exact source evidence for shared preview, queue, owner, writer, recovery, Undo and sync mechanisms.",
+    "query_batch": "Run up to six read-only Forge queries on one validated graph, with actual preflight and postflight freshness checks.",
 }
 LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
 QUERY = {"type": "string", "minLength": 1, "maxLength": 256}
@@ -33,6 +34,11 @@ WORKSPACE = {"type": "string", "minLength": 1, "maxLength": 4096,
                             "Never copy another checkout path or select a workspace via this parameter."}
 MECHANISM_LIMIT = {"type": "integer", "minimum": 1, "maximum": 12, "default": 6}
 TASK_LIMIT = {"type": "integer", "minimum": 1, "maximum": 30, "default": 20}
+MAX_BATCH_ITEMS = 6
+MAX_BATCH_ITEM_BYTES = 8192
+MAX_BATCH_BYTES = 65536
+BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n != "query_batch")
+ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
 
 
 def tool_spec(name):
@@ -42,6 +48,12 @@ def tool_spec(name):
         props, req = {"query": QUERY, "limit": LIMIT}, ["query"]
         if name == "xaml_routes":
             props["depth"] = {"type": "integer", "minimum": 1, "maximum": 3, "default": 3}
+    elif name == "query_batch":
+        props, req = {"queries": {"type": "array", "minItems": 1, "maxItems": MAX_BATCH_ITEMS,
+            "items": {"type": "object", "properties": {
+                "name": {"type": "string", "enum": list(BATCH_TOOLS)},
+                "arguments": {"type": "object", "description": "Arguments for the named tool, without workspace."}},
+                "required": ["name", "arguments"], "additionalProperties": False}}}, ["queries"]
     elif name == "context_pack":
         props, req = {"task_id": QUERY, "limit": TASK_LIMIT}, ["task_id"]
     elif name == "find_mechanism":
@@ -59,7 +71,7 @@ def tools():
             if n not in ("xaml_routes", "task_context", "context_pack", "find_mechanism") or route_bridge.available(n)]
 
 
-def execute(store, name, args, check=lambda: None):
+def validate_arguments(name, args):
     if not isinstance(name, str) or name not in {x["name"] for x in tools()}:
         raise RpcError(-32602, "Unknown tool")
     schema = tool_spec(name)["inputSchema"]
@@ -73,14 +85,104 @@ def execute(store, name, args, check=lambda: None):
             raise ValueError("Invalid string argument: " + key)
         if field["type"] == "integer" and (type(value) is not int or not field["minimum"] <= value <= field["maximum"]):
             raise ValueError("Integer argument outside the supported range: " + key)
-    # Verify the explicit workspace before reading any cache bytes, even status.
-    store.verify_workspace(args["workspace"])
+        if field["type"] == "array" and (not isinstance(value, list) or not field["minItems"] <= len(value) <= field["maxItems"]):
+            raise ValueError("Array argument outside the supported range: " + key)
+
+
+def _identity_fields(store, batch=False):
+    fields = {"workspace": str(store.repo), "repoSha": store.data["repoSha"], **store.provenance_result()}
+    if batch and "verificationMode" in fields:
+        fields["verificationMode"] = "engine_batch_preflight_postflight"
+    return fields
+
+
+def _single_query(store, name, args, check, batch=False):
     result = store.query(name, {k: v for k, v in args.items() if k != "workspace"}, check)
-    result = dict(result, workspace=str(store.repo), repoSha=store.data["repoSha"], **store.provenance_result())
+    result = dict(result, **_identity_fields(store, batch))
     if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:
         # Preserve evidence rather than silently cutting nested JSON mid-row.
         raise ValueError("Result exceeds the local context budget; narrow the query or lower the limit.")
     return result
+
+
+def _batch_error(name, message, code=None):
+    item = {"name": name, "isError": True, "message": str(message)[:300]}
+    if code is not None:
+        item["code"] = code
+    return item
+
+
+def _query_batch(store, args, check):
+    # Reject malformed structure, arbitrary names and nested batches before
+    # touching the graph. The workspace assertion belongs only to the batch.
+    prepared = []
+    for item in args["queries"]:
+        if (not isinstance(item, dict) or set(item) != {"name", "arguments"} or
+                not isinstance(item["name"], str) or not isinstance(item["arguments"], dict)):
+            raise ValueError("Each batch item needs a tool name and an arguments object.")
+        name, inner = item["name"], item["arguments"]
+        if name not in BATCH_TOOLS or name not in {t["name"] for t in tools()}:
+            raise RpcError(-32602, "Unknown or unsupported batch tool")
+        if "workspace" in inner:
+            raise ValueError("Batch items cannot specify a workspace; use the single outer assertion.")
+        inner = dict(inner, workspace=args["workspace"])
+        try:
+            validate_arguments(name, inner)
+            prepared.append((name, inner, None))
+        except ValueError as exc:
+            prepared.append((name, inner, _batch_error(name, exc)))
+
+    results = []
+    with store.batch_snapshot(check):
+        for name, inner, invalid in prepared:
+            check()
+            if invalid is not None:
+                results.append(invalid)
+                continue
+            try:
+                entry = {"name": name, "result": _single_query(store, name, inner, check, batch=True)}
+            except IndexErrorDetail:
+                # A verified-store refusal is not an ordinary invalid item.
+                # Even a transient failure that disappears by postflight must
+                # invalidate the entire batch.
+                raise
+            except ValueError as exc:
+                # The routes module checks HEAD/provenance independently and
+                # uses ValueError rather than a dedicated freshness exception.
+                # Abort conservatively on observed execution failures. Known
+                # schema mistakes were already handled as item errors above.
+                if name in ROUTE_TOOLS:
+                    raise
+                entry = _batch_error(name, exc)
+            except RpcError as exc:
+                if name in ROUTE_TOOLS:
+                    raise
+                entry = _batch_error(name, exc, exc.code)
+            except (OSError, KeyError, TypeError) as exc:
+                message = "Local index/route data cannot be read with this schema (" + type(exc).__name__ + ")."
+                if name in ROUTE_TOOLS:
+                    raise IndexErrorDetail(message) from exc
+                entry = _batch_error(name, message)
+            if len(compact(entry).encode("utf-8")) > MAX_BATCH_ITEM_BYTES:
+                entry = _batch_error(name, "Batch item exceeds its 8 KiB budget; narrow the query or call it alone.")
+            results.append(entry)
+    # Reached only after the actual postflight and exact same graph/proof.
+    check()
+    result = {"snapshotValidation": "preflight_postflight", "results": results, **_identity_fields(store, batch=True)}
+    # Count the escaped MCP text envelope as well as raw CLI JSON.
+    envelope = {"content": [{"type": "text", "text": compact(result)}]}
+    if len(compact(envelope).encode("utf-8")) > MAX_BATCH_BYTES - 1024:
+        raise ValueError("Batch exceeds its overall context budget; use fewer or narrower queries.")
+    return result
+
+
+def execute(store, name, args, check=lambda: None):
+    validate_arguments(name, args)
+    # Verify the explicit workspace once before reading any cache bytes.
+    store.verify_workspace(args["workspace"])
+    if name == "query_batch":
+        return _query_batch(store, args, check)
+    return _single_query(store, name, args, check)
 
 
 class RpcError(Exception):

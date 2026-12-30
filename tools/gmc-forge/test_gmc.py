@@ -40,6 +40,39 @@ class TranslationTests(unittest.TestCase):
             self.assertEqual(gmc.main(["build", "--log", "new.log", "--"]), 2)
             launch.assert_not_called()
 
+    def test_perf_trace_delegates_only_offline_parser(self):
+        opts = ["--trace", "first path.csv", "--trace=next.csv", "--expected-sha", "a"*40,
+                "--log", "observed.log", "--exit-code", "0"]
+        self.assert_launch(["perf", *opts], gmc.PERF_TRACE_CLI, opts)
+        for args in ([*opts, "--", "python", "-c", "anything"],
+                     ["--expected-sha", "a"*40, "--", "python"],
+                     ["--trace=x", "--"]):
+            with self.subTest(args=args), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gmc.main(["perf", *args]), 2)
+                launch.assert_not_called()
+        # The child's own --trace argument after an explicit executable
+        # keeps its original semantics; only wrapper options select mode.
+        self.assert_launch(["perf", "--log", "existing.log", "--", "child", "--trace", "x"],
+                           gmc.OUTPUT_CLI, ["run", "--kind", "generic", "--log", "existing.log", "--", "child", "--trace", "x"])
+
+    def test_audit_docs_delegates_only_read_only_options(self):
+        opts = ["--repo", "R path", "--limit", "3"]
+        self.assert_launch(["audit", "--docs", *opts], gmc.DOC_AUDIT_CLI, opts)
+        self.assert_launch(["audit", "--repo", "R", "--docs"], gmc.DOC_AUDIT_CLI, ["--repo", "R"])
+        for args in (["--docs", *opts, "--", "python"], ["--docs", "--"]):
+            with self.subTest(args=args), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gmc.main(["audit", *args]), 2)
+                launch.assert_not_called()
+        for args in (["--docs"], ["--docs", *opts, "--log", "other.log"],
+                     ["--docs", *opts, "--delete"], ["--docs", *opts, "--lim", "2"]):
+            with self.subTest(args=args), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(["audit", *args])
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+        self.assert_launch(["audit", "--log", "existing.log", "--", "child", "--docs"],
+                           gmc.OUTPUT_CLI, ["run", "--kind", "generic", "--log", "existing.log", "--", "child", "--docs"])
+
     def test_generic_query_passes_existing_schema_and_raw_json(self):
         raw = '{"symbol":"Type.Member; x","limit":7}'
         self.assert_launch(
@@ -91,6 +124,39 @@ class TranslationTests(unittest.TestCase):
             self.assert_launch([*flag, *argv], gmc.VERIFY_CLI,
                                ["R33", "--repo", "R", "--index", "I", "--verify-cache"])
         for argv in (["verify", "R33"], ["verify", "R33", "--repo", "R", "--execute"]):
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
+    def test_affected_requires_explicit_base_and_workspace_and_delegates_only_read_only_args(self):
+        base = "a"*40
+        opts = ["--base", base, "--repo", "R path", "--index", "I path"]
+        self.assert_launch(["affected", *opts], gmc.AFFECTED_CLI, opts)
+        self.assert_launch(["--verify-cache", "affected", *opts, "--limit", "3", "--verify-cache"],
+                           gmc.AFFECTED_CLI, [*opts, "--verify-cache", "--limit", "3"])
+        for argv in (["affected", *opts[2:]], ["affected", *opts[:-2]],
+                     ["affected", *opts, "--run"], ["affected", *opts, "--fetch"],
+                     ["affected", *opts, "--", "python"], ["affected", "--ba", base, *opts[2:]]):
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
+    def test_check_main_only_explicit_review_options(self):
+        opts = ["--repo", "R path", "--verified-base", "a"*40, "--no-ci"]
+        self.assert_launch(["check-main", *opts], gmc.CHECK_MAIN_CLI, opts)
+        self.assert_launch(["check-main", "--repo", "R"], gmc.CHECK_MAIN_CLI, ["--repo", "R"])
+        for argv in (["check-main"], ["check-main", "--repo", "R", "--dispatch"],
+                     ["check-main", "--repo", "R", "--release"],
+                     ["check-main", "--repo", "R", "--push"],
+                     ["check-main", "--repo", "R", "--no-c"],
+                     ["--repo", "other", "check-main", "--repo", "R"],
+                     ["--index", "I", "check-main", "--repo", "R"],
+                     ["--verify-cache", "check-main", "--repo", "R"],
+                     ["check-main", "--repo", "R", "--", "python"]):
             with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as failure:
                     gmc.main(argv)
@@ -181,6 +247,37 @@ class EntryPointTests(unittest.TestCase):
         proc = self.cli("perf", "--log", perf, "--json", "--", sys.executable, "-c", "import sys; sys.exit(7)")
         self.assertEqual(proc.returncode, 7)
         self.assertEqual(json.loads(proc.stdout)["status"], "FAIL")
+
+    def test_real_perf_trace_malformed_or_missing_never_launches(self):
+        missing = self.root / "missing.csv"
+        for args in (["--trace", missing], ["--expected-sha", "a"*40],
+                     ["--trace", missing, "--expected-sha", "a"*40],
+                     ["--trace", missing, "--expected-sha", "a"*40, "--unexpected"]):
+            with self.subTest(args=args):
+                proc = self.cli("perf", *args)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(json.loads(proc.stdout)["status"], "UNKNOWN")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_real_affected_invalid_base_or_missing_checkout_refuses_without_creation(self):
+        # No existing index or product checkout needed for this refusal.
+        missing = self.root / "missing-checkout"
+        index = self.root / "missing-index"
+        proc = self.cli("affected", "--base", "origin/main", "--repo", missing, "--index", index)
+        self.assertEqual(proc.returncode, 2)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["analysisStatus"], "BLOCKED")
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["safeToSkip"])
+        self.assertEqual(result["runs"], 0)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_real_audit_docs_refuses_missing_repo_without_creation(self):
+        missing = self.root / "missing-checkout"
+        proc = self.cli("audit", "--docs", "--repo", missing)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("error", json.loads(proc.stdout))
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_real_lab_plan_refuses_missing_fixture_without_creation(self):
         fixture = self.root / "missing-manifest.json"

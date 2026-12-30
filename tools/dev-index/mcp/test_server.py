@@ -10,7 +10,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 from index_store import IndexStore, IndexErrorDetail
-from server import execute
+from server import execute, Cancelled, RpcError
 
 SERVER = Path(__file__).with_name("server.py")
 SOURCE = "src/GmcSmeta.Core/A.cs"
@@ -277,6 +277,140 @@ class LocalMcp(unittest.TestCase):
         # The default mode remains compatible with original index format.
         self.assertTrue(self.query("status")["fresh"])
 
+    def _batch_args(self, *items):
+        return {"workspace": str(self.repo.resolve()), "queries":
+                [{"name": t, "arguments": a} for t, a in items]}
+
+    def test_batch_parity_and_bounds(self):
+        store = IndexStore(self.repo, self.index)
+        items = [("definition", {"symbol": "One"}), ("callers", {"symbol": "One"}),
+                 ("impact", {"symbol": "One"}), ("status", {}), ("search_symbols", {"query": "Test"}),
+                 ("find_mechanism", {"query": "queue"})]
+        args = self._batch_args(*items)
+        with patch.object(store, "_load", wraps=store._load) as loads, \
+                patch.object(store, "verify_workspace", wraps=store.verify_workspace) as workspace:
+            batch = execute(store, "query_batch", args)
+            self.assertEqual(loads.call_count, 2)
+            workspace.assert_called_once()
+        self.assertEqual(batch["snapshotValidation"], "preflight_postflight")
+        self.assertEqual(batch["repoSha"], self.data["repoSha"])
+        self.assertEqual(len(batch["results"]), len(items))
+        for (tool, inner), row in zip(items, batch["results"]):
+            self.assertEqual(row["name"], tool)
+            self.assertEqual(row["result"], execute(store, tool, dict(inner, workspace=args["workspace"])))
+        self.assertIsNone(store._batch_snapshot)
+        with patch.object(store, "_load", wraps=store._load) as loads:
+            for bad in (self._batch_args(), self._batch_args(*([("status", {})] * 7)),
+                        self._batch_args(("status", {"workspace": str(self.repo)}))):
+                with self.assertRaises(ValueError):
+                    execute(store, "query_batch", bad)
+            for name in ("query_batch", "invented_tool"):
+                with self.assertRaises(RpcError):
+                    execute(store, "query_batch", self._batch_args((name, {})))
+            with self.assertRaisesRegex(IndexErrorDetail, "Workspace mismatch"):
+                execute(store, "query_batch", dict(args, workspace=str(self.home)))
+            loads.assert_not_called()
+        invalid = execute(store, "query_batch", self._batch_args(("status", {}), ("definition", {"symbol": "One", "limit": 999})))
+        self.assertIn("result", invalid["results"][0])
+        self.assertTrue(invalid["results"][1]["isError"])
+        with patch.object(store, "query", return_value={"large": "x" * 10000}):
+            oversized = execute(store, "query_batch", self._batch_args(("status", {})))
+        self.assertTrue(oversized["results"][0]["isError"])
+        self.assertIn("8 KiB", oversized["results"][0]["message"])
+        # JSON escaping can exceed the aggregate budget even when each entry
+        # fits. Never send oversized encoded MCP payloads.
+        with patch.object(store, "query", return_value={"escaped": "\\" * 3500}):
+            with self.assertRaisesRegex(ValueError, "overall context budget"):
+                execute(store, "query_batch", self._batch_args(*([("status", {})] * 6)))
+
+    def test_batch_proof_checked_twice(self):
+        store, proof, expected = self._cache_fixture()
+        args = self._batch_args(("status", {}), ("definition", {"symbol": "One"}),
+                                ("references", {"symbol": "One"}), ("callers", {"symbol": "One"}),
+                                ("impact", {"symbol": "One"}), ("find_mechanism", {"query": "unknown fixture"}))
+        with patch("index_store.run_engine_verifier", return_value=proof) as verifier:
+            batch = execute(store, "query_batch", args)
+            self.assertEqual(verifier.call_count, 2)
+        self.assertEqual(batch["verificationMode"], "engine_batch_preflight_postflight")
+        self.assertEqual(batch["indexedAtSha"], proof["indexedAtSha"])
+        self.assertEqual(batch["verifiedRepoSha"], proof["verifiedRepoSha"])
+        self.assertTrue(all(r["result"]["verificationMode"] == batch["verificationMode"] for r in batch["results"]))
+        with patch("index_store.run_engine_verifier", side_effect=[proof, IndexErrorDetail("postflight proof refused")]) as verifier:
+            with self.assertRaisesRegex(IndexErrorDetail, "postflight proof refused"):
+                execute(store, "query_batch", args)
+            self.assertEqual(verifier.call_count, 2)
+        self.assertIsNone(store._batch_snapshot)
+        self.assertIsNone(store.cache_proof)
+
+    def test_batch_abort_on_mutation_and_cancel(self):
+        store = IndexStore(self.repo, self.index)
+        args = self._batch_args(("status", {}), ("definition", {"symbol": "One"}))
+        original_query = store.query
+        original_source = self.file.read_bytes()
+        original_graph = self.index.read_bytes()
+        def source_mutation(*a, **k):
+            result = original_query(*a, **k)
+            self.file.write_bytes(b"edited mid-batch")
+            return result
+        with patch.object(store, "query", side_effect=source_mutation):
+            with self.assertRaisesRegex(IndexErrorDetail, "Stale"):
+                execute(store, "query_batch", args)
+        self.assertIsNone(store._batch_snapshot)
+        self.file.write_bytes(original_source)
+
+        def graph_mutation(*a, **k):
+            result = original_query(*a, **k)
+            self.data["definitions"][0]["signature"] = "different graph"
+            self.save()
+            return result
+        with patch.object(store, "query", side_effect=graph_mutation):
+            with self.assertRaisesRegex(IndexErrorDetail, "changed during batch"):
+                execute(store, "query_batch", args)
+        self.assertIsNone(store._batch_snapshot)
+        self.index.write_bytes(original_graph)
+        with patch.object(store, "query", side_effect=Cancelled):
+            with self.assertRaises(Cancelled):
+                execute(store, "query_batch", args)
+        self.assertIsNone(store._batch_snapshot)
+        self.assertTrue(execute(store, "status", {"workspace": args["workspace"]})["fresh"])
+
+    def test_batch_observed_refusal_aborts_even_if_reverted(self):
+        store = IndexStore(self.repo, self.index)
+        original_query = store.query
+        original_source = self.file.read_bytes()
+        # The first result would otherwise be returned. Simulate a second
+        # operation observing stale state that has already reverted by the
+        # time a possible postflight would start.
+        for tool, error in (("definition", IndexErrorDetail("Stale source observed during batch")),
+                            ("xaml_routes", ValueError("HEAD changed during route query; retry on a stable checkout")),
+                            ("task_context", ValueError("verified route HEAD or graph provenance mismatch")),
+                            ("context_pack", ValueError("HEAD changed between route and context; retry"))):
+            with self.subTest(tool=tool):
+                inner = {"symbol": "One"} if tool == "definition" else (
+                    {"task_id": "DEV-CACHE-10"} if tool == "context_pack" else {"query": "One"})
+                args = self._batch_args(("status", {}), (tool, inner))
+                def transient(name, *a, **k):
+                    if name == tool:
+                        self.file.write_bytes(b"transient observed change")
+                        self.file.write_bytes(original_source)
+                        raise error
+                    return original_query(name, *a, **k)
+                with patch.object(store, "query", side_effect=transient), \
+                        patch.object(store, "_load", wraps=store._load) as loads:
+                    with self.assertRaises(type(error)):
+                        execute(store, "query_batch", args)
+                    self.assertEqual(loads.call_count, 1)
+                self.assertIsNone(store._batch_snapshot)
+                self.assertIsNone(store._batch_owner)
+                # The later stable snapshot is independently valid, but must
+                # never launder an earlier observed refusal.
+                self.assertTrue(execute(store, "status", {"workspace": args["workspace"]})["fresh"])
+
+        normal = execute(store, "query_batch", self._batch_args(("definition", {"symbol": "Test"}),
+                         ("definition", {"symbol": "One", "limit": 999})))
+        self.assertTrue(normal["results"][0]["result"]["ambiguous"])
+        self.assertTrue(normal["results"][1]["isError"])
+
     def test_external_source_pointer_refused(self):
         self.data["definitions"][0]["file"] = "../outside.cs"
         self.save()
@@ -324,7 +458,7 @@ class LocalMcp(unittest.TestCase):
             listed = read(2)["result"]["tools"]
             names = {t["name"] for t in listed}
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
-                                  "implementations", "impact", "context_pack", "find_mechanism"}, names)
+                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)
             self.assertTrue(read(21)["result"]["isError"])
@@ -354,6 +488,12 @@ class LocalMcp(unittest.TestCase):
             unknown = json.loads(read(45)["result"]["content"][0]["text"])
             self.assertEqual(unknown["status"], "unknown_category")
             self.assertEqual(unknown["repoSha"], self.data["repoSha"])
+            send("tools/call", {"name": "query_batch", "arguments": {"queries": [
+                {"name": "definition", "arguments": {"symbol": "One"}},
+                {"name": "callers", "arguments": {"symbol": "One"}}]}}, 47)
+            batch = json.loads(read(47)["result"]["content"][0]["text"])
+            self.assertEqual(batch["snapshotValidation"], "preflight_postflight")
+            self.assertEqual(len(batch["results"]), 2)
             self.file.write_bytes(b"stale source")
             send("tools/call", {"name": "find_mechanism", "arguments": {"query": "unknown fixture mechanism"}}, 46)
             self.assertIn("Stale", read(46)["result"]["content"][0]["text"])
