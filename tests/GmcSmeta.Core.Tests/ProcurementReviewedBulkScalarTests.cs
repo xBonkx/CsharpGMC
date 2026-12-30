@@ -663,9 +663,9 @@ public sealed class ProcurementReviewedBulkScalarTests
     }
 
     [Theory]
-    [InlineData("TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages)",
+    [InlineData("TryGetOpeningField(SqlProcurementField.Stage, out var stages)",
         "Submit(SqlProcurementField.Stage, stages, code)")]
-    [InlineData("TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates)",
+    [InlineData("TryGetOpeningField(SqlProcurementField.DueDate, out var dates)",
         "Submit(SqlProcurementField.DueDate, dates, prompt.Value)")]
     public void OrdinaryBulkStatusAndDueDoNotDiscardTheLowerDetailsDraft(string capture, string dispatch)
     {

@@ -365,6 +365,7 @@ internal static class Program
         if (args is ["--runtime-procurement-extra-delete-check",var extraDeleteManifest]) return RuntimeProcurementExtraDeleteChecks.Run(extraDeleteManifest);
         if (args is ["--runtime-procurement-extra-edit-check",var extraEditManifest]) return RuntimeProcurementExtraEditChecks.Run(extraEditManifest);
         if (args is ["--runtime-procurement-shop-request-check",var shopRequestManifest]) return RuntimeProcurementShopRequestChecks.Run(shopRequestManifest);
+        if (args is ["--runtime-section-steps-check", "stay" or "move" or "modal"]) return RuntimeInputBurstChecks.Run(args[1]);
         if (args is ["--runtime-input-burst-check"]) return RuntimeInputBurstChecks.Run();
         if (args is ["--runtime-cost-cells"]) return RuntimeCostCellChecks.Run();
         if (args is ["--s01-order-issue-document-check"]) return S01OrderIssueDocumentChecks.Run();

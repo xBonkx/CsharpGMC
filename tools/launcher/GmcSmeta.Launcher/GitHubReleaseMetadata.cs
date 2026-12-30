@@ -20,9 +20,18 @@ internal static class GitHubReleaseMetadata
         notModified = false;
         try
         {
-            using var document = GetJson(http, createRequest, $"https://api.github.com/repos/{repository}/releases/latest", timeout,
-                etag, out responseEtag, out notModified, cancellation);
-            if (notModified) return null;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(timeout);
+            deadline.Token.ThrowIfCancellationRequested();
+            using var document = GetJson(http, createRequest, $"https://api.github.com/repos/{repository}/releases/latest",
+                etag, out var candidateEtag, out var candidateNotModified, deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            if (candidateNotModified)
+            {
+                responseEtag = candidateEtag;
+                notModified = true;
+                return null;
+            }
             if (document is null) throw new InvalidOperationException("GitHub не вернул сведения о выпуске.");
             var root = document.RootElement;
             var tag = root.TryGetProperty("tag_name", out var tagElement) ? tagElement.GetString() ?? "" : "";
@@ -54,7 +63,10 @@ internal static class GitHubReleaseMetadata
                 }
             }
 
-            return new ReleaseInfo(tag, AppVersion.Normalize(tag), assets);
+            var release = new ReleaseInfo(tag, AppVersion.Normalize(tag), assets);
+            deadline.Token.ThrowIfCancellationRequested();
+            responseEtag = candidateEtag;
+            return release;
         }
         catch (HttpRequestException ex)
         {
@@ -63,7 +75,9 @@ internal static class GitHubReleaseMetadata
         }
         catch (OperationCanceledException)
         {
-            error = "истекло время ожидания ответа GitHub";
+            error = cancellation.IsCancellationRequested
+                ? "проверка обновлений отменена"
+                : "истекло время ожидания ответа GitHub";
             return null;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or IOException)
@@ -77,17 +91,17 @@ internal static class GitHubReleaseMetadata
 
     private static JsonDocument? GetJson(HttpClient http,
         Func<HttpMethod, string, string, HttpRequestMessage> createRequest,
-        string url, TimeSpan timeout, string? etag,
+        string url, string? etag,
         out string? responseEtag, out bool notModified, CancellationToken cancellation)
     {
         responseEtag = null;
         notModified = false;
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        cts.CancelAfter(timeout);
         using var request = createRequest(HttpMethod.Get, url, "application/vnd.github+json");
         var conditional = ReleaseCheckCache.ParseETag(etag);
         if (conditional is not null) request.Headers.IfNoneMatch.Add(conditional);
-        using var response = http.Send(request, HttpCompletionOption.ResponseContentRead, cts.Token);
+        using var response = http.Send(request, HttpCompletionOption.ResponseContentRead, cancellation);
+        // A transport may complete concurrently with cancellation; a late 304 is not success.
+        cancellation.ThrowIfCancellationRequested();
         if (response.StatusCode == HttpStatusCode.NotModified)
         {
             if (conditional is null) throw new HttpRequestException("GitHub вернул 304 без условного запроса.");
@@ -104,7 +118,7 @@ internal static class GitHubReleaseMetadata
                 "репозиторий или релиз не найден (404). Репозиторий закрытый — нужен токен GitHub с доступом к нему.");
         response.EnsureSuccessStatusCode();
         responseEtag = response.Headers.ETag?.ToString();
-        using var stream = response.Content.ReadAsStream(cts.Token);
+        using var stream = response.Content.ReadAsStream(cancellation);
         return JsonDocument.Parse(stream);
     }
 

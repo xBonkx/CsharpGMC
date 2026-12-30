@@ -72,6 +72,12 @@ public partial class EstimateView
                 var append = ContextMenuIcons.Create("Добавить строку","RowPlus",true,"Insert");
                 append.Click += (_,_) => { if (ReferenceEquals(_blankBurst,burst) && CanBufferBlank(selected,burst)) AddRow_Click(this,new RoutedEventArgs()); };
                 draftMenu.Items.Add(append);
+                if (burst.StartsWithSection && CanExtendSection(burst,selected,true))
+                {
+                    var child = ContextMenuIcons.Create("Добавить подраздел","Indent",true,"Ctrl+Alt+Insert");
+                    child.Click += (_,_) => { if (ReferenceEquals(_blankBurst,burst) && CanExtendSection(burst,selected,true)) AddSubsection_Click(this,new RoutedEventArgs()); };
+                    draftMenu.Items.Add(child);
+                }
             }
             var delete = new MenuItem { Header = selection.Length > 1 ? $"Удалить выделенные ({selection.Length})…" : "Удалить",
                 InputGestureText = "Del", IsEnabled = CanDeletePendingDrafts(selection) };

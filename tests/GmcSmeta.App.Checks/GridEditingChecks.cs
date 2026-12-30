@@ -67,6 +67,7 @@ internal static class GridEditingChecks
     internal static void RunEntryChecks()
     {
         GridEditInteraction.Install();
+        RunRetargetAfterCommit();
         RunPassiveCellEntry();
         RunSupplierCompletion();
         RunMaterialUnitPrices();
@@ -463,6 +464,67 @@ internal static class GridEditingChecks
             targetCell.RaiseEvent(click);
             Require(changed && click.Handled && attempts == 0,
                 "A click must not request edit after selecting a recycled row under a new projection");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunRetargetAfterCommit()
+    {
+        var a = new Row { Value = "A" };
+        var b = new Row { Value = "B" };
+        var c = new Row { Value = "C" };
+        var rows = new System.Collections.ObjectModel.ObservableCollection<Row>([a, b, c]);
+        var grid = new DataGrid { Name = "MaterialsGrid", AutoGenerateColumns = false, CanUserAddRows = false,
+            SelectionUnit = DataGridSelectionUnit.Cell, SelectionMode = DataGridSelectionMode.Extended,
+            ItemsSource = rows };
+        var column = new DataGridTextColumn { Binding = new Binding(nameof(Row.Value)) { Mode = BindingMode.TwoWay } };
+        grid.Columns.Add(column);
+        var host = new Window { Content = grid, Width = 350, Height = 200, ShowInTaskbar = false,
+            ShowActivated = false, Left = -10000, Top = -10000 };
+        host.Show();
+        try
+        {
+            host.UpdateLayout();
+            var aCell = new DataGridCellInfo(a, column);
+            var bCell = new DataGridCellInfo(b, column);
+            void Begin()
+            {
+                grid.CurrentCell = aCell;
+                grid.UnselectAllCells();
+                grid.SelectedCells.Add(aCell);
+                Require(grid.BeginEdit(), "Retarget test requires a real active editor");
+            }
+            // Ordinary commit and retarget must still accept the clicked cell.
+            Begin();
+            Require(GridSelectionScope.SelectSingleCell(grid, bCell) &&
+                grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, b) &&
+                ReferenceEquals(grid.CurrentCell.Item, b),
+                "A normal successful cell/row commit must still retarget the selection");
+
+            // The same list and A CurrentCell remain, but the original clicked
+            // B moves while the active editor commits. The old selection
+            // gesture must not clear the new projection and select its target.
+            Begin();
+            bool moved = false;
+            grid.RowEditEnding += (_, e) =>
+            {
+                if (e.EditAction != DataGridEditAction.Commit || moved) return;
+                moved = true;
+                rows.Move(1, 2);
+            };
+            var retargeted = GridSelectionScope.SelectSingleCell(grid, bCell);
+            Require(moved && ReferenceEquals(grid.ItemsSource, rows) && ReferenceEquals(rows[2], b),
+                "Commit callback must change the same source while retaining target references");
+            var keepsAnchor = ReferenceEquals(grid.CurrentCell.Item, a);
+            var selectedB = grid.SelectedCells.Contains(new DataGridCellInfo(b, column));
+            Require(!retargeted && keepsAnchor && !selectedB,
+                $"Retarget must refuse after a same-source move during commit and keep the original anchor: " +
+                $"retargeted={retargeted}, keepsAnchor={keepsAnchor}, selectedB={selectedB}");
+            // A new gesture resolves the new view and must succeed immediately.
+            Require(GridSelectionScope.SelectSingleCell(grid, new DataGridCellInfo(b, column)) &&
+                grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, b) &&
+                ReferenceEquals(grid.CurrentCell.Item, b),
+                "A fresh selection after the move must not be blocked");
         }
         finally { host.Close(); }
     }

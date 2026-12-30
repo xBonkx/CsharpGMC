@@ -407,7 +407,8 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             window=>
             {
                 Need(!declined,"duplicate move confirmation");declined=true;
-                Question(window,main,"Перенос КП в корзину",canceled.Title,basis.Name,yes:false);
+                Question(window,main,"Перенос КП в корзину",WorkspaceDeletePresentation.TargetLabel(canceled.Title,canceled.Id),
+                    WorkspaceDeletePresentation.TargetLabel(basis.Name,canceled.ObjectId),yes:false);
             });
         var afterCancel=Read(cs,nonce);CheckFrame(baseline,afterCancel,1,created);
         Need(Settled(created)&&SameRow(afterCreate.Contracts[created],afterCancel.Contracts[created]),"no-op move changed actual owner/header");
@@ -418,7 +419,8 @@ internal static partial class RuntimeFinalQaEmptyTrashChecks
             {
                 if(!approved)
                 {
-                    approved=true;Question(window,main,"Перенос КП в корзину",moveOriginal.Title,basis.Name,yes:true);
+                    approved=true;Question(window,main,"Перенос КП в корзину",WorkspaceDeletePresentation.TargetLabel(moveOriginal.Title,moveOriginal.Id),
+                    WorkspaceDeletePresentation.TargetLabel(basis.Name,moveOriginal.ObjectId),yes:true);
                 }
                 else
                 {
