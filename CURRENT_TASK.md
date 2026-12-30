@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 30.12 - [Поставщик A2065](docs/S1_COMPLETED.md#s01-accept-a2065) actual PASS; [доступность A2066](docs/S1_COMPLETED.md#s01-accept-a2066) 15/15 READY + isolated client role PASS, production CLI/real Windows guest отдельно; [старый V1 отказ A2067](docs/S1_COMPLETED.md#s01-accept-a2067) actual PASS, held stale B Yes открыт. 155/155 targeted.
+
 - 30.12 - Функции: [складской отбор выдачи A2062](docs/S1_COMPLETED.md#s01-accept-a2062), [повторный приход A2063](docs/S1_COMPLETED.md#s01-accept-a2063), [новый черновик письма A2064](docs/S1_COMPLETED.md#s01-accept-a2064) — actual WPF/SQL PASS; old/stale, ДС и прочие варианты отдельно. Общая сборка 0 ошибок, 325/325 targeted, 5 проверок Shipment Design PASS.
 
 - 30.12 - [Функции: штатная выдача списка допуска](docs/S1_COMPLETED.md#s01-accept-a2061): D/B actual PASS, точная собственная квитанция, повторное открытие и отказ устаревшей выдачи. Остальные люди/авто R43.02; штатное развёртывание адаптера отдельно.
