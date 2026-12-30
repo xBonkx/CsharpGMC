@@ -42,6 +42,25 @@ public sealed class StagesDialogLifecycleTests
     }
 
     [Fact]
+    public void InlineStageFastInputCachesOnlyTheImmutablePilotTargetClassification()
+    {
+        var editor = Source("GmcSmeta.App/EstimateView.xaml.cs");
+        Assert.Contains("private readonly string _sqlConnectionString;", editor);
+        var batch = Source("GmcSmeta.App/EstimateView.InlineStages.Batch.cs");
+        var classify = batch.Split("private bool IsInlineStagePilotTarget()")[1]
+            .Split("private bool InlineStageParentEditable(")[0];
+        Assert.Matches(@"if \(_inlineStagePilotTarget is bool known\) return known;\s*var result = new SqlConnectionStringBuilder\(_sqlConnectionString\)\.InitialCatalog\s*\.StartsWith\(""GmcSmetaPilot_"", StringComparison\.OrdinalIgnoreCase\);\s*_inlineStagePilotTarget = result;\s*return result;", classify);
+        Assert.DoesNotContain("catch", classify); // Invalid connection syntax still fails; no cached positive authority.
+        Assert.DoesNotContain("_estimate", classify);
+        Assert.DoesNotContain("_scopedReadNonce", classify);
+        Assert.Equal(1, batch.Split("new SqlConnectionStringBuilder(_sqlConnectionString)").Length - 1);
+        Assert.Contains("InlineStagesSelectionInfo.Text = !IsInlineStagePilotTarget()", batch);
+        var permission = batch.Split("private bool InlineStageParentEditable(")[1]
+            .Split("private bool InlineStageWriteContextCurrent(")[0];
+        Assert.Matches(@"snapshot\.FullMutationProblem is null && _estimate is \{ Locked: false \} && !_doc\.StageRest &&\s*IsInlineStagePilotTarget\(\);", permission);
+    }
+
+    [Fact]
     public void StageEntryPointsStayInsideEstimateAndUseDirectCommands()
     {
         var xaml = Source("GmcSmeta.App/EstimateView.xaml");
