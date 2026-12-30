@@ -1,5 +1,7 @@
 """Synthetic exact git/gh responses. No network, build, database or dispatch."""
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -83,6 +85,47 @@ class CheckTests(unittest.TestCase):
         self.assertIsNone(r["testCounters"])
         self.assertEqual(r["writes"],0)
         return r
+
+    def test_partial_clone_path_review_does_not_fetch_blobs(self):
+        # A real local-only promisor fixture; no remote GitHub, gh, build or DB.
+        def git(root,*args,env=None,check=True):
+            return subprocess.run(["git","-C",str(root),*args],capture_output=True,timeout=20,env=env,check=check)
+        origin=self.input.root/"origin";origin.mkdir()
+        for args in (("init","-q"),("config","user.name","Forge fixture"),("config","user.email","fixture@localhost"),
+                     ("config","commit.gpgsign","false"),("config","uploadpack.allowFilter","true"),
+                     ("config","uploadpack.allowAnySHA1InWant","true")):
+            git(origin,*args)
+        (origin/"src").mkdir()
+        a=origin/"src/A.cs"
+        a.write_text("\n".join(f"line {i} unique content" for i in range(100))+"\n",encoding="utf-8")
+        git(origin,"add",".");git(origin,"commit","-qm","base")
+        base=git(origin,"rev-parse","HEAD").stdout.decode().strip()
+        b=origin/"src/B.cs";a.rename(b)
+        b.write_text(b.read_text(encoding="utf-8").replace("line 5 unique content","line 5 changed content"),encoding="utf-8")
+        git(origin,"add","-A");git(origin,"commit","-qm","change")
+        head=git(origin,"rev-parse","HEAD").stdout.decode().strip()
+        oid=git(origin,"rev-parse",head+":src/B.cs").stdout.decode().strip()
+        clone=self.input.root/"clone"
+        git(self.input.root,"clone","--quiet","--filter=blob:none","--no-checkout",origin.as_uri(),str(clone))
+        def missing():
+            return {x for x in git(clone,"rev-list","--objects","--all","--missing=print",env=c.local_git_environment()).stdout.decode().splitlines() if x.startswith("?")}
+        before=missing();self.assertEqual(len(before),2)
+        with patch.dict(os.environ,{"GIT_NO_LAZY_FETCH":"0","GIT_TERMINAL_PROMPT":"1"}):
+            parent=dict(os.environ)
+            review=c.diff_scope(clone,head,base)
+            self.assertEqual(os.environ,parent)
+            self.assertEqual(review["classification"],"CHANGED_REQUIRE_EXACT_CI")
+            self.assertEqual(set(review["paths"]),{"src/A.cs","src/B.cs"})
+            with self.assertRaises(c.Unknown):
+                c.git(clone,"cat-file","blob",oid)
+            self.assertEqual(os.environ,parent)
+        self.assertEqual(missing(),before)
+        # Positive local control: the former rename-similarity diff did fetch.
+        allowed=dict(os.environ,GIT_NO_LAZY_FETCH="0",GIT_TERMINAL_PROMPT="0")
+        positive=git(clone,"diff","--name-status","--find-renames",base,head,"--",env=allowed)
+        self.assertIn(b"src/A.cs",positive.stdout)
+        self.assertIn(b"src/B.cs",positive.stdout)
+        self.assertEqual(missing(),set())
 
     def test_exact_safe_ci_pass(self):
         r=self.check(self.input.base)
