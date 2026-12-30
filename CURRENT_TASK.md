@@ -2,7 +2,7 @@
 
 - [R36.04–05 · удаление собственной группы м²](docs/S1_REMAINING_STEPS_20261214.md#r36-own-area-delete) — кандидат LocalDB, сквозная приёмка открыта.
 
-- 30.12 — Остаток текущей функциональной приёмки: stale toolbar Redo после чужого переименования нативно отклонён, J6/no J7 и 40/40 исходных точны; кнопка остаётся активной, следующий точный offer retirement с владельцем общей истории. №965: строгий guard dynamic generated receipt readback, локальный static required reader, свежая E. ПКМ справочника и назначение поставщика: тестовые оракулы, продукт не закрыт. 721/721 адресных на общей сборке, 0 ошибок; независимые изменения пока локально.
+- 30.12 — Остатки: №965 конфликт/неизвестный ответ; R25.21 лимит/чужая вставка/неизвестный ответ; R41.20 номер, stale-date и другие связные формы; CTX-035 допустимый mixed-active/restore и независимый stale; A1017 подтверждённо отвергнутая кнопка Redo (координация общего обработчика истории). Общая сборка 0 ошибок, 742/742; полностью принятые сценарии убраны из рабочих списков.
 
 - 30.12 - [Поставщик A2065](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a2065) actual PASS; [доступность A2066](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a2066) 15/15 READY + isolated client role PASS, production CLI/real Windows guest отдельно; [старый V1 отказ A2067](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/S1_COMPLETED.md#s01-accept-a2067) actual PASS, held stale B Yes открыт. 155/155 targeted.
 
