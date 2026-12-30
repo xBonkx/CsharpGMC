@@ -174,6 +174,12 @@ internal static class Program
         if (args is ["--seed-guid-letter-open-fixture"]) return RuntimeGuidLetterMetadataChecks.SeedOpen();
         if (args is ["--seed-guid-letter-header-fixture"]) return RuntimeGuidLetterMetadataChecks.SeedHeader();
         if (args is ["--prepare-guid-dop-letter-fixture"]) return RuntimeGuidDopLetterFixtureChecks.Prepare();
+        if (args is ["--runtime-guid-letter-file-append-ui-check"])
+        {
+            var app=CreateApplication();
+            try{return RuntimeGuidLetterFileAppendUiChecks.Run();}
+            finally{app.Shutdown();}
+        }
         if (args is ["--runtime-guid-letter-create-ui-check"])
         {
             var app=CreateApplication();
