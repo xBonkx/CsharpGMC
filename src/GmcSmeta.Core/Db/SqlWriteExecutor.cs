@@ -89,10 +89,9 @@ public static class SqlWriteExecutor
             (adapter is not SqlDirectoryReorderCommand reorder || reorder.Kind!=intent.Kind || !ReferenceEquals(reorder.Intent,intent) ||
              fixtureNonce!=reorder.FixtureNonce || !SqlDirectoryReorderCommand.HasExactIntentShape(intent)))
             throw new InvalidOperationException("The exact directory reorder command is required.");
-        if (intent.Kind==SqlPersonDeleteCommand.FixtureKind &&
-            (adapter is not SqlPersonDeleteCommand personDelete || !ReferenceEquals(personDelete.Intent,intent) ||
-             fixtureNonce!=personDelete.FixtureNonce || !SqlPersonDeleteCommand.HasExactIntentShape(intent)))
-            throw new InvalidOperationException("The exact unreferenced employee deletion command is required.");
+        if ((intent.Kind is SqlPersonDeleteCommand.FixtureKind or SqlCarDeleteCommand.FixtureKind) &&
+            !SqlDirectoryDeleteCommand.OwnsIntent(adapter,intent,fixtureNonce))
+            throw new InvalidOperationException("The exact unreferenced directory deletion command is required.");
         if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
              fixtureNonce!=quantity.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))
@@ -173,10 +172,9 @@ public static class SqlWriteExecutor
             (adapter is not SqlDirectoryReorderCommand reorder || reorder.Kind!=intent.Kind || !ReferenceEquals(reorder.Intent,intent) ||
              reorder.FixtureNonce!=prepared.FixtureNonce || !SqlDirectoryReorderCommand.HasExactIntentShape(intent)))
             throw new InvalidOperationException("The exact directory reorder command is required.");
-        if (intent.Kind==SqlPersonDeleteCommand.FixtureKind &&
-            (adapter is not SqlPersonDeleteCommand personDelete || !ReferenceEquals(personDelete.Intent,intent) ||
-             personDelete.FixtureNonce!=prepared.FixtureNonce || !SqlPersonDeleteCommand.HasExactIntentShape(intent)))
-            throw new InvalidOperationException("The exact unreferenced employee deletion command is required.");
+        if ((intent.Kind is SqlPersonDeleteCommand.FixtureKind or SqlCarDeleteCommand.FixtureKind) &&
+            !SqlDirectoryDeleteCommand.OwnsIntent(adapter,intent,prepared.FixtureNonce))
+            throw new InvalidOperationException("The exact unreferenced directory deletion command is required.");
         if(intent.Kind==SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind &&
             (adapter is not SqlServerShipments.OwnedShipmentDraftQuantity quantity || !ReferenceEquals(quantity.Intent,intent) ||
              quantity.FixtureNonce!=prepared.FixtureNonce || !SqlServerShipments.OwnedShipmentDraftQuantity.HasExactIntentShape(intent)))
@@ -422,8 +420,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(carCreationWrite.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlDirectoryReorderCommand reorderWrite)
                 return (SqlWriteJournalResult.Recorded(reorderWrite.ApplyAndRecord(conn,tx,intent)),false);
-            if(adapter is SqlPersonDeleteCommand personDeletion)
-                return (SqlWriteJournalResult.Recorded(personDeletion.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlDirectoryDeleteCommand directoryDeletion)
+                return (SqlWriteJournalResult.Recorded(directoryDeletion.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyMetadataCommand companyMetadata)
                 return (SqlWriteJournalResult.Recorded(companyMetadata.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyDeleteCommand companyDeletion)

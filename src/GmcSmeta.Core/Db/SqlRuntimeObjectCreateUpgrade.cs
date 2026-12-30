@@ -202,6 +202,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlPersonDeleteCommand.FixtureKind,
             SqlServerPeopleAccess.ReviewedPersonDeleteShape);
 
+    internal static bool EnableCarDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>EnableKind(conn,tx,target,deployment,epoch,SqlCarDeleteCommand.FixtureKind,
+            SqlServerPeopleAccess.ReviewedCarDeleteShape);
+
     internal static bool EnableCompanyDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyDeleteCommand.FixtureKind,SqlCompanyDeleteCommand.ReviewedShape,

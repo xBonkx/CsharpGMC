@@ -59,6 +59,11 @@ internal abstract class SqlDirectoryDeleteCommand : ISqlWriteAdapter
         change.Expected.Value is string {Length:64} digest&&digest.All(c=>c is >= '0' and <= '9' or >= 'A' and <= 'F')&&change.Desired.Value is null&&
         intent.Expectations.Single()==new SqlWriteExpectation(change.Target,change.Expected);
 
+    internal static bool OwnsIntent(ISqlWriteAdapter adapter,SqlWriteIntent intent,string? nonce)=>
+        adapter is SqlDirectoryDeleteCommand deletion&&ReferenceEquals(deletion.Intent,intent)&&deletion.FixtureNonce==nonce&&
+        (intent.Kind==SqlPersonDeleteCommand.FixtureKind&&deletion is SqlPersonDeleteCommand&&HasShape(intent,true)||
+         intent.Kind==SqlCarDeleteCommand.FixtureKind&&deletion is SqlCarDeleteCommand&&HasShape(intent,false));
+
     private void RequireIntent(SqlWriteIntent intent)
     {if(!ReferenceEquals(intent,Intent)||!HasShape(intent,IsPerson))throw Changed();}
 

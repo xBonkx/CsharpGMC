@@ -49,7 +49,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlDirectoryReorderCommand.FixtureKind,false),
         new(SqlPersonDeleteCommand.FixtureKind,false),
         new(SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind,true),
-        new(SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind,false)
+        new(SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind,false),
+        new(SqlCarDeleteCommand.FixtureKind,false)
     ]);
 
     // Separate opt-in inspection; the reviewed 18-kind office inventory and
@@ -154,6 +155,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             var directoryCreateShape=false;
             var directoryReorderShape=false;
             var personDeleteShape=false;
+            var carDeleteShape=false;
             var firstReceiptShape = false;
             int dopPair = -1;
             bool dopShape = false;
@@ -236,7 +238,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 directoryReorderShape=SqlServerPeopleAccess.ReviewedDirectoryReorderShape(conn,tx,capability.Kind==SqlDirectoryReorderCommand.PersonFixtureKind);
             if (installation && state==1 && capability.Kind==SqlPersonDeleteCommand.FixtureKind)
                 personDeleteShape=SqlServerPeopleAccess.ReviewedPersonDeleteShape(conn,tx);
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape, firstReceiptShape, directoryCreateShape, ownedLegalTransferShape, letterAppendShape, directoryReorderShape, personDeleteShape, thirdReceiptShape);
+            if (installation && state==1 && capability.Kind==SqlCarDeleteCommand.FixtureKind)
+                carDeleteShape=SqlServerPeopleAccess.ReviewedCarDeleteShape(conn,tx);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape, firstReceiptShape, directoryCreateShape, ownedLegalTransferShape, letterAppendShape, directoryReorderShape, personDeleteShape, thirdReceiptShape, carDeleteShape);
         }
         return new(entries,generated,ownedLegalTransferShape);
     }
@@ -267,7 +271,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
         int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false,
-        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false, bool firstReceiptShape=false, bool directoryCreateShape=false, bool ownedLegalTransferShape=false, bool letterAppendShape=false, bool directoryReorderShape=false, bool personDeleteShape=false, bool thirdReceiptShape=false)
+        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false, bool firstReceiptShape=false, bool directoryCreateShape=false, bool ownedLegalTransferShape=false, bool letterAppendShape=false, bool directoryReorderShape=false, bool personDeleteShape=false, bool thirdReceiptShape=false, bool carDeleteShape=false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         bool dop = SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind);
@@ -324,6 +328,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind,"INCOMPATIBLE","DIRECTORY_REORDER_NATIVE_SHAPE_OR_RIGHTS_NOT_VERIFIED",true),
             _ when capability.Kind==SqlPersonDeleteCommand.FixtureKind && !personDeleteShape =>
                 new(capability.Kind,"INCOMPATIBLE","PERSON_DELETE_NATIVE_SHAPE_OR_RIGHTS_NOT_VERIFIED",true),
+            _ when capability.Kind==SqlCarDeleteCommand.FixtureKind && !carDeleteShape =>
+                new(capability.Kind,"INCOMPATIBLE","CAR_DELETE_NATIVE_SHAPE_OR_RIGHTS_NOT_VERIFIED",true),
             _ when capability.Kind == SqlAccessListIssueCommand.FixtureKind && !listIssueShape =>
                 new(capability.Kind, "INCOMPATIBLE", "LIST_ISSUE_NATIVE_RANGE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerProcurement.OwnedFirstReceipt.FixtureKind && !firstReceiptShape =>

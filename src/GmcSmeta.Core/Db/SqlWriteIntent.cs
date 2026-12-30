@@ -126,6 +126,8 @@ public sealed partial class SqlWriteIntent
             throw new SqlWriteDependencyException("Employee addresses require an exact reviewed directory command.");
         if (Kind==SqlCarCreateCommand.FixtureKind && !SqlCarCreateCommand.HasExactIntentShape(this))
             throw new SqlWriteDependencyException("Car creation requires its exact creation intent.");
+        if (Kind==SqlCarDeleteCommand.FixtureKind && !SqlCarDeleteCommand.HasExactIntentShape(this))
+            throw new SqlWriteDependencyException("Car deletion requires its exact native absence intent.");
         if ((Kind is SqlDirectoryReorderCommand.FixtureKind or SqlDirectoryReorderCommand.PersonFixtureKind) &&
             !SqlDirectoryReorderCommand.HasExactIntentShape(this))
             throw new SqlWriteDependencyException("Directory reorder requires its exact reviewed native rank intent.");
