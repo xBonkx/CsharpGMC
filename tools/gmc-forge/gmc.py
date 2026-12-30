@@ -161,6 +161,7 @@ def _parser() -> argparse.ArgumentParser:
     _semantic_options(context)
     context.add_argument("task_id")
     context.add_argument("--limit", type=int)
+    context.add_argument("--brief", action="store_true", help="omit duplicated raw task rows and extra mentions")
 
     route = sub.add_parser("route", help="get existing XAML/source routes")
     _semantic_options(route)
@@ -250,6 +251,8 @@ def _semantic(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             payload = {"query": opt.mechanism if opt.mechanism is not None else opt.query}
         elif opt.command == "context":
             tool, payload = "context_pack", {"task_id": opt.task_id}
+            if opt.brief:
+                payload["brief"] = True
         elif opt.command == "route":
             tool, payload = "xaml_routes", {"query": opt.query}
             if opt.depth is not None:

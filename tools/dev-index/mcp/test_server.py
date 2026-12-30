@@ -79,6 +79,9 @@ class LocalMcp(unittest.TestCase):
         self.assertFalse(self.query("definition", {"symbol": "Unknown"})["found"])
         self.assertIn("error", self.query("search_symbols", {"query": "a", "limit": 51}, True))
         self.assertIn("error", self.query("status", {"path": "outside"}, True))
+        self.assertIn("error", self.query("context_pack", {"task_id": "DEV-CONTEXT-06", "brief": "true"}, True))
+        brief=self.query("context_pack", {"task_id": "DEV-CONTEXT-06", "brief": True})
+        self.assertEqual(brief["presentation"]["mode"], "brief")
 
     def test_dirty_and_scope(self):
         self.file.write_bytes(b"class B { void Two() {} }")
@@ -97,6 +100,24 @@ class LocalMcp(unittest.TestCase):
         self.data["files"][0]["path"] = "src/GmcSmeta.Core/../../outside.cs"
         self.save()
         self.assertIn("Unsafe", self.query("status", fail=True)["error"])
+
+    def test_doc_audit_independent_of_index(self):
+        # The auditor reads only pinned committed Git documents. Missing graph
+        # and dirty graph inputs must not prevent this separate read-only query.
+        self.index.unlink()
+        self.file.write_bytes(b"dirty source")
+        result = self.query("audit_docs", {"limit": 1})
+        self.assertEqual(result["repoSha"], self.data["repoSha"])
+        self.assertEqual(Path(result["workspace"]), self.repo.resolve())
+        self.assertEqual(result["scope"], "committed active documents only")
+        self.assertFalse(result["workingTreeAudited"])
+        self.assertFalse(result["coverageComplete"])
+        self.assertEqual(result["counts"]["source_skipped"], 8)
+        self.assertIn("error", self.query("audit_docs", {"limit": 51}, True))
+        self.assertIn("error", self.query("audit_docs", {"path": "outside"}, True))
+        self.assertIn("error", self.query("audit_docs", {"workspace": str(self.home)}, True))
+        self.assertIn("error", self.query("query_batch", {"queries": [
+            {"name": "audit_docs", "arguments": {}}]}, True))
 
     def test_relations_and_impact(self):
         # A partial declaration with the same stable ID is not a second implementation.
@@ -498,9 +519,9 @@ class LocalMcp(unittest.TestCase):
             listed = read(2)["result"]["tools"]
             names = {t["name"] for t in listed}
             self.assertLessEqual({"status", "definition", "references", "callers", "callees", "search_symbols",
-                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch"}, names)
+                                  "implementations", "impact", "context_pack", "find_mechanism", "query_batch", "audit_docs"}, names)
             self.assertTrue(all("workspace" in t["inputSchema"]["required"] for t in listed))
-            self.assertNotIn("lab_evidence", names)  # default 13 read-only tools unchanged
+            self.assertNotIn("lab_evidence", names)  # lab evidence is still opt-in
             send("tools/call", {"name": "status", "arguments": {}}, 21, add_workspace=False)
             self.assertTrue(read(21)["result"]["isError"])
             send("tools/call", {"name": "status", "arguments": {"workspace": str(self.home)}}, 22)
@@ -538,6 +559,11 @@ class LocalMcp(unittest.TestCase):
             self.file.write_bytes(b"stale source")
             send("tools/call", {"name": "find_mechanism", "arguments": {"query": "unknown fixture mechanism"}}, 46)
             self.assertIn("Stale", read(46)["result"]["content"][0]["text"])
+            send("tools/call", {"name": "audit_docs", "arguments": {"limit": 1}}, 48)
+            doc_audit = json.loads(read(48)["result"]["content"][0]["text"])
+            self.assertEqual(doc_audit["repoSha"], self.data["repoSha"])
+            self.assertEqual(doc_audit["counts"]["source_skipped"], 8)
+            self.assertFalse(doc_audit["workingTreeAudited"])
             send("tools/call", {"name": "status", "arguments": {}}, 5)
             self.assertTrue(read(5)["result"]["isError"])
             send("tools/call", {"name": "made_up", "arguments": {}}, 6)

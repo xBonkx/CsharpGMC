@@ -40,14 +40,14 @@ python -B tools/dev-index/mcp/server.py --repo $repo --index $index query task_c
 ## Единый CLI Forge
 
 ```powershell
-python -B tools/gmc-forge/gmc.py --repo $repo --index $index context R33
+python -B tools/gmc-forge/gmc.py --repo $repo --index $index context R33 --brief
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index find --mechanism queue
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index route MaterialsSupplier_Click
 python -B tools/gmc-forge/gmc.py --repo $repo --index $index refs AssignScopedMaterialsSupplierAsync
 python -B tools/gmc-forge/gmc.py build --log D:\build.log --exit-code 0
 ```
 
-Контекст по ID, поиск механизма, route и refs используют один уже построенный индекс, не подменяют доказательство принятого сценария. `build/test/perf/audit` без команды только читают указанный лог; значение `--exit-code` передавать лишь при наблюдаемом завершении. Для явного запуска добавить `-- <executable> <arguments>` и новый путь лога. Generic perf/audit возвращает COMPLETED, а не неподтверждённый PASS. Логи не перезаписываются.
+Контекст по ID, поиск механизма, route и refs используют один уже построенный индекс, не подменяют доказательство принятого сценария. `context --brief` / MCP `context_pack` с `brief=true` убирает повтор текста строки и лишние упоминания, сохраняет статус, явный остаток и доказательства с координатами; полный вывод доступен без флага. `build/test/perf/audit` без команды только читают указанный лог; значение `--exit-code` передавать лишь при наблюдаемом завершении. Для явного запуска добавить `-- <executable> <arguments>` и новый путь лога. Generic perf/audit возвращает COMPLETED, а не неподтверждённый PASS. Логи не перезаписываются.
 
 Для планирования сценария: `gmc verify ID --repo ROOT --index CACHE --verify-cache`. `READY_PLAN_ONLY` не является запуском или приёмкой. Для стенда — `gmc lab --plan`; точные обязательные поля metadata-only manifest и границы текущего runner описаны в [контракте lab](../gmc-forge/lab/README.md). До fresh fixture/native допуска реальный запуск запрещён.
 
@@ -61,6 +61,8 @@ python -B tools/gmc-forge/gmc.py check-main --repo $repo
 python -B tools/gmc-forge/gmc.py audit --docs --repo $repo
 python -B tools/gmc-forge/gmc.py perf --trace <exact-live-input.csv> --expected-sha <source-commit>
 ```
+
+В MCP `audit_docs` с `workspace` и необязательным `limit` (1–50) вызывает тот же аудит Git HEAD без чтения/перестроения индекса. Возвращает SHA документации, точные проблемы и незаконченные проверки; рабочие правки не проверяет. Отдельный вызов, не `query_batch`.
 
 `affected` — консервативные кандидаты, не разрешение пропускать тесты. `check-main` читает только существующий безопасный CI точного remote SHA, никогда не запускает сборку/релиз. `audit --docs` проверяет ограниченный перечень текущих документов по Git HEAD, не удаляет файлы. `perf --trace` не запускает приложение; peer/paint/SQL count без доказуемой корреляции остаются UNKNOWN.
 

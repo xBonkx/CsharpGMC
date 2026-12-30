@@ -104,6 +104,7 @@ class TranslationTests(unittest.TestCase):
             (["find", "--mechanism", "queue", "--limit", "6"], "find_mechanism", {"query": "queue", "limit": 6}),
             (["find", "Name"], "search_symbols", {"query": "Name"}),
             (["context", "R33", "--limit", "10"], "context_pack", {"task_id": "R33", "limit": 10}),
+            (["context", "R33", "--brief"], "context_pack", {"task_id": "R33", "brief": True}),
             (["route", "Save_Click", "--depth", "2"], "xaml_routes", {"query": "Save_Click", "depth": 2}),
             (["refs", "Type.Имя", "--limit", "4"], "references", {"symbol": "Type.Имя", "limit": 4}),
         ]
