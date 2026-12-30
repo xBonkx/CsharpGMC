@@ -224,7 +224,7 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                     }
                     else if(stage==4&&ActualPostApprovalWarning(thread,window) is { } warning){Console.Error.WriteLine("R45_PRESERVED actual post-approval warning: "+warning+"; no replay");Environment.Exit(1);}
                 }
-                catch(Exception ex){failure=ex;timer.Stop();if(stage<3&&preview is {IsVisible:true})preview.Close();}
+                catch(Exception ex){failure=ex;timer.Stop();if(peerDelete&&stage>=3){Console.Error.WriteLine("R45_PEER_DELETE_RED held phase="+phase+"; inspect exact native journal; never replay: "+ex);Console.Error.Flush();Environment.Exit(1);}if(stage<3&&preview is {IsVisible:true})preview.Close();}
             };
             AppDomain.CurrentDomain.FirstChanceException+=Observe;
             timer.Start();try{entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));menuReturned=true;Program.PumpUntil(()=>failure is not null||!peerDelete&&stage==4&&Member(page,"_specificationUpdateOpening") is false&&Idle()&&History("_scopedUndo").Length==1,"actual B-only compare checkbox confirmation and receipt");}finally{timer.Stop();AppDomain.CurrentDomain.FirstChanceException-=Observe;}
