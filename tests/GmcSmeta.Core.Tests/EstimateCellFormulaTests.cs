@@ -80,6 +80,92 @@ public sealed class EstimateCellFormulaTests(Xunit.Abstractions.ITestOutputHelpe
         }
     }
 
+    // Exact previous Expand algorithm, with the same regex and numeric parser.
+    private static string? LegacyExpand(string text, IReadOnlyDictionary<int, decimal> values)
+    {
+        var first = LegacyToken.Match(text);
+        var count = 0;
+        for (var match = first; match.Success; match = match.NextMatch())
+            if (++count > NumberText.MaxNormalizedLength / 3) return null;
+        var missing = false;
+        var result = !first.Success ? text : LegacyToken.Replace(text, m =>
+        {
+            if (!int.TryParse(m.Groups[1].Value, out var n) || !values.TryGetValue(n, out var value))
+            {
+                missing = true;
+                return m.Value;
+            }
+            return "(" + value.ToString("0.############################", System.Globalization.CultureInfo.InvariantCulture) + ")";
+        });
+        if (missing || NumberText.Parse(result) is not decimal) return null;
+        return result;
+    }
+
+    private sealed class TracingPickValues : Dictionary<int, decimal>, IReadOnlyDictionary<int, decimal>
+    {
+        public List<int> Lookups { get; } = new();
+        bool IReadOnlyDictionary<int, decimal>.TryGetValue(int key, out decimal value)
+        {
+            Lookups.Add(key);
+            return base.TryGetValue(key, out value);
+        }
+    }
+
+    [Theory]
+    [InlineData("=2+3")]
+    [InlineData("")]
+    [InlineData("=[2]*2-[1]+[0002]")]
+    [InlineData("=[2]+[99]+[1]")]
+    [InlineData("=[0]+[1]+[2147483648]+[2]")]
+    [InlineData("=[١٢]+[１２]+[1]+[2]")]
+    [InlineData("=[3]/0")]
+    [InlineData("=[[1]] + [-2] + [+3] + [4 5] + [2]")]
+    [InlineData("=[1]+[2]+[1]+[2]+[1]+[2]+[1]+[2]+[1]+[2]+[1]+[2]+[1]")]
+    [InlineData("=[1]+[2]+[1]+[2]+[1]+[2]+[1]+[2]+[1]+[2]+[1]+[2]+[1]+[2147483648]")]
+    public void ExpansionCountPassPreservesLegacyOutputAndLookups(string text)
+    {
+        TracingPickValues oldValues = new() { [0] = 0m, [1] = 0.125m, [2] = 2m, [3] = -3m };
+        TracingPickValues nextValues = new() { [0] = 0m, [1] = 0.125m, [2] = 2m, [3] = -3m };
+        Assert.Equal(LegacyExpand(text, oldValues), EstimateCellFormula.Expand(text, nextValues));
+        Assert.Equal(oldValues.Lookups, nextValues.Lookups);
+        if (text.EndsWith("+[2147483648]", StringComparison.Ordinal)) Assert.Empty(nextValues.Lookups);
+    }
+
+    [Fact]
+    public void ExpansionCountPassPreservesRuntimeNullRejection()
+    {
+        var values = new Dictionary<int, decimal>();
+        var old = Assert.Throws<ArgumentNullException>(() => LegacyExpand(null!, values));
+        var next = Assert.Throws<ArgumentNullException>(() => EstimateCellFormula.Expand(null!, values));
+        Assert.Equal(old.ParamName, next.ParamName);
+    }
+
+    [Fact]
+    public void ExpansionCountPassReducesWarmedAllocations()
+    {
+        const int repeats = 2000;
+        static (long Bytes, int Length) Measure(Func<string, string?> expand, string expression, int repeats)
+        {
+            for (int i = 0; i < 1000; i++) _ = expand(expression);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            int length = 0;
+            for (int i = 0; i < repeats; i++) length += expand(expression)?.Length ?? 0;
+            return (GC.GetAllocatedBytesForCurrentThread() - before, length);
+        }
+
+        var values = new Dictionary<int, decimal> { [1] = 1m, [2] = 2m };
+        string[] expressions = ["=[1]+[2]+[1]+[2]", "=" + string.Join("+", Enumerable.Repeat("[1]", 13)),
+            "=" + string.Join("+", Enumerable.Repeat("[1]", 14))];
+        foreach (var expression in expressions)
+        {
+            var old = Measure(text => LegacyExpand(text, values), expression, repeats);
+            var next = Measure(text => EstimateCellFormula.Expand(text, values), expression, repeats);
+            Assert.Equal(old.Length, next.Length);
+            Assert.True(next.Bytes < old.Bytes, $"legacy={old.Bytes}, candidate={next.Bytes}");
+            output.WriteLine($"EXPAND_ALLOC repeats={repeats} legacy_bytes={old.Bytes} candidate_bytes={next.Bytes}");
+        }
+    }
+
     [Fact]
     public void PickedNumbersBecomePersistableArithmeticNotOnlyResult()
     {

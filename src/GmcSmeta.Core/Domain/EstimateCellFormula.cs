@@ -56,15 +56,17 @@ public static class EstimateCellFormula
     private static string? Expand(string text, IReadOnlyDictionary<int, decimal> values, out decimal number)
     {
         number = default;
-        var first = Token.Match(text);
+        // Match used to reject a runtime null argument before scanning.
+        ArgumentNullException.ThrowIfNull(text, "input");
         var count = 0;
-        for (var match = first; match.Success; match = match.NextMatch())
+        foreach (var match in Token.EnumerateMatches(text))
         {
-            // Callers can expand without calling References; reject here too.
+            // Callers can expand without calling References; reject here too,
+            // before any value lookup. Only the replacement pass needs captures.
             if (++count > MaxPickOccurrences) return null;
         }
         var missing = false;
-        var result = !first.Success ? text : Token.Replace(text, m =>
+        var result = count == 0 ? text : Token.Replace(text, m =>
         {
             if (!int.TryParse(m.Groups[1].Value, out var n) || !values.TryGetValue(n, out var value))
             {
