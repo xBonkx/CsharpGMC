@@ -31,7 +31,8 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
     private readonly SqlWriteFeedCursor? basisCursor;
 
     internal sealed record Snapshot(SqlWriteFeedCursor Cursor,
-        IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars, bool PersonActiveReady = false, bool PersonCreateReady = false, bool CarCreateReady = false);
+        IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars, bool PersonActiveReady = false, bool PersonCreateReady = false, bool CarCreateReady = false,
+        bool PersonReorderReady = false, bool CarReorderReady = false);
 
     private SqlCarActiveCommand(string nonce, SqlWriteIntent intent, SqlWriteFeedCursor? basisCursor)
     {
@@ -104,7 +105,15 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
             try { carReady=SqlServerPeopleAccess.ReviewedCarCreateShape(conn,tx); }
             catch(SqlException) when(!token.IsCancellationRequested) { } // optional proof must not revoke read-only directory
         }
-        return new(cursor,directory.People,directory.Cars,personActiveAdmitted && shape,createReady,carReady);
+        bool ReorderReady(bool person)
+        {
+            var kind=person?SqlDirectoryReorderCommand.PersonFixtureKind:SqlDirectoryReorderCommand.FixtureKind;
+            if(!SqlWriteProtocolAdmission.IsFixture32Kind(kind)||!kinds.Contains(kind))return false;
+            try{return SqlServerPeopleAccess.ReviewedDirectoryReorderShape(conn,tx,person);}
+            catch(SqlException) when(!token.IsCancellationRequested){return false;}
+        }
+        return new(cursor,directory.People,directory.Cars,personActiveAdmitted && shape,createReady,carReady,
+            ReorderReady(true),ReorderReady(false));
     }
 
     internal static SqlCarActiveCommand Create(string nonce, Snapshot basis,

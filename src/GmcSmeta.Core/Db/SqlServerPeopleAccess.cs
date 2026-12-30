@@ -302,14 +302,7 @@ public sealed partial class SqlServerPeopleAccess
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var table = person ? "people" : "cars";
-        for (int i = 0; i < ids.Count; i++)
-        {
-            using var cmd = Command(conn, tx, "UPDATE dbo." + table + " SET sort_order=@n WHERE id=@id",
-                ("@n", i + 1), ("@id", ids[i]));
-            if (SqlDmlCount.Execute(cmd) != 1)
-                throw new DBConcurrencyException("Порядок изменился в другом окне.");
-        }
+        ApplyDirectoryOrderCore(conn,tx,person,ids.Select((id,i)=>new DirectoryOrderWrite(id,i+1,null)).ToArray());
         var rev = Bump(conn, tx);
         VerifyDirectoryMutation(conn, tx, person, ids, sortOrder: true);
         tx.Commit();

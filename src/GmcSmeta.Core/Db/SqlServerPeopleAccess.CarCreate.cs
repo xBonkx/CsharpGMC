@@ -6,7 +6,13 @@ namespace GmcSmeta.Core.Db;
 
 public sealed partial class SqlServerPeopleAccess
 {
-    internal static bool ReviewedCarCreateShape(SqlConnection conn,SqlTransaction tx)
+    internal static bool ReviewedCarCreateShape(SqlConnection conn,SqlTransaction tx) =>
+        ReviewedCarDirectoryShape(conn,tx,reorder:false);
+
+    internal static bool ReviewedCarReorderShape(SqlConnection conn,SqlTransaction tx) =>
+        ReviewedCarDirectoryShape(conn,tx,reorder:true);
+
+    private static bool ReviewedCarDirectoryShape(SqlConnection conn,SqlTransaction tx,bool reorder)
     {
         using var cmd=Command(conn,tx,"""
             DECLARE @c int=OBJECT_ID(N'dbo.cars',N'U'), @a int=OBJECT_ID(N'dbo.access_lists',N'U');
@@ -33,11 +39,11 @@ public sealed partial class SqlServerPeopleAccess
               AND
             """ + DirectoryCreateHistoryShape + """
 
-              AND HAS_PERMS_BY_NAME(N'dbo.cars',N'OBJECT',N'INSERT')=1
+              AND HAS_PERMS_BY_NAME(N'dbo.cars',N'OBJECT',@permission)=1
               AND HAS_PERMS_BY_NAME(N'dbo.cars',N'OBJECT',N'SELECT')=1
               AND HAS_PERMS_BY_NAME(N'dbo.access_lists',N'OBJECT',N'SELECT')=1
-              AND
-            """ + " " + SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate + " THEN 1 ELSE 0 END;");
+            """ + (reorder ? "" : " AND " + SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate) + " THEN 1 ELSE 0 END;",
+            ("@permission",reorder ? "UPDATE" : "INSERT"));
         return Equals(cmd.ExecuteScalar(),1);
     }
 

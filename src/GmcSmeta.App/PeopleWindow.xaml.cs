@@ -586,15 +586,13 @@ public partial class PeopleView : UserControl
     });
     private async void Move(bool person, int delta)
     {
+        if(IsScoped) { await MoveScopedDirectoryAsync(person,delta); return; }
         await RunAsync(async () =>
         {
             var selected = person ? SelectedPerson()?.Id : SelectedCar()?.Id;
             if (selected is null) return;
-            var ids = person ? _people.Select(p => p.Id).ToArray() : _cars.Select(c => c.Id).ToArray();
-            var i = Array.IndexOf(ids, selected.Value);
-            var j = i + delta;
-            if (i < 0 || j < 0 || j >= ids.Length) return;
-            (ids[i], ids[j]) = (ids[j], ids[i]);
+            var loaded = person ? _people.Select(p => p.Id).ToArray() : _cars.Select(c => c.Id).ToArray();
+            if(PeopleEntrySelection.MoveOne(loaded,selected.Value,delta) is not { } ids) return;
             await MutateAsync(revision => _db.Reorder(person, ids, revision));
             await ReloadMutationAsync();
         });

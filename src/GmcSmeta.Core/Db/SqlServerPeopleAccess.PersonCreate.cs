@@ -24,7 +24,13 @@ public sealed partial class SqlServerPeopleAccess
            (name=N'data' AND system_type_id=TYPE_ID(N'nvarchar') AND max_length=-1)))=4
         """;
 
-    internal static bool ReviewedPersonCreateShape(SqlConnection conn, SqlTransaction tx,bool activeShapeProven=false)
+    internal static bool ReviewedPersonCreateShape(SqlConnection conn, SqlTransaction tx,bool activeShapeProven=false) =>
+        ReviewedPersonDirectoryShape(conn,tx,activeShapeProven,reorder:false);
+
+    internal static bool ReviewedPersonReorderShape(SqlConnection conn,SqlTransaction tx) =>
+        ReviewedPersonDirectoryShape(conn,tx,activeShapeProven:false,reorder:true);
+
+    private static bool ReviewedPersonDirectoryShape(SqlConnection conn,SqlTransaction tx,bool activeShapeProven,bool reorder)
     {
         if (!activeShapeProven && !ReviewedPersonActiveShape(conn, tx)) return false;
         using var cmd = Command(conn, tx, """
@@ -45,11 +51,11 @@ public sealed partial class SqlServerPeopleAccess
               AND
             """ + DirectoryCreateHistoryShape + """
 
-              AND HAS_PERMS_BY_NAME(N'dbo.people',N'OBJECT',N'INSERT')=1
+              AND HAS_PERMS_BY_NAME(N'dbo.people',N'OBJECT',@permission)=1
               AND HAS_PERMS_BY_NAME(N'dbo.people',N'OBJECT',N'SELECT')=1
               AND HAS_PERMS_BY_NAME(N'dbo.access_lists',N'OBJECT',N'SELECT')=1
-              AND
-            """ + " " + SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate + " THEN 1 ELSE 0 END;");
+            """ + (reorder ? "" : " AND " + SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate) + " THEN 1 ELSE 0 END;",
+            ("@permission",reorder ? "UPDATE" : "INSERT"));
         return Equals(cmd.ExecuteScalar(), 1);
     }
 

@@ -34,10 +34,10 @@ public partial class PeopleView
     // The creation receipt is distinct from active-toggle history.
     private sealed record PendingCarActive(SqlCarActiveCommand? Command, SqlWriteFeedCursor Cursor,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false, bool IsRedo = false,
-        SqlPersonCreateCommand? Creation = null, SqlCarCreateCommand? CarCreation = null)
+        SqlPersonCreateCommand? Creation = null, SqlCarCreateCommand? CarCreation = null, SqlDirectoryReorderCommand? Reorder = null)
     {
-        internal ISqlWriteAdapter Adapter => (ISqlWriteAdapter?)Command ?? (ISqlWriteAdapter?)Creation ?? CarCreation!;
-        internal SqlWriteIntent Intent => Command?.Intent ?? Creation?.Intent ?? CarCreation!.Intent;
+        internal ISqlWriteAdapter Adapter => (ISqlWriteAdapter?)Command ?? (ISqlWriteAdapter?)Creation ?? (ISqlWriteAdapter?)CarCreation ?? Reorder!;
+        internal SqlWriteIntent Intent => Command?.Intent ?? Creation?.Intent ?? CarCreation?.Intent ?? Reorder!.Intent;
         internal bool IsCreation => Creation is not null || CarCreation is not null;
     }
 
@@ -181,6 +181,10 @@ public partial class PeopleView
         PersonActiveButton.IsEnabled = CanChangeScopedActive(true);
         PersonAddButton.IsEnabled = CanCreateScopedPerson();
         CarAddButton.IsEnabled = CanCreateScopedCar();
+        PersonUpButton.IsEnabled=CanMoveScopedDirectory(true,-1);
+        PersonDownButton.IsEnabled=CanMoveScopedDirectory(true,+1);
+        CarUpButton.IsEnabled=CanMoveScopedDirectory(false,-1);
+        CarDownButton.IsEnabled=CanMoveScopedDirectory(false,+1);
     }
 
     private bool CanCreateScopedPerson() =>
@@ -218,6 +222,36 @@ public partial class PeopleView
                 throw SqlServerPeopleAccess.CarCreateChanged();
             var command=new SqlCarCreateCommand(_scopedNonce!,basis,row,Guid.NewGuid(),_scopedSession);
             await SubmitScopedDirectoryAsync(new(null,basis.Cursor,CarCreation:command),basis);
+        });
+    }
+
+    private bool CanMoveScopedDirectory(bool person,int delta)
+    {
+        if(IsAccess||!ScopedAdmissionCurrent||_scopedBasis is not { } basis||
+            !ReferenceEquals(_scopedPeopleSource,_people)||!ReferenceEquals(_scopedCarsSource,_cars)||
+            _pendingCarActive is not null||_loading||_operationBusy||_inlinePending||
+            !(person?basis.PersonReorderReady:basis.CarReorderReady)||delta is not (-1 or 1))return false;
+        var selected=person?SelectedPerson()?.Id:SelectedCar()?.Id;
+        if(selected is not long id)return false;
+        var index=person?_people.FindIndex(row=>row.Id==id):_cars.FindIndex(row=>row.Id==id);
+        var count=person?_people.Count:_cars.Count;
+        return count<=SqlDirectoryReorderCommand.MaxRows&&index>=0&&index+delta>=0&&index+delta<count;
+    }
+
+    private Task MoveScopedDirectoryAsync(bool person,int delta)
+    {
+        if(!CanMoveScopedDirectory(person,delta))return Task.CompletedTask;
+        var selected=(person?SelectedPerson()?.Id:SelectedCar()?.Id)!.Value;
+        var basis=_scopedBasis!;
+        var showInactive=ShowInactive.IsChecked==true;
+        var loaded=person?_people.Select(row=>row.Id).ToArray():_cars.Select(row=>row.Id).ToArray();
+        return RunScopedOperationAsync(async ()=>
+        {
+            if(!ReferenceEquals(basis,_scopedBasis)||(person?SelectedPerson()?.Id:SelectedCar()?.Id)!=selected||
+                showInactive!=(ShowInactive.IsChecked==true)||!ScopedAdmissionCurrent)
+                throw SqlServerPeopleAccess.DirectoryReorderChanged();
+            var command=new SqlDirectoryReorderCommand(_scopedNonce!,basis,person,showInactive,loaded,selected,delta,Guid.NewGuid(),_scopedSession);
+            await SubmitScopedDirectoryAsync(new(null,basis.Cursor,Reorder:command),basis);
         });
     }
 
@@ -412,6 +446,7 @@ public partial class PeopleView
             submitted.Command is { IsPerson:true } && !displayed.PersonActiveReady ||
             submitted.Creation is not null && (IsAccess || !displayed.PersonCreateReady) ||
             submitted.CarCreation is not null && (IsAccess || !displayed.CarCreateReady) ||
+            submitted.Reorder is { } reorder && (IsAccess || !(reorder.IsPerson?displayed.PersonReorderReady:displayed.CarReorderReady)) ||
             !cursor.IsCompletedContinuationOf(submitted.Cursor))
             throw new SqlWriteDependencyException("Снимок справочника устарел.");
         var prepared = SqlWriteExecutor.Prepare(submitted.Intent, submitted.Adapter);
@@ -501,6 +536,11 @@ public partial class PeopleView
             fresh=read.Snapshot; matches=read.Matches;
             if(matches) createdId=read.Id;
         }
+        else if(pending.Reorder is { } reorder)
+        {
+            fresh=await reorder.CaptureReadbackAsync(_scopedConnectionString,confirmed);
+            matches=reorder.AssessReadback(fresh,confirmed);
+        }
         else
         {
             fresh=await pending.Command!.CaptureReadbackAsync(_scopedConnectionString, confirmed);
@@ -510,8 +550,10 @@ public partial class PeopleView
         if (!fresh.Cursor.IsCompletedContinuationOf(accepted.Cursor) ||
             _liveScopedCursor?.Invoke() is { } live && !fresh.Cursor.IsCompletedContinuationOf(live))
             throw new SqlWriteDependencyException("Запись подтверждена SQL; список устарел. Повторите сверку.");
-        var selectedP = (pending.Creation is not null ? createdId : null) ?? (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
-        var selectedC = (pending.CarCreation is not null ? createdId : null) ?? (CarsGrid.SelectedItem as PeopleCar)?.Id;
+        var reorderedP=pending.Reorder is {IsPerson:true} personReorder?(long?)personReorder.SelectedId:null;
+        var reorderedC=pending.Reorder is {IsPerson:false} carReorder?(long?)carReorder.SelectedId:null;
+        var selectedP=(pending.Creation is not null?createdId:reorderedP)??(PeopleGrid.SelectedItem as PeoplePerson)?.Id;
+        var selectedC=(pending.CarCreation is not null?createdId:reorderedC)??(CarsGrid.SelectedItem as PeopleCar)?.Id;
         // Readback proves the full native car image; display keeps the current
         // ShowInactive filter exactly like the legacy directory Load.
         var showInactive = ShowInactive.IsChecked == true;
@@ -538,6 +580,16 @@ public partial class PeopleView
                 MessageBox.Show(OwnerWindow,
                     "Создание подтверждено SQL, но текущая запись уже отличается. Показан актуальный список; не повторяйте создание.",
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        else if(pending.Reorder is not null)
+        {
+            // Legacy rank movement had no inverse. The confirmed receipt is
+            // not inserted into the unrelated active-toggle Undo/Redo stack.
+            _scopedRedo.Clear();
+            if(matches) HintText.Text="\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d.";
+            else MessageBox.Show(OwnerWindow,
+                "\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043d SQL, \u043d\u043e \u0441\u043f\u0438\u0441\u043e\u043a \u0443\u0436\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u041f\u043e\u043a\u0430\u0437\u0430\u043d\u044b \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0441\u0442\u0440\u043e\u043a\u0438.",
+                Title,MessageBoxButton.OK,MessageBoxImage.Information);
         }
         else if (matches)
         {

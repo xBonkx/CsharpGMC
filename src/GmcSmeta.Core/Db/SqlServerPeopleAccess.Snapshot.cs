@@ -267,8 +267,7 @@ public sealed partial class SqlServerPeopleAccess
         }
         token.ThrowIfCancellationRequested();
         var sortedPeople = PeopleRules.SortPeople(people);
-        var sortedCars = cars.OrderBy(x => x.SortOrder == 0 ? int.MaxValue : x.SortOrder)
-            .ThenBy(x => x.Model).ThenBy(x => x.Plate).ToArray();
+        var sortedCars = PeopleRules.SortCars(cars);
         token.ThrowIfCancellationRequested();
         return (sortedPeople, sortedCars);
     }

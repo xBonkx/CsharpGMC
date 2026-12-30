@@ -222,6 +222,9 @@ public static class PeopleRules
         people.OrderBy(x => x.SortOrder == 0 ? int.MaxValue : x.SortOrder)
             .ThenBy(x => PostRank(x.Post)).ThenBy(x => x.Post)
             .ThenBy(x => x.Fio).ToArray();
+    public static IReadOnlyList<PeopleCar> SortCars(IEnumerable<PeopleCar> cars) =>
+        cars.OrderBy(x => x.SortOrder == 0 ? int.MaxValue : x.SortOrder)
+            .ThenBy(x => x.Model).ThenBy(x => x.Plate).ToArray();
     public static string DefaultIntro(AccessSite site)
     {
         var work = string.IsNullOrWhiteSpace(site.WorkTitle) ? "Монтаж системы вентиляции" : Clean(site.WorkTitle);
