@@ -63,5 +63,14 @@ public sealed class ProcurementFirstReceiptAdmissionTests
         Assert.Contains("ReviewedNextPrerequisites",next);
         Assert.DoesNotContain("Ensure",next);
         Assert.DoesNotContain("prepareMissing",next);
+        Assert.Contains("\"--enable-procurement-third-receipt\"",program);
+        Assert.True(program.IndexOf("var backupPath = Backup(",StringComparison.Ordinal)<
+            program.IndexOf("SqlRuntimeObjectCreateUpgrade.EnableThirdReceipt",StringComparison.Ordinal));
+        var third=upgrade[upgrade.IndexOf("internal static bool EnableThirdReceipt",StringComparison.Ordinal)..
+            upgrade.IndexOf("internal static bool EnableLetterDraftCreation",StringComparison.Ordinal)];
+        Assert.Contains("OwnedFirstReceipt.ThirdFixtureKind",third);
+        Assert.Contains("HasExactGeneratedIdentitySlot",third);
+        Assert.Contains("ReviewedThirdPrerequisites",third);
+        Assert.DoesNotContain("Ensure",third);
     }
 }

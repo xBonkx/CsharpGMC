@@ -15,7 +15,7 @@ public sealed class ProcurementFirstReceiptUiSourceTests
     {
         var menu = Source("ProcurementPane.Navigation.cs");
         Assert.Contains("var hasReceipt = CanOpenScopedReceipt(selection);", menu);
-        Assert.Contains("await OpenScopedReceiptAsync(selection, defaultDocument);", menu);
+        Assert.Contains("await OpenScopedReceiptAsync(selection, defaultDocument, thirdOffer);", menu);
         Assert.Contains("enabled: hasReceipt", menu);
         Assert.Contains("if (PopulateScopedBulkStatusMenu(scopedMenu,", menu);
         Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", Source("ProcurementPane.xaml.cs"));
@@ -43,7 +43,7 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("basis.ReviewedRows?.Includes(displayed.PositionId, procurement) != false", scoped);
         Assert.Contains("подтверждённой первой поставке", Source("ProcurementMovementDialog.cs"));
         Assert.Contains("SqlServerProcurement.CanSelectNextReceipt(basis,row.PositionId)",scoped);
-        Assert.Contains("currentSubsequent==subsequent",scoped);
+        Assert.Contains("currentMode==mode",scoped);
         Assert.Contains("command.Kind !=",scoped[firstPrepare..enqueue]);
         Assert.Contains("ReceiptMode.ScopedSecond",scoped);
         Assert.Contains("Количество второго прихода не может превышать остаток поставки",Source("ProcurementMovementDialog.cs"));
@@ -70,6 +70,27 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("public string Document => _document.Text.Trim();", dialog);
         var flows = Source("ProcurementPane.MovementFlows.cs");
         Assert.Contains("item, date, dialog.Document, dialog.Note, _scopedBuySession", flows);
+    }
+
+    [Fact]
+    public void ThirdMenuStaysDisabledUntilExactBackgroundOfferAndThenUsesSameDialogWithoutSecondLookup()
+    {
+        var menu=Source("ProcurementPane.Navigation.cs");
+        Assert.Contains("enabled: hasReceipt && !thirdCandidate",menu);
+        Assert.Contains("menu.Opened+=ProbeThird",menu);
+        Assert.Contains("menu.Closed+=CloseProbe",menu);
+        Assert.Contains("cancellation.Cancel()",menu);
+        Assert.Contains("await SqlServerProcurement.CaptureThirdReceiptOfferAsync",menu);
+        var probe=menu.IndexOf("await SqlServerProcurement.CaptureThirdReceiptOfferAsync",StringComparison.Ordinal);
+        var enable=menu.IndexOf("item.IsEnabled=true",probe,StringComparison.Ordinal);
+        Assert.True(enable>probe);
+        Assert.Contains("offer.MatchesScreen(nonce,basis,current,selection[0].PositionId)",menu[probe..enable]);
+        var flows=Source("ProcurementPane.MovementFlows.cs");
+        Assert.Contains("ReceiptMode.ScopedThird",flows);
+        Assert.Contains("thirdOffer?.MatchesScreen(nonce,basis,observed,selected[0].PositionId)!=true",flows);
+        Assert.Contains("thirdOffer!.CreateCommand(nonce,basis,observed",flows);
+        Assert.DoesNotContain("PrepareThirdReceiptAsync",flows);
+        Assert.Contains("ReceiptMode.ScopedThird",Source("ProcurementMovementDialog.cs"));
     }
 
     [Fact]
@@ -119,7 +140,7 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("tx.IsolationLevel!=IsolationLevel.ReadCommitted || !ReviewedShape(conn,tx)", core);
         Assert.DoesNotContain("CanOfferFirstReceiptAsync", core);
         Assert.Contains("subsequent && !displayed.NextReceiptRegistered",core);
-        Assert.Contains("third ? !row.SingleIndependentArrival : row.SingleIndependentArrival",core);
+        Assert.Contains("third ? row.TwoIndependentArrivals && !row.SingleIndependentArrival : row.SingleIndependentArrival",core);
         Assert.Contains("row.Received>0m && row.Received<row.Qty",core);
         Assert.Contains("bool third=false",core);
     }
@@ -132,7 +153,7 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("!displayed.FirstReceiptRegistered", writer);
         Assert.Contains("BindEnabledPredicate(command)", writer);
         var buy = Source("Db/SqlServerProcurement.cs", core);
-        Assert.Equal(2, buy.Split("ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered)", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, buy.Split("ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered, out nextReceiptRegistered, out thirdReceiptRegistered)", StringSplitOptions.None).Length - 1);
         Assert.Contains("FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered", buy);
         Assert.Contains("internal bool NextReceiptRegistered { get; init; }",buy);
         Assert.Contains("next.FirstReceiptRegistered == firstReceiptRegistered", buy);
@@ -140,12 +161,18 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("NextReceiptRegistered = projectionAdmitted && nextReceiptRegistered",buy);
         Assert.Contains("next.NextReceiptRegistered == nextReceiptRegistered",buy);
         Assert.Contains("NextReceiptRegistered = nextReceiptRegistered",buy);
+        Assert.Contains("internal bool ThirdReceiptRegistered { get; init; }",buy);
+        Assert.Contains("ThirdReceiptRegistered = projectionAdmitted && thirdReceiptRegistered",buy);
+        Assert.Contains("next.ThirdReceiptRegistered == thirdReceiptRegistered",buy);
+        Assert.Contains("ThirdReceiptRegistered = thirdReceiptRegistered",buy);
         var probe = Source("Db/SqlPositionFeedBootstrap.cs", core);
         var flags = probe[probe.IndexOf("private static int ReadSchema32AdmissionFlags(")..
             probe.IndexOf("public sealed class SqlPositionFeedBootstrap")];
         Assert.Contains("OwnedFirstReceipt.BindEnabledPredicate(command)", flags);
         Assert.Contains("OwnedFirstReceipt.BindNextEnabledPredicate(command)",flags);
         Assert.Contains("nextReceiptRegistered = (flags & 7) == 7",probe);
+        Assert.Contains("OwnedFirstReceipt.BindThirdEnabledPredicate(command)",flags);
+        Assert.Contains("thirdReceiptRegistered = (flags & 15) == 15",probe);
         Assert.Contains("firstReceiptRegistered = (flags & 3) == 3",probe);
         Assert.Single(flags.Split("SqlReadCancellation.Scalar(", StringSplitOptions.None).Skip(1));
     }

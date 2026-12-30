@@ -312,12 +312,13 @@ public sealed class ProcurementNextReceiptCoreTests
     [Fact]
     public void ScopedArrivalCandidateReusesStockAggregateWithoutChangingLegacyOrSupplierReport()
     {
-        Assert.DoesNotContain("single_independent_arrival",BuyRowsQuery());
-        Assert.DoesNotContain("single_independent_arrival",BuyRowsQuery(2,includeProcurementIdentity:true,includeRequestEvidence:true));
+        Assert.DoesNotContain("independent_arrival_count",BuyRowsQuery());
+        Assert.DoesNotContain("independent_arrival_count",BuyRowsQuery(2,includeProcurementIdentity:true,includeRequestEvidence:true));
         Assert.Throws<ArgumentException>(()=>BuyRowsQuery(2,includeProcurementIdentity:true,includeRequestEvidence:true,includeReceiptCandidate:true));
         Assert.Throws<ArgumentException>(()=>BuyRowsQuery(2,includeProcurementIdentity:false,includeReceiptCandidate:true));
         var query=BuyRowsQuery(2,includeProcurementIdentity:true,includeReceiptCandidate:true);
-        Assert.Contains("COUNT_BIG(*)=1",query);
+        Assert.Contains("COUNT_BIG(*) IN(1,2)",query);
+        Assert.Contains("MIN(CASE WHEN m.shipment_id IS NULL",query);
         Assert.Contains("m.shipment_id IS NULL",query);
         Assert.Contains("m.kind COLLATE Latin1_General_100_BIN2=N'in' AND DATALENGTH(m.kind)=DATALENGTH(N'in')",query);
         Assert.Single(query.Split("FROM dbo.movements",StringSplitOptions.None).Skip(1));
@@ -328,17 +329,31 @@ public sealed class ProcurementNextReceiptCoreTests
         Type[] types=[typeof(long),typeof(string),typeof(string),typeof(string),typeof(double),typeof(double),typeof(bool),
             typeof(double),typeof(double),typeof(string),typeof(string),typeof(string),typeof(double),typeof(DateTime),
             typeof(string),typeof(string),typeof(bool),typeof(string),typeof(string),typeof(long),typeof(long),typeof(DateTime),
-            typeof(string),typeof(DateTime),typeof(string),typeof(long),typeof(string),typeof(long),typeof(long),typeof(long),typeof(bool)];
-        foreach(var type in types)table.Columns.Add(table.Columns.Count==30?"single_independent_arrival":"c"+table.Columns.Count,type);
+            typeof(string),typeof(DateTime),typeof(string),typeof(long),typeof(string),typeof(long),typeof(long),typeof(long),typeof(byte)];
+        foreach(var type in types)table.Columns.Add(table.Columns.Count==30?"independent_arrival_count":"c"+table.Columns.Count,type);
         table.Rows.Add(11L,"System","material A","m",15d,2d,false,6.25d,0d,"none","","",DBNull.Value,DBNull.Value,
-            "","",false,DBNull.Value,"buy",8L,DBNull.Value,DBNull.Value,"",DBNull.Value,"",DBNull.Value,"",1L,1L,90L,true);
+            "","",false,DBNull.Value,"buy",8L,DBNull.Value,DBNull.Value,"",DBNull.Value,"",DBNull.Value,"",1L,1L,90L,(byte)1);
         using(var reader=table.CreateDataReader())
         {
             Assert.True(reader.Read());var mapped=MapBuyRow(reader,Day,includeReceiptCandidate:true);
             Assert.True(mapped.SingleIndependentArrival);
+            Assert.False(mapped.TwoIndependentArrivals);
             Assert.Equal(90L,mapped.ProcurementId);
             Assert.Null(mapped.RequestValues);
         }
+        table.Rows[0][30]=(byte)2;
+        using(var reader=table.CreateDataReader())
+        {
+            Assert.True(reader.Read());var mapped=MapBuyRow(reader,Day,includeReceiptCandidate:true);
+            Assert.False(mapped.SingleIndependentArrival);Assert.True(mapped.TwoIndependentArrivals);
+        }
+        table.Rows[0][30]=(byte)3;
+        using(var reader=table.CreateDataReader())
+        {
+            Assert.True(reader.Read());
+            Assert.Throws<InvalidDataException>(()=>MapBuyRow(reader,Day,includeReceiptCandidate:true));
+        }
+        table.Rows[0][30]=(byte)1;
         table.Columns[30].ColumnName="supplier_id";
         using(var reader=table.CreateDataReader())
         {
@@ -592,8 +607,24 @@ public sealed class ProcurementNextReceiptCoreTests
             second,Day,Doc,Note,Actor,secondJournal);
         Assert.NotNull(pair);
         var thirdOwner=Guid.NewGuid();
-        var c=new OwnedFirstReceipt(Nonce,original,new(11,2m),planned,Day,Doc,Note,Actor,thirdOwner,Guid.NewGuid(),retainedPair:pair);
+        var display=new BuyRow(11,"System","material A","m",15m,2m,"part_stock","","","",null,"","","",
+            null,null,"","",false,10.25m,0m,false,false,[],SystemId:8)
+            { ProcurementId=original.ProcurementId,TwoIndependentArrivals=true };
+        var basis=new ScopedBuySnapshot(new([display],[],"",Day),new(original.ProtocolEpoch,15,5,6),
+            new[]{original}.ToImmutableDictionary(o=>(o.PositionId,o.Field)),null,17,true,true)
+            { FirstReceiptRegistered=true,NextReceiptRegistered=true,ThirdReceiptRegistered=true };
+        var offer=new ThirdReceiptOffer(basis,basis.Cursor,original,planned,pair,Nonce);
+        Assert.False(offer.MatchesScreen(Nonce,basis with { HistoryLost=true },basis.Cursor,11));
+        Assert.False(offer.MatchesScreen(Nonce,basis,new(original.ProtocolEpoch,15,5,6),11));
+        Assert.True(offer.MatchesScreen(Nonce,basis,basis.Cursor,11));
+        var c=offer.CreateCommand(Nonce,basis,basis.Cursor,new(11,2m),Day,Doc,Note,thirdOwner);
+        Assert.False(offer.MatchesScreen(Nonce,basis,basis.Cursor,11));
+        Assert.Throws<SqlWriteDependencyException>(()=>offer.CreateCommand(Nonce,basis,basis.Cursor,new(11,2m),Day,Doc,Note,thirdOwner));
         Assert.Equal(OwnedFirstReceipt.ThirdFixtureKind,c.Kind);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(c.Kind));
+        Assert.Equal(Nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(c.Kind,c));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(c.Kind,b));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(b.Kind,c));
         Assert.Equal("procurement_third_receipt",Assert.Single(c.Intent.Changes).Target.Field);
         var expectedA=c.Intent.Expectations.Single(x=>x.Target.Field=="procurement_receipt_retained");
         var expectedB=c.Intent.Expectations.Single(x=>x.Target.Field=="procurement_receipt_retained_second");
@@ -639,27 +670,27 @@ public sealed class ProcurementNextReceiptCoreTests
         var original=Original(Guid.NewGuid());
         var row=new BuyRow(11,"System","material A","m",15m,2m,"part_stock","","","",null,"","","",
             null,null,"","",false,10.25m,0m,false,false,[],SystemId:8)
-            { ProcurementId=original.ProcurementId,SingleIndependentArrival=false };
+            { ProcurementId=original.ProcurementId,SingleIndependentArrival=false,TwoIndependentArrivals=true };
         var basis=new ScopedBuySnapshot(new([row],[],"",Day),new(original.ProtocolEpoch,15,5,6),
             new[]{original}.ToImmutableDictionary(o=>(o.PositionId,o.Field)),null,17,true,true)
-            { FirstReceiptRegistered=true,NextReceiptRegistered=true };
+            { FirstReceiptRegistered=true,NextReceiptRegistered=true,ThirdReceiptRegistered=true };
         ScopedBuySnapshot WithRow(BuyRow changed)=>basis with { Snapshot=basis.Snapshot with { Rows=[changed] } };
-        Assert.True(CanSelectThirdReceipt(basis,11,true,true));
-        Assert.False(CanSelectThirdReceipt(basis,11,false,true));
-        Assert.False(CanSelectThirdReceipt(basis,11,true,false));
+        Assert.True(CanSelectThirdReceipt(basis,11));
+        Assert.False(CanSelectThirdReceipt(basis with { ThirdReceiptRegistered=false },11));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { TwoIndependentArrivals=false }),11));
         Assert.False(CanSelectNextReceipt(basis,11));
-        Assert.False(CanSelectThirdReceipt(WithRow(row with { SingleIndependentArrival=true }),11,true,true));
-        Assert.False(CanSelectThirdReceipt(WithRow(row with { Received=15m }),11,true,true));
-        Assert.False(CanSelectThirdReceipt(WithRow(row with { Issued=1m }),11,true,true));
-        Assert.False(CanSelectThirdReceipt(WithRow(row with { ProcurementId=91 }),11,true,true));
-        Assert.False(CanSelectThirdReceipt(basis with { HistoryLost=true },11,true,true));
-        Assert.False(CanSelectThirdReceipt(basis with { NextReceiptRegistered=false },11,true,true));
-        Assert.False(CanSelectThirdReceipt(basis with { FirstReceiptRegistered=false },11,true,true));
-        Assert.False(CanSelectThirdReceipt(basis with { ProjectionAdmitted=false },11,true,true));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { SingleIndependentArrival=true }),11));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { Received=15m }),11));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { Issued=1m }),11));
+        Assert.False(CanSelectThirdReceipt(WithRow(row with { ProcurementId=91 }),11));
+        Assert.False(CanSelectThirdReceipt(basis with { HistoryLost=true },11));
+        Assert.False(CanSelectThirdReceipt(basis with { NextReceiptRegistered=false },11));
+        Assert.False(CanSelectThirdReceipt(basis with { FirstReceiptRegistered=false },11));
+        Assert.False(CanSelectThirdReceipt(basis with { ProjectionAdmitted=false },11));
         Assert.Throws<SqlWriteDependencyException>(()=>
         {
-            _=PrepareThirdReceiptAsync("no connection",Nonce,basis,basis.Cursor,new(11,2m),
-                Day,Doc,Note,Guid.NewGuid(),thirdRegistered:false,twoIndependentCandidate:true);
+            _=PrepareThirdReceiptAsync("no connection",Nonce,basis with { ThirdReceiptRegistered=false },basis.Cursor,new(11,2m),
+                Day,Doc,Note,Guid.NewGuid());
         });
 
         using var gate=new SqlCommand();
@@ -671,7 +702,7 @@ public sealed class ProcurementNextReceiptCoreTests
         Assert.Contains("AND z.key_ordinal>1",predicate);
         var continuation=Source("SqlServerProcurement.NextReceipt.Continuation.cs");
         Assert.Contains("IsThirdEnabled(conn,tx) || !OwnedFirstReceipt.ReviewedShape(conn,tx)",continuation);
-        Assert.Contains("ReadReceiptStock(conn,tx,row.PositionId,lockRows:false,firstReceipt:false,thirdReceipt:true)",continuation);
+        Assert.Contains("ReadReceiptStock(conn,tx,position,lockRows:false,firstReceipt:false,thirdReceipt:true)",continuation);
         Assert.Contains("First.MatchesCompleteNative(conn,tx,locked,next:false)",continuation);
         Assert.Contains("Second.MatchesCompleteNative(conn,tx,locked,next:true)",continuation);
         Assert.Contains("ReadPriorArrivalJournalByOperation(conn,tx,previous.original",continuation);
