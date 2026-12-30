@@ -29,6 +29,11 @@ public sealed class SqlSupplierDirectoryCreateTests
         Assert.Equal(new SqlWriteScopeKey(SqlWriteEntity.Supplier,1,SqlWriteScopeRole.Structure,"supplier_creation"),scope.Key);
         Assert.Equal(SqlWriteLockMode.Exclusive,scope.Mode);
         Assert.Throws<InvalidOperationException>(()=>command.PrepareScope(Command("other").Intent));
+        Assert.Equal(nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(command.Kind,command));
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        Assert.Equal(nonce,prepared.FixtureNonce);
+        Assert.Same(command.Intent,prepared.Intent);
+        Assert.Throws<InvalidOperationException>(()=>SqlWriteExecutor.Prepare(Command("other").Intent,command));
     }
 
     [Fact]
@@ -76,6 +81,38 @@ public sealed class SqlSupplierDirectoryCreateTests
         Assert.Contains("throw new SqlWriteDependencyException",creation);
         Assert.Contains("return InsertScoped(conn,tx,name);",creation);
         Assert.Single(helpers.Split("InsertSql(\"inserted.id INTO @created\")",StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
+    public void OptionalRegistrationAndPreparationHaveIndependentExplicitMetadataInspection()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var upgrade=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));
+        var activation=upgrade[upgrade.IndexOf("internal static bool EnableSupplierDirectoryCreate",StringComparison.Ordinal)..
+            upgrade.IndexOf("internal static bool EnableCompanyDelete",StringComparison.Ordinal)];
+        Assert.Contains("SqlSupplierDirectoryCreateCommand.FixtureKind",activation);
+        Assert.Contains("SqlSupplierDirectoryCreateCommand.ReviewedShape",activation);
+        Assert.DoesNotContain("EnsureRequiredRanges",activation);
+        Assert.Contains("PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlSupplierDirectoryCreateCommand.EnsureRequiredRanges)",upgrade);
+        var setup=File.ReadAllText(Path.Combine(app,"..","..","tools","runtime-setup","GmcSmeta.RuntimeSetup","Program.cs"));
+        Assert.Contains("--prepare-supplier-directory-range",setup);
+        Assert.Contains("--enable-supplier-directory-create",setup);
+        Assert.Contains("Inspect --supplier-directory-range-status; do not retry an uncertain preparation.",setup);
+        Assert.Contains("Inspect --supplier-directory-create-status; do not retry an uncertain activation.",setup);
+        Assert.Contains("S-01 supplier-directory range preparation before COMMIT",setup);
+        var rangeStatus=setup[setup.IndexOf("if (supplierDirectoryRangeStatus)",StringComparison.Ordinal)..
+            setup.IndexOf("if (listIssueRangeStatus)",StringComparison.Ordinal)];
+        Assert.Contains("IsolationLevel.Snapshot",rangeStatus);
+        Assert.Contains("SqlSupplierDirectoryCreateCommand.ReadRangeStatus",rangeStatus);
+        Assert.Contains("RuntimeStartupVerified=false",rangeStatus);
+        Assert.DoesNotContain("Backup(",rangeStatus);
+        Assert.DoesNotContain("EnsureRequiredRanges",rangeStatus);
+        Assert.DoesNotContain("EnableKind",rangeStatus);
+        var navigation=File.ReadAllText(Path.Combine(app,"MainWindow.Navigation.cs"));
+        Assert.Contains("\u0421\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a \u043f\u043e\u0441\u0442\u0430\u0432\u0449\u0438\u043a\u043e\u0432\u2026",navigation);
+        Assert.Contains("OpenScopedSupplierDirectory",navigation);
+        Assert.Contains("supplierDirectory.IsEnabled=ScopedShellNonce is not null",navigation);
     }
 
     [Fact]

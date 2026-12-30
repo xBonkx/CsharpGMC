@@ -86,9 +86,15 @@ internal sealed class SqlSupplierDirectoryCreateCommand : ISqlWriteAdapter
         return proof.Count==1 && proof.TryGetValue(1,out var index) ? index : null;
     }
 
+    internal static (bool NativeShape,bool Ready) ReadRangeStatus(SqlConnection conn,SqlTransaction tx)
+    {
+        var native=ReviewedColumns(conn,tx);
+        return (native,native && ReadReferenceIndex(conn,tx) is not null);
+    }
+
     internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx)
     {
-        if (!ReviewedColumns(conn,tx) || ReadReferenceIndex(conn,tx) is null) return false;
+        if (!ReadRangeStatus(conn,tx).Ready) return false;
         using var slot = new SqlCommand("SELECT CASE WHEN " +
             SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate + " THEN 1 ELSE 0 END;", conn,tx);
         return Equals(slot.ExecuteScalar(),1);
@@ -100,15 +106,18 @@ internal sealed class SqlSupplierDirectoryCreateCommand : ISqlWriteAdapter
     {
         if (!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Supplier range preparation requires the administrative transaction.");
-        if (!ReviewedColumns(conn,tx)) return false;
-        if (ReadReferenceIndex(conn,tx) is not null) return true;
+        if (!ReviewedColumns(conn,tx))
+            throw new SqlWriteDependencyException("Native supplier table, unique name key or inbound reference shape is not admitted.");
+        if (ReadReferenceIndex(conn,tx) is not null) return false;
         using var create=new SqlCommand("""
             IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.procurement',N'U')
                 AND name=N'IX_gmc_s01_procurement_supplier_id')
                 CREATE INDEX IX_gmc_s01_procurement_supplier_id ON dbo.procurement(supplier_id);
             """,conn,tx) { CommandTimeout=120 };
         create.ExecuteNonQuery();
-        return ReadReferenceIndex(conn,tx) is not null;
+        if (ReadReferenceIndex(conn,tx) is null)
+            throw new SqlWriteDependencyException("The exact supplier_id leading range was not prepared.");
+        return true;
     }
 
     private void RequireIntent(SqlWriteIntent intent)

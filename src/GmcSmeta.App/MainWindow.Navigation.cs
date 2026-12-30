@@ -90,6 +90,11 @@ public partial class MainWindow
             companies.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(companies);
             top.SubmenuOpened += (_, _) => companies.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
+            // Its independent creation capability is checked inside the scoped directory.
+            var supplierDirectory=Item("Справочник поставщиков…",OpenScopedSupplierDirectory,"Book",local:true);
+            supplierDirectory.IsEnabled=ScopedShellNonce is not null;
+            top.Items.Add(supplierDirectory);
+            top.SubmenuOpened+=(_,_)=>supplierDirectory.IsEnabled=ScopedShellNonce is not null;
             // The tag window already has its own nonce-bound snapshot, writer,
             // receipt and recovery route. Do not hide it behind legacy admission.
             var tags = Item("Теги заказчиков (правила)…", () =>

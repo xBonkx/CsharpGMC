@@ -245,7 +245,7 @@ internal static class SqlWriteProtocolAdmission
     private const string StandardRateTransferKind = SqlServerRateTransfer.OwnedCommand.FixtureKind;
 
     internal static bool IsStandardGeneratedIdentityKind(string kind) =>
-        kind is SqlCompanyCreateCommand.FixtureKind or SqlKpCopyCommand.FixtureKind or SqlSystemCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
+        kind is SqlCompanyCreateCommand.FixtureKind or SqlSupplierDirectoryCreateCommand.FixtureKind or SqlKpCopyCommand.FixtureKind or SqlSystemCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
             SqlPositionToSectionCommand.FixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.PopulatedFixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.ProcurementFixtureKind or SqlServerWorkspace.SqlEmptyKpTrashCommand.LegacyAreaFixtureKind or
@@ -379,6 +379,7 @@ internal static class SqlWriteProtocolAdmission
             var shipmentAddRows = BindExtension("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind);
             var listIssue = BindExtension("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind);
             var nextReceipt=BindExtension("@manifestNextReceiptKind",SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
+            var supplierDirectoryCreate=BindExtension("@manifestSupplierDirectoryCreateKind",SqlSupplierDirectoryCreateCommand.FixtureKind);
             var letterDraft=allowLetterDraft?BindExtension("@manifestLetterDraftKind",SqlServerLetters.DraftCommand.FixtureKind):null;
             var letterCreate=allowLetterDraft?BindExtension("@manifestLetterDraftCreateKind",SqlServerLetters.DraftCreateCommand.FixtureKind):null;
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
@@ -417,6 +418,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + personActive + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + listIssue + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " THEN 1 ELSE 0 END"+
+                " + CASE WHEN " + supplierDirectoryCreate + " THEN 1 ELSE 0 END"+
                 (letterDraft is null?"":" + CASE WHEN "+letterDraft+" THEN 1 ELSE 0 END")+
                 (letterCreate is null?"":" + CASE WHEN "+letterDraft+" AND "+letterCreate+" THEN 1 ELSE 0 END")+")";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
@@ -453,6 +455,7 @@ internal static class SqlWriteProtocolAdmission
             nonce = kind switch
             {
                 SqlCompanyCreateCommand.FixtureKind => (adapter as SqlCompanyCreateCommand)?.FixtureNonce,
+                SqlSupplierDirectoryCreateCommand.FixtureKind => (adapter as SqlSupplierDirectoryCreateCommand)?.FixtureNonce,
                 SqlServerLetters.DraftCommand.FixtureKind => SqlRuntimeAdmission.GuidReaderReady?(adapter as SqlServerLetters.DraftCommand)?.FixtureNonce:null,
                 SqlServerLetters.DraftCreateCommand.FixtureKind => SqlRuntimeAdmission.GuidReaderReady?(adapter as SqlServerLetters.DraftCreateCommand)?.FixtureNonce:null,
                 SqlKpCopyCommand.FixtureKind => (adapter as SqlKpCopyCommand)?.FixtureNonce,

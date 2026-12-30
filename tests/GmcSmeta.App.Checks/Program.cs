@@ -102,6 +102,7 @@ internal static class Program
         if (args is ["--final-qa-legal-card-check", var legalCardManifest]) return RuntimeFinalQaLegalCardChecks.Run(legalCardManifest);
         if (args is ["--final-qa-company-read-check", var companyReadManifest]) return RuntimeFinalQaCompanyReadChecks.Run(companyReadManifest);
         if (args is ["--final-qa-company-contact-check", var companyContactManifest]) return RuntimeFinalQaCompanyContactChecks.Run(companyContactManifest);
+        if (args is ["--final-qa-supplier-directory-check", var supplierDirectoryManifest]) return RuntimeFinalQaSupplierDirectoryChecks.Run(supplierDirectoryManifest);
         if (args is ["--final-qa-tag-note-check", var tagNoteManifest]) return RuntimeFinalQaTagNoteChecks.Run(tagNoteManifest);
         if (args is ["--final-qa-catalog-rename-check", var catalogRenameManifest]) return RuntimeFinalQaCatalogRenameChecks.Run(catalogRenameManifest);
         if (args is ["--runtime-finalqa-people-directory-check",var peopleManifest]) return RuntimeFinalQaPeopleDirectoryChecks.Run(peopleManifest);

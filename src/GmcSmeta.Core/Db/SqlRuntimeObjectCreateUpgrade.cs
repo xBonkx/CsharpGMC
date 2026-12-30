@@ -167,6 +167,13 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyCreateCommand.FixtureKind,SqlCompanyCreateCommand.ReviewedShape,
             (c,t)=>{ _=SqlCompanyCreateCommand.EnsureRequiredRanges(c,t); },prepareWhenEnabled:true);
 
+    // The independently prepared range, generated slot and native unique name
+    // key must already be exact. Activation never installs a missing range.
+    internal static bool EnableSupplierDirectoryCreate(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)=>
+        EnableKind(conn,tx,target,deployment,epoch,SqlSupplierDirectoryCreateCommand.FixtureKind,
+            SqlSupplierDirectoryCreateCommand.ReviewedShape);
+
     internal static bool EnableCompanyDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyDeleteCommand.FixtureKind,SqlCompanyDeleteCommand.ReviewedShape,
@@ -395,6 +402,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
             _ = SqlServerPeopleAccess.RequireAccessListIssueRange(c,t,default);
             return added;
         });
+
+    internal static bool PrepareSupplierDirectoryRange(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,Action readOriginalValues)=>
+        PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlSupplierDirectoryCreateCommand.EnsureRequiredRanges);
 
     internal static bool PrepareDocumentLifecycleRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch,Action readOriginalValues)=>

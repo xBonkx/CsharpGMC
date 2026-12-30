@@ -15,7 +15,7 @@ try
         return RuntimeOfficeAccessSetup.Run(args[1],apply:false,exportPath:args[2]);
     var exportLaunch = args is ["--export-launch-config", _, _];
     var prepareAccess = args is ["--prepare-client-access", _, _, _];
-    var upgrade = prepareAccess || args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-empty-dop-trash" or "--enable-procurement-first-receipt" or "--enable-procurement-next-receipt" or "--enable-shipment-draft-remove" or "--enable-shipment-draft-add" or "--enable-person-active" or "--enable-system-copy" or "--enable-rate-transfer" or "--enable-area-by-system" or "--enable-empty-kp-trash" or "--enable-populated-kp-trash" or "--enable-kp-procurement-trash" or "--enable-kp-legacy-area-trash" or "--enable-kp-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--prepare-letter-ranges" or "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges" or "--prepare-empty-object-trash-ranges" or "--enable-empty-object-trash" or "--prepare-list-issue-range" or "--enable-list-issue" or "--enable-letter-draft-create", _, _, _];
+    var upgrade = prepareAccess || args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-empty-dop-trash" or "--enable-procurement-first-receipt" or "--enable-procurement-next-receipt" or "--enable-shipment-draft-remove" or "--enable-shipment-draft-add" or "--enable-person-active" or "--enable-system-copy" or "--enable-rate-transfer" or "--enable-area-by-system" or "--enable-empty-kp-trash" or "--enable-populated-kp-trash" or "--enable-kp-procurement-trash" or "--enable-kp-legacy-area-trash" or "--enable-kp-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--prepare-letter-ranges" or "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges" or "--prepare-empty-object-trash-ranges" or "--enable-empty-object-trash" or "--prepare-list-issue-range" or "--enable-list-issue" or "--enable-letter-draft-create" or "--prepare-supplier-directory-range" or "--enable-supplier-directory-create", _, _, _];
     var catalogStatus = args is ["--catalog-purchase-status", _, _, _];
     var catalogRenameStatus = args is ["--catalog-rename-status", _, _, _];
     var catalogMergeStatus = args is ["--catalog-unused-merge-status", _, _, _];
@@ -36,10 +36,13 @@ try
     var emptyObjectRangesPrepare = args is ["--prepare-empty-object-trash-ranges", _, _, _];
     var listIssueRangePrepare = args is ["--prepare-list-issue-range", _, _, _];
     var listIssueRangeStatus = args is ["--list-issue-range-status", _, _, _];
+    var supplierDirectoryRangePrepare=args is ["--prepare-supplier-directory-range", _, _, _];
+    var supplierDirectoryRangeStatus=args is ["--supplier-directory-range-status", _, _, _];
+    var supplierDirectoryStatus=args is ["--supplier-directory-create-status", _, _, _];
     var documentRangesPrepare = args is ["--prepare-document-lifecycle-ranges", _, _, _];
-    if (!exportLaunch && !upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && !systemRangesStatus && !documentRangesStatus && !listIssueRangeStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --office-protocol-status|--office-protocol-apply|--office-protocol-validate-evidence <approved office json> OR --prepare-office-client-access|--office-client-access-status <approved office json> OR --export-office-launch-config <approved office json> <absolute output runtime-launch.json> OR --export-launch-config <approved target json> <absolute output runtime-launch.json> OR --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --prepare-client-access|--enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-empty-dop-trash|--enable-procurement-first-receipt|--enable-procurement-next-receipt|--enable-shipment-draft-remove|--enable-shipment-draft-add|--enable-person-active|--enable-system-copy|--enable-rate-transfer|--enable-area-by-system|--enable-empty-kp-trash|--enable-populated-kp-trash|--enable-kp-procurement-trash|--enable-kp-legacy-area-trash|--enable-kp-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status|--prepare-document-lifecycle-ranges|--document-lifecycle-ranges-status|--prepare-empty-object-trash-ranges|--enable-empty-object-trash|--prepare-list-issue-range|--list-issue-range-status|--enable-list-issue|--enable-letter-draft-create <approved target json> <deployment> <epoch>");
-    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus || systemRangesStatus || systemRangesPrepare || documentRangesStatus || documentRangesPrepare || emptyObjectRangesPrepare || listIssueRangePrepare || listIssueRangeStatus ?
+    if (!exportLaunch && !upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && !systemRangesStatus && !documentRangesStatus && !listIssueRangeStatus && !supplierDirectoryRangeStatus && !supplierDirectoryStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --office-protocol-status|--office-protocol-apply|--office-protocol-validate-evidence <approved office json> OR --prepare-office-client-access|--office-client-access-status <approved office json> OR --export-office-launch-config <approved office json> <absolute output runtime-launch.json> OR --export-launch-config <approved target json> <absolute output runtime-launch.json> OR --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --prepare-client-access|--enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-empty-dop-trash|--enable-procurement-first-receipt|--enable-procurement-next-receipt|--enable-shipment-draft-remove|--enable-shipment-draft-add|--enable-person-active|--enable-system-copy|--enable-rate-transfer|--enable-area-by-system|--enable-empty-kp-trash|--enable-populated-kp-trash|--enable-kp-procurement-trash|--enable-kp-legacy-area-trash|--enable-kp-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status|--prepare-document-lifecycle-ranges|--document-lifecycle-ranges-status|--prepare-empty-object-trash-ranges|--enable-empty-object-trash|--prepare-list-issue-range|--list-issue-range-status|--enable-list-issue|--enable-letter-draft-create|--prepare-supplier-directory-range|--supplier-directory-range-status|--enable-supplier-directory-create|--supplier-directory-create-status <approved target json> <deployment> <epoch>");
+    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus || systemRangesStatus || systemRangesPrepare || documentRangesStatus || documentRangesPrepare || emptyObjectRangesPrepare || listIssueRangePrepare || listIssueRangeStatus || supplierDirectoryRangePrepare || supplierDirectoryRangeStatus || supplierDirectoryStatus ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var contractVersion=args[0]=="--install-guid-runtime"?SqlRuntimeSecurity.GuidContractVersion:SqlRuntimeSecurity.LegacyContractVersion;
     var configPath = args[1];
@@ -49,18 +52,33 @@ try
     // Validate local output and password-free connection settings before opening SQL.
     var launchPath = exportLaunch ? RuntimeLaunchConfig.ValidateNewPath(args[2]) : null;
     var launchConnection = exportLaunch ? RuntimeLaunchConfig.Connection(config.ConnectionString) : null;
-    if (optionalStatus)
+    if (optionalStatus || supplierDirectoryStatus)
     {
         var entries = SqlRuntimeOptionalAdapterStatus.Read(target, optionalBinding.Deployment!, optionalBinding.Epoch);
+        if (supplierDirectoryStatus)
+            entries=entries.Where(entry=>entry.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind).ToArray();
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             Scope = "DATABASE_METADATA_ONLY", RuntimeStartupVerified = false,
             LiveActivation = SqlRuntimeOptionalAdapterStatus.LiveActivation, Kinds = entries
         }));
+        if (supplierDirectoryStatus) return entries.Length==1 && entries[0].Status=="READY" ? 0 : 1;
         return entries.Any(x => x.Status == "INCOMPATIBLE") ? 1 : 0;
     }
     using var conn = new SqlConnection(target.ConnectionString);
     conn.Open(); target.RequireIdentity(conn);
+    if (supplierDirectoryRangeStatus)
+    {
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        target.RequireIdentity(conn,tx);
+        if (!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,optionalBinding.Deployment!,optionalBinding.Epoch))
+            throw new InvalidOperationException("The selected S-01 installation does not match.");
+        var status=SqlSupplierDirectoryCreateCommand.ReadRangeStatus(conn,tx);
+        tx.Commit(); // metadata-only; never back up, create an index, enable or create a supplier
+        Console.WriteLine(JsonSerializer.Serialize(new{Status=status.Ready?"SUPPLIER_DIRECTORY_RANGE_PRESENT":status.NativeShape?"SUPPLIER_DIRECTORY_RANGE_MISSING":"INCOMPATIBLE",
+            Scope="DATABASE_METADATA_ONLY",NativeShapeVerified=status.NativeShape,SupplierRangeVerified=status.Ready,RuntimeStartupVerified=false}));
+        return status.Ready?0:1;
+    }
     if (listIssueRangeStatus)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
@@ -213,6 +231,8 @@ try
             "--prepare-empty-object-trash-ranges" => SqlRuntimeObjectCreateUpgrade.PrepareEmptyObjectTrashRanges(conn,tx,target,args[2],upgradeEpoch,ReadRangeOriginalValues),
             "--prepare-list-issue-range" => SqlRuntimeObjectCreateUpgrade.PrepareAccessListIssueRange(conn,tx,target,args[2],upgradeEpoch,ReadRangeOriginalValues),
             "--enable-list-issue" => SqlRuntimeObjectCreateUpgrade.EnableAccessListIssue(conn,tx,target,args[2],upgradeEpoch),
+            "--prepare-supplier-directory-range" => SqlRuntimeObjectCreateUpgrade.PrepareSupplierDirectoryRange(conn,tx,target,args[2],upgradeEpoch,ReadRangeOriginalValues),
+            "--enable-supplier-directory-create" => SqlRuntimeObjectCreateUpgrade.EnableSupplierDirectoryCreate(conn,tx,target,args[2],upgradeEpoch),
             "--enable-letter-draft-create" => SqlRuntimeObjectCreateUpgrade.EnableLetterDraftCreation(conn,tx,target,args[2],upgradeEpoch),
             "--enable-empty-object-trash" => SqlRuntimeObjectCreateUpgrade.EnableKpTrash(conn,tx,target,args[2],upgradeEpoch,SqlServerWorkspace.SqlEmptyObjectTrashCommand.FixtureKind),
             "--prepare-document-lifecycle-ranges" => SqlRuntimeObjectCreateUpgrade.PrepareDocumentLifecycleRanges(conn,tx,target,args[2],upgradeEpoch,ReadRangeOriginalValues),
@@ -246,20 +266,24 @@ try
             _ => SqlRuntimeObjectCreateUpgrade.EnableDocumentAction(conn, tx, target, args[2], upgradeEpoch,
                 kpApplication: operation == "--enable-kp-application")
         };
-        if(systemRangesPrepare || documentRangesPrepare || emptyObjectRangesPrepare || listIssueRangePrepare)
+        if(systemRangesPrepare || documentRangesPrepare || emptyObjectRangesPrepare || listIssueRangePrepare || supplierDirectoryRangePrepare)
         {
             if(rangeOriginals is null || rangeBefore is null)throw new InvalidOperationException("Missing original values fingerprint.");
             MigrationFingerprint.RequireSame(rangeBefore,MigrationFingerprint.Read(conn,rangeOriginals,transaction:tx),
-                listIssueRangePrepare?"S-01 access-list owner range preparation before COMMIT":emptyObjectRangesPrepare?"S-01 empty folder trash range preparation before COMMIT":documentRangesPrepare?"S-01 document-lifecycle range preparation before COMMIT":"S-01 generated-system range preparation before COMMIT");
+                supplierDirectoryRangePrepare?"S-01 supplier-directory range preparation before COMMIT":listIssueRangePrepare?"S-01 access-list owner range preparation before COMMIT":emptyObjectRangesPrepare?"S-01 empty folder trash range preparation before COMMIT":documentRangesPrepare?"S-01 document-lifecycle range preparation before COMMIT":"S-01 generated-system range preparation before COMMIT");
         }
         try { tx.Commit(); }
-        catch when (prepareAccess || operation is "--prepare-empty-object-trash-ranges" or "--enable-shipment-draft-remove" or "--enable-shipment-draft-add" or "--enable-person-active" or "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges" or "--prepare-letter-ranges" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--enable-rate-transfer" or "--enable-area-by-system" or "--enable-empty-kp-trash" or "--enable-populated-kp-trash" or "--enable-kp-procurement-trash" or "--enable-kp-legacy-area-trash" or "--enable-kp-copy" or "--enable-empty-dop-trash" or "--enable-empty-object-trash" or "--prepare-list-issue-range" or "--enable-list-issue" or "--enable-procurement-next-receipt" or "--enable-letter-draft-create")
+        catch when (prepareAccess || operation is "--prepare-empty-object-trash-ranges" or "--enable-shipment-draft-remove" or "--enable-shipment-draft-add" or "--enable-person-active" or "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges" or "--prepare-letter-ranges" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--enable-rate-transfer" or "--enable-area-by-system" or "--enable-empty-kp-trash" or "--enable-populated-kp-trash" or "--enable-kp-procurement-trash" or "--enable-kp-legacy-area-trash" or "--enable-kp-copy" or "--enable-empty-dop-trash" or "--enable-empty-object-trash" or "--prepare-list-issue-range" or "--enable-list-issue" or "--enable-procurement-next-receipt" or "--enable-letter-draft-create" or "--prepare-supplier-directory-range" or "--enable-supplier-directory-create")
         {
             Console.Error.WriteLine("UNKNOWN_COMMIT_REQUIRES_INSPECTION");
             if (operation is "--enable-shipment-draft-remove" or "--enable-shipment-draft-add" or "--enable-person-active" or "--enable-rate-transfer" or "--enable-area-by-system" or "--enable-empty-kp-trash" or "--enable-populated-kp-trash" or "--enable-kp-procurement-trash" or "--enable-kp-legacy-area-trash" or "--enable-kp-copy" or "--enable-empty-dop-trash" or "--enable-empty-object-trash" or "--enable-list-issue" or "--enable-procurement-next-receipt" or "--enable-letter-draft-create")
                 Console.Error.WriteLine($"Backup: {backupPath}. Inspect the exact deployment with --optional-kinds-status; do not retry an uncertain activation.");
             if (operation == "--prepare-list-issue-range")
                 Console.Error.WriteLine($"Backup: {backupPath}. Inspect --list-issue-range-status; do not retry an uncertain preparation.");
+            if (operation=="--prepare-supplier-directory-range")
+                Console.Error.WriteLine($"Backup: {backupPath}. Inspect --supplier-directory-range-status; do not retry an uncertain preparation.");
+            if (operation=="--enable-supplier-directory-create")
+                Console.Error.WriteLine($"Backup: {backupPath}. Inspect --supplier-directory-create-status; do not retry an uncertain activation.");
             throw;
         }
         if (prepareAccess)
@@ -274,6 +298,9 @@ try
         else if (operation == "--prepare-list-issue-range")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "ACCESS_LIST_RANGE_CREATED" : "ACCESS_LIST_RANGE_PRESENT",
                 target.Database, Backup = backupPath, OriginalValuesVerifiedBeforeCommit = true, AdapterActivated = false }));
+        else if (operation=="--prepare-supplier-directory-range")
+            Console.WriteLine(JsonSerializer.Serialize(new{Status=added?"SUPPLIER_DIRECTORY_RANGE_CREATED":"SUPPLIER_DIRECTORY_RANGE_PRESENT",
+                target.Database,Backup=backupPath,OriginalValuesVerifiedBeforeCommit=true,AdapterActivated=false}));
         else if(operation=="--prepare-empty-object-trash-ranges")
             Console.WriteLine(JsonSerializer.Serialize(new{Status=added?"EMPTY_OBJECT_RANGES_CREATED":"EMPTY_OBJECT_RANGES_PRESENT",
                 target.Database,Backup=backupPath,OriginalValuesVerifiedBeforeCommit=true}));
@@ -296,7 +323,7 @@ try
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "ADAPTER_ENABLED" : "ADAPTER_ALREADY_ENABLED",
                 Operation = operation, target.Database, Backup = backupPath, Scope = "DATABASE_METADATA_ONLY",
                 NativeRangesVerifiedBeforeCommit = true, RuntimeStartupVerified = false }));
-        else if (operation is "--enable-rate-transfer" or "--enable-shipment-draft-add" or "--enable-list-issue" or "--enable-procurement-next-receipt" or "--enable-letter-draft-create")
+        else if (operation is "--enable-rate-transfer" or "--enable-shipment-draft-add" or "--enable-list-issue" or "--enable-procurement-next-receipt" or "--enable-letter-draft-create" or "--enable-supplier-directory-create")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "ADAPTER_ENABLED" : "ADAPTER_ALREADY_ENABLED",
                 Operation = operation, target.Database, Backup = backupPath, Scope = "DATABASE_METADATA_ONLY",
                 NativeRangesVerifiedBeforeCommit = true, GeneratedIdentitySlotVerifiedBeforeCommit = true,

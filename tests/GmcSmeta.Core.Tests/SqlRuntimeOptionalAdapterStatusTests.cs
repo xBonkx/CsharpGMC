@@ -9,9 +9,9 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [Fact]
     public void PreflightReportsOptionalKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create", "fixture32_supplier_directory_create" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true },
+        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true, true },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
@@ -34,6 +34,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_catalog_delete", "@manifestCatalogDeleteKind")]
     [InlineData("fixture32_company_contact", "@manifestCompanyContactKind")]
     [InlineData("fixture32_company_create", "@manifestCompanyCreateKind")]
+    [InlineData("fixture32_supplier_directory_create", "@manifestSupplierDirectoryCreateKind")]
     [InlineData("fixture32_company_delete", "@manifestCompanyDeleteKind")]
     [InlineData("fixture32_company_metadata", "@manifestCompanyMetadataKind")]
     [InlineData("fixture32_kp_copy", "@manifestKpCopyKind")]
@@ -74,6 +75,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_populated_kp_legacy_area_to_trash")]
     [InlineData("fixture32_shipment_add_rows")]
     [InlineData("fixture32_list_issue")]
+    [InlineData("fixture32_supplier_directory_create")]
     public void GeneratedIdCommandsRejectGenericAdaptersAndUseExactEnabledKind(string kind)
     {
         Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(kind, new GenericAdapter(kind)));
@@ -124,6 +126,26 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(row=>row.Kind==SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
         var result=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,true,generated,nextReceiptShape:shape);
         Assert.Equal(status,result.Status);Assert.Equal(reason,result.Reason);
+    }
+
+    [Theory]
+    [InlineData(true,0,true,true,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(true,2,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(true,-1,true,true,"INCOMPATIBLE","ADAPTER_METADATA_INVALID")]
+    [InlineData(true,1,false,true,"INCOMPATIBLE","GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(true,1,true,false,"INCOMPATIBLE","SUPPLIER_DIRECTORY_NATIVE_KEY_OR_RANGE_NOT_VERIFIED")]
+    [InlineData(false,1,true,true,"INCOMPATIBLE","DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED")]
+    [InlineData(true,1,true,true,"READY","METADATA_ONLY")]
+    public void SupplierDirectoryStatusRequiresExactKindNativeNameKeyRangeAndGeneratedSlot(bool installation,int state,
+        bool generated,bool shape,string status,string reason)
+    {
+        var capability=SqlRuntimeOptionalAdapterStatus.Kinds.Single(row=>row.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind);
+        var result=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,true,generated,supplierDirectoryShape:shape);
+        Assert.Equal(status,result.Status);Assert.Equal(reason,result.Reason);
+        using var recovery=new SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(recovery,capability.Kind);
+        Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate,recovery.CommandText);
+        Assert.Equal(capability.Kind,recovery.Parameters["@generatedFenceKind"].Value);
     }
 
     [Fact]

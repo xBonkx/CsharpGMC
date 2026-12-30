@@ -39,7 +39,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
         new(SqlServerShipments.OwnedShipmentAddRows.FixtureKind,true),
         new(SqlAccessListIssueCommand.FixtureKind,true),
         new(SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind,true),
-        new(SqlServerLetters.DraftCreateCommand.FixtureKind,true)
+        new(SqlServerLetters.DraftCreateCommand.FixtureKind,true),
+        new(SqlSupplierDirectoryCreateCommand.FixtureKind,true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -96,6 +97,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
             var listIssueShape = false;
             var nextReceiptShape = false;
             var letterCreateShape = false;
+            var supplierDirectoryShape=false;
             int dopPair = -1;
             bool dopShape = false;
             if (installation)
@@ -151,10 +153,12 @@ internal static class SqlRuntimeOptionalAdapterStatus
                     nextReceiptShape=SqlServerProcurement.OwnedFirstReceipt.ReviewedNextPrerequisites(conn,tx);
                 if (state == 1 && generated && capability.Kind == SqlServerLetters.DraftCreateCommand.FixtureKind)
                     letterCreateShape=SqlServerLetters.ReviewedDraftCreatePrerequisites(conn,tx);
+                if (state==1 && generated && capability.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind)
+                    supplierDirectoryShape=SqlSupplierDirectoryCreateCommand.ReviewedShape(conn,tx);
             }
             if (installation && state == 1 && capability.Kind == SqlCarActiveCommand.PersonFixtureKind)
                 personShape = SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
-            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore, populatedShape, shipmentShape, personShape, dopPair, dopShape, listIssueShape, nextReceiptShape, letterCreateShape, supplierDirectoryShape);
         }
         tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
         return entries;
@@ -186,7 +190,7 @@ internal static class SqlRuntimeOptionalAdapterStatus
 
     internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
         int trashRestore = -1, bool populatedShape = false, bool shipmentShape = false, bool personShape = false,
-        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false)
+        int dopPair = -1, bool dopShape = false, bool listIssueShape = false, bool nextReceiptShape = false, bool letterCreateShape = false, bool supplierDirectoryShape=false)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         bool dop = SqlRuntimeObjectCreateUpgrade.IsReviewedEmptyDopTrashKind(capability.Kind);
@@ -229,6 +233,8 @@ internal static class SqlRuntimeOptionalAdapterStatus
                 new(capability.Kind, "INCOMPATIBLE", "FIRST_RECEIPT_OR_NEXT_NATIVE_SHAPE_NOT_VERIFIED", true),
             _ when capability.Kind == SqlServerLetters.DraftCreateCommand.FixtureKind && !letterCreateShape =>
                 new(capability.Kind,"INCOMPATIBLE","GUID_DRAFT_OR_NATIVE_LEGAL_RANGES_NOT_VERIFIED",true),
+            _ when capability.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind && !supplierDirectoryShape =>
+                new(capability.Kind,"INCOMPATIBLE","SUPPLIER_DIRECTORY_NATIVE_KEY_OR_RANGE_NOT_VERIFIED",true),
             _ when capability.Kind == SqlAccessListIssueCommand.FixtureKind && !listIssueShape =>
                 new(capability.Kind, "INCOMPATIBLE", "LIST_ISSUE_NATIVE_RANGE_NOT_VERIFIED", true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)

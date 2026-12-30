@@ -71,6 +71,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlServerLetters.DraftCreateCommand createDraft || !ReferenceEquals(createDraft.Intent,intent) ||
              fixtureNonce!=createDraft.FixtureNonce || !intent.NativeLetterDraft))
             throw new InvalidOperationException("The exact first letter draft command is required.");
+        if(intent.Kind==SqlSupplierDirectoryCreateCommand.FixtureKind &&
+            (adapter is not SqlSupplierDirectoryCreateCommand supplierDirectory || !ReferenceEquals(supplierDirectory.Intent,intent) ||
+             fixtureNonce!=supplierDirectory.FixtureNonce))
+            throw new InvalidOperationException("The exact supplier directory creation command is required.");
         if (intent.Kind == SqlAccessListIssueCommand.FixtureKind &&
             (adapter is not SqlAccessListIssueCommand listIssue || !ReferenceEquals(listIssue.Intent,intent) || fixtureNonce != listIssue.FixtureNonce))
             throw new InvalidOperationException("List issue requires the exact published plan adapter.");
@@ -366,6 +370,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(catalogRename.ApplyAndRecord(conn, tx, intent)), false);
             if(adapter is SqlCompanyCreateCommand companyCreate)
                 return (SqlWriteJournalResult.Recorded(companyCreate.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlSupplierDirectoryCreateCommand supplierDirectoryCreate)
+                return (SqlWriteJournalResult.Recorded(supplierDirectoryCreate.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyMetadataCommand companyMetadata)
                 return (SqlWriteJournalResult.Recorded(companyMetadata.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyDeleteCommand companyDeletion)
