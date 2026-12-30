@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): audit_docs сверяет уже 73 поля MASTER (было 17), включая 4 секции обоих агрегатов; компенсация ошибок не скрывает расхождения. В AGENTS закреплён Forge MCP по умолчанию.
+- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): приоритет LAN-сервер непересекающихся claims для координаторов на разных ПК и единый генерируемый реестр всех активных TODO; один выделенный агент, инструкция подключения.
 
 - 31.12 — [Параллельные TODO](docs/EXECUTION_TODO_20261128.md): PERF-060.01 (выбор при отказе), CTX-008.03 (повтор AddExtra), PERF-053.05 (raw clocks), PERF-007.02 (ненужный snapshot), PERF-050.05 (history batch) — интегрированная адресная проверка Core 104/104, App.Checks build 0 ошибок, WPF grid-unification exit0 (без SQL); native live приёмка отдельно.
 
