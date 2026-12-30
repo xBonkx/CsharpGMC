@@ -337,6 +337,14 @@ class NaturalTwinPlanTests(unittest.TestCase):
                 self.blocked("CONSUMED_TWIN_A_FIXTURE")
                 self.data["identity"][key] = original
 
+    def test_consumed_e_any_identity_pin_never_replay_other_modes(self):
+        for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_E):
+            with self.subTest(key=key):
+                original = self.data["identity"][key]
+                self.data["identity"][key] = old
+                self.blocked("CONSUMED_NATURAL_E_FIXTURE")
+                self.data["identity"][key] = original
+
     def test_consumed_d_any_identity_pin_never_replay_other_modes(self):
         for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_D):
             with self.subTest(key=key):
@@ -658,6 +666,14 @@ class NaturalFivePlanTests(unittest.TestCase):
         self.five_pins["evidence"]["naturalBinding"]=(self.binding_file.name,digest(self.binding_file))
         self.data["evidence"]["naturalBinding"]["sha256"]=digest(self.binding_file)
         self.blocked("FIVE_PRIOR_D_FAILED_TERMINAL_REQUIRED")
+
+    def test_consumed_e_any_identity_pin_never_replay_five_mode(self):
+        for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_E):
+            with self.subTest(key=key):
+                original = self.data["identity"][key]
+                self.data["identity"][key] = old
+                self.blocked("CONSUMED_NATURAL_E_FIXTURE")
+                self.data["identity"][key] = original
 
     def test_consumed_d_any_identity_pin_never_replay_five_mode(self):
         for key, old in zip(("database", "databaseGuid", "deploymentId", "epoch"), lab.CONSUMED_D):

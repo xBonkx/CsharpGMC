@@ -143,6 +143,11 @@ CONSUMED_D_TERMINAL = {
     "ChangedField": "work_cost", "Before": None, "After": 7, "MetaRevUnchanged": True,
     "OtherFourOriginal": True, "Accepted": False, "ReplayAllowed": False,
 }
+# E's five-client diagnostic also failed and was not accepted. The attempt
+# is consumed regardless of the as-yet independently unverified native state.
+# Do not replay E even if the outer marker or logs are absent.
+CONSUMED_E = ("GmcSmetaPilot_Test_Dot_ForgeFive_20261231E", "70425361-98d5-4087-a4ae-e48ed9182816",
+              "98f24ca999b546fe8157e5bc70b44a0e", "c228eb68-9efe-4fbb-a9ee-b67665a435f4")
 MAX_METADATA = 64 * 1024
 MAX_EVIDENCE = 16 * 1024 * 1024
 MAX_BINARY = 256 * 1024 * 1024
@@ -632,6 +637,8 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
              "CONSUMED_NATURAL_BC_FIXTURE")
     need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), CONSUMED_D)),
          "CONSUMED_NATURAL_D_FIXTURE")
+    need(all(current != previous for current, previous in zip((db, identity["databaseGuid"], deployment, identity["epoch"]), CONSUMED_E)),
+         "CONSUMED_NATURAL_E_FIXTURE")
     if case == FIVE_CASE:
         need(db == FIVE_DB and identity["databaseGuid"] == FIVE_GUID, "FIVE_EXACT_FIXTURE_REQUIRED")
         pins = _natural_pins(case)
