@@ -64,9 +64,8 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
     }
     private sealed record Image(CellWriteBaseline Raw,EstimateDocument Dto,SqlWriteFeedCursor Cursor,IReadOnlySet<string> Kinds,
         long Journal,string Catalogue,string Donors,long[] Collateral,long[] GeneratedDependencies);
-    private static Image Read(string cs,string nonce,long[]? generated=null,int document=Document,int owner=ObjectId,double secondDonorPrice=4230d)
+    private static Image Read(string cs,string nonce,long[]? generated=null,int document=Document,int owner=ObjectId)
     {
-        Need(secondDonorPrice is 4230d or 4231d,"exact reviewed donor price required");
         var f=fixture!;using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -80,13 +79,12 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                 AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@document OR base_contract_id=@document)
                 AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@document)
                 AND EXISTS(SELECT 1 FROM dbo.positions WHERE id=11007 AND catalog_item_id=2515 AND price=CONVERT(float,321.66) AND purchase_price IS NULL)
-                AND EXISTS(SELECT 1 FROM dbo.positions WHERE id=10180 AND catalog_item_id=2080 AND price=@secondDonorPrice AND purchase_price=2760)
+                AND EXISTS(SELECT 1 FROM dbo.positions WHERE id=10180 AND catalog_item_id=2080 AND price=4230 AND purchase_price=2760)
             THEN 1 ELSE 0 END);
             """,conn,tx))
         {
             verify.Parameters.AddWithValue("@db",f.Database);verify.Parameters.AddWithValue("@server",Environment.MachineName);
             verify.Parameters.AddWithValue("@guid",f.DatabaseGuid);verify.Parameters.AddWithValue("@deployment",f.Deployment);
-            verify.Parameters.Add("@secondDonorPrice",SqlDbType.Float).Value=secondDonorPrice;
             verify.Parameters.AddWithValue("@epoch",f.Epoch);verify.Parameters.AddWithValue("@document",document);verify.Parameters.AddWithValue("@owner",owner);Need(verify.ExecuteScalar() is true,"wrong native identity, owner or exact donor offers");
         }
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);

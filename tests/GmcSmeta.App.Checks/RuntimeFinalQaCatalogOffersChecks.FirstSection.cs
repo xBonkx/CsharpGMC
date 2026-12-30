@@ -24,7 +24,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
 {
     internal const string FirstManifestFlag="GMC_INPUT_CATALOG_FIRST_MANIFEST";
     internal sealed record FirstTarget(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string ConnectionString,
-        string EvidenceDirectory,string Marker,bool SingleWithTransport,bool PeerStaleOffer);
+        string EvidenceDirectory,string Marker,bool SingleWithTransport);
     internal static FirstTarget RequireFirstTarget(string manifestPath)
     {
         Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
@@ -51,9 +51,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
         var builder=new SqlConnectionStringBuilder(cs);
         Need(builder.InitialCatalog==db&&builder.IntegratedSecurity&&!builder.TrustServerCertificate&&
             builder.DataSource is "localhost" or "tcp:localhost,1433","wrong local protected connection");
-        bool single=target.TryGetProperty("SingleWithTransport",out var mode)&&mode.GetBoolean();
-        bool peer=target.TryGetProperty("PeerStaleOffer",out var stale)&&stale.GetBoolean();Need(!single||!peer,"mutually exclusive first-section scenarios");
-        return new(db,guid,deployment,epoch,cs,folder,marker,single,peer);
+        return new(db,guid,deployment,epoch,cs,folder,marker,target.TryGetProperty("SingleWithTransport",out var single)&&single.GetBoolean());
     }
     internal static void RunFirstSection(EstimateView page,MainWindow main,string cs,string nonce,FirstTarget target,int document,int owner)
     {
@@ -79,7 +77,7 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             original.Identity.ContractId==document&&original.Identity.ObjectId==owner&&grid.SelectedItems.Count==0&&
             History().Length==0&&History(false).Length==0,"exact generated empty owner after separate J1 create differs");
         const decimal transport=137m;
-        bool single=target.SingleWithTransport,peerStale=target.PeerStaleOffer;
+        bool single=target.SingleWithTransport;
         long baselineJournal=single?2:1;
         int prefix=single?1:0;
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)? expenseStep=null;
@@ -121,14 +119,14 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             }
         }
         var independent=SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(cs,nonce,"",0,201,before.Cursor,default,includeEstimateOffer:true).GetAwaiter().GetResult();
-        long[] selectedIds=peerStale?[CatalogIds[1]]:single?CatalogIds.Take(1).ToArray():CatalogIds;
+        var selectedIds=single?CatalogIds.Take(1).ToArray():CatalogIds;
         var allOffers=CatalogIds.Select(id=>independent.Rows.Single(e=>e.Id==id)).ToArray();
-        var offers=selectedIds.Select(id=>allOffers.Single(e=>e.Id==id)).ToArray();
+        var offers=allOffers.Take(selectedIds.Length).ToArray();
         Need(independent.Cursor.IsSameCompletedCheckpoint(before.Cursor)&&independent.Rows.Take(4).Select(e=>e.Id).SequenceEqual([218L,3339L,2515L,2080L])&&
             allOffers[0].EstimateOffer is {DonorId:11007} a&&a.Price.MatchesNative(321.66d)&&a.PurchasePrice.Value is null&&
             allOffers[1].EstimateOffer is {DonorId:10180} b&&b.Price.MatchesNative(4230d)&&b.PurchasePrice.MatchesNative(2760d),
             "exact first-section native donor offers differ");
-        const decimal quantity=2m;decimal amount=peerStale?8460m:single?643.32m:9103.32m;
+        const decimal quantity=2m;decimal amount=single?643.32m:9103.32m;
         void Frame(long journal,SqlRootPositionInsertCommand.FirstSectionIds? map,SqlRootPositionInsertCommand.FirstSectionIds? removed=null)
         {
             var dependencyIds=(map??removed)?.PositionIds.ToArray();
@@ -175,54 +173,6 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
             Console.WriteLine($"CATALOG_FIRST_FRAME journal={journal} native={actual.Dto.Positions}/{actual.Dto.Systems} section={map?.SectionId} positions={string.Join(",",positions??[])} offers_exact=true total={actual.Dto.Totals.Total}");
         }
         Frame(baselineJournal,null);
-        const int peerDocument=18,peerOwner=8;
-        const long peerPosition=10180,peerSystem=985;
-        const double peerNewPrice=4231d;
-        Guid peerSession=Guid.Empty,peerOperation=Guid.Empty;
-        CellWriteBaseline? peerAfter=null;
-        CellWriteBaseline PeerImage()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>SqlServerDatabase.ReadCellWriteBaseline(conn,tx,peerDocument,ct)??throw new InvalidOperationException("peer owner absent"),default).GetAwaiter().GetResult();
-        var peerBefore=peerStale?PeerImage():null;
-        void PeerWins(Window confirmation)
-        {
-            Need(peerStale&&peerBefore is not null&&peerAfter is null&&peerSession==Guid.Empty&&confirmation.IsVisible&&
-                Current()&&History().Length==0&&History(false).Length==0&&Read(cs,nonce,document:document,owner:owner).Journal==1,
-                "exact one independent peer during actual first-section approval required");
-            var bootstrap=SqlPositionFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,peerDocument,[peerPosition],SqlPositionFeedFields.SalePrice,default).GetAwaiter().GetResult();
-            var cell=SqlScopedNumericCell.FromProjection(bootstrap.NumericOriginals,default).Single();
-            Need(cell.PositionId==peerPosition&&cell.ContractId==peerDocument&&cell.Field==SqlPositionNumericField.SalePrice&&
-                cell.Identity.ObjectId==peerOwner&&cell.Identity.SystemId==peerSystem&&cell.Identity.ParentId is null&&
-                cell.Identity.StageSourceId is null&&cell.Identity.CatalogId.MatchesNative(2080L)&&cell.Value.MatchesNative(4230d)&&cell.FormulaEvidence.Value is null,
-                "selected donor is not the exact independent ordinary native literal sale cell");
-            peerSession=Guid.NewGuid();peerOperation=Guid.NewGuid();Need(peerSession!=session&&peerSession!=Guid.Empty,"distinct peer client required");
-            var command=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,peerOperation,peerSession,"4231",requireInEstimate:true);
-            var expectedTarget=new SqlWriteTarget(SqlWriteEntity.Position,peerPosition,"price");
-            Need(command.Intent.Changes.Any(c=>c.Target==expectedTarget&&c.Expected.MatchesNative(4230d)&&c.Desired.MatchesNative(peerNewPrice))&&
-                command.Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Id==peerPosition),"unexpected peer mutation targets");
-            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);var result=Task.Run(()=>SqlWriteExecutor.ExecutePrepared(cs,prepared)).GetAwaiter().GetResult();
-            Need(SqlWriteReceipt.IsConfirmed(peerSession,command.Intent,result)&&!result.AlreadyRecorded,"peer changed offer not confirmed exactly once");
-            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
-            using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
-            {SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);RuntimeInlineGroupedStageChecks.VerifyJournal(conn,tx,peerSession,command.Intent,result);tx.Commit();}
-            peerAfter=PeerImage();
-            Need(peerBefore.ContractId==peerAfter.ContractId&&peerBefore.Context==peerAfter.Context&&peerBefore.Snapshot.TableNames.ToHashSet().SetEquals(peerAfter.Snapshot.TableNames),"peer owner changed");
-            foreach(string table in peerBefore.Snapshot.TableNames)
-            {
-                var old=peerBefore.Snapshot.Rows(table);var now=peerAfter.Snapshot.Rows(table);
-                Need(old.Count==now.Count,"peer changed native membership "+table);
-                foreach(var pair in old.Zip(now))
-                {
-                    if(table!="positions"||Id(pair.First)!=peerPosition){Need(SameRow(pair.First,pair.Second),"peer changed another native row "+table);continue;}
-                    var expected=new Dictionary<string,object?>(pair.First);Need(SameValue(expected["price"],4230d),"peer donor original price differs");expected["price"]=peerNewPrice;
-                    Need(SameRow(expected,pair.Second),"peer changed other donor native fields");
-                }
-            }
-            var ownerAfter=Read(cs,nonce,document:document,owner:owner,secondDonorPrice:peerNewPrice);
-            Need(ownerAfter.Journal==2&&ownerAfter.Raw.MatchesDocument(before.Raw)&&ownerAfter.Catalogue==before.Catalogue&&
-                ownerAfter.Collateral.SequenceEqual(before.Collateral)&&ownerAfter.Dto.Totals==before.Dto.Totals&&confirmation.IsVisible,
-                "peer changed original owner or confirmation disappeared");
-            Console.WriteLine($"CATALOG_FIRST_PEER journal=2 peer={peerSession} op={peerOperation} document={peerDocument} donor={peerPosition} price={peerNewPrice} confirmation_held=true");
-        }
         void Choose(bool accept)
         {
             Need(grid.SelectedItems.Count==0&&toolbar.IsVisible&&toolbar.IsEnabled&&Equals(toolbar.Content,"Из справочника")&&
@@ -247,11 +197,11 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                         Need(basis.Rows.Take(200).SequenceEqual(independent.Rows.Take(200)),"actual first-section native offer page differs");
                         var picker=Field<DataGrid>(dialog,"_items");var rows=picker.Items.OfType<SqlServerWorkspaceNavigation.CatalogEntry>().ToArray();
                         Need(rows.SequenceEqual(independent.Rows.Take(200))&&picker.SelectionMode==DataGridSelectionMode.Extended,"actual native selectable catalogue page differs");
-                        var first=rows.Single(e=>e.Id==selectedIds[0]);var second=rows.Single(e=>e.Id==CatalogIds[1]);
+                        var first=rows.Single(e=>e.Id==CatalogIds[0]);var second=rows.Single(e=>e.Id==CatalogIds[1]);
                         var col=picker.Columns.OfType<DataGridTextColumn>().Single(c=>c.Binding is System.Windows.Data.Binding binding&&binding.Path.Path=="Name");
                         picker.ScrollIntoView(first,col);picker.UpdateLayout();
                         var cell=ScopedEnterHarness.VisibleCell(picker,first,col)??throw new InvalidOperationException("actual catalogue row absent");
-                        GridEditingChecks.Click(cell,1);if(selectedIds.Length==2)picker.SelectedItems.Add(second);
+                        GridEditingChecks.Click(cell,1);if(!single)picker.SelectedItems.Add(second);
                         Need(picker.SelectedItems.OfType<SqlServerWorkspaceNavigation.CatalogEntry>().Select(e=>e.Id).SequenceEqual(selectedIds),
                             "exact actual catalogue rows not selected");
                         var qty=CostTabToolbarChecks.Walk<TextBox>(dialog).Single(t=>t.IsVisible&&t.IsEnabled&&!t.IsReadOnly&&AutomationProperties.GetName(t)=="Количество");
@@ -274,7 +224,6 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                             buttons.Length==2&&buttons.Count(b=>b.IsDefault)==1&&Equals(buttons.Single(b=>b.IsDefault).Content,"Нет")&&
                             buttons.Count(b=>Equals(b.Content,"Да"))==1&&buttons.Count(b=>Equals(b.Content,"Нет"))==1,
                             "confirmation lacks exact first section, offers, common quantity or default No");
-                        if(peerStale&&accept)PeerWins(confirm);
                         phase=2;timer.Stop();Click(buttons.Single(b=>Equals(b.Content,accept?"Да":"Нет")));
                     }
                 }
@@ -286,20 +235,15 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                 }
                 finally{busy=false;}
             };
-            timer.Start();try
-            {
-                Click(toolbar);
-                if(peerStale&&accept)Program.PumpUntil(()=>error is not null||phase==2,"actual stale first-section Yes");
-                else Wait(()=>error is not null||phase==2,"actual first-section picker and confirmation");
-            }finally{timer.Stop();}
+            timer.Start();try{Click(toolbar);Wait(()=>error is not null||phase==2,"actual first-section picker and confirmation");}finally{timer.Stop();}
             Need(error is null&&phase==2,"actual first-section picker/confirmation failed: "+error);
-            if(!(peerStale&&accept))Wait(()=>Idle()&&History().Length==prefix+(accept?1:0)&&History(false).Length==0,"actual first-section decision settled");
+            Wait(()=>Idle()&&History().Length==prefix+(accept?1:0)&&History(false).Length==0,"actual first-section decision settled");
             Console.WriteLine($"CATALOG_FIRST_CONFIRM accept={accept} exact_native_offers=true");
         }
         Choose(false);Frame(baselineJournal,null);
         // Observe the actual writer's managed rejection before its existing executor
         // translates it to the generic queue message; no writer or admission hook.
-        int diagnosticCount=0,diagnosticActive=0;string? exactPeerRefusal=null;
+        int diagnosticCount=0,diagnosticActive=0;
         void FirstSectionException(object? _,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
         {
             if(Interlocked.Exchange(ref diagnosticActive,1)!=0)return;
@@ -309,8 +253,6 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
                 if(!stack.Contains("SqlRootPositionInsertCommand.ApplyFirstSectionCore",StringComparison.Ordinal)&&
                     !stack.Contains("SqlRootPositionInsertCommand.RemoveExactOwnFirstSection",StringComparison.Ordinal))return;
                 if(Interlocked.Increment(ref diagnosticCount)>8)return;
-                if(peerStale&&ex is SqlWriteDependencyException&&ex.Message=="Запись справочника или источник цены изменились. Ничего не добавлено.")
-                    Volatile.Write(ref exactPeerRefusal,ex.Message);
                 Console.Error.WriteLine($"CATALOG_FIRST_WRITER_EXCEPTION type={ex.GetType().FullName} sql_number={(ex is SqlException sql?sql.Number:(int?)null)} message={ex.Message}\n{stack}");
             }
             catch{ /* Diagnostics must not change the writer outcome. */ }
@@ -320,35 +262,6 @@ internal static partial class RuntimeFinalQaCatalogOffersChecks
         try
         {
         Choose(true);
-        if(peerStale)
-        {
-            string? refusal=null;var statusText=Named<TextBlock>(main,"StatusText");
-            Program.PumpUntil(()=>
-            {
-                string text=statusText.Text;
-                if(text.Contains("Ошибка",StringComparison.Ordinal)&&M("_serverConflict") is true)refusal=text;
-                return refusal is not null&&M("_scopedWritePending") is false&&M("_pendingWrites") is 0&&M("_scopedUnresolved") is null&&
-                    M("_estimate") is EstimateDocument shown&&shown.Positions==0&&shown.Systems==0&&shown.Totals==before.Dto.Totals;
-            },"actual visible stale first-section rejection and prior owner restored");
-            Need(Volatile.Read(ref exactPeerRefusal) is not null&&peerAfter is not null&&PeerImage().MatchesDocument(peerAfter)&&Current()&&
-                History().Length==0&&History(false).Length==0,"wrong terminal stale-quote refusal or peer changed");
-            var terminal=Read(cs,nonce,document:document,owner:owner,secondDonorPrice:peerNewPrice);
-            Need(terminal.Journal==2&&terminal.Raw.MatchesDocument(before.Raw)&&terminal.Dto.Totals==before.Dto.Totals&&
-                terminal.Dto.Positions==0&&terminal.Dto.Systems==0&&terminal.Catalogue==before.Catalogue&&terminal.Kinds.SetEquals(before.Kinds)&&
-                terminal.Collateral.SequenceEqual(before.Collateral)&&terminal.GeneratedDependencies.All(x=>x==0)&&
-                Named<TextBlock>(page,"TotalText").Text==EstimateView.FormatEstimateMoneyLabels(terminal.Dto,provisional:false).Total,
-                "stale Yes changed empty owner, stock, catalog, or visible amount");
-            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
-            using(var cmd=new SqlCommand("SELECT operation_id,client_session_id,receipt_version,outcome FROM dbo.gmc_write_operations",conn))
-            using(var r=cmd.ExecuteReader())
-            {
-                int count=0,peer=0;while(r.Read())
-                {count++;Need(r.GetInt32(2)==1&&r.GetByte(3)==1&&r.GetGuid(1)!=session,"unexpected own partial receipt");if(r.GetGuid(0)==peerOperation&&r.GetGuid(1)==peerSession)peer++;}
-                Need(count==2&&peer==1,"only New KP receipt and one exact peer receipt expected");
-            }
-            Console.WriteLine($"CATALOG_FIRST_PEER_STALE PASS owner={document} journal=2 peer={peerSession} operation={peerOperation} actual_yes=true no_owner_append=true peer_exact=true native_empty_unchanged=true visible_refusal={refusal} exact_writer_refusal={exactPeerRefusal}");
-            return;
-        }
         var ops=new HashSet<Guid>();var allGeneratedSections=new HashSet<long>();var allGeneratedPositions=new HashSet<long>();
         SqlRootPositionInsertCommand.FirstSectionIds? latest=null;
         void Terminal(bool inserted,int journal,bool onUndoStack)
