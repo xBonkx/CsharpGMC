@@ -9,6 +9,69 @@ public sealed class StageQuantityPreviewTests
         new(1, "Раздел", id, "Материал", "шт", 10m, 100m, new[] { 2m, 3m }, 5m)
         { StageFormulas = new[] { "=1+1", "" } };
 
+    [Theory]
+    [InlineData(1, 0, 0)]
+    [InlineData(2, 1, 1)]
+    [InlineData(20, 0, 23)]
+    [InlineData(20, 10, 4)]
+    [InlineData(200, 199, 200)]
+    public void FusedProjectionMatchesCloneThenSumIncludingMissingFormulas(int count, int index, int formulaCount)
+    {
+        var prior = Enumerable.Range(0, count).Select(i => i % 3 * 0.123456m).ToArray();
+        var priorFormulas = Enumerable.Range(0, formulaCount)
+            .Select(i => i % 3 == 1 ? null! : (i % 3 == 0 ? "=1+1" : "")).ToArray();
+        var source = Row() with
+        {
+            Qty = 50m, PerStage = prior, StageFormulas = priorFormulas,
+            Rest = StageAllocationPresentation.Remaining(50m, prior)
+        };
+        var originalValues = prior.ToArray();
+        var originalFormulas = priorFormulas.ToArray();
+        foreach (var requested in new[] { 0m, 0.000001m, 0.000002m, 4m, 4.123456m, 70m })
+        {
+            var formula = requested == 4m ? "=2+2" : null;
+            var stored = requested <= StageAllocationPresentation.Epsilon ? 0m : Money.FromDouble((double)requested);
+            // The former three-pass projection is the parity oracle.
+            var expectedValues = (decimal[])prior.Clone();
+            var expectedFormulas = Enumerable.Range(0, count)
+                .Select(i => priorFormulas.ElementAtOrDefault(i) ?? "").ToArray();
+            expectedValues[index] = stored;
+            expectedFormulas[index] = stored == 0m ? "" : formula ?? "";
+            var change = Assert.IsType<StageQuantityPreview.Change>(StageQuantityPreview.TryApply(source, index, 100, requested, formula));
+            Assert.Equal(expectedValues, change.Row.PerStage);
+            Assert.Equal(expectedFormulas, change.Row.StageFormulas);
+            Assert.Equal(StageAllocationPresentation.Remaining(source.Qty, expectedValues), change.Row.Rest);
+            Assert.Equal(prior[index], change.PreviousQuantity);
+            Assert.Equal(source.Rest, change.PreviousRest);
+            Assert.Equal(requested, change.Quantity);
+            Assert.Equal(formula, change.Formula);
+            Assert.NotSame(prior, change.Row.PerStage);
+            Assert.NotSame(priorFormulas, change.Row.StageFormulas);
+            Assert.Equal(originalValues, prior);
+            Assert.Equal(originalFormulas, priorFormulas);
+        }
+    }
+
+    [Fact]
+    public void FusedOrderedSumPreservesLargeDecimalRoundingAndRejectsOverflow()
+    {
+        var large = new[] { decimal.MaxValue - 10m, 0.4m, 0.4m };
+        var source = Row() with { Qty = decimal.MaxValue, PerStage = large,
+            Rest = StageAllocationPresentation.Remaining(decimal.MaxValue, large) };
+        var change = Assert.IsType<StageQuantityPreview.Change>(StageQuantityPreview.TryApply(source, 1, 100, 0.6m, null));
+        var expected = (decimal[])large.Clone();
+        expected[1] = Money.FromDouble(0.6);
+        Assert.Equal(StageAllocationPresentation.Remaining(source.Qty, expected), change.Row.Rest);
+        Assert.Equal(expected, change.Row.PerStage);
+        Assert.Equal(0.4m, large[1]);
+
+        var max = Row() with { Qty = decimal.MaxValue, PerStage = [decimal.MaxValue, 0m], Rest = 0m };
+        Assert.Null(StageQuantityPreview.TryApply(max, 1, 100, 1m, null)); // projected sum overflows
+        Assert.Null(StageQuantityPreview.TryApply(max with { PerStage = [decimal.MaxValue, 1m] }, 1, 100, 0m, null)); // old sum overflows
+        Assert.Null(StageQuantityPreview.TryApply(max with { PerStage = [decimal.MaxValue, -1m] }, 1, 100, 0m, null)); // invalid prior remains invalid
+        Assert.Equal(new[] { decimal.MaxValue, 0m }, max.PerStage);
+    }
+
     [Fact]
     public void SequentialEditsUseProjectedPredecessorsAndDoNotModifySource()
     {
