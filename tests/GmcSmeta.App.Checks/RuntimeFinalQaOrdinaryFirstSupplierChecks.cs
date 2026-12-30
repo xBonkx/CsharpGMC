@@ -21,8 +21,8 @@ namespace GmcSmeta.App.Checks;
 // roots in the reviewed disposable restored ordinary KP may create procurement.
 internal static class RuntimeFinalQaOrdinaryFirstSupplierChecks
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\ordinary-first-supplier-fixture-3012a",Database="GmcSmetaPilot_Test_Dot_OrdinaryFirstSupplier_20261230A",Server="WIN-03810OJ4GLM";
-    private static readonly Guid DatabaseGuid=Guid.Parse("90D2889C-EFAE-47F8-865F-7BA54EF07CD5");
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\ordinary-first-supplier-fixture-3012b",Database="GmcSmetaPilot_Test_Dot_OrdinaryFirstSupplier_20261230B",Server="WIN-03810OJ4GLM";
+    private static readonly Guid DatabaseGuid=Guid.Parse("19BA5EB0-8A4C-4A4B-BBD1-22D530A20310");
     private const int Document=30072,Owner=1,Positions=47,Section=42953;
     private const long A=71138,B=71139,C=71140,Desired=30,OriginalProcurementMax=4660,OriginalAuditMax=117193;
     private static readonly long[] Targets=[A,B],Controls=[A,B,C];
