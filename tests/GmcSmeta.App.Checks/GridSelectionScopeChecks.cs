@@ -284,9 +284,65 @@ internal static class GridSelectionScopeChecks
             grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, c) &&
             grid.SelectedCells[0].Column == first,
             "An exact selection moving from index 2 to 1 must not select the new row at index 2.");
+        CheckDeletePreviewSelection(grid, a, b, c, first, second);
         CheckLargeViewport(grid, first);
         host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
+    }
+
+    private static void CheckDeletePreviewSelection(DataGrid grid, Row a, Row b, Row c,
+        DataGridColumn first, DataGridColumn second)
+    {
+        // Real FullRow WPF control, no SQL. In both historical ABA cases the
+        // old selected-row test passes, but the newer focus owns the rollback.
+        grid.SelectionUnit = DataGridSelectionUnit.FullRow;
+        grid.ItemsSource = new[] { a, b, c };
+        second.Visibility = Visibility.Visible;
+        grid.UpdateLayout();
+        void SelectA()
+        {
+            grid.SelectedItem = a;
+            grid.CurrentCell = new DataGridCellInfo(a, first);
+        }
+        SelectA();
+        using (var watch = new EstimateView.DeletePreviewSelectionWatch(grid))
+        {
+            Require(watch.IsCurrent, "Unchanged preview selection can restore the deleted rows.");
+            grid.CurrentCell = new DataGridCellInfo(a, second);
+            Require(GridSelectionScope.MatchesRows(grid, new[] { a }) && !watch.IsCurrent,
+                "Changing the active column must not restore the superseded deletion selection.");
+            SelectA();
+            Require(GridSelectionScope.MatchesRows(grid, new[] { a }) && !watch.IsCurrent,
+                "Returning to the original cell does not restore ownership of the old selection.");
+        }
+        using (var watch = new EstimateView.DeletePreviewSelectionWatch(grid))
+        {
+            Require(watch.IsCurrent, "A fresh selection capture must not inherit a prior watch's change.");
+            grid.SelectedItem = b;
+            SelectA();
+            Require(GridSelectionScope.MatchesRows(grid, new[] { a }) && !watch.IsCurrent,
+                "An intervening selection cannot be erased by returning to the same exact rows.");
+        }
+        using (var watch = new EstimateView.DeletePreviewSelectionWatch(grid))
+        {
+            Require(watch.IsCurrent, "Unchanged selection after a fresh capture is still current.");
+            watch.Dispose();
+            Require(!watch.IsCurrent, "A retired preview watcher must never offer restoration.");
+        }
+        grid.UnselectAll();
+        grid.CurrentCell = default;
+        using (var watch = new EstimateView.DeletePreviewSelectionWatch(grid))
+        {
+            Require(!GridSelectionScope.HasSelection(grid) && watch.IsCurrent,
+                "A preview with no surviving selected rows may restore its original selection when untouched.");
+            SelectA();
+            grid.UnselectAll();
+            grid.CurrentCell = default;
+            Require(!GridSelectionScope.HasSelection(grid) && !watch.IsCurrent,
+                "A newer selection that returns to the empty state still supersedes the pending deletion.");
+        }
+        grid.SelectionUnit = DataGridSelectionUnit.Cell;
+        second.Visibility = Visibility.Collapsed;
     }
 
     private sealed class CountedView(System.Collections.IList rows) : ListCollectionView(rows)

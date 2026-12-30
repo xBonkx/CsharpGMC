@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -12,6 +13,44 @@ public partial class EstimateView
         public EstimateDocument Source { get; } = source;
         public string Revision { get; set; } = revision;
         public EstimateDeleteQueue Queue { get; } = new();
+    }
+
+    // A provisional delete may yield while SQL settles. Row equality alone
+    // cannot tell whether the user left and returned to the same selection,
+    // or focused a different column in a surviving FullRow selection.
+    internal sealed class DeletePreviewSelectionWatch : IDisposable
+    {
+        private readonly DataGrid _grid;
+        private readonly ScopedTransferSelectionWatch _selection;
+        private readonly object[] _rows;
+        private readonly object? _primary;
+        private readonly DataGridCellInfo _cell;
+        private bool _cellChanged;
+        private bool _disposed;
+
+        internal DeletePreviewSelectionWatch(DataGrid grid)
+        {
+            _grid=grid;
+            _rows=grid.SelectedItems.Cast<object>().ToArray();
+            _primary=grid.SelectedItem;
+            _cell=grid.CurrentCell;
+            _selection=new ScopedTransferSelectionWatch(grid,watchItems:true);
+            grid.CurrentCellChanged+=OnCurrentCellChanged;
+        }
+
+        internal bool IsCurrent => !_disposed && !_selection.Changed && !_cellChanged &&
+            ReferenceEquals(_primary,_grid.SelectedItem) && ReferenceEquals(_cell.Item,_grid.CurrentCell.Item) &&
+            ReferenceEquals(_cell.Column,_grid.CurrentCell.Column) && GridSelectionScope.MatchesRows(_grid,_rows);
+
+        private void OnCurrentCellChanged(object? sender,EventArgs e)=>_cellChanged=true;
+
+        public void Dispose()
+        {
+            if(_disposed)return;
+            _disposed=true;
+            _grid.CurrentCellChanged-=OnCurrentCellChanged;
+            _selection.Dispose();
+        }
     }
 
     private PositionDeleteSession? _positionDeleteSession;
@@ -106,7 +145,7 @@ public partial class EstimateView
             if(!ConfirmCurrent())return;
             if(new DeletePositionsDialog(names,physical.Length-names.Length){Owner=window}.ShowDialog()!=true)return;
             if(!ConfirmCurrent())return;
-            EditableEstimateRow[]? afterSelection=null;
+            DeletePreviewSelectionWatch? afterSelection=null;
             bool SameView()=>!_detached && IsLoaded && EstimateTablePanel.IsVisible &&
                 visit==_scopedEstimateVisit && ReferenceEquals(window,Window.GetWindow(this)) && ReferenceEquals(snapshot,_estimate);
             void Begin()
@@ -115,7 +154,7 @@ public partial class EstimateView
                 // exactly the already-verified command vector, with no extras.
                 if(preview is null || snapshot.Rows.Count-preview.Rows.Count!=physical.Length || !OwnerCurrent())return;
                 if(PublishPreparedDeletePreview(preview,moneyPending,SameView))
-                    afterSelection=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+                    afterSelection=new DeletePreviewSelectionWatch(EstimateGrid);
             }
             void Complete(PendingCellOutcome outcome)
             {
@@ -123,12 +162,16 @@ public partial class EstimateView
                     !ReferenceEquals(preview,_deletePreview) || !SameView())return;
                 // On an unknown COMMIT show the last confirmed state while the
                 // shared FIFO reconciles. Only its receipt can create history.
-                var sameSelection=afterSelection is not null && GridSelectionScope.MatchesRows(EstimateGrid,afterSelection);
+                var sameSelection=afterSelection?.IsCurrent==true;
                 RestoreRejectedDelete(snapshot,sameSelection?selected:null,SameView);
             }
             var caption=names.Length==1?"Удаление позиции":$"Удаление позиций: {names.Length}";
-            await SubmitScopedEstimateAsync(command,caption,"position_deletion",names.Length==1?names[0]:caption,
-                ownerBeforeAdmission:OwnerCurrent,recoveryPositions:physical,displayAccepted:Begin,cellOutcome:Complete);
+            try
+            {
+                await SubmitScopedEstimateAsync(command,caption,"position_deletion",names.Length==1?names[0]:caption,
+                    ownerBeforeAdmission:OwnerCurrent,recoveryPositions:physical,displayAccepted:Begin,cellOutcome:Complete);
+            }
+            finally{afterSelection?.Dispose();}
         }
         catch(Exception ex){if(Current())ShowPositionDeleteError(ex.Message);}
     }
