@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Domain;
 // cannot silently become "unreferenced". Shared history parser still owns IDs.
 internal static class AccessDirectoryDeleteHistoryShape
 {
-    private static InvalidDataException Bad()=>new("Unreviewed directory history payload; employee deletion refused.");
+    private static InvalidDataException Bad()=>new("Unreviewed directory history payload; directory deletion refused.");
     private static void Fields(JsonElement item,Action<string,JsonElement> check)
     {
         if(item.ValueKind!=JsonValueKind.Object)throw Bad();

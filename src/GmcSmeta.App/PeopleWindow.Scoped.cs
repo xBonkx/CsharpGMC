@@ -35,7 +35,7 @@ public partial class PeopleView
     private sealed record PendingCarActive(SqlCarActiveCommand? Command, SqlWriteFeedCursor Cursor,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false, bool IsRedo = false,
         SqlPersonCreateCommand? Creation = null, SqlCarCreateCommand? CarCreation = null, SqlDirectoryReorderCommand? Reorder = null,
-        SqlPersonDeleteCommand? Deletion=null)
+        SqlDirectoryDeleteCommand? Deletion=null)
     {
         internal ISqlWriteAdapter Adapter => (ISqlWriteAdapter?)Command ?? (ISqlWriteAdapter?)Creation ?? (ISqlWriteAdapter?)CarCreation ??
             (ISqlWriteAdapter?)Reorder ?? Deletion!;
@@ -187,7 +187,8 @@ public partial class PeopleView
         PersonDownButton.IsEnabled=CanMoveScopedDirectory(true,+1);
         CarUpButton.IsEnabled=CanMoveScopedDirectory(false,-1);
         CarDownButton.IsEnabled=CanMoveScopedDirectory(false,+1);
-        PersonDeleteButton.IsEnabled=CanDeleteScopedPerson();
+        PersonDeleteButton.IsEnabled=CanDeleteScopedDirectory(true);
+        CarDeleteButton.IsEnabled=CanDeleteScopedDirectory(false);
     }
 
     private bool CanCreateScopedPerson() =>
@@ -258,23 +259,27 @@ public partial class PeopleView
         });
     }
 
-    private bool CanDeleteScopedPerson()=> !IsAccess&&ScopedAdmissionCurrent&&_scopedBasis is {PersonDeletion:{ } deletion}&&
+    private bool CanDeleteScopedDirectory(bool person)=> !IsAccess&&ScopedAdmissionCurrent&&_scopedBasis is { } basis&&
         ReferenceEquals(_scopedPeopleSource,_people)&&ReferenceEquals(_scopedCarsSource,_cars)&&
         _pendingCarActive is null&&!_loading&&!_operationBusy&&!_inlinePending&&
-        PeopleGrid.SelectedItems.Count==1&&SelectedPerson() is { } person&&deletion.Eligible.ContainsKey(person.Id);
+        (person?basis.PersonDeletion:basis.CarDeletion) is { } deletion&&
+        (person?PeopleGrid:CarsGrid).SelectedItems.Count==1&&(person?SelectedPerson()?.Id:SelectedCar()?.Id) is long id&&deletion.Eligible.ContainsKey(id);
 
-    private Task DeleteScopedPersonAsync((long Id,bool Active,string Name)[] entries,string revision)
+    private Task DeleteScopedDirectoryAsync(bool person,(long Id,bool Active,string Name)[] entries,string revision)
     {
-        if(entries.Length!=1||!CanDeleteScopedPerson()||!IsMenuSnapshot(true,entries,revision))return Task.CompletedTask;
+        if(entries.Length!=1||!CanDeleteScopedDirectory(person)||!IsMenuSnapshot(person,entries,revision))return Task.CompletedTask;
         var basis=_scopedBasis!;var id=entries[0].Id;
         return RunScopedOperationAsync(async ()=>
         {
+            var name=person?"\u0441\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a\u0430":"\u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044c";
+            var linked=person?"\u0441\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a\u043e\u0432":"\u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u0435\u0439";
             if(MessageBox.Show(OwnerWindow,
-                $"\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0441\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a\u0430 \u0438\u0437 \u0441\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a\u0430: {entries[0].Name}?\n\n\u0411\u0435\u0437 \u0432\u043e\u0437\u043c\u043e\u0436\u043d\u043e\u0441\u0442\u0438 \u043e\u0442\u043c\u0435\u043d\u044b. \u0414\u043b\u044f \u0441\u0432\u044f\u0437\u0430\u043d\u043d\u044b\u0445 \u0441\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a\u043e\u0432 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u00ab\u041d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u00bb.",
+                $"\u0423\u0434\u0430\u043b\u0438\u0442\u044c {name} \u0438\u0437 \u0441\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a\u0430: {entries[0].Name}?\n\n\u0411\u0435\u0437 \u0432\u043e\u0437\u043c\u043e\u0436\u043d\u043e\u0441\u0442\u0438 \u043e\u0442\u043c\u0435\u043d\u044b. \u0414\u043b\u044f \u0441\u0432\u044f\u0437\u0430\u043d\u043d\u044b\u0445 {linked} \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u00ab\u041d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u00bb.",
                 "\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0438\u0437 \u0431\u0430\u0437\u044b",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-            if(!ReferenceEquals(basis,_scopedBasis)||!ScopedAdmissionCurrent||!IsMenuSnapshot(true,entries,revision)||
-                basis.PersonDeletion is not { } proof||!proof.Eligible.ContainsKey(id))throw SqlServerPeopleAccess.PersonDeleteChanged();
-            var command=new SqlPersonDeleteCommand(_scopedNonce!,basis,id,Guid.NewGuid(),_scopedSession);
+            if(!ReferenceEquals(basis,_scopedBasis)||!ScopedAdmissionCurrent||!IsMenuSnapshot(person,entries,revision)||
+                (person?basis.PersonDeletion:basis.CarDeletion) is not { } proof||!proof.Eligible.ContainsKey(id))throw SqlServerPeopleAccess.DirectoryDeleteChanged(person);
+            SqlDirectoryDeleteCommand command=person?new SqlPersonDeleteCommand(_scopedNonce!,basis,id,Guid.NewGuid(),_scopedSession):
+                new SqlCarDeleteCommand(_scopedNonce!,basis,id,Guid.NewGuid(),_scopedSession);
             await SubmitScopedDirectoryAsync(new(null,basis.Cursor,Deletion:command),basis);
         });
     }
@@ -471,7 +476,7 @@ public partial class PeopleView
             submitted.Creation is not null && (IsAccess || !displayed.PersonCreateReady) ||
             submitted.CarCreation is not null && (IsAccess || !displayed.CarCreateReady) ||
             submitted.Reorder is { } reorder && (IsAccess || !(reorder.IsPerson?displayed.PersonReorderReady:displayed.CarReorderReady)) ||
-            submitted.Deletion is { } deletion && (IsAccess || displayed.PersonDeletion is not { } proof || !proof.Eligible.ContainsKey(deletion.PersonId)) ||
+            submitted.Deletion is { } deletion && (IsAccess || (deletion.IsPerson?displayed.PersonDeletion:displayed.CarDeletion) is not { } proof || !proof.Eligible.ContainsKey(deletion.TargetId)) ||
             !cursor.IsCompletedContinuationOf(submitted.Cursor))
             throw new SqlWriteDependencyException("Снимок справочника устарел.");
         var prepared = SqlWriteExecutor.Prepare(submitted.Intent, submitted.Adapter);
@@ -621,11 +626,12 @@ public partial class PeopleView
                 "\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043d SQL, \u043d\u043e \u0441\u043f\u0438\u0441\u043e\u043a \u0443\u0436\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u041f\u043e\u043a\u0430\u0437\u0430\u043d\u044b \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0441\u0442\u0440\u043e\u043a\u0438.",
                 Title,MessageBoxButton.OK,MessageBoxImage.Information);
         }
-        else if(pending.Deletion is not null)
+        else if(pending.Deletion is { } deleted)
         {
             // A physical directory deletion never creates active-toggle Undo.
             _scopedRedo.Clear();
-            if(matches)HintText.Text="\u0421\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a \u0443\u0434\u0430\u043b\u0451\u043d \u0438\u0437 \u0441\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a\u0430.";
+            if(matches)HintText.Text=deleted.IsPerson?"\u0421\u043e\u0442\u0440\u0443\u0434\u043d\u0438\u043a \u0443\u0434\u0430\u043b\u0451\u043d \u0438\u0437 \u0441\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a\u0430.":
+                "\u0410\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044c \u0443\u0434\u0430\u043b\u0451\u043d \u0438\u0437 \u0441\u043f\u0440\u0430\u0432\u043e\u0447\u043d\u0438\u043a\u0430.";
             else MessageBox.Show(OwnerWindow,
                 "\u0423\u0434\u0430\u043b\u0435\u043d\u0438\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u043e SQL, \u043d\u043e \u0441\u043f\u0438\u0441\u043e\u043a \u0443\u0436\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u041d\u0435 \u043f\u043e\u0432\u0442\u043e\u0440\u044f\u0439\u0442\u0435 \u043e\u043f\u0435\u0440\u0430\u0446\u0438\u044e.",
                 Title,MessageBoxButton.OK,MessageBoxImage.Information);

@@ -566,7 +566,7 @@ public partial class PeopleView : UserControl
     private async void DeleteEntries(bool person, (long Id, bool Active, string Name)[] entries,
         string revision)
     {
-        if(IsScoped) { if(person)await DeleteScopedPersonAsync(entries,revision); return; }
+        if(IsScoped) { await DeleteScopedDirectoryAsync(person,entries,revision); return; }
         await RunAsync(async () =>
         {
             if (entries.Length == 0 || string.IsNullOrWhiteSpace(revision)) return;

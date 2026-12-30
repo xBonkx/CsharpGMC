@@ -13,8 +13,10 @@ public sealed partial class SqlServerPeopleAccess
     private static string ReadAccessRevision(SqlConnection conn, CancellationToken token) =>
         SqlReadCancellation.Revision(conn, token);
 
-    private const string PersonRows = "SELECT id,fio,post,birth,note,fio_gen,post_gen,active,sort_order FROM dbo.people ";
-    private const string CarRows = "SELECT id,model,plate,note,active,sort_order FROM dbo.cars ";
+    private const string PersonFields = "id,fio,post,birth,note,fio_gen,post_gen,active,sort_order";
+    private const string CarFields = "id,model,plate,note,active,sort_order";
+    private const string PersonRows = "SELECT " + PersonFields + " FROM dbo.people ";
+    private const string CarRows = "SELECT " + CarFields + " FROM dbo.cars ";
 
     // DML counts do not prove the final row after triggers (including triggers on meta.rev).
     // Compare exact persisted fields by PK within the same transaction, before COMMIT.

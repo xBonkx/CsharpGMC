@@ -343,8 +343,8 @@ public sealed partial class SqlServerPeopleAccess
     }
 
     // Called only after the scoped writer's positive, held absence proof.
-    internal static void DeleteUnreferencedPersonCore(SqlConnection conn,SqlTransaction tx,long id)=>
-        ApplyDirectoryDeleteOrDeactivateCore(conn,tx,person:true,id,used:false);
+    internal static void DeleteUnreferencedDirectoryCore(SqlConnection conn,SqlTransaction tx,bool person,long id)=>
+        ApplyDirectoryDeleteOrDeactivateCore(conn,tx,person,id,used:false);
 
     private static void ApplyDirectoryDeleteOrDeactivateCore(SqlConnection conn,SqlTransaction tx,bool person,long id,bool used)
     {

@@ -33,7 +33,8 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
     internal sealed record Snapshot(SqlWriteFeedCursor Cursor,
         IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars, bool PersonActiveReady = false, bool PersonCreateReady = false, bool CarCreateReady = false,
         bool PersonReorderReady = false, bool CarReorderReady = false,
-        SqlServerPeopleAccess.PersonDeleteAdmission? PersonDeletion=null);
+        SqlServerPeopleAccess.DirectoryDeleteAdmission? PersonDeletion=null,SqlServerPeopleAccess.DirectoryDeleteAdmission? CarDeletion=null,
+        SqlServerPeopleAccess.DirectoryHistoryPair? DeletionHistory=null);
 
     private SqlCarActiveCommand(string nonce, SqlWriteIntent intent, SqlWriteFeedCursor? basisCursor)
     {
@@ -113,22 +114,24 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
             try{return SqlServerPeopleAccess.ReviewedDirectoryReorderShape(conn,tx,person);}
             catch(SqlException) when(!token.IsCancellationRequested){return false;}
         }
-        SqlServerPeopleAccess.PersonDeleteAdmission? deletion=null;
-        var deleteKind=SqlPersonDeleteCommand.FixtureKind;
-        if(SqlWriteProtocolAdmission.IsFixture32Kind(deleteKind)&&kinds.Contains(deleteKind))
+        SqlServerPeopleAccess.DirectoryHistoryPair? deleteHistory=null;bool historyAttempted=false;
+        SqlServerPeopleAccess.DirectoryDeleteAdmission? Deletion(bool person)
         {
+            var deleteKind=person?SqlPersonDeleteCommand.FixtureKind:SqlCarDeleteCommand.FixtureKind;
+            if(!SqlWriteProtocolAdmission.IsFixture32Kind(deleteKind)||!kinds.Contains(deleteKind))return null;
             try
             {
-                if(SqlServerPeopleAccess.ReviewedPersonDeleteShape(conn,tx))
-                    deletion=SqlServerPeopleAccess.ReadPersonDeleteAdmission(conn,tx,token);
+                if(!(person?SqlServerPeopleAccess.ReviewedPersonDeleteShape(conn,tx):SqlServerPeopleAccess.ReviewedCarDeleteShape(conn,tx)))return null;
+                if(!historyAttempted){historyAttempted=true;deleteHistory=SqlServerPeopleAccess.ReadDirectoryDeleteHistory(conn,tx,person,token);}
+                return deleteHistory is null?null:SqlServerPeopleAccess.ReadDirectoryDeleteAdmission(conn,tx,person,deleteHistory.For(person),token);
             }
             // Optional destructive command must remain unavailable on any
             // unreviewed history, not invalidate the read-only directory.
             catch(Exception ex) when(!token.IsCancellationRequested && ex is SqlException or InvalidDataException or
-                System.Text.Json.JsonException or SqlWriteDependencyException or InvalidCastException or OverflowException) { }
+                System.Text.Json.JsonException or SqlWriteDependencyException or InvalidCastException or OverflowException) { return null; }
         }
         return new(cursor,directory.People,directory.Cars,personActiveAdmitted && shape,createReady,carReady,
-            ReorderReady(true),ReorderReady(false),deletion);
+            ReorderReady(true),ReorderReady(false),Deletion(true),Deletion(false),deleteHistory);
     }
 
     internal static SqlCarActiveCommand Create(string nonce, Snapshot basis,

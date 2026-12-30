@@ -193,20 +193,23 @@ public sealed partial class SqlServerPeopleAccess
     // reuse a reseeded identity which already appears in history. Unknown or
     // ambiguous JSON refuses creation, not "no references". Never modify it.
     internal static IReadOnlyList<long> PersonHistoryReferences(string kind,string data) =>
-        DirectoryHistoryReferences(kind,data,person:true);
+        DirectoryHistoryReferences(kind,data,person:true).People;
 
     internal static IReadOnlyList<long> CarHistoryReferences(string kind,string data) =>
-        DirectoryHistoryReferences(kind,data,person:false);
+        DirectoryHistoryReferences(kind,data,person:false).Cars;
 
     internal static IReadOnlyList<long> PersonDeleteHistoryReferences(string kind,string data)=>
-        DirectoryHistoryReferences(kind,data,person:true,strictDelete:true);
+        DirectoryHistoryReferences(kind,data,person:true,strictDelete:true).People;
 
-    private static IReadOnlyList<long> DirectoryHistoryReferences(string kind,string data,bool person,bool strictDelete=false)
+    internal static IReadOnlyList<long> CarDeleteHistoryReferences(string kind,string data)=>
+        DirectoryHistoryReferences(kind,data,person:false,strictDelete:true).Cars;
+
+    private static (IReadOnlyList<long> People,IReadOnlyList<long> Cars) DirectoryHistoryReferences(string kind,string data,bool person,bool strictDelete=false)
     {
         if (kind=="list")
         {
             var selection=AccessListHistoryPreview.ReadSelection(data,requireReviewedDeleteShape:strictDelete);
-            return person ? selection.People : selection.Cars;
+            return (selection.People,selection.Cars);
         }
         if (kind!="order") throw DirectoryCreateChanged(person);
         using var json=JsonDocument.Parse(data);
@@ -249,7 +252,7 @@ public sealed partial class SqlServerPeopleAccess
         if (selectedPerson is not long selected || (peopleEmpty || carsEmpty) && !legacyScalar)
             throw DirectoryCreateChanged(person);
         // Orders are issued only for a person and cannot refer to a car.
-        return person ? [selected] : [];
+        return ([selected],[]);
     }
 
     internal static DirectoryHistoryProof LockPersonCreateHistory(SqlConnection conn, SqlTransaction tx) =>
@@ -259,15 +262,21 @@ public sealed partial class SqlServerPeopleAccess
         LockDirectoryCreateHistory(conn,tx,person:false);
 
     private static DirectoryHistoryProof LockDirectoryCreateHistory(SqlConnection conn, SqlTransaction tx,bool person) =>
-        ReadDirectoryHistory(conn,tx,person,hold:true,strictDelete:false,default);
+        ReadDirectoryHistory(conn,tx,person,hold:true,strictDelete:false,default).For(person);
 
-    internal static DirectoryHistoryProof ReadPersonDeleteHistory(SqlConnection conn, SqlTransaction tx,CancellationToken token=default)=>
-        ReadDirectoryHistory(conn,tx,person:true,hold:false,strictDelete:true,token);
+    // Both optional Delete buttons can share one immutable history image.
+    internal sealed record DirectoryHistoryPair(string Digest,IReadOnlySet<long> People,IReadOnlySet<long> Cars)
+    {
+        internal DirectoryHistoryProof For(bool person)=>new(Digest,person?People:Cars);
+    }
 
-    internal static DirectoryHistoryProof LockPersonDeleteHistory(SqlConnection conn, SqlTransaction tx)=>
-        ReadDirectoryHistory(conn,tx,person:true,hold:true,strictDelete:true,default);
+    internal static DirectoryHistoryPair ReadDirectoryDeleteHistory(SqlConnection conn,SqlTransaction tx,bool person,CancellationToken token=default)=>
+        ReadDirectoryHistory(conn,tx,person,hold:false,strictDelete:true,token);
 
-    private static DirectoryHistoryProof ReadDirectoryHistory(SqlConnection conn,SqlTransaction tx,bool person,bool hold,bool strictDelete,CancellationToken token)
+    internal static DirectoryHistoryProof LockDirectoryDeleteHistory(SqlConnection conn,SqlTransaction tx,bool person)=>
+        ReadDirectoryHistory(conn,tx,person,hold:true,strictDelete:true).For(person);
+
+    private static DirectoryHistoryPair ReadDirectoryHistory(SqlConnection conn,SqlTransaction tx,bool person,bool hold,bool strictDelete,CancellationToken token)
     {
         var hint=hold?"WITH(HOLDLOCK)":"";
         // Delete additionally proves the complete native history metadata.
@@ -280,7 +289,7 @@ public sealed partial class SqlServerPeopleAccess
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         var budget = new SqlFeedProjectionBudget();
-        var ids = new HashSet<long>();
+        var people = new HashSet<long>();var cars = new HashSet<long>();
         var count=0; long previous=0;
         var digest=SqlWriteFingerprint.ComputeEvidence(writer =>
         {
@@ -294,7 +303,9 @@ public sealed partial class SqlServerPeopleAccess
                 previous=id;
                 budget.Charge(r,2); budget.Charge(r,3);
                 var kind=r.GetString(2); var payload=r.GetString(3);
-                foreach(var reference in DirectoryHistoryReferences(kind,payload,person,strictDelete)) ids.Add(reference);
+                var references=DirectoryHistoryReferences(kind,payload,person,strictDelete);
+                if(strictDelete||person)people.UnionWith(references.People);
+                if(strictDelete||!person)cars.UnionWith(references.Cars);
                 writer.Write(id); writer.Write(owner);
                 SqlWriteBinaryCodec.Text(writer,kind); SqlWriteBinaryCodec.Text(writer,payload);
                 if(strictDelete)
@@ -306,7 +317,7 @@ public sealed partial class SqlServerPeopleAccess
             }
             if(r.NextResult()) throw DirectoryCreateChanged(person);
         });
-        return new(digest,ids);
+        return new(digest,people,cars);
     }
 
     internal static SqlWriteDependencyException PersonCreateChanged() =>
