@@ -10,5 +10,8 @@
   <ItemGroup>
     <ProjectReference Include="../../src/GmcSmeta.Core/GmcSmeta.Core.csproj" />
     <ProjectReference Include="../../tools/runtime-setup/GmcSmeta.RuntimeSetup/GmcSmeta.RuntimeSetup.csproj" />
+    <!-- Compile the actual ordinary launcher profile, not a QA imitation of
+         selector choice. No launcher executable or WPF is started. -->
+    <Compile Include="../../tools/launcher/GmcSmeta.Launcher/OfficeRuntimeLaunchProfile.cs" Link="OfficeRuntimeLaunchProfile.cs" />
   </ItemGroup>
 </Project>

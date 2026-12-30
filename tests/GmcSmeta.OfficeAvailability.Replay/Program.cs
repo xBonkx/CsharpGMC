@@ -6,24 +6,25 @@ using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using GmcSmeta.Core.Db;
+using GmcSmeta.RuntimeLaunch;
 using Microsoft.Data.SqlClient;
 
 // Test-only replay of the real compiled office transaction helpers. This is
 // NOT --office-protocol-apply acceptance: that command requires the actual
 // approved production identity and immutable office finance/parity evidence.
-// Do not modify that production guard, impersonate its source, or replay a consumed fixture. E is retired; F has its independently proven local dbo owner.
+// Do not modify that production guard, impersonate its source, or replay a consumed fixture. E/F are retired; G is a fresh GUID-v2 fixture with independently proven local dbo owner.
 internal static class Program
 {
-    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\office-availability-fixture-3012f";
-    private const string Server="WIN-03810OJ4GLM",Database="GmcSmetaPilot_Test_Dot_OfficeAvailability_20261230F";
-    private static readonly Guid DatabaseId=Guid.Parse("389d1933-d218-4038-9a1e-2ff136f46c51");
+    private const string Root=@"D:\GMC-S01-Dot-Cache-20261226\office-guid-availability-fixture-3012g";
+    private const string Server="WIN-03810OJ4GLM",Database="GmcSmetaPilot_Test_Dot_OfficeGuidAvailability_20261230G";
+    private static readonly Guid DatabaseId=Guid.Parse("ed0455ce-8d29-478a-ab58-ef17c5c9187c");
     private static readonly Guid SourceFamily=Guid.Parse("08a212a1-d988-486c-8e18-78ff07663fab"),
-        SourceBackupSet=Guid.Parse("7c0f33e0-34d7-4971-80b7-46d1c2e54bc7");
-    private const string SourceSha="77037B2893060389DDC8CAEB0C584305150EB3DEBB5D7835DB281369E6EC6EFA",
-        SourceBackup=@"C:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER\MSSQL\Backup\GmcSmetaPilot_Test_Dot_EmptyObjectTrash_20261229AN_before_s01_ef1935e1eafc4361b8b9e87344248a41.bak";
+        SourceBackupSet=Guid.Parse("e0840770-1a25-437e-b418-d52b438c1846");
+    private const string SourceSha="866107F4BAF87B8EB7A73C1BA0B8A236C7FC25C940EF6B2BDD253F871F82E77C",
+        SourceBackup=@"C:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER\MSSQL\Backup\GmcSmetaPilot_Test_Dot_LetterCreate_20261230V2_before_s01_3e7beea5219e4777b03424cb31339804.bak";
     private const string RevHash="0B984AB6D80923274049C4A38E4DD6DDDFB5177D4792C387E82A38EF79298014";
-    private const string OwnerRawFingerprint="B929A28325E063F98F79E562E58A67F53CB3624A4EB93B3B7A84200D879271E8";
-    private const int ContractVersion=1;
+    private const string OwnerRawFingerprint="DA45F3C48E49F757507AA100D4244C28066E9205D825D6E449F15D8A408EBDBC";
+    private const int ContractVersion=2;
     private const BindingFlags Static=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
     private const BindingFlags Instance=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     private static readonly Assembly Core=typeof(SqlWriteIntent).Assembly;
@@ -59,8 +60,10 @@ internal static class Program
               AND (SELECT COUNT_BIG(*) FROM dbo.positions)=20979 AND (SELECT COUNT_BIG(*) FROM dbo.contracts)=53
               AND (SELECT COUNT_BIG(*) FROM dbo.acts)=55 AND (SELECT COUNT_BIG(*) FROM dbo.access_lists)=13
               AND (SELECT COUNT_BIG(*) FROM dbo.shipment_lines)=0 AND (SELECT COUNT_BIG(*) FROM dbo.movements)=2
+              AND (SELECT COUNT_BIG(*) FROM dbo.gmc_letters)=1 AND (SELECT COUNT_BIG(*) FROM dbo.gmc_letter_history)=1
+              AND (SELECT COUNT_BIG(*) FROM dbo.gmc_letter_files)=3
               THEN 1 ELSE 0 END;
-            """),1),"isolated native F identity or immutable baseline differs");
+            """),1),"isolated native G identity or immutable baseline differs");
         if(installed)
             Need(Equals(Scalar(conn,tx,"SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;"),0L),"J0 not preserved");
         else
@@ -106,13 +109,101 @@ internal static class Program
         return Expression.Lambda(typeof(Func<,,,>).MakeGenericType(typeof(string),typeof(string),column,typeof(int?)),body,key,sql,col).Compile();
     }
 
+    // Each selector uses a fresh process: the real runtime BeginLaunch is
+    // deliberately terminal and has no reset. Use the ordinary launcher
+    // profile's actual Arguments/Environment; do not launch the app.
+    private static async Task<int> ProbeOrdinarySelector(string commit,int expectedVersion)
+    {
+        Need(expectedVersion is 1 or 2 && Environment.GetEnvironmentVariable("GMC_OFFICE_AVAILABILITY_TEST_ONLY")=="YES" &&
+            Environment.MachineName==Server && File.Exists(Path.Combine(Root,"committed-metadata-proof.json")) &&
+            File.Exists(Path.Combine(Root,"launch-export-proof.json")) &&
+            Core.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.EndsWith("+"+commit,StringComparison.OrdinalIgnoreCase)==true,
+            "exact already-committed G selector probe only");
+        using var proof=JsonDocument.Parse(File.ReadAllText(Path.Combine(Root,"launch-export-proof.json")));
+        var p=proof.RootElement;
+        var deployment=p.GetProperty("deployment").GetString()!;
+        var epoch=p.GetProperty("epoch").GetGuid();
+        Need(p.GetProperty("Database").GetString()==Database&&p.GetProperty("DatabaseId").GetGuid()==DatabaseId&&
+            p.GetProperty("ContractVersion").GetInt32()==2&&p.GetProperty("JournalRows").GetInt32()==0,"exact exported G GUID binding required");
+        var profile=OfficeRuntimeLaunchProfile.Read(Root)??throw new InvalidOperationException("ordinary launch profile missing");
+        var selector=profile.Arguments;
+        Need(selector.SequenceEqual(new[]{"--s01-runtime-guid",deployment,epoch.ToString("N")}),"ordinary profile did not select GUID v2");
+        var environment=new Dictionary<string,string?>(StringComparer.Ordinal);
+        profile.ApplyEnvironment((key,value)=>
+        {
+            environment[key]=value;
+            Environment.SetEnvironmentVariable(key,value,EnvironmentVariableTarget.Process);
+        });
+        var cs=environment["GMC_SMETA_SQL_CONNECTION"]!;
+        Need(environment["GMC_SMETA_AUTO_RESTART"]=="0","ordinary profile must not restart legacy mode");
+        var targetType=CoreType("SqlRuntimeInstallTarget");
+        var target=Activator.CreateInstance(targetType,Instance,null,[cs,Server,Database,DatabaseId],null)!;
+        using(var admin=new SqlConnection((string)Member(target,"ConnectionString")!))
+        {
+            admin.Open();
+            Invoke(targetType.GetMethod("RequireIdentity",Instance)!,target,[admin,null]);
+            PinnedNative(admin,null,true);
+            // Startup will not invoke even the reviewed EnsureAccess module
+            // in these admin probes. The separate WITHOUT LOGIN role test
+            // proves that module; no ordinary Windows guest is claimed.
+            var missing=(IReadOnlyList<string>)Call(CoreType("SqlRuntimeHealthCheck"),"MissingPermissions",admin,CancellationToken.None,null)!;
+            Need(missing.Count==0,"read-only admin selector probe would require client grant");
+        }
+        if(expectedVersion==1)selector[0]="--s01-runtime"; // explicit negative; exported config unchanged
+        var admission=CoreType("SqlRuntimeAdmission");
+        var parse=admission.GetMethods(Static).Single(m=>m.Name=="TryParse"&&m.GetParameters().Length==4);
+        object?[] parsed=[selector,null,Guid.Empty,0];
+        Need(Equals(Invoke(parse,null,parsed),true)&&Equals(parsed[1],deployment)&&Equals(parsed[2],epoch)&&Equals(parsed[3],expectedVersion),
+            "real application selector parser did not bind expected generation");
+        var leaseType=CoreType("SqlWorkspaceStartupAdmission").GetNestedType("OwnedStartupLease",BindingFlags.NonPublic)!;
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            var task=(Task)Call(leaseType,"ReadForRuntimeAsync",cs,deployment,epoch,timeout.Token,expectedVersion)!;
+            await task.WaitAsync(timeout.Token);
+            using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
+            Need(expectedVersion==2,"legacy v1 reader unexpectedly admitted on GUID v2 database");
+            var cursor=(SqlWriteFeedCursor)Member(lease,"Cursor")!;
+            Need(cursor.ProtocolEpoch==epoch&&!cursor.IsPartial&&Equals(admission.GetProperty("GuidReaderReady",Static)!.GetValue(null),true)&&
+                Equals(admission.GetProperty("ContractVersion",Static)!.GetValue(null),2)&&Equals(Member(lease,"HasRetainedTransport"),true),
+                "ordinary GUID startup did not publish an exact complete cursor");
+            Console.WriteLine("PASS_ORDINARY_GUID_SELECTOR_READ_ONLY_LEASE");
+            return 0;
+        }
+        catch(InvalidOperationException ex) when(expectedVersion==1&&ex.Message=="S-01 runtime admission rejected.")
+        {
+            Console.WriteLine("PASS_LEGACY_V1_READER_FENCE_REFUSED");
+            return 0;
+        }
+    }
+
+    private static async Task RunSelectorProbe(string commit,int expectedVersion)
+    {
+        var start=new ProcessStartInfo("dotnet"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+        start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        start.ArgumentList.Add("--probe-runtime");start.ArgumentList.Add(commit);
+        start.ArgumentList.Add(expectedVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        using var child=Process.Start(start)??throw new InvalidOperationException("could not start ordinary selector probe");
+        var output=child.StandardOutput.ReadToEndAsync();var error=child.StandardError.ReadToEndAsync();
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        try{await child.WaitForExitAsync(timeout.Token);}
+        catch(OperationCanceledException){if(!child.HasExited)child.Kill(entireProcessTree:true);throw;}
+        var combined=(await output)+"\n"+(await error);
+        File.WriteAllText(Path.Combine(Root,$"selector-v{expectedVersion}-result.log"),combined);
+        var expected=expectedVersion==1?"PASS_LEGACY_V1_READER_FENCE_REFUSED":"PASS_ORDINARY_GUID_SELECTOR_READ_ONLY_LEASE";
+        Need(child.ExitCode==0&&combined.Contains(expected,StringComparison.Ordinal),"actual selector probe not conclusively accepted/refused");
+        Console.WriteLine(expected);
+    }
+
     internal static async Task<int> Main(string[] args)
     {
         try
         {
+            if(args is ["--probe-runtime",var probeCommit,var requestedVersion]&&int.TryParse(requestedVersion,out var probeVersion))
+                return await ProbeOrdinarySelector(probeCommit,probeVersion);
             Need(args is [_,_,_] && Environment.GetEnvironmentVariable("GMC_OFFICE_AVAILABILITY_TEST_ONLY")=="YES" &&
                 Environment.MachineName==Server && Path.GetFullPath(args[0])==Path.Combine(Root,"approved-target.json") &&
-                !File.Exists(Path.Combine(Root,"replay-attempt.json")),"exact private one-shot test F approval required");
+                !File.Exists(Path.Combine(Root,"replay-attempt.json")),"exact private one-shot test G approval required");
             var commit=args[1];var runtimeDll=Path.GetFullPath(args[2]);
             Need(commit.Length==40&&commit.All(char.IsAsciiHexDigit)&&Path.GetFileName(runtimeDll)=="GmcSmeta.RuntimeSetup.dll","exact built candidate source pin required");
             var runtime=Assembly.LoadFrom(runtimeDll);
@@ -126,18 +217,18 @@ internal static class Program
             Need(o.GetProperty("Database").GetString()==Database&&o.GetProperty("DatabaseGuid").GetGuid()==DatabaseId&&
                 o.GetProperty("BeforeRawFingerprint").GetString()==OwnerRawFingerprint&&
                 o.GetProperty("AfterRawFingerprint").GetString()==OwnerRawFingerprint&&
-                o.GetProperty("Tables").GetInt32()==40&&o.GetProperty("ExactRowsIncludingMetaMarker").GetInt32()==72712&&
+                o.GetProperty("Tables").GetInt32()==40&&o.GetProperty("ExactRowsIncludingMetaMarker").GetInt32()==72717&&
                 o.GetProperty("OwnerSidMatchesDboAndAuthenticatedLocalPrincipal").GetBoolean()&&
                 o.GetProperty("NoRuntimeInstall").GetBoolean()&&o.GetProperty("Pristine").GetBoolean()&&
                 FileSha(Path.Combine(Root,"owner-before-native-sha256.log"))==OwnerRawFingerprint&&
                 FileSha(Path.Combine(Root,"owner-after-native-sha256.log"))==OwnerRawFingerprint,
-                "F disposable owner proof or unchanged full native baseline differs");
+                "G disposable owner proof or unchanged full native baseline differs");
             var a=approval.RootElement;var r=restore.RootElement;
             Need(a.GetProperty("Database").GetString()==Database&&a.GetProperty("Server").GetString()==Server&&
                 a.GetProperty("DatabaseGuid").GetGuid()==DatabaseId&&a.GetProperty("PrepareLegacyStorage").GetBoolean()&&
                 r.GetProperty("DatabaseGuid").GetGuid()==DatabaseId&&r.GetProperty("BackupSetGuid").GetGuid()==SourceBackupSet&&
                 r.GetProperty("FamilyGuid").GetGuid()==SourceFamily&&r.GetProperty("BackupSha256").GetString()==SourceSha&&
-                r.GetProperty("Pristine").GetBoolean()&&FileSha(SourceBackup)==SourceSha,"fresh F backup binding differs");
+                r.GetProperty("Pristine").GetBoolean()&&FileSha(SourceBackup)==SourceSha,"fresh G backup binding differs");
             var cs=a.GetProperty("ConnectionString").GetString()!;
             var targetType=CoreType("SqlRuntimeInstallTarget");
             var target=Activator.CreateInstance(targetType,Instance,null,[cs,Server,Database,DatabaseId],null)!;
@@ -182,13 +273,14 @@ internal static class Program
                 Call(installer,"Install",conn,tx,target,deployment,epoch,true,ContractVersion);
                 undoSchema=(bool)Call(office,"PrepareReviewedOldKinds",conn,tx,target,deployment,epoch)!;
                 decisions=Call(office,"PrepareReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion)!;
+                Need(decisions is Array {Length:5},"explicit fresh v2 must review the fifth optional capability");
                 Call(office,"RequireReviewedOldKinds",conn,tx);
                 Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion,decisions);
                 // The exact reviewed generic client-access module (no server
                 // account, no production principal). A fixture-only WITHOUT
                 // LOGIN principal permits an effective-role probe later.
                 Call(access,"Install",conn,tx,target,deployment,epoch);
-                Execute(conn,tx,"CREATE USER gmc_s01_qa_availability_f WITHOUT LOGIN; ALTER ROLE gmc_s01_client ADD MEMBER gmc_s01_qa_availability_f;");
+                Execute(conn,tx,"CREATE USER gmc_s01_qa_availability_g WITHOUT LOGIN; ALTER ROLE gmc_s01_client ADD MEMBER gmc_s01_qa_availability_g;");
                 Call(fingerprint,"RequireSame",before,Call(fingerprint,"Read",conn,originals,false,tx,allowed,canonical,legacy),
                     "fixture original values before office metadata COMMIT");
                 Identity(tx);PinnedNative(conn,tx,true);
@@ -228,7 +320,7 @@ internal static class Program
             SaveNew(Path.Combine(Root,"role-probe-attempt.json"),new{Database,DatabaseId,deployment,epoch});
             using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
-                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_f';");
+                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_g';");
                 try
                 {
                     using var grant=new SqlCommand("EXEC dbo.gmc_s01_ensure_access @nonce,@epoch,@version;",conn,tx);
@@ -246,8 +338,9 @@ internal static class Program
             {
                 Identity(tx);PinnedNative(conn,tx,true);
                 var actual=(IReadOnlySet<string>)Call(CoreType("SqlFeedSnapshot"),"ReadEnabledSchema32Kinds",conn,tx,CancellationToken.None)!;
+                Need(actual.Contains("runtime_letter_draft"),"fresh GUID v2 existing draft edit kind was not installed");
                 IReadOnlySet<string> role;
-                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_f';");
+                Execute(conn,tx,"EXECUTE AS USER=N'gmc_s01_qa_availability_g';");
                 try{role=(IReadOnlySet<string>)Call(CoreType("SqlFeedSnapshot"),"ReadEnabledSchema32Kinds",conn,tx,CancellationToken.None)!;}
                 finally{Execute(conn,tx,"REVERT;");}
                 Need(role.SetEquals(actual),"effective non-admin capability inventory differs");
@@ -257,12 +350,29 @@ internal static class Program
                     "fixture original values after launch export and client-role metadata read");
                 tx.Commit();
             }
+            // Prove the old reader cannot use this v2 generation, and
+            // the exact ordinary profile does admit a complete GUID reader.
+            // Close the parent physical session before child startup probes.
+            conn.Close();
+            await RunSelectorProbe(commit,1);
+            await RunSelectorProbe(commit,2);
+            conn.Open();
+            using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+            {
+                Identity(tx);PinnedNative(conn,tx,true);
+                Call(office,"RequireReviewedOldKinds",conn,tx);
+                Call(office,"RequireReviewedAvailability",conn,tx,target,deployment,epoch,ContractVersion,decisions);
+                Call(fingerprint,"RequireSame",before,Call(fingerprint,"Read",conn,originals,false,tx,allowed,canonical,legacy),
+                    "fixture original values after ordinary selector and wrong-generation refusal");
+                tx.Commit();
+            }
             SaveNew(Path.Combine(Root,"replay-result.json"),new{Status="PASS_DISPOSABLE_METADATA_REPLAY_ONLY",decisions,undoSchema,Database,DatabaseId,deployment,epoch,
                 JournalRows=0,OriginalValuesVerified=true,ActualOfficeCliWrongTargetRefused=true,RoleImpersonationVerified=true,
-                ValidLocalFixtureOwnerVerified=true,ActualWindowsGuestNotTested=true,ProductionOfficeNotApplied=true});
-            Console.WriteLine("PASS disposable F metadata replay, exact original values/J0, four per-kind decisions, old 11, launch export, effective role. Actual office CLI refused wrong target; no production/guest release acceptance.");
+                ValidLocalFixtureOwnerVerified=true,ExistingGuidDraftEditKindEnabled=true,OrdinaryGuidSelectorReadOnlyLeaseVerified=true,LegacyV1ReaderRefused=true,
+                ActualWindowsGuestNotTested=true,ProductionOfficeNotApplied=true});
+            Console.WriteLine("PASS disposable G metadata replay, exact original values/J0, five per-kind decisions, old 11, launch export, effective role and v2/v1 selector probes. Actual office CLI refused wrong target; no production/guest release acceptance.");
             return 0;
         }
-        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.WriteLine("QA F STOP: never retry a consumed fixture or assume COMMIT outcome.");return 1;}
+        catch(Exception ex){Console.Error.WriteLine(ex);Console.Error.WriteLine("QA G STOP: never retry a consumed fixture or assume COMMIT outcome.");return 1;}
     }
 }
