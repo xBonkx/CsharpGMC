@@ -67,6 +67,17 @@ public static partial class SqlServerProcurement
             rows.Count(x=>x==returned)==1;
     }
 
+    // The SQL binary(8) position witness is opaque: the legacy reader packs
+    // raw bytes into a host Int64 for equality/digest, not IEEE FLOAT bits.
+    // Both joined rows must witness the same nonnull ordinary position. The
+    // typed planned FLOAT is captured and checked separately in that Snapshot
+    // and again under the existing write/readback safeguards.
+    internal static bool SameOrdinaryObjectReturnPositionBasis(
+        (long? ParentId,long? StageSource,long? Outside,long? QuantityBits) arrival,
+        (long? ParentId,long? StageSource,long? Outside,long? QuantityBits) issue)=>
+        arrival.ParentId is null && arrival.StageSource is null && arrival.Outside==0 &&
+        arrival.QuantityBits is not null && arrival==issue;
+
     // Same menu-local offer pattern as the accepted third arrival; not a new
     // persistence mechanism. The request keeps the exact captured native rows
     // through the existing editable dialog, then the writer revalidates them.
@@ -227,8 +238,9 @@ public static partial class SqlServerProcurement
                 MovementMutationOriginal arrival,MovementMutationOriginal issue)
             {
                 if(!TryObjectReturnPrior(planned,[arrivalLedger,issueLedger],out var exactArrival,out var exactIssue,out _,out _,out _) ||
-                    exactArrival!=arrivalLedger || exactIssue!=issueLedger || !MatchesOriginal(owner,planned,arrivalLedger,arrival) ||
-                    !MatchesOriginal(owner,planned,issueLedger,issue) ||
+                    exactArrival!=arrivalLedger || exactIssue!=issueLedger ||
+                    !SameOrdinaryObjectReturnPositionBasis(arrival.PositionBasis,issue.PositionBasis) ||
+                    !MatchesOriginal(owner,arrivalLedger,arrival) || !MatchesOriginal(owner,issueLedger,issue) ||
                     issue.Date<arrival.Date || issue.CreatedAt<arrival.CreatedAt)
                     throw ObjectReturnUnavailable();
                 this.owner=owner;this.planned=planned;this.arrivalLedger=arrivalLedger;this.issueLedger=issueLedger;
@@ -244,15 +256,13 @@ public static partial class SqlServerProcurement
                 return new(owner,planned,arrival,issue,a??throw ObjectReturnUnavailable(),b??throw ObjectReturnUnavailable());
             }
 
-            private static bool MatchesOriginal(SqlProcurementFieldOriginal owner,long planned,
+            private static bool MatchesOriginal(SqlProcurementFieldOriginal owner,
                 IndependentMovementLedgerRow ledger,MovementMutationOriginal native)=>
                 PlainObjectReturnOwner(owner) && native.Id==ledger.Id && native.PositionId==owner.PositionId &&
                 native.SystemId==owner.Identity.SystemId && native.ObjectId==owner.Identity.ObjectId &&
                 native.Kind==ledger.Kind && native.Kind is "in" or "out" && native.ShipmentId is null &&
                 ledger.Shipment is null && ledger.QuantityBits==BitConverter.DoubleToInt64Bits(native.Quantity) &&
-                NativeReceiptQuantity(ledger.QuantityBits,out _) && native.PositionBasis.ParentId is null &&
-                native.PositionBasis.StageSource is null && native.PositionBasis.Outside==0 &&
-                native.PositionBasis.QuantityBits==planned && native.Date.HasValue && native.CreatedAt.HasValue &&
+                NativeReceiptQuantity(ledger.QuantityBits,out _) && native.Date.HasValue && native.CreatedAt.HasValue &&
                 native.PositionName is {Length:>0 and <=4096} && native.Document is {Length:<=255} &&
                 native.Note is {Length:<=4096} && native.User is {Length:<=64} &&
                 UnambiguousPriorText(native.PositionName) && UnambiguousPriorText(native.Document) &&
@@ -289,7 +299,7 @@ public static partial class SqlServerProcurement
                 var a=ReadMovementMutationOriginal(conn,tx,checked((int)owner.ContractId),owner.PositionId,arrival.Id,lockRows:lockRows,boundedText:true);
                 var b=ReadMovementMutationOriginal(conn,tx,checked((int)owner.ContractId),owner.PositionId,issue.Id,lockRows:lockRows,boundedText:true);
                 return a is not null && b is not null && a==arrival && b==issue &&
-                    MatchesOriginal(owner,planned,arrivalLedger,a) && MatchesOriginal(owner,planned,issueLedger,b);
+                    MatchesOriginal(owner,arrivalLedger,a) && MatchesOriginal(owner,issueLedger,b);
             }
         }
     }

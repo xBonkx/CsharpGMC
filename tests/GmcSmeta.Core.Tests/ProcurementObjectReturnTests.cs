@@ -61,6 +61,67 @@ public sealed class ProcurementObjectReturnTests
         Assert.False(MatchesObjectReturnLedger([In,Out,Back with{Kind="in"}],In,Out,Back with{Kind="in"}));
     }
 
+    [Theory]
+    [InlineData("402E000000000000",15d)]
+    [InlineData("4029000000000000",12.5d)]
+    [InlineData("401D000000000000",7.25d)]
+    public void EqualRawNativePositionWitnessesAreNotComparedToTypedIeeeBits(string sqlBinary,double value)
+    {
+        // Observed SQL FLOAT binary(8) bytes are packed by the existing
+        // MovementMutationOriginal reader as a host Int64. Never reinterpret
+        // that opaque fingerprint as the typed ReadPlannedQuantity result.
+        var raw=BitConverter.ToInt64(Convert.FromHexString(sqlBinary));
+        var typed=Bits(value);
+        Assert.Equal(sqlBinary,unchecked((ulong)typed).ToString("X16"));
+        if(BitConverter.IsLittleEndian)Assert.NotEqual(typed,raw);
+        var basis=(ParentId:(long?)null,StageSource:(long?)null,Outside:(long?)0,QuantityBits:(long?)raw);
+        Assert.True(SameOrdinaryObjectReturnPositionBasis(basis,basis));
+        Assert.False(SameOrdinaryObjectReturnPositionBasis(basis,(null,null,0L,raw^1)));
+        Assert.False(SameOrdinaryObjectReturnPositionBasis(basis,(null,null,0L,null)));
+        Assert.False(SameOrdinaryObjectReturnPositionBasis((null,null,0L,null),(null,null,0L,null)));
+        Assert.False(SameOrdinaryObjectReturnPositionBasis((1L,null,0L,raw),(1L,null,0L,raw)));
+        Assert.False(SameOrdinaryObjectReturnPositionBasis((null,1L,0L,raw),(null,1L,0L,raw)));
+        Assert.False(SameOrdinaryObjectReturnPositionBasis((null,null,1L,raw),(null,null,1L,raw)));
+        Assert.False(SameOrdinaryObjectReturnPositionBasis((null,null,null,raw),(null,null,null,raw)));
+    }
+
+    [Fact]
+    public void TypedPlannedQuantityRemainsExactInSameSnapshotAndHeldWriteBeforeAndAfterDml()
+    {
+        var source=Source("SqlServerProcurement.ObjectReturn.cs");
+        static void InOrder(string text,params string[] strings)
+        {
+            var offset=0;
+            foreach(var value in strings)
+            {
+                var at=text.IndexOf(value,offset,StringComparison.Ordinal);
+                Assert.True(at>=0,$"Missing exact ordered quantity safeguard: {value}");
+                offset=at+value.Length;
+            }
+        }
+        InOrder(source,"return SqlFeedSnapshot.RunOwnedSchema32Async",
+            "OwnedFirstReceipt.ReadPlannedQuantity(conn,tx,position)",
+            "TryObjectReturnPrior(bits,ReadReceiptStock",
+            "native.Qty!=quantity","RetainedObjectIssue.Capture(conn,tx,original,bits!.Value,arrival,issue)");
+        InOrder(source,"SqlFeedSnapshot.RequireSnapshot(conn,tx)",
+            "ReadMovementMutationOriginal(conn,tx,checked((int)owner.ContractId),owner.PositionId,arrival.Id,lockRows:false,boundedText:true)",
+            "ReadMovementMutationOriginal(conn,tx,checked((int)owner.ContractId),owner.PositionId,issue.Id,lockRows:false,boundedText:true)");
+        Assert.Contains("SameOrdinaryObjectReturnPositionBasis(arrival.PositionBasis,issue.PositionBasis)",source);
+        Assert.Contains("a==arrival && b==issue",source);
+        Assert.Contains("movement.PositionBasis.QuantityBits",source); // opaque original digest unchanged
+        Assert.DoesNotContain("native.PositionBasis.QuantityBits==planned",source);
+        var writer=Source("SqlServerProcurement.FirstReceiptWrite.cs");
+        InOrder(writer,"public void Validate(SqlConnection","dbo.positions p WITH(UPDLOCK,HOLDLOCK)",
+            "RequirePlannedQuantity(conn,tx)","RequireReceiptStock(conn,tx,Ledger(proof))",
+            "SqlWriteReceiptStore.Record(conn,tx,intent,receipt)","RequirePlannedQuantity(conn,tx)",
+            "RequireReceiptStock(conn,tx,IsUndo ? null : Ledger(proof))",
+            "internal Acknowledgement ReadAcknowledgement(","RequirePlannedQuantity(conn,tx)",
+            "matches=MatchesReceiptStock(conn,tx");
+        Assert.Contains("ReadPlannedQuantity(conn,tx,PositionId)!=plannedQuantityBits",writer);
+        Assert.Contains("basis.QuantityBytes is { } bytes ? BitConverter.ToInt64(bytes) : null",
+            Source("SqlServerProcurement.Movements.cs")); // legacy equality and raw digest unchanged
+    }
+
     [Fact]
     public void StandaloneReturnUsesSameFiveAbsenceRangesWithoutWideningShipmentFix()
     {
