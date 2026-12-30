@@ -259,6 +259,65 @@ public sealed class GrandSmetaKs2ReaderTests
         Assert.All(result.Rows.Skip(5), row => Assert.NotNull(row.MatchedPosition));
     }
 
+    [Theory]
+    [InlineData("001", true)]
+    [InlineData("002", false)]
+    public void ReadFile_ComparesActOrdinalsButPreservesExactXmlNumbersAndFinancialEvidence(string ordinal, bool duplicate)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gmc-grand-act-ordinal-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            var original = GrandSmetaKs2Reader.ReadFile(Fixture("xlsx"), Estimate());
+            File.Copy(Fixture("xlsx"), path);
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                var old = zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                XDocument sheet;
+                using (var input = old.Open()) sheet = XDocument.Load(input);
+                XNamespace ns = sheet.Root!.Name.Namespace;
+                foreach (var (address, value) in new[] { ("A13", ordinal), ("B13", "001") })
+                {
+                    var cell = sheet.Descendants(ns + "c").Single(c => (string?)c.Attribute("r") == address);
+                    cell.SetAttributeValue("t", "inlineStr");
+                    cell.ReplaceNodes(new XElement(ns + "is", new XElement(ns + "t", value)));
+                }
+                old.Delete();
+                using var output = zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                sheet.Save(output);
+            }
+            // B is an external XML identity, not an act-row ordinal: "1" and "001"
+            // can be distinct exact XML identities with separately verified Code/Caption/Units.
+            var xml = Estimate(rows =>
+            {
+                rows.Single(x => (string?)x.Attribute("Number") == "2").SetAttributeValue("Number", "001");
+                return rows;
+            });
+            var preview = GrandSmetaKs2Reader.ReadFile(path, xml);
+            var unmatched = GrandSmetaKs2Reader.ReadFile(path);
+            foreach (var result in new[] { preview, unmatched })
+            {
+                Assert.Equal(46, result.Rows.Count);
+                Assert.Equal(new[] { "1", ordinal }, result.Rows.Take(2).Select(r => r.ActRowNumber));
+                Assert.Equal(new[] { "1", "001" }, result.Rows.Take(2).Select(r => r.EstimateNumber));
+                foreach (var row in result.Rows.Take(2))
+                {
+                    Assert.Equal(duplicate, row.ReviewReasons.Any(x => x.Contains("(A)")));
+                    Assert.DoesNotContain(row.ReviewReasons, x => x.Contains("(B)"));
+                }
+                Assert.Equal(original.Rows.Select(r => r.SheetRow), result.Rows.Select(r => r.SheetRow));
+                Assert.Equal(original.Rows.Select(Financial), result.Rows.Select(Financial));
+            }
+            Assert.All(preview.Rows.Skip(2), row => { Assert.Empty(row.ReviewReasons); Assert.NotNull(row.MatchedPosition); });
+            if (duplicate) Assert.All(preview.Rows.Take(2), row => Assert.Null(row.MatchedPosition));
+            else Assert.Equal(new[] { "1", "001" }, preview.Rows.Take(2).Select(row => row.MatchedPosition!.Number));
+            Assert.All(unmatched.Rows, row => Assert.Null(row.MatchedPosition));
+        }
+        finally { File.Delete(path); }
+
+        static object Financial(GrandSmetaKs2Row row) => (row.ActualQuantity, row.Coefficient, row.AdjustedQuantity,
+            row.BaseUnitPrice, row.BaseCoefficients, row.BaseCost, row.PriceIndex, row.CurrentCost);
+    }
+
     [Fact]
     public void ReadFile_RejectsBothDuplicateActRowsAndMissingQuantityWithoutAssumingZero()
     {

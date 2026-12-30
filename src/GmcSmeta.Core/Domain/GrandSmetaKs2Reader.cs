@@ -80,7 +80,7 @@ public static class GrandSmetaKs2Reader
             if (!inTable || data.Count == 0)
                 throw new InvalidDataException($"Лист «{book.Name}»: форма 0322005 найдена, но таблица A:O с позициями не распознана.");
             if (preview is not null) throw new InvalidDataException("Найдено несколько листов КС-2. Выберите акт явно.");
-            var repeatedAct = Duplicates(data.Select(r => r.Cells[0].Trim()));
+            var repeatedAct = Duplicates(data.Select(r => ActOrdinalKey(r.Cells[0])));
             var repeatedXml = Duplicates(data.Select(r => r.Cells[1].Trim()));
             var positions = data.Select(r =>
             {
@@ -89,7 +89,7 @@ public static class GrandSmetaKs2Reader
                 var issues = new List<string>();
                 if (!IsPositive(actNumber)) issues.Add("Не указан корректный номер строки акта (A).");
                 if (!IsPositive(sourceNumber)) issues.Add("Не указан корректный номер позиции сметы (B).");
-                if (repeatedAct.Contains(actNumber)) issues.Add("Повтор номера строки акта (A).");
+                if (repeatedAct.Contains(ActOrdinalKey(actNumber))) issues.Add("Повтор номера строки акта (A).");
                 if (repeatedXml.Contains(sourceNumber)) issues.Add("Повтор номера сметной позиции в акте (B).");
                 var position = xml is null ? Array.Empty<GrandSmetaXmlPosition>() : xml[sourceNumber].Take(2).ToArray();
                 if (xml is null) issues.Add("XML-основание не предоставлено: требуется ручное сопоставление Code, Caption, Units.");
@@ -120,7 +120,15 @@ public static class GrandSmetaKs2Reader
     private static HashSet<string> Duplicates(IEnumerable<string> values) =>
         values.GroupBy(x => x, StringComparer.Ordinal).Where(g => g.Skip(1).Any()).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
 
-    private static bool IsPositive(string text) => int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0;
+    private static bool TryPositiveNumber(string text, out int number) =>
+        int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out number) && number > 0;
+
+    private static bool IsPositive(string text) => TryPositiveNumber(text, out _);
+
+    // Only A is a positive ordinal. Keep its original spelling in the DTO and
+    // leave B as an exact external identity; invalid A keeps its prior raw key.
+    private static string ActOrdinalKey(string text) => TryPositiveNumber(text, out var number)
+        ? number.ToString(CultureInfo.InvariantCulture) : text.Trim();
     private static void Compare(string actual, string expected, string field, List<string> issues)
     {
         if (string.IsNullOrWhiteSpace(actual) || !string.Equals(actual.Trim(), expected.Trim(), StringComparison.Ordinal))
