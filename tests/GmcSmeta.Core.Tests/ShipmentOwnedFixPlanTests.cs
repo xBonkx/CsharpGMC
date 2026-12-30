@@ -130,6 +130,7 @@ public sealed class ShipmentOwnedFixPlanTests
     {
         var plan=Plan();var session=Guid.NewGuid();
         var intent=plan.CreateIntent(Guid.NewGuid(),session,"actor","Object");
+        Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Shipment,Draft.Id,"lines"),SqlWriteValue.From(2)),intent.Expectations);
         var proof=plan.RequireFixedProof(Fixed(),After(),"actor","Object",FixedAt,[202L,201L],Audit());
         Assert.Equal(new long[]{202,201},proof.MovementIds);
         var bytes=Shipment.OwnedDraftFixPlan.EncodeProof(intent,Nonce,proof);

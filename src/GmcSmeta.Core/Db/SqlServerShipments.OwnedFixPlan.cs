@@ -247,6 +247,7 @@ public static partial class SqlServerShipments
             return new SqlWriteIntent(operation,session,DraftFixKind,
                 [new(Target("fixed"),SqlWriteValue.From(false),SqlWriteValue.From(true))],
                 [new(Target("object_id"),SqlWriteValue.From(objectId)),
+                 new(Target("lines"),SqlWriteValue.From(selected.Length)),
                  new(Target("fix_basis_digest"),SqlWriteValue.From(BasisDigest)),
                  new(Target("fix_actor"),SqlWriteValue.From(actor)),
                  new(Target("fix_object_name"),SqlWriteValue.From(objectName))],protocolEpoch:Cursor.ProtocolEpoch);
