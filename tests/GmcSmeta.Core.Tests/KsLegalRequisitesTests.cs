@@ -306,6 +306,85 @@ public sealed class KsLegalRequisitesTests
     }
 
     [Fact]
+    public void LegalPrintCompanyScopePreservesEveryCardsCompanyLookup()
+    {
+        var p = Fixture();
+        var card = new SqlServerAgreements.Values(101, 10, "D-42", "23.01.2025", 1,
+            "", "", "", "Stale", "Director", "Signer", p.Requisites);
+        var cards = new[] { card, card with { Id = 102 }, card with { Id = 103, CompanyId = null },
+            card with { Id = 104, CompanyId = 999 }, card with { Id = 105, CompanyId = -1 },
+            card with { Id = 106, CompanyId = 2 } };
+        var all = new[] { new SqlServerAgreements.Company(1, "A", "Full A", "", ""),
+            new SqlServerAgreements.Company(2, "B", "", "", ""),
+            new SqlServerAgreements.Company(-1, "Legacy C", "Full C", "", ""),
+            new SqlServerAgreements.Company(3, "Foreign", "Other", "", ""),
+            new SqlServerAgreements.Company(4, "Unused", "Other", "", "") }.ToDictionary(c => c.Id);
+        var scope = SqlServerAgreements.LegalCompanyScope(cards);
+        Assert.Equal(new long[] { 1, 999, -1, 2 }, scope);
+        var scoped = all.Where(c => scope!.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value);
+        Assert.Equal(5, all.Count);
+        Assert.Equal(3, scoped.Count);
+        Assert.Equal(cards.Select(c => KsLegalRequisites.FromLegalCard(c.Id, c, all)).ToArray(),
+            cards.Select(c => KsLegalRequisites.FromLegalCard(c.Id, c, scoped)).ToArray());
+        Assert.Equal("", KsLegalRequisites.FromLegalCard(103, cards[2], scoped).Contractor.CompanyName);
+        Assert.Equal("", KsLegalRequisites.FromLegalCard(104, cards[3], scoped).Contractor.CompanyName);
+        Assert.Equal("B", KsLegalRequisites.FromLegalCard(106, cards[5], scoped).Contractor.LegalName);
+    }
+
+    [Fact]
+    public void LegalCompanyReadUsesBoundedParametersAndPreservesLegacyCommands()
+    {
+        using var conn = new Microsoft.Data.SqlClient.SqlConnection();
+        const string select = "SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies ";
+        using var scoped = SqlServerAgreements.CreateCompanyReadCommand(conn, null, companyIds: [4, -7, 999]);
+        Assert.Equal(select + "WHERE id IN (@company0,@company1,@company2) ORDER BY [order],id", scoped.CommandText);
+        Assert.Equal(new long[] { 4, -7, 999 }, scoped.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>()
+            .Select(parameter => Assert.IsType<long>(parameter.Value)).ToArray());
+        Assert.All(scoped.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>(), parameter =>
+            Assert.Equal(System.Data.SqlDbType.BigInt, parameter.SqlDbType));
+        using var full = SqlServerAgreements.CreateCompanyReadCommand(conn, null);
+        Assert.Equal(select + "ORDER BY [order],id", full.CommandText);
+        Assert.Empty(full.Parameters.Cast<object>());
+        using var named = SqlServerAgreements.CreateCompanyReadCommand(conn, null, sortByName: true);
+        Assert.Equal(select + "ORDER BY name,id", named.CommandText);
+        using var locked = SqlServerAgreements.CreateCompanyReadCommand(conn, null, lockCompany: 5);
+        Assert.Equal(select + "WITH(HOLDLOCK) WHERE id=@company", locked.CommandText);
+        Assert.Equal(5L, Assert.IsType<long>(locked.Parameters["@company"].Value));
+        Assert.Throws<ArgumentException>(() => SqlServerAgreements.CreateCompanyReadCommand(conn, null, companyIds: []));
+        Assert.Throws<ArgumentException>(() => SqlServerAgreements.CreateCompanyReadCommand(conn, null, companyIds: [1, 1]));
+        Assert.Throws<ArgumentException>(() => SqlServerAgreements.CreateCompanyReadCommand(conn, null, lockCompany: 1, companyIds: [1]));
+    }
+
+    [Fact]
+    public void LegalCompanyScopeEmptyAndOverLimitKeepZeroOrOneReadCommand()
+    {
+        var p = Fixture();
+        var card = new SqlServerAgreements.Values(101, 10, "D-42", "23.01.2025", null,
+            "", "", "", "", "", "", p.Requisites);
+        using var unopened = new Microsoft.Data.SqlClient.SqlConnection();
+        Assert.Empty(SqlServerAgreements.LegalCompanyScope([card])!);
+        Assert.Empty(SqlServerAgreements.CompaniesForLegalCards(unopened, null, [card], CancellationToken.None));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerAgreements.CompaniesForLegalCards(unopened, null, [card], cancelled.Token));
+        var atLimit = Enumerable.Range(1, 512).Select(i => card with { Id = i, CompanyId = i }).ToArray();
+        var ids = SqlServerAgreements.LegalCompanyScope(atLimit);
+        Assert.Equal(512, ids!.Length);
+        using var bounded = SqlServerAgreements.CreateCompanyReadCommand(unopened, null, companyIds: ids);
+        Assert.Equal(512, bounded.Parameters.Count);
+        IEnumerable<SqlServerAgreements.Values> Oversized()
+        {
+            foreach (var item in atLimit) yield return item;
+            yield return card with { Id = 513, CompanyId = 513 };
+            throw new InvalidOperationException("Full fallback needs no further distinct IDs.");
+        }
+        Assert.Null(SqlServerAgreements.LegalCompanyScope(Oversized()));
+        Assert.Throws<ArgumentException>(() => SqlServerAgreements.CreateCompanyReadCommand(unopened, null,
+            companyIds: Enumerable.Range(1, 513).Select(i => (long)i).ToArray()));
+    }
+
+    [Fact]
     public void ExportCanOfferSignerOnlyForTheExactSingleUnsignedDocumentAndCurrentGeneration()
     {
         var seed = Fixture();

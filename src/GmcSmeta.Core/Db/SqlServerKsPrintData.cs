@@ -397,7 +397,8 @@ public static partial class SqlServerKsPrintData
         {
             var objectId = scope.Documents[0].ObjectId;
             var cards = SqlServerAgreements.ReadEnabled(conn, objectId, transaction, token).ToDictionary(c => c.Id);
-            var companies = SqlServerAgreements.Companies(conn, transaction, token).ToDictionary(c => c.Id);
+            var companies = SqlServerAgreements.CompaniesForLegalCards(conn, transaction, cards.Values, token)
+                .ToDictionary(c => c.Id);
             // Keep the full object's legal map for the completeness guard.
             // Report rows and money still use the original scope.
             using (var mapping = new SqlCommand("SELECT id,agreement_id FROM dbo.contracts WHERE object_id=@object AND kind IN (N'main',N'dop') AND agreement_id IS NOT NULL", conn, transaction))

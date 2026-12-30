@@ -263,6 +263,9 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("ReadContractors(conn, scope.Documents, token, transaction)", package);
         Assert.Contains("SqlServerKsRequisites.Read(conn, contractId, token, transaction)", package);
         Assert.Contains("SqlServerAgreements.ReadEnabled(conn, objectId, transaction, token)", package);
+        Assert.Contains("SqlServerAgreements.CompaniesForLegalCards(conn, transaction, cards.Values, token)", package);
+        Assert.DoesNotContain("SqlServerAgreements.Companies(conn, transaction, token)", package);
+        Assert.Contains("legalSources[id] = KsLegalRequisites.FromLegalCard(id, legal, companies)", package);
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", package);
         Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor", package);
         Assert.Contains("internal SqlWriteFeedCursor? ReadCursor { get; init; }", package);
