@@ -22,10 +22,11 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeFinalQaPersonDeleteChecks
 {
     private const string PersonRoot=@"D:\GMC-S01-Dot-Cache-20261226\person-delete-fixture-3012a",CarRoot=@"D:\GMC-S01-Dot-Cache-20261226\car-delete-fixture-3012a";
-    private const string PersonMenuRoot=@"D:\GMC-S01-Dot-Cache-20261226\person-menu-delete-fixture-3012b",
+    // Person B is consumed at J1; only its fresh C replacement is admitted here.
+    private const string PersonMenuRoot=@"D:\GMC-S01-Dot-Cache-20261226\person-menu-delete-fixture-3012c",
         CarMenuRoot=@"D:\GMC-S01-Dot-Cache-20261226\car-menu-delete-fixture-3012b";
     private const string Server="WIN-03810OJ4GLM",PersonDatabase="GmcSmetaPilot_Test_Dot_PersonDelete_20261230A",CarDatabase="GmcSmetaPilot_Test_Dot_CarDelete_20261230A";
-    private const string PersonMenuDatabase="GmcSmetaPilot_Test_Dot_PersonMenuDelete_20261230B",
+    private const string PersonMenuDatabase="GmcSmetaPilot_Test_Dot_PersonMenuDelete_20261230C",
         CarMenuDatabase="GmcSmetaPilot_Test_Dot_CarMenuDelete_20261230B";
     private const string DeleteCaption="Удалить из базы…",HideCaption="Не работает у нас (скрыть из новых списков)",
         RestoreCaption="Снова работает";
@@ -235,7 +236,7 @@ internal static class RuntimeFinalQaPersonDeleteChecks
         string scenario=(car?"CAR_DELETE":"PERSON_DELETE")+(contextMenu?"_MENU":""),
             Root=contextMenu?(car?CarMenuRoot:PersonMenuRoot):(car?CarRoot:PersonRoot),
             Database=contextMenu?(car?CarMenuDatabase:PersonMenuDatabase):(car?CarDatabase:PersonDatabase);
-        var expectedGuid=Guid.Parse(contextMenu?(car?"6A759D34-D981-4347-82A7-330FE5440FC7":"1ED8E804-C291-4C27-8B50-8610CFF4190B"):
+        var expectedGuid=Guid.Parse(contextMenu?(car?"6A759D34-D981-4347-82A7-330FE5440FC7":"24766697-F93A-4942-BBED-FD6697F451FD"):
             (car?"9CA2DE87-180F-45C9-8C89-7F7D2AF250F6":"69AAEDFB-532D-4FF3-9827-EA1D35A284A8"));
         string Manifest=Path.Combine(Root,"approved-target.json"),Evidence=Path.Combine(Root,"runtime-evidence"),
             Marker=Path.Combine(Root,(car?"car":"person")+"-delete"+(contextMenu?"-menu":"")+"-wpf-attempt.json");
@@ -252,8 +253,8 @@ internal static class RuntimeFinalQaPersonDeleteChecks
             if(contextMenu)
             {
                 string Digest(string path)=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
-                Need(Digest(Manifest)==(car?"E6DD03043B8B3AE65C216F7A3F11442D60F059E387AF906C0D1AD641EC2A0EE4":"216A96A3E7FBAC99A0CAFC5F990E0C63A650C2AD80729BBFA5A00C183331B6A1")&&
-                    Digest(Path.Combine(Root,"native-preinstall-proof.sql"))==(car?"ABDBB198C351367CB48F5EC779672991401FB88FDF3D930B0D5A5BB50CA5F5D1":"34BE985E5A745B83F65BF27DE6B3FAB39C98BE02811D55C4196D5F28704A7918"),
+                Need(Digest(Manifest)==(car?"E6DD03043B8B3AE65C216F7A3F11442D60F059E387AF906C0D1AD641EC2A0EE4":"7A2369898F319DBFD7745850E5F8250766139DC3C3615E10655E91AFE26FE8C4")&&
+                    Digest(Path.Combine(Root,"native-preinstall-proof.sql"))==(car?"ABDBB198C351367CB48F5EC779672991401FB88FDF3D930B0D5A5BB50CA5F5D1":"CA64F4C40282A45AE1BD5F8FBCB8B7EA3CEC143220D25523E59694FB4A39D821"),
                     "fresh exact menu fixture manifest/40-table baseline proof changed");
             }
             using var manifest=JsonDocument.Parse(File.ReadAllText(Manifest));var m=manifest.RootElement;string S(JsonElement e,string k)=>e.GetProperty(k).GetString()??"";
