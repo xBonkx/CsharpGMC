@@ -109,6 +109,9 @@ internal static class Program
         if (args is ["--final-qa-directory-reorder-check", var directoryReorderManifest]) return RuntimeFinalQaDirectoryReorderChecks.Run(directoryReorderManifest);
         if (args is ["--final-qa-person-delete-check", var personDeleteManifest]) return RuntimeFinalQaPersonDeleteChecks.Run(personDeleteManifest);
         if (args is ["--final-qa-car-delete-check", var carDeleteManifest]) return RuntimeFinalQaPersonDeleteChecks.Run(carDeleteManifest,car:true);
+        if (args is ["--final-qa-person-delete-menu-check", var personDeleteMenuManifest]) return RuntimeFinalQaPersonDeleteChecks.Run(personDeleteMenuManifest,contextMenu:true);
+        if (args is ["--final-qa-car-delete-menu-check", var carDeleteMenuManifest]) return RuntimeFinalQaPersonDeleteChecks.Run(carDeleteMenuManifest,car:true,contextMenu:true);
+        if (args is ["--final-qa-ordinary-first-supplier-check", var ordinaryFirstSupplierManifest]) return RuntimeFinalQaOrdinaryFirstSupplierChecks.Run(ordinaryFirstSupplierManifest);
         if (args is ["--final-qa-excel-preserved-check", var preservedExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(preservedExcelManifest);
         if (args is ["--final-qa-excel-linked-bundle-check", var linkedBundleManifest]) return RuntimeExcelQuantityReviewChecks.RunLinkedBundle(linkedBundleManifest);
         if (args is ["--final-qa-excel-peer-delete-check", var peerDeleteExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(peerDeleteExcelManifest,peerDelete:true);
