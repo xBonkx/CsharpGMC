@@ -3236,6 +3236,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        if (TryBeginHistoryInput(MaterialsGrid,e)) return;
         MaterialsGrid_BeginningEditCore(sender, e);
         if (e.Cancel) ExplainDerivedCostRefusal(sender, e);
     }
@@ -3490,6 +3491,7 @@ public partial class EstimateView
 
     private void MaterialsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if (PrepareHistoryInput(MaterialsGrid,e)) return;
         if(PrepareDeferredMaterialsDraft(sender,e))return;
         var captured=_scopedMaterialsEditor;
         if (e.Column.Header?.ToString() == "Поставщик")
@@ -3552,6 +3554,7 @@ public partial class EstimateView
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if(sender is DataGrid accepted && GridEditInteraction.TryFinishAcceptedCellEdit(accepted,e))return;
+        if (EndHistoryInput(MaterialsGrid,e)) return;
         if(EndDeferredMaterialsDraft(sender,e))
         {
             if(sender is DataGrid borrowedGrid)

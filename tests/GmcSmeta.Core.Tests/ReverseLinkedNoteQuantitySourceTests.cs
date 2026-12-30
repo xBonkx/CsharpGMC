@@ -60,7 +60,7 @@ public sealed class ReverseLinkedNoteQuantitySourceTests
         Assert.Contains("StageReverseNoteQtyReadback(loaded,scopedContinuation,request)",reload);
         Assert.Contains("MarkReverseNoteQtyPublished(loaded,request)",reload);
         Assert.Contains("FinishReverseNoteQtyReadback(request,token)",reload);
-        Assert.Contains("CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery",reload);
+        Assert.Contains("CanTransferDocument => !HasHistoryInput && CanReadSettledEstimate && !HasCellRecovery",reload);
         Assert.Contains("|| DeferredFinancialPending || LinkedSummaryWorkPending",Source("EstimateView.QueueSave.cs"));
     }
 }

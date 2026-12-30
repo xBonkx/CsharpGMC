@@ -82,10 +82,10 @@ public partial class EstimateView
         public string PendingPurchaseAmount => AggregateMoney?.CostSumText ?? VisibleMoney?.CostSumText ?? CostSumText;
         public string PendingMarginText => AggregateMoney?.MarginText ?? VisibleMoney?.MarginText ?? MarginText;
         public bool PendingMarginNegative => AggregateMoney?.MarginNegative ?? VisibleMoney?.MarginNegative ?? MarginNegative;
-        public string PendingSaleText => VisibleMoney?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText);
+        public string PendingSaleText => HistoryInputText(this,"price") ?? VisibleMoney?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText);
         public string PendingMarkupText => VisibleMoney?.MarkupText ?? Display(MaterialDisplayCell.Markup, MarkupText);
         public bool PendingMarkupWarn => VisibleMoney?.MarkupWarn ?? MarkupWarn;
-        public string PendingCostText => VisibleMoney?.CostText ?? Display(MaterialDisplayCell.Cost, CostText);
+        public string PendingCostText => HistoryInputText(this,"purchase_price") ?? VisibleMoney?.CostText ?? Display(MaterialDisplayCell.Cost, CostText);
         public string PendingFactText => VisibleMoney?.FactText ?? Display(MaterialDisplayCell.Fact, FactText);
         public string PendingSupplier => _displayCell == MaterialDisplayCell.SupplierRequest && _salePreview?.ForecastText is { } request
             ? request + (PendingSaleStatus == "Исход неизвестен" ? " ?" : " …") : Display(MaterialDisplayCell.Supplier, Supplier);

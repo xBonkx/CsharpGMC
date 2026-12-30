@@ -1888,6 +1888,7 @@ public partial class EstimateView
 
     private bool ScopedHistoryReady(bool undo, bool areaMenuNavigation = false)
     {
+        if (HasHistoryInput) return false;
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedCursor is not { IsPartial: false } cursor ||
             _scopedFeedCursor?.IsCompletedContinuationOf(cursor) != true) return false;
@@ -2540,6 +2541,7 @@ public partial class EstimateView
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         _scopedWritePending = true;
+        if (historyDirection != 0) StartHistoryInput(prepared);
         Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
         if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand ||
@@ -2992,6 +2994,8 @@ public partial class EstimateView
                                 ReferenceEquals(inverse.Adapter,number) && ReferenceEquals(inverse.Receipt,pending.Receipt))
                     : pending.Receipt.Changes.All(Matches)))
         {
+            if (_historyInput is { } input && ReferenceEquals(input.Command, pending.Command))
+                input.Verified = true;
             if (pending.Command.Adapter is SqlStageDeleteCommand { IsEmptyRest: true } or SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand &&
                 Window.GetWindow(this) is MainWindow shell)
                 shell.NotifyScopedTrashCaches(pending.Command.Adapter, this);

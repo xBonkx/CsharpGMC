@@ -287,7 +287,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "_saveAncestorCloseGuard?.Dispose();");
         var barrier = queue[queue.IndexOf("private bool HasScopedCloseBarrier", StringComparison.Ordinal)..];
         Assert.Contains("_scopedReadNonce is not null &&", barrier[..barrier.IndexOf(';')]);
-        Assert.Contains("(_blankBurst is { Entries.Count: > 1 } || _scopedWritePending || ScopedQueuePending > 0 || _scopedUnresolved is not null ||", barrier[..barrier.IndexOf(';')]);
+        Assert.Contains("(HasHistoryInput || _blankBurst is { Entries.Count: > 1 } || _scopedWritePending || ScopedQueuePending > 0 || _scopedUnresolved is not null ||", barrier[..barrier.IndexOf(';')]);
         Assert.Contains("_scopedConfirmedReadback is not null || _scopedCellReadbacks.Count != 0 ||", barrier[..barrier.IndexOf(';')]);
         Assert.Contains("_scopedStageReadbacks.Count != 0 || _saveAwaitingReadback || _stageReadbackRequired", barrier[..barrier.IndexOf(';')]);
         var closing = queue[queue.IndexOf("private void SaveHost_Closing(", StringComparison.Ordinal)..];

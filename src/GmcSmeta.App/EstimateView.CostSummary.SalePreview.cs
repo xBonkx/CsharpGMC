@@ -470,10 +470,10 @@ public partial class EstimateView
         public bool PreviewPriceMark => VisibleBurst?.PriceMark ?? PreviewUnitMark("m_uprice", AggregateLeafRates?.PriceMark ?? PriceMark);
         public bool PreviewWorkCostMark => VisibleBurst?.WorkCostMark ?? PreviewUnitMark("w_ucost", AggregateLeafRates?.WorkCostMark ?? WorkCostMark);
         public bool PreviewWorkSellMark => VisibleBurst?.WorkSellMark ?? PreviewUnitMark("w_usell", AggregateLeafRates?.WorkSellMark ?? WorkSellMark);
-        public string PreviewCostText => VisibleBurst?.CostUnitText ?? PreviewText("m_ucost", AggregateLeafRates?.CostUnitText ?? CostUnitText);
+        public string PreviewCostText => HistoryInputText(this,"purchase_price") ?? VisibleBurst?.CostUnitText ?? PreviewText("m_ucost", AggregateLeafRates?.CostUnitText ?? CostUnitText);
         public string PreviewWorkCostText => VisibleBurst?.WorkCostText ?? PreviewText("w_ucost", AggregateLeafRates?.WorkCostText ?? WorkCostText);
         public string PreviewWorkSellText => VisibleBurst?.WorkSellText ?? PreviewText("w_usell", AggregateLeafRates?.WorkSellText ?? WorkSellText);
-        public string PreviewSalePriceText => VisibleBurst?.PriceUnitText ?? PreviewText("m_uprice", AggregateLeafRates?.PriceUnitText ?? PriceUnitText);
+        public string PreviewSalePriceText => HistoryInputText(this,"price") ?? VisibleBurst?.PriceUnitText ?? PreviewText("m_uprice", AggregateLeafRates?.PriceUnitText ?? PriceUnitText);
 
         internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null, bool? marked = null,
             Lazy<SummaryRow?>? money = null)
