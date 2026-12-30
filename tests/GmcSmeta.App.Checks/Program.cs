@@ -109,6 +109,7 @@ internal static class Program
         if (args is ["--final-qa-directory-reorder-check", var directoryReorderManifest]) return RuntimeFinalQaDirectoryReorderChecks.Run(directoryReorderManifest);
         if (args is ["--final-qa-person-delete-check", var personDeleteManifest]) return RuntimeFinalQaPersonDeleteChecks.Run(personDeleteManifest);
         if (args is ["--final-qa-excel-preserved-check", var preservedExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(preservedExcelManifest);
+        if (args is ["--final-qa-excel-linked-bundle-check", var linkedBundleManifest]) return RuntimeExcelQuantityReviewChecks.RunLinkedBundle(linkedBundleManifest);
         if (args is ["--final-qa-excel-peer-delete-check", var peerDeleteExcelManifest]) return RuntimeExcelQuantityReviewChecks.RunPreservedRows(peerDeleteExcelManifest,peerDelete:true);
         if (args is ["--final-qa-tag-note-check", var tagNoteManifest]) return RuntimeFinalQaTagNoteChecks.Run(tagNoteManifest);
         if (args is ["--final-qa-catalog-rename-check", var catalogRenameManifest]) return RuntimeFinalQaCatalogRenameChecks.Run(catalogRenameManifest);
