@@ -9,9 +9,9 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [Fact]
     public void PreflightReportsOptionalKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash", "fixture32_populated_kp_to_trash", "fixture32_populated_kp_procurement_to_trash", "fixture32_populated_kp_legacy_area_to_trash", "fixture32_shipment_remove_rows", "fixture32_person_active", "fixture32_empty_object_to_trash", "fixture32_empty_dop_to_trash", "fixture32_empty_dop_restore", "fixture32_shipment_add_rows", "fixture32_list_issue", "fixture32_procurement_next_receipt", "runtime_letter_draft_create" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true },
+        Assert.Equal(new[] { true, false, true, true, true, true, true, false, false, true, true, true, true, true, true, true },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
