@@ -10,6 +10,8 @@ HERE = Path(__file__).resolve().parent
 MCP = HERE.parents[1] / "dev-index" / "mcp"
 REGISTRY = HERE / "scenario_refs.json"
 MAX_BLOB = 3 * 1024 * 1024
+MAX_PINNED_BYTES = 8 * 1024 * 1024
+MAX_PINNED_FILES = 64
 MAX_BYTES = 32768
 MAX_REGISTRY = 64 * 1024
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
@@ -145,6 +147,13 @@ class Pinned:
         self.sha=self.git(self.root,"rev-parse","--verify","HEAD").strip()
         if not SHA.fullmatch(self.sha):
             raise ValueError("invalid repo SHA")
+        self._init_blob_cache()
+
+    def _init_blob_cache(self):
+        # Request-local only: pinned commits are immutable. Never cache dirty
+        # state, HEAD or failures; next invocation always reads its own tree.
+        self._blobs={}
+        self._blob_bytes=0
 
     @classmethod
     def from_route_repo(cls, root):
@@ -153,11 +162,15 @@ class Pinned:
         result.root=root.root
         result.sha=root.sha
         result.git=lambda _path,*args: root.git(*args).decode("utf-8","strict")
+        result._init_blob_cache()
         return result
 
     def blob(self, sha, path, source=False):
         if not SHA.fullmatch(sha) or not safe_path(path,source):
             return None
+        key=(sha,path)
+        if key in self._blobs:
+            return self._blobs[key]
         try:
             row=self.git(self.root,"ls-tree","-z",sha,"--",path).rstrip("\0")
             if "\0" in row or not row:
@@ -169,7 +182,17 @@ class Pinned:
             size=int(self.git(self.root,"cat-file","-s",oid).strip())
             if not 0<=size<=MAX_BLOB:
                 return None
-            return self.git(self.root,"cat-file","blob",oid).splitlines()
+            raw=self.git(self.root,"cat-file","blob",oid)
+            if len(raw.encode("utf-8"))!=size:
+                return None
+            lines=tuple(raw.splitlines())
+            # Count raw bytes plus conservative per-line overhead. Once the
+            # cache is full the exact uncached read path remains available.
+            cost=size+64*len(lines)
+            if len(self._blobs)<MAX_PINNED_FILES and self._blob_bytes+cost<=MAX_PINNED_BYTES:
+                self._blobs[key]=lines
+                self._blob_bytes+=cost
+            return lines
         except (ValueError,OSError,UnicodeError):
             return None
 
