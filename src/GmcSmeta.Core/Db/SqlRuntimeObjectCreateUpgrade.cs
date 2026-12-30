@@ -294,6 +294,15 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 SqlServerLetters.ReviewedDraftCreatePrerequisites(c,t),
             SqlServerLetters.PrepareDraftCreateLegalRange);
 
+    // Explicit, independent extension for a clean, empty destination. No
+    // implicit preparation or office/default activation: retain every native
+    // membership and archive/history prerequisite of the existing typed writer.
+    internal static bool EnableOwnedLegalTransfer(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind,
+            (c,t) => SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind) &&
+                HasExactGeneratedIdentitySlot(c,t) && SqlServerWorkspace.ReviewedOwnedLegalTransferShape(c,t));
+
     private static bool HasExactGeneratedIdentitySlot(SqlConnection conn, SqlTransaction tx)
     {
         using var slot = new SqlCommand("SELECT CASE WHEN (" +

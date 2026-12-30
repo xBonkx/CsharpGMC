@@ -227,6 +227,92 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(kind, missing.Parameters["@generatedFenceKind"].Value);
     }
 
+    [Theory]
+    [InlineData(true,0,true,true,true,"MISSING","ADAPTER_ROW_MISSING")]
+    [InlineData(true,2,true,true,true,"INCOMPATIBLE","ADAPTER_DISABLED")]
+    [InlineData(true,-1,true,true,true,"INCOMPATIBLE","ADAPTER_METADATA_INVALID")]
+    [InlineData(true,1,false,true,true,"INCOMPATIBLE","TYPED_ADAPTER_NOT_REGISTERED")]
+    [InlineData(true,1,true,false,true,"INCOMPATIBLE","GENERATED_ID_SLOT_NOT_VERIFIED")]
+    [InlineData(true,1,true,true,false,"INCOMPATIBLE","LEGAL_TRANSFER_NATIVE_MEMBERSHIP_OR_HISTORY_RANGES_NOT_VERIFIED")]
+    [InlineData(false,1,true,true,true,"INCOMPATIBLE","DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED")]
+    [InlineData(true,1,true,true,true,"READY","METADATA_ONLY")]
+    public void LegalTransferRequiresItsOwnExplicitAdapterSlotAndNativeMembership(
+        bool installation, int state, bool registered, bool generated, bool shape, string status, string reason)
+    {
+        var capability=SqlRuntimeOptionalAdapterStatus.OwnedLegalTransferCapability;
+        Assert.Equal(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind,capability.Kind);
+        Assert.True(capability.RequiresGeneratedIdentity);
+        Assert.DoesNotContain(capability,SqlRuntimeOptionalAdapterStatus.Kinds);
+        Assert.Equal(18,SqlRuntimeOptionalAdapterStatus.Kinds.Count);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind));
+        Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(capability.Kind));
+        var entry=SqlRuntimeOptionalAdapterStatus.Classify(capability,installation,state,registered,generated,
+            ownedLegalTransferShape:shape);
+        Assert.Equal(status,entry.Status);
+        Assert.Equal(reason,entry.Reason);
+    }
+
+    [Fact]
+    public void SeparateTransferStatusUsesOnlyExactReviewedGeneratedCapability()
+    {
+        var capability=SqlRuntimeOptionalAdapterStatus.OwnedLegalTransferCapability;
+        using var probe=new SqlCommand();
+        SqlRuntimeOptionalAdapterStatus.BindAdapterProbe(probe,capability);
+        Assert.Equal(capability.Kind,probe.Parameters["@kind"].Value);
+        Assert.Contains("DATALENGTH(kind)=DATALENGTH(@kind)",probe.CommandText);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)",probe.CommandText);
+        Assert.Contains("protocol_version=2 AND enabled=1",probe.CommandText);
+        using var invalid=new SqlCommand();
+        Assert.Throws<ArgumentException>(()=>SqlRuntimeOptionalAdapterStatus.BindAdapterProbe(invalid,
+            capability with { RequiresGeneratedIdentity=false }));
+        Assert.Throws<ArgumentException>(()=>SqlRuntimeOptionalAdapterStatus.BindAdapterProbe(invalid,
+            capability with { Kind=capability.Kind.ToUpperInvariant() }));
+        Assert.Empty(invalid.Parameters);
+    }
+
+    [Fact]
+    public void LegalTransferActivationIsExplicitAndIndependentOfOfficeCutoverAndDefaultInstaller()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var tools=Path.Combine(app,"..","..","tools","runtime-setup","GmcSmeta.RuntimeSetup");
+        var upgrade=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));
+        var activation=upgrade.Split("internal static bool EnableOwnedLegalTransfer(")[1]
+            .Split("private static bool HasExactGeneratedIdentitySlot(")[0];
+        Assert.Contains("EnableKind(conn, tx, target, deployment, epoch, SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind",activation);
+        Assert.Contains("SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind",activation);
+        Assert.Contains("HasExactGeneratedIdentitySlot(c,t)",activation);
+        Assert.Contains("SqlServerWorkspace.ReviewedOwnedLegalTransferShape(c,t)",activation);
+        Assert.DoesNotContain("prepareMissing",activation);
+        Assert.DoesNotContain("CREATE INDEX",activation);
+        Assert.DoesNotContain("EnableOwnedLegalTransfer",File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs")));
+        Assert.DoesNotContain("EnableOwnedLegalTransfer",File.ReadAllText(Path.Combine(tools,"RuntimeOfficeProtocolApply.cs")));
+        var status=File.ReadAllText(Path.Combine(db,"SqlRuntimeOptionalAdapterStatus.cs"));
+        Assert.Contains("Read(target, deployment, epoch, [OwnedLegalTransferCapability])",status);
+        Assert.Contains("bool standaloneTransfer = capabilities.Count == 1 && capabilities[0] == OwnedLegalTransferCapability",status);
+        Assert.Contains("(state is 0 or 1) && registered && generated && capability == OwnedLegalTransferCapability",status);
+        Assert.Contains("ownedLegalTransferShape = SqlServerWorkspace.ReviewedOwnedLegalTransferShape(conn,tx)",status);
+        var setup=File.ReadAllText(Path.Combine(tools,"Program.cs"));
+        Assert.Contains("or \"--enable-owned-legal-transfer\"",setup);
+        Assert.Contains("var ownedLegalTransferStatus=args is [\"--owned-legal-transfer-status\", _, _, _]",setup);
+        Assert.Contains("SqlRuntimeOptionalAdapterStatus.ReadOwnedLegalTransfer(target, optionalBinding.Deployment!, optionalBinding.Epoch)",setup);
+        Assert.Contains("\"--enable-owned-legal-transfer\" => SqlRuntimeObjectCreateUpgrade.EnableOwnedLegalTransfer(conn,tx,target,args[2],upgradeEpoch)",setup);
+        Assert.Contains("Inspect --owned-legal-transfer-status; do not retry an uncertain activation.",setup);
+        var metadata=setup.Split("if (ownedLegalTransferStatus)")[1]
+            .Split("if (optionalStatus || supplierDirectoryStatus)")[0];
+        Assert.Contains("RuntimeStartupVerified = false",metadata);
+        Assert.Contains("OwnerGraphVerified = false",metadata);
+        Assert.Contains("proof.GeneratedIdentitySlotVerified",metadata);
+        Assert.Contains("proof.NativeMembershipAndRangesVerified",metadata);
+        Assert.DoesNotContain("Backup(",metadata);
+        Assert.DoesNotContain("EnableOwnedLegalTransfer",metadata);
+        var edit=setup.Split("if (upgrade)")[1];
+        var backup=edit.IndexOf("var backupPath = Backup(",StringComparison.Ordinal);
+        var enable=edit.IndexOf("EnableOwnedLegalTransfer(conn,tx,target,args[2],upgradeEpoch)",StringComparison.Ordinal);
+        var commit=edit.IndexOf("try { tx.Commit(); }",StringComparison.Ordinal);
+        Assert.True(backup>=0 && backup<enable && enable<commit);
+    }
+
     [Fact]
     public void EmptyDopTrashAndRestoreAreAnOptionalPairWithProtectedReceipts()
     {
