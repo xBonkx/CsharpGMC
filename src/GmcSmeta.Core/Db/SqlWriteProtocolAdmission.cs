@@ -383,7 +383,6 @@ internal static class SqlWriteProtocolAdmission
             var shipmentAddRows = BindExtension("@manifestShipmentAddRowsKind",SqlServerShipments.OwnedShipmentAddRows.FixtureKind);
             var listIssue = BindExtension("@manifestListIssueKind", SqlAccessListIssueCommand.FixtureKind);
             var nextReceipt=BindExtension("@manifestNextReceiptKind",SqlServerProcurement.OwnedFirstReceipt.NextFixtureKind);
-            var thirdReceipt=BindExtension("@manifestThirdReceiptKind",SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind);
             var supplierDirectoryCreate=BindExtension("@manifestSupplierDirectoryCreateKind",SqlSupplierDirectoryCreateCommand.FixtureKind);
             var personCreate=BindExtension("@manifestPersonCreateKind",SqlPersonCreateCommand.FixtureKind);
             var carCreate=BindExtension("@manifestCarCreateKind",SqlCarCreateCommand.FixtureKind);
@@ -393,6 +392,7 @@ internal static class SqlWriteProtocolAdmission
             var letterCreate=allowLetterDraft?BindExtension("@manifestLetterDraftCreateKind",SqlServerLetters.DraftCreateCommand.FixtureKind):null;
             var letterAppend=allowLetterDraft?BindExtension("@manifestLetterFileAppendKind",SqlServerLetters.DraftCommand.FileAppendFixtureKind):null;
             var personDelete=BindExtension("@manifestPersonDeleteKind",SqlPersonDeleteCommand.FixtureKind);
+            var thirdReceipt=BindExtension("@manifestThirdReceiptKind",SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind);
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
@@ -429,7 +429,6 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + personActive + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + listIssue + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " THEN 1 ELSE 0 END"+
-                " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " AND " + thirdReceipt + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + supplierDirectoryCreate + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + personCreate + " THEN 1 ELSE 0 END"+
                 " + CASE WHEN " + carCreate + " THEN 1 ELSE 0 END"+
@@ -438,7 +437,8 @@ internal static class SqlWriteProtocolAdmission
                 (letterDraft is null?"":" + CASE WHEN "+letterDraft+" THEN 1 ELSE 0 END")+
                 (letterCreate is null?"":" + CASE WHEN "+letterDraft+" AND "+letterCreate+" THEN 1 ELSE 0 END")+
                 (letterAppend is null?"":" + CASE WHEN "+letterDraft+" AND "+letterAppend+" THEN 1 ELSE 0 END")+
-                " + CASE WHEN " + personDelete + " THEN 1 ELSE 0 END)";
+                " + CASE WHEN " + personDelete + " THEN 1 ELSE 0 END"+
+                " + CASE WHEN " + firstReceipt + " AND " + nextReceipt + " AND " + thirdReceipt + " THEN 1 ELSE 0 END)";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
                 " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
         }
