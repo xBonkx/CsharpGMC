@@ -358,7 +358,7 @@ public partial class ShipmentsPane : UserControl
         UpdateShipmentSteps(current, scopedBindCurrent);
         if (!CurrentBind()) return;
         FooterText.Text = _scopedNonce is not null ? (ScopedCanAddDraftRows(current,snapshot.Object)
-            ? "S-01: выберите отсутствующие строки для добавления или строки черновика для удаления."
+            ? "S-01: выберите строки для добавления или удаления. Без выделения складская кнопка добавляет позиции текущего фильтра."
             : ScopedCanRemoveDraftRows(current, snapshot.Object)
             ? "S-01: из черновика можно убирать выбранные строки."
             : "S-01: доступны создание, удаление и изменение реквизитов ведомости.") :
@@ -791,7 +791,11 @@ public partial class ShipmentsPane : UserControl
         if (_scopedNonce is not null) { await AddScopedDraftRowsAsync(); return; }
         await AddVisibleRows(false);
     }
-    private async void StockRows_Click(object sender, RoutedEventArgs e) => await AddVisibleRows(true);
+    private async void StockRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedNonce is not null) { await AddScopedDraftRowsAsync(onlyStock:true); return; }
+        await AddVisibleRows(true);
+    }
 
     private SqlServerShipments.RowWriteScope CaptureShipmentRowScope(
         SqlServerShipments.ShipmentInfo current, IEnumerable<ShipmentPreviewRow> rows) =>
@@ -843,7 +847,7 @@ public partial class ShipmentsPane : UserControl
                 ?? Enumerable.Empty<ShipmentPreviewRow>();
         var candidates = source.Where(r => r.CanChange && !r.InShipment).ToArray();
         var entries = candidates.Select(r => (PositionId: r.PositionId,
-                Qty: onlyStock ? Math.Min(r.Stock, r.Remaining) : r.Suggested))
+                Qty: onlyStock ? ShipmentQuantityPolicy.FromAvailableStock(r.Stock, r.Remaining) : r.Suggested))
             .Where(r => r.Qty > 0.000001m).ToList();
         if (entries.Count == 0)
         {
@@ -958,7 +962,7 @@ public partial class ShipmentsPane : UserControl
     private bool CurrentShipmentFilterEntries(bool onlyStock, IReadOnlyList<(long PositionId, decimal Qty)> expected) =>
         LinesGrid.ItemsSource is ListCollectionView view &&
         view.OfType<ShipmentPreviewRow>().Where(row => RowVisible(row) && row.CanChange && !row.InShipment)
-            .Select(row => (row.PositionId, Qty: onlyStock ? Math.Min(row.Stock, row.Remaining) : row.Suggested))
+            .Select(row => (row.PositionId, Qty: onlyStock ? ShipmentQuantityPolicy.FromAvailableStock(row.Stock, row.Remaining) : row.Suggested))
             .Where(row => row.Qty > 0.000001m).SequenceEqual(expected);
 
     private Task WriteQuantityAsync(Func<SqlServerDatabase.SaveResult> write, string success,

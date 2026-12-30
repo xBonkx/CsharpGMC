@@ -35,11 +35,15 @@ public static class ShipmentQuantityPolicy
         decimal alreadyInFixedShipment) =>
         Remaining(byEstimate, issued) + Math.Max(0m, alreadyInFixedShipment);
 
+    // Stock-only marking never substitutes an unreceived estimate remainder.
+    public static decimal FromAvailableStock(decimal onStock, decimal remaining) =>
+        Math.Min(onStock, remaining);
+
     public static decimal SuggestedFromStock(decimal byEstimate, decimal issued,
         decimal received)
     {
         var remaining = Remaining(byEstimate, issued);
         var onStock = Math.Max(0m, received - issued);
-        return onStock > 0m ? Math.Min(onStock, remaining) : remaining;
+        return onStock > 0m ? FromAvailableStock(onStock, remaining) : remaining;
     }
 }

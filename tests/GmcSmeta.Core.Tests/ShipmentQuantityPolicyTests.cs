@@ -35,6 +35,21 @@ public sealed class ShipmentQuantityPolicyTests
         Assert.Equal(0m, value);
     }
 
+    [Theory]
+    [InlineData(12,2,7,5,5)]
+    [InlineData(12,2,20,10,10)]
+    [InlineData(12,2,2,0,10)]
+    [InlineData(12,3,1,0,9)]
+    [InlineData(2,2,7,0,0)]
+    public void StockOnlyNeverFallsBackToEstimate(decimal estimate,decimal issued,decimal received,
+        decimal expectedStock,decimal expectedOrdinary)
+    {
+        var stock=Math.Max(0m,received-issued);
+        var remaining=ShipmentQuantityPolicy.Remaining(estimate,issued);
+        Assert.Equal(expectedStock,ShipmentQuantityPolicy.FromAvailableStock(stock,remaining));
+        Assert.Equal(expectedOrdinary,ShipmentQuantityPolicy.SuggestedFromStock(estimate,issued,received));
+    }
+
     [Fact]
     public void RemainingConfirmation_UsesTheSameToleranceAsSql()
     {

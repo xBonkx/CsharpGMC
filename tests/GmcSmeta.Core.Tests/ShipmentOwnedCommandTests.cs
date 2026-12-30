@@ -359,8 +359,15 @@ public sealed class ShipmentOwnedCommandTests
         Assert.Contains("ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent)", scoped);
         Assert.Contains("VerifyScopedShipmentReadback(scopedPending, snapshot)", loading);
         Assert.Contains("AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = false;", scoped);
-        Assert.Contains("AddRowsButton.IsEnabled=CanStartScopedWrite && ReadAdmissionCurrent",scoped);
-        Assert.Contains("TryCaptureScopedDraftAddition(current,obj,out _)",scoped);
+        Assert.Contains("!CanStartScopedWrite || !ReadAdmissionCurrent",scoped);
+        Assert.Contains("StockRowsButton.IsEnabled=AddRowsButton.IsEnabled && selected.All(MatchesStockQuantity)",scoped);
+        Assert.Contains("if (_scopedNonce is not null) { await AddScopedDraftRowsAsync(onlyStock:true); return; }",pane);
+        Assert.Contains("if(!onlyStock || HasShipmentGridEdit()",scoped);
+        Assert.Contains("view.OfType<ShipmentPreviewRow>().Where(row=>RowVisible(row) && !row.InShipment",scoped);
+        Assert.Contains("Take(maximum+1)",scoped);
+        Assert.Contains("if(fromFilter && !Ask(",scoped);
+        Assert.Contains("visible.SequenceEqual(selected)",scoped);
+        Assert.Contains("TryCaptureScopedDraftAddition(current,obj,out var selected)",scoped);
         Assert.Contains("obj.DraftAdditionRangesReady",scoped);
         Assert.Contains("LinesGrid.SelectedCells.Count==0",scoped);
         Assert.Contains("!row.InShipment && row.WriteEvidence is { Line:null }",scoped);
