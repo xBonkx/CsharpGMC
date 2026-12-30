@@ -1,0 +1,217 @@
+"""Local read-only semantic queries: MCP over newline-delimited UTF-8 stdio, or one-shot CLI."""
+import argparse
+import concurrent.futures
+import json
+import sys
+import threading
+
+# Do not create pycache in a developer's checkout during normal usage.
+sys.dont_write_bytecode = True
+from index_store import IndexStore, MAX_LIMIT, MAX_RESULT_BYTES, compact
+import route_bridge
+
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
+DESCRIPTIONS = {
+    "status": "Verify source bytes against the index; report SHA, totals and semantic limitations.",
+    "search_symbols": "Find source symbols by name (case-insensitive); exact names rank first. Returns stable IDs.",
+    "definition": "Get exact source declarations by symbol ID or exact unambiguous name.",
+    "references": "Semantic source references only, including source coordinates; use exact symbol ID for overloads.",
+    "callers": "Incoming resolved call sites of an exact source symbol, not inferred usages.",
+    "callees": "Outgoing resolved call sites of an exact source symbol.",
+    "implementations": "Find direct exact implementations, overrides and derived source types/members of an interface or base symbol.",
+    "impact": "Summarize directly dependent source files and projects via exact incoming references, calls and declared relations. Partial; not full test selection.",
+    "xaml_routes": "Find current tracked XAML bindings and their source routes with explicit evidence.",
+    "task_context": "Get limited repository evidence for a development task; not a dump of source files.",
+}
+LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
+QUERY = {"type": "string", "minLength": 1, "maxLength": 256}
+SYMBOL = {"type": "string", "minLength": 1, "maxLength": 8192}
+
+
+def tool_spec(name):
+    if name == "status":
+        props, req = {}, []
+    elif name in ("search_symbols", "xaml_routes", "task_context"):
+        props, req = {"query": QUERY, "limit": LIMIT}, ["query"]
+        if name == "xaml_routes":
+            props["depth"] = {"type": "integer", "minimum": 1, "maximum": 3, "default": 3}
+    else:
+        props, req = {"symbol": SYMBOL, "limit": LIMIT}, ["symbol"]
+    return {"name": name, "description": DESCRIPTIONS[name],
+            "inputSchema": {"type": "object", "properties": props, "required": req, "additionalProperties": False}}
+
+
+def tools():
+    return [tool_spec(n) for n in DESCRIPTIONS if n not in ("xaml_routes", "task_context") or route_bridge.available()]
+
+
+def execute(store, name, args, check=lambda: None):
+    if not isinstance(name, str) or name not in {x["name"] for x in tools()}:
+        raise RpcError(-32602, "Unknown tool")
+    schema = tool_spec(name)["inputSchema"]
+    if not isinstance(args, dict) or set(args) - schema["properties"].keys() or set(schema["required"]) - args.keys():
+        raise ValueError("Invalid tool arguments; inspect tools/list for the exact schema.")
+    for key, value in args.items():
+        field = schema["properties"][key]
+        if field["type"] == "string" and (type(value) is not str or not value.strip() or len(value) > field["maxLength"]):
+            raise ValueError("Invalid string argument: " + key)
+        if field["type"] == "integer" and (type(value) is not int or not field["minimum"] <= value <= field["maximum"]):
+            raise ValueError("Integer argument outside the supported range: " + key)
+    result = store.query(name, args, check)
+    if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:
+        # Preserve evidence rather than silently cutting nested JSON mid-row.
+        raise ValueError("Result exceeds the local context budget; narrow the query or lower the limit.")
+    return result
+
+
+class RpcError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Cancelled(Exception):
+    pass
+
+
+def serve(store):
+    state = "new"
+    pending = {}
+    lock = threading.RLock()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="index-reader")
+
+    def send(rid, **payload):
+        with lock:
+            sys.stdout.buffer.write((compact({"jsonrpc": "2.0", "id": rid, **payload}) + "\n").encode("utf-8"))
+            sys.stdout.buffer.flush()
+
+    def work(rid, params, event):
+        def check():
+            if event.is_set():
+                raise Cancelled()
+        try:
+            check()
+            try:
+                result = execute(store, params.get("name"), params.get("arguments", {}), check)
+                reply = {"result": {"content": [{"type": "text", "text": compact(result)}]}}
+            except ValueError as exc:
+                reply = {"result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]}}
+            except RpcError as exc:
+                reply = {"error": {"code": exc.code, "message": str(exc)}}
+            except (OSError, KeyError, TypeError) as exc:
+                reply = {"result": {"isError": True, "content": [{"type": "text", "text":
+                         "Local index/route data cannot be read with this schema (" + type(exc).__name__ + ")."}]}}
+            with lock:
+                if not event.is_set():
+                    send(rid, **reply)
+        except (Cancelled, BrokenPipeError):
+            pass
+        except Exception as exc:
+            with lock:
+                if not event.is_set():
+                    send(rid, error={"code": -32603, "message": "Local query failed: " + type(exc).__name__})
+        finally:
+            with lock:
+                pending.pop(rid, None)
+
+    try:
+        # Use a fixed read budget even for malformed clients with missing newlines.
+        while True:
+            raw = sys.stdin.buffer.readline(65537)
+            if not raw:
+                break
+            if len(raw) > 65536:
+                while raw and not raw.endswith(b"\n"):
+                    raw = sys.stdin.buffer.readline(65537)
+                send(None, error={"code": -32700, "message": "Message exceeds 64 KiB"})
+                continue
+            rid = None
+            try:
+                try:
+                    msg = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    raise RpcError(-32700, "Invalid JSON")
+                if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+                    raise RpcError(-32600, "Invalid JSON-RPC request")
+                method, params = msg["method"], msg.get("params", {})
+                if "id" not in msg:
+                    if method == "notifications/initialized" and state == "negotiated":
+                        state = "ready"
+                    if method == "notifications/cancelled" and isinstance(params, dict):
+                        target = params.get("requestId")
+                        if type(target) in (str, int):
+                            with lock:
+                                if target in pending:
+                                    pending[target].set()
+                    continue
+                if type(msg["id"]) not in (str, int):
+                    raise RpcError(-32600, "Invalid request ID")
+                rid = msg["id"]
+                if not isinstance(params, dict):
+                    raise RpcError(-32602, "Expected named parameters")
+                with lock:
+                    if rid in pending:
+                        raise RpcError(-32600, "Duplicate in-flight request ID")
+                if method == "ping":
+                    send(rid, result={})
+                elif method == "initialize":
+                    if state != "new":
+                        raise RpcError(-32600, "Connection already initialized")
+                    version = params.get("protocolVersion")
+                    if not isinstance(version, str) or not isinstance(params.get("capabilities"), dict) or not isinstance(params.get("clientInfo"), dict):
+                        raise RpcError(-32602, "Invalid initialize parameters")
+                    send(rid, result={"protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
+                         "capabilities": {"tools": {"listChanged": False}},
+                         "serverInfo": {"name": "gmc-dev-index", "version": "1.0"}})
+                    state = "negotiated"
+                elif state != "ready":
+                    raise RpcError(-32600, "Initialize this connection before querying")
+                elif method == "tools/list":
+                    if params.get("cursor"):
+                        raise RpcError(-32602, "No such tools page")
+                    send(rid, result={"tools": tools()})
+                elif method == "tools/call":
+                    with lock:
+                        if len(pending) >= 16:
+                            raise RpcError(-32000, "Local query queue full")
+                        event = pending[rid] = threading.Event()
+                        pool.submit(work, rid, params, event)
+                else:
+                    raise RpcError(-32601, "Method not found")
+            except RpcError as exc:
+                send(rid, error={"code": exc.code, "message": str(exc)})
+    except (KeyboardInterrupt, BrokenPipeError):
+        with lock:
+            for event in pending.values():
+                event.set()
+    finally:
+        pool.shutdown(wait=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, help="exact local Git checkout root")
+    parser.add_argument("--index", required=True, help="local engine-generated JSON file, outside repository")
+    sub = parser.add_subparsers(dest="mode")
+    sub.add_parser("stdio")
+    cli = sub.add_parser("query")
+    cli.add_argument("tool", choices=list(DESCRIPTIONS))
+    cli.add_argument("arguments", nargs="?", default="{}", help="JSON object")
+    opt = parser.parse_args(argv)
+    try:
+        store = IndexStore(opt.repo, opt.index)
+        if opt.mode in (None, "stdio"):
+            serve(store)
+        else:
+            result = execute(store, opt.tool, json.loads(opt.arguments))
+            sys.stdout.buffer.write((compact(result) + "\n").encode("utf-8"))
+    except (ValueError, OSError, RpcError) as exc:
+        # Normal stdio traffic stays protocol-only; CLI consumers receive machine-readable errors.
+        out = sys.stdout if opt.mode == "query" else sys.stderr
+        out.buffer.write((compact({"error": str(exc)}) + "\n").encode("utf-8"))
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

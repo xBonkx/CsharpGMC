@@ -1,0 +1,131 @@
+"""Independent small Git fixture; no product builds, user data or external packages."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from routes import MAX_JSON, Graph, fit, task_context, xaml_routes
+
+
+class RoutesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.repo = r = Path(cls.tmp.name)
+        app = r / "src/GmcSmeta.App"
+        app.mkdir(parents=True)
+        (r/"docs").mkdir()
+        (r/"docs/S1_START.md").write_text("### R33 · Return\nR331 unrelated\n- R33: DoReturn, Возврат с объекта\n", encoding="utf-8")
+        (r/"docs/irrelevant.md").write_text("R33 must never be shown", encoding="utf-8")
+        (app/"Window.xaml").write_text(
+            '<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"\n'
+            ' xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Example.View">\n'
+            '<StackPanel><Button x:Name="ReturnButton" Content="Возврат с объекта" Click="DoReturn"/>\n'
+            '<Button Content="Dynamic" Command="{Binding ReturnCommand}"/>\n'
+            '<Button Content="Ambiguous" Click="Handle"/><Button Content="Missing" Click="NotFound"/></StackPanel>\n'
+            '</Window>', encoding="utf-8")
+        (app/"Window.cs").write_text('var label = "Назначить поставщика";\n', encoding="utf-8")
+        (app/"DTD.xaml").write_text('<!DOCTYPE foo [<!ENTITY evil "outside">]><Button Content="&evil;"/>')
+        def git(*args):
+            return subprocess.check_output(["git","-C", str(r), *args], stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-q")
+        git("add", "--","src","docs")
+        git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false",
+            "commit","-qm","fixture")
+        cls.sha = git("rev-parse","HEAD")
+        # Worktree changes and untracked files cannot become evidence from the pinned Git tree.
+        (app/"Window.xaml").write_text("wrong checkout data")
+        (app/"untracked.xaml").write_text("<Button Content='Возврат с объекта'/>")
+        file = "src/GmcSmeta.App/Window.cs"
+        def d(sid,name,container="Example.View",assembly="GMC-Smeta-Next"):
+            return dict(id=sid,name=name,kind="Method",container=container,assembly=assembly,
+                        file=file if assembly=="GMC-Smeta-Next" else "src/GmcSmeta.Core/Store.cs",line=1)
+        def e(caller,callee,n):
+            return dict(callerId=caller,calleeId=callee,file=file,line=n,kind="invocation")
+        cls.index = dict(repoSha=cls.sha, diagnostics={"projects":[{"assembly":"GmcSmeta.Core","tfm":"net10.0"},
+                         {"assembly":"GMC-Smeta-Next","tfm":"net10.0-windows"}]},
+                         definitions=[d("root","DoReturn"),d("wrong","DoReturn","Example.View","GmcSmeta.Core"),d("h1","Handle"),d("h2","Handle"),
+                         d("x","Handle","Other.View"),d("hop","Apply"),d("persist","Save","GmcSmeta.Core.SqlStore","GmcSmeta.Core"),
+                         d("last","End"),d("indirect","Outside")],
+                         calls=[e("root","hop",1),e("hop","persist",2),e("persist","last",3),e("last","indirect",4)],
+                         references=[], files=[])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_exact_xaml_semantic_edges(self):
+        r=xaml_routes(self.repo,self.index,"Возврат с объекта",depth=999)
+        self.assertEqual(len(r["sites"]),1)
+        self.assertEqual(r["sites"][0]["line"],3)
+        self.assertEqual(r["sites"][0]["bindings"][0]["symbolId"],"root")
+        self.assertEqual([e["calleeId"] for e in r["calls"]],["hop","persist","last"])
+        self.assertTrue(all(e["evidence"]=="semantic" for e in r["calls"]))
+        self.assertIn("SQL",r["calls"][1]["targetClass"])
+        self.assertTrue(any("DTD.xaml" in note for note in r["notes"]))
+
+    def test_assembly_identity_not_xaml_namespace(self):
+        r=xaml_routes(self.repo,self.index,"ReturnButton")
+        match=r["sites"][0]["bindings"][0]
+        self.assertEqual(match["symbolId"],"root")  # GMC-Smeta-Next, not Example or GmcSmeta.App
+        # A conflicting second WPF assembly declaration leaves the route unresolved, never arbitrary.
+        wrong=dict(self.index["definitions"][0], id="wrongApp", assembly="WrongApp")
+        conflicted=dict(self.index, definitions=self.index["definitions"]+[wrong],
+                        diagnostics={"projects":self.index["diagnostics"]["projects"]+[{"assembly":"WrongApp","tfm":"net10.0-windows"}]})
+        rr=xaml_routes(self.repo,conflicted,"ReturnButton")
+        self.assertEqual(rr["sites"][0]["bindings"][0]["status"],"unresolved")
+        self.assertIn("not uniquely identified",rr["sites"][0]["bindings"][0]["reason"])
+
+    def test_unresolved(self):
+        for query,reason in [("Dynamic","markup"),("Ambiguous","ambiguous"),("Missing","no matching")]:
+            with self.subTest(query=query):
+                r=xaml_routes(self.repo,self.index,query)
+                b=r["sites"][0]["bindings"][0]
+                self.assertEqual(b["status"],"unresolved")
+                self.assertIn(reason,b["reason"])
+                self.assertFalse(r["calls"])
+
+    def test_literal_not_verified_binding(self):
+        r=xaml_routes(self.repo,self.index,"Назначить поставщика")
+        self.assertEqual(r["sites"][0]["evidence"],"source text")
+        self.assertEqual(r["sites"][0]["status"],"not a verified UI binding")
+        self.assertEqual(r["sites"][0]["candidates"],["root"])
+
+    def test_todo_and_limits(self):
+        r=task_context(self.repo,self.index,"R33",limit=1)
+        self.assertEqual([e["text"] for e in r["todo"]],["### R33 · Return"])
+        self.assertTrue(r["truncated"])
+        rr=task_context(self.repo,self.index,"R33",limit=30)
+        self.assertEqual(len(rr["todo"]),2)
+        self.assertTrue(all(e["file"]=="docs/S1_START.md" for e in rr["todo"]))
+        self.assertIn("root",[s["id"] for s in rr["symbols"]])
+        self.assertIn("heuristic",rr["sites"][0]["candidateEvidence"])
+        self.assertEqual(rr["sites"][0]["fromTodo"]["line"],3)
+        self.assertLessEqual(len(json.dumps(rr,ensure_ascii=False,separators=(",",":")).encode()),MAX_JSON)
+
+    def test_sql_path_is_not_squeezed_out_by_noisy_first_level(self):
+        actual = self.index["calls"]
+        distractors = [dict(id="busy"+str(i), name="Helper"+str(i), kind="Method", assembly="GMC-Smeta-Next",
+                            container="Example.View", file="src/GmcSmeta.App/Window.cs", line=i+10) for i in range(50)]
+        busy_edges = [dict(actual[0],calleeId=d["id"],line=i+10) for i,d in enumerate(distractors)]
+        graph = Graph(dict(self.index,definitions=self.index["definitions"]+distractors,calls=busy_edges+actual))
+        out, clipped = graph.path({"root"},3,2)
+        self.assertTrue(clipped)
+        self.assertEqual([(e["callerId"],e["calleeId"]) for e in out],[("root","hop"),("hop","persist")])
+
+    def test_byte_budget_drops_complete_records(self):
+        r=fit({"query":"R33","symbols":[{"id":"Я"*20000} for _ in range(2)]},("symbols",))
+        self.assertTrue(r["truncated"])
+        self.assertEqual(r["symbols"],[])
+
+    def test_reject_stale_base_and_bad_query(self):
+        with self.assertRaises(ValueError):
+            xaml_routes(self.repo,dict(self.index,repoSha="0"*40),"R33")
+        for q in ["", "hi\0there", "x"*161]:
+            with self.subTest(q=q), self.assertRaises(ValueError):
+                xaml_routes(self.repo,self.index,q)
+
+
+if __name__=="__main__":
+    unittest.main()
