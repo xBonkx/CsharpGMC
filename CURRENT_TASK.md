@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 30.12 - [Held stale refusal A2068](docs/S1_COMPLETED.md#s01-accept-a2068), [люди и машины A2069](docs/S1_COMPLETED.md#s01-accept-a2069), [письмо в ДС A2070](docs/S1_COMPLETED.md#s01-accept-a2070) actual WPF/SQL PASS. R42.20 strict generated receipt + explicit status code-ready, two native history ranges missing; no unsafe activation. 361/361 targeted; common build 0 ошибок.
+
 - 30.12 - [Поставщик A2065](docs/S1_COMPLETED.md#s01-accept-a2065) actual PASS; [доступность A2066](docs/S1_COMPLETED.md#s01-accept-a2066) 15/15 READY + isolated client role PASS, production CLI/real Windows guest отдельно; [старый V1 отказ A2067](docs/S1_COMPLETED.md#s01-accept-a2067) actual PASS, held stale B Yes открыт. 155/155 targeted.
 
 - 30.12 - Функции: [складской отбор выдачи A2062](docs/S1_COMPLETED.md#s01-accept-a2062), [повторный приход A2063](docs/S1_COMPLETED.md#s01-accept-a2063), [новый черновик письма A2064](docs/S1_COMPLETED.md#s01-accept-a2064) — actual WPF/SQL PASS; old/stale, ДС и прочие варианты отдельно. Общая сборка 0 ошибок, 325/325 targeted, 5 проверок Shipment Design PASS.
