@@ -32,7 +32,7 @@ internal static class RuntimeGuidLetterCreateUiChecks
     private static string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
     private static object? M(object? o,string n)=>o?.GetType().GetField(n,Members)?.GetValue(o)??o?.GetType().GetProperty(n,Members)?.GetValue(o);
     private static string Hash(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(value)));
-    private static void Click(Button b){Need(b.IsEnabled&&b.IsVisible,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+    private static void Click(Button b){Need(b.IsEnabled&&b.IsVisible,"actual button unavailable");b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));}
     private static Button Button(Window w,string text)=>RuntimeArchivedAttachmentMenuChecks.Descendants<Button>(w).Single(b=>Equals(b.Content,text));
     private static T Named<T>(Window w,string name) where T:class=>w.FindName(name) as T??throw new InvalidOperationException("Missing control "+name);
     private static SqlServerLetters.DraftBasis? Basis(LetterEditorWindow editor)=>M(M(editor,"_scopedDraft"),"Basis") as SqlServerLetters.DraftBasis;
