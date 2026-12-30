@@ -347,14 +347,61 @@ public partial class EstimateView
         ResetMaterialsAggregate(restoreTiles:true);
     }
 
+    // The Materials singleton has its own source publication, component
+    // role and native sale/cost operands. A painted total is not authority.
+    private CostMaterialsPosition? DeferredMaterialsQuantityRoot(DeferredLinkedNavigation nav,MaterialsRow row,EditableEstimateRow parent)
+    {
+        CostMaterialsPosition? Refuse(string reason){StartupTrace.Mark("borrowed_materials_qty_refused_"+reason);return null;}
+        if(!DeferredMaterialsActiveCurrent(nav)||MaterialsGrid is not {IsReadOnly:false} grid||!GridSelectionScope.IsCurrentRow(grid,row)||
+            nav.Data is not {Locked:false} data||!ReferenceEquals(data,_materialsKpPublished)||_materialsKpCounts is not {ExactDeltaSafe:true}||
+            row is not {IsGroup:false,IsSub:false,IsWork:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
+                Source:{ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:null,Supplier.Length:0} source}||
+            source.Id!=row.PositionId||source.Id!=parent.Id||source.SystemId!=parent.Source.SystemId||
+            !_materialsById.TryGetValue(source.Id,out var confirmed)||!ReferenceEquals(confirmed,source)||
+            !ReferenceEquals(_materialsKpRowIndex?.Matches(_materialsBuilt)==true?_materialsKpRowIndex.Position(source.Id):
+                _materialsBuilt.FirstOrDefault(r=>r.PositionId==source.Id&&!r.IsSub&&!r.IsGroup&&!r.IsSystemHeader),row)||
+            _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,"qty"))==true||
+            nav.Paints.Any(p=>p.Batch.Before.ContainsKey(source.Id)||p.Batch.After.ContainsKey(source.Id)))return Refuse("materials_role_or_owner");
+        if(!TryDeferredLinkedQuantity(parent,out _,out var basis,out var identity,out var copy,nav,"materials")||basis is null||
+            identity is null||identity.HasChildren(source.Id)||nav.Cost is not {} cost||_scopedMaterialsCursor is not {IsPartial:false} cursor||
+            !FinancialBasisCurrent(cost,cursor)||!cursor.IsSameCompletedCheckpoint(basis.Cursor)||
+            !ReferenceEquals(cursor,_materialsFeedBasis)||_materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true||
+            cost.Original.Identity!=basis.Original.Identity||cost.Original.FixtureNonce!=basis.Original.FixtureNonce)return Refuse("parent_offer_or_cost_cursor");
+        if(basis.Original.Graph.CaptureDeferredPositionPair(source.Id,copy) is not {} rawPair||
+            !rawPair.All(p=>cost.Original.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value)))return Refuse("cost_pair_raw");
+        if(row.Name!=source.Name||row.Unit!=source.Unit||row.QtyRaw!=source.Qty.ToString("0.############################",Ru)||
+            row.Price!=source.Price||row.Plan!=source.Plan||row.UnitCost!=source.UnitCost||
+            row.PreviewQtyText!=row.QtyText||row.PendingSaleText!=row.PriceText||row.PendingCostText!=row.CostText||
+            source.Name!=parent.Source.Name||source.Unit!=parent.Source.Unit||source.Qty!=parent.Source.Qty||source.Price!=parent.Source.Price||
+            source.NativeReadValues is not {} nativeRead||parent.Source.NativeReadValues is not {} parentRead||
+            !rawPair.TryGetValue(new(SqlWriteEntity.Position,source.Id,"qty"),out var before)||
+            !rawPair.TryGetValue(new(SqlWriteEntity.Position,source.Id,"price"),out var price)||
+            !nativeRead.MatchesSaleBefore("qty",before)||!nativeRead.MatchesSaleBefore("price",price)||
+            !parentRead.MatchesSaleBefore("qty",before)||!parentRead.MatchesSaleBefore("price",price))return Refuse("native_sale_or_display");
+        // Materials has no displayed work-rate sidecar. Its effective cost
+        // depends only on the exact native plan and absent procurement fact.
+        if(!rawPair.TryGetValue(new(SqlWriteEntity.Position,source.Id,"purchase_price"),out var plan)||
+            source.NativeCostValues is not {SupplierKnown:true,SupplierId:null} costs||!costs.MatchesBefore("purchase_price",plan)||
+            !costs.MatchesBefore("cost_price",SqlWriteValue.From(null))||!Displayed(plan,source.Plan)||
+            source.UnitCost!=SqlServerCostSummary.EffectiveUnitCost(source.Fact,source.Plan))return Refuse("native_plan_or_fact");
+        static bool Displayed(SqlWriteValue raw,decimal? value)=>raw.Value switch
+        {null=>value is null,double x when double.IsFinite(x)&&Math.Abs(x)<(double)decimal.MaxValue=>Money.FromDouble(x)==value,_=>false};
+        StartupTrace.Mark("borrowed_materials_qty_offer_exact");
+        return source;
+    }
+
     private bool TryBeginDeferredMaterialsDraft(DataGridBeginningEditEventArgs e)
     {
         var field=ScopedMaterialsField(e.Column.Header?.ToString()??"");
-        if(_deferredLinkedNavigation is not {Active:true} nav||!DeferredMaterialsActiveCurrent(nav)||
-            e.Row.Item is not MaterialsRow row||field is not ("price" or "purchase_price")||
+        if(_deferredLinkedNavigation is not {Mode:"materials",Active:true} nav||!DeferredMaterialsActiveCurrent(nav)||
+            e.Row.Item is not MaterialsRow row||field is not ("qty" or "price" or "purchase_price")||
             row.Source is not {ParentId:null,IsAreaSummary:false,Work:false,Fact:null} native||row.HasChildren||row.IsGroup||row.IsSub||row.IsSystemHeader||
-            row.PositionId>int.MaxValue||!RowViewIndex.ByPositionId.TryGetValue((int)row.PositionId,out var parent)||
-            !TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)||offer is null||
+            row.PositionId is <=0 or >int.MaxValue||!RowViewIndex.ByPositionId.TryGetValue((int)row.PositionId,out var parent))return false;
+        if(field=="qty")
+        {
+            if(!ReferenceEquals(DeferredMaterialsQuantityRoot(nav,row,parent),native))return false;
+        }
+        else if(!TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)||offer is null||
             !offer.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.PositionId,field),out var before)||
             native.NativeReadValues is not {} raw||!raw.MatchesSaleBefore(field,before)||
             field=="purchase_price"&&(native.NativeCostValues is not {SupplierKnown:true,SupplierId:null} costs||!costs.MatchesBefore(field,before)))return false;
@@ -385,16 +432,21 @@ public partial class EstimateView
         if(!Owner()||editor is null){e.Cancel=true;return true;}
         string input=editor.Text;
         if(input==draft.Original){nav.Draft=null;return true;}
-        bool Paint(SqlFinancialGraphCommand.DeferredFullGraphCell.Reservation reservation)
+        bool PaintChange(SqlWriteChange change)
         {
-            if(!Owner()||DeferredMaterialsPaint(reservation.Change) is not {} next||!ReferenceEquals(next.Row,draft.Row)||
+            if(!Owner()||DeferredMaterialsPaint(change) is not {} next||!ReferenceEquals(next.Row,draft.Row)||
                 DeferredMaterialsAggregate(nav,nav.Paints.Select(p=>p.Batch).Append(next.Batch)) is not {} aggregate)return false;
             return PaintDeferredMaterials(nav,next,aggregate);
         }
-        bool accepted=ReserveDeferredFinancialCell(draft.Parent,input,Owner,()=>
+        void Accepted(){if(sender is DataGrid grid)GridEditInteraction.MarkAcceptedCellEdit(grid,e);}
+        bool accepted;
+        if(draft.Field=="qty")
         {
-            if(sender is DataGrid grid)GridEditInteraction.MarkAcceptedCellEdit(grid,e);
-        },draft.Field,linkedCost:true,linkedCostPaint:Paint);
+            accepted=ReferenceEquals(DeferredMaterialsQuantityRoot(nav,draft.Row,draft.Parent),draft.Native)&&
+                ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,"materials",PaintChange);
+            StartupTrace.Mark(accepted?"borrowed_materials_qty_commit_exact":"borrowed_materials_qty_commit_refused");
+        }
+        else accepted=ReserveDeferredFinancialCell(draft.Parent,input,Owner,Accepted,draft.Field,linkedCost:true,linkedCostPaint:r=>PaintChange(r.Change));
         e.Cancel=!accepted;
         if(accepted)nav.Draft=null;
         return true;

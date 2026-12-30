@@ -54,31 +54,46 @@ public partial class EstimateView
             SqlLinkedFinancialGraph.IsExactCellChange(before.Original.Graph,after.Original.Graph,change);
     }
 
+    private bool DeferredBorrowedQuantityNavigationCurrent(DeferredLinkedNavigation nav,string? mode)=>
+        ReferenceEquals(_deferredLinkedNavigation,nav)&&nav.Mode==mode&&(mode switch
+        {
+            "summary"=>DeferredSummaryActiveCurrent(nav),
+            "materials"=>DeferredMaterialsActiveCurrent(nav),
+            _=>false
+        });
+
+    private static void TraceBorrowedQuantity(string? mode,string phase)
+    {
+        if(mode=="summary")StartupTrace.Mark("borrowed_summary_qty_"+phase);
+        else if(mode=="materials")StartupTrace.Mark("borrowed_materials_qty_"+phase);
+    }
+
     private bool TryDeferredLinkedQuantity(EditableEstimateRow row,out DeferredFinancialTail? head,out ScopedFinancialBasis? basis,
-        out SqlEstimateIdentityOriginal? identity,out long copy,DeferredLinkedNavigation? summaryNavigation=null)
+        out SqlEstimateIdentityOriginal? identity,out long copy,DeferredLinkedNavigation? borrowedNavigation=null,string? borrowedMode=null)
     {
         head=null;basis=null;identity=null;copy=0;
-        bool Refuse(string reason){if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_parent_refused_"+reason);return false;}
-        // Borrow only the exact active Summary projection of this existing
-        // copied anchor and financial tail. No additional native writer.
-        if((summaryNavigation is null?_deferredLinkedNavigation is not null:
-                !ReferenceEquals(_deferredLinkedNavigation,summaryNavigation)||!DeferredSummaryActiveCurrent(summaryNavigation))||
+        bool Refuse(string reason){if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"parent_refused_"+reason);return false;}
+        // Only a named, exact active cost projection of the existing copied
+        // anchor and financial tail. No extra native writer or cross-tab lease.
+        if((borrowedNavigation is null)!=(borrowedMode is null)||
+            (borrowedNavigation is null?_deferredLinkedNavigation is not null:
+                !DeferredBorrowedQuantityNavigationCurrent(borrowedNavigation,borrowedMode))||
             _deferredFinancialReadback is not null||_deferredFinancialDrain is not null)return Refuse("navigation_or_drain");
         if(_scopedCellBurst is not {Running:true,CompanyRows:{Count:1} roots,LinkedQuantities:{} series,DeferredFinancial:{} origin,
                 CostTabOwner:null,StageSnapshot:null,Arrival:null,GroupLane:null,PurchasePair:null,FinancialRootBasis:null,
                 CrossNotesJoined:false,LinkedPriceSeries:null,AddressedPurchaseLane:false,ReadbackFailure:null} burst||
-            summaryNavigation is not null&&!ReferenceEquals(summaryNavigation.Origin,origin)||
+            borrowedNavigation is not null&&!ReferenceEquals(borrowedNavigation.Origin,origin)||
             origin.Reservation is not {Offer.FixedRootOnly:false} money||
             _scopedEstimateFinancial is not {} parent||_estimate is not {} document||_scopedEstimateIdentity is not {} original||
             !ReferenceEquals(parent.LinkedQuantities,series)||!ReferenceEquals(origin.Basis,parent)||
             !ReferenceEquals(burst.Document,document)||!ReferenceEquals(burst.Cursor,parent.Cursor))return Refuse("burst_parent_original");
         if(!ReferenceEquals(origin.Items,EstimateGrid.ItemsSource)||origin.Session!=_scopedSession)return Refuse("items_session");
-        // The observed Summary navigation advances the parent's hidden visit
+        // The observed cost navigation advances the parent's hidden visit
         // exactly once. Only its original retained tail may name that old
         // visit. An ordinary KP edit still requires the live parent visit.
-        if(summaryNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin))
+        if(borrowedNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin))
             return Refuse("parent_visit");
-        if(!ScopedCellBurstCurrent(burst)||!DeferredFinancialViewCurrent(row,"qty",parent,document,linkedCost:summaryNavigation is not null)||!NeedsIdentityQuantity(row.Id))return Refuse("burst_or_view_or_identity");
+        if(!ScopedCellBurstCurrent(burst)||!DeferredFinancialViewCurrent(row,"qty",parent,document,linkedCost:borrowedNavigation is not null)||!NeedsIdentityQuantity(row.Id))return Refuse("burst_or_view_or_identity");
         if(!series.HasRestCopy(row.Id)||!series.CanReserve(original,parent.Original,document,parent.Cursor,row.Source)||
             parent.Original.Graph.CachedLinkedTopology is not {} topology||
             roots.Single()!=money.Offer.PriorRoot||!series.HasRestCopy(money.Offer.PriorRoot)||
@@ -87,18 +102,18 @@ public partial class EstimateView
             origin.Following.Count+1>=MaxDeferredFinancialLiterals||origin.Ordered().Any(t=>t.FixedRootOnly||
                 t.Source.Id==row.Id||t.Source.Id==child||t.Copy==row.Id||t.Copy==child))return Refuse("native_pair_disjoint");
         head=origin;basis=parent;identity=original;copy=child;
-        if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_parent_exact");
+        if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"parent_exact");
         return true;
     }
 
     private bool DeferredLinkedQuantityEditorReady(EditableEstimateRow row)=>TryDeferredLinkedQuantity(row,out _,out _,out _,out _);
 
     private bool ReserveDeferredLinkedQuantity(EditableEstimateRow row,string input,Func<bool>? editorCurrent,Action? editorAccepted,
-        DeferredLinkedNavigation? summaryNavigation=null,Func<SqlWriteChange,bool>? summaryPaint=null)
+        DeferredLinkedNavigation? borrowedNavigation=null,string? borrowedMode=null,Func<SqlWriteChange,bool>? borrowedPaint=null)
     {
-        bool Refuse(string reason){if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_reserve_refused_"+reason);return false;}
-        if((summaryNavigation is null)!=(summaryPaint is null)||
-            !TryDeferredLinkedQuantity(row,out var head,out var basis,out var identity,out var copy,summaryNavigation)||editorCurrent?.Invoke()==false)
+        bool Refuse(string reason){if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"reserve_refused_"+reason);return false;}
+        if((borrowedNavigation is null)!=(borrowedPaint is null)||
+            !TryDeferredLinkedQuantity(row,out var head,out var basis,out var identity,out var copy,borrowedNavigation,borrowedMode)||editorCurrent?.Invoke()==false)
             return Refuse("owner");
         if(_estimate is not {} document||basis!.LinkedQuantities is not {} series||
             !series.TryLiteral(identity!,basis.Original,document,basis.Cursor,row.Source,input,out var change)||
@@ -111,14 +126,14 @@ public partial class EstimateView
         head.Following.Add(tail);
         bool Current()=>ReferenceEquals(burst,_scopedCellBurst)&&ReferenceEquals(head,burst.DeferredFinancial)&&head.Following.Contains(tail)&&
             burst.Running&&ScopedCellBurstCurrent(burst)&&ReferenceEquals(basis,_scopedEstimateFinancial)&&ReferenceEquals(identity,_scopedEstimateIdentity)&&
-            ReferenceEquals(document,_estimate)&&DeferredFinancialViewCurrent(row,"qty",basis,document,linkedCost:summaryNavigation is not null)&&
-            (summaryNavigation is null||ReferenceEquals(_deferredLinkedNavigation,summaryNavigation)&&DeferredSummaryActiveCurrent(summaryNavigation))&&
+            ReferenceEquals(document,_estimate)&&DeferredFinancialViewCurrent(row,"qty",basis,document,linkedCost:borrowedNavigation is not null)&&
+            (borrowedNavigation is null||DeferredBorrowedQuantityNavigationCurrent(borrowedNavigation,borrowedMode))&&
             ReferenceEquals(tail.Items,EstimateGrid.ItemsSource)&&tail.Visit==_scopedEstimateVisit&&tail.Session==_scopedSession&&
             ReferenceEquals(reservation.Source,row.Source)&&editorCurrent?.Invoke()!=false;
         try
         {
             if(!Current())throw new SqlWriteDependencyException("Deferred linked quantity owner changed.");
-            if(summaryNavigation is not null)
+            if(borrowedNavigation is not null)
             {
                 // The exact parent is hidden but its retained token still owns
                 // recovery/dispatch. The borrowed view has a separate paint.
@@ -129,19 +144,19 @@ public partial class EstimateView
             else tail.Preview=BeginScopedPricePreview(row,"qty",input,nativeChange:change,capturePriceEdit:edit=>tail.PriceToken=edit);
             if(tail.Preview is null||tail.PriceToken is not {} token||!row.OwnsPendingNumericEdit("qty",token)||!Current())
                 throw new SqlWriteDependencyException("Deferred linked quantity preview changed.");
-            if(summaryNavigation is not null&&(!Current()||summaryPaint?.Invoke(change)!=true))
+            if(borrowedNavigation is not null&&(!Current()||borrowedPaint?.Invoke(change)!=true))
             {
-                StartupTrace.Mark("borrowed_summary_qty_reserve_projection_refused");
+                TraceBorrowedQuantity(borrowedMode,"reserve_projection_refused");
                 throw new SqlWriteDependencyException("Borrowed native quantity projection changed.");
             }
-            if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_reserve_exact");
+            if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"reserve_exact");
             try{editorAccepted?.Invoke();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
             StartupTrace.Mark("ui_input_deferred_linked_quantity");
             return true;
         }
         catch(Exception ex)
         {
-            if(summaryNavigation is not null)StartupTrace.Mark("borrowed_summary_qty_reserve_rollback");
+            if(borrowedNavigation is not null)TraceBorrowedQuantity(borrowedMode,"reserve_rollback");
             head.Following.Remove(tail);RejectDeferredFinancial(tail,ex.Message);return false;
         }
     }

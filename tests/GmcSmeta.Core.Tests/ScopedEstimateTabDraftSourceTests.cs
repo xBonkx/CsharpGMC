@@ -158,8 +158,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "ReferenceEquals(nav.Rows,MaterialsGrid?.ItemsSource)", "raw.MatchesSaleBefore(change.Target.Field,change.Expected)",
             "SupplierKnown:true,SupplierId:null", "ProjectFinancialRootMaterialMoney([change],change.Target.Field,source,row)",
             "_materialsKpCounts is {ExactDeltaSafe:true}", "exactOnly:true", "prepared.Any(p=>p is null)",
-            "field is not (\"price\" or \"purchase_price\")", "TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)", "!costs.MatchesBefore(field,before)",
-            "ReserveDeferredFinancialCell(draft.Parent,input,Owner", "linkedCost:true,linkedCostPaint:Paint", "ShowFinancialRootPassiveCover(MaterialsPanel)",
+            "field is not (\"qty\" or \"price\" or \"purchase_price\")", "DeferredMaterialsQuantityRoot(nav,row,parent)", "ReserveDeferredLinkedQuantity(draft.Parent,input,Owner", "TryDeferredFinancialEditor(parent,field,out var offer,out _,linkedCost:true)", "!costs.MatchesBefore(field,before)",
+            "ReserveDeferredFinancialCell(draft.Parent,input,Owner", "linkedCost:true,linkedCostPaint:r=>PaintChange(r.Change)", "DeferredMaterialsAggregate(nav,nav.Paints.Select(p=>p.Batch).Append(next.Batch))", "PaintDeferredMaterials(nav,next,aggregate)", "ShowFinancialRootPassiveCover(MaterialsPanel)",
             "paint.Release(PendingCellOutcome.Rejected)", "ResetMaterialsAggregate(restoreTiles:true)"})
             Assert.Contains(fence,route);
         Assert.Contains("SealDeferredLinkedMaterials();",shell);

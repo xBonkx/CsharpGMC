@@ -37,7 +37,7 @@ public sealed class DeferredLinkedQuantitySourceTests
         Assert.Contains("e.PriceToken is {} token&&e.Row.OwnsPendingNumericEdit(e.Field,token)",navigation);
         Assert.Contains("nav.Origin.Ordered().Select(t=>t.Change)",navigation);
         Assert.Contains("nav.Origin.Ordered().Select(t=>t.Change)",Source("EstimateView.DeferredLinkedSummary.cs"));
-        Assert.Contains("summaryNavigation is null?_deferredLinkedNavigation is not null:",qty);
+        Assert.Contains("borrowedNavigation is null?_deferredLinkedNavigation is not null:",qty);
         Assert.Contains("_deferredFinancialReadback is not null||_deferredFinancialDrain is not null)return Refuse(\"navigation_or_drain\");",qty);
     }
 
@@ -45,12 +45,15 @@ public sealed class DeferredLinkedQuantitySourceTests
     public void BorrowedSummaryQuantityUsesOnlyExactUntouchedPhysicalCostProjectionAndExistingTail()
     {
         var qty=Source("EstimateView.DeferredLinkedQuantity.cs");
-        foreach(var guard in new[]{"!ReferenceEquals(_deferredLinkedNavigation,summaryNavigation)||!DeferredSummaryActiveCurrent(summaryNavigation)",
-            "summaryNavigation is not null&&!ReferenceEquals(summaryNavigation.Origin,origin)",
-            "summaryNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin)",
-            "linkedCost:summaryNavigation is not null", "(summaryNavigation is null)!=(summaryPaint is null)",
+        foreach(var guard in new[]{"ReferenceEquals(_deferredLinkedNavigation,nav)&&nav.Mode==mode&&(mode switch",
+            "\"summary\"=>DeferredSummaryActiveCurrent(nav)", "\"materials\"=>DeferredMaterialsActiveCurrent(nav)",
+            "!DeferredBorrowedQuantityNavigationCurrent(borrowedNavigation,borrowedMode)",
+            "(borrowedNavigation is null)!=(borrowedMode is null)",
+            "borrowedNavigation is not null&&!ReferenceEquals(borrowedNavigation.Origin,origin)",
+            "borrowedNavigation is null?origin.Visit!=_scopedEstimateVisit:!DeferredOriginVisitCurrent(origin)",
+            "linkedCost:borrowedNavigation is not null", "(borrowedNavigation is null)!=(borrowedPaint is null)",
             "row.BeginNumericPreview(\"qty\",EstimateVisualPolicy.Quantity(value),value,capturePriceEdit:edit=>tail.PriceToken=edit)",
-            "!row.OwnsPendingNumericEdit(\"qty\",token)", "summaryPaint?.Invoke(change)!=true", "RejectDeferredFinancial(tail,ex.Message)"})
+            "!row.OwnsPendingNumericEdit(\"qty\",token)", "borrowedPaint?.Invoke(change)!=true", "RejectDeferredFinancial(tail,ex.Message)"})
             Assert.Contains(guard,qty);
         var summary=Source("EstimateView.DeferredLinkedSummary.cs");
         var from=summary.IndexOf("private CostSummaryRow? DeferredSummaryQuantityRoot",StringComparison.Ordinal);
@@ -60,7 +63,7 @@ public sealed class DeferredLinkedQuantitySourceTests
         foreach(var guard in new[]{"!DeferredSummaryActiveCurrent(nav)","SummaryGrid is not {IsReadOnly:false}","!SummaryRowMounted(row)",
             "IsTransport:false,IsWork:false,HasKids:false,IsFact:false,SupplierMixed:false", "SupplierGroupKey:null,SupplierRaw.Length:0,MemberIds:[var id]",
             "SummaryKnownDerivedArea(row,\"qty\")", "SummaryCommandPolicy.CanEdit(row.Kind,\"qty\",false,false,1,id,false)",
-            "TryDeferredLinkedQuantity(parent,out _,out var basis,out _,out var copy,nav)","CaptureDeferredPositionPair(id,copy)",
+            "TryDeferredLinkedQuantity(parent,out _,out var basis,out _,out var copy,nav,\"summary\")","CaptureDeferredPositionPair(id,copy)",
             "rawPair.All(p=>cost.Original.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value))",
             "!ReferenceEquals(source.Row,row)||!ReferenceEquals(source.Parent,parent)","NativeProcurementId:null,FactPrice:null,Fact:false,Kids:false,Work:false,Supplier.Length:0",
             "nativeRead.MatchesSaleBefore(\"qty\",before)","nativeRead.MatchesSaleBefore(\"price\",price)",
@@ -70,16 +73,48 @@ public sealed class DeferredLinkedQuantitySourceTests
             "native.NativeComponents!=NativeSummaryComponents.Empty||native.ComponentCost!=0m", "native.UCost!=SqlServerCostSummary.EffectiveUnitCost(native.FactPrice,native.Plan)"})
             Assert.Contains(guard,root);
         Assert.Contains("ReferenceEquals(DeferredSummaryQuantityRoot(nav,draft.Row,draft.Parent),draft.Native)",summary);
-        Assert.Contains("ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,PaintQuantity)",summary);
+        Assert.Contains("ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,\"summary\",PaintQuantity)",summary);
         Assert.Contains("PrepareDeferredSummaryStep(nav,change) is {} step",summary);
         Assert.Contains("PrepareCrossSummarySparse(f.Image.Projection,next,scope",summary);
         Assert.Contains("PaintDeferredSummaryStep(nav,step)",summary);
         Assert.DoesNotContain("ExecutePrepared",summary);
         Assert.DoesNotContain("new ContractCellSaveQueue",summary);
         var navigation=Source("EstimateView.DeferredLinkedNavigation.cs");
-        Assert.DoesNotContain("ReserveDeferredLinkedQuantity(",navigation); // Materials not widened
+        Assert.Contains("ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,\"materials\",PaintChange)",navigation);
         Assert.Contains("ReferenceEquals(nav.Origin,tail)&&nav.SourceVisit==tail.Visit",navigation);
         Assert.Contains("DeferredLinkedNavigationCurrent(tail.Burst)",navigation);
+    }
+
+    [Fact]
+    public void BorrowedMaterialsQuantityRequiresItsOwnNativePhysicalSingletonAndExactAggregate()
+    {
+        var nav=Source("EstimateView.DeferredLinkedNavigation.cs");
+        var from=nav.IndexOf("private CostMaterialsPosition? DeferredMaterialsQuantityRoot",StringComparison.Ordinal);
+        var to=nav.IndexOf("private bool TryBeginDeferredMaterialsDraft",StringComparison.Ordinal);
+        Assert.True(from>=0&&to>from);
+        var root=nav[from..to];
+        foreach(var guard in new[]{"!DeferredMaterialsActiveCurrent(nav)","MaterialsGrid is not {IsReadOnly:false}","GridSelectionScope.IsCurrentRow(grid,row)",
+            "nav.Data is not {Locked:false}","!ReferenceEquals(data,_materialsKpPublished)","_materialsKpCounts is not {ExactDeltaSafe:true}",
+            "IsGroup:false,IsSub:false,IsWork:false,IsSystemHeader:false,HasChildren:false,HasFact:false",
+            "ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeProcurementId:null,Supplier.Length:0",
+            "!ReferenceEquals(confirmed,source)","_materialsKpRowIndex.Position(source.Id)",
+            "nav.Paints.Any(p=>p.Batch.Before.ContainsKey(source.Id)||p.Batch.After.ContainsKey(source.Id))",
+            "TryDeferredLinkedQuantity(parent,out _,out var basis,out var identity,out var copy,nav,\"materials\")",
+            "identity.HasChildren(source.Id)","FinancialBasisCurrent(cost,cursor)","cursor.IsSameCompletedCheckpoint(basis.Cursor)",
+            "CaptureDeferredPositionPair(source.Id,copy)","rawPair.All(p=>cost.Original.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value))",
+            "row.QtyRaw!=source.Qty.ToString", "row.Plan!=source.Plan", "row.UnitCost!=source.UnitCost", "row.PreviewQtyText!=row.QtyText",
+            "nativeRead.MatchesSaleBefore(\"qty\",before)","nativeRead.MatchesSaleBefore(\"price\",price)",
+            "parentRead.MatchesSaleBefore(\"qty\",before)","parentRead.MatchesSaleBefore(\"price\",price)",
+            "source.NativeCostValues is not {SupplierKnown:true,SupplierId:null}","costs.MatchesBefore(\"purchase_price\",plan)",
+            "costs.MatchesBefore(\"cost_price\",SqlWriteValue.From(null))","Displayed(plan,source.Plan)",
+            "source.UnitCost!=SqlServerCostSummary.EffectiveUnitCost(source.Fact,source.Plan)"})Assert.Contains(guard,root);
+        Assert.Contains("ReferenceEquals(DeferredMaterialsQuantityRoot(nav,draft.Row,draft.Parent),draft.Native)",nav);
+        Assert.Contains("ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,\"materials\",PaintChange)",nav);
+        Assert.Contains("DeferredMaterialsPaint(change) is not {} next",nav);
+        Assert.Contains("DeferredMaterialsAggregate(nav,nav.Paints.Select(p=>p.Batch).Append(next.Batch))",nav);
+        Assert.Contains("PaintDeferredMaterials(nav,next,aggregate)",nav);
+        Assert.DoesNotContain("new ContractCellSaveQueue",nav);
+        Assert.DoesNotContain("ExecutePrepared",nav);
     }
 
     [Fact]

@@ -194,7 +194,7 @@ public partial class EstimateView
                 SupplierGroupKey:null,SupplierRaw.Length:0,MemberIds:[var id]}||id!=row.PositionId||id!=parent.Id||
             SummaryKnownDerivedArea(row,"qty")||!SummaryCommandPolicy.CanEdit(row.Kind,"qty",false,false,1,id,false)||
             _scopedSummaryNumbers?.Numbers.ContainsKey((id,"qty"))==true)return Refuse("summary_role_or_owner");
-        if(!TryDeferredLinkedQuantity(parent,out _,out var basis,out _,out var copy,nav)||basis is null||nav.Cost is not {} cost)return Refuse("parent_offer");
+        if(!TryDeferredLinkedQuantity(parent,out _,out var basis,out _,out var copy,nav,"summary")||basis is null||nav.Cost is not {} cost)return Refuse("parent_offer");
         if(basis.Original.Graph.CaptureDeferredPositionPair(id,copy) is not {} rawPair||
             !rawPair.All(p=>cost.Original.Graph.Cells.TryGetValue(p.Key,out var value)&&value.Equals(p.Value)))return Refuse("cost_pair_raw");
         var target=new SqlWriteTarget(SqlWriteEntity.Position,id,"qty");
@@ -273,7 +273,7 @@ public partial class EstimateView
             bool PaintQuantity(SqlWriteChange change)=>Owner()&&PrepareDeferredSummaryStep(nav,change) is {} step&&
                 ReferenceEquals(step.Row,draft.Row)&&PaintDeferredSummaryStep(nav,step);
             accepted=ReferenceEquals(DeferredSummaryQuantityRoot(nav,draft.Row,draft.Parent),draft.Native)&&
-                ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,PaintQuantity);
+                ReserveDeferredLinkedQuantity(draft.Parent,input,Owner,Accepted,nav,"summary",PaintQuantity);
             StartupTrace.Mark(accepted?"borrowed_summary_qty_commit_exact":"borrowed_summary_qty_commit_refused");
         }
         else accepted=ReserveDeferredFinancialCell(draft.Parent,input,Owner,Accepted,draft.Field,linkedCost:true,linkedCostPaint:Paint);
