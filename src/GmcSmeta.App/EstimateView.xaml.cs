@@ -466,7 +466,11 @@ public partial class EstimateView : UserControl
             if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
             {
                 if(retainedSummary)InvalidateCostSummary();
-                if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync();
+                if(scopedInsert?.LinkedSummaryWorkWarmSeed is {} warmSeed)
+                {
+                    if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync(linkedWorkWarmSeed:warmSeed);
+                }
+                else if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync();
             }
             else RetainFinancialRootPassiveTerminal(scopedInsert,"summary");
         }

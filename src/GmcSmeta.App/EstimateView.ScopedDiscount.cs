@@ -112,7 +112,7 @@ public partial class EstimateView
         SqlSectionCreateCommand.Original? SectionDeleteOriginal=null,SummaryGroupReceiptProof? SummaryGroupProof=null,
         Guid? SummaryIndependentWorkReadbackOperation=null,
         SqlWriteReceipt? VerifiedPaletteReceipt=null,
-        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? VerifiedPaletteFifo=null);
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[]? VerifiedPaletteFifo=null,LinkedSummaryWorkWarmSeed? LinkedSummaryWorkWarmSeed=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -154,6 +154,7 @@ public partial class EstimateView
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) :
                 isolatedFirstSupplier ?? isolatedMaterialsScalar;
         var pending = pendingReadback?.Command;
+        var linkedWorkWarmOpening=CaptureLinkedSummaryWorkWarmOpening(displayedFinancial,requiredDisplayed,pendingReadback);
         // A retained money graph is an exact own publication, but it does not
         // carry a new Snapshot seal for positive copied-quantity witnesses.
         // Only this currently confirmed deferred money predecessor with an
@@ -1662,6 +1663,8 @@ public partial class EstimateView
                         ownedEstimatePalette:(ownPalette.Command,ownPalette.Receipt)))verifiedPaletteFifo=paletteSeries;
                 }
             }
+            var linkedWorkWarmSeed=PrepareLinkedSummaryWorkWarmSeed(linkedWorkWarmOpening,conn,tx,checkpoint,financialBasis,document,ct);
+            if(linkedWorkWarmOpening is not null && linkedWorkWarmSeed is null)StartupTrace.Mark("linked_summary_work_warm_native_seed_refused");
             var result = new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
@@ -1698,6 +1701,7 @@ public partial class EstimateView
                     ? purchasePair.Operation : null,
                 SummaryGroupProof:summaryGroupProof,SummaryIndependentWorkReadbackOperation:independentWorkReceipt?.OperationId,
                 VerifiedPaletteReceipt:verifiedPalette,VerifiedPaletteFifo:verifiedPaletteFifo,
+                LinkedSummaryWorkWarmSeed:linkedWorkWarmSeed,
                 AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
                 LinkedSaleHistoryOperation: linkedSaleHistoryOperation,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,

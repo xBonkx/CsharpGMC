@@ -280,7 +280,7 @@ public partial class EstimateView
         return true;
     }
 
-    private async Task LoadCostSummaryAsync(bool force = false)
+    private async Task LoadCostSummaryAsync(bool force = false,LinkedSummaryWorkWarmSeed? linkedWorkWarmSeed=null)
     {
         if (_estimate is null || _detached) return;
         // Only a visible tab may create its visual tree. Cache checks and
@@ -327,6 +327,12 @@ public partial class EstimateView
         var cachedRevision = cachedSummary is null ? "" : _totalsRevision;
         var retainedTotals = !force && summaryBasis is null && observed is null ? CaptureTotalsForFirstSummary(document, displayed) : null;
         var retainedFinancial = !force ? CaptureWarmSummarySource(document, displayed) : null;
+        var linkedWarmRetained=!force && retainedFinancial is null && linkedWorkWarmSeed is {} seed &&
+            LinkedSummaryWorkWarmSeedCurrent(seed,document,displayed) ? seed : null;
+        if(linkedWarmRetained is not null)retainedFinancial=linkedWarmRetained.Source;
+        if(linkedWorkWarmSeed is not null)StartupTrace.Mark(linkedWarmRetained is null?
+            "linked_summary_work_warm_owner_refused":"linked_summary_work_warm_owner_exact");
+        bool linkedWarmUsed=false;
         CancelSummarySearchProjection();
         _summaryLoading = true;
         _summaryRevision = "";
@@ -419,6 +425,11 @@ public partial class EstimateView
                             }
                             var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,
                                 canPreview ? StartProjection : null, retainedTotals, retainedFinancial,ordinaryHint,companyMetadataOwner);
+                            if(linkedWarmRetained is not null)
+                            {
+                                linkedWarmUsed=ReferenceEquals(owned.Financial?.Original.Graph,linkedWarmRetained.Source.Original.Graph);
+                                StartupTrace.Mark(linkedWarmUsed?"linked_summary_work_warm_native_roles_exact":"linked_summary_work_warm_native_roles_fallback");
+                            }
                             return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                         }, token);
                     }
@@ -587,6 +598,10 @@ public partial class EstimateView
                 if (!OwnsView()) return;
             }
             var changedColdView = previewView is not null && _summarySearchDirty;
+            if(linkedWarmUsed && (linkedWarmRetained is null ||
+                !LinkedSummaryWorkWarmSeedCurrent(linkedWarmRetained,document,displayed) ||
+                _scopedConfirmedReadback is not null || _saveAwaitingReadback))
+            {StartupTrace.Mark("linked_summary_work_warm_publication_refused");return;}
             PublishLoadedSummary(snapshot.Data, snapshot.Prepared!, snapshot.Revision, snapshot.Baseline,
                 snapshot.Cursor, nonce is not null ? displayed : null, snapshot.Owned, snapshot.Kinds, identityReadback);
             if (opening is not null && ReferenceEquals(opening, _summaryOpening))
