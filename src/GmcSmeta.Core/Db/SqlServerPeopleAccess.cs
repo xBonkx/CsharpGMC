@@ -118,18 +118,45 @@ public sealed partial class SqlServerPeopleAccess
         new(Convert.ToInt64(reader.GetValue(0)), reader.GetString(1), reader.GetString(2),
             reader.GetString(3), SqlFlag.Read(reader, 4), SqlInteger.ReadInt32(reader, 5));
 
-    public (long Id, string Revision) SavePerson(PeoplePerson row, string expectedRevision)
+    internal static PeoplePerson NormalizePerson(PeoplePerson row)
     {
         var fio = PeopleRules.Clean(row.Fio);
         if (fio.Length == 0 || fio.Length > 255 || row.Post.Length > 128 ||
             row.FioGen.Length > 255 || row.PostGen.Length > 128 || row.Birth.Length > 32)
             throw new ArgumentException("Проверьте ФИО, должность и допустимую длину полей.");
-        row = row with { Fio = fio, Post = PeopleRules.Clean(row.Post), Birth = PeopleRules.BirthNorm(row.Birth), Selected = false };
+        return row with { Fio = fio, Post = PeopleRules.Clean(row.Post), Birth = PeopleRules.BirthNorm(row.Birth), Selected = false };
+    }
+
+    // Same native INSERT for the legacy Add and the new typed candidate.
+    // OUTPUT INTO works with installed SQL write guards. Generated ID is the
+    // inserted one, never inferred from a name or MAX(id).
+    internal static long InsertPersonCore(SqlConnection conn, SqlTransaction tx, PeoplePerson row)
+    {
+        using var cmd = Command(conn, tx, """
+            DECLARE @made TABLE(id bigint NOT NULL);
+            INSERT dbo.people(fio,fio_gen,post,post_gen,birth,note,active,created_at,sort_order)
+            OUTPUT INSERTED.id INTO @made(id) VALUES(@fio,@fg,@post,@pg,@birth,@note,@active,SYSUTCDATETIME(),@ord);
+            IF (SELECT COUNT_BIG(*) FROM @made)<>1 THROW 51007,'Unexpected employee insertion',1;
+            SET @id=(SELECT id FROM @made);
+            """, ("@fio", row.Fio), ("@fg", row.FioGen), ("@post", row.Post),
+            ("@pg", row.PostGen), ("@birth", row.Birth), ("@note", row.Note),
+            ("@active", row.Active), ("@ord", row.SortOrder));
+        var id=cmd.Parameters.Add("@id",SqlDbType.BigInt);
+        id.Direction=ParameterDirection.Output;
+        cmd.ExecuteNonQuery();
+        var result=SqlInteger.RequireInt64(id.Value);
+        if(result<=0) throw new DBConcurrencyException("Нет достоверного ID нового сотрудника.");
+        return result;
+    }
+
+    public (long Id, string Revision) SavePerson(PeoplePerson row, string expectedRevision)
+    {
+        row = NormalizePerson(row);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var key = PeopleRules.PersonKey(fio);
+        var key = PeopleRules.PersonKey(row.Fio);
         using (var check = Command(conn, tx, "SELECT id,fio FROM dbo.people WITH (UPDLOCK,HOLDLOCK)"))
         using (var reader = check.ExecuteReader())
             while (reader.Read())
@@ -138,13 +165,7 @@ public sealed partial class SqlServerPeopleAccess
         long id = row.Id;
         if (id == 0)
         {
-            using var cmd = Command(conn, tx, """
-                INSERT dbo.people(fio,fio_gen,post,post_gen,birth,note,active,created_at,sort_order)
-                OUTPUT INSERTED.id VALUES(@fio,@fg,@post,@pg,@birth,@note,@active,SYSUTCDATETIME(),@ord)
-                """, ("@fio", row.Fio), ("@fg", row.FioGen), ("@post", row.Post),
-                ("@pg", row.PostGen), ("@birth", row.Birth),
-                ("@note", row.Note), ("@active", row.Active), ("@ord", row.SortOrder));
-            id = SqlInteger.RequireInt64(cmd.ExecuteScalar());
+            id = InsertPersonCore(conn, tx, row);
         }
         else
         {

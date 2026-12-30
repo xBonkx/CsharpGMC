@@ -432,7 +432,7 @@ public partial class PeopleView : UserControl
     private PeoplePerson? SelectedPerson() => PeopleGrid.SelectedItem as PeoplePerson;
     private PeopleCar? SelectedCar() => CarsGrid.SelectedItem as PeopleCar;
 
-    private async void PersonAdd_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
+    private PeoplePerson? PromptNewPerson()
     {
         var values = EditFields("Добавить человека", new (string, string)[]
         {
@@ -440,13 +440,20 @@ public partial class PeopleView : UserControl
             ("Примечание", ""), ("ФИО — кого (пусто = автоматически)", ""),
             ("Должность — кого (пусто = автоматически)", "")
         });
-        if (values is null) return;
-        var row = new PeoplePerson(0, values[0], values[1], values[2], values[3],
+        return values is null ? null : new PeoplePerson(0, values[0], values[1], values[2], values[3],
             values[4], values[5], true, 0);
-        var result = await MutateAsync(revision => _db.SavePerson(row, revision));
-        if (IsAccess) _checkedPeople.Add(result.Id);
-        await ReloadMutationAsync(personId: result.Id);
-    });
+    }
+    private async void PersonAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (IsScoped) { await CreateScopedPersonAsync(); return; }
+        await RunAsync(async () =>
+        {
+            if (PromptNewPerson() is not { } row) return;
+            var result = await MutateAsync(revision => _db.SavePerson(row, revision));
+            if (IsAccess) _checkedPeople.Add(result.Id);
+            await ReloadMutationAsync(personId: result.Id);
+        });
+    }
     private async void CarAdd_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
         var values = EditFields("Добавить автомобиль", new (string, string)[]

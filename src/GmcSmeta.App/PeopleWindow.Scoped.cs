@@ -30,8 +30,15 @@ public partial class PeopleView
     private IReadOnlyList<PeoplePerson>? _scopedPeopleSource;
     private PendingCarActive? _pendingCarActive;
 
-    private sealed record PendingCarActive(SqlCarActiveCommand Command, SqlWriteFeedCursor Cursor,
-        SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false, bool IsRedo = false);
+    // Keep one directory operation slot, queue, recovery and publication path.
+    // The creation receipt is distinct from active-toggle history.
+    private sealed record PendingCarActive(SqlCarActiveCommand? Command, SqlWriteFeedCursor Cursor,
+        SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false, bool IsRedo = false,
+        SqlPersonCreateCommand? Creation = null)
+    {
+        internal ISqlWriteAdapter Adapter => Command is not null ? Command : Creation!;
+        internal SqlWriteIntent Intent => Command?.Intent ?? Creation!.Intent;
+    }
 
     private bool IsScoped => _scopedNonce is not null;
     internal bool ScopedAdmissionCurrent => !_closed && IsScoped && _scopedAdmission?.Invoke() == true;
@@ -171,6 +178,26 @@ public partial class PeopleView
         if (IsScopedAccess) { UpdateScopedAccessControls(); return; }
         CarActiveButton.IsEnabled = CanChangeScopedActive(false);
         PersonActiveButton.IsEnabled = CanChangeScopedActive(true);
+        PersonAddButton.IsEnabled = CanCreateScopedPerson();
+    }
+
+    private bool CanCreateScopedPerson() =>
+        !IsAccess && ScopedAdmissionCurrent && _scopedBasis is { PersonCreateReady: true } &&
+        ReferenceEquals(_scopedPeopleSource,_people) && ReferenceEquals(_scopedCarsSource,_cars) &&
+        _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending;
+
+    private Task CreateScopedPersonAsync()
+    {
+        if (!CanCreateScopedPerson()) return Task.CompletedTask;
+        var basis=_scopedBasis!;
+        return RunScopedOperationAsync(async () =>
+        {
+            if (PromptNewPerson() is not { } row) return;
+            if (!ReferenceEquals(basis,_scopedBasis) || !ScopedAdmissionCurrent || !basis.PersonCreateReady)
+                throw new SqlWriteDependencyException("Снимок справочника устарел.");
+            var command=new SqlPersonCreateCommand(_scopedNonce!,basis,row,Guid.NewGuid(),_scopedSession);
+            await SubmitScopedDirectoryAsync(new(null,basis.Cursor,Creation:command),basis);
+        });
     }
 
     private async Task ReloadScopedDirectoryAsync()
@@ -347,8 +374,11 @@ public partial class PeopleView
             throw new SqlWriteDependencyException("Изменилось поколение операции справочника S-01.");
     }
 
-    private async Task SubmitScopedCarActiveAsync(SqlCarActiveCommand command,
-        SqlCarActiveCommand.Snapshot displayed, bool isUndo, bool isRedo)
+    private Task SubmitScopedCarActiveAsync(SqlCarActiveCommand command,
+        SqlCarActiveCommand.Snapshot displayed, bool isUndo, bool isRedo) =>
+        SubmitScopedDirectoryAsync(new(command,displayed.Cursor,IsUndo:isUndo,IsRedo:isRedo),displayed);
+
+    private async Task SubmitScopedDirectoryAsync(PendingCarActive submitted,SqlCarActiveCommand.Snapshot displayed)
     {
         var cursor = displayed.Cursor;
         if (_pendingCarActive is not null)
@@ -357,13 +387,15 @@ public partial class PeopleView
             return;
         }
         if (!ReferenceEquals(_scopedBasis, displayed) || !ReferenceEquals(_scopedCarsSource, _cars) ||
-            !ReferenceEquals(_scopedPeopleSource, _people) || command.IsPerson && !displayed.PersonActiveReady ||
-            !cursor.IsCompletedContinuationOf(displayed.Cursor))
+            !ReferenceEquals(_scopedPeopleSource, _people) ||
+            submitted.Command is { IsPerson:true } && !displayed.PersonActiveReady ||
+            submitted.Creation is not null && (IsAccess || !displayed.PersonCreateReady) ||
+            !cursor.IsCompletedContinuationOf(submitted.Cursor))
             throw new SqlWriteDependencyException("Снимок справочника устарел.");
-        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        var prepared = SqlWriteExecutor.Prepare(submitted.Intent, submitted.Adapter);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession, cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_scopedConnectionString, c))));
-        var submitted = new PendingCarActive(command, cursor, IsUndo: isUndo, IsRedo: isRedo);
+
         _pendingCarActive = submitted;
         ContractCellSaveQueue.Receipt ack;
         OrderedWriteGate.Ticket? reservation = null;
@@ -387,7 +419,7 @@ public partial class PeopleView
         }
         if (!ReferenceEquals(_pendingCarActive, submitted)) return;
         var result = ack.ScopedResult;
-        var unknown = ack.RequiresScopedReconciliation(_scopedSession, command.Intent);
+        var unknown = ack.RequiresScopedReconciliation(_scopedSession, submitted.Intent);
         if (!unknown && !ack.Saved)
         {
             _pendingCarActive = null;
@@ -396,7 +428,7 @@ public partial class PeopleView
                 (result is null ? "Запись не отправлена." : "Запись отклонена."));
         }
         if (!unknown && result is not null &&
-            SqlWriteReceipt.IsConfirmed(_scopedSession, command.Intent, result))
+            SqlWriteReceipt.IsConfirmed(_scopedSession, submitted.Intent, result))
             _pendingCarActive = submitted with { Confirmed = result };
         await ResolveScopedCarActiveAsync(_pendingCarActive!);
     }
@@ -413,18 +445,18 @@ public partial class PeopleView
         if (pending.Confirmed is null) RequireScopedGeneration(pending.Cursor);
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(
-                _scopedConnectionString, _scopedNonce!, pending.Command.Intent));
+                _scopedConnectionString, _scopedNonce!, pending.Intent));
         if (!ReferenceEquals(_pendingCarActive, pending)) return;
         // Do not settle or report a recovery result into another attempt or closed window.
         RequireCarAttemptCurrent(pending);
-        if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result,
+        if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Intent, result,
                 journalOnly: true))
         {
             _pendingCarActive = null;
             _scopedBasis = null;
             throw new InvalidOperationException("Запись не выполнена. Справочник не изменён.");
         }
-        if (!SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
+        if (!SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Intent, result))
             throw new InvalidOperationException("Результат записи не подтверждён. Выполните сверку журнала.");
         var confirmed = result!;
         var accepted = pending with { Confirmed = confirmed };
@@ -432,13 +464,25 @@ public partial class PeopleView
         _scopedBasis = null;
         RequireCarAttemptCurrent(accepted);
         RequireScopedGeneration(accepted.Cursor);
-        var fresh = await pending.Command.CaptureReadbackAsync(_scopedConnectionString, confirmed);
+        SqlCarActiveCommand.Snapshot fresh;
+        bool matches;
+        long? createdId=null;
+        if (pending.Creation is { } creation)
+        {
+            var read=await creation.CaptureReadbackAsync(_scopedConnectionString,confirmed);
+            fresh=read.Snapshot; matches=read.Matches;
+            if (matches) createdId=read.Id;
+        }
+        else
+        {
+            fresh=await pending.Command!.CaptureReadbackAsync(_scopedConnectionString, confirmed);
+            matches=pending.Command!.AssessReadback(fresh, confirmed);
+        }
         RequireCarAttemptCurrent(accepted);
         if (!fresh.Cursor.IsCompletedContinuationOf(accepted.Cursor) ||
             _liveScopedCursor?.Invoke() is { } live && !fresh.Cursor.IsCompletedContinuationOf(live))
             throw new SqlWriteDependencyException("Запись подтверждена SQL; список устарел. Повторите сверку.");
-        var matches = pending.Command.AssessReadback(fresh, confirmed);
-        var selectedP = (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
+        var selectedP = createdId ?? (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
         var selectedC = (CarsGrid.SelectedItem as PeopleCar)?.Id;
         // Readback proves the full native car image; display keeps the current
         // ShowInactive filter exactly like the legacy directory Load.
@@ -455,21 +499,33 @@ public partial class PeopleView
         _scopedCarsSource = _cars;
         _scopedPeopleSource = _people;
         _pendingCarActive = null;
-        if (matches)
+        if (pending.Creation is not null)
+        {
+            // Legacy Add has no inverse. Do not repurpose active Undo as
+            // deletion and do not erase prior independently owned toggles.
+            _scopedRedo.Clear();
+            if (matches)
+                HintText.Text = "Сотрудник добавлен. Ctrl+Z / Ctrl+Y — только изменение активности.";
+            else
+                MessageBox.Show(OwnerWindow,
+                    "Создание подтверждено SQL, но текущая запись уже отличается. Показан актуальный список; не повторяйте создание.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        else if (matches)
         {
             if (pending.IsUndo)
             {
                 _scopedUndo.RemoveAt(_scopedUndo.Count - 1);
-                _scopedRedo.Add((pending.Command, confirmed));
+                _scopedRedo.Add((pending.Command!, confirmed));
             }
             else if (pending.IsRedo)
             {
                 _scopedRedo.RemoveAt(_scopedRedo.Count - 1);
-                _scopedUndo.Add((pending.Command, confirmed));
+                _scopedUndo.Add((pending.Command!, confirmed));
             }
             else
             {
-                _scopedUndo.Add((pending.Command, confirmed));
+                _scopedUndo.Add((pending.Command!, confirmed));
                 _scopedRedo.Clear();
             }
             while (_scopedUndo.Count > UndoManager.MaxSteps) _scopedUndo.RemoveAt(0);

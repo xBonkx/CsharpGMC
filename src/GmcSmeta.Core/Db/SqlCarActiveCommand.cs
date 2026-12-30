@@ -31,7 +31,7 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
     private readonly SqlWriteFeedCursor? basisCursor;
 
     internal sealed record Snapshot(SqlWriteFeedCursor Cursor,
-        IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars, bool PersonActiveReady = false);
+        IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars, bool PersonActiveReady = false, bool PersonCreateReady = false);
 
     private SqlCarActiveCommand(string nonce, SqlWriteIntent intent, SqlWriteFeedCursor? basisCursor)
     {
@@ -74,11 +74,30 @@ internal sealed class SqlCarActiveCommand : ISqlWriteAdapter
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var directory = SqlServerPeopleAccess.ReadDirectory(conn, tx, showInactive, ct);
-            var personReady = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(PersonFixtureKind) &&
-                SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
-            return new Snapshot(cursor, directory.People, directory.Cars, personReady);
+            return ReadSnapshot(conn,tx,cursor,showInactive,ct);
         }, token);
+
+    // Reuse the same directory projection for active and generated-row readback
+    // inside one owned snapshot. No new read for creation until its own exact
+    // optional capability and compatible generated reader are installed.
+    internal static Snapshot ReadSnapshot(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor cursor,
+        bool showInactive,CancellationToken token)
+    {
+        var directory=SqlServerPeopleAccess.ReadDirectory(conn,tx,showInactive,token);
+        var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,token);
+        var createKind=SqlPersonCreateCommand.FixtureKind;
+        var createAdmitted=SqlWriteProtocolAdmission.IsFixture32Kind(createKind) &&
+            SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(createKind) && kinds.Contains(createKind);
+        var personActiveAdmitted=kinds.Contains(PersonFixtureKind);
+        var shape=(personActiveAdmitted || createAdmitted) && SqlServerPeopleAccess.ReviewedPersonActiveShape(conn,tx);
+        var createReady=false;
+        if(createAdmitted && shape)
+        {
+            try { createReady=SqlServerPeopleAccess.ReviewedPersonCreateShape(conn,tx,activeShapeProven:true); }
+            catch(SqlException) when(!token.IsCancellationRequested) { } // optional proof must not revoke the read-only directory
+        }
+        return new(cursor,directory.People,directory.Cars,personActiveAdmitted && shape,createReady);
+    }
 
     internal static SqlCarActiveCommand Create(string nonce, Snapshot basis,
         IReadOnlyCollection<long> ids, bool active, Guid operation, Guid session, bool person = false)

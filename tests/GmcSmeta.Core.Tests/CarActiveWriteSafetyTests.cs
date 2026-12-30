@@ -336,7 +336,7 @@ public sealed class CarActiveWriteSafetyTests
     }
 
     [Fact]
-    public void ScopedPeopleViewExposesOnlyReviewedActiveTogglesAndOwnUndoRedo()
+    public void ScopedPeopleViewKeepsActiveTogglesAndOwnUndoRedoWithSharedDirectoryReceiptSlot()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "PeopleWindow.Scoped.cs")))
@@ -352,12 +352,13 @@ public sealed class CarActiveWriteSafetyTests
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(", scoped);
         var carReconcile=scoped.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(",StringComparison.Ordinal);
         var carGuard=scoped.IndexOf("RequireCarAttemptCurrent(pending);",carReconcile,StringComparison.Ordinal);
-        var carNonApp=scoped.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result,",carGuard,StringComparison.Ordinal);
+        var carNonApp=scoped.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Intent, result,",carGuard,StringComparison.Ordinal);
         Assert.True(carReconcile>=0 && carGuard>carReconcile && carNonApp>carGuard);
-        Assert.Contains("pending.Command.CaptureReadbackAsync(_scopedConnectionString, confirmed)", scoped);
-        Assert.Contains("pending.Command.AssessReadback(fresh, confirmed)", scoped);
+        Assert.Contains("pending.Command!.CaptureReadbackAsync(_scopedConnectionString, confirmed)", scoped);
+        Assert.Contains("pending.Command!.AssessReadback(fresh, confirmed)", scoped);
         Assert.Contains("ImportButton, PersonUpButton, PersonDownButton, PersonAddButton,", scoped);
         Assert.Contains("PersonDeleteButton, CarUpButton, CarDownButton, CarAddButton, CarDeleteButton", scoped);
+        Assert.Contains("PersonAddButton.IsEnabled = CanCreateScopedPerson();", scoped);
 
         var window = Read("src", "GmcSmeta.App", "PeopleWindow.xaml.cs").ReplaceLineEndings("\n");
         var change = window[window.IndexOf("private async void ChangeActive(", StringComparison.Ordinal)..
