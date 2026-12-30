@@ -1,4 +1,8 @@
+using System.Collections.Concurrent;
 using System.Data;
+using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -209,6 +213,33 @@ internal static partial class RuntimeExcelQuantityReviewChecks
             bool Ready()=>Idle()&&button.IsVisible&&button.IsEnabled&&command.CanExecute(button.CommandParameter,button.CommandTarget??button);
             uint thread=GetCurrentThreadId();string pickerTitle=MainWindow.CreateExcelCreatePicker().Title;var session=Field<Guid>(shell,"_excelCreateSession");
             SqlExcelCreateCommand.Basis? submittedBasis=null;ExcelImportChoice[]? submittedChoices=null;
+            // After one actual Yes, keep a bounded diagnostic for the existing
+            // protected command only. Never use a caught exception as a reason
+            // to replay a write. C's consumed marker still blocks this binary.
+            int observeSubmission=0,observedCount=0;
+            var firstChance=new ConcurrentQueue<string>();var statusChanges=new HashSet<string>(StringComparer.Ordinal);
+            string WriteState()=> $"busy={Member(shell,"_excelCreateBusy")} pending={Member(shell,"_excelCreatePending") is not null} root_enabled={Named<UIElement>(shell,"RootLayout").IsEnabled} status={Named<TextBlock>(shell,"StatusText").Text}";
+            void Observe(object? _,FirstChanceExceptionEventArgs args)
+            {
+                if(Volatile.Read(ref observeSubmission)==0||args.Exception is not (SqlException or SqlWriteDependencyException or DBConcurrencyException or InvalidOperationException or ArgumentException or InvalidDataException))return;
+                var ex=args.Exception;var stack=ex.StackTrace??"";
+                var relevant=stack.Contains("SqlExcelCreateCommand",StringComparison.Ordinal)||stack.Contains("SqlServerExcelImport",StringComparison.Ordinal)||stack.Contains("SqlServerExcelPositionBatch",StringComparison.Ordinal)||stack.Contains("SqlEmptyObjectAgreementCreate",StringComparison.Ordinal)||stack.Contains("RunOwnedExcelCreateAsync",StringComparison.Ordinal)||stack.Contains("SqlWriteExecutor",StringComparison.Ordinal)||stack.Contains("SqlWriteReceiptStore",StringComparison.Ordinal);
+                if(!relevant||Interlocked.Increment(ref observedCount)>32)return;
+                // The exact fixture is synthetic. Log exact reviewed SQL guard
+                // text, but do not dump arbitrary provider data or native rows.
+                var message=ex.Message;
+                if(ex is SqlException sql&&sql.Number is not (51000 or 51001 or 51002 or 51003 or 51004 or 51005 or 51006 or 51007 or 51008 or 51009 or 51010))message="provider_message_sha="+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(message)));
+                string code=ex is SqlException err?$" SQL={err.Number}":"";
+                var frame=stack.Split('\n').FirstOrDefault(line=>line.Contains("GmcSmeta.",StringComparison.Ordinal))?.Trim()??"no_product_frame";
+                firstChance.Enqueue($"{ex.GetType().Name}{code} {message} | {frame}");
+            }
+            void TraceSubmission(ExcelImportPreviewWindow? preview)
+            {
+                if(Volatile.Read(ref observeSubmission)==0)return;
+                var state=$"preview_visible={preview?.IsVisible} preview_enabled={preview?.IsEnabled} "+WriteState();
+                if(statusChanges.Count<32&&statusChanges.Add(state))Console.WriteLine("R44.965 post-Yes "+state);
+                while(firstChance.TryDequeue(out var line))Console.WriteLine("R44.965_FIRST_CHANCE "+line);
+            }
             void Modal(bool submit)
             {
                 phase=submit?"actual linked import second picker":"actual linked import Cancel picker";
@@ -265,22 +296,28 @@ internal static partial class RuntimeExcelQuantityReviewChecks
                             Console.WriteLine("R44.965_NO_PASS actual question closed and J0 unchanged, explicit base retained");
                             stage=4;phase="actual compound Yes";InvokePreview(confirm);return;
                         }
+                        if(stage==5){TraceSubmission(preview);return;}
                         if(stage==4&&preview is not null)CheckOwnedQuestion();
                         if(stage==4&&preview is not null&&ApproveText(thread,preview,BundleConfirmation,Summary,()=>
                         {
                             Need(JournalCount(cs,nonce)==0&&preview.ObjectId is null&&preview.NewObjectName==BundleObject,"compound submit not exact J0");
                             submittedBasis=Field<SqlExcelCreateCommand.Basis>(preview,"_ownedBasis").ForNewObject();submittedChoices=preview.Choices.ToArray();
                             Need(SqlExcelCreateCommand.IsFirstMain(submittedChoices,submittedBasis.CompanyId)&&submittedChoices.Select(c=>c.Block.Sheet).SequenceEqual(BundleOrderedSheets),"actual compound Yes changed frozen base");
+                            Volatile.Write(ref observeSubmission,1);
                         })) {stage=5;phase="compound native receipt and publication";Console.WriteLine("R44.965 actual exact owned Yes selected once");return;}
                     }
                     catch(Exception ex){failure=ex;timer.Stop();Console.Error.WriteLine("R44.965 modal stage="+stage+" "+ex);Console.Error.Flush();Environment.Exit(1);}
                 };
+                if(submit)AppDomain.CurrentDomain.FirstChanceException+=Observe;
                 timer.Start();try
                 {
                     ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
                     Program.PumpUntil(()=>failure is not null||(!submit?stage==6&&preview is {IsVisible:false}&&Idle():stage==5&&preview is {IsVisible:false}&&Idle()&&Member(shell,"_objects") is List<ObjectRow> objects&&objects.Count(o=>o.Name==BundleObject)==1),submit?"actual linked bundle published":"actual linked bundle cancelled");
                 }
-                finally{timer.Stop();}
+                finally
+                {
+                    timer.Stop();if(submit){TraceSubmission(preview);AppDomain.CurrentDomain.FirstChanceException-=Observe;Volatile.Write(ref observeSubmission,0);}
+                }
                 if(failure is not null)throw new InvalidOperationException("Actual linked import failed",failure);
                 Need(stage==(submit?5:6),"wrong actual import stage");
             }
