@@ -3,3 +3,7 @@
 *.xlsx binary
 *.ico binary
 
+# Forge recipe hashes this helper as exact bytes across detached worktrees.
+tools/gmc-forge/lab/runner/portable_digest.ps1 text eol=lf
+# Fixed reviewed Windows driver templates must retain canonical checked-out bytes.
+tools/gmc-forge/lab/runner/natural_triple/*.ps1 text eol=crlf

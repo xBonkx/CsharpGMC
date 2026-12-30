@@ -156,12 +156,37 @@ local input, own receipt, peer observation and own Undo; the independent
 terminal oracle requires original39/meta exact, 3 distinct sessions,
 6 unique receipts and 6 exact new audit rows. A plan or build is not acceptance.
 
-The shared `runner/run_reviewed.py` and `role_recipe.py` cover fixed pair
-and triple recipes; synthetic-only tests verify one-shot attempts and terminal
-mismatch refusal. The live admission/backend registry is intentionally empty.
-Do not use the synthetic result as a WPF or SQL pass. Actual launch still needs
-the exact verified manifest, separate harmless preflight and independent fresh
-native identity/J0 check, then a reviewed live executor.
+The shared `runner/run_reviewed.py`, `role_recipe.py` and `reviewed_backend.py`
+are the sole launch state machine. Historical H proved one-command triple launch:
+three real WPF clients, independent exact native J0 → J6, three distinct sessions
+with two receipts each, six position-audit rows and restored original39. H is
+consumed, not a live admission for reuse; synthetic tests alone are not acceptance.
+
+Reuse `runner/natural_triple/` for the same fixed natural triple (document 20066,
+roles a/b/c, roots 57957/57973/58123). These are the proven H v2 driver bodies,
+with **only** the per-fixture/build/runtime pins replaced by fail-closed placeholders.
+For a different fresh reviewed specimen:
+
+1. Use the existing official restore/install, independent original39/J0 and
+   exactly reviewed `RuntimeTwinThreeWpfClientsChecks` source pin. Preserve its
+   separate native J0 SQL and J6 template with nine named GUID slots (12 uses).
+2. Build the exact clean product checkout; prepare/review metadata manifest,
+   exact harmless launcher preflight and all three existing role recipes.
+   Fill the common pin block from that reviewed evidence; only then set
+   `Reviewed=$true`, hash common and replace the common SHA in each driver.
+   Review AST and bytes before copying the four drivers to the exact fixture.
+3. In a separate reviewed tooling checkout, pin the static literal `Admission`
+   and `BackendPins` (wrapper/J0/terminal driver/oracle, WinPS/cmd, manifest,
+   preflight, recipe, original39 and explicit approval); reuse `ReviewedBackend`
+   and existing `run_reviewed`. Do not load admission authority from JSON/env/CLI.
+   Product checkout remains exact build SHA. Make the tooling `portable_digest.ps1`
+   byte-identical to the reviewed product helper (LF versus CRLF changes SHA even
+   for the same Git blob); verify the actual recipe pin, never bypass it.
+4. From the tooling checkout use the existing fixed `gmc lab --run-reviewed`
+   command with exact repo/case/manifest/run/preflight-dir/confirmation. It alone
+   runs the harmless role gates, fresh native J0, CreateNew attempt, owned WPF
+   processes and independent terminal proof. On unknown/consumed refusal retain
+   evidence, no replay. Review and retire the specimen identity permanently.
 
 ### Natural five, two documents (`natural-five-two-docs`)
 
