@@ -2,8 +2,84 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class EstimateCellFormulaTests
+public sealed class EstimateCellFormulaTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    private static readonly System.Text.RegularExpressions.Regex LegacyToken =
+        new(@"\[(\d+)\]", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // Independent copy of the pre-optimization parser. Compare both exact
+    // dependency ordering and allocation in the same warmed managed process.
+    private static IReadOnlyList<int> LegacyReferences(string? expression)
+    {
+        if (string.IsNullOrEmpty(expression)) return Array.Empty<int>();
+        List<int>? references = null;
+        HashSet<int>? seen = null;
+        var count = 0;
+        for (var match = LegacyToken.Match(expression); match.Success; match = match.NextMatch())
+        {
+            if (++count > NumberText.MaxNormalizedLength / 3) return Array.Empty<int>();
+            if (!int.TryParse(match.Groups[1].ValueSpan, out var n) || n <= 0) continue;
+            seen ??= new HashSet<int>();
+            if (!seen.Add(n)) continue;
+            references ??= new List<int>();
+            references.Add(n);
+        }
+        return references is null ? Array.Empty<int>() : references.ToArray();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("=3+2")]
+    [InlineData("=[3]+[1]+[3]+[0]+[0002]+[999999999999999999999]")]
+    [InlineData("=[2147483647]+[2147483648]+[00000000001]+[1]")]
+    [InlineData("=[١٢]+[１２]+[3]+[٠]+[0003]")]
+    [InlineData("=[[1]] + [-2] + [+3] + [4 5] + [6]")]
+    [InlineData("[1] [2] [3] [4] [5] [6] [7] [8] [9] [10] [11] [12] [13]")]
+    [InlineData("[1] [2] [3] [4] [5] [6] [7] [8] [9] [10] [11] [12] [13] [14]")]
+    [InlineData("[0][0][0][0][0][0][0][0][0][0][0][0][0][1]")]
+    public void ReferenceSpansExactlyMatchPreviousParser(string? expression)
+        => Assert.Equal(LegacyReferences(expression), EstimateCellFormula.References(expression));
+
+    [Fact]
+    public void MixedReferenceTokensMatchPreviousParserOnDeterministicCorpus()
+    {
+        var random = new Random(531);
+        string[] tokens = ["[0]", "[01]", "[2147483647]", "[2147483648]", "[٣]", "[4]",
+            "[４]", "[-1]", "[]", "[", "]", "abc", "[5]", "[6]", " + "];
+        for (int i = 0; i < 1000; i++)
+        {
+            var expression = "=" + string.Concat(Enumerable.Range(0, random.Next(30))
+                .Select(_ => tokens[random.Next(tokens.Length)]));
+            Assert.Equal(LegacyReferences(expression), EstimateCellFormula.References(expression));
+        }
+    }
+
+    [Fact]
+    public void ReferenceSpansAllocateLessForWarmedEditorExpressions()
+    {
+        const int repeats = 2000;
+        static (long Bytes, int Count) Measure(Func<string?, IReadOnlyList<int>> parse, string expression, int repeats)
+        {
+            for (int i = 0; i < 1000; i++) _ = parse(expression);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            int count = 0;
+            for (int i = 0; i < repeats; i++) count += parse(expression).Count;
+            return (GC.GetAllocatedBytesForCurrentThread() - before, count);
+        }
+
+        string[] expressions = ["=[3]+[1]+[3]+[0002]", "=" + string.Concat(Enumerable.Range(1, 13).Select(i => $"[{i}]")),
+            "=" + string.Concat(Enumerable.Repeat("[1]", 14))];
+        foreach (var expression in expressions)
+        {
+            var old = Measure(LegacyReferences, expression, repeats);
+            var next = Measure(EstimateCellFormula.References, expression, repeats);
+            Assert.Equal(old.Count, next.Count);
+            Assert.True(next.Bytes < old.Bytes, $"legacy={old.Bytes}, candidate={next.Bytes}");
+            output.WriteLine($"REFERENCE_ALLOC repeats={repeats} legacy_bytes={old.Bytes} candidate_bytes={next.Bytes}");
+        }
+    }
+
     [Fact]
     public void PickedNumbersBecomePersistableArithmeticNotOnlyResult()
     {

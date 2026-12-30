@@ -31,20 +31,23 @@ public static class EstimateCellFormula
     public static IReadOnlyList<int> References(string? expression)
     {
         if (string.IsNullOrEmpty(expression)) return Array.Empty<int>();
-        List<int>? references = null;
-        HashSet<int>? seen = null;
+        // The same regex and occurrence limit define the token stream. Its
+        // sole capture is the digits between the two literal brackets.
+        // Match spans and the bounded unique list avoid per-pick allocations
+        // during editor TextChanged; only the final non-empty array escapes.
+        Span<int> references = stackalloc int[MaxPickOccurrences];
+        var unique = 0;
         var count = 0;
-        for (var match = Token.Match(expression); match.Success; match = match.NextMatch())
+        foreach (var match in Token.EnumerateMatches(expression))
         {
             // Do not hand the caller a partial dependency list.
             if (++count > MaxPickOccurrences) return Array.Empty<int>();
-            if (!int.TryParse(match.Groups[1].ValueSpan, out var n) || n <= 0) continue;
-            seen ??= new HashSet<int>();
-            if (!seen.Add(n)) continue;
-            references ??= new List<int>();
-            references.Add(n);
+            if (!int.TryParse(expression.AsSpan(match.Index + 1, match.Length - 2), out var n) || n <= 0)
+                continue;
+            if (references[..unique].IndexOf(n) >= 0) continue;
+            references[unique++] = n;
         }
-        return references is null ? Array.Empty<int>() : references.ToArray();
+        return unique == 0 ? Array.Empty<int>() : references[..unique].ToArray();
     }
 
     public static string? Expand(string text, IReadOnlyDictionary<int, decimal> values) =>
