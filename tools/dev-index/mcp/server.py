@@ -1,4 +1,4 @@
-"""Local read-only semantic queries: MCP over newline-delimited UTF-8 stdio, or one-shot CLI."""
+"""Local semantic queries and explicit central claims: MCP over UTF-8 stdio or one-shot CLI."""
 import argparse
 import concurrent.futures
 import json
@@ -10,10 +10,14 @@ import threading
 sys.dont_write_bytecode = True
 from index_store import IndexStore, IndexErrorDetail, MAX_LIMIT, MAX_RESULT_BYTES, compact, git
 import route_bridge
+import claims_client
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 DESCRIPTIONS = {
     "status": "Verify source bytes against the index; report SHA, totals and semantic limitations.",
+    "claims_status": "Read exact authenticated central LAN claims at the pinned repo SHA. HOLD means do not start; no fallback. Reconcile here before retrying an unknown operation.",
+    "claims_acquire": "Explicitly reserve one authorized canonical task and precise scope on the central LAN service. Only ACQUIRED is a receipt. No automatic authorization, local fallback, work launch or completion. Reconcile claims_status after cancellation or uncertain outcome.",
+    "claims_release": "Release only the configured owner's exact task ID and claim receipt after verified work. Never release by age or other owner; reconcile claims_status after cancellation or uncertain outcome.",
     "search_symbols": "Find source symbols by name (case-insensitive); exact names rank first. Returns stable IDs.",
     "definition": "Get exact source declarations by symbol ID or exact unambiguous name.",
     "source_excerpt": "Read bounded verified C# lines around an exact indexed declaration. No arbitrary path or unverified source.",
@@ -49,13 +53,37 @@ MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
 GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card", "todo_inventory"}
 STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected","audit_arch"}
-BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence"} | STANDALONE_TOOLS)
+BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence"} | STANDALONE_TOOLS | set(claims_client.TOOLS))
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
 
 
 def tool_spec(name):
     if name == "status":
         props, req = {}, []
+    elif name in claims_client.TOOLS:
+        props, req = {"repo_sha":{"type":"string","minLength":40,"maxLength":64,
+                      "description":"Exact pinned local HEAD SHA; must match enrolled client and LAN registry."}}, ["repo_sha"]
+        if name != "claims_status":
+            props["confirmed"] = {"type":"boolean","description":"True only with explicit coordinator authorization for this exact action/scope."}
+            req.append("confirmed")
+        if name == "claims_acquire":
+            candidate = {"id":{"type":"string","minLength":1,"maxLength":96},
+                         "domain":{"type":"string","enum":["functional","legacy","optimization","forge","acceptance"],"maxLength":12},
+                         "owner":{"type":"string","minLength":1,"maxLength":96},
+                         "scopeConfirmed":{"type":"boolean"},"priority":{"type":"string","enum":["P0","P1","P2","P3"],"maxLength":2},
+                         "authorization":{"type":"string","enum":["confirmed","required"],"maxLength":9},
+                         "continuationConfirmed":{"type":"boolean"}}
+            for field, low, high, length in (("writePaths",1,12,4096),("readPaths",0,30,4096),
+                    ("writeMechanisms",0,12,96),("readMechanisms",0,12,96),
+                    ("writeSymbols",0,6,800),("readSymbols",0,6,800),("dependencies",0,12,96)):
+                candidate[field]={"type":"array","minItems":low,"maxItems":high,
+                                  "items":{"type":"string","minLength":1,"maxLength":length}}
+            props["candidate"]={"type":"object","properties":candidate,"required":list(candidate),"additionalProperties":False}
+            req.append("candidate")
+        elif name == "claims_release":
+            props.update(id={"type":"string","minLength":1,"maxLength":96},
+                         claim_id={"type":"string","minLength":32,"maxLength":32})
+            req.extend(("id","claim_id"))
     elif name in ("search_symbols", "xaml_routes", "task_context"):
         props, req = {"query": QUERY, "limit": LIMIT}, ["query"]
         if name == "xaml_routes":
@@ -111,7 +139,10 @@ def tool_spec(name):
     schema={"type": "object", "properties": props, "required": req, "additionalProperties": False}
     if name=="todo_card":
         schema["oneOf"]=[{"required":["task_id"]},{"required":["task_ids"]}]
-    return {"name": name, "description": DESCRIPTIONS[name], "inputSchema": schema}
+    result = {"name": name, "description": DESCRIPTIONS[name], "inputSchema": schema}
+    if name in claims_client.TOOLS:
+        result["annotations"] = {"readOnlyHint": name == "claims_status", "destructiveHint": name == "claims_release", "idempotentHint": name == "claims_status", "openWorldHint": True}
+    return result
 
 
 def tools(store=None):
@@ -312,6 +343,12 @@ def _query_batch(store, args, check):
 def execute(store, name, args, check=lambda: None):
     validate_arguments(name, args, store)
     # Verify the explicit workspace once before reading any cache bytes.
+    if name in claims_client.TOOLS:
+        try:
+            store.verify_workspace(args["workspace"])
+        except IndexErrorDetail:
+            return {"status":"HOLD", "reason":"CLAIMS_WORKSPACE_MISMATCH"}
+        return claims_client.request(store, name, args, check, result_limit=MAX_RESULT_BYTES - 1024)
     store.verify_workspace(args["workspace"])
     if name == "query_batch":
         return _query_batch(store, args, check)
@@ -470,6 +507,7 @@ def main(argv=None):
     parser.add_argument("--repo", required=True, help="exact local Git checkout root")
     parser.add_argument("--index", required=True, help="local engine-generated JSON file, outside repository")
     parser.add_argument("--lab-evidence-root", help="explicit approved local redacted evidence directory; no raw fixture access")
+    parser.add_argument("--claims-config", help="startup-only exact enrolled private client-pin.json; no credential argument")
     parser.add_argument("--verify-cache", action="store_true",
                         help="opt in to full installed engine cache verification on each query, even at matching HEAD")
     sub = parser.add_subparsers(dest="mode")
@@ -485,7 +523,7 @@ def main(argv=None):
                 lab_root = _evidence_module().configured_root(opt.lab_evidence_root)
             except Exception:
                 raise ValueError("Approved local redacted lab-evidence root unavailable.") from None
-        store = IndexStore(opt.repo, opt.index, verify_cache=opt.verify_cache, lab_evidence_root=lab_root)
+        store = IndexStore(opt.repo, opt.index, verify_cache=opt.verify_cache, lab_evidence_root=lab_root, claims_config=opt.claims_config)
         if opt.mode in (None, "stdio"):
             serve(store)
         else:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -379,7 +380,7 @@ def make_server(claims,bind="127.0.0.1",port=8765,cert=None,key=None,enrollment_
         server.server_close(); raise
 
 
-def remote(url,owner,secret,request,ca=None):
+def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None):
     try:
         u=urlsplit(url)
         refuse_unless(u.scheme in {"http","https"} and u.hostname and not u.username and not u.password and u.path in ("",ROUTE) and not u.query and not u.fragment,"INVALID_CLAIMS_ENDPOINT")
@@ -392,6 +393,11 @@ def remote(url,owner,secret,request,ca=None):
         else:
             connection=http.client.HTTPConnection(u.hostname,u.port or 80,timeout=60)
         try:
+            if leaf_sha256 is not None:
+                refuse_unless(u.scheme=="https" and isinstance(leaf_sha256,str) and re.fullmatch(r"[a-f0-9]{64}",leaf_sha256),"CLAIMS_TLS_PIN_REQUIRED")
+                connection.connect()  # Standard CA/hostname validation first.
+                actual=hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest()
+                refuse_unless(hmac.compare_digest(actual,leaf_sha256),"CLAIMS_TLS_PIN_MISMATCH")
             body=json.dumps(request,ensure_ascii=True,separators=(",",":")).encode()
             refuse_unless(len(body)<=REQUEST_LIMIT,"INPUT_TOO_LARGE")
             connection.request("POST",ROUTE,body=body,headers={"Content-Type":"application/json","Authorization":"Bearer "+secret,"X-Forge-Owner":owner})
@@ -436,6 +442,7 @@ def main(argv=None):
     p.add_argument("--cert"); p.add_argument("--key"); p.add_argument("--enrollment-ca",help="explicit public CA enables TLS one-time enrollment on host")
     p.add_argument("--owner"); p.add_argument("--ttl",type=int,default=180); p.add_argument("--enroll-dir")
     p.add_argument("--endpoint"); p.add_argument("--auth-file"); p.add_argument("--ca")
+    p.add_argument("--leaf-sha256",help="optional public exact TLS certificate SHA-256 pin; requires explicit CA")
     p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
     args=p.parse_args(argv); sys.stdout.reconfigure(encoding="utf-8")
     if args.action in ("status","check"): args.action="list"
@@ -445,6 +452,7 @@ def main(argv=None):
         refuse_unless(args.action=="pair-code" or not (args.owner or args.ttl!=180),"PAIR_CODE_OPTIONS_ONLY")
         refuse_unless(args.action in ("pair-code","serve") or not args.enrollment_ca,"ENROLLMENT_CA_ONLY_FOR_HOST")
         refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
+        refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard") and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
         if args.action=="enroll":
             refuse_unless(args.enroll_dir and not (args.endpoint or args.auth_file or args.ca or args.db or args.index or args.grants or args.cert or args.key or args.old_sha),"ENROLL_CLIENT_ARGUMENTS_REQUIRED")
             refuse_unless(sys.stdin.isatty(),"INTERACTIVE_NO_ECHO_REQUIRED")
@@ -494,8 +502,8 @@ def main(argv=None):
                 auth_path=outside_repo(args.auth_file,root,secret=True)
                 output=outside_repo(args.output or str(auth_path.parent/"forge-dashboard.html"),root)
                 refuse_unless(output.parent==auth_path.parent,"DASHBOARD_OUTPUT_REQUIRES_PRIVATE_AUTH_DIRECTORY")
-                result=dashboard.view_loop(lambda:remote(args.endpoint,owner,secret,request,ca),output,refresh=args.refresh,once=args.once,open_browser=args.open)
-            else: result=remote(args.endpoint,owner,secret,request,ca)
+                result=dashboard.view_loop(lambda:remote(args.endpoint,owner,secret,request,ca,leaf_sha256=args.leaf_sha256),output,refresh=args.refresh,once=args.once,open_browser=args.open)
+            else: result=remote(args.endpoint,owner,secret,request,ca,leaf_sha256=args.leaf_sha256)
     except plan.Refusal as exc:
         result=hold(str(exc))
     except (ValueError,TypeError,OSError,sqlite3.Error,RecursionError,subprocess.SubprocessError):

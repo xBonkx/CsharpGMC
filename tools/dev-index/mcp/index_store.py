@@ -95,7 +95,7 @@ def run_engine_verifier(repo, index, check):
 
 
 class IndexStore:
-    def __init__(self, repo, index, verify_cache=False, lab_evidence_root=None):
+    def __init__(self, repo, index, verify_cache=False, lab_evidence_root=None, claims_config=None):
         self.repo = Path(repo).resolve(strict=True)
         self.index = Path(index).resolve(strict=False)
         if not self.repo.is_dir() or self.index.is_relative_to(self.repo):
@@ -108,6 +108,8 @@ class IndexStore:
         # Optional startup-only redacted evidence root; never selected by a
         # request tool or inferred from the repository.
         self.lab_evidence_root = lab_evidence_root
+        # Startup-only path; validated by the authenticated claims bridge.
+        self.claims_config = claims_config
         self.graph_digest = None
         self.cache_proof = None
         self._batch_snapshot = None

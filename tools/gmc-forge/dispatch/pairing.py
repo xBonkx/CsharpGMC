@@ -287,7 +287,8 @@ def enroll(code,repo,sha,output):
         for name,value in (("auth.json",json.dumps(auth,ensure_ascii=True)),("ca.pem",ca),
                            ("client-pin.json",json.dumps({"endpoint":data["endpoint"],"repoSha":sha,"owner":data["owner"],"leafSha256":data["fingerprint"],"authFile":"auth.json","caFile":"ca.pem"},ensure_ascii=True))):
             dest=p/name
-            with dest.open("x",encoding="utf-8",newline="\n") as f:
+            fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o666 if os.name=="nt" else 0o600)
+            with os.fdopen(fd,"w",encoding="utf-8",newline="\n") as f:
                 created.append(dest);f.write(value)
         return {"status":"ENROLLED","repoSha":sha,"owner":data["owner"],"directory":str(p),"endpoint":data["endpoint"]}
     except BaseException:

@@ -140,3 +140,40 @@ python -B $forge claims enroll --repo $repo --sha $sha --enroll-dir $clientDir
 ## Проверки и остаток
 
 Протокол/CLI проверяется локально синтетическими HTTP-race тестами: обе заявки доходят до одного atomic recheck конкурентно; конфликтующая пара — 1 ACQUIRED + 1 HOLD, независимая — 2 ACQUIRED; exact release, persist/reopen, stale/foreign/unauthorized, no service. Отдельно два CLI-процесса из двух разных checkout конкурируют за одну заявку на том же сервере. TLS loopback проверен с одноразовым сертификатом; чужой CA/неверное имя дают HOLD. Semantic proof в гонках тестовый, отдельно проверяется fail-closed реальный canonical gate. 31.12 один выделенный Windows host на 1607daa развёрнут: собственный CA/IP SAN, exact host index proof, живой HTTPS по адресу Ethernet с того же ПК, оба owner-ключа → CLAIMS_COMPLETE/0, неверный token HOLD, browser GET 405; процесс оставлен запущенным. Адрес/секреты/локальные пути не фиксировать в Git, второй физический ПК ещё не испытан. При выключенном Private Firewall новый узкий rule не установлен (OS Access Denied); настройки не менять, при включении понадобится согласованное узкое правило. Реальный scope и MCP-клиент остаются отдельными шагами. Dashboard до согласованного rollout проверяется отдельно на synthetic localhost и generated inventory; direct browser GET не UI. Браузер без доверенного CA не предназначен для работы, не обходить проверку сертификата. Не объявлять весь DEV-DISPATCH-15 закрытым.
+
+### MCP: общий реестр по умолчанию (без ключей в аргументах)
+
+К существующей локальной конфигурации `server.py --repo ROOT --index INDEX ... stdio`
+добавьте **startup-only** аргумент `--claims-config <private-folder>/client-pin.json`
+перед `stdio`. Это файл, созданный `gmc claims enroll`: `endpoint`, `repoSha`, `owner`,
+`leafSha256`, `authFile=auth.json`, `caFile=ca.pem`. Для локального хоста допустим
+также ровно `<owner>-auth.json` (например, `pc1-auth.json` при owner `pc1`), чтобы
+не дублировать уже выданный owner-token. Любое другое имя запрещено; owner в файле
+должен совпадать с конфигурацией. Все три файла в одном локальном
+ACL-private каталоге, не в Git, не на общем диске, без ссылок; Windows: только текущий
+локальный SID и SYSTEM, Linux/macOS: текущий UID и без доступа group/other. Нельзя
+передавать endpoint/CA/token/auth-file в MCP tool arguments: вне стартовой конфигурации
+они не принимаются. TLS проверяет CA, имя хоста и точный leaf fingerprint до отправки
+учётных данных. При неверном pin/config/ACL/недоступности всегда HOLD, без local fallback.
+
+1. `claims_status(workspace, repo_sha)` — текущий полный реестр exact pin и configuredOwner.
+2. После `todo_card`/semantic scope и явной авторизации координатора:
+   `claims_acquire(workspace, repo_sha, candidate, confirmed=true)` — тот же точный
+   candidate-объект, что в CLI `claims acquire` (без внешней оболочки `candidate`);
+   `scopeConfirmed=true`, `authorization=confirmed`, `owner` равен configuredOwner.
+   Только `ACQUIRED` с `claimId` разрешает работу. MCP требует verified local semantic
+   index и использует тот же атомарный server gate; no auto-acquire.
+3. После собственной проверенной работы: `claims_release(workspace, repo_sha, id,
+   claim_id, confirmed=true)`. Только точный owner+ID+claimId. При timeout/disconnect,
+   отменённом запросе или потерянном ответе **сначала claims_status** (операция могла
+   быть записана); не повторять mutation вслепую. Инструменты не входят в query_batch.
+
+После согласованного empty-only host rollover **старый enrolled repoSha намеренно HOLD**.
+Не принимать новый remote pin автоматически. Координатор сверяет новую опубликованную
+точную SHA и обновлённый checkout, проверяет новый live pin существующими CA/leaf/owner
+через CLI `claims list --sha NEW_SHA --leaf-sha256 EXISTING_PUBLIC_LEAF_HASH`
+(с теми же `--repo`, `--endpoint`, `--auth-file`, `--ca`), затем в том же private `client-pin.json` обновляет
+только согласованный `repoSha` (если сертификат изменён, отдельное доверенное повторное
+провижинирование). Нового токена не требуется. Автоматический authenticated rebind —
+отдельный остаток DEV-DISPATCH-15; не считать pairing или MCP готовой межмашинной
+приёмкой без второго реального ПК.
