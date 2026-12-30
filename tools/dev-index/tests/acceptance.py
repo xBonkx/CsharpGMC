@@ -99,8 +99,14 @@ def semantic_relations(repo, m, rg):
     bounded = m.call("implementations", symbol=member[0]["id"], limit=1)
     assert len(rows(bounded)) == 1 and bounded["truncated"] and bounded["total"] == answer["total"], bounded
     callers = m.call("callers", symbol=member[0]["id"])
-    assert any(r["file"] == member[0]["file"] and
-               "adapter.Apply(" in verify_line(repo,r,"Apply") for r in rows(callers)), callers
+    assert any(r["file"] == CORE+"SqlMixedCellWriteCommand.cs" and
+               "part.Adapter.Apply(" in verify_line(repo,r,"Apply") and
+               "SqlMixedCellWriteCommand.Apply" in r["callerId"] for r in rows(callers)), callers
+    # The executor's call at :466 is inside its Run lambda. It has a resolved reference,
+    # but no invented named caller: this is a documented incompleteness of the engine.
+    refs=m.call("references",symbol=member[0]["id"])
+    assert any(r["file"]==member[0]["file"] and "adapter.Apply(" in verify_line(repo,r,"Apply")
+               and not r.get("callerId") for r in rows(refs)), refs
     # Narrow interface impact must report independent UI and Core consumers.
     direct = m.call("impact", symbol=base["id"], limit=30)
     assert direct["scope"] == "direct" and direct["completeness"] == "partial" and direct["complete"] is False, direct
