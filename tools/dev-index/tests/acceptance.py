@@ -84,13 +84,13 @@ def new_tools(repo,m,verify=False):
     docs="docs/DEVTOOLS_TODO.md"
     sha=run("git","rev-parse","HEAD",cwd=repo).decode().strip()
     lines=(repo/docs).read_text(encoding="utf-8-sig").splitlines()
-    for task in ("DEV-CONTEXT-06","DEV-MECHANISMS-07"):
+    for task in ("DEV-CONTEXT-06","DEV-CACHE-10"):
         row=next((i,line) for i,line in enumerate(lines,1) if line.startswith("| "+task+" |"))
         expected=row[1].split("|")[-2].strip()
         start=time.perf_counter()
         result=m.call("context_pack",task_id=task,limit=12)
         top=result["task"]
-        assert top["id"]==task and top["reportedPriority"]=="P0",top
+        assert top["id"]==task and top["reportedPriority"]==row[1].split("|")[2].strip(),top
         assert top["reportedStatus"]==expected and top["acceptanceVerified"] is False,top
         assert any(rec["file"]==docs and rec["line"]==row[0] and rec.get("criterion",{}).get("text")
                    for rec in result["records"]),result
@@ -110,6 +110,12 @@ def new_tools(repo,m,verify=False):
     assert s1.get("sectionDetails"),s1
     print("PACK R33",len(m.last_text),"records",s1["task"]["exactRecords"],
           "section details",len(s1["sectionDetails"]),flush=True)
+    # Closed tasks may be deleted from active TODO. Verify absence without
+    # encoding a permanent "must never exist" constraint into an evolving list.
+    if not any(line.startswith("| DEV-MECHANISMS-07 |") for line in lines):
+        removed=m.call("context_pack",task_id="DEV-MECHANISMS-07",limit=5)
+        assert removed["task"]["exactRecords"]==0 and removed["task"]["acceptanceVerified"] is False,removed
+        assert "reportedStatus" not in removed["task"],removed
     absent=m.call("context_pack",task_id="DEV-MISSING-9876543",limit=5)
     assert absent["task"]["exactRecords"]==0 and absent["task"]["acceptanceVerified"] is False,absent
     assert "reportedStatus" not in absent["task"],absent

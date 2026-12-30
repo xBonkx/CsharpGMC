@@ -45,6 +45,8 @@ python -B tools/gmc-forge/gmc.py build --log D:\build.log --exit-code 0
 
 Контекст по ID, поиск механизма, route и refs используют один уже построенный индекс, не подменяют доказательство принятого сценария. `build/test/perf/audit` без команды только читают указанный лог; значение `--exit-code` передавать лишь при наблюдаемом завершении. Для явного запуска добавить `-- <executable> <arguments>` и новый путь лога. Generic perf/audit возвращает COMPLETED, а не неподтверждённый PASS. Логи не перезаписываются.
 
+Для планирования сценария: `gmc verify ID --repo ROOT --index CACHE --verify-cache`. `READY_PLAN_ONLY` не является запуском или приёмкой. Для стенда — `gmc lab --plan`; точные обязательные поля metadata-only manifest и границы текущего runner описаны в [контракте lab](../gmc-forge/lab/README.md). До fresh fixture/native допуска реальный запуск запрещён.
+
 ## Границы
 
 - Индекс v1: tracked C# Core/App + явно связанный launcher source, доступные reference packs/локальные зависимости. К нему привязаны исходные файлы и SHA. Динамические вызовы, незагруженные WPF generated members/BAML и неподтверждённые binding/SQL/Undo связи не реконструируются. Статические compiler diagnostics индекса не являются ошибками сборки приложения.

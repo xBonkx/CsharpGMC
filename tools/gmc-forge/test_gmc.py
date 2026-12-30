@@ -97,6 +97,24 @@ class TranslationTests(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 2)
                 launch.assert_not_called()
 
+    def test_lab_requires_explicit_plan_and_only_allows_review_options(self):
+        opts = ["--repo", "R path", "--case", "ordinary-two-wpf",
+                "--fixture", "F path", "--run-dir", "D path", "--exe", "E path"]
+        self.assert_launch(["lab", "--plan", *opts], gmc.LAB_CLI, opts)
+        bad = [
+            ["lab", *opts], ["lab", "--pl", *opts], ["lab", "--plan", *opts[:-2]],
+            *[["lab", "--plan", *opts, flag] for flag in ("--run", "--execute", "--restore", "--sql", "--verify-cache")],
+            ["--index", "I", "lab", "--plan", *opts],
+            ["--repo", "other", "lab", "--plan", *opts],
+            ["lab", "--plan", *opts, "--", "python", "-c", "anything"],
+        ]
+        for argv in bad:
+            with self.subTest(argv=argv), patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    gmc.main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
     def test_exact_workspace_required_and_conflicting_rejected_without_launch(self):
         bad = [
             ["context", "R33"],
@@ -163,6 +181,20 @@ class EntryPointTests(unittest.TestCase):
         proc = self.cli("perf", "--log", perf, "--json", "--", sys.executable, "-c", "import sys; sys.exit(7)")
         self.assertEqual(proc.returncode, 7)
         self.assertEqual(json.loads(proc.stdout)["status"], "FAIL")
+
+    def test_real_lab_plan_refuses_missing_fixture_without_creation(self):
+        fixture = self.root / "missing-manifest.json"
+        run = self.root / "missing-run"
+        exe = self.root / "missing.exe"
+        repo = Path(gmc.__file__).resolve().parents[2]
+        proc = self.cli("lab", "--plan", "--repo", repo, "--case", "ordinary-two-wpf",
+                        "--fixture", fixture, "--run-dir", run, "--exe", exe)
+        self.assertEqual(proc.returncode, 2)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["accepted"])
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_existing_semantic_cli_locally_refuses_missing_index(self):
         # This exercises the actual delegated CLI error path, not an index

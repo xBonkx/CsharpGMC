@@ -11,6 +11,7 @@
   gmc refs --repo ROOT --index CACHE SYMBOL
   gmc find --verify-cache --repo ROOT --index CACHE --mechanism queue
   gmc verify ID --repo ROOT --index CACHE
+  gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
 
 Run as: python -B tools/gmc-forge/gmc.py ...
 The output commands never choose a build/test/audit command themselves.
@@ -18,6 +19,7 @@ Without an explicit '-- executable ...', they only summarize the named log.
 Semantic commands never build or refresh an index; use an existing exact index.
 --verify-cache opts into the installed engine's additional proof check.
 The verify command produces a read-only scenario plan; it never runs the scenario.
+The lab command validates explicit fixture metadata for review only; it never runs WPF or SQL.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ FORGE = Path(__file__).resolve().parent
 OUTPUT_CLI = FORGE / "output" / "compact_output.py"
 SERVER_CLI = FORGE.parent / "dev-index" / "mcp" / "server.py"
 VERIFY_CLI = FORGE / "scenarios" / "verify_plan.py"
+LAB_CLI = FORGE / "lab" / "lab_plan.py"
 OUTPUT_KINDS = {"build": "build", "test": "test", "perf": "generic", "audit": "generic"}
 
 
@@ -114,6 +117,14 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--index", help="existing local index, optional for a blocked plan")
     verify.add_argument("--verify-cache", action="store_true", help="explicitly verify the installed engine's cache proof")
     verify.add_argument("--limit", type=int)
+
+    lab = sub.add_parser("lab", help="read-only metadata review; no execution", allow_abbrev=False)
+    lab.add_argument("--plan", action="store_true", required=True, help="explicit plan-only mode")
+    lab.add_argument("--repo", required=True)
+    lab.add_argument("--case", required=True)
+    lab.add_argument("--fixture", required=True)
+    lab.add_argument("--run-dir", required=True)
+    lab.add_argument("--exe", required=True)
     return parser
 
 
@@ -176,6 +187,17 @@ def _verify(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return _launch(VERIFY_CLI, cli)
 
 
+def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if opt.outer_index is not None or opt.outer_verify_cache:
+        parser.error("lab --plan does not use a semantic index")
+    if opt.outer_repo is not None and opt.outer_repo != opt.repo:
+        parser.error("conflicting --repo options")
+    # Delegate only the existing plan-only parser's explicit options; do not
+    # pass arbitrary argv, commands, execution mode, environment or SQL flags.
+    return _launch(LAB_CLI, ["--repo", opt.repo, "--case", opt.case,
+                             "--fixture", opt.fixture, "--run-dir", opt.run_dir, "--exe", opt.exe])
+
+
 def main(args: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if args is None else args)
     if argv and argv[0] in OUTPUT_KINDS:
@@ -186,6 +208,8 @@ def main(args: Sequence[str] | None = None) -> int:
         parser.error("put the output command first; use its --log options")
     if opt.command == "verify":
         return _verify(opt, parser)
+    if opt.command == "lab":
+        return _lab(opt, parser)
     return _semantic(opt, parser)
 
 

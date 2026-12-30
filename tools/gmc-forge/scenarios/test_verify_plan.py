@@ -121,12 +121,18 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(r["resolution"],"resolved")
         with patch.object(v.subprocess,"run",return_value=reply):
             self.assertEqual(v.query_context(root,"explicit-cache.json","R25.21",15,verify_cache=True)["resolution"],"blocked")
-        verified=dict(fake,verifiedRepoSha=self.sha,indexedAtSha="a"*40,verificationMode="engine")
+        verified=dict(fake,repoSha="a"*40,verifiedRepoSha=self.sha,indexedAtSha="a"*40,verificationMode="engine")
         with patch.object(v.subprocess,"run",return_value=subprocess.CompletedProcess([],0,json.dumps(verified).encode(),b"")) as child:
             r=v.query_context(root,"explicit-cache.json","R25.21",15,verify_cache=True)
             self.assertIn("--verify-cache",child.call_args.args[0])
             self.assertEqual(r["resolution"],"resolved")
             self.assertEqual(r["indexedAtSha"],"a"*40)
+        for wrong in (dict(verified,indexedAtSha="b"*40), dict(verified,verifiedRepoSha="b"*40),
+                      dict(verified,records=[]),dict(verified,task={"id":"R33","exactRecords":1})):
+            with patch.object(v.subprocess,"run",return_value=subprocess.CompletedProcess([],0,json.dumps(wrong).encode(),b"")):
+                self.assertEqual(v.query_context(root,"explicit-cache.json","R25.21",15,verify_cache=True)["resolution"],"blocked")
+        with patch.object(v.subprocess,"run",return_value=subprocess.CompletedProcess([],0,json.dumps(verified).encode(),b"")):
+            self.assertEqual(v.query_context(root,"explicit-cache.json","R25.21",15)["resolution"],"blocked")
         # Opt-in cannot make an absent index executable.
         self.assertEqual(v.query_context(root,None,"R25.21",15,verify_cache=True)["resolution"],"blocked")
         bad=dict(fake,repoSha="0"*40)

@@ -209,12 +209,18 @@ def query_context(root, index, task_id, limit, *, verify_cache=False):
         if child.returncode!=0 or len(child.stdout)>MAX_BYTES:
             return {"resolution":"blocked","reason":"existing context API unavailable, stale or rejected; rebuild exact index"}
         result=json.loads(child.stdout)
-        if (not isinstance(result,dict) or result.get("repoSha")!=root.sha or
-            key(result.get("task",{}).get("id"))!=key(task_id)):
+        if (not isinstance(result,dict) or not isinstance(result.get("task"),dict) or
+            key(result["task"].get("id"))!=key(task_id)):
             return {"resolution":"blocked","reason":"context identity mismatch"}
-        if verify_cache and (result.get("verifiedRepoSha")!=root.sha or
-                             not SHA.fullmatch(str(result.get("indexedAtSha","")))):
-            return {"resolution":"blocked","reason":"explicit cache verification provenance absent or mismatched"}
+        if verify_cache:
+            # The MCP envelope intentionally preserves the graph's original repoSha.
+            # Only verifiedRepoSha attests to the current checkout after engine verification.
+            indexed=result.get("indexedAtSha")
+            if (not isinstance(indexed,str) or not SHA.fullmatch(indexed) or
+                result.get("repoSha")!=indexed or result.get("verifiedRepoSha")!=root.sha):
+                return {"resolution":"blocked","reason":"explicit cache verification provenance absent or mismatched"}
+        elif result.get("repoSha")!=root.sha:
+            return {"resolution":"blocked","reason":"context identity mismatch"}
         if not result.get("records") or not result["task"].get("exactRecords"):
             return {"resolution":"blocked","reason":"no exact current task record/criterion was established"}
         # Preserve source-literal status/records, criteria and existing route candidates. Never expose raw logs.
