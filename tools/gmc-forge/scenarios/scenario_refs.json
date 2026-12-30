@@ -29,7 +29,7 @@
         },
         {
           "path": "src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs",
-          "signature": "public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>"
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)"
         }
       ],
       "testReference": {

@@ -5,6 +5,7 @@
   gmc perf --log perf.log -- <explicit executable and arguments>
   gmc perf --trace PART.csv --expected-sha SHA [--trace NEXT.csv] [--log LOG --exit-code 0]
   gmc perf --physical-log LOG --expected-sha SHA --physical-mode chaos-27001 --exit-code 0 [--physical-proof JSON]
+  gmc perf --sql-profile --expected-sha SHA --run-evidence JSON --operation-profile JSON --artifact-assertion JSON
   gmc audit --log audit.log
   gmc audit --docs --repo ROOT [--limit N]
   gmc audit --arch --repo ROOT --index CACHE --base FULL_LOCAL_SHA [--verify-cache] [--limit N]
@@ -23,6 +24,7 @@
   gmc index status|ensure --repo ROOT [--cache-home PATH] [--candidate-index PATH] [--mcp-snippet]
   gmc index ensure --repo ROOT --cache-home PATH --reuse-core ABS_PRIOR_INDEX
   gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE
+  gmc lab --plan --repo ROOT --case CASE --fixture MANIFEST --run-dir DIR --exe EXE --draft-build-review JSON --draft-build-sha SHA
   gmc lab --preflight --repo ROOT --manifest FILE --manifest-sha SHA --log-dir DIR [--expected-exe-sha SHA]
 
 Run as: python -B tools/gmc-forge/gmc.py ...
@@ -66,6 +68,7 @@ LAB_CLI = FORGE / "lab" / "lab_plan.py"
 LAB_PREFLIGHT = FORGE / "lab" / "launcher_preflight.ps1"
 WINPS = Path("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
 PERF_TRACE_CLI = FORGE / "perf" / "trace_report.py"
+SQL_PROFILE_CLI = FORGE / "perf" / "sql_observations.py"
 DOC_AUDIT_CLI = FORGE / "doc_audit" / "audit.py"
 ARCH_AUDIT_CLI = FORGE / "arch" / "audit.py"
 OUTPUT_KINDS = {"build": "build", "test": "test", "perf": "generic", "audit": "generic"}
@@ -117,6 +120,17 @@ def _output(command: str, args: Sequence[str]) -> int:
         if mode=="--docs" and opt.scenarios:
             delegated.append("--scenarios")
         return _launch(ARCH_AUDIT_CLI if mode == "--arch" else DOC_AUDIT_CLI, delegated)
+    if command == "perf" and any(arg.split("=", 1)[0] in {"--sql-profile", "--run-evidence", "--operation-profile", "--artifact-assertion"} for arg in options):
+        if "--" in args:
+            print("FORGE UNKNOWN reason=SQL_PROFILE_DISALLOWS_EXECUTION", file=sys.stderr)
+            return 2
+        cli = argparse.ArgumentParser(prog="gmc perf --sql-profile", allow_abbrev=False)
+        cli.add_argument("--sql-profile", action="store_true", required=True)
+        for name in ("--expected-sha", "--run-evidence", "--operation-profile", "--artifact-assertion"):
+            cli.add_argument(name, required=True)
+        opted = cli.parse_args(args)
+        return _launch(SQL_PROFILE_CLI, ["--expected-sha", opted.expected_sha, "--run-evidence", opted.run_evidence,
+                                         "--operation-profile", opted.operation_profile, "--artifact-assertion", opted.artifact_assertion])
     if command == "perf" and any(arg.split("=", 1)[0] in {"--trace", "--expected-sha", "--physical-log", "--physical-proof", "--physical-mode"} for arg in options):
         if "--" in args:
             print("FORGE UNKNOWN reason=TRACE_MODE_DISALLOWS_EXECUTION", file=sys.stderr)
@@ -229,6 +243,8 @@ def _parser() -> argparse.ArgumentParser:
     lab.add_argument("--manifest-sha")
     lab.add_argument("--log-dir")
     lab.add_argument("--expected-exe-sha")
+    lab.add_argument("--draft-build-review")
+    lab.add_argument("--draft-build-sha")
     return parser
 
 
@@ -372,8 +388,9 @@ def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("conflicting --repo options")
     plan_args = (opt.case, opt.fixture, opt.run_dir, opt.exe)
     preflight_args = (opt.manifest, opt.manifest_sha, opt.log_dir)
+    draft_args = (opt.draft_build_review, opt.draft_build_sha)
     if opt.preflight:
-        if not all(preflight_args) or any(x is not None for x in plan_args):
+        if not all(preflight_args) or any(x is not None for x in (*plan_args, *draft_args)):
             parser.error("preflight requires manifest, manifest-sha and log-dir; no plan options")
         # Fixed system launcher; no arbitrary script, mode, executable or environment.
         argv = [str(WINPS), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(LAB_PREFLIGHT),
@@ -386,8 +403,12 @@ def _lab(opt: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("plan requires case, fixture, run-dir and exe; no preflight options")
     # Delegate only the existing plan-only parser's explicit options; do not
     # pass arbitrary argv, commands, execution mode, environment or SQL flags.
-    return _launch(LAB_CLI, ["--repo", opt.repo, "--case", opt.case,
-                             "--fixture", opt.fixture, "--run-dir", opt.run_dir, "--exe", opt.exe])
+    if any(x is not None for x in draft_args) and not all(draft_args):
+        parser.error("draft review requires both exact path and SHA")
+    argv = ["--repo", opt.repo, "--case", opt.case, "--fixture", opt.fixture, "--run-dir", opt.run_dir, "--exe", opt.exe]
+    if all(draft_args):
+        argv += ["--draft-build-review", opt.draft_build_review, "--draft-build-sha", opt.draft_build_sha]
+    return _launch(LAB_CLI, argv)
 
 
 def main(args: Sequence[str] | None = None) -> int:

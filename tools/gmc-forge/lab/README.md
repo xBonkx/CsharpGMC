@@ -65,6 +65,53 @@ receipts per session, J4, restored exact pair. On uncertain COMMIT, timeout,
 missing proof or refusal, hold fixture and logs and do not replay, reset or drop.
 No generic fresh-copy provisioning or automatic acceptance is implemented.
 
+### Read-only preparation of a fresh reviewed binding (draft)
+
+For a **future code-reviewed fixed fixture** only (not the consumed A–F
+fixtures), reduce manual copying of identity/native/evidence/source SHA fields.
+Use the same explicit repository, nonexistent manifest path, run directory,
+case and App.Checks path as the normal plan, with two additional flags:
+
+```text
+python -B tools/gmc-forge/lab/lab_plan.py --repo ROOT --case CASE --fixture EXTERNAL/forge-lab-manifest.json --run-dir EXTERNAL/forge-run-UUIDHEX --exe ROOT/tests/GmcSmeta.App.Checks/bin/Release/net10.0-windows/GmcSmeta.App.Checks.exe --draft-build-review EXTERNAL/forge-build-review.json --draft-build-sha SHA256
+```
+
+The reviewer records **observed** common-build and restore review evidence in
+the exact same fixture directory's `forge-build-review.json`:
+
+```json
+{
+  "repoSha": "exact-40-hex-current-HEAD",
+  "apphostSha256": "observed-64-hex-built-apphost",
+  "managedSha256": "observed-64-hex-built-DLL",
+  "exitCode": 0,
+  "buildLog": {"file": "build.log", "sha256": "exact-64-hex-log"},
+  "restoreReview": {
+    "newDatabase": true, "withReplace": false,
+    "headerOnly": true, "verifyOnlyWithChecksum": true
+  }
+}
+```
+
+The build review is explicitly hash-pinned. No binary provenance or
+HEADERONLY/CHECKSUM outcome is inferred from filenames, current bytes or exit
+alone. The helper uses only the existing code-owned reviewed fixture binding,
+derives exact source hashes via the same case inventory, and validates with
+the same normal planner gates (including consumed identities, exact target,
+fresh observed J0, build log, clean current HEAD, apphost/DLL and source pin).
+It emits `DRAFT_REVIEW_REQUIRED` and a metadata-only `manifest` in stdout
+with `approval.reviewed=false`; it creates no files. The normal planner
+rejects that manifest until an explicit reviewer authorizes it. The draft's
+expiry and no-replay gates still apply.
+
+This does not provision a target or admit a live backend. The ordinary case
+has no code-owned binding suitable for draft generation. Natural concurrency
+tests still require exact source-owned database/GUID/deployment/epoch and
+approved-target path/hash pins; the reviewed evidence registry and fresh J0
+must be updated explicitly for a new fixture. An arbitrary JSON
+`reviewed:true`, stale binary, old proof or deleted attempt marker cannot
+authorize a new run.
+
 ### Natural Twin (`natural-twin-two`)
 
 Distinct reviewed case, not an ordinary `pos` override: exact new natural H copy

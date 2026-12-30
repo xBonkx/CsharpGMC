@@ -124,6 +124,7 @@ TRIPLE_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeTwinThreeWpfClientsChecks
 MODE = "--runtime-financial-root-series-concurrent-check"
 SCHEMA = "gmc-forge.lab-plan.v1"
 MANIFEST = "forge-lab-manifest.json"
+BUILD_REVIEW = "forge-build-review.json"
 RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeOrdinaryTwoWpfClientsChecks.cs")
 TWIN_RUNNER = Path("tests/GmcSmeta.App.Checks/RuntimeTwinTwoWpfClientsChecks.cs")
 # Only this separately approved B fixture has a reviewed durable native proof.
@@ -739,6 +740,21 @@ def _freshness(root: Path, run: Path, identity: dict, native: dict, case: str) -
     need(timedelta(0) <= age <= FRESH_FOR, "J0_PROOF_STALE")
 
 
+def _build_source_paths(case: str) -> dict[str, Path]:
+    """The one case-owned source hash inventory for plans and draft preparation."""
+    if case == DIAGNOSTIC_CASE:
+        return {"runnerSha256": DIAGNOSTIC_RUNNER, "physicalRunnerSha256": PHYSICAL_RUNNER,
+                "chaosRunnerSha256": CHAOS_RUNNER}
+    result = {"runnerSha256": RUNNER}
+    if case in NATURAL_CASES:
+        result["twinRunnerSha256"] = TWIN_RUNNER
+    if case in (TRIPLE_CASE, FIVE_CASE):
+        result["tripleRunnerSha256"] = TRIPLE_RUNNER
+    if case == FIVE_CASE:
+        result.update(fiveRunnerSha256=FIVE_RUNNER, companyRunnerSha256=COMPANY_RUNNER)
+    return result
+
+
 def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> str:
     need(case in (CASE, *REVIEWED_CASES), "UNKNOWN_CASE")
     repo = _no_reparse(repo)
@@ -748,10 +764,15 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     need(root.parent != root and root != Path.home().resolve() and not _is_within(root, repo) and not _is_within(repo, root), "FIXTURE_MUST_BE_EXTERNAL")
     raw = json.loads(_read_metadata(manifest, MAX_METADATA, "MANIFEST_MISSING").decode("utf-8-sig"),
                      object_pairs_hook=_unique_pairs)
+    return _validate_metadata(repo, root, run, exe, case, raw, draft_only=False)
+
+
+def _validate_metadata(repo: Path, root: Path, run: Path, exe: Path, case: str, raw: dict,
+                       *, draft_only: bool) -> str:
     top = fields(raw, {"schema", "case", "approval", "identity", "restore", "native", "build", "evidence"}, "MANIFEST_SCHEMA_REQUIRED")
     need(top["schema"] == SCHEMA and top["case"] == case, "MANIFEST_CASE_MISMATCH")
     approval = fields(top["approval"], {"reviewed", "freshDisposableCopy"}, "APPROVAL_REQUIRED")
-    need(approval["reviewed"] is True and approval["freshDisposableCopy"] is True, "APPROVED_FRESH_COPY_REQUIRED")
+    need(approval["reviewed"] is (not draft_only) and approval["freshDisposableCopy"] is True, "APPROVED_FRESH_COPY_REQUIRED")
     identity_keys = {"machine", "transport", "integratedWindows", "database", "databaseGuid", "deploymentId", "epoch"}
     identity_keys |= {"documents"} if case == FIVE_CASE else {"documentId", "ownerId", "companyId"} if case == DIAGNOSTIC_CASE else {"documentId", "positions"}
     identity = fields(top["identity"], identity_keys, "IDENTITY_REQUIRED")
@@ -828,15 +849,9 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     else:
         need(type(native["rowCount"]) is int and native["rowCount"] == rows, "NATIVE_J0_PROOF_REQUIRED")
     _freshness(root, run, identity, native, case)
-    keys = {"repoSha", "apphostSha256", "managedSha256", "runnerSha256"}
-    if case in NATURAL_CASES:
-        keys.update({"twinRunnerSha256", "exitCode"})
-    if case in (TRIPLE_CASE, FIVE_CASE):
-        keys.add("tripleRunnerSha256")
-    if case == FIVE_CASE:
-        keys.update({"fiveRunnerSha256", "companyRunnerSha256"})
-    if case == DIAGNOSTIC_CASE:
-        keys.update({"physicalRunnerSha256", "chaosRunnerSha256", "exitCode"})
+    keys = {"repoSha", "apphostSha256", "managedSha256", *_build_source_paths(case)}
+    if case in REVIEWED_CASES:
+        keys.add("exitCode")
     build = fields(top["build"], keys, "BUILD_PROOF_REQUIRED")
     refs = _artifacts(root, top["evidence"], case)
     commit = sha(build["repoSha"], SHA1, "BUILD_SOURCE_SHA_REQUIRED")
@@ -871,6 +886,76 @@ def _validate(repo: Path, manifest: Path, run: Path, exe: Path, case: str) -> st
     need(_digest(exe.with_suffix(".dll"), MAX_BINARY, "MANAGED_ASSEMBLY_MISSING") == sha(build["managedSha256"], SHA256, "MANAGED_SHA_REQUIRED"), "MANAGED_ASSEMBLY_SHA_MISMATCH")
     _repo_pin(repo, commit)
     return commit
+
+
+def _pinned_json(path: Path, digest: str, reason: str) -> dict:
+    raw = _read_metadata(path, MAX_METADATA, reason)
+    need(hashlib.sha256(raw).hexdigest() == sha(digest,SHA256,"EVIDENCE_SHA_REQUIRED"), reason)
+    value = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_pairs)
+    need(type(value) is dict, reason)
+    return value
+
+
+def prepare_draft(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str,
+                  build_review: Path, review_sha: str) -> dict:
+    """Read-only convenience for an already code-reviewed, fixed fresh fixture.
+
+    Never establishes approval or a build's provenance. The reviewer must
+    supply the exact observed build/restore review record, including binary
+    hashes and a complete build log. Common plan validation still runs.
+    """
+    out: dict[str, Any] = {"status":"BLOCKED","executionAllowed":False,"accepted":False,
+                           "nativeFreshnessLiveVerified":False,"filesCreated":0,"sqlAccessed":False,
+                           "wpfProcessesStarted":0}
+    try:
+        # Ordinary mode has no code-owned binding from which to safely derive
+        # identity and evidence. Do not invent a generic provisioning format.
+        need(case in REVIEWED_CASES, "DRAFT_REQUIRES_FIXED_REVIEWED_BINDING")
+        repo = _no_reparse(repo)
+        manifest = _no_reparse(manifest, missing_leaf=True)
+        need(manifest.name == MANIFEST and not manifest.exists() and not manifest.is_symlink(),
+             "DRAFT_REQUIRES_NEW_MANIFEST_PATH")
+        root = manifest.parent
+        need(root.parent != root and root != Path.home().resolve() and not _is_within(root,repo) and not _is_within(repo,root),
+             "FIXTURE_MUST_BE_EXTERNAL")
+        need(build_review == root / BUILD_REVIEW, "DRAFT_EXACT_BUILD_REVIEW_PATH_REQUIRED")
+        review = fields(_pinned_json(build_review,review_sha,"DRAFT_BUILD_REVIEW_HASH_MISMATCH"),
+                        {"repoSha","apphostSha256","managedSha256","exitCode","buildLog","restoreReview"},
+                        "DRAFT_BUILD_REVIEW_REQUIRED")
+        need(type(review["exitCode"]) is int and review["exitCode"] == 0, "BUILD_LOG_NOT_VERIFIED")
+        restore = fields(review["restoreReview"],{"newDatabase","withReplace","headerOnly","verifyOnlyWithChecksum"},
+                         "DRAFT_EXPLICIT_RESTORE_REVIEW_REQUIRED")
+        # No missing header/checksum evidence is inferred from filenames or
+        # an exit0 alone. These four review statements are explicit inputs.
+        need(restore["newDatabase"] is True and restore["withReplace"] is False and
+             restore["headerOnly"] is True and restore["verifyOnlyWithChecksum"] is True,
+             "DRAFT_EXPLICIT_RESTORE_REVIEW_REQUIRED")
+        log = fields(review["buildLog"],{"file","sha256"},"DRAFT_BUILD_LOG_REQUIRED")
+        pins = _natural_pins(case)
+        evidence = {k:{"file":name,"sha256":digest} for k,(name,digest) in pins["evidence"].items()}
+        binding = evidence["naturalBinding"]
+        bound = _pinned_json(root / binding["file"],binding["sha256"],"DRAFT_BINDING_HASH_MISMATCH")
+        evidence["build"] = dict(log)
+        build = {k:review[k] for k in ("repoSha","apphostSha256","managedSha256","exitCode")}
+        _repo_pin(repo,sha(build["repoSha"],SHA1,"BUILD_SOURCE_SHA_REQUIRED"))
+        # Derive only source digests. Observed binary hashes and build exit are
+        # caller-reviewed evidence, NOT newly manufactured from current files.
+        for key,path in _build_source_paths(case).items():
+            build[key] = _digest(repo / path,MAX_EVIDENCE,"RUNNER_SOURCE_MISSING")
+        raw = {"schema":SCHEMA,"case":case,"approval":{"reviewed":False,"freshDisposableCopy":True},
+               "identity":bound["Identity"],"native":bound["Native"],
+               "restore":{**restore,"sourceBackupSha256":bound["SourceBackupSha256"]},
+               "build":build,"evidence":evidence}
+        source = _validate_metadata(repo,root,run_dir,executable,case,raw,draft_only=True)
+        # Recheck exact build review after the common validation. Never consume
+        # or write the proposed manifest; the reviewer controls the next step.
+        _pinned_json(build_review,review_sha,"DRAFT_BUILD_REVIEW_HASH_MISMATCH")
+        return {**out,"status":"DRAFT_REVIEW_REQUIRED","repoSha":source,"manifest":raw,
+                "reviewRequired":True,"note":"No approval granted. Review and explicitly authorize the final manifest; native J0 and one-shot gates remain mandatory."}
+    except Blocked as error:
+        return {**out,"reason":str(error)}
+    except (OSError,ValueError,UnicodeError,TypeError,RecursionError,KeyError):
+        return {**out,"reason":"INVALID_OR_UNREADABLE_METADATA"}
 
 
 def plan(repo: Path, manifest: Path, run_dir: Path, executable: Path, case: str) -> dict:
@@ -949,15 +1034,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--exe", required=True, type=Path)
+    parser.add_argument("--draft-build-review", type=Path,
+                        help="read-only manifest draft from exact existing code-reviewed binding and reviewed build record")
+    parser.add_argument("--draft-build-sha",
+                        help="exact SHA256 of the explicit build/restore review record")
     try:
         args = parser.parse_args(argv)
     except Blocked:
         print(json.dumps({"status": "BLOCKED", "executionAllowed": False,
                           "accepted": False, "reason": "INVALID_CLI_ARGUMENTS"}))
         return 2
-    result = plan(args.repo, args.fixture, args.run_dir, args.exe, args.case)
+    if (args.draft_build_review is None) != (args.draft_build_sha is None):
+        result = {"status":"BLOCKED","executionAllowed":False,"accepted":False,
+                  "reason":"DRAFT_REQUIRES_EXPLICIT_BUILD_REVIEW_AND_SHA"}
+    elif args.draft_build_review is not None:
+        result = prepare_draft(args.repo,args.fixture,args.run_dir,args.exe,args.case,
+                               args.draft_build_review,args.draft_build_sha)
+    else:
+        result = plan(args.repo, args.fixture, args.run_dir, args.exe, args.case)
     print(json.dumps(result, ensure_ascii=True, indent=2))
-    return 0 if result["status"] == "READY_FOR_REVIEW" else 2
+    return 0 if result["status"] in ("READY_FOR_REVIEW","DRAFT_REVIEW_REQUIRED") else 2
 
 
 if __name__ == "__main__":

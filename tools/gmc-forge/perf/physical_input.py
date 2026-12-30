@@ -27,6 +27,17 @@ MARKERS = {
 CHAOS_MARKERS = {"CHAOS_CAMPAIGN","CHAOS_ORDER","CHAOS_PLAN","CHAOS_RECEIPTS","CHAOS_TERMINAL",
                  "PHYSICAL_RESULT","CHAOS_TOTALS","CHAOS_FINISH","CHAOS_RECEIPT_BINDING","CHAOS_RECEIPT",
                  "FORGE_PHYSICAL_CAMPAIGN_IDENTITY"}
+DIAGNOSTIC_MARKERS = {"PHYSICAL_EDITOR_EVIDENCE","FORGE_PHYSICAL_SHUTDOWN","FORGE_PHYSICAL_TRACE_DRAIN"}
+EDITOR_FLAGS = ("pre_clean_click","first_handled","beginning_canceled","same_current","same_source",
+    "grid_focus","cell_focus","cell_editing","grid_enabled","grid_readonly","cell_enabled","cell_readonly",
+    "column_readonly","editor_present","editor_visible","editor_enabled","editor_focus","editor_readonly",
+    "editor_first_matches","waiting_draft","scoped_pending","awaiting_readback","refreshing","input_readback",
+    "burst_present","addressed_lane","financial_root_basis","queue_blocked","queue_failed","recovery",
+    "materials_editor","summary_editor","addressed_materials","addressed_summary")
+CLOSE_FLAGS = ("recovery","close_barrier","scoped_pending","awaiting_readback","queue_blocked",
+               "unresolved","save_error","conflict")
+CLOSE_COUNTS = ("queue_pending","windows","visible_windows","active_windows")
+CLOSE_STAGES = ("close_begin","close_returned","shutdown_begin","shutdown_returned")
 RECEIPT_TARGET_ENTITY={"Object","Contract","System","Position","Act","ActLine","Procurement","Supplier",
                        "CatalogItem","Agreement","Attachment","Trash","Tag","Car","Shipment","Company","Person"}
 RECEIPT_HASH=re.compile(r"[0-9A-Fa-f]{64}")
@@ -133,6 +144,230 @@ def identity_evidence(path, log_path, digest, document, sha, exit_code, campaign
                   else "EXPLICIT_ASSERTION_MATCHED_LOG_SHA_DOCUMENT_EXIT_AND_SOURCE_SHA")
 
 
+def diagnostic_flag(d,key):
+    v=get(d,key)
+    require(v in ("true","false","UNKNOWN"),"INVALID_DIAGNOSTIC_BOOLEAN")
+    return None if v=="UNKNOWN" else v=="true"
+
+
+def diagnostic_count(d,key):
+    v=get(d,key)
+    return None if v=="UNKNOWN" else number(v)
+
+
+class PhysicalDiagnosticEvidence:
+    """Optional diagnostic overlay: never alters strict/chaos outcome or credits.
+    Keep only bounded slot identities for cross-checking, never emit them.
+    """
+    def __init__(self):
+        self.editor={t:{} for t in TABS}
+        self.editor_seen={t:set() for t in TABS}
+        self.editor_invalid={t:set() for t in TABS}
+        self.editor_issues={t:Counter() for t in TABS}
+        self.issues=Counter()
+        self.shutdown={}
+        self.shutdown_issues=Counter()
+        self.trace={}
+        self.trace_issues=Counter()
+        self.seen=0
+
+    def observe(self,name,rest,current,last_stage,tabs,scope,finish):
+        self.seen+=1
+        if name=="PHYSICAL_EDITOR_EVIDENCE":
+            self.observe_editor(rest,current,last_stage,tabs,scope,finish)
+        elif name=="FORGE_PHYSICAL_SHUTDOWN":
+            self.observe_shutdown(rest,scope)
+        else:
+            self.observe_trace(rest,scope)
+
+    def observe_editor(self,rest,current,last_stage,tabs,scope,finish):
+        tab,_,body=rest.partition(" ")
+        if tab not in TABS:
+            self.issues["UNKNOWN_DIAGNOSTIC_TAB"]+=1
+            return
+        issues=self.editor_issues[tab]
+        idx=None
+        try:
+            d=fields(body)
+            idx=count(d,"index",1)
+            require(idx<=39,"DIAGNOSTIC_INDEX_OUT_OF_RANGE")
+            if idx in self.editor_seen[tab]:
+                issues["DUPLICATE_EDITOR_EVIDENCE"]+=1
+                self.editor_invalid[tab].add(idx)
+                self.editor[tab].pop(idx,None)
+                return
+            self.editor_seen[tab].add(idx)
+            require(scope is not None and finish is None and not self.shutdown and
+                    current==tab and last_stage==2 and tab in tabs,
+                    "EDITOR_EVIDENCE_OUT_OF_ORDER")
+            input_rows=tabs[tab]["input"]
+            require(input_rows and next(reversed(input_rows))==idx,
+                    "EDITOR_EVIDENCE_SLOT_MISMATCH")
+            r=input_rows[idx]
+            require(truth(r,"attempted"),"EDITOR_EVIDENCE_WITHOUT_ATTEMPT")
+            if set(d)=={"index","observation_error"}:
+                require(NAME.fullmatch(d["observation_error"]),"INVALID_DIAGNOSTIC_ERROR_SHAPE")
+                issues["EDITOR_OBSERVATION_ERROR"]+=1
+                self.editor_invalid[tab].add(idx)
+                return
+            require(set(d)=={"index","row","field","beginning_count","queue_pending"}|set(EDITOR_FLAGS),
+                    "INVALID_EDITOR_EVIDENCE_FIELDS")
+            require(count(d,"row",1)==count(r,"row",1) and get(d,"field")==get(r,"field"),
+                    "EDITOR_EVIDENCE_SLOT_MISMATCH")
+            flags={k:diagnostic_flag(d,k) for k in EDITOR_FLAGS}
+            # Each these is a direct bool in the source, not a missing probe.
+            direct=("pre_clean_click","first_handled","same_current","same_source","grid_focus","cell_focus",
+                    "cell_editing","grid_enabled","grid_readonly","cell_enabled","cell_readonly","column_readonly",
+                    "editor_present","input_readback","burst_present","recovery","materials_editor",
+                    "summary_editor","addressed_materials","addressed_summary")
+            require(all(flags[k] is not None for k in direct),"UNEXPECTED_UNKNOWN_EDITOR_FLAG")
+            beginnings=count(d,"beginning_count")
+            pending=diagnostic_count(d,"queue_pending")
+            require((beginnings==0)==(flags["beginning_canceled"] is None),"EDITOR_BEGINNING_CONTRADICTION")
+            related=("editor_visible","editor_enabled","editor_focus","editor_readonly","editor_first_matches")
+            require(all((flags[k] is not None)==flags["editor_present"] for k in related),
+                    "EDITOR_PRESENCE_CONTRADICTION")
+            require(all((flags[k] is not None)==(pending is not None) for k in ("queue_blocked","queue_failed")),
+                    "EDITOR_QUEUE_CONTRADICTION")
+            require(not flags["same_current"] or flags["same_source"],"EDITOR_OWNER_CONTRADICTION")
+            ready=(flags["first_handled"] and flags["same_current"] and flags["cell_editing"]
+                   and flags["editor_present"] and flags["editor_focus"] and flags["editor_readonly"] is False
+                   and flags["editor_first_matches"])
+            require(flags["pre_clean_click"]==truth(r,"click_clean") and bool(ready)==truth(r,"editor_ready"),
+                    "EDITOR_READINESS_MISMATCH")
+            self.editor[tab][idx]=(flags,beginnings,pending)
+        except InvalidTrace as error:
+            issues[str(error)]+=1
+            if idx is not None and 1<=idx<=39:
+                self.editor_invalid[tab].add(idx)
+                self.editor[tab].pop(idx,None)
+
+    def observe_shutdown(self,rest,scope):
+        issues=self.shutdown_issues
+        try:
+            d=fields(rest)
+            phase=get(d,"phase")
+            require(scope is not None and phase in CLOSE_STAGES,"INVALID_SHUTDOWN_STAGE")
+            require(phase not in self.shutdown,"DUPLICATE_SHUTDOWN_STAGE")
+            require(phase==CLOSE_STAGES[len(self.shutdown)],"OUT_OF_ORDER_SHUTDOWN_STAGE")
+            if set(d)=={"phase","observation_error"}:
+                require(phase in CLOSE_STAGES[:2] and NAME.fullmatch(d["observation_error"]),
+                        "INVALID_DIAGNOSTIC_ERROR_SHAPE")
+                issues["SHUTDOWN_OBSERVATION_ERROR"]+=1
+                self.shutdown[phase]=None
+                return
+            if phase in CLOSE_STAGES[2:]:
+                require(set(d)=={"phase"},"INVALID_SHUTDOWN_EVIDENCE_FIELDS")
+                self.shutdown[phase]={}
+                return
+            require(set(d)=={"phase","window_types"}|set(CLOSE_FLAGS)|set(CLOSE_COUNTS),
+                    "INVALID_SHUTDOWN_EVIDENCE_FIELDS")
+            flags={k:diagnostic_flag(d,k) for k in CLOSE_FLAGS}
+            counts={k:diagnostic_count(d,k) for k in CLOSE_COUNTS}
+            windows=counts["windows"]
+            if windows is None:
+                require(counts["active_windows"] is None and counts["visible_windows"] is None and
+                        get(d,"window_types")=="UNKNOWN","SHUTDOWN_WINDOW_CONTRADICTION")
+            else:
+                types=get(d,"window_types").split(",") if windows else []
+                require(len(types)==windows<=256 and all(NAME.fullmatch(t) for t in types)
+                        and (windows or get(d,"window_types")=="")
+                        and all(counts[k] is not None and counts[k]<=windows for k in ("visible_windows","active_windows")),
+                        "SHUTDOWN_WINDOW_CONTRADICTION")
+            require((flags["queue_blocked"] is None)==(counts["queue_pending"] is None),
+                    "SHUTDOWN_QUEUE_CONTRADICTION")
+            self.shutdown[phase]={"flags":flags,"counts":counts}
+        except InvalidTrace as error:
+            issues[str(error)]+=1
+
+    def observe_trace(self,rest,scope):
+        issues=self.trace_issues
+        try:
+            require(scope is not None and "close_begin" in self.shutdown,"TRACE_DRAIN_WITHOUT_CLOSE_BEGIN")
+            d=fields(rest)
+            if set(d)=={"observation_error"}:
+                require(NAME.fullmatch(d["observation_error"]) and "error" not in self.trace,
+                        "INVALID_OR_DUPLICATE_TRACE_DRAIN_ERROR")
+                self.trace["error"]=True;issues["TRACE_DRAIN_OBSERVATION_ERROR"]+=1
+            elif "requested" in d:
+                require("requested" not in self.trace and "completion" not in self.trace and "error" not in self.trace,
+                        "DUPLICATE_OR_LATE_TRACE_DRAIN_REQUEST")
+                requested=diagnostic_flag(d,"requested")
+                require(requested is not None,"INVALID_TRACE_DRAIN_REQUEST")
+                if requested:
+                    require(set(d)=={"requested","writer_failed_before"},"INVALID_TRACE_DRAIN_FIELDS")
+                    failed=diagnostic_flag(d,"writer_failed_before")
+                    require(failed is not None,"INVALID_TRACE_DRAIN_REQUEST")
+                    self.trace.update(requested=True,writerFailedBefore=failed)
+                else:
+                    require(set(d)=={"requested","reason"} and get(d,"reason")=="no_live_writer",
+                            "INVALID_TRACE_DRAIN_FIELDS")
+                    self.trace["requested"]=False
+            else:
+                require(set(d)=={"completed_task","elapsed_ms","trace_validity"} and self.trace.get("requested") is True
+                        and "completion" not in self.trace and "error" not in self.trace,
+                        "INVALID_OR_DUPLICATE_TRACE_DRAIN_COMPLETION")
+                require(get(d,"completed_task") in ("RanToCompletion","Faulted","Canceled")
+                        and get(d,"trace_validity")=="UNKNOWN","INVALID_TRACE_DRAIN_COMPLETION")
+                self.trace["completion"]={"taskStatus":get(d,"completed_task"),"elapsedMs":ms(d,"elapsed_ms")}
+        except InvalidTrace as error:
+            issues[str(error)]+=1
+
+    def report(self,tabs,campaign,identity_matched):
+        # Receipt sessions are a negative cross-check, not an authentication
+        # of these optional diagnostic markers or a timestamp correlation.
+        sessions={b.get("session") for d in tabs.values() for b in d["bindings"].values()}
+        identity_ok=bool(identity_matched and campaign and GUID_N.fullmatch(campaign.get("session",""))
+                         and int(campaign["session"],16)>0 and (not sessions or sessions=={campaign["session"]}))
+        binding_issue=None if identity_ok else ("DIAGNOSTIC_SESSION_MISMATCH" if sessions and campaign
+                      and sessions!={campaign.get("session")} else "DIAGNOSTIC_IDENTITY_UNPROVED")
+        reports={}
+        complete=identity_ok and self.seen>0 and not self.issues
+        for tab in TABS:
+            d=tabs.get(tab,{"input":{}})
+            expected={i for i,r in d["input"].items() if truth(r,"attempted")}
+            observed=self.editor[tab]
+            valid={i:v for i,v in observed.items() if i in expected and i not in self.editor_invalid[tab]}
+            missing=expected-self.editor_seen[tab]
+            issues=self.editor_issues[tab].copy()
+            if missing:issues["EDITOR_EVIDENCE_MISSING"]+=len(missing)
+            if not expected:issues["NO_ATTEMPT_EVIDENCE"]+=1
+            flag_counts={k:{"true":sum(v[0][k] is True for v in valid.values()),
+                            "false":sum(v[0][k] is False for v in valid.values()),
+                            "unknown":sum(v[0][k] is None for v in valid.values())} for k in EDITOR_FLAGS}
+            pending=[v[2] for v in valid.values() if v[2] is not None]
+            ok=identity_ok and bool(expected) and set(valid)==expected and not issues
+            complete &= ok
+            reports[tab]={"status":"OBSERVED_ONLY" if ok else "UNKNOWN","expectedAttemptSlots":len(expected),
+                          "markerSlots":len(self.editor_seen[tab]),"matchedSlots":len(valid),
+                          "missingSlots":len(missing),"invalidSlots":len(self.editor_invalid[tab]),
+                          "beginningSeenSlots":sum(v[1]>0 for v in valid.values()),
+                          "beginningEventCount":sum(v[1] for v in valid.values()),
+                          "flagCounts":flag_counts,
+                          "queuePending":{"known":len(pending),"unknown":len(valid)-len(pending),
+                                          "max":max(pending,default=None)},
+                          "issues":dict(issues)}
+        shutdown=dict(self.shutdown)
+        shutdown_ok=identity_ok and set(shutdown)==set(CLOSE_STAGES) and all(v is not None for v in shutdown.values()) and not self.shutdown_issues
+        trace=self.trace.copy()
+        requested=trace.get("requested")
+        # A completed worker can still have an internally failed/empty trace.
+        # It never establishes validity; report status of the task only.
+        trace_ok=identity_ok and requested is True and "completion" in trace and not self.trace_issues
+        return {"status":"OBSERVED_ONLY" if complete and shutdown_ok and trace_ok else "UNKNOWN",
+                "identityBinding":"REVIEWED_LOG_ASSERTION_ONLY" if identity_ok else "UNKNOWN",
+                "identityIssue":binding_issue,"markerCount":self.seen,"issues":dict(self.issues),
+                "tabs":reports,"shutdown":{"status":"OBSERVED_ONLY" if shutdown_ok else "UNKNOWN",
+                    "observedStages":[s for s in CLOSE_STAGES if s in shutdown],
+                    "missingStages":[s for s in CLOSE_STAGES if s not in shutdown],
+                    "snapshots":{s:shutdown[s] for s in CLOSE_STAGES[:2] if s in shutdown and shutdown[s] is not None},
+                    "issues":dict(self.shutdown_issues)},
+                "traceDrain":{"status":"OBSERVED_ONLY" if trace_ok else "UNKNOWN","requested":requested,
+                    "writerFailedBefore":trace.get("writerFailedBefore"),"completion":trace.get("completion"),
+                    "traceValidity":"UNKNOWN","issues":dict(self.trace_issues)},
+                "acceptanceCredit":False,"timingComparison":"DIAGNOSTIC_ONLY"}
+
+
 def parse_log(path, chaos_mode=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "output"))
     from compact_output import _encoding, _physical_lines
@@ -142,6 +377,7 @@ def parse_log(path, chaos_mode=False):
     timeout = False
     last_stage = -1
     order=None; totals=[]; campaign=None
+    diagnostics=PhysicalDiagnosticEvidence() if chaos_mode else None
     with path.open("rb") as raw:
         digest = hashlib.file_digest(raw,"sha256").hexdigest()
         raw.seek(0)
@@ -152,8 +388,15 @@ def parse_log(path, chaos_mode=False):
                 require(n<=MAX_ROWS,"PHYSICAL_LOG_ROW_LIMIT")
                 require(line is not None and not damaged and line.endswith("\n"),"TRUNCATED_OR_OVERSIZED_PHYSICAL_LINE")
                 name,_,rest=line.rstrip("\r\n").partition(" ")
+                # Optional evidence has its own validator, including the
+                # shutdown/trace markers emitted after CHAOS_FINISH.
+                if diagnostics is not None and name in DIAGNOSTIC_MARKERS:
+                    diagnostics.observe(name,rest,current,last_stage,tabs,scope,finish)
+                    continue
                 if name not in MARKERS and not (chaos_mode and name in CHAOS_MARKERS):
                     continue
+                if diagnostics is not None and diagnostics.shutdown:
+                    diagnostics.issues["CAMPAIGN_MARKER_AFTER_CLOSE_BEGIN"]+=1
                 require(finish is None,"MARKER_AFTER_STRICT_FINISH")
                 if name=="FORGE_PHYSICAL_CAMPAIGN_IDENTITY":
                     require(chaos_mode and campaign is None and scope is None and not tabs,
@@ -239,7 +482,7 @@ def parse_log(path, chaos_mode=False):
         raw.seek(0)
         require(hashlib.file_digest(raw,"sha256").hexdigest()==digest,"PHYSICAL_LOG_CHANGED")
     require(shape(path)==initial,"PHYSICAL_LOG_CHANGED")
-    return scope, tabs, finish, timeout, digest, totals, campaign
+    return scope, tabs, finish, timeout, digest, totals, campaign, diagnostics
 
 
 def tab_report(tab,d,document,chaos_mode=False):
@@ -509,7 +752,7 @@ def summarize_physical(log, expected_sha, exit_code=None, proof=None, mode="stri
         chaos_mode=mode=="chaos-27001"
         base.update({"mode":mode,"strictRequirementApplied":not chaos_mode})
         path=Path(log).resolve(strict=True)
-        scope,tabs,finish,timed_out,digest,totals,campaign=parse_log(path,chaos_mode)
+        scope,tabs,finish,timed_out,digest,totals,campaign,diagnostics=parse_log(path,chaos_mode)
         require(scope is not None,"STRICT_SCOPE_REQUIRED")
         document=count(scope,"document",1)
         if chaos_mode:
@@ -551,6 +794,8 @@ def summarize_physical(log, expected_sha, exit_code=None, proof=None, mode="stri
                      "terminalMarkerMatched":terminal})
         matched, why=identity_evidence(proof,path,digest,document,expected_sha,exit_code,campaign,
                                        chaos_mode and bindings["bindingInstrumentationPresent"])
+        if diagnostics is not None:
+            base["diagnosticEvidence"]=diagnostics.report(tabs,campaign,matched)
         base.update({"identityEvidenceMatched":matched,"identityEvidenceReason":why,
                      "status":"FAIL" if matched and observed=="FAIL" else "OBSERVED_ONLY" if matched and observed=="PASS" else "UNKNOWN",
                      "scope":("Generic chaos diagnostic only; no strict 2500-row/50ms credit; supplied identity assertion is not independently authenticated."

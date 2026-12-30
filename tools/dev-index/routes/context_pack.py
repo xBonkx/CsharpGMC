@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from routes import DOCS, Repo, bounded_int, clean_query, fit, task_context
+from routes import DOCS, Graph, Repo, bounded_int, clean_query, fit, task_context
 
 RULES = ("AGENTS.md", "docs/PROJECT_RULES.md")
 FORGE = "docs/DEVTOOLS_TODO.md"
@@ -333,6 +333,47 @@ def todo_cards(repo,task_ids,limit=8,*,scenarios=False):
                 sharedFields=list(shared),count=len(cards),truncated=any(card["truncated"] for card in cards))
 
 
+def scenario_semantic_entries(index, attachment, limit):
+    """Join exact registered source coordinates onto the existing graph; no guessed dispatch."""
+    pins=attachment.get("entryReferences", ())
+    if not pins:
+        return []
+    coords={(p["file"],p["line"]) for p in pins if p.get("resolution")=="resolved"}
+    matches={key:{} for key in coords}
+    source_ready=attachment.get("status")=="POINTERS_RESOLVED"
+    if source_ready:
+        for d in index.get("definitions", ()):
+            key=(d.get("file"),d.get("line"))
+            if key in matches and d.get("id"):
+                matches[key].setdefault(d["id"],d)
+    graph=None
+    rows=[]
+    for p in pins:
+        row={k:p[k] for k in ("file","line") if k in p}
+        row.update(resolution="unresolved",directCalls=[],truncated=False)
+        candidates=matches.get((p.get("file"),p.get("line")),{})
+        if not source_ready:
+            row["reason"]="registered source/history pointers blocked"
+        elif len(candidates)!=1:
+            row["reason"]="no unique indexed definition at exact pinned coordinate"
+        else:
+            d=next(iter(candidates.values()))
+            row.update(resolution="indexed declaration",symbolId=d["id"],kind=d.get("kind"),
+                       evidence="exact pinned Git line + Roslyn definition")
+            if str(d.get("kind","")).casefold()=="method":
+                if graph is None:
+                    graph=Graph(index)
+                edges,cut=graph.path({d["id"]},depth=1,limit=min(limit,8))
+                # A partial method's other declaration/body must not be presented
+                # as the call site for this exact source pin.
+                row["directCalls"]=[e for e in edges if e.get("file")==p["file"]]
+                row["truncated"]=cut or len(row["directCalls"])<len(edges)
+                row["callScope"]="bounded attributed direct Roslyn calls only; missing edges are not absence"
+            else:
+                row["reason"]="non-method declaration; no invocation inferred"
+        rows.append(row)
+    return rows
+
 def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=False):
     """Read the exact task source plus selected rules and the same route evidence as task_context."""
     if type(brief) is not bool:
@@ -383,6 +424,9 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=
                         "executionAllowed":False,"currentPass":False}
     if attachment is not None:
         route["scenarioReferences"]=attachment
+        if attachment.get("entryReferences"):
+            route["scenarioSemanticEntries"]=scenario_semantic_entries(index,attachment,limit)
+            route["truncated"] |= any(row["truncated"] for row in route["scenarioSemanticEntries"])
         route["truncated"] |= bool(attachment.get("entryReferencesTruncated") or attachment.get("variantCandidatesTruncated"))
     route["records"]=records
     route["rules"]=rules
@@ -409,7 +453,7 @@ def context_pack(repo, index, task_id, limit=20, *, verifiedRepoSha=None, brief=
                                  "additionalMentionsOmitted":max(0, mentions-3),
                                  "fullAvailable":True}
     root.ensure_current_head()
-    return fit(route,("mentions","records","rules","linkedReferences","sectionDetails","sites","calls","symbols"))
+    return fit(route,("mentions","records","rules","linkedReferences","sectionDetails","sites","calls","symbols","scenarioSemanticEntries"))
 
 
 if __name__=="__main__":

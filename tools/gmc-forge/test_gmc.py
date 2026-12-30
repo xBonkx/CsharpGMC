@@ -55,6 +55,19 @@ class TranslationTests(unittest.TestCase):
         self.assert_launch(["perf", "--log", "existing.log", "--", "child", "--trace", "x"],
                            gmc.OUTPUT_CLI, ["run", "--kind", "generic", "--log", "existing.log", "--", "child", "--trace", "x"])
 
+    def test_perf_sql_profile_is_an_explicit_offline_mode(self):
+        opts = ["--expected-sha", "a"*40, "--run-evidence", "run.json", "--operation-profile", "ops.json", "--artifact-assertion", "review.json"]
+        self.assert_launch(["perf", "--sql-profile", *opts], gmc.SQL_PROFILE_CLI, opts)
+        for extra in (["--", "python"], ["--trace", "other.csv"], ["--physical-log", "other.log"]):
+            with patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+                if extra[0] == "--":
+                    self.assertEqual(gmc.main(["perf", "--sql-profile", *opts, *extra]), 2)
+                else:
+                    with self.assertRaises(SystemExit) as failure:
+                        gmc.main(["perf", "--sql-profile", *opts, *extra])
+                    self.assertEqual(failure.exception.code, 2)
+                launch.assert_not_called()
+
     def test_perf_physical_delegates_offline_only(self):
         opts = ["--physical-log", "exact.log", "--expected-sha", "a"*40,
                 "--physical-mode", "chaos-27001", "--exit-code", "0", "--physical-proof", "proof.json"]
@@ -283,6 +296,16 @@ class TranslationTests(unittest.TestCase):
                     gmc.main(argv)
                 self.assertEqual(failure.exception.code, 2)
                 launch.assert_not_called()
+
+    def test_lab_draft_uses_both_explicit_review_parameters(self):
+        opts = ["--repo", "R", "--case", "natural-doc27-diagnostic", "--fixture", "F", "--run-dir", "D", "--exe", "E"]
+        draft = ["--draft-build-review", "review.json", "--draft-build-sha", "a"*64]
+        self.assert_launch(["lab", "--plan", *opts, *draft], gmc.LAB_CLI, [*opts, *draft])
+        with patch.object(gmc, "_launch") as launch, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as failure:
+                gmc.main(["lab", "--plan", *opts, *draft[:2]])
+            self.assertEqual(failure.exception.code, 2)
+            launch.assert_not_called()
 
     def test_lab_preflight_fixed_shell_explicit_mode_and_args_only(self):
         opts = ["--repo", "R path", "--manifest", "manifest.json", "--manifest-sha", "a"*64, "--log-dir", "fresh dir"]

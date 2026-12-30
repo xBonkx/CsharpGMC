@@ -73,6 +73,35 @@ def chaos_fixture():
     return "\n".join(lines)+"\n"
 
 
+def diagnostic_fixture():
+    # Synthetic shape copied from reviewed test-only C# marker; no live claim.
+    lines=[]
+    for line in chaos_fixture().splitlines():
+        lines.append(line)
+        if not line.startswith("PHYSICAL_INPUT "):
+            continue
+        _,tab,idx,row,field,*_=line.split()
+        lines.append(f"PHYSICAL_EDITOR_EVIDENCE {tab} {idx} {row} {field} pre_clean_click=true "
+            "first_handled=true beginning_count=1 beginning_canceled=false same_current=true same_source=true "
+            "grid_focus=true cell_focus=true cell_editing=true grid_enabled=true grid_readonly=false "
+            "cell_enabled=true cell_readonly=false column_readonly=false editor_present=true editor_visible=true "
+            "editor_enabled=true editor_focus=true editor_readonly=false editor_first_matches=true waiting_draft=false "
+            "scoped_pending=true awaiting_readback=false refreshing=false input_readback=true burst_present=true "
+            "addressed_lane=true financial_root_basis=false queue_pending=1 queue_blocked=false queue_failed=false "
+            "recovery=false materials_editor=false summary_editor=false addressed_materials=false addressed_summary=false")
+    snapshot=(" recovery=false close_barrier=false scoped_pending=false awaiting_readback=false queue_pending=0 "
+              "queue_blocked=false unresolved=false save_error=false conflict=false")
+    lines.extend(["FORGE_PHYSICAL_SHUTDOWN phase=close_begin"+snapshot+
+                  " windows=1 visible_windows=1 active_windows=0 window_types=PRIVATEWindow",
+                  "FORGE_PHYSICAL_TRACE_DRAIN requested=true writer_failed_before=false",
+                  "FORGE_PHYSICAL_SHUTDOWN phase=close_returned"+snapshot+
+                  " windows=0 visible_windows=0 active_windows=0 window_types=",
+                  "FORGE_PHYSICAL_SHUTDOWN phase=shutdown_begin",
+                  "FORGE_PHYSICAL_SHUTDOWN phase=shutdown_returned",
+                  "FORGE_PHYSICAL_TRACE_DRAIN completed_task=RanToCompletion elapsed_ms=2.500 trace_validity=UNKNOWN"])
+    return "\n".join(lines)+"\n"
+
+
 class PhysicalTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
@@ -297,6 +326,101 @@ class PhysicalTests(unittest.TestCase):
         self.assertEqual(t["sourceNextAttemptEvidence"]["readyEditorLatency"]["n"],33)
         self.assertEqual(t["adjacentNextEditorLatency"]["n"],33)
         self.assertIn("LATENCY_SAMPLE_COUNT_MISMATCH",t["issues"])
+
+    def test_diagnostic_overlay_exact_observation_and_privacy_no_credit(self):
+        r=self.write(diagnostic_fixture(),mode="chaos-27001")
+        self.assertEqual(r["status"],"OBSERVED_ONLY",r)
+        d=r["diagnosticEvidence"]
+        self.assertEqual(d["status"],"OBSERVED_ONLY",d)
+        self.assertFalse(d["acceptanceCredit"])
+        self.assertEqual(d["timingComparison"],"DIAGNOSTIC_ONLY")
+        tab=d["tabs"]["Materials"]
+        self.assertEqual((tab["expectedAttemptSlots"],tab["matchedSlots"],tab["beginningSeenSlots"]),(39,39,39))
+        self.assertEqual(tab["flagCounts"]["beginning_canceled"],{"true":0,"false":39,"unknown":0})
+        self.assertEqual(tab["queuePending"],{"known":39,"unknown":0,"max":1})
+        self.assertEqual(d["shutdown"]["status"],"OBSERVED_ONLY")
+        self.assertEqual(d["shutdown"]["snapshots"]["close_begin"]["counts"]["windows"],1)
+        self.assertEqual(d["traceDrain"]["completion"]["taskStatus"],"RanToCompletion")
+        self.assertEqual(d["traceDrain"]["traceValidity"],"UNKNOWN")
+        compact=json.dumps(d)
+        for private in (GUID,"1001","PRIVATE","f"*32):
+            self.assertNotIn(private,compact)
+
+    def test_missing_diagnostic_evidence_does_not_change_base_outcome(self):
+        r=self.write(chaos_fixture(),mode="chaos-27001")
+        self.assertEqual(r["status"],"OBSERVED_ONLY")
+        d=r["diagnosticEvidence"]
+        self.assertEqual(d["status"],"UNKNOWN")
+        self.assertEqual(d["tabs"]["Materials"]["missingSlots"],39)
+        self.assertEqual(d["shutdown"]["missingStages"],["close_begin","close_returned","shutdown_begin","shutdown_returned"])
+        self.assertIsNone(d["traceDrain"]["requested"])
+        self.assertFalse(d["acceptanceCredit"])
+
+    def test_diagnostic_duplicate_malformed_mismatch_and_error_are_not_accepted(self):
+        text=diagnostic_fixture()
+        marker=next(l for l in text.splitlines() if l.startswith("PHYSICAL_EDITOR_EVIDENCE Estimate index=2 "))
+        for changed,issue in (
+            (marker+"\n"+marker,"DUPLICATE_EDITOR_EVIDENCE"),
+            (marker.replace(" first_handled=true"," first_handled=maybe"),"INVALID_DIAGNOSTIC_BOOLEAN"),
+            (marker.replace(" row=1002 "," row=9999 "),"EDITOR_EVIDENCE_SLOT_MISMATCH"),
+            (marker.replace(" editor_first_matches=true"," editor_first_matches=false"),"EDITOR_READINESS_MISMATCH"),
+            ("PHYSICAL_EDITOR_EVIDENCE Estimate index=2 observation_error=InvalidOperationException","EDITOR_OBSERVATION_ERROR"),
+            (marker.replace(" waiting_draft=false",""),"INVALID_EDITOR_EVIDENCE_FIELDS")):
+            with self.subTest(issue=issue):
+                r=self.write(text.replace(marker,changed),mode="chaos-27001")
+                self.assertEqual(r["status"],"OBSERVED_ONLY",r)
+                d=r["diagnosticEvidence"];tab=d["tabs"]["Estimate"]
+                self.assertEqual(d["status"],"UNKNOWN",d)
+                self.assertEqual(tab["matchedSlots"],38)
+                self.assertEqual(tab["invalidSlots"],1)
+                self.assertIn(issue,tab["issues"])
+                self.assertFalse(d["acceptanceCredit"])
+
+    def test_mixed_session_unknown_and_no_identity_inference(self):
+        text=diagnostic_fixture()
+        line=next(l for l in text.splitlines() if l.startswith("CHAOS_RECEIPT_BINDING Estimate"))
+        r=self.write(text.replace(line,line.replace("session="+"f"*32,"session="+"e"*32)),mode="chaos-27001")
+        self.assertNotEqual(r["status"],"OBSERVED_ONLY")
+        d=r["diagnosticEvidence"]
+        self.assertEqual(d["identityIssue"],"DIAGNOSTIC_SESSION_MISMATCH")
+        self.assertEqual(d["tabs"]["Estimate"]["status"],"UNKNOWN")
+        self.assertNotIn("e"*32,json.dumps(d))
+        r=self.write(text,mode="chaos-27001",proof=False)
+        self.assertEqual(r["diagnosticEvidence"]["identityBinding"],"UNKNOWN")
+
+    def test_shutdown_missing_duplicate_malformed_and_trace_task_not_csv(self):
+        text=diagnostic_fixture()
+        begin=next(l for l in text.splitlines() if l.startswith("FORGE_PHYSICAL_SHUTDOWN phase=close_begin"))
+        for bad in (text.replace(begin,begin+"\n"+begin),text.replace(" windows=1 "," windows=UNKNOWN ",1),
+                    text.replace("phase=shutdown_begin","phase=shutdown_returned",1)):
+            r=self.write(bad,mode="chaos-27001")
+            self.assertEqual(r["status"],"OBSERVED_ONLY")
+            self.assertEqual(r["diagnosticEvidence"]["shutdown"]["status"],"UNKNOWN")
+        r=self.write(text.split("FORGE_PHYSICAL_SHUTDOWN phase=close_returned")[0],mode="chaos-27001")
+        self.assertEqual(r["status"],"OBSERVED_ONLY")
+        self.assertEqual(r["diagnosticEvidence"]["shutdown"]["missingStages"],["close_returned","shutdown_begin","shutdown_returned"])
+        self.assertEqual(r["diagnosticEvidence"]["traceDrain"]["status"],"UNKNOWN")
+        r=self.write(text.replace("trace_validity=UNKNOWN","trace_validity=PASS"),mode="chaos-27001")
+        self.assertEqual(r["status"],"OBSERVED_ONLY")
+        self.assertEqual(r["diagnosticEvidence"]["traceDrain"]["status"],"UNKNOWN")
+        self.assertEqual(r["diagnosticEvidence"]["traceDrain"]["traceValidity"],"UNKNOWN")
+
+    def test_diagnostic_waiting_and_canceled_count_not_promoted_to_ready(self):
+        text=diagnostic_fixture()
+        marker=next(l for l in text.splitlines() if l.startswith("PHYSICAL_EDITOR_EVIDENCE Materials index=2 "))
+        input_line=next(l for l in text.splitlines() if l.startswith("PHYSICAL_INPUT Materials index=2 "))
+        blocked=marker.replace("beginning_canceled=false","beginning_canceled=true").replace("cell_editing=true","cell_editing=false")
+        blocked=blocked.replace("editor_present=true","editor_present=false").replace("waiting_draft=false","waiting_draft=true")
+        for field in ("editor_visible","editor_enabled","editor_focus","editor_readonly","editor_first_matches"):
+            blocked=re.sub(rf"{field}=(true|false)",f"{field}=UNKNOWN",blocked)
+        r=self.write(text.replace(marker,blocked).replace(input_line,input_line.replace("editor_ready=True","editor_ready=False")),
+                     mode="chaos-27001",exit_code=1)
+        self.assertEqual(r["status"],"FAIL",r)
+        tab=r["diagnosticEvidence"]["tabs"]["Materials"]
+        self.assertEqual(tab["flagCounts"]["waiting_draft"]["true"],1)
+        self.assertEqual(tab["flagCounts"]["beginning_canceled"]["true"],1)
+        self.assertEqual(tab["flagCounts"]["editor_present"]["false"],1)
+        self.assertFalse(r["diagnosticEvidence"]["acceptanceCredit"])
 
     def test_source_ready_after_failed_enter_is_not_successful_transition(self):
         text=fixture()

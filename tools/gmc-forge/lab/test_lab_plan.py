@@ -818,6 +818,86 @@ class NaturalDoc27DiagnosticPlanTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(self.data),encoding="utf-8")
         return lab.plan(self.repo,self.manifest,run or self.run_dir,exe or self.exe,case)
 
+    def draft_review(self):
+        path = self.fixture / lab.BUILD_REVIEW
+        observed = {k:self.data["build"][k] for k in ("repoSha","apphostSha256","managedSha256","exitCode")}
+        observed["buildLog"] = dict(self.data["evidence"]["build"])
+        observed["restoreReview"] = {"newDatabase":True,"withReplace":False,"headerOnly":True,"verifyOnlyWithChecksum":True}
+        path.write_text(json.dumps(observed),encoding="utf-8")
+        return path, observed
+
+    def draft(self, review, review_sha=None, case=lab.DIAGNOSTIC_CASE):
+        return lab.prepare_draft(self.repo,self.manifest,self.run_dir,self.exe,case,
+                                 review,review_sha or digest(review))
+
+    def test_draft_reuses_exact_binding_and_source_hashes_without_review_or_write(self):
+        review, observed = self.draft_review()
+        files_before = sorted(p.name for p in self.fixture.iterdir())
+        result = self.draft(review)
+        self.assertEqual("DRAFT_REVIEW_REQUIRED",result["status"],result)
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["accepted"])
+        self.assertFalse(result["nativeFreshnessLiveVerified"])
+        self.assertFalse(result["sqlAccessed"])
+        self.assertEqual(0,result["wpfProcessesStarted"])
+        self.assertEqual(0,result["filesCreated"])
+        self.assertEqual(files_before,sorted(p.name for p in self.fixture.iterdir()))
+        self.assertFalse(self.manifest.exists())
+        self.assertFalse(self.run_dir.exists())
+        raw = result["manifest"]
+        self.assertFalse(raw["approval"]["reviewed"])
+        self.assertEqual(self.data["identity"],raw["identity"])
+        self.assertEqual(self.data["native"],raw["native"])
+        self.assertEqual(self.data["build"],raw["build"])
+        self.assertEqual(self.data["evidence"],raw["evidence"])
+        self.assertNotIn("FAKE_SECRET",json.dumps(result))
+        # Writing this synthetic draft without explicit review still cannot
+        # produce an ordinary READY_FOR_REVIEW plan.
+        self.manifest.write_text(json.dumps(raw),encoding="utf-8")
+        refused = lab.plan(self.repo,self.manifest,self.run_dir,self.exe,lab.DIAGNOSTIC_CASE)
+        self.assertEqual("APPROVED_FRESH_COPY_REQUIRED",refused["reason"],refused)
+        raw["approval"]["reviewed"] = True
+        self.manifest.write_text(json.dumps(raw),encoding="utf-8")
+        self.assertEqual("READY_FOR_REVIEW",lab.plan(self.repo,self.manifest,self.run_dir,self.exe,lab.DIAGNOSTIC_CASE)["status"])
+
+    def test_draft_does_not_infer_review_or_accept_untrusted_path_or_binary(self):
+        review, observed = self.draft_review()
+        self.assertEqual("DRAFT_BUILD_REVIEW_HASH_MISMATCH",self.draft(review,"f"*64)["reason"])
+        self.assertEqual("DRAFT_EXACT_BUILD_REVIEW_PATH_REQUIRED",self.draft(self.fixture/"other.json","a"*64)["reason"])
+        observed["restoreReview"]["verifyOnlyWithChecksum"] = False
+        review.write_text(json.dumps(observed),encoding="utf-8")
+        self.assertEqual("DRAFT_EXPLICIT_RESTORE_REVIEW_REQUIRED",self.draft(review)["reason"])
+        observed["restoreReview"]["verifyOnlyWithChecksum"] = True
+        observed["apphostSha256"] = "f"*64
+        review.write_text(json.dumps(observed),encoding="utf-8")
+        self.assertEqual("APPHOST_SHA_MISMATCH",self.draft(review)["reason"])
+
+    def test_draft_refuses_consumed_fixture_without_marker(self):
+        review, _ = self.draft_review()
+        for key, old in zip(("database","databaseGuid","deploymentId","epoch"),lab.CONSUMED_F):
+            with self.subTest(key=key):
+                original = self.bound["Identity"][key]
+                self.bound["Identity"][key] = old
+                self.binding.write_text(json.dumps(self.bound),encoding="utf-8")
+                self.pins["evidence"]["naturalBinding"]=(self.binding.name,digest(self.binding))
+                blocked = self.draft(review)
+                self.assertEqual("CONSUMED_NATURAL_F_FIXTURE",blocked["reason"],blocked)
+                self.bound["Identity"][key] = original
+
+    def test_draft_refuses_stale_j0_and_existing_manifest(self):
+        review, _ = self.draft_review()
+        self.bound["Native"]["observedAtUtc"] = self.when(16)
+        self.binding.write_text(json.dumps(self.bound),encoding="utf-8")
+        self.pins["evidence"]["naturalBinding"]=(self.binding.name,digest(self.binding))
+        self.assertEqual("J0_PROOF_STALE",self.draft(review)["reason"])
+        self.manifest.write_text("unchanged",encoding="utf-8")
+        self.assertEqual("DRAFT_REQUIRES_NEW_MANIFEST_PATH",self.draft(review)["reason"])
+        self.assertEqual("unchanged",self.manifest.read_text(encoding="utf-8"))
+
+    def test_draft_ordinary_has_no_reviewed_binding(self):
+        review, _ = self.draft_review()
+        self.assertEqual("DRAFT_REQUIRES_FIXED_REVIEWED_BINDING",self.draft(review,case=lab.CASE)["reason"])
+
     def test_exact_doc27_review_plan_no_strict_claim(self):
         result = self.result()
         self.assertEqual("READY_FOR_REVIEW",result["status"],result)

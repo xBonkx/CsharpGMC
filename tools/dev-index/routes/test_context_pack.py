@@ -362,5 +362,111 @@ class PackTest(unittest.TestCase):
             context_pack(self.repo,self.index,"fake query")
 
 
+class JournaledSupplierRouteTests(unittest.TestCase):
+    def test_r25_journaled_anchor_to_exact_graph_not_unattributed_dispatch(self):
+        from routes import Graph
+        module=cp.installed_reference_catalog()
+        selected=module.select(module.load_catalog(),"R25.21.ordinary2")
+        self.assertEqual(len(selected),1)
+        row=selected[0]
+        path="src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs"
+        writer=[x for x in row["entryReferences"] if x["path"]==path]
+        self.assertEqual(len(writer),1)
+        guard="public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>"
+        journal="internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)"
+        self.assertEqual(writer[0]["signature"],journal)
+        with tempfile.TemporaryDirectory(prefix="forge-r25-context-") as name:
+            root=Path(name)
+            def write(rel,text):
+                p=root/rel
+                p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_text(text,encoding="utf-8")
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
+            write("docs/S1_START.md","### R25.21 · supplier\n- [ ] R25.21 confirmed native receipt required\n")
+            write(row["taskReference"]["path"],row["taskReference"]["locator"]+"\n")
+            write(row["testReference"]["path"],row["testReference"]["signature"]+"\n")
+            write(row["runner"]["path"],row["runner"]["signature"]+"\n")
+            write(path,guard+"\n    throw new InvalidOperationException();\n"+journal+"\n    SqlWriteReceiptStore.Record(conn, tx, intent, receipt);\n")
+            executor="src/GmcSmeta.Core/Db/SqlWriteExecutor.cs"
+            receipt="src/GmcSmeta.Core/Db/SqlWriteReceiptStore.cs"
+            write(executor,"internal static void ExecutePrepared()\n    Run(() => supplier.ApplyAndRecord(conn, tx, intent));\n")
+            write(receipt,"internal static void Record()\n")
+            git("init","-q")
+            git("add","src","docs","tests")
+            git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","semantic journal fixture")
+            sha=git("rev-parse","HEAD")
+            ref=dict(row,entryReferences=writer,historicalReference=dict(row["historicalReference"],commit=sha))
+            catalog=module.validate_catalog({"schemaVersion":1,"scenarios":[ref]})
+            def d(sid,name,file,line,container):
+                return dict(id=sid,name=name,kind="Method",assembly="GmcSmeta.Core",container=container,file=file,line=line,column=1)
+            typed="GmcSmeta.Core:M:SqlMaterialSupplierCreateCommand.ApplyAndRecord"
+            blocked="GmcSmeta.Core:M:SqlMaterialSupplierCreateCommand.Apply"
+            interface="GmcSmeta.Core:M:ISqlWriteAdapter.Apply"
+            dispatch="GmcSmeta.Core:M:SqlWriteExecutor.ExecutePrepared"
+            recorded="GmcSmeta.Core:M:SqlWriteReceiptStore.Record"
+            definitions=[
+                d(blocked,"Apply",path,1,"SqlMaterialSupplierCreateCommand"),
+                d(typed,"ApplyAndRecord",path,3,"SqlMaterialSupplierCreateCommand"),
+                d(recorded,"Record",receipt,1,"SqlWriteReceiptStore"),
+                d(dispatch,"ExecutePrepared",executor,1,"SqlWriteExecutor"),
+                d(interface,"Apply",executor,1,"ISqlWriteAdapter"),
+            ]
+            graph=dict(repoSha=sha,diagnostics={"projects":[{"assembly":"GmcSmeta.Core","tfm":"net10.0"}]},
+                definitions=definitions,
+                calls=[dict(callerId=typed,calleeId=recorded,file=path,line=4,column=5,kind="invocation")],
+                references=[dict(symbolId=typed,file=executor,line=2,column=24,kind="name")],
+                relations=[dict(sourceId=blocked,targetId=interface,file=path,line=1,column=1,kind="implements")],files=[])
+            with patch.object(module,"load_catalog",return_value=catalog):
+                card=context_pack(root,graph,"R25.21.ordinary2",limit=8,brief=True)
+            attachment=card["scenarioReferences"]
+            self.assertEqual(attachment["status"],"POINTERS_RESOLVED")
+            self.assertFalse(attachment["currentPass"] or attachment["executionAllowed"])
+            self.assertEqual(attachment["testReference"]["file"],row["testReference"]["path"])
+            self.assertEqual(attachment["runnerFlag"],row["runner"]["flag"])
+            pin=attachment["entryReferences"][0]
+            self.assertEqual((pin["file"],pin["line"]),(path,3))
+            # The shipped context exposes only the exact pinned declaration's
+            # attributed direct calls, not a fictional callback/interface edge.
+            semantic,=card["scenarioSemanticEntries"]
+            self.assertEqual((semantic["resolution"],semantic["symbolId"]),("indexed declaration",typed))
+            self.assertFalse(semantic["truncated"])
+            self.assertEqual([(e["callerId"],e["calleeId"],e["evidence"]) for e in semantic["directCalls"]],
+                             [(typed,recorded,"semantic")])
+            self.assertEqual(Graph(graph).path({dispatch},depth=2,limit=8)[0],[])
+            self.assertEqual(Graph(graph).path({interface},depth=2,limit=8)[0],[])
+            self.assertEqual(graph["references"][0]["symbolId"],typed)
+            self.assertNotIn("callerId",graph["references"][0])  # callback caller remains UNKNOWN
+            self.assertFalse(any(e.get("calleeId")==blocked for e in card["calls"]))
+            self.assertFalse(attachment["currentPass"] or attachment["executionAllowed"])
+            # Ambiguous and non-method pins do not become invocations.
+            conflict=dict(graph,definitions=definitions+[dict(definitions[1],id="other-method")])
+            unknown,=cp.scenario_semantic_entries(conflict,attachment,8)
+            self.assertEqual(unknown["resolution"],"unresolved")
+            self.assertFalse(unknown["directCalls"])
+            field_graph=dict(graph,definitions=[dict(d,kind="Field") if d["id"]==typed else d for d in definitions])
+            field,=cp.scenario_semantic_entries(field_graph,attachment,8)
+            self.assertEqual(field["kind"],"Field")
+            self.assertFalse(field["directCalls"])
+            # A call belonging to an alternate partial body is not evidence at this pin.
+            alternate=dict(graph,calls=[dict(graph["calls"][0],file=executor)])
+            other,=cp.scenario_semantic_entries(alternate,attachment,8)
+            self.assertTrue(other["truncated"])
+            self.assertFalse(other["directCalls"])
+            original=(root/path).read_bytes()
+            try:
+                write(path,"changed source")
+                with patch.object(module,"load_catalog",return_value=catalog):
+                    dirty=context_pack(root,graph,"R25.21.ordinary2",limit=8,brief=True)
+                self.assertEqual(dirty["scenarioReferences"]["status"],"BLOCKED_SOURCE_REFERENCE")
+                dirty_row,=dirty["scenarioSemanticEntries"]
+                self.assertEqual(dirty_row["resolution"],"unresolved")
+                self.assertNotIn("symbolId",dirty_row)
+                self.assertFalse(dirty_row["directCalls"])
+            finally:
+                (root/path).write_bytes(original)
+
+
+
 if __name__=="__main__":
     unittest.main()

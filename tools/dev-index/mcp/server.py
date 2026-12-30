@@ -33,7 +33,7 @@ DESCRIPTIONS = {
     "todo_queue": "Discover committed product TODO development/acceptance candidates (including ungrouped review candidates), or canonical Forge active/backlog IDs with scope=forge. No graph, claims or execution.",
     "todo_card": "Read exact committed TODO status, criterion, residual and evidence pointers without Roslyn. Supply one task_id or 1–5 distinct task_ids (shared pinned read); scenarios=true adds registered pointers and resolves exact scenario aliases to their canonical TODO. Use context_pack for semantic routes.",
     "query_batch": "Run up to six read-only graph queries with actual preflight/postflight; compact=true returns shared identity once.",
-    "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID; no raw artifact access, launch, or acceptance authorization.",
+    "lab_evidence": "Read exact reviewed redacted laboratory evidence by registered ID at a clean local Git HEAD; no Roslyn graph required, raw artifact access, launch, or acceptance authorization.",
 }
 LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 20}
 QUERY = {"type": "string", "minLength": 1, "maxLength": 256}
@@ -152,20 +152,68 @@ def _identity_fields(store, batch=False):
     return fields
 
 
+def _evidence_head(store, workspace, check, expected=None):
+    """Reuse the actual clean-checkout guard, not semantic graph freshness."""
+    check()
+    store.verify_workspace(workspace)
+    if Path(git(store.repo, "rev-parse", "--show-toplevel").strip()).resolve(strict=True) != store.repo:
+        raise IndexErrorDetail("Workspace no longer names the exact checkout root.")
+    head = git(store.repo, "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}").strip()
+    try:
+        # Fixed installed helper; no caller-supplied module or path. It rejects
+        # hidden/sparse tracked files and ignored indexed source as well as dirt.
+        route_bridge._load("_gmc_forge_affected", route_bridge.AFFECTED).clean_checkout(store.repo)
+    except ValueError as exc:
+        raise IndexErrorDetail("Stale or dirty checkout: redacted evidence requires an exact clean HEAD.") from exc
+    check()
+    if (expected is not None and head != expected
+            or git(store.repo, "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}").strip() != head):
+        raise IndexErrorDetail("HEAD changed while reading redacted evidence; retry explicitly.")
+    return head
+
+
+def _evidence_ancestry(store, module, case, head):
+    # Both immutable reviewed commits must exist locally. The original build
+    # is allowed at its exact HEAD even though review was recorded later; a
+    # different HEAD must descend from the review, not merely share a build.
+    try:
+        for commit in (case.build_sha, case.accepted_at_sha):
+            if (not module.SHA.fullmatch(commit) or
+                    git(store.repo, "--no-replace-objects", "rev-parse", "--verify", commit + "^{commit}").strip() != commit):
+                raise ValueError("Invalid reviewed commit")
+        git(store.repo, "--no-replace-objects", "merge-base", "--is-ancestor", case.build_sha, case.accepted_at_sha)
+        if head != case.build_sha:
+            git(store.repo, "--no-replace-objects", "merge-base", "--is-ancestor", case.accepted_at_sha, head)
+    except ValueError as exc:
+        raise IndexErrorDetail("Evidence build/review ancestry is not verified for this local HEAD.") from exc
+
+
 def _single_query(store, name, args, check, batch=False):
     if name == "lab_evidence":
-        # No raw fixture/log lookup and no batch access. Establish actual
-        # verified workspace/HEAD exactly as for existing semantic queries.
-        data = store.fresh(check)
-        head = store.provenance_result().get("verifiedRepoSha", data["repoSha"])
+        # Separate immutable redacted Git evidence from any Roslyn source
+        # claims. No graph load, verifier, cached provenance, raw fixture or
+        # batch access. Only the exact existing reader can return a verdict.
+        head = _evidence_head(store, args["workspace"], check)
+        module = _evidence_module()
+        if not module.SHA.fullmatch(head):
+            raise IndexErrorDetail("Verified evidence HEAD required.")
+        case = module.REVIEWED_CASES.get(args["evidence_id"])
+        same_workspace = case is not None and case.workspace == store.repo
+        if same_workspace:
+            _evidence_ancestry(store, module, case, head)
         check()
-        result = _evidence_module().read_evidence(store.lab_evidence_root, store.repo, head, args["evidence_id"])
-        check()
-        if git(store.repo, "rev-parse", "--verify", "HEAD").strip() != head:
-            raise IndexErrorDetail("HEAD changed while reading redacted evidence; retry explicitly.")
+        result = module.read_evidence(store.lab_evidence_root, store.repo, head, args["evidence_id"])
+        if result.get("status") != "UNKNOWN" and (
+                not same_workspace or result.get("buildSha") != case.build_sha
+                or result.get("verifiedRepoSha") != head
+                or result.get("acceptedAtSha", result.get("reviewedAtSha")) != case.accepted_at_sha):
+            raise IndexErrorDetail("Redacted evidence identity does not match the reviewed local HEAD.")
+        _evidence_head(store, args["workspace"], check, expected=head)
+        result = dict(result, workspace=str(store.repo), repoSha=head, verifiedRepoSha=head,
+                      verificationMode="git_clean_head_preflight_postflight", graphUsed=False)
     else:
         result = store.query(name, {k: v for k, v in args.items() if k != "workspace"}, check)
-    result = dict(result, **_identity_fields(store, batch))
+        result = dict(result, **_identity_fields(store, batch))
     if len(compact(result).encode("utf-8")) > MAX_RESULT_BYTES:
         # Preserve evidence rather than silently cutting nested JSON mid-row.
         raise ValueError("Result exceeds the local context budget; narrow the query or lower the limit.")

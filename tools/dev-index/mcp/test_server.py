@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
+import re
 from pathlib import Path
 
 from index_store import IndexStore, IndexErrorDetail, git, local_git_environment
@@ -647,10 +649,19 @@ class LocalMcp(unittest.TestCase):
         # transport must assert current workspace/HEAD before invoking it.
         with patch("server._evidence_module") as loader:
             reader = loader.return_value.read_evidence
-            reader.return_value = {"status": "ACCEPTED", "acceptedCurrent": False, "attemptConsumed": True}
+            head = self.data["repoSha"]
+            loader.return_value.SHA = re.compile(r"[0-9a-f]{40}\Z")
+            loader.return_value.REVIEWED_CASES = {
+                args["evidence_id"]: SimpleNamespace(workspace=self.repo.resolve(), build_sha=head, accepted_at_sha=head)}
+            reader.return_value = {"status": "ACCEPTED", "acceptedCurrent": True, "attemptConsumed": True,
+                                   "buildSha": head, "acceptedAtSha": head, "verifiedRepoSha": head}
             result = execute(enabled, "lab_evidence", args)
             self.assertEqual(result["status"], "ACCEPTED")
-            self.assertFalse(result["acceptedCurrent"])
+            self.assertTrue(result["acceptedCurrent"])
+            self.assertFalse(result["graphUsed"])
+            self.assertEqual(result["verificationMode"], "git_clean_head_preflight_postflight")
+            self.assertNotIn("indexedAtSha", result)
+            self.assertNotIn("sourceFingerprint", result)
             reader.assert_called_once_with(redacted, self.repo.resolve(), self.data["repoSha"], args["evidence_id"])
             reader.reset_mock()
             with self.assertRaisesRegex(IndexErrorDetail, "Workspace mismatch"):
@@ -669,6 +680,131 @@ class LocalMcp(unittest.TestCase):
         refused = subprocess.run(command, capture_output=True, timeout=20)
         self.assertEqual(refused.returncode, 2)
         self.assertIn("redacted lab-evidence root unavailable", json.loads(refused.stdout)["error"])
+
+    def _evidence_commit(self, name):
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Local fixture",
+                        "-c", "user.email=fixture@localhost", "-c", "commit.gpgSign=false",
+                        "-c", "core.hooksPath=" + str(self.home / "nohooks"),
+                        "commit", "--quiet", "--allow-empty", "-m", name],
+                       check=True, capture_output=True, timeout=20)
+        return git(self.repo, "rev-parse", "HEAD").strip()
+
+    def test_lab_evidence_git_only_reuses_clean_history_not_graph(self):
+        old = self.data["repoSha"]
+        reviewed = self._evidence_commit("review")
+        self.file.write_bytes(b"class A { void One() {} void Two() {} }")
+        subprocess.run(["git", "-C", str(self.repo), "add", SOURCE], check=True, capture_output=True, timeout=20)
+        current = self._evidence_commit("new product")
+        redacted = self.home / "redacted"
+        redacted.mkdir()
+        enabled = IndexStore(self.repo, self.index, lab_evidence_root=redacted, verify_cache=True)
+        args = {"workspace": str(self.repo.resolve()), "evidence_id": "forge-run-" + "a" * 32}
+        with patch("server._evidence_module") as loader, \
+                patch.object(enabled, "fresh", side_effect=AssertionError("graph verifier forbidden")), \
+                patch.object(enabled, "_load", side_effect=AssertionError("graph load forbidden")):
+            module = loader.return_value
+            module.SHA = re.compile(r"[0-9a-f]{40}\Z")
+            module.REVIEWED_CASES = {args["evidence_id"]: SimpleNamespace(
+                workspace=self.repo.resolve(), build_sha=old, accepted_at_sha=reviewed)}
+            module.read_evidence.return_value = {"status": "FAILED_NOT_ACCEPTED", "acceptedCurrent": False,
+                "buildSha": old, "reviewedAtSha": reviewed, "verifiedRepoSha": current}
+            # The stale, corrupt, and absent graph versions all give the same
+            # exact redacted historical result. No graph provenance is claimed.
+            for state in ("stale", "corrupt", "missing"):
+                if state == "corrupt":
+                    self.index.write_bytes(b"not a graph")
+                elif state == "missing":
+                    self.index.unlink()
+                answer = execute(enabled, "lab_evidence", args)
+                self.assertEqual(answer["repoSha"], current)
+                self.assertEqual(answer["verifiedRepoSha"], current)
+                self.assertEqual(answer["buildSha"], old)
+                self.assertEqual(answer["reviewedAtSha"], reviewed)
+                self.assertFalse(answer["acceptedCurrent"])
+                self.assertFalse(answer["graphUsed"])
+                self.assertNotIn("indexedAtSha", answer)
+                self.assertNotIn("sourceFingerprint", answer)
+                self.assertEqual(answer["verificationMode"], "git_clean_head_preflight_postflight")
+            self.assertEqual(module.read_evidence.call_count, 3)
+            # Known ID from an unrelated clean branch is not authorized by
+            # merely sharing the old build. The review must be in its ancestry.
+            subprocess.run(["git", "-C", str(self.repo), "checkout", "--quiet", "--detach", old],
+                           check=True, capture_output=True, timeout=20)
+            unrelated = self._evidence_commit("other branch")
+            self.assertNotEqual(unrelated, current)
+            module.read_evidence.reset_mock()
+            with self.assertRaisesRegex(IndexErrorDetail, "ancestry"):
+                execute(enabled, "lab_evidence", args)
+            module.read_evidence.assert_not_called()
+            # Exact historical build remains queryable with known immutable
+            # review, matching the prior acceptedCurrent contract.
+            subprocess.run(["git", "-C", str(self.repo), "checkout", "--quiet", "--detach", old],
+                           check=True, capture_output=True, timeout=20)
+            module.read_evidence.return_value.update(verifiedRepoSha=old)
+            self.assertEqual(execute(enabled, "lab_evidence", args)["verifiedRepoSha"], old)
+            module.REVIEWED_CASES[args["evidence_id"]].accepted_at_sha = "0"*40
+            module.read_evidence.reset_mock()
+            with self.assertRaisesRegex(IndexErrorDetail, "ancestry"):
+                execute(enabled, "lab_evidence", args)
+            module.read_evidence.assert_not_called()
+            # Back to real current checkout for ordinary semantic refusal.
+            subprocess.run(["git", "-C", str(self.repo), "checkout", "--quiet", "--detach", current],
+                           check=True, capture_output=True, timeout=20)
+        self.save()
+        strict = IndexStore(self.repo, self.index)
+        with self.assertRaisesRegex(IndexErrorDetail, "Stale"):
+            execute(strict, "status", {"workspace": args["workspace"]})
+
+    def test_lab_evidence_detects_dirty_hidden_and_midread_changes(self):
+        head = self.data["repoSha"]
+        root = self.home / "redacted"
+        root.mkdir()
+        store = IndexStore(self.repo, self.index, lab_evidence_root=root)
+        args = {"workspace": str(self.repo.resolve()), "evidence_id": "forge-run-" + "a" * 32}
+        with patch("server._evidence_module") as loader:
+            module = loader.return_value
+            module.SHA = re.compile(r"[0-9a-f]{40}\Z")
+            module.REVIEWED_CASES = {args["evidence_id"]: SimpleNamespace(
+                workspace=self.repo.resolve(), build_sha=head, accepted_at_sha=head)}
+            answer = {"status": "ACCEPTED", "acceptedCurrent": True, "buildSha": head,
+                      "acceptedAtSha": head, "verifiedRepoSha": head}
+            reader = module.read_evidence
+            reader.return_value = answer
+            original = self.file.read_bytes()
+            # Tracked and untracked dirt are refused before the redacted read.
+            self.file.write_bytes(b"dirty")
+            with self.assertRaisesRegex(IndexErrorDetail, "dirty checkout"):
+                execute(store, "lab_evidence", args)
+            self.file.write_bytes(original)
+            untracked = self.repo / "untracked.txt"
+            untracked.write_bytes(b"test")
+            with self.assertRaisesRegex(IndexErrorDetail, "dirty checkout"):
+                execute(store, "lab_evidence", args)
+            untracked.unlink()
+            subprocess.run(["git", "-C", str(self.repo), "update-index", "--assume-unchanged", SOURCE],
+                           check=True, capture_output=True, timeout=20)
+            with self.assertRaisesRegex(IndexErrorDetail, "dirty checkout"):
+                execute(store, "lab_evidence", args)
+            subprocess.run(["git", "-C", str(self.repo), "update-index", "--no-assume-unchanged", SOURCE],
+                           check=True, capture_output=True, timeout=20)
+            reader.assert_not_called()
+            def dirty(*a):
+                self.file.write_bytes(b"dirty during read")
+                return answer
+            reader.side_effect = dirty
+            with self.assertRaisesRegex(IndexErrorDetail, "dirty checkout"):
+                execute(store, "lab_evidence", args)
+            self.file.write_bytes(original)
+            def changed(*a):
+                self._evidence_commit("change during read")
+                return answer
+            reader.side_effect = changed
+            with self.assertRaisesRegex(IndexErrorDetail, "HEAD changed"):
+                execute(store, "lab_evidence", args)
+            reader.side_effect = None
+            # A verdict with unbound identity is refused, not relabelled.
+            with self.assertRaisesRegex(IndexErrorDetail, "identity"):
+                execute(store, "lab_evidence", args)
 
     def test_external_source_pointer_refused(self):
         self.data["definitions"][0]["file"] = "../outside.cs"

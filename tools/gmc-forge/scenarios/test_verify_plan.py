@@ -273,5 +273,32 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(v.query_context(root,"explicit-cache.json","R25.21",15)["resolution"],"blocked")
 
 
+class JournaledSupplierPinTests(unittest.TestCase):
+    def test_r25_catalog_pins_journaled_supplier_dispatch_not_apply_guard(self):
+        from reference_catalog import load_catalog, select, Pinned
+        rows=select(load_catalog(),"R25.21.ordinary2")
+        self.assertEqual(len(rows),1)
+        path="src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs"
+        writer=[x for x in rows[0]["entryReferences"] if x["path"]==path]
+        guard="public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>"
+        journal="internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)"
+        self.assertEqual(writer,[{"path":path,"signature":journal}])
+        with tempfile.TemporaryDirectory(prefix="forge-r25-pin-") as name:
+            root=Path(name)
+            file=root/path
+            file.parent.mkdir(parents=True)
+            file.write_text(guard+"\n    throw new InvalidOperationException();\n"+journal+"\n",encoding="utf-8")
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-q")
+            git("add","src")
+            git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false",
+                "commit","-qm","journaled pin fixture")
+            pinned=Pinned(root).locate(writer[0],"signature",True)
+            self.assertEqual((pinned["resolution"],pinned["line"]),("resolved",3))
+            self.assertNotEqual(pinned["signature"],guard)
+
+
+
 if __name__=="__main__":
     unittest.main()
