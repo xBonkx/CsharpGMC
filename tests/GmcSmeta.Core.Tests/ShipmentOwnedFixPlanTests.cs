@@ -54,26 +54,24 @@ public sealed class ShipmentOwnedFixPlanTests
     [Fact]
     public void FullLedgerDecoderPreservesNullAndNativeTimeWithoutChangingDefaultProjection()
     {
-        static DataTable Table(params Type[] types)
-        {
-            var t=new DataTable();foreach(var type in types)t.Columns.Add("c"+t.Columns.Count,type);return t;
-        }
-        var source=Table(typeof(long),typeof(long),typeof(long),typeof(string),typeof(string),typeof(string),
-            typeof(double),typeof(double),typeof(bool),typeof(long),typeof(long),typeof(string),typeof(long),typeof(long),typeof(long));
-        source.Rows.Add(2L,31L,41L,"System","Material A","pcs",15d,2d,false,
-            DBNull.Value,DBNull.Value,"main",DBNull.Value,DBNull.Value,DBNull.Value);
-        var full=Table(typeof(long),typeof(long),typeof(string),typeof(long),typeof(double),typeof(DateTime),
-            typeof(string),typeof(string),typeof(string),typeof(DateTime));
-        full.Rows.Add(2L,100L,"in",DBNull.Value,10d,Day,"invoice",DBNull.Value,"other",Created);
-        using(var reader=new DataTableReader([source,full]))
+        // Reuse the SQL-like scripted reader: DataTableReader.GetChars requires
+        // char[] rather than nvarchar strings, unlike the actual SqlDataReader.
+        static string[] Names(int count)=>Enumerable.Range(0,count).Select(i=>"c"+i).ToArray();
+        object?[] source=[2L,31L,41L,"System","Material A","pcs",15d,2d,false,null,null,"main",null,null,null];
+        object?[] full=[2L,100L,"in",null,10d,Day,"invoice",null,"other",Created];
+        ScriptedReader Reader()=>ScriptedReader.Of((Names(15),[source]),(Names(10),[full]));
+        using(var reader=Reader())
         {
             var actual=Shipment.CaptureDraftAdditionNativeWitness(reader,[2],fullLedger:true);
             Assert.Equal(10,actual.Ledger[0].Length);
             Assert.Null(actual.Ledger[0][7].Value);
             Assert.Equal(Created,actual.Ledger[0][9].Value);
         }
-        using(var wrong=new DataTableReader([source,full]))
+        using(var wrong=Reader())
             Assert.Throws<DBConcurrencyException>(()=>Shipment.CaptureDraftAdditionNativeWitness(wrong,[2]));
+        full[6]=new string('a',SqlWriteBinaryCodec.MaxTextLength+1);
+        using var tooLarge=Reader();
+        Assert.Throws<SqlWriteDependencyException>(()=>Shipment.CaptureDraftAdditionNativeWitness(tooLarge,[2],fullLedger:true));
     }
 
     [Fact]

@@ -114,11 +114,13 @@ public sealed class SqlFixtureAdapterManifestTests
             ("@manifestPersonDeleteKind",SqlPersonDeleteCommand.FixtureKind),
             ("@manifestThirdReceiptKind",SqlServerProcurement.OwnedFirstReceipt.ThirdFixtureKind),
             ("@manifestShipmentDraftQuantityKind",SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind),
-            ("@manifestCarDeleteKind",SqlCarDeleteCommand.FixtureKind)
+            ("@manifestCarDeleteKind",SqlCarDeleteCommand.FixtureKind),
+            ("@manifestShipmentFixKind",SqlShipmentFixAdmission.FixKind),
+            ("@manifestShipmentUnfixKind",SqlShipmentFixAdmission.UnfixKind)
         ];
-        Assert.Equal(57, extensions.Length);
-        Assert.Equal(102, command.Parameters.Count); // 44 base keys + one count + 57 named optional extensions.
-        Assert.Equal(57, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(59, extensions.Length);
+        Assert.Equal(104, command.Parameters.Count); // 44 base keys + one count + 57 previous and two paired optional extensions.
+        Assert.Equal(59, extensions.Select(item=>item.Kind).Distinct(StringComparer.Ordinal).Count());
         var expectedNames = Enumerable.Range(0, 44).Select(i => "@manifestKind" + i)
             .Append("@manifestKindCount").Concat(extensions.Select(e => e.Parameter)).Order(StringComparer.Ordinal);
         Assert.Equal(expectedNames, command.Parameters.Cast<SqlParameter>().Select(p=>p.ParameterName).Order(StringComparer.Ordinal));
@@ -131,7 +133,8 @@ public sealed class SqlFixtureAdapterManifestTests
             Assert.Equal(System.Data.SqlDbType.NVarChar,parameter.SqlDbType);
             Assert.Equal(64,parameter.Size);
             Assert.DoesNotContain(kind,prior);
-            Assert.Contains($"MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH({name}) AND CONVERT(varbinary(128),kind)=" +
+            var enabledOnly=index is 57 or 58 ? " AND enabled=1" : "";
+            Assert.Contains($"MAX(CASE WHEN protocol_version=2{enabledOnly} AND DATALENGTH(kind)=DATALENGTH({name}) AND CONVERT(varbinary(128),kind)=" +
                 $"CONVERT(varbinary(128),{name}) THEN 1 ELSE 0 END) AS k{index}",sql);
             if(independent.Contains(index))
                 Assert.Contains($" + CASE WHEN flags.k{index}=1 THEN 1 ELSE 0 END",sql);
@@ -195,6 +198,14 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Contains(" + CASE WHEN flags.k56=1 THEN 1 ELSE 0 END",sql);
         Assert.DoesNotContain(SqlCarDeleteCommand.FixtureKind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.DoesNotContain(SqlCarDeleteCommand.FixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.Contains(" + CASE WHEN flags.k57=1 AND flags.k58=1 AND flags.k45=1 AND flags.k41=1 AND flags.k40=1 AND flags.k39=1 THEN 2 ELSE 0 END",sql);
+        Assert.DoesNotContain(" + CASE WHEN flags.k57=1 THEN",sql);
+        Assert.DoesNotContain(" + CASE WHEN flags.k58=1 THEN",sql);
+        foreach(var kind in new[]{SqlShipmentFixAdmission.FixKind,SqlShipmentFixAdmission.UnfixKind})
+        {
+            Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+            Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
+        }
     }
 
     [Fact]

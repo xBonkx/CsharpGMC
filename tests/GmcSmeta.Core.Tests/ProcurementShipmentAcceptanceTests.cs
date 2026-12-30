@@ -16,7 +16,10 @@ public sealed class ProcurementShipmentAcceptanceTests
             "SaveResult(true, null, rev)");
         InOrder(unfix, "BeginTransaction(IsolationLevel.Serializable)", "LockRevision(conn, tx)",
             "FixedLedgerProblem(conn, tx, shipmentId)", "SaveResult.Fail(problem, rev)",
-            "DELETE FROM dbo.movements", "fixed=0, fixed_at=NULL,fixed_by=N''", "tx.Commit()");
+            "UnfixMovementDelete, conn, tx", "SqlDmlCount.Execute(delete) != terminal.RemovedMovements",
+            "UnfixHeaderSet, conn, tx", "SqlDmlCount.Execute(unmark) != 1", "tx.Commit()");
+        Assert.Contains("UnfixMovementDelete=\"DELETE FROM dbo.movements WHERE shipment_id=@id AND kind=N'out'\"", source);
+        Assert.Contains("UnfixHeaderSet=\"UPDATE dbo.shipments SET fixed=0, fixed_at=NULL,fixed_by=N'' WHERE id=@id AND fixed=1\"", source);
         foreach (var guard in new[] { "FULL OUTER JOIN", "l.n IS NULL", "m.n IS NULL", "l.n<>1",
                      "m.n<>1", "m.bad<>0", "l.qty IS NULL", "m.qty IS NULL", "l.qty<=0.000001",
                      "ABS(l.qty-m.qty)>0.000001", "c.id IS NULL", "c.object_id<>sh.object_id",
