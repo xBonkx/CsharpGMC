@@ -273,7 +273,7 @@ internal static class KsActGridOpeningChecks
                     {
                         modal.UpdateLayout();
                         CheckBox Section(string label) => Descendants<CheckBox>(modal).Single(c =>
-                            c.Content is string text && text.StartsWith(label + "   ", StringComparison.Ordinal));
+                            c.Content is TextBlock text && text.Text.StartsWith(label + "   ", StringComparison.Ordinal));
                         var a = Section("A");
                         var b = Section("B");
                         var c = Section("C");
