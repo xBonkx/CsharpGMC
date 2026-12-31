@@ -98,6 +98,57 @@ class Fixtures(unittest.TestCase):
         self.assertEqual([r["id"] for r in selected],["R1.01"])
         self.assertEqual([r["reason"] for r in held],["FILE_SCOPE_OVERLAP","FILE_SCOPE_OVERLAP"])
 
+    def test_exact_conflict_witness_direction_and_source(self):
+        path="tests/GmcSmeta.App.Checks/GridEditingChecks.cs"
+        active=claim(1,id="CTX-045.01",writePaths=[path])
+        pending=candidate(2,id="PERF-064.01",readPaths=[path])
+        selected,held=self.choose([pending],[active]);self.assertEqual(selected,[])
+        self.assertEqual(p.conflict(pending,active),"FILE_SCOPE_OVERLAP")
+        self.assertEqual(held[0]["conflictsWithId"],"CTX-045.01")
+        self.assertEqual(held[0]["conflictEvidence"],dict(kind="file",candidateKey=path,otherKey=path,
+            candidateAccess="read",otherAccess="write",matchingKeys=1,omittedMatchingKeys=0,
+            evidenceTruncated=False,source="claim-snapshot"))
+        # Same file, differently cased, candidate write vs other read and WW.
+        for writes,reads,expected in (([path.upper()],[],"write"),([], [path.upper()],"read")):
+            other=claim(1,writePaths=writes or ["src/Other.cs"],readPaths=reads)
+            row=candidate(2,writePaths=[path]);selected,held=self.choose([other,row])
+            witness=held[0]["conflictEvidence"]
+            self.assertEqual(witness["source"],"proposed-batch");self.assertEqual(witness["candidateAccess"],"write")
+            self.assertEqual(witness["otherAccess"],expected);self.assertEqual(witness["otherKey"],path.upper())
+
+    def test_first_reason_witness_and_old_decision_parity(self):
+        def old(a,b):
+            if p.related_tasks(a["id"],b["id"]): return "SAME_OR_PARENT_CHILD_TASK"
+            for write,read,reason in (("writePaths","readPaths","FILE_SCOPE_OVERLAP"),
+              ("writeMechanisms","readMechanisms","SHARED_MECHANISM_OVERLAP"),("writeSymbols","readSymbols","SHARED_SYMBOL_OVERLAP")):
+                aw={v.casefold() for v in a[write]};ar={v.casefold() for v in a[read]}
+                bw={v.casefold() for v in b[write]};br={v.casefold() for v in b[read]}
+                if aw & (bw|br) or bw & ar:return reason
+        a=candidate(1,writePaths=["src/A.cs"],readPaths=["src/B.cs"],writeMechanisms=["Queue"],readSymbols=["GMC-Smeta-Next:M:Example.Read"])
+        variants=[candidate(2),candidate(2,readPaths=["src/A.cs"]),candidate(2,writePaths=["SRC/B.CS"]),
+                  candidate(2,readPaths=["src/B.cs"]),candidate(2,readMechanisms=["queue"]),
+                  candidate(2,writeSymbols=["GMC-Smeta-Next:M:Example.Read"]),candidate(2,id="R1"),candidate(2,id=a["id"]),
+                  candidate(2,writePaths=["src/A.cs"],readMechanisms=["Queue"])]
+        for b in variants:
+            for left,right in ((a,b),(b,a)):
+                reason,evidence=p._conflict(left,right,explain=True)
+                self.assertEqual(reason,old(left,right));self.assertEqual(p.conflict(left,right),reason)
+                self.assertEqual(evidence is None,reason is None)
+        self.assertEqual(p._conflict(a,variants[4],explain=True)[1]["kind"],"mechanism")
+        self.assertEqual(p._conflict(a,variants[5],explain=True)[1]["kind"],"symbol")
+        self.assertEqual(p._conflict(a,variants[6],explain=True)[1]["relation"],"parent-child")
+        self.assertEqual(p._conflict(a,variants[7],explain=True)[1]["relation"],"same")
+        self.assertEqual(p._conflict(a,variants[8],explain=True)[1]["kind"],"file")
+
+    def test_witness_is_one_deterministic_key_and_explicit_remainder(self):
+        paths=[f"src/F{i:02}.cs" for i in range(12)]
+        a=candidate(1,writePaths=paths);b=candidate(2,readPaths=list(reversed(paths)))
+        reason,witness=p._conflict(b,a,explain=True)
+        self.assertEqual(reason,"FILE_SCOPE_OVERLAP");self.assertEqual(witness["candidateKey"],paths[0]);self.assertEqual(witness["otherKey"],paths[0])
+        self.assertEqual(witness["matchingKeys"],12);self.assertEqual(witness["omittedMatchingKeys"],11);self.assertTrue(witness["evidenceTruncated"])
+        self.assertEqual(p._conflict(dict(b,readPaths=paths),dict(a,writePaths=list(reversed(paths))),explain=True)[1],witness)
+        self.assertLess(len(json.dumps(witness)),512)
+
     def test_separate_files_shared_mechanism_and_symbol(self):
         rows=[candidate(1,writeMechanisms=["FIFO"]),candidate(2,readMechanisms=["fifo"]),
               candidate(3,readSymbols=["GMC-Smeta-Next:M:Example.F1"])]

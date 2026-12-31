@@ -189,19 +189,42 @@ def related_tasks(a,b):
     return a==b or a.startswith(b+".") or b.startswith(a+".")
 
 
-def conflict(a,b):
+def _conflict(a,b,*,explain=False):
+    """One canonical conflict decision; optional bounded first-reason witness."""
     if related_tasks(a["id"],b["id"]):
-        return "SAME_OR_PARENT_CHILD_TASK"
-    for write,read,reason in (("writePaths","readPaths","FILE_SCOPE_OVERLAP"),
-                              ("writeMechanisms","readMechanisms","SHARED_MECHANISM_OVERLAP"),
-                              ("writeSymbols","readSymbols","SHARED_SYMBOL_OVERLAP")):
+        evidence={"kind":"task","candidateId":a["id"],"otherId":b["id"],
+                  "relation":"same" if a["id"]==b["id"] else "parent-child",
+                  "matchingKeys":1,"omittedMatchingKeys":0,"evidenceTruncated":False} if explain else None
+        return "SAME_OR_PARENT_CHILD_TASK",evidence
+    for write,read,reason,kind in (("writePaths","readPaths","FILE_SCOPE_OVERLAP","file"),
+                                ("writeMechanisms","readMechanisms","SHARED_MECHANISM_OVERLAP","mechanism"),
+                                ("writeSymbols","readSymbols","SHARED_SYMBOL_OVERLAP","symbol")):
         aw={v.casefold() for v in a[write]}
         ar={v.casefold() for v in a[read]}
         bw={v.casefold() for v in b[write]}
         br={v.casefold() for v in b[read]}
         if aw & (bw|br) or bw & ar:
-            return reason
-    return None
+            evidence=None
+            if explain:
+                # Preserve the reason precedence and use only scopes already
+                # normalized by the planner. One witness, never a partial grant.
+                overlap=(aw & (bw|br)) | (bw & ar)
+                key=min(overlap)
+                af=write if key in aw else read
+                bf=write if key in bw else read
+                evidence={"kind":kind,"candidateKey":next(v for v in a[af] if v.casefold()==key),
+                          "otherKey":next(v for v in b[bf] if v.casefold()==key),
+                          "candidateAccess":"write" if af==write else "read",
+                          "otherAccess":"write" if bf==write else "read",
+                          "matchingKeys":len(overlap),"omittedMatchingKeys":len(overlap)-1,
+                          "evidenceTruncated":len(overlap)>1}
+            return reason,evidence
+    return None,None
+
+
+def conflict(a,b):
+    # Native acquire and semantic gate retain the original reason-only contract.
+    return _conflict(a,b)[0]
 
 
 def task_gate(candidate,context):
@@ -394,6 +417,8 @@ def select_batch(snapshot,evidence):
         id=row["id"]
         reason=None
         other=None
+        conflict_evidence=None
+        conflict_source=None
         if row["authorization"]!="confirmed":
             reason="OWNER_APPROVAL_REQUIRED"
         elif row["dependencies"]:
@@ -403,9 +428,10 @@ def select_batch(snapshot,evidence):
             reason=optimization_hold(snapshot,row)
             if not reason:
                 for active in snapshot["claims"]:
-                    reason=conflict(row,active)
+                    reason,conflict_evidence=_conflict(row,active,explain=True)
                     if reason:
                         other=active["id"]
+                        conflict_source="claim-snapshot"
                         break
         if not reason:
             proof=evidence.get(id,{})
@@ -413,9 +439,10 @@ def select_batch(snapshot,evidence):
                 reason=proof.get("reason","SEMANTIC_PROOF_UNAVAILABLE")
         if not reason:
             for active in selected:
-                reason=conflict(row,active)
+                reason,conflict_evidence=_conflict(row,active,explain=True)
                 if reason:
                     other=active["id"]
+                    conflict_source="proposed-batch"
                     break
         if not reason and len(selected)>=MAX_BATCH:
             reason="BATCH_LIMIT"
@@ -423,6 +450,7 @@ def select_batch(snapshot,evidence):
             out={"id":id,"state":"held","reason":reason}
             if other:
                 out["conflictsWithId"]=other
+                out["conflictEvidence"]={**conflict_evidence,"source":conflict_source}
             held.append(out)
             continue
         selected.append(row)
