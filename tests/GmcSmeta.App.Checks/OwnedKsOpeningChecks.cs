@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -38,6 +40,19 @@ internal static class OwnedKsOpeningChecks
 
     internal static int Run(string path,bool linked=false,bool systems=false,bool fixedChild=false)
     {
+        var preflight=Environment.GetEnvironmentVariable("GMC_KS_OPENING_FOCUS_PREFLIGHT");
+        if(path=="--focus-preflight" || !string.IsNullOrEmpty(preflight))
+        {
+            if(path!="--focus-preflight" || preflight!="1" || linked || systems || fixedChild ||
+                Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+                !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")) ||
+                !IsolatedPreflightDesktop())
+            {
+                Console.Error.WriteLine("KS_FOCUS_PRECHECK_ONLY RED: explicit isolated unsigned preflight, without a SQL connection, required");
+                return 2;
+            }
+            return RunFocusPreflight();
+        }
         Application? app=null;
         var oldProfile=EstimateUiSettings.CheckProfileDirectory;
         try
@@ -246,9 +261,16 @@ internal static class OwnedKsOpeningChecks
                             // Subsequent visits use the same unmodified completed checkpoint.
                             if(initial==draft && verifiedDraftFooter is not null)
                                 Need(earlyFooter==verifiedDraftFooter,"replacement/cancel visit showed a different native draft footer");
-                            var row=visible.First(r=>!r.IsSection);
-                            grid.CurrentCell=new DataGridCellInfo(row,quantity);
-                            Need(!grid.BeginEdit() && GridEditInteraction.EditingCellContent(grid) is null,"early editor admitted");
+                            // The other visits still exercise the actual denied BeginEdit
+                            // on the same guarded prefix. In the complete unsigned visit
+                            // do not first try to open an editor: the keyboard gesture
+                            // must start on an untouched, read-only mounted table.
+                            if(linked || mode!="complete")
+                            {
+                                var row=visible.First(r=>!r.IsSection);
+                                grid.CurrentCell=new DataGridCellInfo(row,quantity);
+                                Need(!grid.BeginEdit() && GridEditInteraction.EditingCellContent(grid) is null,"early editor admitted");
+                            }
                             if(!linked && mode=="complete")
                             {
                                 Need(host.IsActive && Keyboard.Modifiers==ModifierKeys.None,
@@ -428,6 +450,112 @@ internal static class OwnedKsOpeningChecks
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally{app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}
+    }
+
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetUserObjectInformation(IntPtr handle,int index,StringBuilder name,uint length,out uint needed);
+    [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
+    [DllImport("user32.dll")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseDesktop(IntPtr desktop);
+
+    private static bool IsolatedPreflightDesktop()
+    {
+        // Use the stock private-launcher's real desktop, never activate/switch
+        // the user's input desktop on behalf of this environment diagnostic.
+        static string? Name(IntPtr handle)
+        {
+            var name=new StringBuilder(256);
+            return handle!=IntPtr.Zero && GetUserObjectInformation(handle,2,name,(uint)(name.Capacity*sizeof(char)),out _)
+                ? name.ToString() : null;
+        }
+        var thread=Name(GetThreadDesktop(GetCurrentThreadId()));
+        if(thread is null || !Regex.IsMatch(thread,@"\AGmcIsolatedQa_[0-9a-f]{32}\z",RegexOptions.CultureInvariant))return false;
+        var input=OpenInputDesktop(0,false,1); // DESKTOP_READOBJECTS
+        if(input==IntPtr.Zero)return false;
+        try
+        {
+            var current=Name(input);
+            return current is not null && !string.Equals(thread,current,StringComparison.OrdinalIgnoreCase);
+        }
+        finally { CloseDesktop(input); }
+    }
+
+    // Environment witness only: the exact real WPF control and gesture, with
+    // three inert rows and a held formatter. No connection, lease, journal,
+    // fabricated native owner, or acceptance result is produced here.
+    private static int RunFocusPreflight()
+    {
+        Application? app=null;
+        Window? host=null;
+        var oldProfile=EstimateUiSettings.CheckProfileDirectory;
+        var oldContext=SynchronizationContext.Current;
+        var completion=new TaskCompletionSource<IReadOnlyList<KsRowVm>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        IReadOnlyList<KsRowVm> rows=Array.Empty<KsRowVm>();
+        bool current=true;
+        try
+        {
+            var profile=Path.Combine(Path.GetTempPath(),"gmc-ks-focus-precheck-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(profile);
+            EstimateUiSettings.CheckProfileDirectory=profile;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            app=Program.CreateApplication();
+            GridEditInteraction.Install();
+
+            var positions=Enumerable.Range(1,3).Select(i=>new SqlServerActs.ActSheetRow(
+                i,1,i.ToString(CultureInfo.InvariantCulture),"Inert focus probe "+i,"шт",
+                8m,12.31m,0m,false,"",i,2m,"",12.31m,0m,1m,0m,false)).ToArray();
+            var sheet=new SqlServerActs.ActSheetData([new(1,"Probe",false,0)],positions,
+                new Dictionary<long,string>(),new Dictionary<long,string>(),false,"");
+            rows=ActsEditorView.PrepareActGridRows(sheet,null,false,default);
+            Need(rows.Count==4 && rows.Count(r=>!r.IsSection)==3,"exact inert preflight rows");
+
+            var view=new ActsEditorView();
+            host=new Window{Content=view, Width=1100,Height=730,ShowInTaskbar=false,ShowActivated=true};
+            host.Show();
+            view.ShowActSelector(true);
+            var grid=(DataGrid)view.FindName("ActGrid");
+            ((Grid)view.FindName("EditorRoot")).IsEnabled=false;
+            var paint=view.OfferActGridAsync(1,sheet,null,rows,()=>current,()=>current,()=>completion.Task,
+                revision:"focus-preflight-only");
+            Program.PumpUntil(()=>paint.IsCompleted || (grid.IsVisible && grid.ItemsSource is ObservableCollection<KsRowVm> &&
+                GridViewportOffsets.VisibleItems(grid).OfType<KsRowVm>().Count(r=>!r.IsSection)>=2),
+                "preflight actual mounted held ActGrid");
+            Need(!paint.IsCompleted && host.IsActive && Keyboard.Modifiers==ModifierKeys.None &&
+                grid.IsReadOnly && !grid.CanUserSortColumns && view.ScopedReadCursor is null,
+                $"preflight focus unavailable: active={host.IsActive}, completed={paint.IsCompleted}, readOnly={grid.IsReadOnly}");
+            var source=grid.ItemsSource;
+            var input=MovePrefixSelection(grid,GridViewportOffsets.VisibleItems(grid).OfType<KsRowVm>().ToArray());
+            var opening=M(view,"_openingGrid");
+            Need(opening?.GetType().GetField("Interacted",Members)?.GetValue(opening) is true &&
+                !paint.IsCompleted && grid.IsReadOnly && ReferenceEquals(grid.ItemsSource,source),
+                "preflight real key did not interact with the held read-only table");
+            VerifyPrefixInput(grid,input,"held DB-free preflight");
+            current=false;
+            completion.TrySetResult(rows);
+            Program.PumpUntil(()=>paint.IsCompleted,"withdraw unaccepted preflight prefix");
+            Need(paint.GetAwaiter().GetResult() is null && grid.ItemsSource is null &&
+                view.ScopedReadCursor is null,"preflight prefix failed to withdraw");
+            Console.WriteLine("KS_FOCUS_PRECHECK_ONLY READY actual_held_grid=True routed_down=True actual_keyboard_focus=True selected_cells=1 native_sql=False acceptance=False");
+            return 0;
+        }
+        catch(Exception ex)
+        {
+            Console.Error.WriteLine("KS_FOCUS_PRECHECK_ONLY RED native_sql=False acceptance=False: "+ex);
+            return 1;
+        }
+        finally
+        {
+            current=false;
+            completion.TrySetResult(rows);
+            host?.Close();
+            app?.Shutdown();
+            SynchronizationContext.SetSynchronizationContext(oldContext);
+            EstimateUiSettings.CheckProfileDirectory=oldProfile;
+        }
     }
 
     private sealed record PrefixInput(KsRowVm Row,DataGridColumn Column,IInputElement Focus);
