@@ -199,7 +199,11 @@ public sealed class StageDistributionProjectionTests(Xunit.Abstractions.ITestOut
         var generic = row with { StageFormulas = new EnumeratedFormulas(row.StageFormulas.ToArray()) };
         Assert.True(Previous(projection, generic, 3, "System", 1, "Position", "m", 1m, 123.45m));
         Assert.True(projection.Matches(generic, 3, "System", 1, "Position", "m", 1m, 123.45m));
-        foreach (var malformed in new[] { row with { PerStage = null! }, row with { StageFormulas = null! } })
+        // Array SequenceEqual uses the span overload: null quantities compare as empty.
+        var nullQuantities = row with { PerStage = null! };
+        Assert.False(Previous(projection, nullQuantities, 3, "System", 1, "Position", "m", 1m, 123.45m));
+        Assert.False(projection.Matches(nullQuantities, 3, "System", 1, "Position", "m", 1m, 123.45m));
+        foreach (var malformed in new[] { row with { StageFormulas = null! } })
         {
             Assert.Throws<ArgumentNullException>(() => Previous(projection, malformed, 3, "System", 1, "Position", "m", 1m, 123.45m));
             Assert.Throws<ArgumentNullException>(() => projection.Matches(malformed, 3, "System", 1, "Position", "m", 1m, 123.45m));
