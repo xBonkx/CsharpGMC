@@ -1,9 +1,10 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Row=GmcSmeta.Core.Db.SqlEstimateIdentityOriginal.Row;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class ScopedNamedKpPositionRemovalTests
+public sealed class ScopedNamedKpPositionRemovalTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private const string Nonce="abcdef0123456789abcdef0123456789";
     private static readonly SqlSectionIdentity Owner=new(12,14,Guid.NewGuid(),"kp","kp",
@@ -225,5 +226,188 @@ public sealed class ScopedNamedKpPositionRemovalTests
         var financial=new SqlFinancialGraphOriginal(Nonce,Owner,graph){EstimateCells=true};
         Assert.False(graph.HasCompleteNativeSnapshot);
         Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,financial,[2]));
+    }
+
+    // Bind once to the production pure assessment without making a private
+    // admission detail callable by writers or fabricating a native graph.
+    private const System.Reflection.BindingFlags PrivateStatic =
+        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+    private static readonly Func<SqlEstimateIdentityOriginal,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>,
+        IReadOnlyList<long>,object?> Assess = typeof(SqlEstimateIdentityCommand)
+        .GetMethod("AssessPositionRemovalFamily",PrivateStatic)!
+        .CreateDelegate<Func<SqlEstimateIdentityOriginal,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>,IReadOnlyList<long>,object?>>();
+    private static readonly Func<string?,bool> OrdinarySummaryGroupMetadata = typeof(SqlEstimateIdentityCommand)
+        .GetMethod("OrdinarySummaryGroupMetadata",PrivateStatic)!.CreateDelegate<Func<string?,bool>>();
+    private const int MaxNamedStandaloneRemoval=16;
+    private static SqlWriteTarget Target(long id,string field)=>new(SqlWriteEntity.Position,id,field);
+
+    private static void EqualPlans(SqlEstimateIdentityCommand.PositionRemovalSelection? expected,
+        SqlEstimateIdentityCommand.PositionRemovalSelection? actual, object? assessment)
+    {
+        if(expected is null)
+        {
+            Assert.Null(actual);
+            Assert.Null(assessment);
+            return;
+        }
+        Assert.NotNull(actual);
+        Assert.NotNull(assessment);
+        Assert.True(expected.Physical.SetEquals(actual!.Physical));
+        Assert.Equal(expected.Retained,actual.Retained);
+        var familyType=assessment!.GetType();
+        var physical=Assert.IsType<HashSet<long>>(familyType.GetProperty("Physical")!.GetValue(assessment));
+        var retained=Assert.IsAssignableFrom<IReadOnlyCollection<long>>(familyType.GetProperty("Retained")!.GetValue(assessment));
+        Assert.True(expected.Physical.SetEquals(physical));
+        Assert.Equal(expected.Retained,retained.Order().ToArray());
+    }
+
+    [Fact]
+    public void FamilyAssessmentMatchesLegacyPhysicalRetainedAndEveryRejectedEdge()
+    {
+        var rows=new[]{Native(8),Native(1),Native(4,1),Native(3,1),Native(2,1),Native(7),
+            Native(6,7),Native(5),Native(9) with {System=18}};
+        void Compare(IEnumerable<Row> source,long[] ids,SqlSectionIdentity? owner=null,
+            Action<Dictionary<SqlWriteTarget,SqlWriteValue>>? corrupt=null)
+        {
+            var identity=new SqlEstimateIdentityOriginal(Nonce,owner??Owner,source){EstimateCells=true};
+            var cells=Cells(identity);
+            corrupt?.Invoke(cells);
+            var old=LegacyPlan(identity,cells,ids);
+            EqualPlans(old,SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,ids),Assess(identity,cells,ids));
+        }
+        Compare(rows,[5]); // named standalone, one peer in same section
+        Compare(rows,[8,5]); // no remaining standalone peer
+        Compare(rows,[2]); // retained parent and all siblings
+        Compare(rows,[4,2]);
+        Compare(rows,[2,6]);
+        Compare(rows,[1,7],Owner with {Form=""}); // exact legacy root/descendant physical set
+        Compare(rows,[2,2]);
+        Compare(rows,[99]);
+        Compare(rows,[5,9]);
+        Compare(rows,[5],corrupt:cells=>cells[Target(8,"qty")]=SqlWriteValue.From(double.BitIncrement(6d)));
+        Compare(rows,[2],corrupt:cells=>cells[Target(3,"qty")]=SqlWriteValue.From(double.BitIncrement(6d)));
+        foreach(var changed in new[]{rows[0] with {Extra=SqlWriteValue.From("""{"m2_sys":17,"m2_order":1}""")},
+            rows[0] with {StageSource=88},rows[0] with {Manual=SqlWriteValue.From(-1d)},
+            rows[0] with {Outside=true},rows[0] with {Formulas=SqlWriteValue.From("""{"qty":"=@2"}""")}})
+            Compare(rows.Select(r=>r.Id==changed.Id?changed:r),[5]);
+        Compare(rows.Select(r=>r with {Formulas=SqlWriteValue.From(null)}),[5]);
+        Compare(rows.Select(r=>r with {Formulas=SqlWriteValue.From("{}")}),[5]);
+        Compare(rows.Select(r=>r.Id is 7 or 6?r with {System=18}:r),[2,6]);
+        Compare(rows.Select(r=>r.Id==6?r with {Parent=2}:r),[2,6]);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(2500)]
+    [InlineData(10000)]
+    public void FamilyAdmissionDefersSortedPlanAndAllocatesLess(int count)
+    {
+        // Reverse enumeration proves sorting belongs only to materialization;
+        // ordinary rows with no formula use the real short local witness path.
+        var identity=new SqlEstimateIdentityOriginal(Nonce,Owner,
+            Enumerable.Range(1,count).Reverse().Select(id=>Native(id) with {Formulas=SqlWriteValue.From(null)}))
+            {EstimateCells=true};
+        var cells=Cells(identity);
+        long[] ids=[1,3];
+        var old=Assert.IsType<SqlEstimateIdentityCommand.PositionRemovalSelection>(LegacyPlan(identity,cells,ids));
+        var assessed=Assess(identity,cells,ids);
+        EqualPlans(old,SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,ids),assessed);
+        var peerIds=Assert.IsAssignableFrom<IReadOnlyCollection<long>>(assessed!.GetType().GetProperty("Retained")!.GetValue(assessed));
+        Assert.Equal(identity.Rows.Values.Where(row=>row.Id!=1 && row.Id!=3).Select(row=>row.Id),peerIds);
+        Assert.Equal(count-2,old.Retained.Length);
+        Assert.Equal(Enumerable.Range(1,count).Where(i=>i!=1 && i!=3).Select(i=>(long)i),old.Retained);
+        var synthetic=new SqlFinancialGraphOriginal(Nonce,Owner,new SqlLinkedFinancialGraph.Snapshot(Owner.ContractId,cells))
+            {EstimateCells=true};
+        Assert.False(SqlEstimateIdentityCommand.SupportsPositionRemoval(identity,synthetic,ids));
+        (long Bytes,int Valid) Measure(int mode,int n)
+        {
+            int valid=0;
+            var start=GC.GetAllocatedBytesForCurrentThread();
+            for(int i=0;i<n;i++)
+                if((mode==0 ? LegacyPlan(identity,cells,ids) : mode==1 ? Assess(identity,cells,ids) :
+                    SqlEstimateIdentityCommand.PlanPositionRemovalFamily(identity,cells,ids)) is not null)valid++;
+            return (GC.GetAllocatedBytesForCurrentThread()-start,valid);
+        }
+        int repeats=count==10000?64:count==2500?128:1000;
+        _=Measure(0,repeats);_=Measure(1,repeats);_=Measure(2,repeats);
+        var before=Measure(0,repeats);var admission=Measure(1,repeats);var materialized=Measure(2,repeats);
+        Assert.Equal(repeats,before.Valid);
+        Assert.Equal(before.Valid,admission.Valid);
+        Assert.Equal(before.Valid,materialized.Valid);
+        output.WriteLine($"{count} rows, {repeats} assessments: old {before.Bytes} -> unsorted checked family {admission.Bytes}; sorted materialization {materialized.Bytes} bytes");
+        Assert.True(admission.Bytes<before.Bytes,$"Expected less admission allocation: {before.Bytes} -> {admission.Bytes} bytes");
+    }
+
+    // Verbatim previous family selection, sharing only the unchanged native
+    // metadata/target helpers. The untrusted synthetic graph never becomes an admission.
+    private static SqlEstimateIdentityCommand.PositionRemovalSelection? LegacyPlan(SqlEstimateIdentityOriginal identity,
+        IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> cells,IReadOnlyList<long> ids)
+    {
+        static bool Ordinary(SqlEstimateIdentityOriginal.Row row) => row is
+            {Id:>0,System:>0,SourceOwner:null,StageSource:null,Outside:false} &&
+            row.Extra.Value is (null or string) && OrdinarySummaryGroupMetadata(row.Extra.Value as string);
+        var chosen=ids.ToHashSet();
+        if(chosen.Count!=ids.Count)return null;
+        var retainedRoots=new HashSet<long>();
+        foreach(var id in ids)
+        {
+            if(!identity.Rows.TryGetValue(id,out var row) || !Ordinary(row))return null;
+            if(row.Parent is not long parent)continue;
+            if(!identity.Rows.TryGetValue(parent,out var root) || !Ordinary(root) ||
+                root.Parent.HasValue || root.System!=row.System || identity.HasChildren(id))return null;
+            if(!chosen.Contains(parent))retainedRoots.Add(parent);
+        }
+        // On an ordinary physical row, manual area is a per-unit display
+        // operand, not the quantity of its parent. Ordinary excludes both
+        // the summary and its collapsed originals (m2_sys/m2_order).
+        bool LocalFamily(SqlEstimateIdentityOriginal.Row row)
+        {
+            if(!Ordinary(row) || !(row.Manual.Value is null ||
+                row.Manual.Value is double area && area>=0d && area<=(double)NumberText.MaxNumber))return false;
+            if(row.Formulas.Value is null or "" or "{}")return true;
+            // КП freezes temporary cell picks into arithmetic on save. Reuse
+            // the order/copy grammar, with native FLOATs from this very graph;
+            // it rejects stale results, reference tokens and child sale/СМР.
+            bool Float(string field,out double? number)
+            {
+                number=null;
+                if(!cells.TryGetValue(Target(row.Id,field),out var value) || value.Value is not (null or double))return false;
+                number=(double?)value.Value;
+                return true;
+            }
+            return row.Formulas.Value is string map && cells.TryGetValue(Target(row.Id,"formulas"),out var raw) &&
+                raw.Equals(row.Formulas) && Float("qty",out var qty) && row.Quantity.MatchesNative(qty) &&
+                Float("price",out var sale) && Float("purchase_price",out var plan) && Float("work_price",out var work) &&
+                new SqlPositionOrderOriginal.ColorFormulaNative(row.Id,row.Parent.HasValue,map,qty,sale,plan,work).IsLocal;
+        }
+        if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))
+        {
+            if(identity.Owner.Form!="kp")return new(chosen,[]);
+            if(ids.Count is <1 or >MaxNamedStandaloneRemoval)return null;
+            var section=identity.Rows[ids[0]].System;
+            if(ids.Any(id=>identity.Rows[id].System!=section || identity.Rows[id].Parent.HasValue ||
+                !LocalFamily(identity.Rows[id])))return null;
+            var peers=identity.Rows.Values.Where(row=>row.System==section && row.Parent is null &&
+                !chosen.Contains(row.Id) && !identity.HasChildren(row.Id)).ToArray();
+            return peers.Length!=0 && peers.All(LocalFamily)?
+                new(chosen,peers.Select(row=>row.Id).Order().ToArray()):null;
+        }
+        var physical=new HashSet<long>(chosen);
+        var retained=new HashSet<long>(retainedRoots);
+        if(retainedRoots.Any(id=>!LocalFamily(identity.Rows[id])))return null;
+        foreach(var row in identity.Rows.Values)
+            if(row.Parent is long parent && (chosen.Contains(parent) || retainedRoots.Contains(parent)))
+            {
+                if(identity.Rows[parent].Parent.HasValue || identity.Rows[parent].System!=row.System ||
+                    !Ordinary(row) || identity.HasChildren(row.Id))return null;
+                if(retainedRoots.Contains(parent))
+                {
+                    if(!LocalFamily(row))return null;
+                    if(!chosen.Contains(row.Id))retained.Add(row.Id);
+                }
+                else physical.Add(row.Id);
+            }
+        return physical.Count+retained.Count<=EstimateDragPlan.MaxPositions?
+            new(physical,retained.Order().ToArray()):null;
     }
 }

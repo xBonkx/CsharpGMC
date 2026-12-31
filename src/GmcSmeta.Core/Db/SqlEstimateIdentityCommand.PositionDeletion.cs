@@ -11,6 +11,19 @@ internal sealed partial class SqlEstimateIdentityCommand
     // procurement's actual parent and its original PK (a separate ID namespace).
     private sealed record PositionRemoval(long[] Ids,long[] ProcurementIds,long[] RetainedIds,int? RootSectionOrder);
     internal sealed record PositionRemovalSelection(HashSet<long> Physical,long[] Retained);
+    // Admission on the dispatcher only needs the fully checked family and its
+    // retained count. Do not sort the exact peer IDs merely to discard the plan.
+    private sealed record PositionRemovalFamily(HashSet<long> Physical,IReadOnlyCollection<long> Retained)
+    {
+        internal PositionRemovalSelection Materialize()
+        {
+            // The assessment owns this array; no caller sees it before the
+            // materialization boundary. A hash-set family needs its own array.
+            var retained=Retained as long[] ?? Retained.ToArray();
+            Array.Sort(retained);
+            return new(Physical,retained);
+        }
+    }
     internal bool IsPositionRemoval => resize?.Removal is not null;
 
     internal static bool SupportsPositionRemoval(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
@@ -82,7 +95,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     // Legacy Del owns an explicit selection and its direct children, never the
     // unselected parent of a selected child. Keep those live relatives in
     // the same native family witness, never in the write or restore IDs.
-    private static PositionRemovalSelection? PositionRemovalMembers(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
+    private static PositionRemovalFamily? PositionRemovalMembers(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
         IReadOnlyList<long> ids)
     {
         if(ids.Count is <1 or >EstimateDragPlan.MaxPositions ||
@@ -90,15 +103,19 @@ internal sealed partial class SqlEstimateIdentityCommand
             financial.HistoricalSale is not null || !financial.EstimateCells || identity.Owner!=financial.Identity ||
             identity.Nonce!=financial.FixtureNonce || financial.Graph.OwnerId!=identity.Owner.ContractId ||
             financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} && DependentReplacement(financial.Graph))return null;
-        var plan=PlanPositionRemovalFamily(identity,financial.Graph.Cells,ids);
+        var plan=AssessPositionRemovalFamily(identity,financial.Graph.Cells,ids);
         // The pure family plan is not SQL admission. Surviving families must
         // still be bound to the complete, independent native graph.
-        return plan is {Retained.Length:>0} &&
+        return plan is {Retained.Count:>0} &&
             (financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} ||
                 DependentReplacement(financial.Graph) || financial.SummaryLink is not null) ? null : plan;
     }
 
     internal static PositionRemovalSelection? PlanPositionRemovalFamily(SqlEstimateIdentityOriginal identity,
+        IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> cells,IReadOnlyList<long> ids) =>
+        AssessPositionRemovalFamily(identity,cells,ids)?.Materialize();
+
+    private static PositionRemovalFamily? AssessPositionRemovalFamily(SqlEstimateIdentityOriginal identity,
         IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> cells,IReadOnlyList<long> ids)
     {
         static bool Ordinary(SqlEstimateIdentityOriginal.Row row) => row is
@@ -140,15 +157,19 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))
         {
-            if(identity.Owner.Form!="kp")return new(chosen,[]);
+            if(identity.Owner.Form!="kp")return new(chosen,Array.Empty<long>());
             if(ids.Count is <1 or >MaxNamedStandaloneRemoval)return null;
             var section=identity.Rows[ids[0]].System;
             if(ids.Any(id=>identity.Rows[id].System!=section || identity.Rows[id].Parent.HasValue ||
                 !LocalFamily(identity.Rows[id])))return null;
+            // Validate and collect exact peer IDs in one enumeration of the
+            // immutable identity map. Abort on the first invalid local peer;
+            // the truncated sequence is never returned as a valid assessment.
+            bool valid=true;
             var peers=identity.Rows.Values.Where(row=>row.System==section && row.Parent is null &&
-                !chosen.Contains(row.Id) && !identity.HasChildren(row.Id)).ToArray();
-            return peers.Length!=0 && peers.All(LocalFamily)?
-                new(chosen,peers.Select(row=>row.Id).Order().ToArray()):null;
+                !chosen.Contains(row.Id) && !identity.HasChildren(row.Id))
+                .TakeWhile(row=>valid=LocalFamily(row)).Select(row=>row.Id).ToArray();
+            return valid && peers.Length!=0?new(chosen,peers):null;
         }
         var physical=new HashSet<long>(chosen);
         var retained=new HashSet<long>(retainedRoots);
@@ -166,7 +187,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 else physical.Add(row.Id);
             }
         return physical.Count+retained.Count<=EstimateDragPlan.MaxPositions?
-            new(physical,retained.Order().ToArray()):null;
+            new(physical,retained):null;
     }
 
     internal static Task<SqlWritePreparedCommand> PreparePositionRemovalAsync(string connection,SqlEstimateIdentityOriginal owner,
@@ -177,11 +198,12 @@ internal sealed partial class SqlEstimateIdentityCommand
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || checkpoint.Cursor.Version!=shown.Version ||
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || owner.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
-                PositionRemovalMembers(owner,financial,selected.Select(row=>(long)row.Id).ToArray()) is not {} selection ||
+                PositionRemovalMembers(owner,financial,selected.Select(row=>(long)row.Id).ToArray()) is not {} family ||
                 document.ContractId!=owner.Owner.ContractId || document.Locked ||
                 document.MoneyFromStages || document.NativePositionOrders is not {} orders || orders.Count!=document.Positions ||
                 selected.Any(row=>row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row)))
                 throw RemovalChanged();
+            var selection=family.Materialize();
             var members=selection.Physical;
             bool MatchesShown(EstimateRow row) => row.SortKey>=0 && row.SortKey<document.Rows.Count &&
                 ReferenceEquals(document.Rows[row.SortKey],row) && !row.IsSystem && !row.IsAreaSummary && !row.OutOfKp &&
