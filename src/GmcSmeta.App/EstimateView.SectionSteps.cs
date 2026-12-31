@@ -60,6 +60,13 @@ public partial class EstimateView
 
     private static bool PaintSectionStep(BlankBurst b, BlankRequest step, IList<EditableEstimateRow> rows)
     {
+        if (ReferenceEquals(step,b.Entries[0]))
+        {
+            var following=b.Following is long next ? rows.FirstOrDefault(r=>r.IsSystem && r.Source.SystemId==next) : null;
+            if (b.Following.HasValue && following is null) return false;
+            rows.Insert(following is null ? rows.Count : rows.IndexOf(following),step.Draft);
+            return true;
+        }
         var key=checked((int)step.After!.Value);
         var anchor=b.Resolved.TryGetValue(key,out var native) ? checked((int)native) : key;
         var heading=rows.FirstOrDefault(r=>r.IsSystem && r.Source.SystemId==anchor);

@@ -167,7 +167,7 @@ public partial class EstimateView
     private void IncludePendingInsert(List<EditableEstimateRow> visible)
     {
         if (!CanShowPendingInsert) return;
-        if (_blankBurst is { PaintDocument: { } painted } b && (b.Entries.Count>1 || _scopedBlankInsertPreparing) &&
+        if (_blankBurst is { PaintDocument: { } painted } b && (b.StartsWithSection || b.Entries.Count>1 || _scopedBlankInsertPreparing) &&
             ReferenceEquals(painted,_estimate) && b.Current()) PaintBlankTail(b,b.FirstVisual,visible);
         foreach (var pending in _pendingEstimateInserts)
         {

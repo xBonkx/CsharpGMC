@@ -402,7 +402,7 @@ public partial class EstimateView : UserControl
         if (_blankBurst is not { StartsWithSection:true }) PrepareBlankPublication(scopedInsert);
         using (StartupTrace.Measure("estimate_ui_projection"))
             if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback,
-                initialProjection: initialOwnerCurrent ? initialProjection : null, historyDelta:_blankBurst is null && (removedSlot>=0 || insertedSlot>=0))) return false;
+                initialProjection: initialOwnerCurrent ? initialProjection : null, historyDelta:(_blankBurst is null or { StartsWithSection:true, UndoActive:true }) && (removedSlot>=0 || insertedSlot>=0))) return false;
         var insertedFocus = ScopedInsertedPositionFocus(scopedInsert);
         var focusId = insertedFocus ?? _focusAfterReload ?? selectedId;
         var focusSystem = insertedFocus.HasValue ? null : _focusSystemAfterReload;

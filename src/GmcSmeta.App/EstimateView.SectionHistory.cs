@@ -92,7 +92,7 @@ public partial class EstimateView
                 await DrainSectionStepsAsync(replay,nonce,_scopedSession);
             }
             catch(Exception ex) { SetStatus(ex.Message,true); }
-            finally { FinishSectionSteps(replay); }
+            finally { await CompleteSectionStepsAsync(replay); }
             return true;
         }
         if (!PendingSectionHistoryReady(undo)) return true;
@@ -118,13 +118,7 @@ public partial class EstimateView
     {
         if (EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> rows) return;
         var step=b.UndoActive ? b.Entries[b.Active] : b.Cancelled.Peek();
-        if (b.Active==0 && b.UndoActive)
-        {
-            var index=b.Following is long next ? rows.ToList().FindIndex(r=>r.IsSystem && r.Source.SystemId==next) : rows.Count;
-            if(index<0)return;
-            rows.Insert(index,step.Draft);
-        }
-        else if(!PaintSectionStep(b,step,rows))return;
+        if (!PaintSectionStep(b,step,rows)) return;
         if (b.UndoActive) b.UndoActive=false;
         else b.Entries.Add(b.Cancelled.Pop());
         if (step.Draft.IsSystem && ScopedInsertEditorMayFocus && GridSelectionScope.SelectSingleRow(EstimateGrid,step.Draft))

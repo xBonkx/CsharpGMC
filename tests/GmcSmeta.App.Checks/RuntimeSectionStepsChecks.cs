@@ -135,6 +135,26 @@ internal static class RuntimeSectionStepsChecks
         if (page.HasCellRecovery) throw new Exception($"context invalidated idle={Idle()} nested={page.HasNestedCacheActivity} snapshot={ReferenceEquals(Document(),before)} anchor={ReferenceEquals(first,grid.SelectedItem)}");
         Program.PumpUntil(()=>grid.Items.OfType<EditableEstimateRow>().Any(r=>r.IsPendingInsert),"draft");
         State("before SQL");
+        bool ExportReady()=> (bool)typeof(EstimateView).GetMethod("CanOpenKpExportMenu",flags)!.Invoke(page,null)!;
+        void RequireCloseBarrier(bool blocked)
+        {
+            var args=new System.ComponentModel.CancelEventArgs();
+            typeof(EstimateView).GetMethod("SaveHost_Closing",flags)!.Invoke(page,[w,args]);
+            if(args.Cancel!=blocked || ExportReady()==blocked) throw new Exception("Close or export gate");
+        }
+        if(history)
+        {
+            var heading=grid.SelectedItem;
+            var filter=typeof(EstimateView).GetMethod("ApplyFilter",flags)!;
+            if(!(bool)filter.Invoke(page,filter.GetParameters().Select(p=>p.DefaultValue).ToArray())! ||
+                heading is not EditableEstimateRow {IsPendingInsert:true} || !grid.Items.Contains(heading) ||
+                !ReferenceEquals(grid.SelectedItem,heading))throw new Exception("Single draft lost on ApplyFilter");
+            grid.UpdateLayout();
+            if(grid.ItemContainerGenerator.ContainerFromItem(heading) is not DataGridRow {IsVisible:true})
+                throw new Exception("Draft outside viewport");
+            RequireCloseBarrier(true);
+            Console.WriteLine("FILTER SCROLL BARRIERS");
+        }
         if (scenario!="modal") Add();
         Prompt(true,true);
         if (grid.Items.OfType<EditableEstimateRow>().Any(r=>r.Name==tag+"-child")) throw new Exception("cancel child");
@@ -258,6 +278,28 @@ internal static class RuntimeSectionStepsChecks
             Journal(22);
             if(Native(conn,document)!=replayed)throw new Exception("Pending replay did not restore native rows");
             Console.WriteLine("PENDING EXACT J22");
+            RequireCloseBarrier(false);
+            // Prepare from the displayed WPF revision, then race an independent
+            // client between preparation and the actual locked inverse.
+            var top=((List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)Field("_scopedUndo")!)[^1];
+            var sibling=(long)tree[2].SystemId;
+            var inverse=SqlEstimateIdentityCommand.PrepareSectionDeletionAsync(cs,
+                (SqlEstimateIdentityOriginal)Field("_scopedEstimateIdentity")!,
+                (SqlSectionCreateCommand.Original)Field("_scopedSystemCreateOriginal")!,sibling,
+                (SqlWriteFeedCursor)Field("_scopedCursor")!,session,(SqlSectionCreateCommand)top.Command.Adapter,
+                top.Result).GetAwaiter().GetResult();
+            var originals=(IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>)Field("_scopedPositionInsertOriginals")!;
+            var peer=SqlRootPositionInsertCommand.CreateOwnedSchema32((string)Field("_scopedReadNonce")!,
+                originals[sibling],Guid.NewGuid(),Guid.NewGuid(),null);
+            var committed=SqlWriteExecutor.ExecutePrepared(cs,SqlWriteExecutor.Prepare(peer.Intent,peer));
+            if(committed.State!=SqlWriteExecutionState.ConfirmedApplied)throw new Exception("Peer failed");
+            var withPeer=Native(conn,document);
+            var refused=SqlWriteExecutor.ExecutePrepared(cs,inverse);
+            using var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn);
+            if(refused.State!=SqlWriteExecutionState.Rejected || replayed==withPeer ||
+                Native(conn,document)!=withPeer || (long)count.ExecuteScalar()! !=23)
+                throw new Exception($"Unsafe peer conflict {refused.State}");
+            Console.WriteLine("PEER RETAINED SQL REJECTED J23");
         }
         if (resets!=0) throw new Exception("Full WPF reset during confirmed insert");
         return 0;

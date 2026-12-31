@@ -228,15 +228,20 @@ public partial class EstimateView
         }
         finally
         {
-            if (burst is not null && ReferenceEquals(burst,_blankBurst))
-            {
-                var compensate=burst.UndoActive && burst.FirstVisual==burst.Active+1 && burst.Current() &&
-                    ReferenceEquals(burst.PaintDocument,_estimate) && _scopedUndo.Count>0 &&
-                    _scopedUndo[^1].Command.Intent.OperationId==burst.Entries[burst.Active].Operation;
-                FinishSectionSteps(burst);
-                if (compensate && _scopedUndo.Count>0 && _scopedUndo[^1].Command.Intent.OperationId==burst.Entries[burst.Active].Operation)
-                    await ScopedUndoRedoAsync(true);
-            }
+            if (burst is not null) await CompleteSectionStepsAsync(burst);
+        }
+    }
+
+    private async Task CompleteSectionStepsAsync(BlankBurst burst)
+    {
+        if (ReferenceEquals(burst,_blankBurst))
+        {
+            var compensate=burst.UndoActive && burst.FirstVisual==burst.Active+1 && burst.Current() &&
+                ReferenceEquals(burst.PaintDocument,_estimate) && _scopedUndo.Count>0 &&
+                _scopedUndo[^1].Command.Intent.OperationId==burst.Entries[burst.Active].Operation;
+            FinishSectionSteps(burst);
+            if (compensate && _scopedUndo.Count>0 && _scopedUndo[^1].Command.Intent.OperationId==burst.Entries[burst.Active].Operation)
+                await ScopedUndoRedoAsync(true);
         }
     }
 
