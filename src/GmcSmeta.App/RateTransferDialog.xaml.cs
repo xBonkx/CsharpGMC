@@ -547,12 +547,17 @@ public partial class RateTransferDialog : Window
         void Apply(object? s, SelectionChangedEventArgs args) => ok.IsEnabled = (choice.SelectedItem as ComboItem)?.Id is not null;
         search.TextChanged += (_, _) => Fill();
         choice.SelectionChanged += Apply;
+        // Capture the exact recipient before DialogResult starts Closing,
+        // which may reenter the selection controls.
+        int? confirmedId = null;
         ok.Click += (_, _) =>
         {
-            if ((choice.SelectedItem as ComboItem)?.Id is not null) dialog.DialogResult = true;
+            if ((choice.SelectedItem as ComboItem)?.Id is not int selectedId) return;
+            confirmedId = selectedId;
+            dialog.DialogResult = true;
         };
         Fill();
-        if (dialog.ShowDialog() != true || (choice.SelectedItem as ComboItem)?.Id is not int id ||
+        if (dialog.ShowDialog() != true || confirmedId is not int id ||
             !OwnerCurrent() || !candidates.Any(r => r.Id == id)) return;
         if (_owned is not null)
         {

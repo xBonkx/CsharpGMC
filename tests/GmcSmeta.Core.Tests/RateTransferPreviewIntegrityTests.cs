@@ -18,6 +18,30 @@ public sealed class RateTransferPreviewIntegrityTests
     }
 
     [Fact]
+    public void ManualRecipientIsCapturedBeforeModalCloseAndRecheckedBeforePreviewEdit()
+    {
+        var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        var choose = dialog.Split("private void ChoosePosition()", 2)[1]
+            .Split("private async void Apply_Click(", 2)[0];
+        var click = choose.IndexOf("ok.Click += ", StringComparison.Ordinal);
+        var selected = choose.IndexOf("if ((choice.SelectedItem as ComboItem)?.Id is not int selectedId) return;", StringComparison.Ordinal);
+        var captured = choose.IndexOf("confirmedId = selectedId;", StringComparison.Ordinal);
+        var closing = choose.IndexOf("dialog.DialogResult = true;", StringComparison.Ordinal);
+        var show = choose.IndexOf("if (dialog.ShowDialog() != true || confirmedId is not int id ||", StringComparison.Ordinal);
+        var guard = choose.IndexOf("!OwnerCurrent() || !candidates.Any(r => r.Id == id)) return;", StringComparison.Ordinal);
+        var store = choose.IndexOf("_manual[row.Source.Id] = id;", StringComparison.Ordinal);
+        Assert.True(click >= 0 && click < selected && selected < captured && captured < closing &&
+            closing < show && show < guard && guard < store);
+        Assert.DoesNotContain("choice.SelectedItem", choose[show..]);
+        Assert.Contains("generation == _previewGeneration && ReferenceEquals(frozen, _data)", choose);
+        Assert.Contains("ReferenceEquals(original, _ownedOriginal) && ReferenceEquals(row, SelectedRow())", choose);
+        Assert.Contains("original!.HasOwnedOrdinaryRatePair(row.Source.Id, r.Id)", choose);
+        Assert.Contains("original.HasOwnedCustomerPriceFormulaPair(row.Source.Id,r.Id)", choose);
+        Assert.Contains("_allowZero.Remove(row.Source.Id);", choose);
+        Assert.Contains("++_previewGeneration;", choose);
+    }
+
+    [Fact]
     public void OwnedReadUsesOneSnapshotForBothEstimatesAndNoGlobalRevision()
     {
         var source = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..",

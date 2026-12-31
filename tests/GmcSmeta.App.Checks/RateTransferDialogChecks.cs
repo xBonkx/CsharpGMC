@@ -81,9 +81,119 @@ internal static class RateTransferDialogChecks
             Console.WriteLine($"RATE-CRASH-01: real WPF dialog selection x100, preview invalidation, object filters, search/clear/no-match PASS (no SQL; loaded={dialog.IsLoaded}).");
         }
         finally { dialog.Close(); }
+        if (showOnIsolatedDesktop) CheckManualRecipientModalSnapshot();
         CheckOwnedPreviewAndHandoff(showOnIsolatedDesktop);
         CheckOtherSupplierPriceOnly(showOnIsolatedDesktop,false);
         CheckOtherSupplierPriceOnly(showOnIsolatedDesktop,true);
+    }
+
+    private static void CheckManualRecipientModalSnapshot()
+    {
+        // Real owner and real manual recipient child window, with a controlled
+        // ordinary customer-price snapshot. No Apply or SQL in this scenario.
+        static RateRow Row(int id, string name, decimal? price) => new(id, id, name, "", "шт",
+            ["Вентиляция"], "", null, "", null, 1, [null, null, null, price], "");
+        var from = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, "Клапан", 150)]);
+        var to = new RateDocument(99, "Приёмник", 99, (false, 0), 0,
+            [Row(21, "Совместимый A", null), Row(22, "Клапан", null)]);
+        var original = new SqlServerRateTransfer.OwnedOriginal("11111111111111111111111111111111",
+            Guid.NewGuid(), new(from, to, ImmutableHashSet<int>.Empty), true,
+            [new(1, 11, null, null, null, 150, null, null, null, null, null),
+             new(99, 21, null, null, null, null, null, null, null, null, null),
+             new(99, 22, null, null, null, null, null, null, null, null, null)], 10, 10);
+        var captures = 0;
+        var dialog = new RateTransferDialog(99, 10, "Приёмник", [(1, 10, "Источник")],
+            new(Guid.NewGuid(), () => true, id => id == 1, (id, material, purchase) =>
+            {
+                Require(id == 1 && material && !purchase, "Expected ordinary customer price snapshot.");
+                ++captures;
+                return Task.FromResult(original);
+            }, _ => throw new Exception("Manual recipient selection must not submit a write.")));
+        try
+        {
+            dialog.ShowActivated = false;
+            dialog.ShowInTaskbar = false;
+            dialog.Show();
+            Program.PumpUntil(() => dialog.IsLoaded, "manual recipient owner loaded");
+            dialog.SourceCombo.SelectedIndex = 1;
+            dialog.CheckButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            dialog.PreviewGrid.SelectedIndex = 0;
+            var choose = (Button)dialog.FindName("ChooseButton");
+            var manual = (Dictionary<int, int>)Field("_manual").GetValue(dialog)!;
+            int Generation() => (int)Field("_previewGeneration").GetValue(dialog)!;
+            int? Target() => (dialog.PreviewGrid.SelectedItem as RatePreviewRow)?.Row.Target?.Id;
+            Require(captures == 1 && choose.IsEnabled && Target() == 22 && manual.Count == 0,
+                "Manual picker fixture needs an automatic B match and a second compatible A target.");
+
+            foreach (var mode in new[] { "confirm", "cancel", "stale" })
+            {
+                Exception? failure = null;
+                bool interacted = false, closingChanged = false;
+                var generation = Generation();
+                var drive = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background)
+                    { Interval = TimeSpan.FromMilliseconds(20) };
+                drive.Tick += (_, _) =>
+                {
+                    var child = Application.Current.Windows.OfType<Window>().SingleOrDefault(w => w.IsVisible &&
+                        ReferenceEquals(w.Owner, dialog) && w.Title == "Выбрать позицию в смете");
+                    if (child is null) return;
+                    drive.Stop();
+                    try
+                    {
+                        child.UpdateLayout();
+                        var panel = (StackPanel)child.Content;
+                        var choice = panel.Children.OfType<ComboBox>().Single();
+                        var actions = panel.Children.OfType<StackPanel>().Single();
+                        void Select(int id)
+                        {
+                            choice.SelectedItem = choice.Items.Cast<object>().Single(item =>
+                                item.GetType().GetProperty("Id")?.GetValue(item) as int? == id);
+                            Require(SelectedId(choice) == id, "Expected eligible manual recipient.");
+                        }
+                        var clicked = mode == "confirm" ? 21 : 22;
+                        var later = mode == "confirm" ? 22 : 21;
+                        Select(clicked);
+                        child.Closing += (_, _) =>
+                        {
+                            Select(later);
+                            closingChanged = SelectedId(choice) == later;
+                            if (mode == "stale") Field("_previewGeneration").SetValue(dialog, generation + 1);
+                        };
+                        interacted = true;
+                        if (mode == "cancel")
+                        {
+                            var cancel = actions.Children.OfType<Button>().Single(button => button.IsCancel);
+                            var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(cancel);
+                            var invoke = peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                                as System.Windows.Automation.Provider.IInvokeProvider;
+                            (invoke ?? throw new Exception("Actual manual picker Cancel cannot be invoked.")).Invoke();
+                        }
+                        else
+                        {
+                            var accept = actions.Children.OfType<Button>().Single(button => Equals(button.Content, "Выбрать"));
+                            Require(accept.IsEnabled, "Compatible recipient did not enable the actual Choose action.");
+                            accept.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                        }
+                    }
+                    catch (Exception ex) { failure = ex; if (child.IsVisible) child.DialogResult = false; }
+                };
+                using var watchdog = new System.Threading.Timer(_ =>
+                {
+                    Console.Error.WriteLine("Detached manual recipient modal timed out: " + mode);
+                    Environment.Exit(1);
+                }, null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+                drive.Start();
+                try { choose.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); }
+                finally { drive.Stop(); }
+                if (failure is not null) throw new InvalidOperationException("Actual manual recipient modal failed.", failure);
+                Require(interacted && closingChanged && manual.Count == 1 && manual.GetValueOrDefault(11) == 21 &&
+                    Target() == 21 && Generation() == generation + (mode == "cancel" ? 0 : 1) &&
+                    captures == 1 && !dialog.WriteAttempted,
+                    "Exact manual pair must survive Closing, Cancel and stale generation: " + mode);
+            }
+            Console.WriteLine("PASS actual manual recipient picker: confirmed 21 despite Closing -> 22; Cancel and stale generation preserve exact preview; no Apply/SQL.");
+        }
+        finally { dialog.Close(); }
     }
 
     private static void CheckOwnedPreviewAndHandoff(bool show)
