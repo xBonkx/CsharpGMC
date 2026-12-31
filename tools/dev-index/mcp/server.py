@@ -15,6 +15,7 @@ import claims_client
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 DESCRIPTIONS = {
     "status": "Verify source bytes against the index; report SHA, totals and semantic limitations.",
+    "scope_draft": "Draft an explicitly unconfirmed local task scope using exact file/name or file/stable ID selectors and complete known direct reads. Verified index required; no owner inference, central request, claim or dispatch.",
     "claims_status": "Read exact authenticated central LAN claims at the pinned repo SHA. HOLD means do not start; no fallback. Reconcile here before retrying an unknown operation.",
     "claims_plan": "Read-only bounded advisory plan from an internally verified complete paged central claims snapshot and exact local graph. No partial claims, no acquire or dispatch; only a separate live ACQUIRED receipt authorizes work.",
     "claims_acquire": "Explicitly reserve one authorized canonical task and precise scope on the central LAN service. Only ACQUIRED is a receipt. No automatic authorization, local fallback, work launch or completion. Reconcile claims_status after cancellation or uncertain outcome.",
@@ -56,13 +57,28 @@ MAX_BATCH_BYTES = 65536
 CLAIM_MAX_READ_PATHS = 50
 GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card", "todo_inventory"}
 STANDALONE_TOOLS = GIT_ONLY_TOOLS | {"affected","audit_arch"}
-BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence"} | STANDALONE_TOOLS | set(claims_client.TOOLS))
+BATCH_TOOLS = tuple(n for n in DESCRIPTIONS if n not in {"query_batch", "lab_evidence", "scope_draft"} | STANDALONE_TOOLS | set(claims_client.TOOLS))
 ROUTE_TOOLS = {"xaml_routes", "task_context", "context_pack"}
 
 
 def tool_spec(name):
     if name == "status":
         props, req = {}, []
+    elif name == "scope_draft":
+        props={"repo_sha":{"type":"string","minLength":40,"maxLength":64},
+               "id":{"type":"string","minLength":1,"maxLength":80},
+               "domain":{"type":"string","enum":["functional","legacy","optimization","forge","acceptance"],"maxLength":12},
+               "priority":{"type":"string","enum":["P0","P1","P2","P3"],"maxLength":2},
+               "owner":{"type":"string","minLength":1,"maxLength":96,"description":"Explicit coordinator label only; no authentication or ownership inference."}}
+        for field,low,high,length in (("writePaths",1,12,220),("readPaths",0,CLAIM_MAX_READ_PATHS,220),
+                ("writeMechanisms",0,12,96),("readMechanisms",0,12,96),("dependencies",0,12,80)):
+            props[field]={"type":"array","minItems":low,"maxItems":high,"items":{"type":"string","minLength":1,"maxLength":length}}
+        selector={"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":220},
+                  "name":{"type":"string","minLength":1,"maxLength":256},"symbol":{"type":"string","minLength":1,"maxLength":800}},
+                  "required":["path"],"oneOf":[{"required":["name"]},{"required":["symbol"]}],"additionalProperties":False}
+        for field in ("writeSelectors","readSelectors"):
+            props[field]={"type":"array","minItems":0,"maxItems":6,"items":selector}
+        req=list(props)
     elif name in claims_client.TOOLS:
         props, req = {"repo_sha":{"type":"string","minLength":40,"maxLength":64,
                       "description":"Exact pinned local HEAD SHA; must match enrolled client and LAN registry."}}, ["repo_sha"]
@@ -150,6 +166,8 @@ def tool_spec(name):
     if name=="todo_card":
         schema["oneOf"]=[{"required":["task_id"]},{"required":["task_ids"]}]
     result = {"name": name, "description": DESCRIPTIONS[name], "inputSchema": schema}
+    if name == "scope_draft":
+        result["annotations"]={"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}
     if name in claims_client.TOOLS:
         result["annotations"] = {"readOnlyHint": name in ("claims_status", "claims_plan"), "destructiveHint": name == "claims_release", "idempotentHint": name in ("claims_status", "claims_plan"), "openWorldHint": True}
     return result
@@ -353,6 +371,11 @@ def _query_batch(store, args, check):
 def execute(store, name, args, check=lambda: None):
     validate_arguments(name, args, store)
     # Verify the explicit workspace once before reading any cache bytes.
+    if name == "scope_draft":
+        installed=Path(__file__).resolve().parents[2]/"gmc-forge"/"dispatch"
+        route_bridge._load("plan",installed/"plan.py")
+        module=route_bridge._load("_gmc_forge_scope_draft",installed/"scope_draft.py")
+        return module.draft(store,args,check,result_limit=MAX_RESULT_BYTES-1024)
     if name in claims_client.TOOLS:
         try:
             store.verify_workspace(args["workspace"])

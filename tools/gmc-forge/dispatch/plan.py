@@ -244,6 +244,24 @@ def task_gate(candidate,context):
     return None
 
 
+def direct_impact(store,sid):
+    """Complete *direct* file rows only; None means no safe positive evidence."""
+    impact=store.query("impact",{"symbol":sid,"limit":MAX_DIRECT_IMPACT_FILES})
+    if not isinstance(impact,dict): return None
+    hits=impact.get("rows"); total=impact.get("total")
+    if (impact.get("truncated") is not False or impact.get("indexed") is not True or
+            impact.get("scope")!="direct" or not isinstance(hits,list) or
+            type(total) is not int or not 0<=total<=MAX_DIRECT_IMPACT_FILES or len(hits)!=total):
+        return None
+    seen={}
+    for hit in hits:
+        if not isinstance(hit,dict) or not isinstance(hit.get("file"),str) or not hit["file"]: return None
+        path=hit["file"]
+        if path.casefold() in seen: return None
+        seen[path.casefold()]=path
+    return sorted(seen.values(),key=str.casefold)
+
+
 def semantic_scope(store,candidate):
     """Positive definition evidence + declared read coverage for known direct incoming writes."""
     paths={p.casefold() for p in candidate["writePaths"]+candidate["readPaths"]}
@@ -262,28 +280,12 @@ def semantic_scope(store,candidate):
             any(str(r.get("file","")).casefold() not in (writes if sid in ws else paths) for r in rows)):
             return {"ok":False,"reason":"SEMANTIC_DECLARATION_OUTSIDE_CONFIRMED_SCOPE"}
         if sid in ws:
-            impact=store.query("impact",{"symbol":sid,"limit":MAX_DIRECT_IMPACT_FILES})
-            # The verified store computes total before limit/byte trimming. Its
-            # `complete=False` describes runtime/transitive limitations, not a
-            # partial direct row list. Positive direct proof needs explicit,
-            # exact row count and a distinct file for every row, never defaults.
-            if not isinstance(impact,dict):
+            impacts=direct_impact(store,sid)
+            if impacts is None:
                 return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
-            hits=impact.get("rows"); total=impact.get("total")
-            if (impact.get("truncated") is not False or impact.get("indexed") is not True or
-                    impact.get("scope")!="direct" or not isinstance(hits,list) or
-                    type(total) is not int or not 0<=total<=MAX_DIRECT_IMPACT_FILES or len(hits)!=total):
-                return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
-            seen=set()
-            for hit in hits:
-                if not isinstance(hit,dict) or not isinstance(hit.get("file"),str) or not hit["file"]:
-                    return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
-                path=hit["file"].casefold()
-                if path in seen:
-                    return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
-                seen.add(path)
-                if path not in paths:
-                    return {"ok":False,"reason":"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE"}
+            seen={p.casefold() for p in impacts}
+            if not seen<=paths:
+                return {"ok":False,"reason":"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE"}
             direct.update(seen)
     return {"ok":True,"exactSymbols":len(symbols),"knownDirectConsumerFiles":len(direct),
             "basis":"coordinator-confirmed scope + exact indexed definitions/direct known consumers; not complete runtime dependency proof"}

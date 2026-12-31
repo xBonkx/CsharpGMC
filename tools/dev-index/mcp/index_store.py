@@ -290,6 +290,16 @@ class IndexStore:
                 ids[sid].append(d)
             self.by_id, self.by_name = ids, names
 
+    def exact_symbols_in_file(self, path, *, name=None, symbol=None):
+        """Use complete verified batch declarations, not fuzzy/truncated search."""
+        if self._batch_snapshot is None or (name is None)==(symbol is None):
+            raise IndexErrorDetail("Exact file selector requires a verified batch and one selector.")
+        self.fresh()  # enforce the existing snapshot-owner guard
+        self._lookups()
+        ids=[symbol] if symbol is not None else self.by_name.get(name,[])
+        return sorted(sid for sid in ids if any(d["file"].casefold()==path.casefold()
+                      for d in self.by_id.get(sid,[])))
+
     def query(self, tool, args, check=lambda: None):
         if tool == "find_mechanism":
             # The shared registry verifies the same store once; do not hash twice.

@@ -228,6 +228,31 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("error",self.query("todo_card",{"task_id":"PERF-014","workspace":str(self.home)},True))
         self.assertIn("error",self.query("query_batch",{"queries":[{"name":"todo_card","arguments":{"task_id":"PERF-014"}}]},True))
 
+    def test_exact_file_selector_requires_batch_and_resolves_lazy_lookup(self):
+        self.data["definitions"].append(dict(self.data["definitions"][1],id=PREFIX+"A.Test(System.Int32)"));self.save()
+        store=IndexStore(self.repo,self.index)
+        with self.assertRaises(IndexErrorDetail):store.exact_symbols_in_file(SOURCE,name="Test")
+        with store.batch_snapshot():
+            self.assertIsNone(store.by_id)
+            self.assertEqual(store.exact_symbols_in_file(SOURCE,name="Test"),[PREFIX+"A.Test",PREFIX+"A.Test(System.Int32)"])
+            self.assertEqual(store.exact_symbols_in_file(APP_SOURCE,name="Test"),[PREFIX+"B.Test"])
+            self.assertEqual(store.exact_symbols_in_file(SOURCE,name="test"),[])
+            self.assertEqual(store.exact_symbols_in_file(SOURCE,symbol=PREFIX+"A.Test"),[PREFIX+"A.Test"])
+            self.assertEqual(store.exact_symbols_in_file(APP_SOURCE,symbol=PREFIX+"A.Test"),[])
+
+    def test_scope_draft_is_read_only_standalone_and_requires_verified_index(self):
+        store=IndexStore(self.repo,self.index)
+        args=dict(workspace=str(self.repo),repo_sha=self.data["repoSha"],id="BUG-1",domain="functional",priority="P1",owner="pc1",
+                  writePaths=[SOURCE],readPaths=[],writeMechanisms=[],readMechanisms=[],dependencies=[],
+                  writeSelectors=[{"path":SOURCE,"name":"One"}],readSelectors=[])
+        tool=next(t for t in tools(store) if t["name"]=="scope_draft")
+        self.assertTrue(tool["annotations"]["readOnlyHint"])
+        self.assertNotIn("authorization",tool["inputSchema"]["properties"])
+        with patch("claims_client.request",side_effect=AssertionError("no central request")):
+            self.assertEqual(execute(store,"scope_draft",args)["reason"],"EXACT_VERIFIED_DRAFT_INDEX_REQUIRED")
+            with self.assertRaises(ValueError): execute(store,"scope_draft",dict(args,authorization="confirmed"))
+            with self.assertRaises(RpcError): execute(store,"query_batch",{"workspace":str(self.repo),"queries":[{"name":"scope_draft","arguments":{k:v for k,v in args.items() if k!="workspace"}}]})
+
     def test_todo_card_batch_does_not_load_graph(self):
         self.index.unlink()
         ids=["PERF-014","R34.01"]
