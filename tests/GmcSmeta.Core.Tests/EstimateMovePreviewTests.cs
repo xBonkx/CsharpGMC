@@ -3,7 +3,7 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class EstimateMovePreviewTests
+public sealed class EstimateMovePreviewTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static EstimateDocument Document(bool manual, bool extraComponents = false)
     {
@@ -585,5 +585,139 @@ public sealed class EstimateMovePreviewTests
         Assert.Null(EstimateMovePreview.TryCreate(doc, new long[] { 999 }, 7, null));
         Assert.Null(EstimateMovePreview.TryCreate(doc with { Positions = 99 }, new long[] { 2 }, 7, null));
         Assert.Null(EstimateMovePreview.TryCreate(doc, new long[] { 2 }, 7, 20));
+    }
+
+    // Bind once to the actual production renumberer, without widening its private API.
+    private static readonly Func<EstimateDocument, List<EstimateRow>, EstimateDocument?> Renumber =
+        typeof(EstimateMovePreview).GetMethod("Renumber", System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Static)!.CreateDelegate<Func<EstimateDocument, List<EstimateRow>, EstimateDocument?>>();
+
+    [Theory]
+    [InlineData("ru-RU", false)]
+    [InlineData("en-US", false)]
+    [InlineData("ar-SA", false)]
+    [InlineData("ru-RU", true)]
+    public void ReorderNumberingMatchesLegacyCultureSpecialRowsAndManualLabels(string culture, bool manual)
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            var baseline = Document(manual, extraComponents: true);
+            int number = 1;
+            var rows = baseline.Rows.Select(original =>
+            {
+                var row = original.IsSystem && original.SystemId == 7
+                    ? original with { Name = "\u0411\u0435\u0437 \u0441\u0438\u0441\u0442\u0435\u043c\u044b" }
+                    : original.Id == 3 ? original with { OutOfKp = true } : original;
+                string num = manual ? row.Id == 20 ? null! : row.Id == 21 ? "" : row.Num :
+                    row.IsSystem ? row.SystemId == 7 ? "" : (number++).ToString() :
+                    row.IsSub || row.OutOfKp ? "" : (number++).ToString();
+                return row with { Num = num };
+            }).ToArray();
+            var doc = baseline with { Rows = rows, PositionsInOrder = rows.Where(r => !r.IsSystem).ToArray() };
+            Assert.Null(LegacyRenumber(doc, rows.Skip(1).ToList()));
+            Assert.Null(Renumber(doc, rows.Skip(1).ToList()));
+            var oldNext = rows.ToList();
+            var next = rows.ToList();
+            (oldNext[1], oldNext[6]) = (oldNext[6], oldNext[1]);
+            (next[1], next[6]) = (next[6], next[1]);
+            var expected = Assert.IsType<EstimateDocument>(LegacyRenumber(doc, oldNext));
+            var observed = Assert.IsType<EstimateDocument>(Renumber(doc, next));
+            Assert.Equal(expected.Rows.ToArray(), observed.Rows.ToArray());
+            Assert.Equal(expected.PositionsInOrder.ToArray(), observed.PositionsInOrder.ToArray());
+            Assert.Same(doc.Totals, observed.Totals);
+            Assert.Same(rows[3], observed.Rows[3]); // component in place stays the exact row
+            Assert.Equal(Enumerable.Range(0, rows.Length), doc.Rows.Select(r => r.SortKey));
+            Assert.Equal(1, doc.Rows[1].Id);
+            Assert.Equal(3, observed.Rows[1].Id);
+            if (manual) Assert.Null(observed.Rows.Single(r => r.Id == 20).Num);
+            else
+            {
+                // Reject wrong original numbering (including null instead of
+                // empty) rather than silently accepting a new display basis.
+                foreach (var (index, badNumber) in new (int, string?)[] { (0, null), (0, "1"), (1, "01"), (1, ""), (3, null), (3, "0") })
+                {
+                    var invalid = rows.ToArray();
+                    invalid[index] = rows[index] with { Num = badNumber! };
+                    var wrong = doc with { Rows = invalid, PositionsInOrder = invalid.Where(r => !r.IsSystem).ToArray() };
+                    var same = invalid.ToList();
+                    Assert.Null(LegacyRenumber(wrong, invalid.ToList()));
+                    Assert.Null(Renumber(wrong, same));
+                    Assert.Equal(invalid, same.ToArray());
+                }
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(2500)]
+    [InlineData(25000)]
+    public void ReorderNumberingAllocatesOnlyChangedLabels(int count)
+    {
+        var basis = Document(false);
+        var rows = new EstimateRow[count];
+        rows[0] = basis.Rows[0];
+        var template = basis.Rows[1];
+        for (var i = 1; i < count; i++)
+            rows[i] = template with { Id = i, SortKey = i, Num = (i + 1).ToString() };
+        var doc = basis with
+        {
+            Rows = rows, Systems = 1, Positions = count - 1,
+            PositionsInOrder = rows[1..], Totals = basis.Totals with { Positions = count - 1 }
+        };
+        // Same adjacent root swap every repetition; each private planner call
+        // receives its own mutable next list, never the source snapshot.
+        List<EstimateRow> AdjacentSwap()
+        {
+            var next = rows.ToList();
+            (next[1], next[2]) = (next[2], next[1]);
+            return next;
+        }
+        var exact = Assert.IsType<EstimateDocument>(LegacyRenumber(doc, AdjacentSwap()));
+        var preview = Assert.IsType<EstimateDocument>(Renumber(doc, AdjacentSwap()));
+        Assert.Equal(exact.Rows.ToArray(), preview.Rows.ToArray());
+        Assert.Equal(exact.PositionsInOrder.ToArray(), preview.PositionsInOrder.ToArray());
+        Assert.Same(rows[^1], preview.Rows[^1]);
+        Assert.Same(doc.Totals, preview.Totals);
+        (long Bytes, long Rows) Measure(bool legacy, int n)
+        {
+            long result = 0;
+            var start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < n; i++)
+                result += (legacy ? LegacyRenumber(doc, AdjacentSwap()) : Renumber(doc, AdjacentSwap()))!.Rows.Count;
+            return (GC.GetAllocatedBytesForCurrentThread() - start, result);
+        }
+        int repeats = count > 10000 ? 32 : count > 1000 ? 128 : 1000;
+        _ = Measure(true, repeats);
+        _ = Measure(false, repeats);
+        var before = Measure(true, repeats);
+        var after = Measure(false, repeats);
+        Assert.Equal((long)count * repeats, before.Rows);
+        Assert.Equal(before.Rows, after.Rows);
+        output.WriteLine($"{count} rows, {repeats} adjacent swaps: {before.Bytes} -> {after.Bytes} bytes");
+        Assert.True(after.Bytes < before.Bytes, $"Expected less allocation: {before.Bytes} -> {after.Bytes} bytes");
+    }
+
+    // Verbatim previous production numbering logic for behavior/allocation parity.
+    private static EstimateDocument? LegacyRenumber(EstimateDocument source, List<EstimateRow> next)
+    {
+        if (next.Count != source.Rows.Count) return null;
+        // Exact reader convention; manual labels are never rewritten.
+        int number = 1;
+        string Number(EstimateRow row) => source.PrintManualNumbering ? row.Num :
+            row.IsSystem ? (row.Name == "Без системы" ? "" : (number++).ToString()) :
+            row.IsSub || row.OutOfKp ? "" : (number++).ToString();
+        if (!source.Rows.All(r => r.Num == Number(r))) return null;
+        number = 1;
+        for (var i = 0; i < next.Count; i++)
+        {
+            var row = next[i];
+            var num = Number(row);
+            if (row.SortKey != i || row.Num != num) next[i] = row with { SortKey = i, Num = num };
+        }
+        return source with { Rows = next, PositionsInOrder = next.Where(r => !r.IsSystem).ToArray() };
     }
 }

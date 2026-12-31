@@ -361,15 +361,25 @@ public static class EstimateMovePreview
         if (next.Count != source.Rows.Count) return null;
         // Exact reader convention; manual labels are never rewritten.
         int number = 1;
-        string Number(EstimateRow row) => source.PrintManualNumbering ? row.Num :
-            row.IsSystem ? (row.Name == "Без системы" ? "" : (number++).ToString()) :
-            row.IsSub || row.OutOfKp ? "" : (number++).ToString();
-        if (!source.Rows.All(r => r.Num == Number(r))) return null;
+        Span<char> buffer = stackalloc char[32];
+        string Number(EstimateRow row, Span<char> scratch)
+        {
+            if (source.PrintManualNumbering) return row.Num;
+            if (row.IsSystem ? row.Name == "Без системы" : row.IsSub || row.OutOfKp) return "";
+            var value = number++;
+            // Mirror the same current-culture ToString and ordinal comparison.
+            // Unchanged labels already belong to this immutable row; never
+            // allocate their formatted string just to compare it and discard it.
+            return value.TryFormat(scratch, out var written) && row.Num is not null &&
+                row.Num.AsSpan().SequenceEqual(scratch[..written]) ? row.Num : value.ToString();
+        }
+        foreach (var row in source.Rows)
+            if (row.Num != Number(row, buffer)) return null;
         number = 1;
         for (var i = 0; i < next.Count; i++)
         {
             var row = next[i];
-            var num = Number(row);
+            var num = Number(row, buffer);
             if (row.SortKey != i || row.Num != num) next[i] = row with { SortKey = i, Num = num };
         }
         return source with { Rows = next, PositionsInOrder = next.Where(r => !r.IsSystem).ToArray() };
