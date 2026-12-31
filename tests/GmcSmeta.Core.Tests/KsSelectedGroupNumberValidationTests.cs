@@ -28,10 +28,16 @@ public sealed class KsSelectedGroupNumberValidationTests
     public void MergeDialogReusesExistingNumberGuardForLiveAvailabilityAndExplicitAccept()
     {
         var dialog = AppResourceSource.ReadSource("KsSelectedGroupDialog.cs");
-        Assert.Contains("GroupNumber => _number.Text.Trim();", dialog);
-        Assert.Contains("_number.TextChanged += (_, _) => RefreshGroupNumber(ok, validation);", dialog);
-        Assert.Contains("ok.Click += (_, _) => { if (RefreshGroupNumber(ok, validation)) DialogResult = true; else _number.Focus(); };", dialog);
-        Assert.Contains("var valid = GmcSmeta.Core.Domain.KsSelectedGroupPreview.IsValidGroupNumber(GroupNumber);", dialog);
+        Assert.Contains("GroupNumber => _acceptedNumber ?? _number.Text.Trim();", dialog);
+        Assert.Contains("_number.TextChanged += (_, _) => RefreshGroupNumber(ok, validation, out _);", dialog);
+        Assert.Contains("number = _number.Text.Trim();", dialog);
+        Assert.Contains("var valid = GmcSmeta.Core.Domain.KsSelectedGroupPreview.IsValidGroupNumber(number);", dialog);
+        var click = dialog.IndexOf("ok.Click += ", StringComparison.Ordinal);
+        var guard = dialog.IndexOf("if (RefreshGroupNumber(ok, validation, out var number))", click, StringComparison.Ordinal);
+        var snapshot = dialog.IndexOf("_acceptedNumber = number;", guard, StringComparison.Ordinal);
+        var close = dialog.IndexOf("DialogResult = true;", snapshot, StringComparison.Ordinal);
+        Assert.True(click >= 0 && click < guard && guard < snapshot && snapshot < close);
+        Assert.Contains("else _number.Focus();", dialog);
         Assert.Contains("ok.IsEnabled = valid;", dialog);
         Assert.Contains("validation.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;", dialog);
         Assert.Contains("IsDefault = false, IsEnabled = false", dialog);

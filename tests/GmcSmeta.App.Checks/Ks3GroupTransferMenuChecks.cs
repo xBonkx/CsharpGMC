@@ -17,6 +17,91 @@ internal static class Ks3GroupTransferMenuChecks
                 _opened = menu;
         }));
 
+    private static void CheckMergeNumberDialog(Window owner, SqlServerKsContractScope.Scope scope)
+    {
+        // Real merge dialog for exactly two existing draft rows in the in-memory
+        // legal scope. No merge command, write gate or SQL is invoked here.
+        var selected = scope.Acts.Where(a => !a.Signed).Take(2).Select(a => new Ks2RowVm(a)).ToArray();
+        if (selected.Length != 2 || owner is null) throw new Exception("KS merge fixture lacks two drafts or owner.");
+        static void Check(bool condition, string detail)
+        {
+            if (!condition) throw new InvalidOperationException("KS merge number: " + detail);
+        }
+        foreach (var mode in new[] { "later-valid", "later-invalid", "retry", "dotted-cancel", "overlength-cancel" })
+        {
+            var dialog = new KsSelectedGroupDialog(selected) { Owner = owner, ShowInTaskbar = false };
+            var panel = (StackPanel)dialog.Content;
+            var input = panel.Children.OfType<TextBox>().Single();
+            var actions = panel.Children.OfType<StackPanel>().Single();
+            var save = actions.Children.OfType<Button>().Single(b => Equals(b.Content, "Сохранить КС-3"));
+            var cancel = actions.Children.OfType<Button>().Single(b => b.IsCancel);
+            Exception? failure = null;
+            bool interacted = false, closingChanged = false;
+            int closeCount = 0;
+            var valid = mode is "later-valid" or "later-invalid" or "retry";
+            string? expected = mode == "retry" ? "88" : valid ? "77" : null;
+            dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                {
+                    try
+                    {
+                        Check(!save.IsDefault && cancel.IsCancel, "confirmation must be explicit.");
+                        input.Text = mode == "dotted-cancel" ? "1.2" :
+                            mode == "overlength-cancel" ? new string('X', 41) : " 77 ";
+                        Check(dialog.GroupNumber == input.Text.Trim() && save.IsEnabled == valid,
+                            "Current input and validation state differ: " + mode);
+                        interacted = true;
+                        if (!valid)
+                        {
+                            // Even the routed event of a disabled button cannot bypass the guard.
+                            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            Check(dialog.IsVisible && dialog.DialogResult != true,
+                                "Invalid explicit Save closed the merge dialog: " + mode);
+                            var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(cancel);
+                            var invoke = peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                                as System.Windows.Automation.Provider.IInvokeProvider;
+                            Check(invoke is not null, "actual Cancel lacks invoke provider.");
+                            invoke!.Invoke();
+                            return;
+                        }
+                        dialog.Closing += (_, e) =>
+                        {
+                            ++closeCount;
+                            if (mode == "retry" && closeCount == 1)
+                            {
+                                e.Cancel = true;
+                                input.Text = " 88 ";
+                                return;
+                            }
+                            var later = mode == "later-invalid" ? "1.2" : "99";
+                            input.Text = later;
+                            closingChanged = input.Text == later;
+                        };
+                        save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (mode == "retry")
+                        {
+                            Check(dialog.IsVisible && save.IsEnabled && input.Text.Trim() == "88",
+                                "Interrupted close did not leave fresh valid input.");
+                            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                    }
+                    catch (Exception ex) { failure = ex; if (dialog.IsVisible) dialog.DialogResult = false; }
+                }));
+            using var watchdog = new System.Threading.Timer(_ =>
+            {
+                Console.Error.WriteLine("Detached KS merge number modal timed out: " + mode);
+                Environment.Exit(1);
+            }, null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+            var result = dialog.ShowDialog();
+            if (failure is not null) throw new InvalidOperationException("Actual KS merge number dialog failed: " + mode, failure);
+            Check(interacted && (valid ? result == true && closingChanged &&
+                closeCount == (mode == "retry" ? 2 : 1) && dialog.GroupNumber == expected :
+                result != true && !closingChanged && closeCount == 0),
+                "Exact confirmed number lost or invalid Cancel accepted: " + mode);
+        }
+        Console.WriteLine("KS-3 merge number: exact trimmed 77 despite valid/invalid Closing changes, retry 88, dotted and overlength refused/Cancel (actual WPF, no SQL).");
+    }
+
     // Exercise the same routed ContextMenuOpening as a right click on a realized
     // group node, not a direct call to the submenu factory. Uses only synthetic
     // in-memory rows (no SQL), within the existing isolated WPF tree fixture.
@@ -98,6 +183,7 @@ internal static class Ks3GroupTransferMenuChecks
                 menu.IsOpen = false;
             }
             Console.WriteLine("KS-3 tree right click: deferred 2 levels, signed/withheld/stale exclusions, new group PASS (no SQL).");
+            CheckMergeNumberDialog(Window.GetWindow(view)!, scope);
             // Exercise the real rename menu and its modal. Even an unintended
             // attempt cannot reach SQL because the parent mutation gate always refuses.
             scopeField.SetValue(view, scope);
