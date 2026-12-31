@@ -213,6 +213,44 @@ class ClaimsMcp(unittest.TestCase):
         self.assertEqual(json.loads(again.stdout)["status"],"HOLD")
         self.assert_rebind_only_sha(previous,new,auth,ca)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows security descriptors")
+    def test_rebind_windows_protected_staging(self):
+        previous=json.loads(self.config.read_text(encoding="utf-8"))
+        auth=(self.folder/"auth.json").read_bytes();ca=(self.folder/"ca.pem").read_bytes()
+        new=self.rollover_fixture()
+        native=bridge.windows_sddl
+        # Older enrollments inherit their two ACEs from the private directory.
+        for path in self.folder.iterdir():
+            subprocess.run(["icacls",str(path),"/reset"],capture_output=True,check=True,timeout=10)
+        bridge.verify_private(self.config,self.repo,self.protocol,self.pairing)
+        original=self.config.read_bytes()
+        def wrong_owner(path):
+            descriptor=native(path)
+            if path.suffix==".tmp":
+                return "O:BA"+descriptor[descriptor.index("D:"):]
+            return descriptor
+        with patch.object(bridge,"windows_sddl",side_effect=wrong_owner):
+            refused=bridge.rebind(self.repo,self.sha,new,self.config)
+        self.assertEqual(refused,{"status":"HOLD","reason":"CLAIMS_PRIVATE_ACL_UNVERIFIED"})
+        self.assertEqual(self.config.read_bytes(),original)
+        self.assertFalse((self.folder/".client-pin.rebind.lock").exists())
+        self.assertEqual(list(self.folder.glob(".client-pin.rebind-*.tmp")),[])
+        seen=set()
+        def inspect(path):
+            descriptor=native(path)
+            if path.name.startswith(".client-pin.rebind"):
+                seen.add(path.suffix)
+                # Model a host where default ownership of inherited files differs.
+                if "D:P" not in descriptor:
+                    return "O:BA"+descriptor[descriptor.index("D:"):]
+            return descriptor
+        with patch.object(bridge,"windows_sddl",side_effect=inspect):
+            result=bridge.rebind(self.repo,self.sha,new,self.config)
+        self.assertEqual(result.get("status"),"REBOUND",result)
+        self.assertEqual(seen,{".lock",".tmp"})
+        self.assertIn("D:P",native(self.config))
+        self.assert_rebind_only_sha(previous,new,auth,ca)
+
     def test_rebind_concurrent_exactly_one_and_lock_not_removed(self):
         previous=json.loads(self.config.read_text(encoding="utf-8"));auth=(self.folder/"auth.json").read_bytes();ca=(self.folder/"ca.pem").read_bytes()
         new=self.rollover_fixture();lock=self.folder/".client-pin.rebind.lock";lock.write_bytes(b"other writer")

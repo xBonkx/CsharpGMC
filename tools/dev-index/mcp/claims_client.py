@@ -83,10 +83,8 @@ def private_verifier(folder, repo, pairing):
     sid = None
     if os.name == "nt":
         require(ctypes.windll.kernel32.GetDriveTypeW(str(folder.anchor)) == 3, "CLAIMS_LOCAL_FIXED_DISK_REQUIRED")
-        raw = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], stderr=subprocess.DEVNULL, timeout=10)
-        match = re.search(rb"S-1-(?:\d+-)*\d+", raw)
-        require(match is not None, "CLAIMS_LOCAL_OWNER_UNKNOWN")
-        sid = match.group().decode("ascii")
+        sid = pairing.current_user_sid()
+        require(sid is not None, "CLAIMS_LOCAL_OWNER_UNKNOWN")
 
     def verify(path, directory=False):
         require(path.resolve(strict=True) == path and not path.is_symlink() and
@@ -145,11 +143,10 @@ def rebind(repo, old_sha, new_sha, config):
         config = Path(config)
         verify = private_verifier(config.parent, root, pairing)
         lock = config.parent / ".client-pin.rebind.lock"
-        mode = 0o666 if os.name == "nt" else 0o600
         # All cooperating writers serialize on the same local-only file. An
         # abandoned lock is HOLD, never automatically deleted by another writer.
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+            fd = pairing.create_private_file(lock)
         except FileExistsError:
             return {"status":"HOLD", "reason":"CLAIMS_REBIND_LOCKED"}
         try:
@@ -181,7 +178,7 @@ def rebind(repo, old_sha, new_sha, config):
         verify_remote_pin()
         desired = dict(pin, repoSha=new_sha)
         temporary = config.parent / (".client-pin.rebind-" + secrets.token_hex(8) + ".tmp")
-        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+        fd = pairing.create_private_file(temporary)
         try:
             temp_identity = os.fstat(fd)
             with os.fdopen(fd, "wb", closefd=False) as f:
