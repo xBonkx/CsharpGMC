@@ -13,9 +13,10 @@ public sealed class ProcurementExtraDialog : Window
     private readonly TextBox _quantity;
     private readonly TextBox _cost;
     private readonly bool _editing;
+    private (string Name, string Unit)? _acceptedIdentity;
 
-    public string PositionName => _name.Text.Trim();
-    public string Unit => _unit.Text.Trim();
+    public string PositionName => _acceptedIdentity?.Name ?? _name.Text.Trim();
+    public string Unit => _acceptedIdentity?.Unit ?? _unit.Text.Trim();
     public decimal Quantity { get; private set; }
     public decimal? PurchaseCost { get; private set; }
 
@@ -111,12 +112,18 @@ public sealed class ProcurementExtraDialog : Window
             }
             cost = parsed;
         }
-        var error = SqlServerProcurement.ValidateExtra(PositionName, Unit, qty, cost);
+        // Always validate fresh input, including a retry after an interrupted close.
+        var name = _name.Text.Trim();
+        var unit = _unit.Text.Trim();
+        var error = SqlServerProcurement.ValidateExtra(name, unit, qty, cost);
         if (error is not null)
         {
             MessageBox.Show(this, error, "Докупленное", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        // DialogResult starts Closing, which may reenter the controls.
+        // Publish the exact validated identity together with quantity and cost.
+        _acceptedIdentity = (name, unit);
         Quantity = qty;
         PurchaseCost = cost;
         DialogResult = true;

@@ -163,7 +163,7 @@ internal static class GridEditingChecks
                 var price = Field("_cost");
                 string phase = "show "+editing+" "+cost, warningText = "";
                 Exception? failure = null;
-                bool warned = false;
+                bool warned = false, closingChanged = false;
                 var warningTimer = new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
                 warningTimer.Tick += (_,_) =>
                 {
@@ -186,11 +186,22 @@ internal static class GridEditingChecks
                     {
                         phase="edit visible fields";
                         Require(price.IsEnabled!=editing,"Price editor must only be available on create.");
-                        Field("_name").Text="Extra edited";
-                        Field("_unit").Text="pc";
+                        Field("_name").Text="  Extra edited  ";
+                        Field("_unit").Text=" pc ";
                         Field("_quantity").Text="2.123456";
+                        Require(dialog.PositionName=="Extra edited"&&dialog.Unit=="pc",
+                            "Before acceptance the getter must still expose the current trimmed input.");
                         if(editing)Require(price.Text==cost,"Original disabled price was not shown.");
                         else price.Text=cost;
+                        if(expected)dialog.Closing+=(_,_) =>
+                        {
+                            Field("_name").Text="Later valid extra";
+                            Field("_unit").Text="set";
+                            Field("_quantity").Text="9";
+                            price.Text="99";
+                            closingChanged=Field("_name").Text=="Later valid extra"&&Field("_unit").Text=="set"&&
+                                Field("_quantity").Text=="9"&&price.Text=="99";
+                        };
                         var save=Descendants<Button>(dialog).Single(b=>Equals(b.Content,Save));
                         phase="save "+editing+" "+cost;
                         warningTimer.Start();
@@ -223,12 +234,12 @@ internal static class GridEditingChecks
                 var result=dialog.ShowDialog();
                 if(failure is not null)throw new InvalidOperationException("Extra purchase cost fixture failed at "+phase,failure);
                 if(expected)
-                    Require(result==true&&dialog.PositionName=="Extra edited"&&dialog.Unit=="pc"&&dialog.Quantity==2.123456m&&
-                        dialog.PurchaseCost==expectedCost&&!warned,"Extra purchase accepted result lost precise fields or returned unsolicited cost.");
+                    Require(result==true&&closingChanged&&dialog.PositionName=="Extra edited"&&dialog.Unit=="pc"&&dialog.Quantity==2.123456m&&
+                        dialog.PurchaseCost==expectedCost&&!warned,"Extra purchase accepted result followed later controls or returned unsolicited cost.");
                 else
                     Require(result!=true&&warned&&dialog.Quantity==0m&&dialog.PurchaseCost is null,"Cancel returned an invalid create intent.");
             }
-            Console.WriteLine("PASS actual extra purchase cost intent: two disabled edit prices do not block exact unrelated fields, invalid create rejected/Cancel, valid cost preserved (no SQL).");
+            Console.WriteLine("PASS actual extra purchase cost intent: two disabled edit prices, invalid create rejected/Cancel, valid cost; all three accepted modes preserve exact trimmed identity, quantity and cost despite Closing input changes (no SQL).");
         }
         finally {owner.Close();}
     }

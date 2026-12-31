@@ -41,11 +41,31 @@ public sealed class ProcurementExtraValidationTests
         var dialog = File.ReadAllText(Path.Combine(app,"ProcurementExtraDialog.cs"));
         Assert.Contains("_editing = item is not null;",dialog);
         Assert.Contains("if (!_editing && !string.IsNullOrWhiteSpace(_cost.Text))",dialog);
-        Assert.Contains("SqlServerProcurement.ValidateExtra(PositionName, Unit, qty, cost)",dialog);
+        Assert.Contains("SqlServerProcurement.ValidateExtra(name, unit, qty, cost)",dialog);
         var consumers = File.ReadAllText(Path.Combine(app,"ProcurementPane.Extras.cs"));
         var edit = consumers[consumers.IndexOf("var dialog = new ProcurementExtraDialog(row)",StringComparison.Ordinal)..];
         Assert.DoesNotContain("PurchaseCost",edit);
         Assert.Contains("dialog.PositionName, dialog.Unit, dialog.Quantity",edit);
+    }
+
+    [Fact]
+    public void AcceptedExtraIdentityUsesTheExactValidatedInputBeforeModalClosing()
+    {
+        var dialog = AppResourceSource.ReadSource("ProcurementExtraDialog.cs");
+        Assert.Contains("PositionName => _acceptedIdentity?.Name ?? _name.Text.Trim();", dialog);
+        Assert.Contains("Unit => _acceptedIdentity?.Unit ?? _unit.Text.Trim();", dialog);
+        var accept = dialog[dialog.IndexOf("private void Accept()", StringComparison.Ordinal)..];
+        var name = accept.IndexOf("var name = _name.Text.Trim();", StringComparison.Ordinal);
+        var unit = accept.IndexOf("var unit = _unit.Text.Trim();", StringComparison.Ordinal);
+        var validate = accept.IndexOf("ValidateExtra(name, unit, qty, cost)", StringComparison.Ordinal);
+        var refusal = accept.IndexOf("if (error is not null)", StringComparison.Ordinal);
+        var snapshot = accept.IndexOf("_acceptedIdentity = (name, unit);", StringComparison.Ordinal);
+        var quantity = accept.IndexOf("Quantity = qty;", StringComparison.Ordinal);
+        var price = accept.IndexOf("PurchaseCost = cost;", StringComparison.Ordinal);
+        var close = accept.IndexOf("DialogResult = true;", StringComparison.Ordinal);
+        Assert.True(name >= 0 && name < unit && unit < validate && validate < refusal &&
+            refusal < snapshot && snapshot < quantity && quantity < price && price < close);
+        Assert.DoesNotContain("ValidateExtra(PositionName, Unit", accept);
     }
 
     [Fact]
