@@ -513,7 +513,7 @@ internal static class MaterialsScopedEnterChecks
                 var amounts=CostSummaryAmounts.PrepareSnapshot(data);
                 Need(amounts.Exact && data.Rows is SqlServerCostSummary.OpeningRows owning && owning.IsOwner(data) &&
                     ReferenceEquals(amounts.Data,data),"packet lacks exact local opening/amount owner");
-                var totalData=SqlServerCostTotals.ProjectTotals(amounts.Amounts,header,0m,false,false,true,0m,0m,0m,0m,0m,0m,0m);
+                var totalData=SqlServerCostTotals.ProjectTotals(amounts.Amounts,header,amounts.NoCost,false,false,true,0m,0m,0m,0m,0m,0m,0m);
                 return new(totalData,null,h.Cursor,kinds,false)
                 {
                     Document=header,Opening=new SqlServerCostTotals.SummaryOpening(h.Nonce,data,tag,null){Amounts=amounts}
