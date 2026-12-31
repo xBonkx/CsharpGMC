@@ -41,6 +41,36 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     }
 
     [Fact]
+    public void SummaryRawForecastBatchesOnlyUnindexedRowsAndKeepsNativeWitnesses()
+    {
+        var projection = Source("EstimateView.CostSummary.Projection.cs");
+        var start = projection.IndexOf("private static SummaryRawProjection? SummaryRawForecastProjection", StringComparison.Ordinal);
+        var end = projection.IndexOf("internal sealed record SummaryProjectionInput", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var raw = projection[start..end];
+        Assert.Contains("var batch=byId.Count>1 && (!CostRowPreview.HasMatchingIndex(originalRows,SqlServerCostSummary.PreviewRowId)", raw);
+        Assert.Contains("!CostRowPreview.HasMatchingIndex(projected.Rows,SqlServerCostSummary.PreviewRowId)", raw);
+        Assert.Contains("SummaryFinancialIndex(opening,source)?.Data.Rows ?? source.Rows", raw);
+        Assert.Contains("batch ? CostRowPreview.PrepareUnindexedUniqueLookup(originalRows,touched,SqlServerCostSummary.PreviewRowId,token) : null", raw);
+        Assert.Contains("lookup is null ? CostRowPreview.TryGetUniqueById(rows,id,SqlServerCostSummary.PreviewRowId,out row,token)", raw);
+        Assert.Contains("lookup.TryGetValue(id,out row) && row is not null", raw);
+        Assert.Contains("if(!batch)touched.Add(group.Key)", raw);
+        var firstFind = raw.IndexOf("if(!Find(originalRows,originalById,group.Key,out var before))continue;", StringComparison.Ordinal);
+        var projectedScan = raw.IndexOf("projectedById=CostRowPreview.PrepareUnindexedUniqueLookup(projected.Rows,touched", StringComparison.Ordinal);
+        var projectedFind = raw.IndexOf("if(!Find(projected.Rows,projectedById,group.Key,out var after)", StringComparison.Ordinal);
+        Assert.True(firstFind >= 0 && projectedScan > firstFind && projectedFind > projectedScan);
+        Assert.Contains("if(batch && !projectedLookupReady)", raw);
+        Assert.Contains("projectedLookupReady=true", raw);
+        Assert.Contains("if(publication is null || cursor.IsPartial)return null", raw);
+        Assert.Contains("after.SystemId!=before.SystemId || after.Name!=before.Name", raw);
+        Assert.Contains("after.Unit!=before.Unit || after.Work || after.Kids || after.Fact || !after.ProcurementIdentityKnown || after.NativeProcurementId is not null", raw);
+        Assert.Contains("publication.Forecast(source,cursor,before,group.Distinct<SqlWritePreparedCommand>(ReferenceEqualityComparer.Instance).ToArray())", raw);
+        Assert.Contains("after.Qty!=Money.FromDouble(forecast.NativeQty) || after.UPrice!=Money.FromDouble(forecast.NativePrice)", raw);
+        Assert.Contains("forecasts[after]=forecast", raw);
+        Assert.Contains("return new(source,projected,cursor,publication,forecasts,touched)", raw);
+    }
+
+    [Fact]
     public void SummaryEqualReadbackOnlySkipsAlreadyPublishedView()
     {
         var queue = Source("EstimateView.CostSummary.Queue.cs");

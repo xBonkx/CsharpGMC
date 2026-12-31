@@ -154,6 +154,94 @@ public sealed class CostRowPreviewTests
             r => r.Id == 1 ? r with { Value = 9 } : throw new InvalidOperationException()));
         Assert.Equal(new[] { 2, 3 }, rows.Select(r => r.Value));
     }
+    [Theory]
+    [InlineData(300,1,false,false)]
+    [InlineData(300,2,false,false)]
+    [InlineData(300,32,false,false)]
+    [InlineData(300,128,false,false)]
+    [InlineData(2500,1,false,false)]
+    [InlineData(2500,2,false,false)]
+    [InlineData(2500,32,false,false)]
+    [InlineData(2500,128,false,false)]
+    [InlineData(2500,32,true,false)]
+    [InlineData(2500,32,false,true)]
+    [InlineData(2500,128,true,true)]
+    public void UnindexedBatchLookupMatchesIndividualLookupsWithOneScanPerUnindexedSide(
+        int count, int targets, bool indexedOriginal, bool indexedProjected)
+    {
+        var visits = 0;
+        Func<Row, long> identity = r => { visits++; return r.Id; };
+        IReadOnlyList<Row> original = Enumerable.Range(1, count).Select(i => new Row(i, i)).ToArray();
+        IReadOnlyList<Row> projected = original.Select(row => row with { Value = -row.Value }).ToArray();
+        if (indexedOriginal) original = CostRowPreview.OwnIndexedSnapshot(original, identity);
+        if (indexedProjected) projected = CostRowPreview.OwnIndexedSnapshot(projected, identity);
+        // Request descending distinct IDs to prove caller order and actual reference retention.
+        var ordered = Enumerable.Range(1, targets).Select(i => (long)i).Reverse().ToArray();
+        var ids = ordered.ToHashSet();
+        visits = 0;
+        var expected = new List<(Row? Before, Row? After)>();
+        foreach (var id in ordered)
+        {
+            Assert.True(CostRowPreview.TryGetUniqueById(original, id, identity, out var before));
+            Assert.True(CostRowPreview.TryGetUniqueById(projected, id, identity, out var after));
+            expected.Add((before, after));
+        }
+        var unindexedSides = (indexedOriginal ? 0 : 1) + (indexedProjected ? 0 : 1);
+        Assert.Equal(count * targets * unindexedSides, visits);
+        visits = 0;
+        var beforeMap = CostRowPreview.PrepareUnindexedUniqueLookup(original, ids, identity);
+        var afterMap = CostRowPreview.PrepareUnindexedUniqueLookup(projected, ids, identity);
+        Assert.Equal(indexedOriginal || targets == 1, beforeMap is null);
+        Assert.Equal(indexedProjected || targets == 1, afterMap is null);
+        Row? Find(IReadOnlyList<Row> rows, IReadOnlyDictionary<long, Row?>? map, long id)
+        {
+            if (map is not null) return map.GetValueOrDefault(id);
+            Assert.True(CostRowPreview.TryGetUniqueById(rows, id, identity, out var row));
+            return row;
+        }
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            Assert.Same(expected[i].Before, Find(original, beforeMap, ordered[i]));
+            Assert.Same(expected[i].After, Find(projected, afterMap, ordered[i]));
+        }
+        Assert.Equal(count * unindexedSides, visits);
+    }
+
+    [Fact]
+    public void UnindexedBatchLookupRejectsDuplicatesMissingIdsAndNeverPublishesPartialCancellation()
+    {
+        var rows = new[] { new Row(2, 1), new Row(3, 2), new Row(1, 3), new Row(2, 4), new Row(2, 5), new Row(4, 6) };
+        var ids = new HashSet<long> { 2, 99, 1, 3 };
+        Func<Row,long> identity = r => r.Id;
+        var lookup = CostRowPreview.PrepareUnindexedUniqueLookup(rows, ids, identity)!;
+        Assert.Equal(3, lookup.Count);
+        Assert.Null(lookup[2]);
+        Assert.False(lookup.ContainsKey(99));
+        Assert.False(lookup.ContainsKey(4));
+        foreach (var id in ids)
+        {
+            var unique = CostRowPreview.TryGetUniqueById(rows, id, identity, out var row);
+            Assert.Equal(unique, lookup.GetValueOrDefault(id) is not null);
+            Assert.Same(row, lookup.GetValueOrDefault(id));
+        }
+        Assert.Null(CostRowPreview.PrepareUnindexedUniqueLookup(rows, new HashSet<long>(), identity));
+        Assert.Null(CostRowPreview.PrepareUnindexedUniqueLookup(rows, new HashSet<long> { 1 }, identity));
+        Assert.Null(CostRowPreview.PrepareUnindexedUniqueLookup(rows, new HashSet<long>(ids, new ModuloComparer()), identity));
+        var indexed = CostRowPreview.OwnIndexedSnapshot(rows, identity);
+        var otherSelector = CostRowPreview.PrepareUnindexedUniqueLookup(indexed, new HashSet<long> { 1, 4 }, r => r.Value)!;
+        Assert.Same(indexed[0], otherSelector[1]);
+        Assert.Same(indexed[3], otherSelector[4]);
+        using var cts = new CancellationTokenSource();
+        var visits = 0;
+        Assert.Throws<OperationCanceledException>(() => CostRowPreview.PrepareUnindexedUniqueLookup(rows, ids, r =>
+        {
+            if (++visits == 3) cts.Cancel();
+            return r.Id;
+        }, cts.Token));
+        Assert.Equal(3, visits);
+        Assert.Throws<OperationCanceledException>(() => CostRowPreview.PrepareUnindexedUniqueLookup(rows, ids, identity, cts.Token));
+    }
+
     [Fact]
     public void UniqueReadbackIdentityUsesStableIndexAndRejectsDuplicateTargets()
     {

@@ -47,12 +47,32 @@ public partial class EstimateView
         var touched=new HashSet<long>();
         var byId=prepared.SelectMany(op=>op.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
             c.Target.Field is "qty" or "price").Select(c=>(Id:c.Target.Id,Op:op))).ToLookup(p=>p.Id,p=>p.Op);
+        var batch=byId.Count>1 && (!CostRowPreview.HasMatchingIndex(originalRows,SqlServerCostSummary.PreviewRowId) ||
+            !CostRowPreview.HasMatchingIndex(projected.Rows,SqlServerCostSummary.PreviewRowId));
+        if(batch)
+            foreach(var group in byId)
+            {
+                token.ThrowIfCancellationRequested();
+                touched.Add(group.Key);
+            }
+        var originalById=batch ? CostRowPreview.PrepareUnindexedUniqueLookup(originalRows,touched,SqlServerCostSummary.PreviewRowId,token) : null;
+        IReadOnlyDictionary<long,CostSummaryRow?>? projectedById=null;
+        var projectedLookupReady=false;
+        bool Find(IReadOnlyList<CostSummaryRow> rows,IReadOnlyDictionary<long,CostSummaryRow?>? lookup,long id,out CostSummaryRow? row) =>
+            lookup is null ? CostRowPreview.TryGetUniqueById(rows,id,SqlServerCostSummary.PreviewRowId,out row,token) :
+                lookup.TryGetValue(id,out row) && row is not null;
         foreach(var group in byId)
         {
             token.ThrowIfCancellationRequested();
-            touched.Add(group.Key);
-            if(!CostRowPreview.TryGetUniqueById(originalRows,group.Key,SqlServerCostSummary.PreviewRowId,out var before,token) ||
-                !CostRowPreview.TryGetUniqueById(projected.Rows,group.Key,SqlServerCostSummary.PreviewRowId,out var after,token) ||
+            if(!batch)touched.Add(group.Key);
+            if(!Find(originalRows,originalById,group.Key,out var before))continue;
+            // Do not scan the projected side at all if no original row is unique.
+            if(batch && !projectedLookupReady)
+            {
+                projectedById=CostRowPreview.PrepareUnindexedUniqueLookup(projected.Rows,touched,SqlServerCostSummary.PreviewRowId,token);
+                projectedLookupReady=true;
+            }
+            if(!Find(projected.Rows,projectedById,group.Key,out var after) ||
                 before is null || after is null || after.SystemId!=before.SystemId || after.Name!=before.Name ||
                 after.Unit!=before.Unit || after.Work || after.Kids || after.Fact || !after.ProcurementIdentityKnown || after.NativeProcurementId is not null ||
                 publication.Forecast(source,cursor,before,group.Distinct<SqlWritePreparedCommand>(ReferenceEqualityComparer.Instance).ToArray()) is not {} forecast ||

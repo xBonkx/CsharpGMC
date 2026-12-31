@@ -166,6 +166,27 @@ public static class CostRowPreview
         return row is not null;
     }
 
+    // Detached batch display only. Keep the singleton and exact owned-index
+    // lookup paths; on an unindexed snapshot scan once for the requested IDs.
+    // Missing IDs are absent, while a null value permanently marks duplicates.
+    // The local map is never retained as a new snapshot or native write proof.
+    internal static IReadOnlyDictionary<long, T?>? PrepareUnindexedUniqueLookup<T>(IReadOnlyList<T> rows,
+        HashSet<long> ids, Func<T, long> identity, CancellationToken token = default) where T : class
+    {
+        if (ids.Count <= 1 || !ReferenceEquals(ids.Comparer, EqualityComparer<long>.Default) ||
+            MatchingIndex(rows, identity) is not null) return null;
+        token.ThrowIfCancellationRequested();
+        var result = new Dictionary<long, T?>(Math.Min(rows.Count, ids.Count));
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            var id = identity(row);
+            if (ids.Contains(id) && !result.TryAdd(id, row)) result[id] = null;
+        }
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
     private static IReadOnlyList<T> MapSelectedCore<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
         Func<T, long> identity, Func<T, T> project, bool indexStableIds,Action<T,T>? selectedRow=null) where T : class
     {
