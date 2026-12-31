@@ -147,7 +147,7 @@ internal static class SqlConcurrencyBaselineChecks
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 Guid? databaseGuid=null;
-                if(sectionRows.HasValue || filteredGroup || ksOpening is not null || mixedLinked || (mixed && profile=="PNR_QTY"))
+                if(sectionRows.HasValue || filteredGroup || ksOpening is not null || mixedLinked || expenseClear || (mixed && profile=="PNR_QTY"))
                 {
                     using var guid=new SqlCommand("SELECT database_guid FROM sys.database_recovery_status WHERE database_id=DB_ID()",seed);
                     databaseGuid=guid.ExecuteScalar() is Guid id&&id!=Guid.Empty?id:throw new InvalidOperationException("Missing strict fixture database GUID.");
