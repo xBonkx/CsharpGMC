@@ -2,7 +2,7 @@ using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class CellWriteBaselineTests
+public sealed class CellWriteBaselineTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static CellWriteBaseline Baseline(double qty = 2, double price = 100,
         string formulas = "", long system = 10, string context = "same", bool locked = false,
@@ -275,6 +275,122 @@ public sealed class CellWriteBaselineTests
         Assert.False(before.MatchesDocument(Baseline(locked: true)));
         Assert.False(before.MatchesDocument(Baseline(context: "other")));
         Assert.False(before.MatchesDocument(null));
+    }
+
+    [Fact]
+    public void CanonicalRowKeyPassPreservesOrderCaseCountAndNullSemantics()
+    {
+        var left = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["id"] = 42L, ["ID"] = 43L, ["empty"] = null, ["qty"] = 1.00m
+        };
+        var right = new Dictionary<string, object?>(left);
+        Assert.True(CellWriteBaseline.SameCanonicalRow(left, right));
+        Assert.False(CellWriteBaseline.SameCanonicalRow(left,
+            left.Reverse().ToDictionary(p => p.Key, p => p.Value)));
+        right["empty"] = "";
+        Assert.False(CellWriteBaseline.SameCanonicalRow(left, right));
+        right["empty"] = null;
+        right["qty"] = 1m; // The JSON decimal scale is part of the proof.
+        Assert.False(CellWriteBaseline.SameCanonicalRow(left, right));
+        right["qty"] = 1.00m;
+        right.Remove("ID");
+        Assert.False(CellWriteBaseline.SameCanonicalRow(left, right));
+        right["Id"] = 43L;
+        Assert.False(CellWriteBaseline.SameCanonicalRow(left, right));
+
+        Assert.True(CellWriteBaseline.SameCanonicalRow(new(), new()));
+        var insensitive = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = 1L };
+        Assert.True(CellWriteBaseline.SameCanonicalRow(insensitive, new() { ["id"] = 1 }));
+        Assert.False(CellWriteBaseline.SameCanonicalRow(insensitive, new() { ["ID"] = 1L }));
+    }
+
+    [Fact]
+    public void CanonicalRowRejectsLateKeyMismatchBeforeReadingMalformedValue()
+    {
+        var left = new Dictionary<string, object?> { ["bad"] = double.NaN, ["tail"] = 1 };
+        var wrong = new Dictionary<string, object?> { ["bad"] = double.NaN, ["TAIL"] = 1 };
+        Assert.False(CellWriteBaseline.SameCanonicalRow(left, wrong));
+        Assert.True(CellWriteBaseline.SameCanonicalRow(left, left)); // Existing identity fast path.
+        var equalKeys = new Dictionary<string, object?>(left);
+        var originalError = Record.Exception(() => System.Text.Json.JsonSerializer.Serialize(double.NaN));
+        var actualError = Record.Exception(() => CellWriteBaseline.SameCanonicalRow(left, equalKeys));
+        Assert.NotNull(originalError);
+        Assert.NotNull(actualError);
+        Assert.Equal(originalError.GetType(), actualError.GetType());
+    }
+
+    [Fact]
+    public void ProcurementFactReceiptRetainsExactNativeCostAndRejectsLateKeyMismatchFirst()
+    {
+        static CellWriteBaseline WithRow(Dictionary<string, object?> row) =>
+            new(new UndoSnapshot(1, new Dictionary<string, List<Dictionary<string, object?>>>
+            {
+                ["procurement"] = [row]
+            }), "same");
+        var originalRow = new Dictionary<string, object?> { ["id"] = 1L, ["cost_price"] = 10d, ["note"] = null };
+        var original = WithRow(originalRow);
+        var receipt = new CellWriteBaseline.ProcurementFactReceipt(original, originalRow, SqlWriteValue.From(12d));
+        var exact = new Dictionary<string, object?>(originalRow) { ["cost_price"] = 12d };
+        Assert.True(receipt.Matches(WithRow(exact)));
+        exact["cost_price"] = 12L;
+        Assert.False(receipt.Matches(WithRow(exact)));
+        exact["cost_price"] = 12d;
+        exact["note"] = "";
+        Assert.False(receipt.Matches(WithRow(exact)));
+        Assert.False(receipt.Matches(WithRow(exact.Reverse().ToDictionary(p => p.Key, p => p.Value))));
+
+        var malformed = new Dictionary<string, object?> { ["bad"] = double.NaN, ["cost_price"] = 10d, ["tail"] = null };
+        var malformedReceipt = new CellWriteBaseline.ProcurementFactReceipt(WithRow(malformed), malformed, SqlWriteValue.From(12d));
+        Assert.False(malformedReceipt.Matches(WithRow(new() { ["bad"] = double.NaN, ["cost_price"] = 12d, ["TAIL"] = null })));
+        Assert.False(malformedReceipt.Matches(WithRow(new() { ["bad"] = double.NaN, ["cost_price"] = 12L, ["tail"] = null })));
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(2500)]
+    [InlineData(10000)]
+    public void CompleteCanonicalRowValidationAllocatesLessThanLegacyKeyPassAlone(int rowCount)
+    {
+        static Dictionary<string, object?> Row(int i) => new()
+        {
+            ["id"] = (long)i, ["system_id"] = 10L, ["qty"] = 1.5d,
+            ["name"] = "Item", ["unit"] = "m", ["note"] = null, ["active"] = true
+        };
+        var left = Enumerable.Range(1, rowCount).Select(Row).ToArray();
+        var right = Enumerable.Range(1, rowCount).Select(Row).ToArray();
+        bool OldKeys()
+        {
+            for (var i = 0; i < rowCount; i++)
+                if (!left[i].Keys.SequenceEqual(right[i].Keys, StringComparer.Ordinal)) return false;
+            return true;
+        }
+        bool Now()
+        {
+            for (var i = 0; i < rowCount; i++)
+                if (!CellWriteBaseline.SameCanonicalRow(left[i], right[i])) return false;
+            return true;
+        }
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.True(OldKeys());
+            Assert.True(Now());
+        }
+
+        static long Measure(Func<bool> check)
+        {
+            const int iterations = 10;
+            var valid = true;
+            var start = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < iterations; i++) valid &= check();
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.True(valid);
+            return bytes / iterations;
+        }
+        var oldKeys = Measure(OldKeys);
+        var now = Measure(Now);
+        output.WriteLine($"{rowCount} independent physical rows: previous key pass alone {oldKeys} B/pass; current complete row comparison {now} B/pass (warm Core only).");
+        Assert.True(now < oldKeys, $"Expected fewer allocations: old keys {oldKeys}, full current comparison {now}.");
     }
 
     [Fact]

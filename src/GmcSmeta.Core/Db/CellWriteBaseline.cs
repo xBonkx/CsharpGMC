@@ -180,7 +180,7 @@ public sealed class CellWriteBaseline
     private static bool SameFactReceiptRow(Dictionary<string, object?> left, Dictionary<string, object?> right,
         ProcurementFactReceipt factReceipt)
     {
-        if (!left.Keys.SequenceEqual(right.Keys, StringComparer.Ordinal) ||
+        if (!SameCanonicalKeys(left, right) ||
             !right.TryGetValue("cost_price", out var raw) || !factReceipt.ExpectedCost.MatchesNative(raw))
             return false;
         foreach (var pair in left)
@@ -191,10 +191,24 @@ public sealed class CellWriteBaseline
     internal static bool SameCanonicalRow(Dictionary<string, object?> left, Dictionary<string, object?> right)
     {
         if (ReferenceEquals(left, right)) return true;
-        if (!left.Keys.SequenceEqual(right.Keys, StringComparer.Ordinal)) return false;
+        if (!SameCanonicalKeys(left, right)) return false;
         foreach (var pair in left)
             if (!SameDependencyValue(pair.Value, right[pair.Key])) return false;
         return true;
+    }
+
+    // Keep this a separate pass: a wrong column sequence must be rejected
+    // before comparing (possibly malformed) scalar values. Concrete dictionary
+    // enumerators avoid boxed KeyCollection enumerators for every native row.
+    private static bool SameCanonicalKeys(Dictionary<string, object?> left, Dictionary<string, object?> right)
+    {
+        if (left.Count != right.Count) return false;
+        var a = left.GetEnumerator();
+        var b = right.GetEnumerator();
+        while (a.MoveNext())
+            if (!b.MoveNext() || !StringComparer.Ordinal.Equals(a.Current.Key, b.Current.Key))
+                return false;
+        return !b.MoveNext();
     }
 
     private static Dictionary<string, object?>? Position(UndoSnapshot snapshot, long id) =>
