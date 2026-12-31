@@ -8,7 +8,6 @@ public static class StageFilterAncestors
         Func<int, bool> isHeader, Func<int, bool> matches)
     {
         var keep = new bool[count];
-        var parents = new int[count];
         var headers = new List<(int Index, int Depth)>();
         for (int i = 0; i < count; i++)
         {
@@ -23,18 +22,27 @@ public static class StageFilterAncestors
                 if (headers[mid].Depth < depth) lo = mid + 1;
                 else hi = mid;
             }
-            parents[i] = depth > 0 && lo > 0 ? headers[lo - 1].Index : -1;
-            keep[i] = matches(i);
+
+            if (matches(i))
+            {
+                keep[i] = true;
+                // The lower-depth stack prefix is exactly the parent chain.
+                // A kept header already propagated to its own eligible ancestors.
+                var ancestorDepth = depth;
+                for (int j = lo - 1; ancestorDepth > 0 && j >= 0; j--)
+                {
+                    var parent = headers[j];
+                    if (keep[parent.Index]) break;
+                    keep[parent.Index] = true;
+                    ancestorDepth = parent.Depth;
+                }
+            }
             if (isHeader(i))
             {
                 if (lo < headers.Count) headers.RemoveRange(lo, headers.Count - lo);
                 headers.Add((i, depth));
             }
         }
-        // Every parent precedes its child; propagate once instead of
-        // rewalking the same long prefix for each matched position.
-        for (int i = count - 1; i >= 0; i--)
-            if (keep[i] && parents[i] >= 0) keep[parents[i]] = true;
         return keep;
     }
 }
