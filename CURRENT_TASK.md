@@ -1,7 +1,7 @@
 # Текущая работа S‑01
 
 - 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
-- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN MCP/rebind, complete scope cap50 + actual claims_plan verified snapshot. Explicit confirmed external coordination permits exact disjoint registered optimizations; default unknown HOLD, actual atomic acquire mandatory; deterministic rollover preflight verified live; read-only scope_draft resolves exact declarations and suggests direct reads without authorization. PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
+- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN MCP/rebind, complete scope cap50 + actual claims_plan verified snapshot. Explicit confirmed external coordination permits exact disjoint registered optimizations; default unknown HOLD, actual atomic acquire mandatory; deterministic rollover preflight verified live; read-only scope_draft resolves exact declarations and suggests direct reads without authorization; claims_plan reports one bounded exact conflict witness and read/write direction (same gate). PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
 
 - 31.12 - [Parallel TODO](docs/EXECUTION_TODO_20261128.md): AGR-07.03 (KS-3 exact number/date), CTX-045.01 (extra accepted identity), CTX-044.01 (markup membership visits 5000->2500), PERF-063.01 (25000 reorder 1982016->401088 B/call), PERF-065.01 (10000 no-op stage preview685704->64 B). Integrated 240/240 Core, App.Checks 0 errors, actual KS-3/extra modal 3/3 each, isolated markup WPF and full offline no SQL. Native acceptance separate; previous evidence in EXECUTION_TODO/Git.
 
