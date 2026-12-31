@@ -119,10 +119,7 @@ internal sealed partial class LinkedStageClientMoney
                 token.ThrowIfCancellationRequested();
                 if(!roots.Remove(row.SrcId))return null;
                 var p=row.SrcId;var sy=SqlInteger.RequireInt64(V(source,P,p,"system_id").Value);
-                var expected=projection.Project(sy,Text(S,sy,"name"),p,Text(P,p,"name"),Text(P,p,"unit"),Amount(V(source,P,p,"qty")),Amount(V(source,P,p,"price")));
-                if(row.SystemId!=expected.SystemId || row.SystemName!=expected.SystemName || row.Name!=expected.Name || row.Unit!=expected.Unit ||
-                    row.Qty!=expected.Qty || row.Price!=expected.Price || row.Rest!=expected.Rest || !row.PerStage.SequenceEqual(expected.PerStage) ||
-                    !row.StageFormulas.SequenceEqual(expected.StageFormulas))return null;
+                if(!projection.Matches(row,sy,Text(S,sy,"name"),p,Text(P,p,"name"),Text(P,p,"unit"),Amount(V(source,P,p,"qty")),Amount(V(source,P,p,"price"))))return null;
             }
             var money=CurrentMoney(token);
             return all.Select(s=>money[checked((int)s.Id)].Totals).ToArray();
