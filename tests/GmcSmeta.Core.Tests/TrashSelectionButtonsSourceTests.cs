@@ -36,11 +36,29 @@ public sealed class TrashSelectionButtonsSourceTests
         Assert.Contains("ApplySelectionButtons(ready);", refresh);
         Assert.Contains("RestoreButton.IsEnabled = ForgetButton.IsEnabled = ready && LegacyAdmissionCurrent &&\n                !string.IsNullOrWhiteSpace(_revision) && TrashGrid.SelectedItems.Count == 1 &&\n                TrashGrid.SelectedItem is Row;", refresh);
         var cursor = refresh.IndexOf("ready = ready && _scopedDisplayedCursor is { IsPartial: false };", StringComparison.Ordinal);
-        var restore = refresh.IndexOf("CanSelectScoped(row,forget:false)||CanSelectRestoreBatch(selected)", StringComparison.Ordinal);
+        var restore = refresh.IndexOf("CanSelectScoped(row, forget: false) || CanSelectRestoreBatch(selected)", StringComparison.Ordinal);
         var forget = refresh.IndexOf("CanSelectScoped(row, forget: true) || CanSelectBatch(selected)", StringComparison.Ordinal);
         Assert.True(cursor >= 0 && restore > cursor && forget > cursor);
         Assert.Contains("_scopedDisplayedCursor is not { IsPartial: false } shown", source);
         Assert.Contains("_scopedDisplayedCursor is not { IsPartial:false } shown", source);
         Assert.Contains("if(forget?!CanSelectBatch(selected):!CanSelectRestoreBatch(selected)) return;", source);
+    }
+
+    [Fact]
+    public void ScopedPresentationNeverCopiesAnUnboundedOrUnusableSelection()
+    {
+        var source = AppResourceSource.ReadSource("TrashWindow.xaml.cs");
+        var present = source[source.IndexOf("private void PresentScopedSelection(bool ready)", StringComparison.Ordinal)..
+            source.IndexOf("private bool CanSelectBatch(", StringComparison.Ordinal)].ReplaceLineEndings("\n");
+        Assert.Contains("items.Count == 1 && items[0] is Row only && IsProtected(only)", present);
+        Assert.Contains("if (items.Count > 1)", present);
+        Assert.Contains("Math.Max(SqlTrashForgetCommand.OrdinaryBatchLimit,", present);
+        Assert.Contains("Math.Max(SqlServerTrash.StageForgetChainLimit, SqlStageRestoreCommand.RestoreBatchLimit)", present);
+        Assert.Contains("var canCheckBatch = ready && _scopedFullId == 0 &&\n                (items.Count <= limit || !rows.Skip(limit).Any());", present);
+        Assert.Equal(1, present.Split("ToArray()", StringSplitOptions.None).Length - 1);
+        Assert.Contains("if (canCheckBatch) selected = rows.ToArray();", present);
+        Assert.Contains("multiple = canCheckBatch ? selected.Length > 1 : rows.Skip(1).Any();", present);
+        Assert.Contains("hasProtected = canCheckBatch ? selected.Any(IsProtected) : rows.Any(IsProtected);", present);
+        Assert.DoesNotContain("Take(", present);
     }
 }

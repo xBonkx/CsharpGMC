@@ -169,15 +169,36 @@ public partial class TrashWindow : Window
         }
         // The scoped click routes already require a complete displayed cursor.
         ready = ready && _scopedDisplayedCursor is { IsPartial: false };
-        var row = ready && TrashGrid.SelectedItems.Count==1 ? TrashGrid.SelectedItem as Row : null;
-        var selected=TrashGrid.SelectedItems.OfType<Row>().ToArray();
-        RestoreButton.IsEnabled=ready&&(row is not null&&CanSelectScoped(row,forget:false)||CanSelectRestoreBatch(selected));
+        PresentScopedSelection(ready);
+    }
+
+    private void PresentScopedSelection(bool ready)
+    {
+        var items = TrashGrid.SelectedItems;
+        var row = ready && items.Count == 1 ? TrashGrid.SelectedItem as Row : null;
+        Row[] selected = [];
+        var multiple = false;
+        var hasProtected = items.Count == 1 && items[0] is Row only && IsProtected(only);
+        if (items.Count > 1)
+        {
+            var rows = items.OfType<Row>();
+            var limit = Math.Max(SqlTrashForgetCommand.OrdinaryBatchLimit,
+                Math.Max(SqlServerTrash.StageForgetChainLimit, SqlStageRestoreCommand.RestoreBatchLimit));
+            // An over-limit prefix must never enable a batch. Keep OfType semantics
+            // for placeholders and check the whole selection for a protected tooltip.
+            var canCheckBatch = ready && _scopedFullId == 0 &&
+                (items.Count <= limit || !rows.Skip(limit).Any());
+            if (canCheckBatch) selected = rows.ToArray();
+            multiple = canCheckBatch ? selected.Length > 1 : rows.Skip(1).Any();
+            hasProtected = canCheckBatch ? selected.Any(IsProtected) : rows.Any(IsProtected);
+        }
+        RestoreButton.IsEnabled = ready && (row is not null && CanSelectScoped(row, forget: false) || CanSelectRestoreBatch(selected));
         ForgetButton.IsEnabled = ready && (row is not null && CanSelectScoped(row, forget: true) || CanSelectBatch(selected));
-        ForgetButton.ToolTip=selected.Any(item=>item.ProtectedKpSnapshot || item.Entry.IsProtectedEmptyFolder)
+        ForgetButton.ToolTip = hasProtected
             ? "Окончательное удаление этого снимка пока недоступно. Запись остаётся в корзине."
-            : selected.Length>1
+            : multiple
             ?$"Обычные независимые записи (до {SqlTrashForgetCommand.OrdinaryBatchLimit}) или непрерывная цепочка удалённых этапов одного КП. ДС проверяются отдельно." : null;
-        RestoreButton.ToolTip=selected.Length>1
+        RestoreButton.ToolTip=multiple
             ?$"Восстановление группы доступно только для этапов одного КП (до {SqlStageRestoreCommand.RestoreBatchLimit})."
             : row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
             ? "Восстановление допсоглашения пока не допущено на этом подключении. Запись остаётся в корзине."
@@ -185,6 +206,7 @@ public partial class TrashWindow : Window
             ? "Восстановление этой папки недоступно на текущем подключении. Запись остаётся в корзине."
             : row is { ProtectedKpSnapshot: true, ProtectedKpRestoreAvailable: false }
             ? "Восстановление этого КП пока не допущено на данном подключении. Запись остаётся в корзине." : null;
+        static bool IsProtected(Row candidate) => candidate.ProtectedKpSnapshot || candidate.Entry.IsProtectedEmptyFolder;
     }
 
     private bool CanSelectBatch(IReadOnlyCollection<Row> rows) =>
