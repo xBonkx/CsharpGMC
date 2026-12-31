@@ -30,6 +30,21 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result["inventoryCoverage"],"REVIEW_REQUIRED")
         self.assertFalse(result["executionAllowed"] or any(r["dispatchAllowed"] for r in result["rows"]))
         self.assertIn("reservations only",result["agentTelemetry"])
+    def test_total_canonical_active_leaves_independent_of_claims(self):
+        rows=[row("BUG-1"),row("BUG-1.1",parent="project:BUG-1"),
+              row("BUG-1.1.1",parent="project:BUG-1.1"),row("BUG-2","OPEN_CHECKLIST"),
+              row("01","ACCEPTANCE_PENDING",key="s1-acceptance:01"),
+              row("01",key="s1-step:01"),row("F01","FUTURE"),row("D1","DEFERRED"),
+              row("C1","CONFLICT"),row("U1","UNKNOWN"),row("U2","OPEN_STATUS_UNRESOLVED"),
+              row("C2","CHECKED_NOT_ACCEPTED")]
+        expected={"total":5,"work":4,"acceptance":1,"aggregateParentsExcluded":2,"unresolvedOpen":1}
+        for claims in ([],[claim("BUG-1")]):
+            result=d.join(snapshot(rows),claims,"a"*40,"repo")
+            self.assertEqual(result["activeTotals"],expected)
+            self.assertIn('<div class="card total"><strong>5</strong>',d.render(result,15))
+            del result["activeTotals"]
+            self.assertIn('<div class="card total"><strong>5</strong>',d.render(result,15))
+
     def test_html_safe_content_controls_and_staleness(self):
         result=d.join(snapshot([row("BUG-1"),row("BUG-2")]),[claim("BUG-1")],"a"*40,"repo")
         doc=d.render(result,15)

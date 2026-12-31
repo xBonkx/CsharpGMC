@@ -96,7 +96,9 @@ def join(snapshot,claims,sha,repository):
         elif row["state"]=="ACCEPTANCE_PENDING" or row["reportedStatuses"]==["CODE READY"]: state="ACCEPTANCE_REVIEW"
         else: state="UNCLAIMED_ID_ONLY"
         rows.append(dict(row,claimState=state,relatedClaims=[{"id":c["id"],"owner":c["owner"],"claimId":c["claimId"]} for c in related],dispatchAllowed=False))
+    totals=active_totals(rows)
     return {"status":"DASHBOARD_COMPLETE","repository":repository,"repoSha":sha,"claimsComplete":True,
+            "activeTotals":totals,
             "claims":claims,"claimsCount":len(claims),"inventoryCoverage":snapshot["coverage"],"dirtyDocs":snapshot["dirtyDocs"],
             "coverageIssues":snapshot["coverageIssues"],"masterFour":snapshot["masterFour"],"sourceCount":snapshot["sourceCount"],
             "countBoundary":snapshot["countBoundary"],"rowStates":dict(Counter(r["claimState"] for r in rows)),
@@ -104,11 +106,30 @@ def join(snapshot,claims,sha,repository):
             "availabilityBoundary":"UNCLAIMED_ID_ONLY means no related registered ID. Full semantic/file/mechanism scope is not proved; get ACQUIRED before work."}
 
 
+def active_totals(rows):
+    # Canonical identities were already merged across source documents. Count active
+    # leaves, not their aggregate parents; separate acceptance from implementation.
+    by_key={r["key"]:r for r in rows}
+    active_states={"ACTIVE_REPORTED","OPEN_CHECKLIST","OPEN_STATUS_UNRESOLVED","ACCEPTANCE_PENDING"}
+    active={k:r for k,r in by_key.items() if r["state"] in active_states}
+    aggregate_keys=set()
+    for key in active:
+        seen={key};current=by_key[key]
+        while current and current.get("parentKey") and current["parentKey"] not in seen:
+            parent=current["parentKey"];seen.add(parent);current=by_key.get(parent)
+            if parent in active: aggregate_keys.add(parent)
+    leaves=[r for key,r in active.items() if key not in aggregate_keys]
+    acceptance=sum(r["state"]=="ACCEPTANCE_PENDING" for r in leaves)
+    return {"total":len(leaves),"work":len(leaves)-acceptance,"acceptance":acceptance,
+            "aggregateParentsExcluded":len(aggregate_keys),
+            "unresolvedOpen":sum(r["state"]=="OPEN_STATUS_UNRESOLVED" for r in leaves)}
+
+
 def h(value): return escape(str(value if value is not None else "—"),quote=True)
 
 
 LABELS={"HELD_EXACT":"Занято: точный ID","HELD_RELATED":"Занято: родитель/подзадача","ID_AMBIGUOUS_REVIEW":"Неоднозначный ID","REVIEW_REQUIRED":"Нужна сверка","STATUS_CONFLICT":"Конфликт источников","UNCLAIMED_ID_ONLY":"ID свободен; scope не проверен","ACCEPTANCE_REVIEW":"Приёмка: ID без брони","NOT_ACTIVE_QUEUE":"Будущее/отложено/отметка"}
-STYLE="""*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#17233a;font:14px system-ui,Segoe UI,sans-serif}main{max-width:1600px;margin:auto;padding:28px}h1{font-size:28px;margin:0}h2{font-size:19px;margin:26px 0 10px}.muted{color:#5d6b80}.note{border-left:4px solid #d88a16;background:#fff2dc;padding:12px;margin:18px 0;border-radius:4px}.ok{background:#e5f7ea;border-left-color:#2b7d43}.hold{border-left-color:#a92b35;background:#ffeaec}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}.card{background:white;border:1px solid #dce5ef;border-radius:10px;padding:14px}.card strong{display:block;font-size:26px;color:#234d98}.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}input,select{background:white;border:1px solid #b5c3d6;border-radius:6px;padding:9px;color:#17233a;font:inherit}input{min-width:240px;flex:1}.table{overflow:auto;background:white;border-radius:10px;border:1px solid #dce5ef;max-height:68vh}table{border-collapse:collapse;width:100%;min-width:850px}td,th{padding:9px 10px;text-align:left;border-bottom:1px solid #e8edf4;vertical-align:top}th{position:sticky;top:0;background:#e8effb;z-index:1}tr:hover{background:#f5f8fe}td.small{font-size:12px;color:#67758b}td:first-child{white-space:nowrap;font-weight:650}tr[data-state^=HELD]{background:#e7f2ff}tr[data-state=REVIEW_REQUIRED],tr[data-state=STATUS_CONFLICT],tr[data-state=ID_AMBIGUOUS_REVIEW]{background:#fff4db}tr[hidden]{display:none}code{overflow-wrap:anywhere;white-space:normal}summary{cursor:pointer;font-weight:650}sup{color:#666}"""
+STYLE="""*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#17233a;font:14px system-ui,Segoe UI,sans-serif}main{max-width:1600px;margin:auto;padding:28px}h1{font-size:28px;margin:0}h2{font-size:19px;margin:26px 0 10px}.muted{color:#5d6b80}.note{border-left:4px solid #d88a16;background:#fff2dc;padding:12px;margin:18px 0;border-radius:4px}.ok{background:#e5f7ea;border-left-color:#2b7d43}.hold{border-left-color:#a92b35;background:#ffeaec}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}.card{background:white;border:1px solid #dce5ef;border-radius:10px;padding:14px}.card strong{display:block;font-size:26px;color:#234d98}.card.total{border-color:#9cbeee;background:#edf5ff}.card.total strong{font-size:34px}.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}input,select{background:white;border:1px solid #b5c3d6;border-radius:6px;padding:9px;color:#17233a;font:inherit}input{min-width:240px;flex:1}.table{overflow:auto;background:white;border-radius:10px;border:1px solid #dce5ef;max-height:68vh}table{border-collapse:collapse;width:100%;min-width:850px}td,th{padding:9px 10px;text-align:left;border-bottom:1px solid #e8edf4;vertical-align:top}th{position:sticky;top:0;background:#e8effb;z-index:1}tr:hover{background:#f5f8fe}td.small{font-size:12px;color:#67758b}td:first-child{white-space:nowrap;font-weight:650}tr[data-state^=HELD]{background:#e7f2ff}tr[data-state=REVIEW_REQUIRED],tr[data-state=STATUS_CONFLICT],tr[data-state=ID_AMBIGUOUS_REVIEW]{background:#fff4db}tr[hidden]{display:none}code{overflow-wrap:anywhere;white-space:normal}summary{cursor:pointer;font-weight:650}sup{color:#666}"""
 
 
 def render(data,refresh):
@@ -123,7 +144,14 @@ def render(data,refresh):
     banner=f'<div class="note {"ok" if coverage=="DECLARED_MAP_PARSED" else ""}"><strong>{h(coverage)}</strong> · {h(data["availabilityBoundary"])}<br>Сведения об активности агентов недоступны; занятость означает только запись в общем реестре. {h(data["countBoundary"])}</div>'
     stats=data["rowStates"]
     cards=[("Активные claims",data["claimsCount"]),("MASTER открыто (4 группы)",(data.get("masterFour") or {}).get("open")),("Строк ID без брони",stats.get("UNCLAIMED_ID_ONLY",0)),("Строк приёмки без брони",stats.get("ACCEPTANCE_REVIEW",0)),("Сверить ID/статус",stats.get("REVIEW_REQUIRED",0)+stats.get("STATUS_CONFLICT",0)+stats.get("ID_AMBIGUOUS_REVIEW",0)),("Источники",data["sourceCount"])]
-    card_html='<div class="cards">'+''.join(f'<div class="card"><strong>{h(n)}</strong>{h(label)}</div>' for label,n in cards)+'</div>'
+    # Also supports read-only viewing against a previously pinned host.
+    totals=active_totals(data["rows"])
+    total_card=""
+    if totals is not None:
+        total_card=(f'<div class="card total"><strong>{h(totals["total"])}</strong>Итого активных ID '
+                    f'<div class="muted">Задачи: {h(totals["work"])}<br>Приёмка: {h(totals["acceptance"])}<br>'
+                    f'Без дублей, без родительских итогов</div></div>')
+    card_html='<div class="cards">'+total_card+''.join(f'<div class="card"><strong>{h(n)}</strong>{h(label)}</div>' for label,n in cards)+'</div>'
     issues=''.join(f'<li>{h(i.get("file"))}:{h(i.get("line"))} — {h(i.get("reason"))} {h(i.get("id",""))}</li>' for i in data["coverageIssues"])
     if data["dirtyDocs"]: issues+='<li>Рабочие правки не проверены: '+h(", ".join(data["dirtyDocs"]))+'</li>'
     issue_html=f'<details><summary>Пробелы покрытия ({len(data["coverageIssues"])})</summary><ul>{issues}</ul></details>'
