@@ -1,9 +1,10 @@
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Allocation = GmcSmeta.Core.Db.SqlStageAllocationCommand.Allocation;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class StageQuantityPreviewTests
+public sealed class StageQuantityPreviewTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static SqlServerStages.StageTableRow Row(long id = 1) =>
         new(1, "Раздел", id, "Материал", "шт", 10m, 100m, new[] { 2m, 3m }, 5m)
@@ -223,5 +224,168 @@ public sealed class StageQuantityPreviewTests
         var unsupported = Row() with { PerStage = [0.0000001m, 2m], Rest = 7.9999999m };
         Assert.False(exact.TryAdvance(0, new(unsupported, 2m, 5m, 0.0000001m, null)));
         Assert.Equal(before, exact.Labels());
+    }
+
+    private static Dictionary<long, decimal> PreviousAllocationMap(IReadOnlyList<Allocation> allocations) =>
+        allocations.ToDictionary(q => q.Stage,
+            q => q.Quantity.Value is double value ? Money.FromDouble(value) : 0m);
+
+    private static Allocation NativeAllocation(long stage, object? quantity) =>
+        new(stage, 100, SqlWriteValue.From(quantity));
+
+    private static void AssertAllocationParity(IReadOnlyList<Allocation> allocations)
+    {
+        var before = PreviousAllocationMap(allocations);
+        var after = new StageQuantityPreview.DisplayAllocationValues(allocations);
+        foreach (var stage in new long[] { long.MinValue, -1, 0, 1, 3, 5, 17, 100, long.MaxValue }.Concat(before.Keys))
+            Assert.Equal(before.GetValueOrDefault(stage), after.GetValueOrDefault(stage));
+    }
+
+    [Fact]
+    public void ScalarAllocationDisplayExactlyMatchesNativeReadOnlyListsAndArrays()
+    {
+        AssertAllocationParity(new List<Allocation>().AsReadOnly());
+        AssertAllocationParity(Array.Empty<Allocation>());
+        foreach (var value in new object?[] { null, 0d, -0d, 1.2345675d, -1.2345675d, 0.0000005d,
+                     37m, 37, 37L, 3.5f, "37", true })
+            foreach (var stage in new[] { long.MinValue, 0L, 3L, long.MaxValue })
+            {
+                Allocation[] row = [NativeAllocation(stage, value)];
+                AssertAllocationParity(row);
+                AssertAllocationParity(row.ToList().AsReadOnly()); // actual native producer shape
+            }
+        var multi = new[] { NativeAllocation(17, 3.1234567d), NativeAllocation(1, null), NativeAllocation(5, -2d) };
+        AssertAllocationParity(multi);
+        AssertAllocationParity(multi.ToList().AsReadOnly());
+        AssertAllocationParity(new EnumeratedAllocations(multi));
+        // Missing and NULL quantities both remain display zero; neither is a
+        // native write witness. The caller still compares formula and Rest.
+        var singleton = new StageQuantityPreview.DisplayAllocationValues(new[] { NativeAllocation(3, null) }.ToList().AsReadOnly());
+        Assert.Equal(0m, singleton.GetValueOrDefault(3));
+        Assert.Equal(0m, singleton.GetValueOrDefault(17));
+    }
+
+    [Fact]
+    public void AllocationDisplayPreservesDuplicateNullAndConversionFailures()
+    {
+        var one = NativeAllocation(3, 2d);
+        var duplicate = NativeAllocation(3, 7d);
+        var overflow = NativeAllocation(17, double.MaxValue); // finite native value can still overflow decimal
+        IReadOnlyList<Allocation>[] cases =
+        [
+            null!, new Allocation[] { null! }, new[] { new Allocation(3, 100, null!) },
+            new[] { overflow }.ToList().AsReadOnly(), new[] { one, duplicate }.ToList().AsReadOnly(),
+            new[] { one, duplicate, overflow }.ToList().AsReadOnly(), // duplicate is first failure
+            new[] { one, overflow, duplicate }.ToList().AsReadOnly(), // conversion is first failure
+            new EnumeratedAllocations([one, duplicate]), new EnumeratedAllocations([overflow]),
+            new System.Collections.ObjectModel.ReadOnlyCollection<Allocation>(new MiscountedAllocations([one, duplicate]))
+        ];
+        foreach (var allocations in cases)
+        {
+            var before = Record.Exception(() => PreviousAllocationMap(allocations));
+            var after = Record.Exception(() => new StageQuantityPreview.DisplayAllocationValues(allocations));
+            Assert.NotNull(before);
+            Assert.NotNull(after);
+            Assert.Equal(before.GetType(), after.GetType());
+            Assert.Equal(before.Message, after.Message);
+        }
+        // Native evidence itself rejects non-finite quantities, before either
+        // display projection can be constructed.
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlWriteValue.From(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlWriteValue.From(double.PositiveInfinity));
+        AssertAllocationParity(new System.Collections.ObjectModel.ReadOnlyCollection<Allocation>(
+            new MiscountedAllocations([one, NativeAllocation(17, 4d)])));
+    }
+
+    private sealed class EnumeratedAllocations(Allocation[] values) : IReadOnlyList<Allocation>
+    {
+        public int Count => values.Length;
+        public Allocation this[int index] => throw new InvalidOperationException("Preserve enumeration, not indexing.");
+        public IEnumerator<Allocation> GetEnumerator() => ((IEnumerable<Allocation>)values).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    // Deliberately unusual wrapper: Count claims one, enumeration exposes more.
+    // The optimized path must still consume all entries and enforce duplicate checks.
+    private sealed class MiscountedAllocations(Allocation[] values) : IList<Allocation>
+    {
+        public int Count => 1;
+        public bool IsReadOnly => true;
+        public Allocation this[int index] { get => throw new InvalidOperationException("Use enumeration."); set => throw new NotSupportedException(); }
+        public IEnumerator<Allocation> GetEnumerator() => ((IEnumerable<Allocation>)values).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        public int IndexOf(Allocation item) => throw new NotSupportedException();
+        public bool Contains(Allocation item) => throw new NotSupportedException();
+        public void CopyTo(Allocation[] array, int index) => throw new NotSupportedException();
+        public void Add(Allocation item) => throw new NotSupportedException();
+        public void Insert(int index, Allocation item) => throw new NotSupportedException();
+        public bool Remove(Allocation item) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void ActualStageAdmissionRetainsNativeMembershipFormulaAndRemainderChecks()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var file = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedStages.cs"));
+        Assert.Contains("!MatchesScopedAllocation(session.Snapshot, original, [edit.Before.SrcId], edit.Before)", file);
+        Assert.Contains("!MatchesFrozenStageSource(edit, original)", file);
+        Assert.Contains("!MatchesScopedStageMembers(snapshot, original.Group)", file);
+        Assert.Contains("new StageQuantityPreview.DisplayAllocationValues(row.Allocations)", file);
+        Assert.Contains("if (shown.PerStage[i] != quantity) return false;", file);
+        Assert.Contains("if (formula != shown.StageFormulas[i]) return false;", file);
+        Assert.Contains("if (remaining != shown.Rest) return false;", file);
+        Assert.Contains("!prior.Matches(original, requireNativeIdentity: true)", file);
+        var native = File.ReadAllText(Path.Combine(app, "..", "GmcSmeta.Core", "Db", "SqlStageAllocationCommand.cs"));
+        Assert.Contains("quantities.Select(q => q.Stage).Distinct().Count() != quantities.Count", native);
+        Assert.Contains("quantities.AsReadOnly()", native);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(2500)]
+    [InlineData(10000)]
+    public void WarmNativeSmallAllocationLookupAvoidsTemporaryMaps(int count)
+    {
+        const int stages = 20;
+        var rows = new IReadOnlyList<Allocation>[count];
+        for (int i = 0; i < count; i++)
+        {
+            var owned = new List<Allocation>();
+            if (i % 2 == 0) owned.Add(NativeAllocation(i % stages + 1, i % 3 == 0 ? null : (object)2.1234567d));
+            rows[i] = owned.AsReadOnly();
+            AssertAllocationParity(rows[i]);
+        }
+        int repeats = count > 9000 ? 4 : count > 1000 ? 8 : 16;
+        (long Bytes, decimal Remaining) Measure(bool previous, int iterations)
+        {
+            decimal total = 0m;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterations; i++)
+                foreach (var row in rows)
+                {
+                    var rest = 10m;
+                    if (previous)
+                    {
+                        var values = PreviousAllocationMap(row);
+                        for (long stage = 1; stage <= stages; stage++) rest -= values.GetValueOrDefault(stage);
+                    }
+                    else
+                    {
+                        var values = new StageQuantityPreview.DisplayAllocationValues(row);
+                        for (long stage = 1; stage <= stages; stage++) rest -= values.GetValueOrDefault(stage);
+                    }
+                    total += rest;
+                }
+            return (GC.GetAllocatedBytesForCurrentThread() - start, total);
+        }
+        _ = Measure(true, 1);
+        _ = Measure(false, 1);
+        var before = Measure(true, repeats);
+        var after = Measure(false, repeats);
+        Assert.Equal(before.Remaining, after.Remaining);
+        output.WriteLine($"{count} native 0/1-stage rows x {stages} stages, {repeats} repetitions, allocation {before.Bytes / repeats} -> {after.Bytes / repeats} bytes/check");
+        Assert.True(after.Bytes < before.Bytes, $"Expected less allocation: {before.Bytes} -> {after.Bytes} bytes.");
     }
 }

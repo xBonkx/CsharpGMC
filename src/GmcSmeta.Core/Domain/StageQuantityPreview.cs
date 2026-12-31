@@ -10,6 +10,63 @@ public static class StageQuantityPreview
     public sealed record Change(SqlServerStages.StageTableRow Row, decimal PreviousQuantity,
         decimal PreviousRest, decimal Quantity, string? Formula);
 
+    // Native stage capture publishes List<Allocation>.AsReadOnly(). The hot
+    // admission comparison needs only display values by stage, not a second
+    // dictionary for every unassigned/single-stage root. Multi-stage and
+    // unfamiliar collections retain the original duplicate-checking map.
+    internal readonly struct DisplayAllocationValues
+    {
+        private readonly Dictionary<long, decimal>? _many;
+        private readonly long _singleStage;
+        private readonly decimal _singleAmount;
+
+        internal DisplayAllocationValues(IReadOnlyList<SqlStageAllocationCommand.Allocation> allocations)
+        {
+            this = default;
+            if (!(allocations is SqlStageAllocationCommand.Allocation[] ||
+                  allocations?.GetType() == typeof(System.Collections.ObjectModel.ReadOnlyCollection<SqlStageAllocationCommand.Allocation>)))
+            {
+                _many = allocations!.ToDictionary(q => q.Stage, DisplayQuantity);
+                return;
+            }
+            var count = allocations!.Count;
+            if (count is < 0 or > 1)
+            {
+                _many = allocations.ToDictionary(q => q.Stage, DisplayQuantity);
+                return;
+            }
+            // ToDictionary also returns an empty map for a known zero count.
+            if (count == 0) return;
+            using var enumerator = allocations.GetEnumerator();
+            if (!enumerator.MoveNext()) return;
+            var first = enumerator.Current;
+            var stage = first.Stage;
+            var amount = DisplayQuantity(first);
+            if (!enumerator.MoveNext())
+            {
+                _singleStage = stage;
+                _singleAmount = amount;
+                return;
+            }
+            // An unusual read-only wrapper can disagree with its Count. Do
+            // not silently omit extra entries or their duplicate/value errors.
+            var map = new Dictionary<long, decimal> { [stage] = amount };
+            do
+            {
+                var item = enumerator.Current;
+                map.Add(item.Stage, DisplayQuantity(item));
+            }
+            while (enumerator.MoveNext());
+            _many = map;
+        }
+
+        private static decimal DisplayQuantity(SqlStageAllocationCommand.Allocation allocation) =>
+            allocation.Quantity.Value is double value ? Money.FromDouble(value) : 0m;
+
+        internal decimal GetValueOrDefault(long stage) => _many is { } many
+            ? many.GetValueOrDefault(stage) : _singleStage == stage ? _singleAmount : 0m;
+    }
+
     public static Change? TryApply(SqlServerStages.StageTableRow source, int index,
         long stageId, decimal quantity, string? formula)
     {

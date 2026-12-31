@@ -305,8 +305,7 @@ public partial class EstimateView
                 row.Source[0].DisplayQuantity != shown.Qty ||
                 shown.PerStage.Length != snapshot.Stages.Count ||
                 shown.StageFormulas.Count != snapshot.Stages.Count) return false;
-            var amounts = row.Allocations.ToDictionary(q => q.Stage,
-                q => q.Quantity.Value is double value ? Money.FromDouble(value) : 0m);
+            var amounts = new StageQuantityPreview.DisplayAllocationValues(row.Allocations);
             var remaining = shown.Qty;
             for (var i = 0; i < snapshot.Stages.Count; i++)
             {
