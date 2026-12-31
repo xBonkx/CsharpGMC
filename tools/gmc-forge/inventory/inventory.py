@@ -12,7 +12,7 @@ HERE=Path(__file__).resolve().parent
 TOOLS=HERE.parents[1]
 sys.path[:0]=[str(TOOLS/"dev-index"/"routes"),str(TOOLS/"local-qa"),str(HERE.parent/"scenarios")]
 sys.dont_write_bytecode=True
-from context_pack import cell_id,cell_list,fields_for,LINK,PRIORITY,FORGE_REMAINDER
+from context_pack import cell_id,cell_list,fields_for,LINK,PRIORITY,FORGE_REMAINDER,ACCEPT_INDEX,ACCEPT_DOCS,ACCEPT_RE,acceptance_locators
 from todo_queue import read_master,CLOSED,STATES
 from reference_catalog import Pinned
 
@@ -21,12 +21,11 @@ EXEC="docs/EXECUTION_TODO_20261128.md"
 ACCEPT="docs/ACCEPTANCE_TODO.md"
 START="docs/S1_START.md"
 REMAIN="docs/S1_REMAINING_STEPS_20261214.md"
-S1_ACCEPT="docs/S1_ACCEPTANCE.md"
+S1_ACCEPT=ACCEPT_INDEX
 SQL="docs/SQL_CONCURRENCY_TODO_20261213.md"
 FORGE="docs/DEVTOOLS_TODO.md"
 MAP="docs/README.md"
 SQL_DOCS=tuple(f"docs/S1_SQL_{i}.md" for i in range(1,7))
-ACCEPT_DOCS=tuple(f"docs/S1_ACCEPT_{i}.md" for i in ("500","662","A1000"))
 TABLES={MASTER:"master",EXEC:"execution",ACCEPT:"acceptance-mirror",FORGE:"forge",
         "docs/S2_LEGACY_TODO.md":"legacy","docs/GRID_UNIFY_TODO_20261213.md":"grid",
         "docs/KS_WORKSPACE_UX_TODO_20261130.md":"ks-ux",**{p:"sql" for p in SQL_DOCS}}
@@ -44,7 +43,6 @@ IDENT=re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?:[.]\d+)*\Z",re.I)
 STATUSES=sorted(STATES|{"REMOVED","ACCEPTED"},key=len,reverse=True)
 STATUS_RE=re.compile(r"^("+"|".join(re.escape(x) for x in STATUSES)+r")(?![A-Z])",re.I)
 CHECK_RE=re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+\**(?:№\s*)?([A-Z]+[0-9]+[A-Z]?(?:[.]\d+[A-Z]?)*|[0-9]+[A-Z]?(?:[.]\d+[A-Z]?)*)(?![\w-]|[.]\d)",re.I)
-ACCEPT_RE=re.compile(r'^- <a id="(s01-accept-([a-z]?\d+))"></a>\[(.*?)\]\((S1_ACCEPT_(?:500|662|A1000)[.]md)#([^)]*)\)',re.I)
 SQL_RE=re.compile(r'^- \[S-1[.](\d+) · (.*?)\]\((S1_SQL_[1-6][.]md)#(sql-\d+)\)')
 MAX_FILE_BYTES=12*1024*1024
 
@@ -192,28 +190,16 @@ def summary_other(path,lines,role):
 
 
 def accept_index(path,lines,blobs):
-    result=[];unresolved=[]; seen=set()
-    anchors={}
-    for target in ACCEPT_DOCS:
-        found=defaultdict(list)
-        for n,l in enumerate(blobs.get(target,()),1):
-            for m in re.finditer(r'<a id="(s01-accept-[a-z]?\d+)"></a>',l,re.I): found[m.group(1).lower()].append(n)
-        anchors[target]=found
-    for i,l in enumerate(lines,1):
-        m=ACCEPT_RE.match(l)
-        if not m: continue
-        anchor,task,label,file,target=m.groups(); task=task.upper(); target=target.lower(); path2="docs/"+file
-        if task in seen or target!=anchor.lower() or len(anchors[path2].get(target,[]))!=1:
-            unresolved.append({"line":i,"reason":"duplicate or unresolved acceptance locator","id":task}); continue
-        seen.add(task); n=anchors[path2][target][0]; detail=blobs[path2]
-        end=next((k for k in range(n,len(detail)) if detail[k].startswith('<a id="s01-accept-')),len(detail))
-        checks=[(k+1,detail[k]) for k in range(n-1,end) if re.match(r"^\s*[-*] \[[ xX]\]",detail[k])]
-        if not checks:
-            unresolved.append({"line":i,"reason":"acceptance target has no exact checklist","id":task});continue
-        row,crit=checks[0]; checked=bool(re.match(r"^\s*[-*] \[x\]",crit,re.I))
-        result.append(record(path2,row,"s1-acceptance",task,namespace="s1-acceptance",raw_status="CODE READY" if re.search(r"(?:—|·|-)\s*\**CODE READY\b",crit[:400]) else None,prio=priority(crit),criterion=crit,
-                             checkbox="checked" if checked else "unchecked",queueDeclaredOpen=not checked,indexSource={"file":path,"line":i},
-                             indexLabel=label,relations=re.findall(r"\bR\d+(?:[.]\d+)*\b",label)))
+    locators,unresolved,_=acceptance_locators(lines,blobs)
+    result=[]
+    for item in locators:
+        task,crit=item["id"],item["criterion"]
+        checked=item["checkbox"]=="checked"
+        result.append(record(item["file"],item["line"],"s1-acceptance",task,namespace="s1-acceptance",
+                             raw_status=item["reportedStatus"],prio=priority(crit),criterion=crit,
+                             checkbox=item["checkbox"],queueDeclaredOpen=not checked,
+                             indexSource={"file":path,"line":item["indexLine"]},
+                             indexLabel=item["label"],relations=re.findall(r"\bR\d+(?:[.]\d+)*\b",item["label"])))
     return result,unresolved
 
 

@@ -468,5 +468,113 @@ class JournaledSupplierRouteTests(unittest.TestCase):
 
 
 
+class AcceptanceCardTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.repo=r=Path(cls.tmp.name)
+        (r/"docs").mkdir()
+        for file in cp.TODOS:
+            (r/file).write_text("# Ordinary tasks\n",encoding="utf-8")
+        (r/"docs/MASTER_TODO.md").write_text(
+            "| ID | P | Task | Status |\n|---|---|---|---|\n"
+            "| DEV-CONTEXT-06 | P0 | Existing card | IN PROGRESS |\n",encoding="utf-8")
+        def link(ident,file,label=None,target=None):
+            low=ident.lower()
+            return f'- <a id="s01-accept-{low}"></a>[№{label or ident}](S1_ACCEPT_{file}.md#s01-accept-{target or low})'
+        ids=[("500","500"),("501","500"),("502","500"),("503","500"),("503","500"),
+             ("505","500"),("506","500"),("662","662"),("A1000","A1000")]
+        lines=[link(*x) for x in ids]+[link("504","500",label="505"),link("507","500",target="500"),
+                                      link("A1003","A1000"),link("A1003","wrong")]
+        (r/cp.ACCEPT_INDEX).write_text("\n".join(lines)+"\n",encoding="utf-8")
+        (r/cp.ACCEPT_DOCS[0]).write_text(
+            '- [ ] R60.06 (№500) <a id="s01-accept-500"></a> - **P2** old card; [historical PASS](Historical.md#old)\n'
+            '<a id="s01-accept-501"></a>\n- [x] **№501** checked only\n'
+            '<a id="s01-accept-502"></a>\nSee old archive, no checklist\n'
+            '<a id="s01-accept-503"></a>\n- [ ] **№503** duplicated index\n'
+            '<a id="s01-accept-504"></a>\n- [ ] **№504** wrong label\n'
+            '<a id="s01-accept-505"></a>\n- [ ] **№509** wrong exact checklist ID\n'
+            '<a id="s01-accept-506"></a>\n- [ ] **№506** duplicate anchor\n',encoding="utf-8")
+        (r/cp.ACCEPT_DOCS[1]).write_text(
+            '<a id="s01-accept-662"></a>\n- [ ] **№662** exact drag route\n'
+            '<a id="s01-accept-700"></a>\n- [ ] **№700** unindexed detail\n'
+            '<a id="s01-accept-506"></a>\n- [ ] **№506** second duplicate\n',encoding="utf-8")
+        (r/cp.ACCEPT_DOCS[2]).write_text(
+            '<a id="s01-accept-a1000"></a>\n- [ ] **№A1000 · CODE READY** first screen\n'
+            '- [ ] preserve exact peer behavior\n'
+            '<a id="s01-accept-a1003"></a>\n- [ ] **A1003** malformed duplicate index link\n',encoding="utf-8")
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(r),*args],stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-q");git("add","docs")
+        git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","fixture")
+        cls.sha=git("rev-parse","HEAD")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_registered_cards_exact_source_status_hash_and_batch_parity(self):
+        import hashlib
+        ids=["500","662","A1000","501","DEV-CONTEXT-06"]
+        cards=[cp.todo_card(self.repo,ident) for ident in ids]
+        batch=cp.todo_cards(self.repo,ids)
+        shared={key:batch[key] for key in batch["sharedFields"]}
+        self.assertEqual([dict(shared,**r) for r in batch["cards"]],cards)
+        for card,ident,file,line in zip(cards[:4],ids,("500","662","A1000","500"),(1,2,2,3)):
+            self.assertEqual(card["repoSha"],self.sha)
+            self.assertEqual(card["task"]["id"],ident)
+            self.assertEqual(card["task"]["exactRecords"],1)
+            rec=card["records"][0];loc=rec["acceptanceLocator"]
+            self.assertEqual(rec["line"],line);self.assertEqual(rec["file"],f"docs/S1_ACCEPT_{file}.md")
+            self.assertEqual(loc["id"],ident);self.assertEqual(loc["anchor"],"s01-accept-"+ident.lower())
+            block=(self.repo/rec["file"]).read_text(encoding="utf-8").splitlines()[loc["anchorLine"]-1:loc["lastLine"]]
+            self.assertEqual(loc["criterionBlockSha256"],hashlib.sha256("\n".join(block).encode()).hexdigest())
+            self.assertFalse(card["task"]["acceptanceVerified"] or card["currentPass"] or card["executionAllowed"] or card["truncated"])
+        self.assertNotIn("reportedStatus",cards[0]["task"])  # historical PASS link is not acceptance
+        self.assertFalse(cards[0]["linkedReferences"][0]["verified"])
+        self.assertEqual(cards[2]["task"]["reportedStatus"],"CODE READY")
+        self.assertEqual(cards[2]["records"][0]["acceptanceLocator"]["checklistCount"],2)
+        self.assertEqual(cards[2]["sectionDetails"][0]["kind"],"acceptance checklist")
+        self.assertEqual(cards[3]["task"]["checkboxStates"],["checked"])
+
+    def test_malformed_or_unregistered_never_redirects_or_claims_completion(self):
+        cases={"502":"no exact checklist","503":"duplicate or unresolved","504":"duplicate or unresolved",
+               "505":"checklist ID disagrees","506":"duplicate or unresolved","507":"duplicate or unresolved",
+               "700":"no registered index","A1003":"malformed acceptance index link"}
+        for ident,reason in cases.items():
+            with self.subTest(ident=ident):
+                card=cp.todo_card(self.repo,ident)
+                self.assertEqual(card["task"]["id"],ident)
+                self.assertEqual(card["task"]["exactRecords"],0);self.assertFalse(card["records"])
+                self.assertIn(reason," ".join(card["notes"]))
+                self.assertTrue(card["truncated"]);self.assertFalse(card["task"]["acceptanceVerified"])
+        unknown=cp.todo_card(self.repo,"A9999")
+        self.assertEqual(unknown["task"]["exactRecords"],0)
+        self.assertFalse(unknown["currentPass"])
+
+    def test_exact_active_id_wins_registered_alias_and_dirty_docs_stay_per_card(self):
+        module=cp.installed_reference_catalog()
+        pointer={"status":"POINTERS_RESOLVED","executionAllowed":False,"currentPass":False}
+        with patch.object(module,"load_catalog",return_value={}),patch.object(module,"lookup_at",return_value=("R33",pointer)):
+            active=cp.todo_card(self.repo,"A1000",scenarios=True)
+            self.assertEqual(active["task"]["id"],"A1000")
+            self.assertEqual(active["records"][0]["acceptanceLocator"]["id"],"A1000")
+            self.assertEqual(active["scenarioReferences"],pointer)
+            unresolved=cp.todo_card(self.repo,"700",scenarios=True)
+            self.assertEqual(unresolved["task"]["id"],"700");self.assertFalse(unresolved["records"])
+        path=self.repo/cp.ACCEPT_DOCS[1];original=path.read_bytes()
+        try:
+            path.write_text("changed checkout",encoding="utf-8")
+            ids=["DEV-CONTEXT-06","662"]
+            batch=cp.todo_cards(self.repo,ids)
+            shared={key:batch[key] for key in batch["sharedFields"]}
+            cards=[dict(shared,**r) for r in batch["cards"]]
+            self.assertEqual(cards,[cp.todo_card(self.repo,x) for x in ids])
+            self.assertEqual(cards[0]["dirtyDocs"],[])
+            self.assertEqual(cards[1]["dirtyDocs"],[cp.ACCEPT_DOCS[1]])
+            self.assertEqual(cards[1]["task"]["exactRecords"],1)  # pinned, not dirty contents
+        finally:path.write_bytes(original)
+
+
 if __name__=="__main__":
     unittest.main()

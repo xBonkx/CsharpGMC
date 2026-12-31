@@ -21,6 +21,9 @@ TASK=re.compile(r"(?:[A-Za-z]+(?:-[A-Za-z]+)*-?[0-9]+|[0-9]+)(?:\.[0-9]+)*\Z")
 OPAQUE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}\Z")
 SYMBOL=re.compile(r"[A-Za-z0-9_.-]+:[MTPEF]:[^\x00-\x20\\/]{1,800}\Z")
 DOMAINS={"functional","legacy","optimization","forge","acceptance"}
+# Same reserved numbered acceptance range as the pinned task-card parser.
+NUMBERED_ACCEPTANCE=re.compile(r"(?:[5-9]\d{2}|A[1-9]\d{3,})\Z",re.I)
+ACCEPTANCE_DETAILS={f"docs/S1_ACCEPT_{part}.md" for part in ("500","662","A1000")}
 PRIORITIES={"P0","P1","P2","P3"}
 MAX_INPUT=65536
 MAX_OUTPUT=32768
@@ -266,6 +269,24 @@ def task_gate(candidate,context):
         context.get("sourceDocsMissing")!=[] or context.get("workingTreeAudited") is not False or
         context.get("notes") or not isinstance(context.get("sectionDetails"),list)):
         return "CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY"
+    numbered=NUMBERED_ACCEPTANCE.fullmatch(candidate["id"]) is not None
+    acceptance_record=any(isinstance(r,dict) and r.get("kind")=="exact acceptance checklist ID" for r in records)
+    if numbered or acceptance_record:
+        if candidate["domain"]!="acceptance":
+            return "CODE_READY_NEEDS_ACCEPTANCE_SCOPE"
+        # A numbered task may not borrow a generic checklist or a scenario
+        # alias. Only the canonical registered index/anchor card is eligible.
+        rec=records[0] if len(records)==1 and isinstance(records[0],dict) else {}
+        locator=rec.get("acceptanceLocator",{})
+        if (not numbered or rec.get("kind")!="exact acceptance checklist ID" or not isinstance(locator,dict)
+                or locator.get("id")!=candidate["id"] or locator.get("indexFile")!="docs/S1_ACCEPTANCE.md"
+                or locator.get("anchor")!="s01-accept-"+candidate["id"].lower()
+                or rec.get("file") not in ACCEPTANCE_DETAILS
+                or any(type(locator.get(k)) is not int or locator[k]<1 for k in ("indexLine","anchorLine","lastLine","checklistCount"))
+                or type(rec.get("line")) is not int or not locator["anchorLine"]<=rec["line"]<=locator["lastLine"]
+                or not re.fullmatch(r"[a-f0-9]{64}",str(locator.get("criterionBlockSha256","")))
+                or rec.get("checkbox") not in {"checked","unchecked"}):
+            return "CURRENT_EXACT_ACCEPTANCE_LOCATOR_UNRESOLVED"
     resolution=str(row.get("resolution","")).casefold()
     if "conflict" in resolution or "truncated" in resolution:
         return "CURRENT_TASK_STATUS_AMBIGUOUS"

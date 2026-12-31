@@ -163,6 +163,25 @@ class DraftTests(unittest.TestCase):
         self.args["largeReadScopeRequested"]=True;self.args["largeWriteScopeRequested"]=False
         self.assertEqual(self.run_draft()["reason"],"LARGE_READ_SCOPE_REQUIRES_LARGE_WRITE_SCOPE")
 
+    def test_numbered_acceptance_draft_exact_card_is_not_authority(self):
+        self.args.update(id="A1000",domain="acceptance")
+        card=task_card(self.args)
+        card["task"].update(reportedStatus="CODE READY",checkboxStates=["unchecked"])
+        card["records"]=[{"file":"docs/S1_ACCEPT_A1000.md","line":7,"criterion":{"text":"exact acceptance criterion"},
+                         "kind":"exact acceptance checklist ID","checkbox":"unchecked",
+                         "acceptanceLocator":{"id":"A1000","indexFile":"docs/S1_ACCEPTANCE.md","indexLine":10,
+                             "anchor":"s01-accept-a1000","anchorLine":5,"lastLine":9,"checklistCount":1,
+                             "criterionBlockSha256":"a"*64}}]
+        result=self.run_draft(card)
+        self.assertEqual(result["status"],"DRAFT_ONLY")
+        self.assertEqual(result["candidate"]["id"],"A1000")
+        self.assertEqual(result["candidate"]["domain"],"acceptance")
+        self.assertFalse(result["candidate"]["scopeConfirmed"])
+        self.assertEqual(result["candidate"]["authorization"],"required")
+        self.assertEqual(result["dispatchCount"],0)
+        self.args["domain"]="functional"
+        self.assertEqual(self.run_draft(card)["reason"],"CODE_READY_NEEDS_ACCEPTANCE_SCOPE")
+
     def test_dirty_missing_code_ready_and_stale_fail_closed(self):
         for change in ({"dirtyDocs":["docs/MASTER_TODO.md"]},{"sourceDocsMissing":["docs/S1_START.md"]},{"truncated":True}):
             self.assertEqual(self.run_draft(change)["reason"],"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY")

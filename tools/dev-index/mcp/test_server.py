@@ -298,6 +298,43 @@ class LocalMcp(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"context budget"):
                 execute(store,"todo_card",{"task_ids":ids,"workspace":str(self.repo)})
 
+    def test_exact_acceptance_cards_mcp_git_only_and_registered_alias_priority(self):
+        from route_bridge import _load,ROUTES,CONTEXT
+        _load("routes",ROUTES)
+        cp=_load("_gmc_context_pack",CONTEXT)
+        docs=self.repo/"docs";docs.mkdir(exist_ok=True)
+        for file in cp.TODOS:
+            (self.repo/file).write_text("# ordinary\n",encoding="utf-8")
+        (docs/"MASTER_TODO.md").write_text("| ID | P | задача | статус |\n|--|--|--|--|\n"
+                                         "| PERF-014 | P0 | ordinary estimate | CODE READY |\n",encoding="utf-8")
+        def link(ident,file):
+            return f'- <a id="s01-accept-{ident.lower()}"></a>[№{ident}](S1_ACCEPT_{file}.md#s01-accept-{ident.lower()})'
+        (self.repo/cp.ACCEPT_INDEX).write_text("\n".join(link(i,f) for i,f in
+            (("500","500"),("838","662"),("A1000","A1000"),("A2064","A1000")))+"\n",encoding="utf-8")
+        (self.repo/cp.ACCEPT_DOCS[0]).write_text('<a id="s01-accept-500"></a>\n- [ ] **№500** exact old acceptance\n',encoding="utf-8")
+        (self.repo/cp.ACCEPT_DOCS[1]).write_text('<a id="s01-accept-838"></a>\nSee archived record only\n',encoding="utf-8")
+        (self.repo/cp.ACCEPT_DOCS[2]).write_text('<a id="s01-accept-a1000"></a>\n- [ ] **A1000 - CODE READY** live pending\n'
+            '<a id="s01-accept-a2064"></a>\n- [ ] **A2064** exact registered acceptance rather than scenario alias\n',encoding="utf-8")
+        subprocess.check_call(["git","-C",str(self.repo),"add","docs"],stdout=subprocess.DEVNULL)
+        subprocess.check_call(["git","-C",str(self.repo),"-c","user.name=fixture","-c","user.email=fixture@localhost",
+                               "-c","commit.gpgSign=false","commit","-qm","acceptance fixture"],stdout=subprocess.DEVNULL)
+        self.index.unlink()
+        ids=["500","A1000","838","A2064","PERF-014"]
+        batch=self.query("todo_card",{"task_ids":ids,"scenarios":True})
+        shared={key:batch[key] for key in batch["sharedFields"]};shared["workspace"]=batch["workspace"]
+        cards=[dict(shared,**r) for r in batch["cards"]]
+        self.assertEqual(cards,[self.query("todo_card",{"task_id":key,"scenarios":True}) for key in ids])
+        for card,ident in zip(cards,ids):
+            self.assertEqual(card["task"]["id"],ident)
+            self.assertFalse(card["task"]["acceptanceVerified"] or card["executionAllowed"] or card["currentPass"])
+        for card,ident in ((cards[0],"500"),(cards[1],"A1000"),(cards[3],"A2064")):
+            self.assertEqual(card["task"]["exactRecords"],1)
+            self.assertEqual(card["records"][0]["acceptanceLocator"]["id"],ident)
+        self.assertEqual(cards[2]["task"]["exactRecords"],0);self.assertTrue(cards[2]["truncated"])
+        self.assertIn("acceptance target has no exact checklist",cards[2]["notes"])
+        self.assertEqual(cards[1]["task"]["reportedStatus"],"CODE READY")
+        self.assertNotIn("reportedStatus",cards[0]["task"])
+
     def test_todo_scenarios_without_graph_and_strict_opt_in(self):
         self.index.unlink()
         ids=["07.3","A2064","PERF-014"]

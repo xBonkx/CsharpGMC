@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter, defaultdict
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -13,6 +15,16 @@ from routes import DOCS, Graph, Repo, bounded_int, clean_query, fit, task_contex
 RULES = ("AGENTS.md", "docs/PROJECT_RULES.md")
 FORGE = "docs/DEVTOOLS_TODO.md"
 TODOS = (FORGE,) + DOCS
+ACCEPT_INDEX = "docs/S1_ACCEPTANCE.md"
+ACCEPT_DOCS = tuple(f"docs/S1_ACCEPT_{i}.md" for i in ("500", "662", "A1000"))
+ACCEPT_SOURCES = (ACCEPT_INDEX,) + ACCEPT_DOCS
+# These identity ranges belong to the explicit acceptance index, not R-ID aliases.
+ACCEPT_ID = re.compile(r"(?:[5-9]\d{2}|A[1-9]\d{3,})\Z", re.I)
+ACCEPT_RE = re.compile(r'^- <a id="(s01-accept-([a-z]?\d+))"></a>\[(.*?)\]\((S1_ACCEPT_(?:500|662|A1000)[.]md)#([^)]*)\)', re.I)
+ACCEPT_ANCHOR = re.compile(r'<a id="(s01-accept-[a-z]?\d+)"></a>', re.I)
+ACCEPT_CHECK = re.compile(r"^\s*[-*] \[([ xX])\]", re.I)
+ACCEPT_LABEL = re.compile(r"^(?:№\s*)?([Aa]?\d+(?:[.]\d+)*)(?![A-Za-z0-9])", re.I)
+ACCEPT_EXPLICIT_CHECK_ID = re.compile(r"^\s*[-*] \[[ xX]\]\s+\**(?:№\s*)?((?:[Aa]\d+|[5-9]\d{2})(?:[.]\d+)*)(?![A-Za-z0-9])", re.I)
 PRIORITY = re.compile(r"(?<![\w-])P[0123](?!\w)", re.I)
 TASK_ID = re.compile(r"(?:(?:[A-Z]+(?:-[A-Z]+)*-?[0-9]+|[0-9]+)(?:\.[0-9]+)*)", re.I)
 LINK = re.compile(r"\[([^\]\n]{1,140})\]\(([^)\n]{1,500})\)")
@@ -80,6 +92,106 @@ def evidence_links(values, source, role):
             found.append(dict(source, role=role, label=m.group(1), destination=m.group(2),
                               verified=False))
     return found
+
+
+def acceptance_locators(index_lines, detail_blobs):
+    """One exact index -> unique literal detail anchor -> bounded checklist.
+
+    Shared by inventory and task cards. Indexed rows and locator issues remain
+    distinct: a task card refuses an ID with any issue instead of guessing.
+    """
+    locators, issues, seen = [], [], set()
+    anchors, ends, line_counts, detail_ids = {}, {}, {}, set()
+    anchor_counts = Counter()
+    for path in ACCEPT_DOCS:
+        by_anchor, positions = defaultdict(list), []
+        for n, line in enumerate(detail_blobs.get(path, ()), 1):
+            for m in ACCEPT_ANCHOR.finditer(line):
+                anchor = m.group(1).lower()
+                by_anchor[anchor].append(n)
+                positions.append(n)
+                detail_ids.add(anchor.removeprefix("s01-accept-").upper())
+                anchor_counts[anchor] += 1
+        anchors[path] = by_anchor
+        line_counts[path] = Counter(positions)
+        ends[path] = {n: positions[i+1]-1 if i+1<len(positions) else len(detail_blobs.get(path, ()))
+                      for i,n in enumerate(positions)}
+    for i, line in enumerate(index_lines, 1):
+        m = ACCEPT_RE.match(line)
+        if not m:
+            literal = ACCEPT_ANCHOR.match(line,2) if line.startswith("- ") else None
+            if literal:
+                issues.append({"line":i,"reason":"malformed acceptance index link",
+                               "id":literal.group(1).removeprefix("s01-accept-").upper()})
+            continue
+        anchor, task, label, file, target = m.groups()
+        task, target, path = task.upper(), target.lower(), "docs/"+file
+        label_id = ACCEPT_LABEL.match(label)
+        positions = anchors.get(path, {}).get(target, [])
+        if (task in seen or target!=anchor.lower() or len(positions)!=1
+                or anchor_counts[target]!=1 or line_counts[path][positions[0]]!=1
+                or not label_id or label_id.group(1).upper()!=task):
+            issues.append({"line":i,"reason":"duplicate or unresolved acceptance locator","id":task})
+            continue
+        seen.add(task)
+        n = positions[0]
+        end = ends[path][n]
+        detail = detail_blobs[path]
+        checks = [(k+1,detail[k]) for k in range(n-1,end) if ACCEPT_CHECK.match(detail[k])]
+        if not checks:
+            issues.append({"line":i,"reason":"acceptance target has no exact checklist","id":task})
+            continue
+        row, crit = checks[0]
+        explicit = ACCEPT_EXPLICIT_CHECK_ID.match(crit)
+        if explicit and explicit.group(1).upper()!=task:
+            issues.append({"line":i,"reason":"acceptance checklist ID disagrees with locator","id":task})
+            continue
+        locators.append({"id":task,"indexLine":i,"label":label,"file":path,"anchor":target,
+                         "anchorLine":n,"lastLine":end,"checks":checks,"line":row,"criterion":crit,
+                         "checkbox":"checked" if ACCEPT_CHECK.match(crit).group(1).lower()=="x" else "unchecked",
+                         "reportedStatus":"CODE READY" if re.search(r"(?:—|·|-)\s*\**CODE READY\b",crit[:400]) else None})
+    return locators, issues, detail_ids
+
+
+def acceptance_card_record(locator, detail, cap):
+    task, path, row = locator["id"], locator["file"], locator["line"]
+    crit, label = locator["criterion"], locator["label"]
+    source = locate(path,row,label[-220:])
+    block = detail[locator["anchorLine"]-1:locator["lastLine"]]
+    record = dict(source,kind="exact acceptance checklist ID",evidence="tracked TODO",
+                  checkbox=locator["checkbox"],criterion=excerpt(crit,650),**excerpt(crit,1100),
+                  acceptanceLocator={"id":task,"indexFile":ACCEPT_INDEX,"indexLine":locator["indexLine"],
+                                     "anchor":locator["anchor"],"anchorLine":locator["anchorLine"],
+                                     "lastLine":locator["lastLine"],"checklistCount":len(locator["checks"]),
+                                     "criterionBlockSha256":hashlib.sha256("\n".join(block).encode("utf-8")).hexdigest()})
+    if locator["reportedStatus"]:
+        record["reportedStatus"] = excerpt(locator["reportedStatus"])
+    prio = {p.upper() for p in PRIORITY.findall(crit)}
+    if len(prio)==1:
+        record["reportedPriority"] = excerpt(next(iter(prio)))
+    links = []
+    details = []
+    warnings = []
+    for line, text in locator["checks"][1:]:
+        details.append(dict(locate(path,line,label[-220:]),kind="acceptance checklist",evidence="exact registered card",
+                            checkbox="checked" if ACCEPT_CHECK.match(text).group(1).lower()=="x" else "unchecked",
+                            **excerpt(text,500)))
+    checklist_lines = {line for line,_ in locator["checks"]}
+    for i,text in enumerate(block,locator["anchorLine"]):
+        dependency = re.match(r"^\s*(?:[-*]\s+)?\**(Зависимости|Dependencies)\s*\**:\**\s*(.+)",text,re.I)
+        if dependency:
+            details.append(dict(locate(path,i,label[-220:]),kind="Зависимости",evidence="exact registered card",
+                                **excerpt(text,500)))
+        # Do not attach links from a neighboring group's heading or prose.
+        if i in checklist_lines or dependency:
+            if len(LINK.findall(text))>5 and "task references capped" not in warnings:
+                warnings.append("task references capped")
+            links.extend(evidence_links([text],locate(path,i,label[-220:]),"task reference"))
+    if len(details)>min(cap,8):
+        warnings.append("exact acceptance checklist details capped")
+    if len(links)>cap and "task references capped" not in warnings:
+        warnings.append("task references capped")
+    return [record], links[:cap], details[:min(cap,8)], warnings
 
 
 def primary_records(root, task, cap):
@@ -310,21 +422,65 @@ def _todo_snapshot(repo, task_ids, limit, *, scenarios=False):
         else:
             docs.append((path,"\n".join(lines).encode("utf-8")))
     docs.sort()
+    numbered = any(ACCEPT_ID.fullmatch(norm_id(query)) for query in queries)
+    accept_blobs, accept_missing, accept_rows, accept_issues, accept_detail_ids = {}, [], {}, {}, set()
+    if numbered:
+        for path in ACCEPT_SOURCES:
+            lines = root.blob(root.sha,path)
+            if lines is None:
+                accept_missing.append(path)
+            else:
+                accept_blobs[path] = lines
+        locators, issues, accept_detail_ids = acceptance_locators(accept_blobs.get(ACCEPT_INDEX,()),accept_blobs)
+        accept_rows = {row["id"]:row for row in locators}
+        for issue in issues:
+            accept_issues.setdefault(issue["id"],[]).append(issue)
+    dirty = sorted(root.dirty(TODOS+ACCEPT_SOURCES if numbered else TODOS))
     shared={"repoSha":root.sha,"scope":("committed task records and registered Git pointers; no semantic route or current acceptance"
                                        if scenarios else "committed task records only; no semantic route or current acceptance"),
-            "sourceDocsMissing":skipped,"dirtyDocs":sorted(root.dirty(TODOS)),"workingTreeAudited":False,
+            "sourceDocsMissing":skipped,"dirtyDocs":[p for p in dirty if p in TODOS],"workingTreeAudited":False,
             "executionAllowed":False,"currentPass":False}
     cards=[]
     for requested in queries:
         query,refs=module.lookup_at(root,catalog,requested,min(limit,8)) if scenarios else (requested,None)
-        if not TASK_ID.fullmatch(norm_id(query)):
-            raise ValueError("exact task ID or uniquely registered scenario variant required")
-        # Same parser, ordering and per-card budget as an individual read.
-        records,links,details,warnings=parse_primary_records(docs,query,limit)
-        task=summary(query,records,clipped=bool(skipped) or "exact task records capped" in warnings)
+        key = norm_id(requested)
+        numbered_request = ACCEPT_ID.fullmatch(key) is not None
+        indexed_or_detail = key in accept_rows or key in accept_issues or key in accept_detail_ids
+        # A previously registered scenario-only alias remains available for
+        # navigation when there is no corresponding active/indexed detail.
+        # It never certifies the numbered ID (dispatch requires exact identity).
+        is_acceptance = numbered_request and (indexed_or_detail or norm_id(query)==key)
+        card_shared = shared
+        if numbered_request:
+            card_shared = dict(shared,sourceDocsMissing=skipped+accept_missing,dirtyDocs=dirty)
+        if is_acceptance:
+            # Always preserve the explicit numbered ID; a registered scenario
+            # alias is a pointer only, not a substitute canonical task.
+            query = key
+            records,links,details,warnings = [],[],[],[]
+            if query in accept_issues:
+                warnings.extend(issue["reason"] for issue in accept_issues[query])
+            elif query in accept_rows:
+                locator = accept_rows[query]
+                records,links,details,warnings = acceptance_card_record(locator,accept_blobs[locator["file"]],limit)
+                # Same literal ID in another active queue is ambiguous, not a
+                # license to combine unrelated criteria into this reservation.
+                other,_,_,_ = parse_primary_records(docs,query,limit)
+                if other:
+                    warnings.append("acceptance ID also has an exact record in another queue")
+            elif query in accept_detail_ids:
+                warnings.append("acceptance detail has no registered index entry")
+        else:
+            if not TASK_ID.fullmatch(norm_id(query)):
+                raise ValueError("exact task ID or uniquely registered scenario variant required")
+            records,links,details,warnings=parse_primary_records(docs,query,limit)
+        task=summary(query,records,clipped=bool(card_shared["sourceDocsMissing"]) or "exact task records capped" in warnings)
+        if is_acceptance and warnings:
+            task["resolution"]="acceptance locator or card requires review"
+
         omissions=compact_primary_records(records)
-        card=dict(shared,task=task,records=records,linkedReferences=links,sectionDetails=details,
-                  notes=warnings,truncated=bool(skipped or warnings),
+        card=dict(card_shared,task=task,records=records,linkedReferences=links,sectionDetails=details,
+                  notes=warnings,truncated=bool(card_shared["sourceDocsMissing"] or warnings),
                   presentation={"rawRecordsOmitted":omissions,"fullContextAvailable":True})
         if refs is not None:
             card["scenarioReferences"]=refs
@@ -334,6 +490,8 @@ def _todo_snapshot(repo, task_ids, limit, *, scenarios=False):
         cards.append(fit(card,("records","linkedReferences","sectionDetails")))
     if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
         raise ValueError("HEAD changed while reading TODO cards; retry")
+    # Mixed batches preserve individual source coverage/dirty state exactly.
+    shared={k:v for k,v in shared.items() if all(card.get(k)==v for card in cards)}
     return shared,cards
 
 

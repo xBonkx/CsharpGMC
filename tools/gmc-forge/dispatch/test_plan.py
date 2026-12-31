@@ -354,6 +354,35 @@ class SemanticTests(unittest.TestCase):
         missing=dict(ctx,records=[])
         self.assertIsNotNone(p.task_gate(r,missing))
 
+    def test_numbered_acceptance_exact_locator_domain_and_checked_guard(self):
+        from route_bridge import _load, ROUTES, CONTEXT
+        _load("routes",ROUTES)
+        cp=_load("_gmc_context_pack",CONTEXT)
+        self.assertEqual(p.NUMBERED_ACCEPTANCE.pattern,cp.ACCEPT_ID.pattern)
+        for ident,status,file in (("500",None,"500"),("A1000","CODE READY","A1000")):
+            row=candidate(1,id=ident,domain="acceptance")
+            card=task_card(row)
+            task=dict(card["task"],checkboxStates=["unchecked"])
+            if status:task["reportedStatus"]=status
+            else:task.pop("reportedStatus")
+            rec={"file":f"docs/S1_ACCEPT_{file}.md","line":2,"criterion":{"text":"exact criterion"},
+                 "kind":"exact acceptance checklist ID","checkbox":"unchecked",
+                 "acceptanceLocator":{"id":ident,"indexFile":"docs/S1_ACCEPTANCE.md","indexLine":1,
+                    "anchor":"s01-accept-"+ident.lower(),"anchorLine":1,"lastLine":3,"checklistCount":1,
+                    "criterionBlockSha256":"a"*64}}
+            exact=dict(card,task=task,records=[rec])
+            self.assertIsNone(p.task_gate(row,exact))
+            self.assertEqual(p.task_gate(dict(row,domain="functional"),exact),"CODE_READY_NEEDS_ACCEPTANCE_SCOPE")
+            for bad in (dict(rec,kind="exact checklist ID"),dict(rec,acceptanceLocator={}),
+                        dict(rec,acceptanceLocator=dict(rec["acceptanceLocator"],id="777")),
+                        dict(rec,acceptanceLocator=dict(rec["acceptanceLocator"],anchor="s01-accept-other")),
+                        dict(rec,acceptanceLocator=dict(rec["acceptanceLocator"],lastLine=1))):
+                self.assertEqual(p.task_gate(row,dict(exact,records=[bad])),"CURRENT_EXACT_ACCEPTANCE_LOCATOR_UNRESOLVED")
+            checked=dict(exact,task=dict(task,checkboxStates=["checked"]),records=[dict(rec,checkbox="checked")])
+            self.assertEqual(p.task_gate(row,checked),"CHECKLIST_ALREADY_CHECKED_OR_AMBIGUOUS")
+            self.assertEqual(p.task_gate(row,dict(exact,dirtyDocs=[rec["file"]])),"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY")
+            self.assertEqual(p.task_gate(row,dict(exact,task=dict(task,id="R33"))),"CURRENT_EXACT_TASK_RECORD_UNRESOLVED")
+
     def test_incomplete_or_dirty_todo_cannot_propose(self):
         row=candidate(1)
         card=task_card(row)

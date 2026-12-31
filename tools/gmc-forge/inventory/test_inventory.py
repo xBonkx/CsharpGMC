@@ -102,4 +102,19 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(any(r["id"]=="500" for r in rows))
 
 
+    def test_inventory_and_card_share_exact_locators_and_fail_closed_boundaries(self):
+        from context_pack import acceptance_locators
+        blobs={q.ACCEPT_DOCS[0]:ACCEPT_DETAIL.splitlines()}
+        locators,issues,ids=acceptance_locators(ACCEPT_INDEX.splitlines(),blobs)
+        records,oldissues=q.accept_index(q.S1_ACCEPT,ACCEPT_INDEX.splitlines(),blobs)
+        self.assertEqual(issues,oldissues)
+        self.assertEqual([(r["id"],r["line"],r["criterion"],r["checkbox"]) for r in locators],
+                         [(r["id"],r["source"]["line"],r["criterion"],r["checkbox"]) for r in records])
+        self.assertEqual(set(ids),{"500","501","502"})
+        self.assertEqual([r["id"] for r in records],["500","501"])
+        malformed=ACCEPT_INDEX+'- <a id="s01-accept-500"></a>[№500](Wrong.md#s01-accept-500)\n'
+        _,bad,_=acceptance_locators(malformed.splitlines(),blobs)
+        self.assertTrue(any(x["id"]=="500" and x["reason"]=="malformed acceptance index link" for x in bad))
+
+
 if __name__=="__main__": unittest.main()
