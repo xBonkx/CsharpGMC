@@ -1,5 +1,6 @@
 using System.Globalization;
 using GmcSmeta.Core;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -58,24 +59,51 @@ public static class EstimateCellFormula
         number = default;
         // Match used to reject a runtime null argument before scanning.
         ArgumentNullException.ThrowIfNull(text, "input");
+        Span<(int Index, int Length)> picks = stackalloc (int, int)[MaxPickOccurrences];
         var count = 0;
         foreach (var match in Token.EnumerateMatches(text))
         {
-            // Callers can expand without calling References; reject here too,
-            // before any value lookup. Only the replacement pass needs captures.
-            if (++count > MaxPickOccurrences) return null;
+            // Reject before any lookup, including repeated/invalid IDs.
+            if (count == MaxPickOccurrences) return null;
+            picks[count++] = (match.Index, match.Length);
         }
-        var missing = false;
-        var result = count == 0 ? text : Token.Replace(text, m =>
+
+        var result = text;
+        if (count != 0)
         {
-            if (!int.TryParse(m.Groups[1].Value, out var n) || !values.TryGetValue(n, out var value))
+            Span<decimal> picked = stackalloc decimal[MaxPickOccurrences];
+            var missing = false;
+            for (var i = 0; i < count; i++)
             {
-                missing = true;
-                return m.Value;
+                var (index, length) = picks[i];
+                // Keep lookups ordered, even after an earlier missing pick.
+                if (!int.TryParse(text.AsSpan(index + 1, length - 2), out var n) ||
+                    !values.TryGetValue(n, out picked[i]))
+                    missing = true;
             }
-            return "(" + value.ToString("0.############################", CultureInfo.InvariantCulture) + ")";
-        });
-        if (missing || NumberText.Parse(result) is not decimal parsed) return null;
+            if (missing) return null;
+
+            // Reuse the bounded spans instead of a second regex scan, Match
+            // captures, token substrings and one replacement string per pick.
+            const string format = "0.############################";
+            Span<char> buffer = stackalloc char[32];
+            var builder = new StringBuilder(Math.Min(text.Length, NumberText.MaxNormalizedLength));
+            var previousEnd = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var (index, length) = picks[i];
+                builder.Append(text.AsSpan(previousEnd, index - previousEnd)).Append('(');
+                if (picked[i].TryFormat(buffer, out var written, format, CultureInfo.InvariantCulture))
+                    builder.Append(buffer[..written]);
+                else
+                    builder.Append(picked[i].ToString(format, CultureInfo.InvariantCulture));
+                builder.Append(')');
+                previousEnd = index + length;
+            }
+            builder.Append(text.AsSpan(previousEnd));
+            result = builder.ToString();
+        }
+        if (NumberText.Parse(result) is not decimal parsed) return null;
         number = parsed;
         return result;
     }

@@ -101,6 +101,28 @@ public sealed class EstimateCellFormulaTests(Xunit.Abstractions.ITestOutputHelpe
         return result;
     }
 
+    // Same allocation-free precheck as the implementation immediately before
+    // span replacement; isolates the gain from removing the second regex pass.
+    private static string? PreviousCountedExpand(string text, IReadOnlyDictionary<int, decimal> values)
+    {
+        ArgumentNullException.ThrowIfNull(text, "input");
+        var count = 0;
+        foreach (var match in LegacyToken.EnumerateMatches(text))
+            if (++count > NumberText.MaxNormalizedLength / 3) return null;
+        var missing = false;
+        var result = count == 0 ? text : LegacyToken.Replace(text, m =>
+        {
+            if (!int.TryParse(m.Groups[1].Value, out var n) || !values.TryGetValue(n, out var value))
+            {
+                missing = true;
+                return m.Value;
+            }
+            return "(" + value.ToString("0.############################", System.Globalization.CultureInfo.InvariantCulture) + ")";
+        });
+        if (missing || NumberText.Parse(result) is not decimal) return null;
+        return result;
+    }
+
     private sealed class TracingPickValues : Dictionary<int, decimal>, IReadOnlyDictionary<int, decimal>
     {
         public List<int> Lookups { get; } = new();
@@ -132,6 +154,34 @@ public sealed class EstimateCellFormulaTests(Xunit.Abstractions.ITestOutputHelpe
     }
 
     [Fact]
+    public void ExpansionSpansPreserveFormattingAndLookupOrderOnMixedCorpus()
+    {
+        var random = new Random(631);
+        string[] tokens = ["[0]", "[01]", "[2]", "[3]", "[4]", "[5]", "[6]", "[7]", "[99]",
+            "[2147483648]", "[٣]", "[４]", "[-1]", "[]", "1", "(", ")", " + ", "-", "/", " ₽"];
+        TracingPickValues oldValues = new()
+        {
+            [0] = new decimal(0, 0, 0, true, 28), [1] = 12.3400m, [2] = -3.50m,
+            [3] = 0.0000000000000000000000000001m, [4] = -0.0000000000000000000000000001m,
+            [5] = 1_000_000_000_000m, [6] = decimal.MaxValue, [7] = decimal.MinValue
+        };
+        TracingPickValues nextValues = new();
+        foreach (var (key, value) in oldValues) nextValues.Add(key, value);
+
+        void Compare(string expression)
+        {
+            oldValues.Lookups.Clear();
+            nextValues.Lookups.Clear();
+            Assert.Equal(PreviousCountedExpand(expression, oldValues), EstimateCellFormula.Expand(expression, nextValues));
+            Assert.Equal(oldValues.Lookups, nextValues.Lookups);
+        }
+
+        for (var i = 0; i <= 7; i++) Compare($"== + [{i}] ₽");
+        for (var i = 0; i < 500; i++)
+            Compare("=" + string.Concat(Enumerable.Range(0, random.Next(30)).Select(_ => tokens[random.Next(tokens.Length)])));
+    }
+
+    [Fact]
     public void ExpansionCountPassPreservesRuntimeNullRejection()
     {
         var values = new Dictionary<int, decimal>();
@@ -154,15 +204,22 @@ public sealed class EstimateCellFormulaTests(Xunit.Abstractions.ITestOutputHelpe
         }
 
         var values = new Dictionary<int, decimal> { [1] = 1m, [2] = 2m };
-        string[] expressions = ["=[1]+[2]+[1]+[2]", "=" + string.Join("+", Enumerable.Repeat("[1]", 13)),
-            "=" + string.Join("+", Enumerable.Repeat("[1]", 14))];
-        foreach (var expression in expressions)
+        (string Text, bool OverLimit)[] expressions = [
+            ("=[1]+[2]+[1]+[2]", false),
+            ("=" + string.Join("+", Enumerable.Repeat("[1]", 13)), false),
+            ("=" + string.Join("+", Enumerable.Repeat("[1]", 14)), true),
+            ("=[1]+[99]+[1]+[2]", false)];
+        foreach (var (expression, overLimit) in expressions)
         {
             var old = Measure(text => LegacyExpand(text, values), expression, repeats);
+            var counted = Measure(text => PreviousCountedExpand(text, values), expression, repeats);
             var next = Measure(text => EstimateCellFormula.Expand(text, values), expression, repeats);
             Assert.Equal(old.Length, next.Length);
+            Assert.Equal(counted.Length, next.Length);
             Assert.True(next.Bytes < old.Bytes, $"legacy={old.Bytes}, candidate={next.Bytes}");
-            output.WriteLine($"EXPAND_ALLOC repeats={repeats} legacy_bytes={old.Bytes} candidate_bytes={next.Bytes}");
+            Assert.True(overLimit ? next.Bytes <= counted.Bytes : next.Bytes < counted.Bytes,
+                $"previous_counted={counted.Bytes}, candidate={next.Bytes}");
+            output.WriteLine($"EXPAND_ALLOC repeats={repeats} legacy_bytes={old.Bytes} counted_bytes={counted.Bytes} candidate_bytes={next.Bytes}");
         }
     }
 
