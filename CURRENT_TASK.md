@@ -1,5 +1,7 @@
 # Текущая работа S‑01
 
+- 01.01 — Подтверждены живые приёмки A1117 (2500 строк, одна forward SQL-выборка журнала, J4, точное Undo; Enter 68/271 мс), A1266 (четыре состояния round_rows, Core 50/50 и WPF), A1346 (10/10 реальных показов Итогов, 31 layout, 36 решений edit/admission), A1012 (3300 строк, 122 кадра, 0 drift/invalidations; реальные layout/scroll/resize/font/manual). SQL только в A1117; A1268 и A1006 остаются открытыми. Смена физического DPI не проверялась. Доказательства в Git.
+
 - 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
 - 31.12 — [GMC Forge DEV-DISPATCH-15](docs/DEVTOOLS_TODO.md) Windows rebind CODE READY, проверка PC2 после rollover. LAN MCP, complete scope cap50 + actual claims_plan verified snapshot. Explicit confirmed external coordination permits exact disjoint registered optimizations; default unknown HOLD, actual atomic acquire mandatory; deterministic rollover preflight verified live; read-only scope_draft resolves exact declarations and suggests direct reads without authorization; claims_plan reports bounded exact conflict witness/read-write direction (same gate); host-only pair-status returns current owner/pin metadata (no code or secret). PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
 
