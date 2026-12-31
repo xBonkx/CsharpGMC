@@ -14,10 +14,52 @@ public sealed class EstimateDeleteQueue
 
     public bool TryEnqueue(IReadOnlyCollection<long> ids)
     {
-        if (Stopped || ids.Count == 0 || ids.Count > 10_000 ||
-            ids.Any(id => id <= 0 || id > int.MaxValue)) return false;
-        var batch = ids.Distinct().ToArray();
-        if (batch.Any(_accepted.Contains) || _accepted.Count + batch.Length > 10_000) return false;
+        if (Stopped || ids.Count == 0 || ids.Count > 10_000) return false;
+        long[] batch;
+        // The live selection creates a detached long[] before confirmation.
+        // Validate and copy it without mutating the ledger until every ID passes.
+        if (ids is long[] source)
+        {
+            var remaining = 10_000 - _accepted.Count;
+            if (remaining == 0) return false;
+            int count = 0;
+            if (source.Length <= 32)
+            {
+                // Bound the short linear scan: repeated Del presses need no hash
+                // table or temporary heap array before the final owned batch.
+                Span<long> unique = stackalloc long[source.Length];
+                foreach (var id in source)
+                {
+                    if (id <= 0 || id > int.MaxValue || _accepted.Contains(id)) return false;
+                    if (unique[..count].Contains(id)) continue;
+                    if (count == remaining) return false;
+                    unique[count++] = id;
+                }
+                batch = unique[..count].ToArray();
+            }
+            else
+            {
+                // Retain first-occurrence order independently of HashSet order.
+                var capacity = Math.Min(source.Length, remaining);
+                var seen = new HashSet<long>(capacity);
+                batch = new long[capacity];
+                foreach (var id in source)
+                {
+                    if (id <= 0 || id > int.MaxValue) return false;
+                    if (!seen.Add(id)) continue;
+                    if (_accepted.Contains(id) || count == capacity) return false;
+                    batch[count++] = id;
+                }
+                if (count != batch.Length) Array.Resize(ref batch, count);
+            }
+        }
+        else
+        {
+            // Preserve the original enumeration semantics for other collections.
+            if (ids.Any(id => id <= 0 || id > int.MaxValue)) return false;
+            batch = ids.Distinct().ToArray();
+            if (batch.Any(_accepted.Contains) || _accepted.Count + batch.Length > 10_000) return false;
+        }
         _accepted.UnionWith(batch);
         _waiting.Enqueue(batch);
         return true;
