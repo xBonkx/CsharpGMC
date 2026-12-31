@@ -287,6 +287,40 @@ class ClaimsTests(unittest.TestCase):
         self.assertEqual(subprocess.run(args,capture_output=True,text=True,timeout=30).returncode,0)
         self.assertNotIn("alice",file.read_text(encoding="utf-8"))
 
+    def test_deterministic_rollover_index_only_exact_ready(self):
+        cache=self.home/"cache"; cache.mkdir(); index=cache/"index.json"; index.write_text("{}")
+        proof=Path(str(index)+".proof.json"); proof.write_text("{}")
+        valid=dict(status="READY",currentHead=self.sha,indexedAtSha=self.sha,verifiedRepoSha=self.sha,
+                   graphSha256="a"*64,index=str(index),derivedIndex=str(index))
+        def resolve(**changes):
+            with patch.object(c,"outside_repo",wraps=c.outside_repo):
+                def manage(root,home,*,ensure):
+                    self.assertEqual(root,self.repo); self.assertEqual(home,cache); self.assertFalse(ensure)
+                    return dict(valid,**changes)
+                return c.resolve_rollover_index(self.repo,self.sha,cache,manage=manage)
+        self.assertEqual(resolve(),(index,"a"*64))
+        for change in (dict(status="NEEDS_BUILD"),dict(currentHead="b"*40),dict(indexedAtSha="b"*40),
+                       dict(verifiedRepoSha="b"*40),dict(graphSha256="bad")):
+            with self.subTest(change=change), self.assertRaisesRegex(c.plan.Refusal,"ROLLOVER_INDEX_NOT_EXACT_READY"):
+                resolve(**change)
+        with self.assertRaisesRegex(c.plan.Refusal,"ROLLOVER_INDEX_NOT_DETERMINISTIC"):
+            resolve(derivedIndex=str(cache/"other.json"))
+        with self.assertRaisesRegex(c.plan.Refusal,"ROLLOVER_INDEX_NOT_DETERMINISTIC"):
+            resolve(index=str(self.index),derivedIndex=str(self.index))
+        proof.unlink()  # only synthetic fixture
+        with self.assertRaises(FileNotFoundError): resolve()
+
+    def test_rollover_cli_duplicate_or_mixed_index_options_refused_without_mutation(self):
+        cli=Path(c.__file__)
+        base=[sys.executable,"-B",str(cli),"preflight","--repo",str(self.repo),"--sha",self.sha,
+              "--old-sha","a"*40,"--db",str(self.db),"--grants",str(self.home/"unused.json")]
+        for extra in (["--cache-home",str(self.home),"--cache-home",str(self.home)],
+                      ["--cache-home",str(self.home),"--sha="+self.sha],
+                      ["--cache-home",str(self.home),"--index",str(self.index)]):
+            result=subprocess.run(base+extra,capture_output=True,text=True)
+            self.assertEqual(result.returncode,2); self.assertIn("HOLD",result.stdout+result.stderr)
+        self.assertEqual(self.request("alice","list")["claims"],[])
+
     def test_rollover_same_db_requires_verified_new_pin_and_zero_active_claims(self):
         newer=self.home/"newer"
         subprocess.run(["git","clone","-q","--no-hardlinks",str(self.repo),str(newer)],capture_output=True,check=True)
@@ -302,9 +336,19 @@ class ClaimsTests(unittest.TestCase):
         next_registry.index_verify=c.verified_index_pin
         with self.assertRaises(ValueError): next_registry.rollover(self.sha)
         next_registry.index_verify=lambda *_:True
+        with self.assertRaisesRegex(c.plan.Refusal,"OLD_REGISTRY_PIN_MISMATCH"):
+            next_registry.rollover_preflight("f"*40)
+        before=self.db.read_bytes()
+        preflight=next_registry.rollover_preflight(self.sha)
+        self.assertEqual(preflight["status"],"PREFLIGHT_READY")
+        self.assertTrue(preflight["advisoryOnly"]); self.assertEqual(preflight["claimCount"],0)
+        self.assertEqual(self.db.read_bytes(),before)
+        self.assertEqual(self.request("alice","list")["repoSha"],self.sha)
         a=self.candidate("BUG-1","alice","src/A.cs")
         r=self.request("alice","acquire",candidate=a)
         self.assertEqual(r["status"],"ACQUIRED")
+        with self.assertRaisesRegex(c.plan.Refusal,"ACTIVE_OR_UNKNOWN_CLAIMS_HOLD_ROLLOVER"):
+            next_registry.rollover_preflight(self.sha)
         with self.assertRaisesRegex(c.plan.Refusal,"ACTIVE_OR_UNKNOWN_CLAIMS_HOLD_ROLLOVER"):
             next_registry.rollover(self.sha)
         self.assertEqual(self.request("alice","list")["claims"][0]["claimId"],r["claimId"])

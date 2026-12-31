@@ -206,14 +206,36 @@ def canonical(root,index,sha,candidate):
     return proof.get("ok") is True
 
 
-def verified_index_pin(root,index,sha):
+def verified_index_pin(root,index,sha,*,expected_graph=None):
     store=plan.IndexStore(root,index,verify_cache=True)
     store.verify_workspace(str(root))
     with store.batch_snapshot():
         proof=store.provenance_result()
         original=store.query("status",{}).get("repoSha")
         return (isinstance(original,str) and plan.SHA.fullmatch(original) is not None and
-                proof.get("verifiedRepoSha")==sha and proof.get("indexedAtSha")==original)
+                proof.get("verifiedRepoSha")==sha and proof.get("indexedAtSha")==original and
+                (expected_graph is None or (original==sha and store.graph_digest==expected_graph)))
+
+
+def resolve_rollover_index(root,sha,cache_home,*,manage=None):
+    # Use the same deterministic verified cache as `gmc index status`; never
+    # build or scan for an alternative graph during a server transition.
+    if manage is None:
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"index_manager"))
+        from manager import manage
+    result=manage(root,cache_home,ensure=False)
+    refuse_unless(result.get("status")=="READY" and result.get("currentHead")==sha and
+                  result.get("indexedAtSha")==sha and result.get("verifiedRepoSha")==sha and
+                  isinstance(result.get("graphSha256"),str) and SNAPSHOT_DIGEST.fullmatch(result["graphSha256"]),
+                  "ROLLOVER_INDEX_NOT_EXACT_READY")
+    home=outside_repo(cache_home,root,secret=True)
+    index=outside_repo(result.get("index",""),root,secret=True)
+    refuse_unless(index.name=="index.json" and index.is_file() and index.is_relative_to(home) and
+                  str(index)==result.get("derivedIndex") and str(index)==result.get("index"),
+                  "ROLLOVER_INDEX_NOT_DETERMINISTIC")
+    proof=outside_repo(str(index)+".proof.json",root,secret=True)
+    refuse_unless(proof.is_file(),"ROLLOVER_INDEX_PROOF_MISSING")
+    return index,result["graphSha256"]
 
 
 class Claims:
@@ -251,6 +273,22 @@ class Claims:
             db.commit()
         finally:
             db.close()
+
+    def rollover_preflight(self,old_sha):
+        # Advisory host-only read snapshot while the old listener remains up;
+        # rollover itself must repeat the exact check under BEGIN IMMEDIATE.
+        refuse_unless(isinstance(old_sha,str) and plan.SHA.fullmatch(old_sha) and old_sha!=self.sha,"EXACT_DISTINCT_OLD_SHA_REQUIRED")
+        identity(self.root,self.sha)
+        refuse_unless(self.index_verify(self.root,self.index,self.sha) is True,"NEW_PIN_INDEX_NOT_VERIFIED")
+        refuse_unless(self.db.is_file(),"CLAIMS_REGISTRY_NOT_INITIALIZED")
+        db=sqlite3.connect(self.db.as_uri()+"?mode=ro",uri=True,timeout=10,isolation_level=None)
+        try:
+            db.execute("BEGIN")
+            refuse_unless(db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()==[(1,REPO_ID,old_sha,1)],"OLD_REGISTRY_PIN_MISMATCH")
+            refuse_unless(db.execute("SELECT claim_id FROM claims LIMIT 1").fetchone() is None,"ACTIVE_OR_UNKNOWN_CLAIMS_HOLD_ROLLOVER")
+            return {"status":"PREFLIGHT_READY","previousRepoSha":old_sha,"repoSha":self.sha,
+                    "repository":REPO_ID,"claimCount":0,"advisoryOnly":True}
+        finally: db.close()
 
     def rollover(self,old_sha):
         # Host-only, same durable DB. A simultaneous old acquire can either
@@ -545,9 +583,10 @@ class SafeParser(argparse.ArgumentParser):
 
 def main(argv=None):
     p=SafeParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","rollover","list","status","check","acquire","release","dashboard","pair-code","enroll","rebind"])
+    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","enroll","rebind"])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
+    p.add_argument("--cache-home",help="existing deterministic Forge cache, preflight or rollover only")
     p.add_argument("--bind",default="127.0.0.1"); p.add_argument("--port",type=int,default=8765)
     p.add_argument("--cert"); p.add_argument("--key"); p.add_argument("--enrollment-ca",help="explicit public CA enables TLS one-time enrollment on host")
     p.add_argument("--owner"); p.add_argument("--ttl",type=int,default=180); p.add_argument("--enroll-dir")
@@ -555,7 +594,11 @@ def main(argv=None):
     p.add_argument("--claims-config",help="existing ACL-private client-pin.json, only for explicit rebind")
     p.add_argument("--leaf-sha256",help="optional public exact TLS certificate SHA-256 pin; requires explicit CA")
     p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
-    args=p.parse_args(argv); sys.stdout.reconfigure(encoding="utf-8")
+    raw=list(sys.argv[1:] if argv is None else argv)
+    args=p.parse_args(raw); sys.stdout.reconfigure(encoding="utf-8")
+    if args.action in ("preflight","rollover"):
+        options=[v.split("=",1)[0] for v in raw if v.startswith("--")]
+        if len(options)!=len(set(options)): p.error("duplicate rollover option")
     if args.action in ("status","check"): args.action="list"
     try:
         root=identity(args.repo,args.sha)
@@ -565,6 +608,7 @@ def main(argv=None):
         refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
         refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard") and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
         refuse_unless(args.action=="rebind" or not args.claims_config,"CLAIMS_CONFIG_ONLY_FOR_REBIND")
+        refuse_unless(args.cache_home is None or (bool(args.cache_home) and args.action in ("preflight","rollover") and args.index is None),"CACHE_HOME_ONLY_FOR_ROLLOVER_WITHOUT_INDEX")
         if args.action=="rebind":
             refuse_unless(args.claims_config and args.old_sha and not (args.endpoint or args.auth_file or args.ca or args.db or args.index or args.grants or args.cert or args.key or args.bind!="127.0.0.1" or args.port!=8765),"REBIND_CONFIG_AND_EXACT_SHAS_ONLY")
             from claims_client import rebind
@@ -579,14 +623,21 @@ def main(argv=None):
                     code=getpass.getpass("One-time Forge pairing string (no echo): ").strip()
             except getpass.GetPassWarning: plan.fail("INTERACTIVE_NO_ECHO_REQUIRED")
             result=pairing.enroll(code,root,args.sha,args.enroll_dir)
-        elif args.action in ("init","serve","rollover","pair-code"):
-            refuse_unless(args.db and args.index and args.grants and not (args.auth_file or args.ca) and (args.action=="pair-code" or not args.endpoint),"HOST_ARGUMENTS_REQUIRED")
-            registry=Claims(root,args.sha,args.db,args.index,grants(file_json(args.grants,root)))
-            refuse_unless((args.old_sha is not None)==(args.action=="rollover"),"OLD_SHA_ONLY_FOR_ROLLOVER")
+        elif args.action in ("init","serve","preflight","rollover","pair-code"):
+            refuse_unless(args.db and (args.index or args.cache_home) and args.grants and not (args.auth_file or args.ca) and (args.action=="pair-code" or not args.endpoint),"HOST_ARGUMENTS_REQUIRED")
+            refuse_unless((args.old_sha is not None)==(args.action in ("preflight","rollover")),"OLD_SHA_ONLY_FOR_ROLLOVER")
+            refuse_unless(args.action!="preflight" or args.cache_home,"PREFLIGHT_REQUIRES_DETERMINISTIC_CACHE")
+            refuse_unless(args.action not in ("preflight","rollover") or not (args.cert or args.key or args.bind!="127.0.0.1" or args.port!=8765),"ROLLOVER_HOST_ARGUMENTS_ONLY")
+            graph_sha=None
+            if args.cache_home: args.index,graph_sha=resolve_rollover_index(root,args.sha,args.cache_home)
+            index_verify=verified_index_pin if graph_sha is None else lambda r,i,s: verified_index_pin(r,i,s,expected_graph=graph_sha)
+            registry=Claims(root,args.sha,args.db,args.index,grants(file_json(args.grants,root)),index_verify=index_verify)
             if args.action=="init":
                 registry.initialize(); result={"status":"INITIALIZED","repoSha":args.sha}
-            elif args.action=="rollover":
-                result=registry.rollover(args.old_sha)
+            elif args.action in ("preflight","rollover"):
+                result=registry.rollover_preflight(args.old_sha) if args.action=="preflight" else registry.rollover(args.old_sha)
+                if graph_sha is not None:
+                    result.update(index=str(registry.index),graphSha256=graph_sha)
             elif args.action=="pair-code":
                 refuse_unless(args.owner and args.endpoint and args.cert and args.enrollment_ca and not args.key,"PAIR_HOST_ARGUMENTS_REQUIRED")
                 refuse_unless(sys.stdout.isatty() and sys.stdin.isatty(),"PAIR_CODE_LOCAL_INTERACTIVE_CONSOLE_REQUIRED")

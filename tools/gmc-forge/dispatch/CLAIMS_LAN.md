@@ -90,16 +90,26 @@ python -B $forge claims status @common
 
 Никаких авто-истечений, steal, force release. При `HOLD` (нет сервера, неверный SHA/identity, stale semantic index, статус задачи неизвестен, конфликт, превышен лимит, ошибочная авторизация) — не начинать работу и не использовать локальный реестр. Если запрос прерван/таймаут, исход неизвестен: после восстановления сервиса `list` и сверка точного claim+owner+scope перед повтором; не отправлять acquire повторно вслепую. Если потерян auth-file, владельцу нужно восстановить доступ на host, не сбрасывать DB.
 
-Для смены SHA: сначала дождитесь освобождения **всех** claims, проверьте `CLAIMS_COMPLETE` с пустым массивом, остановите старый сервер, согласованно обновите host checkout и проверенный index. На host выполните **rollover того же claims.sqlite** (старый SHA из действовавшего pin; новый SHA точный HEAD), затем запускайте `serve` с новым SHA:
+Для смены SHA подготовьте **отдельный чистый host checkout нового опубликованного SHA**, пока старый сервер работает. Не переписывайте checkout/конфиг действующего listener. `index ensure` строит детерминированный кэш по README; не копируйте длинный путь вручную. Сначала выполните read-only `preflight` на том же durable claims.sqlite:
 
 ```powershell
-$oldSha = $sha
-$sha = (git -C $repo rev-parse HEAD).Trim()
-# $index должен быть актуален для нового HEAD (Forge index ensure/verify по README).
-python -B $forge claims rollover --repo $repo --old-sha $oldSha --sha $sha --db $db --index $index --grants $grants
+$oldSha = $sha # действовавший pin, не HEAD нового checkout
+$newRepo = 'C:\work\GMCForgeHost-next'
+$newSha = (git -C $newRepo rev-parse HEAD).Trim()
+$newForge = Join-Path $newRepo 'tools\gmc-forge\gmc.py'
+# $cacheHome — тот же согласованный локальный каталог кэша, не путь index.json.
+python -B $newForge index ensure --repo $newRepo --cache-home $cacheHome
+$ready = python -B $newForge claims preflight --repo $newRepo --old-sha $oldSha --sha $newSha --db $db --cache-home $cacheHome --grants $grants | ConvertFrom-Json
+if ($ready.status -ne 'PREFLIGHT_READY' -or $ready.repoSha -ne $newSha -or $ready.previousRepoSha -ne $oldSha -or $ready.claimCount -ne 0) { throw 'HOLD: keep old server' }
 ```
 
-Только `ROLLED_OVER` после собственной проверки индекса, точного старого pin и атомарного zero-active допускает переключение. Если HOLD — не делать новую DB. Старый сервер/клиенты с прежним pin становятся HOLD; сообщите новый pin обоим ПК и оставьте тот же endpoint, auth и DB. Никаких автоматических переключений/принятия чужой работы.
+`PREFLIGHT_READY` — только снимок: точный новый HEAD/движок/manifest/proof, существующий старый pin, zero-active. Индекс не строится при preflight; неизвестный/отсутствующий/устаревший proof даёт HOLD. Сразу перед остановкой проверьте `CLAIMS_COMPLETE` с пустым массивом под обоими владельцами на старом сервере, остановите только его точный процесс. Не менять endpoint, ключи, DB или старый конфиг. Повторите **атомарный rollover той же SQLite**, снова резолвя кэш, а не перепечатывая `$ready.index`:
+
+```powershell
+$rolled = python -B $newForge claims rollover --repo $newRepo --old-sha $oldSha --sha $newSha --db $db --cache-home $cacheHome --grants $grants | ConvertFrom-Json
+```
+
+Только `ROLLED_OVER` с точными old/new SHA позволяет записать новый host-конфиг (используйте `$rolled.index`, полученный от проверенного менеджера) и запустить `serve` на новом SHA. Rollover повторяет проверку старого pin/zero-active под транзакцией: появившийся после preflight claim блокирует переход. На явный HOLD оставьте старый конфиг и восстановите прежний сервер; если исход неизвестен (процесс прерван), не повторяйте мутацию вслепую: сначала установите фактический pin durable SQLite и доступный сервер. Не создавать новую DB, не освобождать чужие claims, не сбрасывать реестр. Старые клиенты после успешного перехода HOLD до явного rebind.
 
 ## 3. Визуальный список задач (read-only)
 
