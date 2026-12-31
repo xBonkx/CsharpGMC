@@ -1274,8 +1274,10 @@ public partial class ProcurementPane : UserControl
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selection = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
-        var ids = SelectedBuyingIds().OrderBy(id => id).ToArray();
-        if (ids.Length == 0 || !CurrentBuyingSelection(selection)) { e.Handled = true; return; }
+        if (!CurrentBuyingSelection(selection)) { e.Handled = true; return; }
+        // The validated snapshot already contains exactly the current buying rows.
+        // Avoid projecting the cell selection again just to collect its IDs.
+        var ids = selection.Select(item => item.PositionId).Distinct().OrderBy(id => id).ToArray();
         bool CanExecute() => CanStartOperation && _revision == revision &&
             attachment == _attachmentGeneration && generation == _reloadGeneration &&
             CurrentBuyingRow(row) && CurrentBuyingSelection(selection) &&

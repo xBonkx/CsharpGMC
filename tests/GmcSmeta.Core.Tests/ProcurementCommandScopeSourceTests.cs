@@ -106,6 +106,32 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void LegacyBuyingContextMenuUsesOneValidatedSelectionAndRechecksOnClick()
+    {
+        var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        var start = pane.IndexOf("private void BuyGrid_ContextMenuOpening(", StringComparison.Ordinal);
+        var end = pane.IndexOf("private void SetStatus(", start, StringComparison.Ordinal);
+        var menu = pane[start..end];
+        var capture = menu[menu.IndexOf("var selection =", StringComparison.Ordinal)..
+            menu.IndexOf("bool CanExecute()", StringComparison.Ordinal)];
+        var project = "GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray()";
+        Assert.Equal(1, capture.Split(project).Length - 1);
+        Assert.Contains("if (!CurrentBuyingSelection(selection)) { e.Handled = true; return; }", capture);
+        Assert.Contains("var ids = selection.Select(item => item.PositionId).Distinct().OrderBy(id => id).ToArray();", capture);
+        Assert.True(capture.IndexOf("CurrentBuyingSelection(selection)", StringComparison.Ordinal) <
+            capture.IndexOf("var ids = selection.", StringComparison.Ordinal));
+        Assert.DoesNotContain("SelectedBuyingIds()", capture);
+        var click = menu[menu.IndexOf("bool CanExecute()", StringComparison.Ordinal)..];
+        Assert.Contains("CanStartOperation && _revision == revision", click);
+        Assert.Contains("attachment == _attachmentGeneration && generation == _reloadGeneration", click);
+        Assert.Contains("CurrentBuyingRow(row) && CurrentBuyingSelection(selection)", click);
+        Assert.Contains("ids.Contains(row.PositionId) && SelectedBuyingIds().OrderBy(id => id).SequenceEqual(ids)", click);
+        Assert.Contains("if (CanExecute()) _ = OpenMovementDialogAsync", click);
+        Assert.Contains("if (CanExecute()) handler(sender, args)", click);
+        Assert.Contains("!PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", menu);
+    }
+
+    [Fact]
     public void SqlChecksActiveScopeAndExactSupplementRoots()
     {
         foreach (var file in new[] { "SqlServerProcurement.cs", "SqlServerProcurement.Movements.cs",
