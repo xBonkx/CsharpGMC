@@ -322,6 +322,10 @@ public sealed class AttachmentWindow : Window
         UpdateCommands();
         try
         {
+            // Skip a stale legacy list read; its ordinary error path clears the display
+            // without revoking a temporarily unavailable owner or settling any receipt.
+            if (_scopedNonce is null && pending is null && !ReadOwnerCurrent)
+                throw new SqlWriteDependencyException("Снимок вложений устарел. Откройте список заново.");
             // A failed ordinary refresh revokes the writable basis, not the last accepted cursor.
             // Confirmed receipt recovery keeps its existing launch/history classification.
             var readFloor = _scopedNonce is not null && pending is null

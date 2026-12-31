@@ -14,6 +14,29 @@ public sealed class AttachmentReadLifecycleTests
     }
 
     [Fact]
+    public void StaleOrdinaryLegacyReloadRefusesBeforeSqlAndUsesTheNormalFailureCleanup()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs"));
+        var reload = source[source.IndexOf("private async Task ReloadAsync(", StringComparison.Ordinal)..
+            source.IndexOf("private void RevokeAttachmentOwner()", StringComparison.Ordinal)];
+        var unresolved = reload.IndexOf("if (pending is { Result: null })", StringComparison.Ordinal);
+        var guard = reload.IndexOf("if (_scopedNonce is null && pending is null && !ReadOwnerCurrent)", StringComparison.Ordinal);
+        var worker = reload.IndexOf("await Task.Run", StringComparison.Ordinal);
+        var sql = reload.IndexOf("SqlServerAttachments.Read(_connectionString, _contractId, token)", StringComparison.Ordinal);
+        var failed = reload.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        Assert.True(unresolved >= 0 && unresolved < guard && guard < worker && worker < sql && sql < failed);
+        Assert.Contains("throw new SqlWriteDependencyException", reload[guard..worker]);
+        Assert.DoesNotContain("RevokeAttachmentOwner();", reload[guard..worker]);
+        Assert.Equal(2, reload.Split("if (RejectStalePublication()) return;").Length - 1);
+        Assert.Contains("_grid.ItemsSource = _rows;", reload[failed..]);
+        Assert.Contains("_loading = false;", reload[failed..]);
+    }
+
+    [Fact]
     public void AttachmentReadPublishesOnceAndKeepsMutationCloseGuard()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
