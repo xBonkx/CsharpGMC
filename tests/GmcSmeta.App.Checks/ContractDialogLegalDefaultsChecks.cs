@@ -348,6 +348,50 @@ internal static class ContractDialogLegalDefaultsChecks
         Console.WriteLine("CONTRACT_EDITED_BASE_RESULT 10/10 actual existing modal A to B, current exact B only, unchanged/null/non-dop preserved; no SQL");
     }
 
+    private static void CheckObjectPropertiesOwner()
+    {
+        foreach (var scenario in new[] { "current", "away-return", "different-page", "different-connection", "closed" })
+        {
+            var dialog = new ObjectDialog([new ObjectTag("", "Synthetic")], new ObjectProperties("Before"),
+                mode: NavigationMode.Kp) { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+            var sourcePage = new Border();
+            var pageHost = new ContentControl { Content = sourcePage };
+            using var sourceConnection = new Microsoft.Data.SqlClient.SqlConnection();
+            using var replacementConnection = new Microsoft.Data.SqlClient.SqlConnection();
+            var currentConnection = sourceConnection;
+            const long sourceGeneration = 11;
+            long currentGeneration = sourceGeneration;
+            bool closed = false;
+            Exception? failure = null;
+            dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try
+                {
+                    ((TextBox)dialog.FindName("NameInput")).Text = "Changed object";
+                    if (scenario == "away-return")
+                    {
+                        pageHost.Content = new Border();
+                        currentGeneration++;
+                        pageHost.Content = sourcePage;
+                        currentGeneration++;
+                    }
+                    else if (scenario == "different-page") pageHost.Content = new Border();
+                    else if (scenario == "different-connection") currentConnection = replacementConnection;
+                    else if (scenario == "closed") closed = true;
+                    ((Button)dialog.FindName("SaveButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch (Exception ex) { failure = ex; dialog.Close(); }
+            }));
+            var accepted = dialog.ShowDialog();
+            if (failure is not null) throw failure;
+            Need(accepted == true && dialog.Values is { Name: "Changed object" }, "actual ObjectDialog Save result " + scenario);
+            Need(MainWindow.LegacyObjectPropertiesOwnerCurrent(closed, sourceGeneration, currentGeneration,
+                sourcePage, pageHost.Content, sourceConnection, currentConnection) == (scenario == "current"),
+                "object modal owner " + scenario);
+        }
+        Console.WriteLine("OBJECT_PROPERTIES_OWNER_RESULT 5/5 actual detached ObjectDialog Save, exact owner and away-return/page/connection/closed rejected; no SQL");
+    }
+
     internal static void Run()
     {
         foreach (var kind in new[] {"legacy-empty","explicit-selected","explicit-unselected","explicit-duplicate"})
@@ -358,6 +402,7 @@ internal static class ContractDialogLegalDefaultsChecks
         Console.WriteLine("CONTRACT_LEGAL_DEFAULTS_RESULT 4/4 actual modal, explicit/legacy results and distinct labels; no SQL");
         CheckConfirmedAnnexBase();
         CheckEditedAnnexBase();
+        CheckObjectPropertiesOwner();
         CheckActualCardAndExcel();
         Console.WriteLine("LEGAL_SELECTION_CAPTION_RESULT 3/3 actual ContractDialog/card/Excel distinct labels and exact selected IDs; no SQL/workbook I/O");
         foreach (var kind in new[] {"existing-unassigned", "existing-assigned", "existing-explicit-assignment", "new-default",

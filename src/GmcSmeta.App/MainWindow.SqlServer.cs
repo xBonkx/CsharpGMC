@@ -141,13 +141,25 @@ public partial class MainWindow
             { Owner = this };
         if (string.IsNullOrWhiteSpace(revision) || revision != SqlServerDatabase.Revision(_serverConn))
             throw new InvalidOperationException("Данные изменились во время чтения свойств.");
-        if (dialog.ShowDialog() != true || dialog.Values is not { } values ||
-            !SqlWritesEnabled || connection != _sqlConnectionString || mode != CurrentMode ||
+        // The modal dispatcher can navigate away and return to the same cached page.
+        var sourcePage = PageHost.Content;
+        var navigationGeneration = _estimateOpenGeneration;
+        var sourceConnection = _serverConn;
+        if (dialog.ShowDialog() != true || dialog.Values is not { } values) return;
+        if (id is not null && !LegacyObjectPropertiesOwnerCurrent(_startupClosed,
+            navigationGeneration, _estimateOpenGeneration, sourcePage, PageHost.Content, sourceConnection, _serverConn)) return;
+        if (!SqlWritesEnabled || connection != _sqlConnectionString || mode != CurrentMode ||
             (targetObject is not null && !_objects.Any(o => Equals(o, targetObject)))) return;
 
         var saved = SaveSqlServerObjectProperties(values, id, revision, original);
         ReloadAndSelect(saved);
     }
+
+    internal static bool LegacyObjectPropertiesOwnerCurrent(bool startupClosed, long sourceGeneration,
+        long currentGeneration, object? sourcePage, object? currentPage,
+        SqlConnection? sourceConnection, SqlConnection? currentConnection) =>
+        !startupClosed && sourceGeneration == currentGeneration && ReferenceEquals(sourcePage, currentPage) &&
+        ReferenceEquals(sourceConnection, currentConnection);
 
     private int SaveSqlServerObjectProperties(ObjectProperties values, int? id,
         string? expectedRevision = null, SqlServerWorkspace.ObjectHeaderScope? original = null)

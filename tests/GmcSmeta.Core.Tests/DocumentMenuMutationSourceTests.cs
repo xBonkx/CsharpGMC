@@ -50,6 +50,32 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void ExistingLegacyObjectPropertiesRejectsAStaleModalOwnerBeforeWriting()
+    {
+        var source = Source("GmcSmeta.App", "MainWindow.SqlServer.cs");
+        var route = source.Split("private void EditSqlServerObjectProperties(", StringSplitOptions.None)[1]
+            .Split("internal static bool LegacyObjectPropertiesOwnerCurrent(", StringSplitOptions.None)[0];
+        var capture = route[..route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal)];
+        Assert.Contains("var sourcePage = PageHost.Content;", capture);
+        Assert.Contains("var navigationGeneration = _estimateOpenGeneration;", capture);
+        Assert.Contains("var sourceConnection = _serverConn;", capture);
+        Assert.Contains("new SqlServerWorkspace.ObjectHeaderScope(originalId, revision, previous, originalTags)", capture);
+        Assert.Contains("revision != SqlServerDatabase.Revision(_serverConn)", capture);
+        var guard = route[route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal)..
+            route.IndexOf("SaveSqlServerObjectProperties(values, id, revision, original)", StringComparison.Ordinal)];
+        Assert.Contains("if (id is not null && !LegacyObjectPropertiesOwnerCurrent(_startupClosed,", guard);
+        Assert.Contains("navigationGeneration, _estimateOpenGeneration, sourcePage, PageHost.Content, sourceConnection, _serverConn)) return;", guard);
+        Assert.Contains("!SqlWritesEnabled || connection != _sqlConnectionString || mode != CurrentMode", guard);
+        Assert.Contains("targetObject is not null && !_objects.Any(o => Equals(o, targetObject))", guard);
+        Assert.DoesNotContain("SqlServerDatabase.Revision(", guard);
+        var helper = source.Split("internal static bool LegacyObjectPropertiesOwnerCurrent(", StringSplitOptions.None)[1]
+            .Split("private int SaveSqlServerObjectProperties(", StringSplitOptions.None)[0];
+        Assert.Contains("!startupClosed && sourceGeneration == currentGeneration", helper);
+        Assert.Contains("ReferenceEquals(sourcePage, currentPage)", helper);
+        Assert.Contains("ReferenceEquals(sourceConnection, currentConnection)", helper);
+    }
+
+    [Fact]
     public void ContractPropertiesUsesTheSameConfirmedDocumentForLegalBaselineAndDialog()
     {
         var ui = Source("GmcSmeta.App", "MainWindow.SqlServer.cs").Split(
