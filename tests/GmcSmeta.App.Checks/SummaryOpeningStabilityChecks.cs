@@ -1,8 +1,13 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using Row = GmcSmeta.App.EstimateView.SummaryRow;
@@ -123,8 +128,223 @@ internal static class SummaryOpeningStabilityChecks
             CheckCompetingMount(rows);
             CheckColdAcceptedTargets(rows);
             CheckKeyedViewport(host);
+            CheckMountedSummaryOpening();
         }
         finally { SynchronizationContext.SetSynchronizationContext(old); }
+    }
+
+    // A1012: run the same staged opening on the actual Summary panel, including
+    // its production TableColumnMenu/SummaryColumnFit attachment. These are local
+    // presentation rows, not a SQL acceptance or a synthetic replacement grid.
+    private static void CheckMountedSummaryOpening()
+    {
+        const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+        var oldProfile = TableColumnMenu.TestProfileDirectory;
+        var profile = Path.Combine(Path.GetTempPath(), "gmc-summary-opening-" + Guid.NewGuid().ToString("N"));
+        TableColumnMenu.TestProfileDirectory = profile;
+        var window = new Window { Width = 1800, Height = 720, ShowActivated = true, ShowInTaskbar = false,
+            Left = -10000, Top = -10000, WindowStartupLocation = WindowStartupLocation.Manual };
+        var undo = new Stack<Action>();
+        var complete = new TaskCompletionSource<IReadOnlyList<Row>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool retained = false;
+        try
+        {
+            var panel = new EstimateSummaryPanel();
+            var grid = panel.SummaryGrid;
+            window.Content = panel;
+            window.Show();
+            void Layout()
+            {
+                window.UpdateLayout();
+                grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                window.UpdateLayout();
+            }
+            void Need(bool condition, string problem)
+            {
+                if (!condition) throw new InvalidOperationException("A1012 actual Summary: " + problem);
+            }
+            static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+            {
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+                {
+                    var child = VisualTreeHelper.GetChild(root, i);
+                    if (child is T match) yield return match;
+                    foreach (var nested in Descendants<T>(child)) yield return nested;
+                }
+            }
+            Layout();
+            var layouts = typeof(TableColumnMenu).GetField("Layouts", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            object?[] lookup = [grid, null];
+            Need((bool)layouts.GetType().GetMethod("TryGetValue")!.Invoke(layouts, lookup)! && lookup[1] is not null,
+                "the actual grid has no column profile");
+            var fit = lookup[1]!.GetType().GetField("_summaryFit", priv)!.GetValue(lookup[1]) as SummaryColumnFit;
+            Need(fit is not null, "the production Summary fit was not attached");
+            object? FitField(string field) => typeof(SummaryColumnFit).GetField(field, priv)!.GetValue(fit);
+            long Version() => (long)FitField("_measurementVersion")!;
+            object? Minima() => FitField("_minimums");
+            void Settled()
+            {
+                Layout();
+                Program.PumpUntil(() => !(bool)FitField("_queued")! && !(bool)FitField("_running")! && Minima() is not null,
+                    "actual Summary column fit settled");
+                Layout();
+            }
+            var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
+            Need(columns.Length > 10, "actual Summary columns missing");
+            var qty = columns.Single(c => c.SortMemberPath == "qty");
+            var money = columns.Single(c => c.SortMemberPath == "t_cost");
+            var name = columns.Single(c => c.SortMemberPath == "name");
+            double[] Widths() => columns.Select(c => c.ActualWidth).ToArray();
+            bool SameWidths(double[] a, double[] b) => a.Zip(b).All(p => Math.Abs(p.First - p.Second) <= 1);
+            double Viewport() => GridViewportOffsets.FindScrollViewer(grid)?.ViewportWidth ?? 0;
+            var rows = Enumerable.Range(1, 3300).Select(i => new Row { PositionId = i, Name = $"Position {i} " + new string('W', 48),
+                Unit = "m", QtyText = "1", QtyRaw = "1", TotalCostText = "1", TotalSellText = "1" }).ToArray();
+            var task = OpeningGridRows.Bind(grid, rows.Take(48).ToArray(), () => true, undo, () => complete.Task, () => retained);
+            Layout();
+            var source = (ObservableCollection<Row>)grid.ItemsSource;
+            Need(OpeningGridRows.TryTrimToViewport(grid, source, () => ReferenceEquals(grid.ItemsSource, source)), "viewport trim refused");
+            Settled();
+            var visible = GridViewportOffsets.VisibleItems(grid).Cast<Row>().ToArray();
+            int prefix = source.Count;
+            Need(!task.IsCompleted && visible.Length >= 4 && prefix >= visible.Length && prefix <= visible.Length + 4 && prefix < rows.Length,
+                $"first actual viewport {visible.Length}/{prefix}");
+            var selected = visible[1];
+            var cell = new DataGridCellInfo(selected, name);
+            grid.CurrentCell = cell;
+            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+            Layout();
+            var target = Descendants<DataGridCell>(grid).Single(c => ReferenceEquals(c.Column, name) && ReferenceEquals(c.DataContext, selected));
+            window.Activate();
+            target.Focus();
+            Need(!grid.BeginEdit(), "incomplete source admitted editing");
+            Settled();
+            target.Focus();
+            Need(grid.IsKeyboardFocusWithin && grid.CurrentCell.Equals(cell), "real mounted cell could not take keyboard focus");
+            var focused = Keyboard.FocusedElement;
+            Need(focused is not null, "missing actual keyboard focus");
+            var firstWidths = Widths();
+            var firstVersion = Version();
+            var measured = Minima();
+            var viewport = Viewport();
+            Need(viewport > 0 && columns.All(c => c.ActualWidth >= c.MinWidth - 1), "first frame has invalid widths");
+            int adds = 0, frames = 0, drift = 0;
+            void Changed(object? _, NotifyCollectionChangedEventArgs e)
+            {
+                if (e.Action == NotifyCollectionChangedAction.Add) adds += e.NewItems!.Count;
+            }
+            void Frame(object? _, EventArgs e)
+            {
+                if (source.Count <= prefix || !ReferenceEquals(grid.ItemsSource, source) || Math.Abs(Viewport() - viewport) > .5) return;
+                frames++;
+                if (!SameWidths(firstWidths, Widths())) drift++;
+            }
+            source.CollectionChanged += Changed;
+            grid.LayoutUpdated += Frame;
+            CompositionTarget.Rendering += Frame;
+            try
+            {
+                complete.SetResult(rows);
+                Program.PumpUntil(() => task.IsCompleted, "actual Summary staged tail");
+                retained = task.GetAwaiter().GetResult();
+                while (undo.TryPop(out var release)) release();
+                Settled();
+            }
+            finally
+            {
+                source.CollectionChanged -= Changed;
+                grid.LayoutUpdated -= Frame;
+                CompositionTarget.Rendering -= Frame;
+            }
+            Need(retained && source.Count == rows.Length && adds == rows.Length - prefix && source.Zip(rows).All(p => ReferenceEquals(p.First,p.Second)) &&
+                ReferenceEquals(grid.ItemsSource, source), "tail changed the original row sequence or collection");
+            Need(frames > 0 && drift == 0 && Version() - firstVersion <= 8 && ReferenceEquals(measured, Minima()) && SameWidths(firstWidths, Widths()),
+                $"stationary tail changed its committed geometry: frames={frames}, drift={drift}, invalidations={Version()-firstVersion}");
+            Need(grid.CurrentCell.Equals(cell) && grid.SelectedCells.Contains(cell) && ReferenceEquals(Keyboard.FocusedElement, focused),
+                "tail displaced the focused/selected real cell");
+            Console.WriteLine($"A1012 ACTUAL_CASCADE rows={source.Count} first_visible={visible.Length} first_mounted={prefix} adds={adds} same_viewport_frames={frames} drift={drift} invalidations={Version()-firstVersion} focus_exact=true");
+
+            // A confirmed change to the presentation is allowed to widen a
+            // displayed value; merely moving it out of the first frame must
+            // not re-enter a widen/narrow loop. Do not query or change the fit
+            // cache itself: inspect its published WPF column minima and widths.
+            var edge = GridViewportOffsets.VisibleItems(grid).Cast<Row>().Last();
+            var narrow = money.MinWidth;
+            edge.TotalCostText = "-123 456 789 012 345 678 901,99";
+            TableColumnMenu.QueueSummaryWidthRows(grid, [edge]);
+            Program.PumpUntil(() => money.MinWidth > narrow + 10, "actual Summary accepted presentation width update");
+            Settled();
+            var wide = money.MinWidth;
+            Need(wide > narrow + 10, "visible value did not trigger a new readable minimum");
+            var top = GridViewportOffsets.VisibleItems(grid).Cast<Row>().First();
+            var topRow = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(top);
+            topRow.Height = topRow.ActualHeight + 200;
+            Settled();
+            Need(!GridViewportOffsets.VisibleItems(grid).Contains(edge) && money.MinWidth >= wide - .01,
+                "lower-edge loss narrowed the displayed money column again");
+            topRow.ClearValue(FrameworkElement.HeightProperty);
+            Settled();
+            var stable = Widths();
+            var scroll = GridViewportOffsets.FindScrollViewer(grid)!;
+            scroll.ScrollToEnd();
+            Settled();
+            Need(GridViewportOffsets.VisibleItems(grid).Contains(rows[^1]) && SameWidths(stable, Widths()),
+                "actual row scrolling changed the retained column frame");
+            scroll.ScrollToTop();
+            Settled();
+
+            // Actual named header gripper and its normal persisted-profile
+            // path, using a fresh temporary profile, not the user's settings.
+            grid.ScrollIntoView(rows[0], qty);
+            Settled();
+            var header = Descendants<DataGridColumnHeader>(grid).Single(h => ReferenceEquals(h.Column, qty));
+            header.ApplyTemplate();
+            var thumb = Descendants<Thumb>(header).Single(t => t.Name == "PART_RightHeaderGripper");
+            var beforeDrag = qty.ActualWidth;
+            thumb.RaiseEvent(new DragStartedEventArgs(0,0) { RoutedEvent = Thumb.DragStartedEvent });
+            thumb.RaiseEvent(new DragDeltaEventArgs(45,0) { RoutedEvent = Thumb.DragDeltaEvent });
+            window.UpdateLayout();
+            thumb.RaiseEvent(new DragCompletedEventArgs(45,0,false) { RoutedEvent = Thumb.DragCompletedEvent });
+            Settled();
+            var profilePath = Path.Combine(profile,"estimate-summary.json");
+            Need(qty.ActualWidth > beforeDrag + 2 && File.Exists(profilePath),
+                "actual Summary gripper did not change/persist the named width");
+            using (var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profilePath)))
+            {
+                string Identity(DataGridColumn c) => TableColumnMenu.GetStableId(c) is { Length: >0 } id ? id : c.SortMemberPath;
+                var identity = Identity(qty);
+                var id = identity + "#" + grid.Columns.TakeWhile(c=>!ReferenceEquals(c,qty)).Count(c=>Identity(c)==identity);
+                var saved = json.RootElement.GetProperty("Widths").EnumerateObject().ToArray();
+                Need(saved.Length == 1 && saved[0].Name == id && saved[0].Value.GetDouble() > beforeDrag + 2 &&
+                    json.RootElement.GetProperty("SummaryWidthPriority").GetString() == id,
+                    "manual gripper saved an unrelated width or lost its named priority");
+            }
+            var dragged = qty.ActualWidth;
+            window.Width += 160;
+            Settled();
+            Need(Viewport() > viewport && columns.All(c => c.ActualWidth >= c.MinWidth - 1), "window resize did not fit the real viewport");
+            var oldMetric = Version();
+            var oldMinima = Minima();
+            grid.FontSize += 3;
+            Settled();
+            Need((double)FitField("_measuredFontSize")! == grid.FontSize && !ReferenceEquals(oldMinima,Minima()),
+                "changed actual grid font did not refresh its measurements");
+            // New source intentionally discards the old money minimum, while
+            // keeping the actual named manual preference. No SQL or SKU data.
+            var replacement = new[] { new Row { PositionId = 4001, Name = "New source", QtyRaw = "1", QtyText = "1", TotalCostText = "1" } };
+            grid.ItemsSource = replacement;
+            Settled();
+            Need(ReferenceEquals(grid.ItemsSource,replacement) && money.MinWidth < wide && Version() > oldMetric &&
+                columns.All(c => c.ActualWidth >= c.MinWidth - 1) && fit!.Suspended == false,
+                "new source retained a stale readable minimum or fit remained suspended");
+            Console.WriteLine($"A1012 ACTUAL_SUMMARY PASS lower_edge_min={wide:F1} new_source_min={money.MinWidth:F1} gripper={beforeDrag:F1}->{dragged:F1} resize=true font=true scroll=true manual_profile=true no_sql=true");
+        }
+        finally
+        {
+            complete.TrySetCanceled();
+            while (undo.TryPop(out var release)) release();
+            window.Close();
+            TableColumnMenu.TestProfileDirectory = oldProfile;
+        }
     }
 
     private static void CheckKeyedViewport(GmcSmeta.App.Checks.ViewportColumnFitChecks.Host host)
