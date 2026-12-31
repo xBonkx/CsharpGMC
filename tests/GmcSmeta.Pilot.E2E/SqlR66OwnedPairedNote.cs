@@ -100,8 +100,10 @@ internal static class SqlR66OwnedPairedNote
 
     // Shared fresh synthetic seed; preparation is not a strict functional test.
     internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch, bool strictFullAccess = false, Action<SqlConnection,SqlTransaction>? prepareExtra = null,
-        bool filteredGroupSupplierAbsences = false)
+        bool filteredGroupSupplierAbsences = false, int? sectionHistoryRows = null)
     {
+        if (sectionHistoryRows is not null && (!strictFullAccess || sectionHistoryRows is not (300 or 10000)))
+            throw new InvalidOperationException("Invalid section history fixture");
         if (filteredGroupSupplierAbsences && !strictFullAccess)
             throw new InvalidOperationException("Filtered Summary supplier absence proof requires the isolated strict fixture.");
         if (strictFullAccess && !scoped) throw new InvalidOperationException("Full diagnostics requires owned scoped fixture.");
@@ -119,15 +121,16 @@ internal static class SqlR66OwnedPairedNote
                 new("kp","R66 isolated draft "+i,"13.12.2026","R66 "+i,null,null),SqlServerDatabase.Revision(seed));
             var section=SqlServerDatabase.AddSection(cs,doc,"R66 exact rows",false,null,SqlServerDatabase.Revision(seed)).SystemId!.Value;
             using var seedRows=new SqlCommand("""
-                ;WITH n AS(SELECT TOP(2500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
+                ;WITH n AS(SELECT TOP(@count) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
                     FROM sys.all_objects a CROSS JOIN sys.all_objects b)
                 INSERT dbo.positions(system_id,name,qty,price,[order])
                 SELECT @system,N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n;
-                IF @@ROWCOUNT<>2500 THROW 51007,'Unexpected R66 fixture row count',1;
+                IF @@ROWCOUNT<>@count THROW 51007,'Unexpected R66 fixture row count',1;
                 SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@doc AND p.system_id=@system AND p.parent_id IS NULL
-                    AND p.[order]=2500 AND p.name=N'Row 2500' AND DATALENGTH(p.note)=0;
+                    AND p.[order]=@count AND p.name=N'Row '+CONVERT(nvarchar(16),@count) AND DATALENGTH(p.note)=0;
                 """,seed);
+            seedRows.Parameters.Add("@count",SqlDbType.Int).Value=sectionHistoryRows??2500;
             seedRows.Parameters.Add("@system",SqlDbType.BigInt).Value=section;
             seedRows.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
             using var reader=seedRows.ExecuteReader();
@@ -187,9 +190,10 @@ internal static class SqlR66OwnedPairedNote
                 // the strict ordinary text writer must refuse without them, before DML.
                 // Reuse the installer prerequisites on these fresh owned fixtures
                 // only; no live upgrade, guard change or other strict profile.
-                if (!strictFullAccess || filteredGroupSupplierAbsences)
+                if (!strictFullAccess || filteredGroupSupplierAbsences || sectionHistoryRows.HasValue)
                 {
                     SqlCatalogPurchaseIndexes.Ensure(seed,tx);
+                    if (sectionHistoryRows.HasValue) SqlGeneratedSystemRanges.Ensure(seed,tx);
                     using var ownerIndexes=new SqlCommand(SqlRuntimeInstaller.LegalIndexDdl,seed,tx);
                     ownerIndexes.ExecuteNonQuery();
                 }
@@ -212,6 +216,8 @@ internal static class SqlR66OwnedPairedNote
             using var lockTx=setup.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(setup,lockTx,nonce);
             SqlWriteScopeLocks.Acquire(setup,lockTx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            if (sectionHistoryRows.HasValue && !SqlKpCopyUndoSql.IsSystemSchemaEligible(setup,lockTx,default))
+                throw new InvalidOperationException("Missing native range or system schema proof for section history");
             if (strictFullAccess)
             {
                 // Only fresh strict-package provisioning reaches this branch. Keep

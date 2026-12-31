@@ -28,12 +28,12 @@ internal static class OwnedEstimateOpeningGrantChecks
     { if(!condition)throw new InvalidOperationException(message); }
     private static object? Field(EstimateView page,string name)=>
         (typeof(EstimateView).GetField(name,Members)??throw new InvalidOperationException("Missing expected opening field.")).GetValue(page);
-    private sealed record Fixture(string Connection,string Nonce,Guid Epoch,string Server,Guid DatabaseGuid);
-    private sealed record Proof(SqlWriteFeedCursor Cursor,long JournalRows);
+    internal sealed record Fixture(string Connection,string Nonce,Guid Epoch,string Server,Guid DatabaseGuid);
+    internal sealed record Proof(SqlWriteFeedCursor Cursor,long JournalRows);
     private sealed record Frame(DateTime Utc,double Milliseconds,int VisibleRows,int SampleRealizedRows);
     private sealed record ReadyFrame(Frame Frame,int PhysicalRows,int NativeViewModelRows,int VisibleRows,int VisibleRoots);
 
-    private static Fixture ReadManifest(string path)
+    internal static Fixture ReadManifest(string path,bool sectionHistory=false)
     {
         using var manifest=JsonDocument.Parse(File.ReadAllText(path));
         var root=manifest.RootElement;
@@ -42,9 +42,9 @@ internal static class OwnedEstimateOpeningGrantChecks
         var database=Read("Database");var server=Read("ServerIdentity");
         var databaseGuid=Guid.Parse(Read("DatabaseGuid"));
         var epoch=Guid.ParseExact(epochText,"N");
-        Need(Read("Status")=="PASS" && Read("FixtureProfile") is ("strict-full-v2" or
+        Need(Read("Status")=="PASS" && (sectionHistory ? Read("FixtureProfile") is "SECTION_HISTORY_300" or "SECTION_HISTORY_10000" : Read("FixtureProfile") is ("strict-full-v2" or
             "strict-filtered-summary-work-v3" or "strict-pnr-quantity-v1" or "strict-expense-clear-v1" or
-            "strict-percent-root-v1" or "strict-pos-root-v1" or "strict-systems-root-v1") &&
+            "strict-percent-root-v1" or "strict-pos-root-v1" or "strict-systems-root-v1")) &&
             Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z",RegexOptions.CultureInvariant) &&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) && database=="GmcSmetaPilot_SqlConcur_"+nonce[..12] &&
             epoch!=Guid.Empty && epoch.ToString("N")==epochText && databaseGuid!=Guid.Empty &&
@@ -59,7 +59,7 @@ internal static class OwnedEstimateOpeningGrantChecks
 
     // Only identity, current tracking generation and receipt count, outside
     // the measured interval. Do not warm the document native SELECT first.
-    private static Proof ReadProof(Fixture f)
+    internal static Proof ReadProof(Fixture f)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(f.Connection,f.Nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);

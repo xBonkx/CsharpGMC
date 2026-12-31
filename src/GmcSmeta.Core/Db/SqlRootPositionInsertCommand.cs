@@ -333,7 +333,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             """ + " " + (clipboard is not null ? ClipboardPositionMatchesSql : catalog is null ? BlankPositionMatchesSql : CatalogPositionMatchesSql) + "\n" + """
               AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer
                     WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>l.id);
-            """ + (readProtected?"\n"+SqlWriteGeneratedIds.ReadPayloadSql:""),conn,tx);
+            """ + (readProtected?"\n"+SqlWriteGeneratedIds.ReadRequiredPayloadSql:""),conn,tx);
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=original.SystemId;
@@ -507,6 +507,34 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         return id;
     }
     internal bool RemovesRoot => reverse is { Delete:true };
+    internal long? RetiredBlank => RemovesRoot && IsPlainAppend ? reverse!.PositionId : null;
+    internal bool IsPlainAppend => !CreatesFirstSection && original.RequiresProtectedIdentity &&
+        afterId is null && parentPositionId is null && catalog is null && clipboard is null && batch is null;
+    internal long? ReplacesBlank => IsPlainAppend && reverse is { Delete:false } redo ? redo.PositionId : null;
+
+    // A replayed parent or an earlier sibling has a new physical key. Only
+    // substitute proven IDs, retaining the exact original order and all fields.
+    internal SqlRootPositionInsertCommand? RemapBlankRedo(Guid session,SqlWriteExecutionResult result,
+        IReadOnlyDictionary<long,long> systems,IReadOnlyDictionary<long,long> positions,
+        IReadOnlyDictionary<long,Original>? displayed)
+    {
+        if (!IsPlainAppend || reverse is not { Delete:true } removal) return null;
+        long SystemKey(long id)=>systems.GetValueOrDefault(id,id);
+        var expected=original with
+        {
+            SystemId=SystemKey(original.SystemId),
+            ParentSystemId=original.ParentSystemId is long p ? SystemKey(p) : null,
+            Members=Members(original).Select(m=>m with { Id=positions.GetValueOrDefault(m.Id,m.Id),
+                ParentId=m.ParentId is long parent ? positions.GetValueOrDefault(parent,parent) : null }).ToArray()
+        };
+        if (SameOriginal(original,expected)) return null;
+        if (displayed?.GetValueOrDefault(expected.SystemId) is not {} actual || !SameOriginal(actual,expected))
+            throw new SqlWriteDependencyException("Перед повтором изменились позиции или раздел.");
+        SqlWriteReceipt.RequireConfirmed(session,Intent,result);
+        // Apply rechecks the exact removal marker, retired ID, absence of
+        // incoming references and complete remapped membership under locks.
+        return new(FixtureNonce,expected,Guid.NewGuid(),session,new(new(Intent),removal.PositionId,Delete:false));
+    }
 
     internal static Task<Original> CaptureForDisplayedAsync(string cs,string nonce,long contract,long system,
         SqlWriteFeedCursor displayed,CancellationToken token=default) =>

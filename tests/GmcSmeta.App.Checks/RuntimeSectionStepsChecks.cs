@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using GmcSmeta.Core.Db;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -28,8 +31,47 @@ internal static class RuntimeSectionStepsChecks
             }) throw new InvalidOperationException("Exact disposable section test target required.");
     }
 
-    internal static int Run(EstimateView page,string cs,int document,string scenario)
+    internal static int RunOwned(string path)
     {
+        path=Path.GetFullPath(path);
+        var target=OwnedEstimateOpeningGrantChecks.ReadManifest(path,sectionHistory:true);
+        using var manifest=JsonDocument.Parse(File.ReadAllText(path));
+        int count=manifest.RootElement.GetProperty("FixtureProfile").GetString()=="SECTION_HISTORY_300"?300:10000;
+        var directory=Path.GetDirectoryName(path)!;
+        using var marker=new FileStream(Path.Combine(directory,"section-history.consumed"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        var output=Directory.CreateDirectory(Path.Combine(directory,"history-wpf")).FullName;
+        void Set(string key,string value)=>Environment.SetEnvironmentVariable(key,value);
+        Set("GMC_SMETA_SQL_CONNECTION",target.Connection);Set("GMC_S01_TAB_NONCE",target.Nonce);
+        Set("GMC_S01_TAB_EPOCH",target.Epoch.ToString("N"));Set("GMC_S01_TAB_OUTPUT",output);
+        Set("GMC_S01_TAB_ONLY","Estimate");Set("GMC_S01_TAB_DOCUMENT_INDEX","0");
+        Set("GMC_S01_STRICT_META_REV","1");Set("GMC_SMETA_NO_UPDATE","1");Set("GMC_SMETA_AUTO_RESTART","0");
+        Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
+        if (OwnedEstimateOpeningGrantChecks.ReadProof(target).JournalRows!=0) throw new Exception("Fresh J0 required");
+        EstimateUiSettings.CheckProfileDirectory=output;
+        return OwnedS01TabChecks.Run(page=>
+        {
+            var doc=(EstimateDocument)typeof(EstimateView).GetField("_estimate",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(page)!;
+            if(doc.Positions!=count || doc.Locked || doc.Systems!=1) throw new Exception("Wrong initial section fixture");
+            if(Run(page,target.Connection,doc.ContractId,"stay",history:true)!=0) throw new Exception("Section history write failed");
+        },sectionRows:count);
+    }
+
+    private static string Native(SqlConnection conn,int document)
+    {
+        using var query=new SqlCommand("""
+            SELECT (SELECT sy.* FROM dbo.systems sy WHERE sy.contract_id=@doc ORDER BY sy.id FOR JSON PATH,INCLUDE_NULL_VALUES),
+                   (SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@doc ORDER BY p.id FOR JSON PATH,INCLUDE_NULL_VALUES)
+            """,conn);
+        query.Parameters.AddWithValue("@doc",document);
+        using var reader=query.ExecuteReader();
+        if(!reader.Read())throw new Exception("Missing native frame");
+        return reader.GetString(0)+reader.GetString(1);
+    }
+
+    internal static int Run(EstimateView page,string cs,int document,string scenario,bool history=false)
+    {
+        Console.OutputEncoding=System.Text.Encoding.UTF8;
         var w=Window.GetWindow(page);
         w.Activate();
         var grid=(DataGrid)page.FindName("EstimateGrid");
@@ -37,7 +79,9 @@ internal static class RuntimeSectionStepsChecks
         const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
         object? Field(string name)=>typeof(EstimateView).GetField(name,flags)!.GetValue(page);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.HasNestedCacheActivity;
-        Program.PumpUntil(Idle,"idle");
+        Program.PumpUntil(()=>Idle() && (!history || Field("_materialsPrewarmScheduled") is false &&
+            Field("_initialEstimateOpening") is null && page.CanTransferDocument),"idle");
+        if(history) w.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         EstimateDocument Document()=>(EstimateDocument)Field("_estimate")!;
         var before=Document();
         var first=grid.Items.OfType<EditableEstimateRow>().First(r=>r.IsSystem);
@@ -78,11 +122,17 @@ internal static class RuntimeSectionStepsChecks
         };
         Prompt(false,true);
         if(!Idle() || !ReferenceEquals(first,grid.SelectedItem))throw new Exception("cancel");
+        if(history)
+        {
+            Program.PumpUntil(()=>Idle() && Field("_materialsPrewarmScheduled") is false && page.CanTransferDocument,"settle cancel");
+            Select(first);
+        }
         using var conn=new SqlConnection(cs);conn.Open();
+        var nativeBefore=history?Native(conn,document):null;
         using var tx=conn.BeginTransaction();held=tx;
         using var gate=new SqlCommand("select top 1 id from dbo.systems with(tablockx,holdlock)",conn,tx);gate.ExecuteScalar();
         Prompt(false);
-        if (page.HasCellRecovery) throw new Exception("context invalidated");
+        if (page.HasCellRecovery) throw new Exception($"context invalidated idle={Idle()} nested={page.HasNestedCacheActivity} snapshot={ReferenceEquals(Document(),before)} anchor={ReferenceEquals(first,grid.SelectedItem)}");
         Program.PumpUntil(()=>grid.Items.OfType<EditableEstimateRow>().Any(r=>r.IsPendingInsert),"draft");
         State("before SQL");
         if (scenario!="modal") Add();
@@ -97,6 +147,28 @@ internal static class RuntimeSectionStepsChecks
             !page.HasUnsettledCacheWrites || page.CanTransferDocument || scenario!="modal" && !ReferenceEquals(Document(),before))
             throw new Exception("Pending selection, temporary IDs or transfer guard");
 
+        void History(bool undo,int expected=-1)
+        {
+            var button=(Button)page.FindName(undo?"UndoButton":"RedoButton");
+            if(!button.IsEnabled)throw new Exception($"Disabled history undo={undo} step={expected} idle={Idle()} enabled={page.IsEnabled} status={((TextBlock)w.FindName("StatusText")).Text}");
+            timer.Restart();
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));
+            Console.WriteLine($"history undo={undo} step={expected} handler_ms={timer.Elapsed.TotalMilliseconds:F3}");
+            if(expected<0)return;
+            int Depth()=>((System.Collections.ICollection)Field("_scopedUndo")!).Count;
+            try { Program.PumpUntil(()=>timer.Elapsed.TotalSeconds>12 || page.HasCellRecovery || Field("_saveError")!=null || Idle() && Depth()==expected,"section history"); }
+            finally { Console.WriteLine($"depth={Depth()} settle_ms={timer.Elapsed.TotalMilliseconds:F3} resets={resets} error={Field("_saveError")} status={((TextBlock)w.FindName("StatusText")).Text}"); }
+            if(Depth()!=expected || !Idle() || page.HasCellRecovery || Field("_saveError")!=null ||
+                Document().Totals.Total!=before.Totals.Total || Document().Totals.Vat!=before.Totals.Vat)
+                throw new Exception("Unsettled section history, totals or VAT mismatch");
+        }
+        if(history)
+        {
+            History(true);
+            if(grid.Items.Contains(drafts[^1])) throw new Exception("Unsent undo kept sibling");
+            History(false);
+            if(!ReferenceEquals(grid.SelectedItem,drafts[^1])) throw new Exception("Local redo lost draft");
+        }
         if(scenario=="move") Select(first);
         timer.Restart();if(scenario!="modal")tx.Rollback();
         Program.PumpUntil(()=>Field("_blankBurst")==null,"drain");State("drained "+timer.Elapsed.TotalMilliseconds);
@@ -117,6 +189,76 @@ internal static class RuntimeSectionStepsChecks
         if(grid.SelectedItem is not EditableEstimateRow selected || !ReferenceEquals(grid.CurrentCell.Item,selected) ||
             (scenario=="move" ? selected.Source.SystemId!=first.Source.SystemId : selected.Name!=tag+(scenario=="stay"?"-second":"-child")))
             throw new Exception("focus");
+        reader.Close();
+        if(history)
+        {
+            var created=Document();
+            var session=(Guid)Field("_scopedSession")!;
+            void Journal(int count)
+            {
+                using var q=new SqlCommand("SELECT COUNT_BIG(*),COUNT_BIG(DISTINCT operation_id),COUNT_BIG(CASE WHEN client_session_id=@s AND outcome=1 AND receipt IS NOT NULL THEN 1 END) FROM dbo.gmc_write_operations",conn);
+                q.Parameters.AddWithValue("@s",session);
+                using var r=q.ExecuteReader();
+                if(!r.Read() || r.GetInt64(0)!=count || r.GetInt64(1)!=count || r.GetInt64(2)!=count)throw new Exception("Unexpected journal");
+            }
+            void LoseNextAck()
+            {
+                var field=typeof(EstimateView).GetField("_scopedQueue",flags)!;
+                if(field.GetValue(page) is ContractCellSaveQueue previous)
+                    previous.SealScopedAndDrainAsync().GetAwaiter().GetResult();
+                var epoch=((SqlWriteFeedCursor)Field("_scopedCursor")!).ProtocolEpoch;
+                int count=0;
+                field.SetValue(page,new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,cmd=>
+                {
+                    if(Interlocked.Increment(ref count)!=1) throw new Exception("Repeated lost-ACK dispatch");
+                    var result=SqlWriteExecutor.ExecutePrepared(cs,cmd);
+                    if(result.State!=SqlWriteExecutionState.ConfirmedApplied)return Task.FromResult(result);
+                    Console.WriteLine("LOST_ACK confirmed "+cmd.Intent.Kind);
+                    return Task.FromResult(new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed,errorType:"LostAckInjection"));
+                })));
+            }
+            Journal(6);
+            LoseNextAck();
+            Select(grid.Items.OfType<EditableEstimateRow>().First(r=>r.IsSystem));
+            for(int i=5;i>=0;i--)History(true,i);
+            Journal(12);
+            if(Native(conn,document)!=nativeBefore)throw new Exception("Native restoration mismatch");
+            Console.WriteLine("EXACT_UNDO J12");
+            LoseNextAck();
+            for(int i=1;i<=6;i++)History(false,i);
+            Journal(18);
+            string[] Layout(EstimateDocument d)=>d.Rows.Select(r=>r with {Id=0,SystemId=0,ParentSystemId=r.ParentSystemId.HasValue?1:null})
+                .Select(r=>r.ToString()).ToArray();
+            if(!Layout(created).SequenceEqual(Layout(Document())))throw new Exception("Redo layout");
+            var tree=Document().Rows.Where(r=>r.IsSystem && r.Name.StartsWith(tag,StringComparison.Ordinal)).ToArray();
+            if(tree.Length!=3 || tree[0].SystemId==root || tree.Skip(1).Any(r=>r.ParentSystemId!=tree[0].SystemId) ||
+                tree.Select(s=>Document().PositionsInOrder.Count(r=>r.SystemId==s.SystemId)).SequenceEqual(new[]{1,2,0})==false)
+                throw new Exception("Replayed generated IDs or native tree");
+            Console.WriteLine("REDO J18");
+            if (!ReferenceEquals(grid.CurrentCell.Item,grid.SelectedItem) ||
+                grid.SelectedItem is not EditableEstimateRow focus || focus.Source.SystemId!=first.Source.SystemId)
+                throw new Exception("History stole the current cell");
+            var replayed=Native(conn,document);
+            tag+="-pending";
+            using var hold=conn.BeginTransaction();
+            using var block=new SqlCommand("SELECT TOP 1 id FROM dbo.systems WITH(TABLOCKX,HOLDLOCK)",conn,hold);
+            block.ExecuteScalar();
+            Prompt(false);
+            if(grid.SelectedItem is not EditableEstimateRow {IsPendingInsert:true} draft)throw new Exception("Pending heading missing");
+            History(true);
+            if(grid.Items.Contains(draft))throw new Exception("Undo before ACK kept heading");
+            hold.Rollback();
+            Program.PumpUntil(()=>Idle() && Field("_blankBurst")==null &&
+                ((System.Collections.ICollection)Field("_scopedRedo")!).Count==1,"compensating undo");
+            Journal(20);
+            if(Native(conn,document)!=replayed)throw new Exception("Compensating undo changed unrelated data");
+            History(false,7);
+            Journal(21);
+            History(true,6);
+            Journal(22);
+            if(Native(conn,document)!=replayed)throw new Exception("Pending replay did not restore native rows");
+            Console.WriteLine("PENDING EXACT J22");
+        }
         if (resets!=0) throw new Exception("Full WPF reset during confirmed insert");
         return 0;
     }

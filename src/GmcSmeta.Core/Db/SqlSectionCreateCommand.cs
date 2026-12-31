@@ -40,6 +40,10 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
     internal long? CreatedParentId => plan.ParentId;
     internal long? FollowingSectionId => plan.InsertionIndex < plan.ExistingRows.Count ? plan.ExistingRows[plan.InsertionIndex].Id : null;
     public string Kind => FixtureKind;
+    internal Original Before => original;
+    internal long? Anchor { get; }
+    internal string Name => name;
+    internal long? ReplacesId { get; private init; }
     private readonly Original original;
     private readonly string name;
     private readonly SqlServerDatabase.SectionInsertionPlan plan;
@@ -64,6 +68,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         if (this.name.Length is < 1 or > 255) throw new ArgumentException("Название системы: от 1 до 255 символов.");
         if (!SqlServerDatabase.TryPlanSectionInsertion(original.Sections, subsection, anchor, out var planned, out var error))
             throw new SqlWriteDependencyException(error);
+        Anchor = anchor;
         plan = planned;
         var owner = original.Identity;
         var byId = original.Sections.ToDictionary(row => row.Id);
@@ -90,6 +95,18 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
                 Field("heading", n.Heading), Field("source_num", n.SourceNumber),
                 Field("stage_sys_src", n.StageSource), Field("smr_bits", n.SmrBits) };
         })), protocolEpoch: owner.ProtocolEpoch);
+    }
+
+    internal SqlSectionCreateCommand Replay(Original displayed, long retiredId, IReadOnlyDictionary<long,long> systems)
+    {
+        long Map(long id) => systems.GetValueOrDefault(id,id);
+        long? Optional(long? id) => id is long value ? Map(value) : null;
+        var mapped=original with { Sections=original.Sections.Select(row=>row with
+            { Id=Map(row.Id), ParentId=Optional(row.ParentId) }).ToArray() };
+        if (retiredId<=0 || displayed.Sections.Any(s=>s.Id==retiredId) || !SameSections(displayed,mapped))
+            throw new SqlWriteDependencyException("Перед повтором изменился состав систем.");
+        return new(FixtureNonce,displayed,Guid.NewGuid(),Intent.ClientSessionId,name,Optional(Anchor),plan.ParentId.HasValue)
+            { ReplacesId=retiredId };
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -309,7 +326,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         if (identity != original.Identity || receipt.OperationId != Intent.OperationId ||
             receipt.ClientSessionId != Intent.ClientSessionId || receipt.RequestFingerprint != Intent.RequestFingerprint)
             throw new SqlWriteDependencyException("Документ создания системы изменился.");
-        var payload = SqlWriteGeneratedIds.Read(conn, tx, Intent, count: 1, token);
+        var payload = SqlWriteGeneratedIds.ReadRequiredPayload(conn,tx,new(Intent),SqlWriteGeneratedIds.PayloadBytes(1),token);
         if (payload is null || receipt.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload))
             throw new SqlWriteDependencyException("Журнал не подтвердил точный ID создания системы.");
         var protectedId = SqlWriteGeneratedIds.Decode(payload, Intent, FixtureNonce, expectedCount: 1)[0];

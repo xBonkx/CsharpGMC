@@ -50,7 +50,7 @@ public static partial class SqlServerDatabase
         WriteContractSectionOrder(conn, tx, contractId, sections.Select(section => section.Id).ToArray());
 
     internal static void WriteContractSectionOrder(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<long> sectionIds)
+        IReadOnlyList<long> sectionIds, IReadOnlyList<SectionEntry>? restoredOrder=null)
     {
         using (var create = new SqlCommand("CREATE TABLE #new_section_order (id BIGINT PRIMARY KEY, ord INT NOT NULL)", conn, tx))
             create.ExecuteNonQuery();
@@ -64,7 +64,7 @@ public static partial class SqlServerDatabase
                 var key = i.ToString(CultureInfo.InvariantCulture);
                 values.Add($"(@id{key},@ord{key})");
                 insert.Parameters.Add($"@id{key}", SqlDbType.BigInt).Value = chunk[i];
-                insert.Parameters.Add($"@ord{key}", SqlDbType.Int).Value = offset + i;
+                insert.Parameters.Add($"@ord{key}", SqlDbType.Int).Value = restoredOrder?[offset+i].Order ?? offset + i;
             }
             insert.CommandText = "INSERT INTO #new_section_order(id,ord) VALUES " + string.Join(",", values);
             insert.ExecuteNonQuery();
@@ -281,15 +281,16 @@ public static partial class SqlServerDatabase
     // Return the native terminal verifier so the scoped caller can run the
     // same audit/physical absence checks AFTER its own durable journal write.
     internal static Action DeleteScopedSection(SqlConnection conn,SqlTransaction tx,
-        SqlSectionCreateCommand.Original basis,long sectionId,IReadOnlyCollection<long> exactRows,Guid operation)
+        SqlSectionCreateCommand.Original basis,long sectionId,IReadOnlyCollection<long> exactRows,Guid operation,
+        IReadOnlyList<SectionEntry>? creationBaseline=null)
     {
         var owner=basis.Identity;
         var chosen=basis.Sections.Single(s=>s.Id==sectionId);
         FlattenSectionGroups(basis.Sections);
         var removed=basis.Sections.Where(s=>s.Id==sectionId || s.ParentId==sectionId).ToArray();
         DeleteSectionClosure(conn,tx,owner.ContractId,chosen,removed,exactRows);
-        var remaining=PlanSectionDeletion(basis.Sections,sectionId);
-        RenumberContractSections(conn,tx,owner.ContractId,remaining);
+        var remaining=creationBaseline??PlanSectionDeletion(basis.Sections,sectionId);
+        WriteContractSectionOrder(conn,tx,owner.ContractId,remaining.Select(r=>r.Id).ToArray(),creationBaseline);
         var details=$"{basis.Title.Display}: {chosen.Name} (включая подразделы: {removed.Length-1})"+
             SqlActLifecycleCommand.CreationMarker(operation);
         var audit=InsertSectionLifecycleAudit(conn,tx,owner.ContractId,owner.ObjectId,sectionId,details,deleting:true);
@@ -348,7 +349,7 @@ public static partial class SqlServerDatabase
             var expected = remaining[order];
             var actual = ReadNativeSectionEntry(reader);
             if (expected.Native is null || actual.Id != expected.Id || actual.ParentId != expected.ParentId ||
-                actual.Order != order || actual.Native != expected.Native)
+                actual.Order != expected.Order || actual.Native != expected.Native)
                 throw new DBConcurrencyException("SQL не подтвердил точный результат удаления раздела.");
         }
         if (reader.Read())

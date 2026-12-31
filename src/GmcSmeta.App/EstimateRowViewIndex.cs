@@ -359,20 +359,22 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     internal static List<EditableEstimateRow> Reconcile(
         List<EditableEstimateRow> previous, IReadOnlyList<EstimateRow> sources, bool allowReuse,
         Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null,IReadOnlyDictionary<int,RetainedPriceOverlay>? retainedPrice=null,
-        int? insertedSlot=null)
+        int? insertedSlot=null,int? removedSlot=null)
     {
         // Align only the verified one-row insert. Every other source still has to
         // match all native values, apart from document numbering and order.
-        if (allowReuse && insertedSlot is int slot && slot>=0 && slot<sources.Count &&
-            previous.Count+1==sources.Count && retainedPrice is null)
+        bool removing=removedSlot.HasValue;
+        if (allowReuse && (removedSlot??insertedSlot) is int slot && slot>=0 &&
+            (removing ? slot<previous.Count && previous.Count==sources.Count+1 :
+                slot<sources.Count && previous.Count+1==sources.Count) && retainedPrice is null)
         {
             var aligned=new List<EditableEstimateRow>(sources.Count);
             for (int i=0;i<sources.Count;i++)
             {
                 var source=sources[i];
                 var sale=ordinarySale?.Invoke(source);
-                var old=i==slot ? null : previous[i<slot ? i : i-1];
-                aligned.Add(old is not null && old.TryReuseAuthoritative(source,sale,renumbered:i>slot)
+                var old=i<slot ? previous[i] : removing ? previous[i+1] : i==slot ? null : previous[i-1];
+                aligned.Add(old is not null && old.TryReuseAuthoritative(source,sale,renumbered:i>=slot)
                     ? old : new EditableEstimateRow(source,sale));
             }
             return aligned;

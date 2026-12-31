@@ -126,6 +126,7 @@ internal static class SqlConcurrencyBaselineChecks
             {
                 phase = "strict_fixture_setup";
                 var profile=Environment.GetEnvironmentVariable("GMC_S01_MIXED_FIXTURE");
+                int? sectionRows=strictFixtureOnly ? profile switch { "SECTION_HISTORY_300"=>300, "SECTION_HISTORY_10000"=>10000, _=>(int?)null } : null;
                 var expenseClear=strictFixtureOnly && profile=="EXPENSE_CLEAR";
                 var filteredGroup=strictFixtureOnly && profile=="SUMMARY_FILTERED_WORK_GROUP";
                 var addressedPurchase=strictFixtureOnly && profile=="LINKED_ADDRESSED_PURCHASE";
@@ -140,13 +141,13 @@ internal static class SqlConcurrencyBaselineChecks
                         : mixed ? (connection,tx)=>SeedMixedPnrQuantity(connection,tx,expenseClear,mode)
                         : filteredGroup ? SqlFilteredSummaryGroupFixture.Seed
                         : financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null,
-                    filteredGroupSupplierAbsences: filteredGroup);
+                    filteredGroupSupplierAbsences: filteredGroup, sectionHistoryRows:sectionRows);
                 using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
                 var identity = proof.ExecuteScalar() as string;
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 Guid? databaseGuid=null;
-                if(filteredGroup || ksOpening is not null || mixedLinked)
+                if(sectionRows.HasValue || filteredGroup || ksOpening is not null || mixedLinked)
                 {
                     using var guid=new SqlCommand("SELECT database_guid FROM sys.database_recovery_status WHERE database_id=DB_ID()",seed);
                     databaseGuid=guid.ExecuteScalar() is Guid id&&id!=Guid.Empty?id:throw new InvalidOperationException("Missing filtered fixture database GUID.");
@@ -154,7 +155,7 @@ internal static class SqlConcurrencyBaselineChecks
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
                     Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
                     DatabaseGuid=databaseGuid, KsOpening=ksOpening, MixedQuantity=mixedQuantity,
-                    FixtureProfile = addressedPurchase ? SqlMixedLinkedQuantityFixture.AddressedPurchaseProfile : mixedLinked ? SqlMixedLinkedQuantityFixture.Profile : profile=="KS_LINKED_FIXED_CHILD_OPENING_2500" && ksOpening?.FixedChild is not null ? SqlKsOpeningFixture.LinkedFixedChildProfile : profile=="KS_LINKED_SYSTEMS_OPENING_2500" && ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedSystemsProfile : ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedProfile : ksOpening is not null ? SqlKsOpeningFixture.Profile : filteredGroup ? SqlFilteredSummaryGroupFixture.Profile : expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
+                    FixtureProfile = sectionRows.HasValue ? profile : addressedPurchase ? SqlMixedLinkedQuantityFixture.AddressedPurchaseProfile : mixedLinked ? SqlMixedLinkedQuantityFixture.Profile : profile=="KS_LINKED_FIXED_CHILD_OPENING_2500" && ksOpening?.FixedChild is not null ? SqlKsOpeningFixture.LinkedFixedChildProfile : profile=="KS_LINKED_SYSTEMS_OPENING_2500" && ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedSystemsProfile : ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedProfile : ksOpening is not null ? SqlKsOpeningFixture.Profile : filteredGroup ? SqlFilteredSummaryGroupFixture.Profile : expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
                 if (financialGraphOnly)

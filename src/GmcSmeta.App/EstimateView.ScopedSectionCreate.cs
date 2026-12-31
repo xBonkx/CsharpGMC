@@ -155,7 +155,7 @@ public partial class EstimateView
                     _scopedSession == owner && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
                     _scopedCursor?.IsCompletedContinuationOf(cursor) == true && _scopedStructureIdentity == original.Identity &&
                     _estimate?.Locked == false && EstimateWriteStateCurrent() && !HasActiveEstimateEdit();
-                burst = _blankBurst = new(null,local,VisitCurrent) { PaintDocument=snapshot };
+                burst = _blankBurst = new(null,local,VisitCurrent) { PaintDocument=snapshot, Following=command.FollowingSectionId };
                 burst.Entries.Add(new(command.Intent.OperationId,anchor,draft));
                 // Pin the original selection before the collection Add can
                 // synchronously move WPF's current item (especially an empty КП).
@@ -168,6 +168,7 @@ public partial class EstimateView
                 displayAccepted: () =>
                 {
                     display.Begin();
+                    UpdateUndoButtons();
                     if (!OwnerBeforeAdmission()) return;
                     if (displayedDraft is not { } draft)
                     {
@@ -228,7 +229,14 @@ public partial class EstimateView
         finally
         {
             if (burst is not null && ReferenceEquals(burst,_blankBurst))
+            {
+                var compensate=burst.UndoActive && burst.FirstVisual==burst.Active+1 && burst.Current() &&
+                    ReferenceEquals(burst.PaintDocument,_estimate) && _scopedUndo.Count>0 &&
+                    _scopedUndo[^1].Command.Intent.OperationId==burst.Entries[burst.Active].Operation;
                 FinishSectionSteps(burst);
+                if (compensate && _scopedUndo.Count>0 && _scopedUndo[^1].Command.Intent.OperationId==burst.Entries[burst.Active].Operation)
+                    await ScopedUndoRedoAsync(true);
+            }
         }
     }
 

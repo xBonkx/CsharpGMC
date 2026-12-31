@@ -38,8 +38,8 @@ public partial class EstimateView
         }
         if (_scopedReadNonce is not null)
         {
-            UndoButton.IsEnabled = ScopedHistoryReady(true);
-            RedoButton.IsEnabled = ScopedHistoryReady(false);
+            UndoButton.IsEnabled = PendingSectionHistoryReady(true) || ScopedHistoryReady(true);
+            RedoButton.IsEnabled = PendingSectionHistoryReady(false) || CanReplayLocalSection() || ScopedHistoryReady(false);
             return;
         }
         var canEdit = _estimate?.Locked == false && !_serverConflict &&
@@ -104,7 +104,7 @@ public partial class EstimateView
         }
         if (_scopedReadNonce is not null)
         {
-            await ScopedUndoRedoAsync(undo);
+            if (!await TryPendingSectionHistoryAsync(undo)) await ScopedUndoRedoAsync(undo);
             return;
         }
         var history = MainWindow.Undo;

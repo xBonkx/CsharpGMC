@@ -14,7 +14,7 @@ namespace GmcSmeta.App.Checks;
 internal static class OwnedS01TabChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-    internal static int Run(Action<EstimateView>? afterTab = null)
+    internal static int Run(Action<EstimateView>? afterTab = null,int? sectionRows=null)
     {
         var cs = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION") ?? "";
         var nonce = Environment.GetEnvironmentVariable("GMC_S01_TAB_NONCE") ?? "";
@@ -103,7 +103,7 @@ internal static class OwnedS01TabChecks
                     window.UpdateLayout();
                     bool Ready() => uiError is not null || tab switch
                     {
-                        "Estimate" => !page.CacheReadOrWriteInProgress && ((DataGrid)page.FindName("EstimateGrid")).Items.Count >= 2500,
+                        "Estimate" => !page.CacheReadOrWriteInProgress && ((DataGrid)page.FindName("EstimateGrid")).Items.Count >= (sectionRows??2500),
                         "Materials" => Field("_materialsLoading") is false && Field("_materialsData") is not null,
                         "Summary" => Field("_summaryLoading") is false && Field("_costSummaryData") is not null,
                         "Totals" => Field("_totalsLoading") is false && Field("_costTotalsData") is not null,
@@ -152,7 +152,7 @@ internal static class OwnedS01TabChecks
                 Status = blocked > 0 ? "META_REV_BLOCKED" : failure.Length == 0 ? "PASS" :
                     unavailable ? "FUNCTION_UNAVAILABLE" : "OTHER_FAILURE", Failure = failure, Steps = steps,
                 Blocked = blocked, StrictReportPath = guard.ReportPath,
-                Scope = afterTab is null
+                Scope = sectionRows.HasValue ? "PERF-068.01 synthetic LocalDB WPF section history" : afterTab is null
                     ? "Real WPF RadioButton.Checked navigation, read-only synthetic owned fixture, hidden desktop; not physical pointer/DPI or writer acceptance"
                     : "Private LocalDB WPF mixed PNR/quantity with actual writer, receipts and own inverse; not physical pointer/DPI or throughput acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));

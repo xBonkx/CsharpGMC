@@ -356,13 +356,33 @@ public partial class EstimateView : UserControl
         // source records, never infer a committed value from the editor.
         if (_blankBurst is { StartsWithSection:true } sections) PublishSectionStep(sections,scopedInsert);
         var insertedSlot = ConfirmedSectionSlot(est,previousRows.Count);
+        int? removedSlot=null;
+        if (_blankBurst is null && scopedInsert is not null && _scopedConfirmedReadback is { HistoryOwnerCurrent:true } history &&
+            history.Command.Intent.ClientSessionId==_scopedSession && history.Command.Intent.ProtocolEpoch==focusCursor?.ProtocolEpoch)
+        {
+            var adapter=history.Command.Adapter;
+            bool heading=adapter is SqlSectionCreateCommand or SqlEstimateIdentityCommand { IsOwnSectionUndo:true };
+            var historyId=adapter switch
+            {
+                SqlSectionCreateCommand { ReplacesId:not null } => scopedInsert.CreatedSystem?.Id,
+                SqlEstimateIdentityCommand deletion => deletion.RetiredOwnSection,
+                SqlRootPositionInsertCommand { IsPlainAppend:true } root => root.RetiredBlank??scopedInsert.CreatedPosition,
+                _=>null
+            };
+            bool Matches(EstimateRow row)=>heading ? row.IsSystem && row.SystemId==historyId :
+                !row.IsSystem && !row.IsAreaSummary && row.Id==historyId;
+            if (historyId>0 && previousRows.Count==est.Rows.Count+1)
+                removedSlot=previousRows.FindIndex(row=>Matches(row.Source));
+            else if (historyId>0 && previousRows.Count+1==est.Rows.Count)
+                for(int s=0;s<est.Rows.Count;s++) if(Matches(est.Rows[s])) { insertedSlot=s; break; }
+        }
         List<EditableEstimateRow> nextRows;
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
         using (GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_document_row_reconcile"))
             nextRows = initialRows is not null && previousRows.Count == 0
                 ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, allowReuse: true,
                     ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est),
-                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request), insertedSlot:insertedSlot);
+                    retainedPrice:CaptureDeferredPriceOverlay(est,scopedInsert,request), insertedSlot:insertedSlot,removedSlot:removedSlot);
         if (initialProjection is not null && ReferenceEquals(initialProjection.Index.Rows, nextRows))
             _rowViewIndex = initialProjection.Index;
         else if (_rowViewIndex is { } index &&
@@ -382,7 +402,7 @@ public partial class EstimateView : UserControl
         if (_blankBurst is not { StartsWithSection:true }) PrepareBlankPublication(scopedInsert);
         using (StartupTrace.Measure("estimate_ui_projection"))
             if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback,
-                initialProjection: initialOwnerCurrent ? initialProjection : null)) return false;
+                initialProjection: initialOwnerCurrent ? initialProjection : null, historyDelta:_blankBurst is null && (removedSlot>=0 || insertedSlot>=0))) return false;
         var insertedFocus = ScopedInsertedPositionFocus(scopedInsert);
         var focusId = insertedFocus ?? _focusAfterReload ?? selectedId;
         var focusSystem = insertedFocus.HasValue ? null : _focusSystemAfterReload;
@@ -1906,7 +1926,7 @@ public partial class EstimateView : UserControl
         _estimateSearchDisclosure.IsSearching ? _estimateSearchDisclosure.SearchCollapsed : _collapsedSectionIds;
 
     private bool ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false,
-        bool bulkReadback = false, EstimateRowViewIndex.InitialProjection? initialProjection = null)
+        bool bulkReadback = false, EstimateRowViewIndex.InitialProjection? initialProjection = null,bool historyDelta=false)
     {
         // Synchronous projection callbacks must not start another rebind or
         // begin editing a row while the source and its selection are changing.
@@ -1915,7 +1935,7 @@ public partial class EstimateView : UserControl
         _estimateProjectionPublishing = true;
         try
         {
-            if (ApplyFilterCore(expandAllGroups, deleteReadback, moveReadback, bulkReadback, initialProjection)) return true;
+            if (ApplyFilterCore(expandAllGroups, deleteReadback, moveReadback, bulkReadback, initialProjection, historyDelta)) return true;
             return DeferEstimateProjection();
         }
         finally { _estimateProjectionPublishing = false; }
@@ -1929,7 +1949,7 @@ public partial class EstimateView : UserControl
     }
 
     private bool ApplyFilterCore(bool expandAllGroups, bool deleteReadback, bool moveReadback, bool bulkReadback,
-        EstimateRowViewIndex.InitialProjection? initialProjection)
+        EstimateRowViewIndex.InitialProjection? initialProjection,bool historyDelta)
     {
         _estimateSearchTimer?.Stop();
         _estimateSearchRequest.Cancel();
@@ -1998,7 +2018,8 @@ public partial class EstimateView : UserControl
             var patched = !moving && !bulk &&
                 (EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, out attempted, allowSortKeyChange: deleteReadback,
                     confirmedInsert: ConfirmedSectionStep()) ||
-                    !attempted && _deletePreview is not null && EstimateGridRowUpdates.TryRemove(EstimateGrid, visible, out attempted));
+                    !attempted && historyDelta && EstimateGridRowUpdates.TryRestoreOne(EstimateGrid,visible,out attempted) ||
+                    !attempted && (historyDelta || _deletePreview is not null) && EstimateGridRowUpdates.TryRemove(EstimateGrid, visible, out attempted));
             // An interrupted delta is not a request for a full reset of a newer
             // source/editor. Defer the authoritative projection at its owner.
             if (!patched && (attempted ||

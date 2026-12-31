@@ -2079,6 +2079,7 @@ public partial class EstimateView
                 return;
             }
             if (await TryRunSmrPriceDiscountHistoryAsync(undo,previous)) return;
+            if (await TryRunSectionHistoryAsync(undo,previous)) return;
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             if (await TryRunScopedPositionToSectionHistoryAsync(undo,previous)) return;
             if (await TryRunScopedSystemCopyHistoryAsync(undo, previous)) return;
@@ -2289,7 +2290,7 @@ public partial class EstimateView
             PruneMixedHistoryCertificates();
             return;
         }
-        if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true })
+        if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true } deletion && !deletion.IsOwnSectionUndo)
         {
             ClearScopedEstimateHistory();
             return;
@@ -2298,7 +2299,7 @@ public partial class EstimateView
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
         if (!(prepared.Adapter is SqlEstimateIdentityCommand or SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlPositionToSectionCommand or SqlRootPositionInsertCommand or SqlAreaBySystemCommand or SqlSystemCopyCommand or SqlStageRenameCommand ||
+                ContractHeaderCommand or SqlSectionCreateCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlPositionToSectionCommand or SqlRootPositionInsertCommand or SqlAreaBySystemCommand or SqlSystemCopyCommand or SqlStageRenameCommand ||
                 prepared.Adapter is SqlContractDiscountCommand { IsStandaloneKp: true } ||
                 prepared.Adapter is SqlExcelAppendCommand { SupportsOwnHistory: true } ||
                 CanReverseScopedConditionalHistory(prepared, confirmed)))
@@ -2364,6 +2365,9 @@ public partial class EstimateView
 
     private void ClearScopedEstimateHistory()
     {
+        _localSectionRedo=null;
+        _sectionReplayIds.Clear();
+        _blankReplayIds.Clear();
         _scopedUndo.Clear();
         _scopedRedo.Clear();
         _linkedMixedHistory.Clear();
@@ -2995,6 +2999,10 @@ public partial class EstimateView
                                 ReferenceEquals(inverse.Adapter,number) && ReferenceEquals(inverse.Receipt,pending.Receipt))
                     : pending.Receipt.Changes.All(Matches)))
         {
+            if (pending.HistoryOwnerCurrent && pending.Command.Adapter is SqlSectionCreateCommand { ReplacesId:long oldSystem } &&
+                loaded.CreatedSystem is {} created) RecordReplayId(_sectionReplayIds,oldSystem,created.Id);
+            if (pending.HistoryOwnerCurrent && pending.Command.Adapter is SqlRootPositionInsertCommand { ReplacesBlank:long oldRow } &&
+                loaded.CreatedPosition is long row && row>0) RecordReplayId(_blankReplayIds,oldRow,row);
             if (_historyInput is { } input && ReferenceEquals(input.Command, pending.Command))
                 input.Verified = true;
             if (pending.Command.Adapter is SqlStageDeleteCommand { IsEmptyRest: true } or SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand &&

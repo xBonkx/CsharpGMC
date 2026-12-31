@@ -189,6 +189,9 @@ public partial class EstimateView
     {
         internal bool StartsWithSection => Entries.Count != 0 && Entries[0].Draft.IsSystem;
         internal TaskCompletionSource? Prompt;
+        internal readonly Stack<BlankRequest> Cancelled=[];
+        internal bool UndoActive;
+        internal long? Following;
         internal readonly int? Anchor = fixedAnchor;
         internal readonly int Section = section;
         internal readonly Func<bool> Current = current;
@@ -325,7 +328,7 @@ public partial class EstimateView
     {
         if (b.StartsWithSection)
         {
-            foreach (var step in b.Entries.Skip(first))
+            foreach (var step in b.Entries.Skip(first).Where(e=>!b.UndoActive || e!=b.Entries[b.Active]))
                 if (!rows.Contains(step.Draft)) PaintSectionStep(b,step,rows);
             return;
         }

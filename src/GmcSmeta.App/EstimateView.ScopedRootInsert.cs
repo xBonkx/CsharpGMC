@@ -310,6 +310,8 @@ public partial class EstimateView
         Action<PendingCellOutcome>? settleRedo = null;
         var originals = _scopedPositionInsertOriginals;
         var emptyOriginal = _scopedFirstSectionOriginal;
+        var replay = !undo && (_sectionReplayIds.Count!=0 || _blankReplayIds.Count!=0)
+            ? root.RemapBlankRedo(owner,previous.Result,_sectionReplayIds,_blankReplayIds,originals) : null;
         bool BatchViewCurrent() => SameHistoryOwner() && ReferenceEquals(emptyOriginal, _scopedFirstSectionOriginal) && ReferenceEquals(originals, _scopedPositionInsertOriginals) &&
             CanShowPendingInsert && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
             _scopedFeedCursor.Version == cursor.Version && _publishedEstimateRevision == _serverRevision;
@@ -340,7 +342,7 @@ public partial class EstimateView
             }
             else firstIds=(await reading).Ids;
         }
-        else
+        else if (replay is null)
         {
             // Validate/price the detached clipboard block while reading the mandatory native journal.
             // Neither task publishes rows; only displayAccepted below may show the joined result.
@@ -397,12 +399,17 @@ public partial class EstimateView
             var command=undo?(firstIds is not null
                     ?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),firstIds)
                     :root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)):
-                root.CreateRedo(owner,previous.Result,Guid.NewGuid());
+                replay ?? root.CreateRedo(owner,previous.Result,Guid.NewGuid());
             return SqlWriteExecutor.Prepare(command.Intent,command);
         });
         if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission()) throw new SqlWriteDependencyException("Undo/Redo context changed before admission.");
-        if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(prepared.Intent.OperationId, visit);
-        var previewId = undo && firstIds is null && !root.IsClipboardInsert ? id : 0;
+        // Remapped append history belongs to the replayed section. Starting a
+        // new editor would steal the user's current cell and block its next Redo.
+        if (replay is null)
+        {
+            if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(prepared.Intent.OperationId, visit);
+        }
+        var previewId = undo && !root.IsPlainAppend && firstIds is null && !root.IsClipboardInsert ? id : 0;
         EstimateDocument? shownDelete = null;
         EditableEstimateRow[]? afterBatchSelection = null;
         bool DisplayCurrent() => !_detached && visit == _scopedEstimateVisit &&

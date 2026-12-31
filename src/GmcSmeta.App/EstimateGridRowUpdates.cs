@@ -126,6 +126,24 @@ internal static class EstimateGridRowUpdates
 
     // A small optimistic deletion is a collection delta, not an ItemsSource reset.
     // Validate the entire target sequence before emitting any WPF notifications.
+    internal static bool TryRestoreOne(DataGrid grid,IReadOnlyList<EditableEstimateRow> next,out bool attempted)
+    {
+        attempted=false;
+        if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> rows || rows.Count+1!=next.Count ||
+            grid.Items.SortDescriptions.Count!=0 || grid.Items.GroupDescriptions?.Count>0 ||
+            GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
+        int at=0;
+        while (at<rows.Count && ReferenceEquals(rows[at],next[at])) at++;
+        for (int i=at;i<rows.Count;i++) if (!ReferenceEquals(rows[i],next[i+1])) return false;
+        var viewport=GridViewportOffsets.Capture(grid);
+        var anchors=GridViewportOffsets.CaptureReferenceAnchors(grid,grid.CurrentItem as EditableEstimateRow);
+        var current=BeginSelectionPublication(grid,rows);
+        attempted=true;
+        rows.Insert(at,next[at]);
+        if (anchors is not null) viewport?.RestoreReferenceAnchorDeferred(grid,anchors,current);
+        return current();
+    }
+
     internal static bool TryRemove(DataGrid grid, IReadOnlyList<EditableEstimateRow> next) =>
         TryRemove(grid, next, out _);
 

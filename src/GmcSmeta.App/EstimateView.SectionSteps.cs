@@ -11,7 +11,7 @@ public partial class EstimateView
     // In a section burst After is the exact heading clicked, including for a blank append.
     // Only the readback of that heading can supply a positive SQL anchor.
     private bool CanExtendSection(BlankBurst b, EditableEstimateRow? target, bool subsection) =>
-        target is { IsSystem:true, IsCollapsed:false } && b.Current() && b.Prompt is null &&
+        target is { IsSystem:true, IsCollapsed:false } && b.Current() && !b.UndoActive && b.Prompt is null &&
         b.Entries.Count < SqlWriteQueueMode.MaxPendingCommands && !_estimateReadbackPublicationPending &&
         ReferenceEquals(b.PaintDocument,_estimate) && !HasNestedCacheActivity &&
         EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem,target) &&
@@ -49,6 +49,8 @@ public partial class EstimateView
         var step = new BlankRequest(Guid.NewGuid(),anchor,draft);
         b.Entries.Add(step);
         if (!PaintSectionStep(b,step,rows)) { b.Entries.Remove(step); return false; }
+        b.Cancelled.Clear();
+        UpdateUndoButtons();
         if (draft.IsSystem && ScopedInsertEditorMayFocus && ReferenceEquals(EstimateGrid.SelectedItem,target) &&
             GridSelectionScope.SelectSingleRow(EstimateGrid,draft) && ReferenceEquals(EstimateGrid.SelectedItem,draft) &&
             GridSelectionScope.RestoreCurrentCell(EstimateGrid,draft,NameColumn))
@@ -160,6 +162,7 @@ public partial class EstimateView
                 var row=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,step.Operation,session,null);
                 return SqlWriteExecutor.Prepare(row.Intent,row);
             });
+            if (i>=b.Entries.Count || !ReferenceEquals(step,b.Entries[i])) continue;
             if (!Owner() || !ScopedEstimateReady(doc) || !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch)) throw new SqlWriteDependencyException("Смета изменилась.");
             b.Active=i;
             b.JustRead=null;
@@ -186,6 +189,7 @@ public partial class EstimateView
                 draft.Name,draft.IsSystem ? "Создание подраздела" : "Добавление пустой позиции");
             _cellRecovery.RecordFailure(attempt,false,"Предыдущая вставка не сверена. Запись не отправлена.");
         }
+        if (b.Cancelled.Count>0 && b.FirstVisual==b.Entries.Count && b.Current()) _localSectionRedo=b;
         FinishBlankBurst(b);
         if (b.Active+1<b.Entries.Count) ScheduleCellRecoveryReport();
     }
