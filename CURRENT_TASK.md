@@ -1,9 +1,9 @@
 # Текущая работа S‑01
 
 - 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
-- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN MCP/rebind, complete scope cap50 + actual claims_plan verified snapshot. Explicit confirmed external coordination permits exact disjoint registered optimizations; default unknown HOLD, actual atomic acquire mandatory;134/134 MCP+dispatcher+CLI. PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
+- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN MCP/rebind, complete scope cap50 + actual claims_plan verified snapshot. Explicit confirmed external coordination permits exact disjoint registered optimizations; default unknown HOLD, actual atomic acquire mandatory;Exact deterministic rollover preflight and digest binding; active registry remains unchanged until actual atomic rollover. PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
 
-- 31.12 — [Десятая параллельная волна](docs/EXECUTION_TODO_20261128.md): CTX-008.01, CTX-044.01 (menu scan 2→1), CTX-045.01, PERF-062.01 (344→48 B/call Core), PERF-065.01 (208→0 B/call Core); integrated 458/458, App.Checks 0 ошибок, actual contract edit10/10 / KS properties PASS + full offline WPF no SQL. Native acceptance отдельно, предыдущие подробности в EXECUTION_TODO и истории Git.
+- 31.12 - [Parallel TODO](docs/EXECUTION_TODO_20261128.md): CTX-008.01 (object modal owner), CTX-044.01 (lazy summary lookup), CTX-045.01 (KS close snapshot), PERF-062.01 (group forecast 128: 15272->6632 B/call), PERF-065.01 (25000 rows: 125136->25112 B/call). Integrated 292/292 Core, App.Checks 0 errors, actual ObjectDialog 5/5 and KS close 4/4, full offline WPF no SQL. Native acceptance remains separate; earlier wave evidence in EXECUTION_TODO/Git.
 
 - 31.12 — [Параллельные TODO](docs/EXECUTION_TODO_20261128.md): PERF-060.01 (выбор при отказе), CTX-008.03 (повтор AddExtra), PERF-053.05 (raw clocks), PERF-007.02 (ненужный snapshot), PERF-050.05 (history batch) — интегрированная адресная проверка Core 104/104, App.Checks build 0 ошибок, WPF grid-unification exit0 (без SQL); native live приёмка отдельно.
 
