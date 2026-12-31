@@ -583,7 +583,7 @@ class SafeParser(argparse.ArgumentParser):
 
 def main(argv=None):
     p=SafeParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","enroll","rebind"])
+    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","pair-status","enroll","rebind"])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
     p.add_argument("--cache-home",help="existing deterministic Forge cache, preflight or rollover only")
@@ -596,14 +596,16 @@ def main(argv=None):
     p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
     raw=list(sys.argv[1:] if argv is None else argv)
     args=p.parse_args(raw); sys.stdout.reconfigure(encoding="utf-8")
-    if args.action in ("preflight","rollover"):
+    if args.action in ("preflight","rollover","pair-status"):
         options=[v.split("=",1)[0] for v in raw if v.startswith("--")]
         if len(options)!=len(set(options)): p.error("duplicate rollover option")
+        if args.action=="pair-status" and set(options)-{"--repo","--sha","--db","--index","--grants","--owner"}: p.error("unexpected pair status option")
     if args.action in ("status","check"): args.action="list"
     try:
         root=identity(args.repo,args.sha)
         refuse_unless(args.action=="dashboard" or not (args.output or args.once or args.open or args.refresh!=15),"DASHBOARD_OPTIONS_ONLY")
-        refuse_unless(args.action=="pair-code" or not (args.owner or args.ttl!=180),"PAIR_CODE_OPTIONS_ONLY")
+        refuse_unless(args.action in ("pair-code","pair-status") or not (args.owner or args.ttl!=180),"PAIR_CODE_OPTIONS_ONLY")
+        refuse_unless(args.action!="pair-status" or (args.owner and args.ttl==180 and not (args.endpoint or args.auth_file or args.ca or args.cert or args.key or args.enrollment_ca or args.old_sha or args.claims_config or args.enroll_dir or args.leaf_sha256 or args.bind!="127.0.0.1" or args.port!=8765)),"PAIR_STATUS_HOST_ARGUMENTS_ONLY")
         refuse_unless(args.action in ("pair-code","serve") or not args.enrollment_ca,"ENROLLMENT_CA_ONLY_FOR_HOST")
         refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
         refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard") and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
@@ -623,7 +625,7 @@ def main(argv=None):
                     code=getpass.getpass("One-time Forge pairing string (no echo): ").strip()
             except getpass.GetPassWarning: plan.fail("INTERACTIVE_NO_ECHO_REQUIRED")
             result=pairing.enroll(code,root,args.sha,args.enroll_dir)
-        elif args.action in ("init","serve","preflight","rollover","pair-code"):
+        elif args.action in ("init","serve","preflight","rollover","pair-code","pair-status"):
             refuse_unless(args.db and (args.index or args.cache_home) and args.grants and not (args.auth_file or args.ca) and (args.action=="pair-code" or not args.endpoint),"HOST_ARGUMENTS_REQUIRED")
             refuse_unless((args.old_sha is not None)==(args.action in ("preflight","rollover")),"OLD_SHA_ONLY_FOR_ROLLOVER")
             refuse_unless(args.action!="preflight" or args.cache_home,"PREFLIGHT_REQUIRES_DETERMINISTIC_CACHE")
@@ -638,6 +640,9 @@ def main(argv=None):
                 result=registry.rollover_preflight(args.old_sha) if args.action=="preflight" else registry.rollover(args.old_sha)
                 if graph_sha is not None:
                     result.update(index=str(registry.index),graphSha256=graph_sha)
+            elif args.action=="pair-status":
+                import pairing
+                result=pairing.pair_status(registry,args.owner)
             elif args.action=="pair-code":
                 refuse_unless(args.owner and args.endpoint and args.cert and args.enrollment_ca and not args.key,"PAIR_HOST_ARGUMENTS_REQUIRED")
                 refuse_unless(sys.stdout.isatty() and sys.stdin.isatty(),"PAIR_CODE_LOCAL_INTERACTIVE_CONSOLE_REQUIRED")

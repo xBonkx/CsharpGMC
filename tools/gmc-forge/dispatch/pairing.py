@@ -129,6 +129,54 @@ def issue(registry,owner,url,fingerprint,ttl=180,now=None):
     return encode({"endpoint":url,"repoSha":registry.sha,"owner":owner,"fingerprint":fingerprint,"pairId":pair_id,"secret":secret,"expires":now+ttl})
 
 
+def pair_status(registry,owner,now=None):
+    """Host-only metadata snapshot; never issue, consume or expose a pairing."""
+    protocol.owner_key(owner)
+    grant=registry.authorized.get(owner)
+    require(grant is not None,"PAIR_OWNER_NOT_CONFIGURED")
+    protocol.identity(registry.root,registry.sha)
+    now=int(time.time() if now is None else now)
+    require(registry.db.is_file(),"CLAIMS_REGISTRY_NOT_INITIALIZED")
+    db=protocol.sqlite3.connect(registry.db.as_uri()+"?mode=ro",uri=True,timeout=10,isolation_level=None)
+    try:
+        db.execute("BEGIN")
+        active=registry._active(db)
+        result={"status":"NOT_ISSUED","repository":protocol.REPO_ID,"repoSha":registry.sha,
+                "owner":owner,"advisoryOnly":True,"expiresAtEpoch":None,"secondsRemaining":0}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pairings'").fetchone() is not None:
+            # Bound even a corrupt registry. The normal issue path caps rows.
+            require(db.execute("SELECT COUNT(*) FROM (SELECT 1 FROM pairings LIMIT ?)",(MAX_PAIR_ROWS+1,)).fetchone()[0]<=MAX_PAIR_ROWS,
+                    "PAIR_REGISTRY_CAPACITY_HOLD")
+            # rowid preserves insertion order; expiry order does not when TTLs differ.
+            # The projection never selects pair_id, secret_hash or grant_hash.
+            row=db.execute("""SELECT expires,failed,used,grant_hash=? AS current_grant,
+                typeof(secret_hash)='text' AND length(secret_hash)=64 AND secret_hash NOT GLOB '*[^0-9a-f]*' AS secret_format,
+                typeof(grant_hash)='text' AND length(grant_hash)=64 AND grant_hash NOT GLOB '*[^0-9a-f]*' AS grant_format
+                FROM pairings WHERE sha=? AND owner=? ORDER BY rowid DESC LIMIT 1""",
+                (grant_digest(grant),registry.sha,owner)).fetchone()
+            if row is not None:
+                expires,failed,used,current_grant,secret_format,grant_format=row
+                require(type(expires) is int and expires>0 and type(failed) is int and 0<=failed<=MAX_ATTEMPTS and
+                        type(used) is int and used in (0,1) and (used==0 or failed<MAX_ATTEMPTS) and
+                        current_grant in (0,1) and secret_format==1 and grant_format==1,"PAIR_STATUS_METADATA_INVALID")
+                ready=used==0 and failed<MAX_ATTEMPTS and expires>now
+                active_codes=db.execute("SELECT COUNT(*) FROM pairings WHERE sha=? AND owner=? AND used=0 AND failed<? AND expires>?",
+                                        (registry.sha,owner,MAX_ATTEMPTS,now)).fetchone()[0]
+                require(active_codes==int(ready),"PAIR_STATUS_METADATA_INVALID")
+                result["expiresAtEpoch"]=expires
+                if used: result["status"]="USED"
+                elif expires<=now: result["status"]="EXPIRED"
+                else:
+                    require(failed<MAX_ATTEMPTS,"PAIR_ATTEMPTS_EXHAUSTED")
+                    require(current_grant==1,"PAIR_GRANT_CHANGED")
+                    require(not any(c["owner"]==owner for c in active),"PAIR_OWNER_HAS_ACTIVE_CLAIM")
+                    require(expires-now<=600,"PAIR_STATUS_TIME_UNCERTAIN")
+                    result.update(status="READY",secondsRemaining=expires-now)
+        protocol.identity(registry.root,registry.sha)
+        return result
+    finally:db.close()
+
+
 def redeem(registry,raw,ca,now=None):
     """Atomic short-lived secret consumption. No claim writes, no arbitrary grant."""
     try:

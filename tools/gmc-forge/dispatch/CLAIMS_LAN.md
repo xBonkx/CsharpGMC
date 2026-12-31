@@ -135,6 +135,14 @@ python -B $forge claims dashboard @common --open --refresh 15
 python -B $forge claims pair-code --repo $repo --sha $sha --db $db --index $index --grants $grants --owner pc2 --endpoint https://192.168.1.50:8765 --cert "$claimsHome\server-cert.pem" --enrollment-ca "$claimsHome\ca.pem" --ttl 180
 ```
 
+Проверить состояние последнего кода точного owner и текущего pin можно только на host, не читая и не печатая сам код:
+
+```powershell
+python -B $forge claims pair-status --repo $repo --sha $sha --db $db --index $index --grants $grants --owner pc2
+```
+
+Read-only снимок `NOT_ISSUED` / `READY` (остаток секунд и Unix expiry) / `EXPIRED` / `USED`; не выдаёт ID, секрет, hash или auth. `USED` означает только потребление на сервере, не подтверждение сохранения конфигурации/доступа на втором ПК. HOLD при неизвестном owner, stale pin, повреждённых данных, изменённом grant, превышении попыток или активной owner-броне для ещё не использованного кода. Никакой автоматической повторной выдачи. Нет удалённого API этой команды.
+
 Передайте только выданную pairing строку (`GMCFORGE1.…`) напрямую. Она содержит endpoint, публичный fingerprint точного leaf, pin, owner и одноразовый секрет; expiry 60–600 секунд, один активный код на owner, код хранится в DB только в виде hash. После использования строку больше не применять. На другом ПК checkout должен быть точного SHA. В его локальной консоли:
 
 ```powershell
