@@ -1019,10 +1019,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1264 · №09 · Количество КП → продажа той же позиции Материалов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact ordinary warm native maps both tabs via shared WarmOpposingSale also Summary. Existing MaterialMoneyBatch.Join literal qty+sale single originating raw row, no sum of rounded deltas; separate visible field slots, one aggregate, retain prepared Material delta.NativeImage. Suffix on new qty, no SQL or repeated projection, exact first ACK gates second native write, ordered journal/own inverses. Opposite fields, third switch/long dependent tail, linked/cold remain.
 
-<a id="s01-accept-a1266"></a>
-
-- [ ] **№A1266 · №15.1 · Единое состояние правила round_rows · 24.12.2026 · CODE READY, live acceptance NOT RUN.** TagRules.RoundRowsDecision 4 distinct Enabled/Disabled/Absent/Malformed + old effective bool; KP full/sparse, Summary full/readback, Materials raw graph and Totals use same decision. Sparse/cross-tab warm checks exact provenance and form, fallback on changed rule incl false→absent/malformed; no SQL and no arithmetic flip. Signed/legacy unchanged. Remaining raw false/unknown row and aggregate/preview common money policy.
-
 <a id="s01-accept-a1267"></a>
 
 - [ ] **№A1267 · №04 · Один XLSX для розницы и плановой закупки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing price export/import UI: two sheets (sale + plan) same filtered IDs/stamp and exact ordinary company-free plain-root originals, no procurement row/fact/act/link/child/stage/shipments/movements/m². Both sheets parsed/verified before confirmation, same-row and disjoint literal edits, price formula keys absent, raw JSON preserved. One merged PreparedMoneyRows preview, graph planner and existing two batch DMLs in ONE transaction/journal/receipt, one own Undo/Redo, fresh locked exact selected workbook roots before graph CAS and terminal after journal/inverse; no repeated plan absence query. Normal export fast path unchanged. ≤2048 originals/256 edited fields. Company mixed/linked/stages/existing procurement/facts/requisites remain.
