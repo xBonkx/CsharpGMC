@@ -26,7 +26,7 @@ public partial class EstimateView
         OrdinaryEstimateMoneyOwner &&
         _scopedSummaryCursor is {IsPartial:false} cursor && originals is not null &&
         _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)==true &&
-        ids.Count is >=1 and <=SqlPurchasePriceKeyCommand.MaxOwnedPositions && ids.Distinct().Count()==ids.Count && ids.All(id=>
+        ids.Count is >=1 and <=SqlPurchasePriceKeyCommand.MaxOwnedPositions && SummaryMarkupPairsAll(ids,id=>
             originals.Numbers.TryGetValue((id,"work_sell"),out var sell) &&
             originals.Numbers.TryGetValue((id,"work_cost"),out var cost) &&
             sell.ContractId==_contractId && sell.Identity.ObjectId==_objectId && sell.Identity.ProtocolEpoch==cursor.ProtocolEpoch &&
@@ -34,6 +34,24 @@ public partial class EstimateView
             (_doc.CompanyId is null ? sell.Identity.NumericOwner is null : sell.Identity.NumericOwner is {} owner &&
                 owner.CompanyId==_doc.CompanyId && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner)) &&
             SqlPlainPositionRead.SameIdentity(sell.Identity,cost.Identity));
+
+    // The mounted row/member and bulk-selection paths supply arrays or plain
+    // lists. Their captured IDs and the published number map do not change
+    // while this synchronous predicate runs. Leave unknown collection and
+    // enumerator implementations on the original two-pass contract.
+    internal static bool SummaryMarkupPairsAll(IReadOnlyCollection<long> ids,Func<long,bool> ready) =>
+        ids is long[] || ids.GetType()==typeof(List<long>)
+            ? UniqueSummaryMarkupMembers(ids,ids.Count,ready)
+            : ids.Distinct().Count()==ids.Count && ids.All(ready);
+
+    internal static bool UniqueSummaryMarkupMembers(IEnumerable<long> ids,int count,Func<long,bool> ready)
+    {
+        HashSet<long>? seen=count<=1 ? null : new(count);
+        var visited=0;
+        foreach(var id in ids)
+            if(++visited>count || seen is not null && !seen.Add(id) || !ready(id))return false;
+        return visited==count;
+    }
 
     private static (SqlScopedNumericCell Sell,SqlScopedNumericCell Cost)[] SummaryNativeMarkupPairs(
         ScopedCells originals,IEnumerable<long> ids) => ids.Select(id=>

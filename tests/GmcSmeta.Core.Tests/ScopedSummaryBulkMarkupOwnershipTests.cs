@@ -50,6 +50,40 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
     }
 
     [Fact]
+    public void OrdinaryMarkupPairsUseOneUniqueMembershipPassWithoutRelaxingNativeAdmission()
+    {
+        var source=AppResourceSource.ReadSource("EstimateView.CostSummary.Markup.cs");
+        var start=source.IndexOf("private bool OrdinarySummaryMarkupPairsReady(",StringComparison.Ordinal);
+        var end=source.IndexOf("private static (SqlScopedNumericCell Sell,SqlScopedNumericCell Cost)[] SummaryNativeMarkupPairs",StringComparison.Ordinal);
+        Assert.True(start>=0 && end>start);
+        var gate=source[start..end];
+        Assert.Contains("OrdinaryEstimateMoneyOwner &&",gate);
+        Assert.Contains("_scopedSummaryCursor is {IsPartial:false} cursor && originals is not null",gate);
+        Assert.Contains("_summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)==true",gate);
+        Assert.Contains("ids.Count is >=1 and <=SqlPurchasePriceKeyCommand.MaxOwnedPositions && SummaryMarkupPairsAll(ids,id=>",gate);
+        Assert.Contains("""originals.Numbers.TryGetValue((id,"work_sell"),out var sell) &&""",gate);
+        Assert.Contains("""originals.Numbers.TryGetValue((id,"work_cost"),out var cost) &&""",gate);
+        Assert.Contains("sell.ContractId==_contractId && sell.Identity.ObjectId==_objectId && sell.Identity.ProtocolEpoch==cursor.ProtocolEpoch",gate);
+        Assert.Contains("sell.Identity is {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false}",gate);
+        Assert.Contains("_doc.CompanyId is null ? sell.Identity.NumericOwner is null : sell.Identity.NumericOwner is {} owner",gate);
+        Assert.Contains("owner.CompanyId==_doc.CompanyId && SqlNoteWriteBaseline.IsIndependentNumericOwner(owner)",gate);
+        Assert.Contains("SqlPlainPositionRead.SameIdentity(sell.Identity,cost.Identity)",gate);
+        Assert.Contains("ids is long[] || ids.GetType()==typeof(List<long>)",gate);
+        Assert.Contains("? UniqueSummaryMarkupMembers(ids,ids.Count,ready)",gate);
+        Assert.Contains(": ids.Distinct().Count()==ids.Count && ids.All(ready)",gate);
+        Assert.Contains("HashSet<long>? seen=count<=1 ? null : new(count)",gate);
+        Assert.Contains("if(++visited>count || seen is not null && !seen.Add(id) || !ready(id))return false",gate);
+        Assert.Contains("return visited==count;",gate);
+        var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        var financial=AppResourceSource.ReadSource("EstimateView.FinancialGraph.cs");
+        Assert.Contains("OrdinarySummaryMarkupPairsReady(row.MemberIds,_scopedSummaryNumbers)",summary);
+        Assert.Contains("OrdinarySummaryMarkupPairsReady(ids,_scopedSummaryNumbers)",summary);
+        Assert.Contains("OrdinarySummaryMarkupPairsReady(ids,originals)",summary);
+        Assert.Contains("OrdinarySummaryMarkupPairsReady(ids,edit.NumericOriginals)",financial);
+        AssertExactMarkupSelection(summary);
+    }
+
+    [Fact]
     public void ConfirmedMarkupReservesEditorDuringWorkerPreparationAndReleasesItBeforeOneFifoWrite()
     {
         var owner = BulkMarkup();
