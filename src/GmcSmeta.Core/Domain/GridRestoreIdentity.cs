@@ -34,6 +34,48 @@ public static class GridRestoreIdentity
         IReadOnlyList<T> next, Func<T, TKey> identity, IEqualityComparer<TKey>? comparer = null)
         where T : class where TKey : notnull
     {
+        // A structural refresh can reuse only keys from the old presentation. Record
+        // their first new position in the same map instead of indexing every new key.
+        // On a very large shrink the wider old slots cost more than the small new-key
+        // map; custom reference comparers may also equate null to a non-null key.
+        if ((long)current.Count <= (long)next.Count * 2 &&
+            (comparer is null || ReferenceEquals(comparer, EqualityComparer<TKey>.Default) ||
+             ReferenceEquals(comparer, StringComparer.Ordinal) || ReferenceEquals(comparer, StringComparer.OrdinalIgnoreCase)))
+        {
+            var slots = new Dictionary<TKey, (T? Row, int First)>(current.Count, comparer);
+            foreach (var row in current)
+            {
+                var key = identity(row);
+                if (!slots.TryAdd(key, (row, -1))) slots[key] = (null, -1);
+            }
+            var matches = new T?[next.Count];
+            int nullCount = 0, firstNull = -1;
+            for (var i = 0; i < next.Count; i++)
+            {
+                var key = identity(next[i]);
+                if (key is null)
+                {
+                    if (nullCount++ == 0) firstNull = i;
+                    continue;
+                }
+                if (!slots.TryGetValue(key, out var slot)) continue;
+                if (slot.Row is not null)
+                {
+                    matches[i] = slot.Row;
+                    slots[key] = (null, i);
+                }
+                else if (slot.First >= 0)
+                {
+                    matches[slot.First] = null;
+                    slots.Remove(key); // third and later occurrences must stay unmatched
+                }
+            }
+            // Preserve legacy invalid-input behavior: a repeated new null is
+            // ambiguous, a singleton null is rejected only after all keys were read.
+            if (nullCount == 1 && firstNull < next.Count) throw new ArgumentNullException("key");
+            return matches;
+        }
+
         var old = new Dictionary<TKey, T?>(current.Count, comparer);
         foreach (var row in current)
         {

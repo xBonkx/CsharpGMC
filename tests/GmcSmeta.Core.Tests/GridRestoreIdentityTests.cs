@@ -2,7 +2,7 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class GridRestoreIdentityTests
+public sealed class GridRestoreIdentityTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
     public void ReuseRejectsOldAndNewDuplicatesButKeepsUniqueRows()
@@ -92,6 +92,87 @@ public sealed class GridRestoreIdentityTests
         Assert.False(GridRestoreIdentity.HasStableUniqueOrder(current, new[] { new KeyRow(null), next[1], next[2] }, Key));
         var missingKey = new[] { new KeyRow(null) };
         Assert.False(GridRestoreIdentity.HasStableUniqueOrder(missingKey, missingKey, Key));
+    }
+
+    // Previous algorithm used as a differential oracle and allocation baseline.
+    private static T?[] OriginalMatches<T, TKey>(IReadOnlyList<T> current, IReadOnlyList<T> next,
+        Func<T, TKey> identity, IEqualityComparer<TKey>? comparer = null) where T : class where TKey : notnull
+    {
+        var old = new Dictionary<TKey, T?>(current.Count, comparer);
+        foreach (var row in current)
+        {
+            var key = identity(row);
+            if (!old.TryAdd(key, row)) old[key] = null;
+        }
+        var keys = new TKey[next.Count];
+        var seen = new HashSet<TKey>(comparer);
+        var duplicates = new HashSet<TKey>(comparer);
+        for (var i = 0; i < next.Count; i++)
+        {
+            var key = keys[i] = identity(next[i]);
+            if (!seen.Add(key)) duplicates.Add(key);
+        }
+        var result = new T?[next.Count];
+        for (var i = 0; i < result.Length; i++)
+            if (!duplicates.Contains(keys[i]) && old.TryGetValue(keys[i], out var prior))
+                result[i] = prior;
+        return result;
+    }
+
+    private sealed class NullOrEmptyComparer : IEqualityComparer<string>
+    {
+        public bool Equals(string? left, string? right) => (left ?? "") == (right ?? "");
+        public int GetHashCode(string value) => string.IsNullOrEmpty(value) ? 0 : StringComparer.Ordinal.GetHashCode(value);
+    }
+
+    [Fact]
+    public void StructuralMatchPreservesExactInstancesAndInvalidInputOrdering()
+    {
+        string?[][] shapes = [[], ["unique"], ["a", "B", "a", "a"], ["b", "A", "B"], [null],
+            ["a", null, "B"], [null, null], ["", null, "a"], ["", "a", "a", null, "A"]];
+        foreach (var comparer in new IEqualityComparer<string>?[] { null, StringComparer.Ordinal, StringComparer.OrdinalIgnoreCase, new NullOrEmptyComparer() })
+        foreach (var a in shapes)
+        foreach (var b in shapes)
+        {
+            var before = a.Select(k => new KeyRow(k)).ToArray();
+            var after = b.Select(k => new KeyRow(k)).ToArray();
+            var expectedReads = new List<KeyRow>();
+            var actualReads = new List<KeyRow>();
+            KeyRow?[]? expected = null, actual = null;
+            var expectedError = Record.Exception(() => { expected = OriginalMatches(before, after, row => { expectedReads.Add(row); return row.Key!; }, comparer); });
+            var actualError = Record.Exception(() => { actual = GridRestoreIdentity.MatchUniqueRows(before, after, row => { actualReads.Add(row); return row.Key!; }, comparer); });
+            Assert.Equal(expectedError?.GetType(), actualError?.GetType());
+            Assert.Equal((expectedError as ArgumentException)?.ParamName, (actualError as ArgumentException)?.ParamName);
+            Assert.Equal(expectedReads.Count, actualReads.Count);
+            for (var i = 0; i < actualReads.Count; i++) Assert.Same(expectedReads[i], actualReads[i]);
+            if (expected is null) { Assert.Null(actual); continue; }
+            Assert.Equal(expected.Length, actual!.Length);
+            for (var i = 0; i < expected.Length; i++) Assert.Same(expected[i], actual[i]);
+        }
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(2500)]
+    [InlineData(10000)]
+    public void StructuralReorderAllocatesLessThanWholeNextKeyIndexes(int count)
+    {
+        var before = Enumerable.Range(0, count).Select(i => new MatchRow(i)).ToArray();
+        var after = before.Reverse().Select(row => new MatchRow(row.Id)).ToArray();
+        static (int, long, string) Key(MatchRow row) => (row.Id, 0, "");
+        MatchRow?[] Original() => OriginalMatches(before, after, Key);
+        MatchRow?[] Updated() => GridRestoreIdentity.MatchUniqueRows(before, after, Key);
+        var expected = Original(); var actual = Updated();
+        for (var i = 0; i < count; i++) Assert.Same(expected[i], actual[i]);
+        static long Measure(Func<MatchRow?[]> run)
+        {
+            var start = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 3; i++) GC.KeepAlive(run());
+            return (GC.GetAllocatedBytesForCurrentThread() - start) / 3;
+        }
+        var oldBytes = Measure(Original); var newBytes = Measure(Updated);
+        output.WriteLine($"{count} reordered rows (tuple key), allocated bytes/call: {oldBytes} -> {newBytes}");
+        Assert.True(newBytes < oldBytes);
     }
 
     private sealed record KeyRow(string? Key);
