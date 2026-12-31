@@ -39,8 +39,9 @@ public static class StageBatchPlanner
         ArgumentNullException.ThrowIfNull(selected);
         if (stageCount < 0 || stageCount > 1000)
             throw new ArgumentOutOfRangeException(nameof(stageCount));
-        if (selected.Count == 0 || selected.Count > MaxPositions ||
-            selected.Any(x => x <= 0) || selected.Distinct().Count() != selected.Count)
+        var aligned = beforeChange is null ? AlignedRows(rows, selected) : null;
+        if (aligned is null && (selected.Count == 0 || selected.Count > MaxPositions ||
+            selected.Any(x => x <= 0) || selected.Distinct().Count() != selected.Count))
             throw new ArgumentException("Выбери реальные позиции без повторений (не больше 10 000).",
                 nameof(selected));
         if (action is not (Action.PutRemaining or Action.ReturnSelected))
@@ -48,9 +49,17 @@ public static class StageBatchPlanner
         if (action == Action.PutRemaining && (targetIndex < 0 || targetIndex >= stageCount))
             throw new ArgumentOutOfRangeException(nameof(targetIndex));
 
-        var all = rows.ToDictionary(r => r.PositionId);
-        if (selected.Any(id => !all.ContainsKey(id)))
-            throw new InvalidOperationException("Состав выделенных строк изменился. Обнови смету.");
+        Dictionary<long, Snapshot>? all = null;
+        IEnumerable<long> ordered;
+        if (aligned is null)
+        {
+            var indexed = rows.ToDictionary(r => r.PositionId);
+            if (selected.Any(id => !indexed.ContainsKey(id)))
+                throw new InvalidOperationException("Состав выделенных строк изменился. Обнови смету.");
+            all = indexed;
+            ordered = selected.OrderBy(x => x);
+        }
+        else ordered = selected;
 
         var changes = new List<Change>();
         void AddChange(long id, int index, decimal before, decimal after)
@@ -58,9 +67,10 @@ public static class StageBatchPlanner
             beforeChange?.Invoke(id);
             changes.Add(new Change(id, index, before, after));
         }
-        foreach (var id in selected.OrderBy(x => x))
+        var rowIndex = 0;
+        foreach (var id in ordered)
         {
-            var row = all[id];
+            var row = aligned is not null ? aligned[rowIndex++] : all![id];
             if (row.PerStage is null || row.PerStage.Count != stageCount ||
                 row.FullQty < 0 || row.PerStage.Any(q => q < 0))
                 throw new InvalidOperationException("Ошибка количества или состава этапов.");
@@ -87,6 +97,29 @@ public static class StageBatchPlanner
             }
         }
         return changes;
+    }
+
+    // The WPF selection is already sorted and its snapshot is assembled in
+    // precisely that order. Prove the concrete selected-only arrays rather
+    // than rebuilding membership, a row dictionary and the same sort. Any
+    // unfamiliar representation or failed proof uses the original planner.
+    private static Snapshot[]? AlignedRows(IReadOnlyCollection<Snapshot> rows,
+        IReadOnlyCollection<long> selected)
+    {
+        if (rows is not Snapshot[] aligned || selected is not long[] ids ||
+            ids.Length == 0 || ids.Length > MaxPositions || aligned.Length != ids.Length)
+            return null;
+        long previous = 0;
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var id = ids[i];
+            // Custom quantity collections can have observable enumeration
+            // behavior. Only use the direct path for the native array shape.
+            if (id <= previous || aligned[i] is not { PerStage: decimal[] } row || row.PositionId != id)
+                return null;
+            previous = id;
+        }
+        return aligned;
     }
 
     /// <summary>
