@@ -317,6 +317,10 @@ public partial class EstimateView
         var filter = _summaryTransportFilterVersion;
         var source = SummaryGrid.ItemsSource;
         var procurement = _scopedSummarySuppliers;
+        // All fallback admissions in this opening inspect the same captured rows.
+        // Keep duplicate/missing ID evidence, and build nothing if no fallback needs it.
+        ILookup<long, CostSummaryRow>? displayedById = null;
+        ILookup<long, CostSummaryRow> DisplayedById() => displayedById ??= data.Rows.ToLookup(row => row.Id);
         // A single row keeps the current direct menu if it is supported.
         // Otherwise the same exact graph route is also valid for one row.
         const string purchase = "Очистить закупочную цену материала";
@@ -383,7 +387,7 @@ public partial class EstimateView
                 Supplierless(row) && record is { Supplier.Length: 0, ProcurementIdentityKnown: true, NativeProcurementId: > 0 } &&
                 procurement?.GetValueOrDefault(record.Id) is { IsProcurementAbsent: false, SupplierId: null, SupplierName: null } witness &&
                 witness.ProcurementId == record.NativeProcurementId && witness.NativeInvoiceFact.HasValue == record.Fact;
-            var displayed = data.Rows.ToLookup(row => row.Id);
+            var displayed = DisplayedById();
             var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];
             var ids = new HashSet<long>();
             var hasValue = false;
@@ -549,7 +553,7 @@ public partial class EstimateView
                 }
                 if (!hasPurchase) return; // the plain numeric group already supplies this action
             }
-            var displayed = data.Rows.ToLookup(row => row.Id);
+            var displayed = DisplayedById();
             var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[groupIds?.Length ?? selection.Length];
             var ids = new HashSet<long>();
             var hasValue = false;

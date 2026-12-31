@@ -76,6 +76,33 @@ public sealed class SummarySystemPriceJournalProofTests
     }
 
     [Fact]
+    public void SummaryClearFallbacksShareOneLazyLookupOfTheOpeningRows()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        var scoped = source[source.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)..];
+        const string lookup = "data.Rows.ToLookup(row => row.Id)";
+        const string use = "var displayed = DisplayedById();";
+        Assert.Contains("ILookup<long, CostSummaryRow>? displayedById = null;", scoped);
+        Assert.Contains("ILookup<long, CostSummaryRow> DisplayedById() => displayedById ??= " + lookup, scoped);
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(scoped, System.Text.RegularExpressions.Regex.Escape(lookup)).Count);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(scoped, System.Text.RegularExpressions.Regex.Escape(use)).Count);
+        var work = scoped[scoped.IndexOf("void AddWorkClear(", StringComparison.Ordinal)..
+            scoped.IndexOf("bool Add(string field, string caption, string prompt)", StringComparison.Ordinal)];
+        var plan = scoped[scoped.IndexOf("void AddFinancialPlanClear(", StringComparison.Ordinal)..
+            scoped.IndexOf("void AddFinancialSaleClear(", StringComparison.Ordinal)];
+        Assert.Contains(use, work);
+        Assert.Contains(use, plan);
+        var workGuard = work.IndexOf("!FinancialBasisCurrent(basis, cursor)) return;", StringComparison.Ordinal);
+        var planGuard = plan.IndexOf("if (!hasPurchase) return;", StringComparison.Ordinal);
+        Assert.True(workGuard >= 0 && workGuard < work.IndexOf(use, StringComparison.Ordinal));
+        Assert.True(planGuard >= 0 && planGuard < plan.IndexOf(use, StringComparison.Ordinal));
+        Assert.Contains("displayed[target.Position].Take(2).ToArray()", work);
+        Assert.Contains("displayed[groupIds is null ? row.PositionId : groupIds[i]].Take(2).ToArray()", plan);
+        Assert.Contains("visible is not [{ Kids: false } record]", work);
+        Assert.Contains("visible is not [{ ProcurementIdentityKnown: true, Fact: false, Kids: false } record]", plan);
+    }
+
+    [Fact]
     public void SingleKpWorkClearFallbackRequiresExactUngroupedProcurementWithoutSupplier()
     {
         var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
