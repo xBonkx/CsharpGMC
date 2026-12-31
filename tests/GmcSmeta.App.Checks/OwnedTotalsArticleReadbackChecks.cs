@@ -200,6 +200,16 @@ internal static class OwnedTotalsArticleReadbackChecks
         return new(metrics, marks);
     }
 
+    private sealed record ForeignEditorGuard(
+        bool Loaded, bool Visible, bool Enabled, bool Writable, bool GridWritable, bool ColumnWritable,
+        bool ValidCell, bool SameItems, bool SameRow, bool SameColumn, bool EditingContent, bool SameEditor,
+        bool ExactText, bool Focused, bool TotalsCursor, bool ParentCursor, bool ParentRef, bool CellsRef)
+    {
+        internal bool EditorReady => Loaded && Visible && Enabled && Writable && GridWritable && ColumnWritable &&
+            ValidCell && SameItems && SameRow && SameColumn && EditingContent && SameEditor;
+        internal bool OwnerCurrent => TotalsCursor && ParentCursor && ParentRef && CellsRef;
+    }
+
     private sealed record ParentTrace(int FullBatch, int FullFallback, int SnapshotWorker, int RetainedGraph, int RetainedIdentity);
 
     // These are the existing production native timings, not probe-created
@@ -440,22 +450,96 @@ internal static class OwnedTotalsArticleReadbackChecks
             var row = grid.Items.OfType<EstimateView.TotalsRow>().Single(r => r.Key == ownKey && r.Kind == "line");
             Need(row.CanEdit("cost") && owner.Read.Totals.MatchesShownArticle(ownKey, "cost", oldOwn),
                 "843 exact owned cost cell unavailable");
+            var itemsSource = grid.ItemsSource;
             var editor = ScopedEnterHarness.Begin(grid, row, col) ??
                 throw new InvalidOperationException("ACCEPT843: actual own editor refused");
             string typed = ownAmount.ToString(CultureInfo.CurrentCulture);
-            editor.Text = typed;
-            bool EditorCurrent() => editor.IsLoaded && editor.IsVisible && editor.IsEnabled && editor.Text == typed &&
-                ReferenceEquals(grid.CurrentCell.Item, row) && ReferenceEquals(grid.CurrentCell.Column, col) &&
-                ScopedEnterHarness.VisibleCell(grid, row, col) is { IsEditing: true };
-            bool OriginalOwnerCurrent()
+
+            // The product's actual editing-cell ownership is stronger than a
+            // pointer hit-test of the viewport. The latter is diagnostic only:
+            // a real accepted edit can exist before its viewport geometry settles.
+            ForeignEditorGuard InspectEditor()
             {
-                var actual = Published();
-                return actual.Read.Cursor.IsSameCompletedCheckpoint(baseline.Cursor) &&
+                var cellContent = GridEditInteraction.EditingCellContent(grid);
+                var actual = Field(page, "_totalsPublishedRead") as SqlServerCostTotals.OwnedTotals;
+                return new(
+                    editor.IsLoaded, editor.IsVisible, editor.IsEnabled, !editor.IsReadOnly,
+                    grid.IsEnabled && !grid.IsReadOnly,
+                    col.Visibility == Visibility.Visible && !col.IsReadOnly,
+                    grid.CurrentCell.IsValid,
+                    ReferenceEquals(grid.ItemsSource, itemsSource),
+                    ReferenceEquals(grid.CurrentCell.Item, row),
+                    ReferenceEquals(grid.CurrentCell.Column, col),
+                    cellContent is not null,
+                    ReferenceEquals(GridEditInteraction.FindTextEditor(cellContent), editor),
+                    editor.Text == typed, editor.IsKeyboardFocusWithin,
+                    actual?.Cursor.IsSameCompletedCheckpoint(baseline.Cursor) == true &&
+                        Field(page, "_totalsPublishedCursor") is SqlWriteFeedCursor totalsCursor &&
+                        totalsCursor.IsSameCompletedCheckpoint(baseline.Cursor),
                     Field(page, "_scopedCursor") is SqlWriteFeedCursor currentParent &&
-                    currentParent.IsSameCompletedCheckpoint(parentFloor) &&
-                    ReferenceEquals(owner.Parent, actual.Parent) && ReferenceEquals(owner.Cells, actual.Cells);
+                        currentParent.IsSameCompletedCheckpoint(parentFloor),
+                    ReferenceEquals(owner.Parent, Field(page, "_estimate")),
+                    ReferenceEquals(owner.Cells, Field(page, "_scopedCells")));
             }
-            Need(EditorCurrent() && OriginalOwnerCurrent(), "843 real open editor and old owner cursor required");
+
+            void LogEditorGuard(string phase, ForeignEditorGuard state)
+            {
+                string pointer;
+                try
+                {
+                    pointer = ScopedEnterHarness.VisibleCell(grid, row, col) switch
+                    {
+                        { IsEditing: true } => "editing",
+                        not null => "not_editing",
+                        _ => "no_hit"
+                    };
+                }
+                catch (Exception ex) { pointer = "unavailable_" + ex.GetType().Name; }
+                Console.WriteLine($"ACCEPT843_EDITOR_GUARD phase={phase} loaded={state.Loaded} visible={state.Visible} " +
+                    $"enabled={state.Enabled} writable={state.Writable} grid_writable={state.GridWritable} " +
+                    $"column_writable={state.ColumnWritable} valid_cell={state.ValidCell} same_items={state.SameItems} " +
+                    $"same_row={state.SameRow} same_column={state.SameColumn} editing_content={state.EditingContent} " +
+                    $"same_editor={state.SameEditor} exact_intended_text={state.ExactText} keyboard_focus={state.Focused} " +
+                    $"totals_cursor={state.TotalsCursor} parent_cursor={state.ParentCursor} " +
+                    $"parent_ref={state.ParentRef} cells_ref={state.CellsRef} pointer_hit={pointer} unsafe={Unsafe()}");
+            }
+
+            // Do not open a second edit or write the intended text before the
+            // one actual template editor is ready. Allow actual dispatcher
+            // template/focus realization, bounded independently of SQL.
+            var realize = Stopwatch.StartNew();
+            Program.PumpUntil(() =>
+            {
+                var state = InspectEditor();
+                return state.EditorReady || !state.OwnerCurrent || Unsafe() || realize.Elapsed >= TimeSpan.FromSeconds(5);
+            }, "843 existing real editor realization");
+            var editorReady = InspectEditor();
+            LogEditorGuard("before_text", editorReady);
+            Need(editorReady.EditorReady && editorReady.OwnerCurrent && !Unsafe(),
+                "843 exact originally opened editor/owner not ready; no intended text or peer submitted");
+
+            // Same input route as the accepted five-field WPF probe: write the
+            // exact intended value once, in the existing real editing TextBox.
+            // No retyping, second editor, synthetic owner, or binding bypass.
+            editor.Text = typed;
+            var typedState = InspectEditor();
+            LogEditorGuard("after_text", typedState);
+            Need(typedState.EditorReady && typedState.OwnerCurrent && typedState.ExactText && !Unsafe(),
+                "843 intended text or original editor/owner not retained; no peer submitted");
+
+            // Drain one real dispatcher-idle turn before the peer is allowed;
+            // this detects deferred template/OneTime binding replacement rather
+            // than silently typing again or claiming an artificial latency.
+            bool inputIdle = false;
+            grid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                new Action(() => inputIdle = true));
+            var settle = Stopwatch.StartNew();
+            Program.PumpUntil(() => inputIdle || !InspectEditor().OwnerCurrent || Unsafe() ||
+                settle.Elapsed >= TimeSpan.FromSeconds(5), "843 retained actual editor after text");
+            typedState = InspectEditor();
+            LogEditorGuard("before_peer", typedState);
+            Need(inputIdle && typedState.EditorReady && typedState.OwnerCurrent && typedState.ExactText && !Unsafe(),
+                "843 actual editor/intended text or old owner changed before peer; no peer submitted");
             var parentBeforePeer = ReadParentTrace(trace);
             Need(parentBeforePeer.FullBatch > 0, "843 initial full parent timing unavailable");
 
@@ -473,8 +557,14 @@ internal static class OwnedTotalsArticleReadbackChecks
             var peerOnly = ReadNative(fixture, doc);
             NativeEquals(baseline, peerOnly, 1, foreignArticle, foreignDesired);
             var parentAfterPeer = ReadParentTrace(trace);
-            Need(EditorCurrent() && OriginalOwnerCurrent() && parentAfterPeer == parentBeforePeer &&
-                History().Length == 0 && History(false).Length == 0 && !Unsafe(),
+            var editorAfterPeer = InspectEditor();
+            LogEditorGuard("after_peer", editorAfterPeer);
+            bool parentTraceUnchanged = parentAfterPeer == parentBeforePeer;
+            bool historyEmpty = History().Length == 0 && History(false).Length == 0;
+            Console.WriteLine($"ACCEPT843_PEER_GUARD parent_trace_unchanged={parentTraceUnchanged} " +
+                $"own_history_empty={historyEmpty} actual_peer_receipt_verified=true");
+            Need(editorAfterPeer.EditorReady && editorAfterPeer.ExactText && editorAfterPeer.OwnerCurrent &&
+                parentTraceUnchanged && historyEmpty && !Unsafe(),
                 "843 peer event did not remain inside the old actual editor publication window");
             Console.WriteLine("ACCEPT843_PEER_BEFORE_ENTER distinct_native_session=true same_document=true " +
                 "second_wpf=false actual_editor_open=true both_published_cursors_unchanged=true journal=1");
