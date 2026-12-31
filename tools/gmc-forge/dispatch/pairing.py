@@ -290,6 +290,56 @@ def private_sddl(value,sid):
     return principals=={sid,"S-1-5-18"}
 
 
+def current_user_sid():
+    raw = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"],
+                                  stderr=subprocess.DEVNULL, timeout=10)
+    match = re.search(rb"S-1-(?:\d+-)*\d+", raw)
+    return match.group().decode("ascii") if match else None
+
+
+def create_private_file(path):
+    """Exclusive creation with explicit owner and protected DACL before any write."""
+    if os.name != "nt":
+        return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    import ctypes as ct
+    from ctypes import wintypes as wt
+    import msvcrt
+
+    class Attributes(ct.Structure):
+        _fields_ = [("length", wt.DWORD), ("descriptor", ct.c_void_p), ("inherit", wt.BOOL)]
+
+    sid = current_user_sid()
+    require(sid is not None, "PAIR_LOCAL_OWNER_UNKNOWN")
+    sddl = f"O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)"
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    convert = ct.WinDLL("advapi32", use_last_error=True).ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wt.LPCWSTR, wt.DWORD, ct.POINTER(ct.c_void_p), ct.POINTER(wt.DWORD)]
+    convert.restype = wt.BOOL
+    create = kernel.CreateFileW
+    create.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ct.POINTER(Attributes),
+                       wt.DWORD, wt.DWORD, wt.HANDLE]
+    create.restype = wt.HANDLE
+    kernel.LocalFree.argtypes = [ct.c_void_p]
+    kernel.LocalFree.restype = ct.c_void_p
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    descriptor = ct.c_void_p()
+    if not convert(sddl, 1, ct.byref(descriptor), None):
+        raise ct.WinError(ct.get_last_error())
+    try:
+        attrs = Attributes(ct.sizeof(Attributes), descriptor, False)
+        # GENERIC_WRITE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL.
+        handle = create(str(path), 0x40000000, 0, ct.byref(attrs), 1, 0x80, None)
+        if handle == wt.HANDLE(-1).value:
+            raise ct.WinError(ct.get_last_error())
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+        except BaseException:
+            kernel.CloseHandle(handle)
+            raise
+    finally:
+        kernel.LocalFree(descriptor)
+
+
 def restricted_directory(output,repo):
     p=Path(output);root=Path(repo).resolve(strict=True)
     require(p.is_absolute() and not p.exists() and not p.is_symlink() and p.parent.is_dir(),"PAIR_NEW_LOCAL_DIRECTORY_REQUIRED")
@@ -304,8 +354,7 @@ def restricted_directory(output,repo):
     try:
         require(p.resolve(strict=True)==p and not p.is_symlink() and not getattr(p,"is_junction",lambda:False)(),"PAIR_LINKED_OUTPUT_DENIED")
         if os.name=="nt":
-            raw=subprocess.check_output(["whoami","/user","/fo","csv","/nh"],stderr=subprocess.DEVNULL,timeout=10)
-            match=re.search(rb"S-1-(?:\d+-)*\d+",raw);sid=match.group().decode("ascii") if match else None
+            sid=current_user_sid()
             require(sid is not None,"PAIR_LOCAL_OWNER_UNKNOWN")
             subprocess.run(["icacls",str(p),"/inheritance:r","/grant:r",f"*{sid}:(OI)(CI)F","*S-1-5-18:(OI)(CI)F"],capture_output=True,check=True,timeout=15)
             # Verify actual inherited-file/dir ACL via native icacls SDDL;
@@ -335,7 +384,7 @@ def enroll(code,repo,sha,output):
         for name,value in (("auth.json",json.dumps(auth,ensure_ascii=True)),("ca.pem",ca),
                            ("client-pin.json",json.dumps({"endpoint":data["endpoint"],"repoSha":sha,"owner":data["owner"],"leafSha256":data["fingerprint"],"authFile":"auth.json","caFile":"ca.pem"},ensure_ascii=True))):
             dest=p/name
-            fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o666 if os.name=="nt" else 0o600)
+            fd=create_private_file(dest)
             with os.fdopen(fd,"w",encoding="utf-8",newline="\n") as f:
                 created.append(dest);f.write(value)
         return {"status":"ENROLLED","repoSha":sha,"owner":data["owner"],"directory":str(p),"endpoint":data["endpoint"]}
