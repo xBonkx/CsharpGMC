@@ -1,5 +1,8 @@
 using System.Collections;
 using System.Collections.Concurrent;
+using System.Data;
+using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -7,6 +10,9 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Input;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -21,7 +27,35 @@ internal static class OwnedPnrQuantityChecks
 {
     internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,string mode = "sum",bool footerPercent = false,bool triple = false,int tripleRootIndex=0,bool twoRoots=false,int twoRootArticleIndex=2,bool oppositeRootField=false,bool fourWrites=false,string? fourSequence=null)
     {
-        using var manifest = JsonDocument.Parse(File.ReadAllText(path));
+        var requestedNative=Environment.GetEnvironmentVariable("GMC_INPUT_PNR_NATIVE_ACCEPTANCE");
+        bool nativeAcceptance=requestedNative=="A1117";
+        if (!string.IsNullOrEmpty(requestedNative) && !nativeAcceptance)
+            throw new InvalidDataException("Unknown native PNR acceptance selector.");
+        byte[]? manifestBytes=null;
+        string? manifestHash=null;
+        if(nativeAcceptance)
+        {
+            NativeNeed(!refuse&&!sale&&!reverse&&!transport&&!expenseKind.HasValue&&!clearExpense&&!smr&&mode=="sum"&&
+                !footerPercent&&!triple&&tripleRootIndex==0&&!twoRoots&&twoRootArticleIndex==2&&!oppositeRootField&&
+                !fourWrites&&fourSequence is null,"only the reviewed positive A1117 pair");
+            NativeNeed(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
+                Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
+                Path.IsPathFullyQualified(path)&&!path.StartsWith("\\\\",StringComparison.Ordinal)&&Path.GetFileName(path)=="fixture.json"&&
+                (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0&&new FileInfo(path).Length is >0 and <=65536,
+                "fresh isolated local provisioner manifest required");
+            var selectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_PNR_NATIVE_ACCEPTANCE","GMC_INPUT_PNR_MANIFEST_SHA256"};
+            NativeNeed(Environment.GetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID") is null&&
+                !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k=>k.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&
+                    !selectors.Contains(k)&&!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k))),
+                "normal activation and exact A1117 selectors required");
+            manifestBytes=File.ReadAllBytes(path);
+            NativeNeed(manifestBytes.Length is >0 and <=65536,"manifest changed or exceeded its reviewed bound");
+            manifestHash=Convert.ToHexString(SHA256.HashData(manifestBytes));
+            NativeNeed(string.Equals(manifestHash,Environment.GetEnvironmentVariable("GMC_INPUT_PNR_MANIFEST_SHA256"),
+                StringComparison.OrdinalIgnoreCase),"exact independently approved manifest SHA256 required");
+        }
+        using var manifest = manifestBytes is null ? JsonDocument.Parse(File.ReadAllText(path)) : JsonDocument.Parse(manifestBytes);
         string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
         var nonce=Get("Nonce"); var epoch=Get("Epoch"); var instance=Get("Instance");
         if (Get("FixtureProfile")!=(clearExpense ? "strict-expense-clear-v1" : mode!="sum" ? $"strict-{mode}-root-v1" : "strict-pnr-quantity-v1") || Get("Status")!="PASS" ||
@@ -31,16 +65,444 @@ internal static class OwnedPnrQuantityChecks
             string.IsNullOrWhiteSpace(Get("ServerIdentity"))) throw new InvalidDataException("A fresh mixed-check LocalDB manifest is required.");
         var cs=new SqlConnectionStringBuilder { DataSource=@"(localdb)\"+instance, InitialCatalog=Get("Database"),
             IntegratedSecurity=true, Encrypt=false, Pooling=false, ConnectRetryCount=0, Enlist=false }.ConnectionString;
-        var output=Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,
+        var directory=Path.GetDirectoryName(Path.GetFullPath(path))!;
+        NativePnrFixture? fixture=null;
+        NativePnrFrame? initial=null;
+        if(nativeAcceptance)
+        {
+            NativeNeed(string.Equals(directory,Get("NativePnrEvidenceDirectory"),StringComparison.OrdinalIgnoreCase)&&
+                (File.GetAttributes(directory)&FileAttributes.ReparsePoint)==0,"manifest must stay at its provisioned native evidence location");
+            var marker=Path.Combine(directory,"a1117-native-"+nonce+".consumed.json");
+            NativeNeed(!File.Exists(marker),"consumed native fixture");
+            NativeNeed(Guid.TryParse(Get("DatabaseGuid"),out var guid)&&guid!=Guid.Empty,"fresh native GUID required");
+            fixture=ReadFreshPnrFixture(cs,nonce,Get("Database"),Get("ServerIdentity"),guid,eg);
+            initial=ReadNativePnrFrame(cs,nonce,fixture,null,[]);
+            VerifyNativePnrFrame(fixture,initial,initial,0d,2d);
+            // Take the one-shot identity before opening the WPF owner. An
+            // aborted or partially submitted attempt stays consumed forever.
+            using var attempt=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            JsonSerializer.Serialize(attempt,new{Case="A1117",Fixture=fixture,ManifestSha256=manifestHash,Nonce=nonce,
+                ProcessId=Environment.ProcessId,StartedUtc=DateTime.UtcNow});
+            attempt.Flush(true);
+        }
+        var output=Directory.CreateDirectory(Path.Combine(directory,
             "mixed-wpf-"+Guid.NewGuid().ToString("N"))).FullName;
         void Set(string key,string value) => Environment.SetEnvironmentVariable(key,value);
         Set("GMC_SMETA_SQL_CONNECTION",cs); Set("GMC_S01_TAB_NONCE",nonce); Set("GMC_S01_TAB_EPOCH",epoch);
         Set("GMC_S01_TAB_OUTPUT",output); Set("GMC_S01_TAB_ONLY","Totals"); Set("GMC_S01_TAB_DOCUMENT_INDEX","0");
         Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
-        Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
+        Set("GMC_SMETA_STARTUP_TRACE_DIR",output);
+        if(!nativeAcceptance) Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
         var old=EstimateUiSettings.CheckProfileDirectory;
-        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode,footerPercent,triple,tripleRootIndex,twoRoots,twoRootArticleIndex,oppositeRootField,fourWrites,fourSequence)); }
+        try
+        {
+            EstimateUiSettings.CheckProfileDirectory=output;
+            if(nativeAcceptance) return OwnedS01TabChecks.Run(page=>ExerciseNativePnrQuantity(page,cs,nonce,fixture!,initial!));
+            return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode,footerPercent,triple,tripleRootIndex,twoRoots,twoRootArticleIndex,oppositeRootField,fourWrites,fourSequence));
+        }
         finally { EstimateUiSettings.CheckProfileDirectory=old; }
+    }
+
+
+    // Exact A1117 only. The older matrix remains useful as a diagnostic of
+    // the injected pre-executor gate; never represent it as a native hold.
+    private sealed record NativePnrFixture(string Database,string Server,Guid DatabaseGuid,Guid Epoch,
+        long Document,long Object,long Position,long System);
+    private sealed record NativePnrTable(string[] Columns,object?[][] Rows);
+    private sealed record NativePnrAudit(long Id,string Entity,long? EntityId,long? Document);
+    private sealed record NativePnrFrame(Dictionary<string,NativePnrTable> Tables,long Journal,long Applied,
+        int Operations,int Sessions,long AuditMax,NativePnrAudit[] Audits);
+
+    private static void NativeNeed(bool condition,string why)
+    {
+        if (!condition) throw new InvalidOperationException("A1117 native acceptance: "+why+"; no replay");
+    }
+
+    private static void RequirePnrIdentity(SqlConnection conn,SqlTransaction tx,string database,string server,Guid guid)
+    {
+        using var q=new SqlCommand("""
+            SELECT DB_NAME(),CONVERT(nvarchar(128),@@SERVERNAME),database_guid
+            FROM sys.database_recovery_status WHERE database_id=DB_ID();
+            """,conn,tx) { CommandTimeout=5 };
+        using var r=q.ExecuteReader();
+        NativeNeed(r.Read()&&r.GetString(0)==database&&r.GetString(1)==server&&r.GetGuid(2)==guid&&
+            !r.Read()&&!r.NextResult(),"native database/server/GUID mismatch");
+    }
+
+    private static NativePnrFixture ReadFreshPnrFixture(string cs,string nonce,string database,string server,Guid guid,Guid epoch)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        RequirePnrIdentity(conn,tx,database,server,guid);
+        var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default);
+        var kinds=SqlWriteProtocolAdmission.Fixture32Kinds.Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind)
+            .Append(SqlSectionCreateCommand.FixtureKind);
+        NativeNeed(checkpoint.Cursor.ProtocolEpoch==epoch&&!checkpoint.Cursor.IsPartial&&!checkpoint.HistoryLost&&
+            checkpoint.EnabledKinds.SetEquals(kinds),"unexpected native epoch or capability set");
+        using(var guard=new SqlCommand("SELECT CASE WHEN ("+SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate+") THEN 1 ELSE 0 END",conn,tx))
+            NativeNeed(Equals(guard.ExecuteScalar(),1),"incomplete native guard coverage");
+        using var q=new SqlCommand("""
+            SELECT c.id,c.object_id,p.id,p.system_id
+            FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id
+            JOIN dbo.positions p ON p.system_id=s.id
+            WHERE c.number=N'R66 isolated draft 0' AND c.kind=N'kp' AND c.form=N'kp'
+            AND c.locked=0 AND c.company_id IS NULL AND c.stage_of IS NULL AND c.agreement_id IS NULL
+            AND c.base_contract_id IS NULL AND c.stage_rest=0 AND c.smr_mode=N'sum'
+            AND c.pnr_amount=0 AND c.transport_amount=0 AND c.smr_amount=0 AND c.vat_rate=0
+            AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
+            AND s.parent_id IS NULL AND s.name=N'R66 exact rows'
+            AND p.name=N'Row 1' AND p.[order]=1 AND p.parent_id IS NULL AND p.stage_src IS NULL
+            AND p.out_of_kp=0 AND p.qty=2 AND p.price=17.5 AND p.purchase_price IS NULL
+            AND p.catalog_item_id IS NULL AND DATALENGTH(p.formulas)=0
+            AND NOT EXISTS(SELECT 1 FROM dbo.positions z WHERE z.parent_id=p.id OR z.stage_src=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.procurement z WHERE z.position_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM dbo.act_lines z WHERE z.position_id=p.id)
+            AND (SELECT COUNT_BIG(*) FROM dbo.positions x JOIN dbo.systems y ON y.id=x.system_id WHERE y.contract_id=c.id)=2500
+            AND EXISTS(SELECT 1 FROM dbo.tags WHERE [key]=N'kp' AND rules=N'{"round_rows":true}')
+            AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_operations);
+            """,conn,tx) { CommandTimeout=10 };
+        using var r=q.ExecuteReader();
+        NativeNeed(r.Read(),"expected exact J0 standalone 2500-row PNR fixture");
+        var fixture=new NativePnrFixture(database,server,guid,epoch,r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),r.GetInt64(3));
+        NativeNeed(!r.Read()&&!r.NextResult(),"ambiguous native fixture target");
+        r.Close();tx.Commit();
+        return fixture;
+    }
+
+    private static NativePnrFrame ReadNativePnrFrame(string cs,string nonce,NativePnrFixture fixture,
+        long? auditFloor,IReadOnlyList<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> steps)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+        RequirePnrIdentity(conn,tx,fixture.Database,fixture.Server,fixture.DatabaseGuid);
+        var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,default);
+        NativeNeed(checkpoint.Cursor.ProtocolEpoch==fixture.Epoch&&!checkpoint.Cursor.IsPartial&&!checkpoint.HistoryLost,
+            "native feed checkpoint invalid");
+        // Independent, exact SQL scalar images of the entire synthetic document,
+        // its sibling and their stored collateral. Do not copy application values.
+        var tables=new Dictionary<string,NativePnrTable>(StringComparer.Ordinal);
+        foreach(var table in new[]{"objects","companies","agreements","contracts","systems","positions",
+            "catalog_items","procurement","acts","act_lines","smr_costs","tags"})
+        {
+            using var q=new SqlCommand("SELECT * FROM dbo.["+table+"] ORDER BY id;",conn,tx){CommandTimeout=15};
+            using var r=q.ExecuteReader();
+            var columns=Enumerable.Range(0,r.FieldCount).Select(r.GetName).ToArray();
+            var rows=new List<object?[]>();
+            while(r.Read()) rows.Add(Enumerable.Range(0,r.FieldCount).Select(i=>r.IsDBNull(i)?null:r.GetValue(i)).ToArray());
+            NativeNeed(!r.NextResult(),"ambiguous native frame");
+            tables.Add(table,new(columns,rows.ToArray()));
+        }
+        long journal,applied;int operations,sessions;
+        using(var q=new SqlCommand("""
+            SELECT COUNT_BIG(*),COUNT_BIG(CASE WHEN outcome=1 THEN 1 END),
+                COUNT(DISTINCT operation_id),COUNT(DISTINCT client_session_id) FROM dbo.gmc_write_operations;
+            """,conn,tx))
+        using(var r=q.ExecuteReader())
+        {
+            NativeNeed(r.Read(),"missing journal counts");
+            journal=r.GetInt64(0);applied=r.GetInt64(1);operations=r.GetInt32(2);sessions=r.GetInt32(3);
+            NativeNeed(!r.Read()&&!r.NextResult(),"ambiguous journal counts");
+        }
+        NativeNeed(journal==steps.Count&&applied==steps.Count&&operations==steps.Count&&sessions==(steps.Count==0?0:1),
+            "native journal has missing, extra, rejected or foreign entries");
+        foreach(var step in steps)
+        {
+            using var q=new SqlCommand("""
+                SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt) AS receipt_length,
+                    CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @max THEN receipt END AS receipt_payload,
+                    DATALENGTH(notification) AS notification_length,
+                    CASE WHEN DATALENGTH(notification) BETWEEN 1 AND @max THEN HASHBYTES('SHA2_256',notification) END AS notification_hash
+                FROM dbo.gmc_write_operations WHERE operation_id=@op;
+                """,conn,tx);
+            q.Parameters.Add("@max",SqlDbType.Int).Value=SqlWriteReceiptCodec.MaxPayloadBytes;
+            q.Parameters.Add("@op",SqlDbType.UniqueIdentifier).Value=step.Command.Intent.OperationId;
+            SqlWriteJournalResult stored;
+            using(var r=q.ExecuteReader(CommandBehavior.SequentialAccess))
+                stored=SqlWriteReceiptStore.ReadLookup(r,step.Command.Intent);
+            NativeNeed(stored.State==SqlWriteJournalState.Recorded&&stored.Receipt is {} exact&&
+                step.Result.Receipt is {} own&&exact.Changes.SequenceEqual(own.Changes),
+                "independently stored receipt differs from UI history");
+        }
+        long auditMax;
+        using(var q=new SqlCommand("SELECT COALESCE(MAX(id),CONVERT(bigint,0)) FROM dbo.change_log;",conn,tx))
+            auditMax=(long)q.ExecuteScalar()!;
+        var audits=new List<NativePnrAudit>();
+        if(auditFloor is long floor)
+        {
+            using var q=new SqlCommand("SELECT id,entity,entity_id,contract_id FROM dbo.change_log WHERE id>@floor ORDER BY id;",conn,tx);
+            q.Parameters.Add("@floor",SqlDbType.BigInt).Value=floor;
+            using var r=q.ExecuteReader();
+            while(r.Read()) audits.Add(new(r.GetInt64(0),r.GetString(1),r.IsDBNull(2)?null:r.GetInt64(2),r.IsDBNull(3)?null:r.GetInt64(3)));
+            NativeNeed(!r.NextResult(),"ambiguous audit frame");
+        }
+        tx.Commit();
+        return new(tables,journal,applied,operations,sessions,auditMax,audits.ToArray());
+    }
+
+    private static void VerifyNativePnrFrame(NativePnrFixture fixture,NativePnrFrame before,NativePnrFrame after,
+        double pnr,double quantity)
+    {
+        static bool Exact(object? a,object? b)=>a switch
+        {
+            double d => b is double e&&BitConverter.DoubleToInt64Bits(d)==BitConverter.DoubleToInt64Bits(e),
+            byte[] bytes => b is byte[] other&&bytes.AsSpan().SequenceEqual(other),
+            _=>object.Equals(a,b)
+        };
+        NativeNeed(before.Tables.Count==after.Tables.Count,"native table set changed");
+        int header=0,root=0;
+        foreach(var (table,prior) in before.Tables)
+        {
+            var next=after.Tables[table];
+            NativeNeed(prior.Columns.SequenceEqual(next.Columns)&&prior.Rows.Length==next.Rows.Length,"native shape changed: "+table);
+            int key=Array.IndexOf(prior.Columns,"id");
+            NativeNeed(key>=0,"native table identity missing");
+            for(int i=0;i<prior.Rows.Length;i++)
+            {
+                var id=Convert.ToInt64(prior.Rows[i][key],CultureInfo.InvariantCulture);
+                for(int c=0;c<prior.Columns.Length;c++)
+                {
+                    object? expected=prior.Rows[i][c];
+                    if(table=="contracts"&&id==fixture.Document&&prior.Columns[c]=="pnr_amount"){ expected=pnr;header++; }
+                    if(table=="positions"&&id==fixture.Position&&prior.Columns[c]=="qty"){ expected=quantity;root++; }
+                    if(!Exact(expected,next.Rows[i][c])) NativeNeed(false,"unexpected native delta: "+table+"."+prior.Columns[c]);
+                }
+            }
+        }
+        NativeNeed(header==1&&root==1,"native targets missing or ambiguous");
+    }
+
+    private static void VerifyNativePnrAudit(NativePnrFrame frame,long from,NativePnrFixture fixture,
+        params (string Entity,long Id)[] expected)
+    {
+        var actual=new List<(string Entity,long Id)>();
+        foreach(var audit in frame.Audits.Where(a=>a.Id>from))
+        {
+            NativeNeed(audit.Document==fixture.Document&&audit.EntityId.HasValue,"foreign native audit");
+            var target=(audit.Entity,audit.EntityId!.Value);
+            if(actual.Count==0||actual[^1]!=target)actual.Add(target);
+        }
+        NativeNeed(actual.SequenceEqual(expected),"actual audit order/owner mismatch");
+    }
+
+
+    private static void ExerciseNativePnrQuantity(EstimateView page,string cs,string nonce,NativePnrFixture fixture,
+        NativePnrFrame baseline)
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        object? Member(object? value,string name)=>value?.GetType().GetField(name,members)?.GetValue(value)
+            ??value?.GetType().GetProperty(name,members)?.GetValue(value);
+        object? State(string name)=>Member(page,name);
+        T Control<T>(string name) where T:FrameworkElement=>(T)page.FindName(name);
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(bool undo)=>
+            ((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)State(undo?"_scopedUndo":"_scopedRedo")!).ToArray();
+        bool Unsafe()=>State("_scopedUnresolved") is not null||State("_saveError") is not null||State("_serverConflict") is true;
+        bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.HasNestedCacheActivity;
+        void Wait(Func<bool> done,string reason)
+        {
+            Program.PumpUntil(()=>Unsafe()||done(),"A1117 "+reason);
+            NativeNeed(!Unsafe()&&done(),reason);
+        }
+        var grid=Control<DataGrid>("EstimateGrid");
+        var panel=(EstimateTotalsPanel)Control<Border>("TotalsPanel").Child;
+        var totals=panel.TotalsGrid;
+        Wait(()=>Idle(),"native startup/prewarm settled");
+        var original=State("_estimate") as EstimateDocument;
+        var read=State("_totalsPublishedRead") as SqlServerCostTotals.OwnedTotals;
+        NativeNeed(original is { Locked:false,RoundRows:true,SmrMode:"sum",MoneyFromStages:false }&&
+            original.ContractId==fixture.Document&&original.PositionsInOrder.Count==2500&&original.Totals.Total==87500m&&
+            original.Totals.Pnr==0m&&read?.Opening?.Nonce==nonce&&read.MixedFinancial is {HasExactClientBasis:true} basis&&
+            ReferenceEquals(basis.Cursor,read.Cursor)&&read.Cursor.ProtocolEpoch==fixture.Epoch&&
+            State("_scopedSession") is Guid own&&own!=Guid.Empty&&History(true).Length==0&&History(false).Length==0&&Idle(),
+            "mounted native owner/header basis differs");
+        var session=(Guid)State("_scopedSession")!;
+        var source=original!.PositionsInOrder.Single(r=>r.Id==fixture.Position);
+        NativeNeed(source.Qty==2m&&source.Price==17.5m&&source.SystemId==fixture.System&&
+            read!.MixedFinancial!.MatchesMixedRoot(source),"exact native independent root missing");
+        var pnrTarget=new SqlWriteTarget(SqlWriteEntity.Contract,fixture.Document,"pnr_amount");
+        var qtyTarget=new SqlWriteTarget(SqlWriteEntity.Position,fixture.Position,"qty");
+        EditableEstimateRow Root()=>grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==fixture.Position&&!r.IsSystem&&!r.IsVirtual);
+        EstimateView.TotalsRow Pnr()=>totals.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key=="pnr");
+        bool Shown(string text,decimal wanted)=>decimal.TryParse(text,NumberStyles.Number,CultureInfo.GetCultureInfo("ru-RU"),out var value)&&value==wanted;
+        bool Footer(decimal pnr,decimal expected)=>Shown(Control<TextBox>("PnrEdit").Text,pnr)&&Shown(Control<TextBlock>("TotalText").Text,expected);
+        bool Tile(decimal pnr,decimal expected)=>Pnr().SellDisplay==Money.Format(pnr)&&panel.TotalsTileSellValue.Text==Money.Format(expected);
+        bool RootAmount(decimal wanted)=>Root().DisplayAmountText==EstimateVisualPolicy.AmountText(wanted);
+        bool WarmInputReady()=>State("_acceptedCellTab") is {} tab&&Member(tab,"InputPrefix") is not null;
+        void SelectTab(string mode)
+        {
+            var radio=Control<RadioButton>(mode+"ModeTab");
+            NativeNeed(radio.IsVisible&&radio.IsEnabled,"actual tab unavailable: "+mode);
+            ((ISelectionItemProvider)new RadioButtonAutomationPeer(radio).GetPattern(PatternInterface.SelectionItem)!).Select();
+            page.UpdateLayout();
+            NativeNeed(radio.IsChecked==true,"actual tab selection refused: "+mode);
+        }
+        void Edit(DataGrid g,object row,string field,string text)
+        {
+            var column=g.Columns.Single(c=>c.SortMemberPath==field&&c.Visibility==Visibility.Visible);
+            var cell=ScopedEnterHarness.VisibleCell(g,row,column);
+            if(cell is null){g.ScrollIntoView(row,column);g.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(g,row,column);}
+            NativeNeed(cell is not null,"actual cell unavailable: "+field);
+            var sourceItems=g.ItemsSource;
+            bool Current()=>ReferenceEquals(g.ItemsSource,sourceItems)&&ReferenceEquals(g.CurrentCell.Item,row)&&
+                ReferenceEquals(g.CurrentCell.Column,column)&&ReferenceEquals(cell!.DataContext,row);
+            var clock=Stopwatch.StartNew();
+            GridEditingChecks.Click(cell!,1);
+            NativeNeed(Current()&&cell!.IsKeyboardFocusWithin&&!cell.IsEditing&&GridEditInteraction.EditingCellContent(g) is null,
+                "single click did not only select the actual cell");
+            var first=GridEditingChecks.TypeAtCell(cell!,text[..1]);
+            var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(g));
+            NativeNeed(first.Handled&&Current()&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==text[..1],
+                "actual first typed symbol not accepted: "+field);
+            double ready=clock.Elapsed.TotalMilliseconds;
+            if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,text[1..]));
+            NativeNeed(Current()&&ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(g)))&&
+                NumberText.Parse(editor!.Text)==decimal.Parse(text,CultureInfo.InvariantCulture),"actual typed value lost");
+            clock.Restart();ScopedEnterHarness.Enter(g);
+            Console.WriteLine(FormattableString.Invariant($"A1117_GESTURE field={field} click_to_editor_ms={ready:F2} enter_handler_ms={clock.Elapsed.TotalMilliseconds:F2}"));
+        }
+        SqlWritePreparedCommand[] Pending(int count)
+        {
+            var burst=State("_scopedCellBurst");
+            var entries=(Member(burst,"Accepted") as IEnumerable)?.Cast<object>().ToArray();
+            NativeNeed(entries?.Length==count&&entries.All(e=>Member(e,"Completion") is Task {IsCompleted:false})&&
+                State("_scopedQueue") is ContractCellSaveQueue&&History(true).Length==0,"stock FIFO pending prefix differs");
+            return entries!.Select(e=>(SqlWritePreparedCommand)Member(e,"Command")!).ToArray();
+        }
+        static void VerifyChange(SqlWriteReceipt receipt,SqlWriteTarget target,double old,double next)
+        {
+            var changed=receipt.Changes.Where(c=>!c.Before.Equals(c.After)).ToArray();
+            NativeNeed(changed.Length==1&&changed[0].Target==target&&changed[0].Before.MatchesNative(old)&&changed[0].After.MatchesNative(next),
+                "own receipt edited a different native value");
+        }
+        void PreAckNative()
+        {
+            using var c=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=c.BeginTransaction(IsolationLevel.Snapshot);
+            RequirePnrIdentity(c,tx,fixture.Database,fixture.Server,fixture.DatabaseGuid);
+            using var q=new SqlCommand("""
+                SELECT c.pnr_amount,p.qty, (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)
+                FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id JOIN dbo.positions p ON p.system_id=s.id
+                WHERE c.id=@doc AND c.object_id=@object AND p.id=@position;
+                """,c,tx){CommandTimeout=3};
+            q.Parameters.Add("@doc",SqlDbType.BigInt).Value=fixture.Document;
+            q.Parameters.Add("@object",SqlDbType.BigInt).Value=fixture.Object;
+            q.Parameters.Add("@position",SqlDbType.BigInt).Value=fixture.Position;
+            using var r=q.ExecuteReader();
+            NativeNeed(r.Read()&&r.GetDouble(0)==0d&&r.GetDouble(1)==2d&&r.GetInt64(2)==0&&!r.Read()&&!r.NextResult(),
+                "pre-ACK original values or J0 changed");
+            r.Close();tx.Commit();
+        }
+        Wait(()=>Idle()&&panel.TotalsTileSellValue.Text==Money.Format(87500m),"initial real Totals");
+        GridEditInteraction.Install();
+        Window.GetWindow(page)!.Activate();
+        NativeNeed(State("_scopedQueue") is null,"unexpected prior writer");
+        SqlWritePreparedCommand[] pending;
+        // A non-mutating SQL lock, not a substituted queue or an artificial
+        // acknowledgement. The real first write must wait in the SQL engine.
+        using(var holder=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=holder.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(holder,tx,nonce);
+                RequirePnrIdentity(holder,tx,fixture.Database,fixture.Server,fixture.DatabaseGuid);
+                using(var hold=new SqlCommand("""
+                    SELECT id FROM dbo.contracts WITH(UPDLOCK,HOLDLOCK,ROWLOCK)
+                    WHERE id=@doc AND object_id=@object AND locked=0 AND pnr_amount=0;
+                    """,holder,tx){CommandTimeout=3})
+                {
+                    hold.Parameters.Add("@doc",SqlDbType.BigInt).Value=fixture.Document;
+                    hold.Parameters.Add("@object",SqlDbType.BigInt).Value=fixture.Object;
+                    NativeNeed(Equals(hold.ExecuteScalar(),fixture.Document),"exact isolated native header hold refused");
+                }
+                int Waiter()
+                {
+                    using var q=new SqlCommand("""
+                        SELECT session_id FROM sys.dm_exec_requests WHERE database_id=DB_ID()
+                        AND blocking_session_id=@@SPID AND session_id<>@@SPID AND wait_type LIKE N'LCK[_]M[_]%';
+                        """,holder,tx){CommandTimeout=2};
+                    using var r=q.ExecuteReader();
+                    if(!r.Read())return 0;
+                    int id=Convert.ToInt32(r.GetValue(0),CultureInfo.InvariantCulture);
+                    NativeNeed(id>0&&!r.Read()&&!r.NextResult(),"ambiguous native blocked session");
+                    return id;
+                }
+                Edit(totals,Pnr(),"sell","13");
+                int waiter=0;var clock=Stopwatch.StartNew();
+                Program.PumpUntil(()=>Unsafe()||(waiter=Waiter())>0||clock.ElapsedMilliseconds>=4000,"actual isolated article SQL lock");
+                NativeNeed(!Unsafe()&&waiter>0,"first stock writer did not genuinely wait");
+                Wait(()=>Tile(13m,87513m),"pending article paint while SQL is held");
+                NativeNeed(Waiter()==waiter,"native first writer wait vanished");
+                var first=Pending(1).Single();
+                SelectTab("Estimate");
+                Wait(()=>Footer(13m,87513m)&&WarmInputReady(),"warm estimate from first pending article");
+                Edit(grid,Root(),"qty","4");
+                Wait(()=>Footer(13m,87548m)&&RootAmount(70m),"both independently painted before ACK");
+                pending=Pending(2);
+                NativeNeed(ReferenceEquals(pending[0],first)&&pending[0].Adapter is SqlTotalsArticleCommand&&
+                    pending[1].Adapter is SqlPurchasePriceKeyCommand&&pending.All(p=>p.Intent.ClientSessionId==session&&p.Intent.ProtocolEpoch==fixture.Epoch)&&
+                    pending[0].Intent.OperationId!=pending[1].Intent.OperationId&&Waiter()==waiter,
+                    "actual independent FIFO order or native wait lost");
+                PreAckNative();
+                SelectTab("Totals");
+                Wait(()=>Tile(13m,87548m),"return to true Totals while first writer is still held");
+                NativeNeed(ReferenceEquals(State("_totalsPublishedRead"),read)&&Pending(2).Zip(pending).All(p=>ReferenceEquals(p.First,p.Second))&&Waiter()==waiter,
+                    "warm return changed read/queue or released SQL prematurely");
+                SelectTab("Estimate");
+                Wait(()=>Footer(13m,87548m)&&RootAmount(70m),"return to accepted estimate before ACK");
+                PreAckNative();
+                NativeNeed(Waiter()==waiter&&Pending(2).Zip(pending).All(p=>ReferenceEquals(p.First,p.Second)),
+                    "native wait or stock FIFO prefix ceased before release");
+                Console.WriteLine("A1117_PREACK actual_sql_wait=true stock_fifo=true journal=0 two_pending=true totals_return=true");
+            }
+            finally{tx.Rollback();}
+        }
+        Wait(()=>Idle()&&History(true).Length==2&&History(false).Length==0,"durable two-operation settlement");
+        var forward=History(true);
+        NativeNeed(forward.Select(s=>s.Command.Intent.OperationId).SequenceEqual(pending.Select(p=>p.Intent.OperationId))&&
+            forward.All(s=>!s.Result.AlreadyRecorded&&SqlWriteReceipt.IsConfirmed(session,s.Command.Intent,s.Result)),
+            "settled history is not the two original own FIFO operations");
+        VerifyChange(forward[0].Result.Receipt!,pnrTarget,0d,13d);
+        VerifyChange(forward[1].Result.Receipt!,qtyTarget,2d,4d);
+        var verified=new List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>(forward);
+        var j2=ReadNativePnrFrame(cs,nonce,fixture,baseline.AuditMax,verified);
+        VerifyNativePnrFrame(fixture,baseline,j2,13d,4d);
+        VerifyNativePnrAudit(j2,baseline.AuditMax,fixture,("contract",fixture.Document),("position",fixture.Position));
+        NativeNeed(State("_mixedArticleTerminal") is {} terminal&&Member(terminal,"Read") is SqlServerCostTotals.OwnedTotals,
+            "missing real sparse mixed terminal");
+        var fresh=(SqlServerCostTotals.OwnedTotals)Member(State("_mixedArticleTerminal"),"Read")!;
+        SelectTab("Totals");
+        Wait(()=>Tile(13m,87548m),"own terminal totals return");
+        NativeNeed(ReferenceEquals(State("_totalsPublishedRead"),fresh)&&ReferenceEquals(State("_scopedTotalsGridOriginal"),fresh.Original)&&
+            ReferenceEquals(State("_estimate"),fresh.Parent)&&fresh.Document?.Total==87548m,
+            "terminal read was replaced instead of reusing its exact native postimage");
+        SelectTab("Estimate");
+        Wait(()=>Idle()&&Footer(13m,87548m)&&RootAmount(70m),"settled estimate before own inverse");
+        long audit=j2.AuditMax;
+        for(int i=1;i>=0;i--)
+        {
+            var button=Control<Button>("UndoButton");
+            NativeNeed(button.IsEnabled&&button.IsVisible&&!GridEditInteraction.HasPendingEdit(grid),"actual own Undo unavailable");
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Wait(()=>Idle()&&History(true).Length==i&&History(false).Length==2-i,"own actual Undo "+(2-i));
+            var inverse=History(false)[^1];
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,inverse.Command.Intent,inverse.Result);
+            var originalReceipt=forward[i].Result.Receipt!;
+            NativeNeed(!inverse.Result.AlreadyRecorded&&verified.All(s=>s.Command.Intent.OperationId!=receipt.OperationId)&&
+                receipt.Changes.Count==originalReceipt.Changes.Count&&originalReceipt.Changes.All(old=>receipt.Changes.Any(delta=>
+                    delta.Target==old.Target&&delta.Before.Equals(old.After)&&delta.After.Equals(old.Before))),
+                "actual own inverse does not exactly reverse the forward receipt");
+            verified.Add(inverse);
+            var frame=ReadNativePnrFrame(cs,nonce,fixture,baseline.AuditMax,verified);
+            VerifyNativePnrFrame(fixture,baseline,frame,i==1?13d:0d,2d);
+            VerifyNativePnrAudit(frame,audit,fixture,i==1?("position",fixture.Position):("contract",fixture.Document));
+            NativeNeed(Footer(i==1?13m:0m,i==1?87513m:87500m)&&RootAmount(35m),
+                "actual inverse visible figures differ");
+            audit=frame.AuditMax;
+        }
+        Console.WriteLine("A1117_NATIVE_PASS actual_wpf=true actual_sql_hold=true two_own_receipts=true sparse_terminal_reused=true journal=0->2->4 exact_native_restored=true peer_unknown_not_run=true");
     }
 
     private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,string mode,bool footerPercent,bool triple,int tripleRootIndex,bool twoRoots,int twoRootArticleIndex,bool oppositeRootField,bool fourWrites,string? fourSequence)

@@ -147,17 +147,26 @@ internal static class SqlConcurrencyBaselineChecks
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 Guid? databaseGuid=null;
-                if(sectionRows.HasValue || filteredGroup || ksOpening is not null || mixedLinked)
+                if(sectionRows.HasValue || filteredGroup || ksOpening is not null || mixedLinked || (mixed && profile=="PNR_QTY"))
                 {
                     using var guid=new SqlCommand("SELECT database_guid FROM sys.database_recovery_status WHERE database_id=DB_ID()",seed);
-                    databaseGuid=guid.ExecuteScalar() is Guid id&&id!=Guid.Empty?id:throw new InvalidOperationException("Missing filtered fixture database GUID.");
+                    databaseGuid=guid.ExecuteScalar() is Guid id&&id!=Guid.Empty?id:throw new InvalidOperationException("Missing strict fixture database GUID.");
                 }
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
                     Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
                     DatabaseGuid=databaseGuid, KsOpening=ksOpening, MixedQuantity=mixedQuantity,
                     FixtureProfile = sectionRows.HasValue ? profile : addressedPurchase ? SqlMixedLinkedQuantityFixture.AddressedPurchaseProfile : mixedLinked ? SqlMixedLinkedQuantityFixture.Profile : profile=="KS_LINKED_FIXED_CHILD_OPENING_2500" && ksOpening?.FixedChild is not null ? SqlKsOpeningFixture.LinkedFixedChildProfile : profile=="KS_LINKED_SYSTEMS_OPENING_2500" && ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedSystemsProfile : ksOpening?.Overview is not null ? SqlKsOpeningFixture.LinkedProfile : ksOpening is not null ? SqlKsOpeningFixture.Profile : filteredGroup ? SqlFilteredSummaryGroupFixture.Profile : expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
-                File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
-                    new JsonSerializerOptions { WriteIndented = true }));
+                var options=new JsonSerializerOptions { WriteIndented = true };
+                var json=JsonSerializer.Serialize(manifest,options);
+                if (mixed && profile=="PNR_QTY")
+                {
+                    // A1117's one-shot marker must stay beside the exact
+                    // fresh provisioner's manifest, not a copied manifest.
+                    var nativeManifest=System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+                    nativeManifest["NativePnrEvidenceDirectory"]=output;
+                    json=nativeManifest.ToJsonString(options);
+                }
+                File.WriteAllText(Path.Combine(output, "fixture.json"),json);
                 if (financialGraphOnly)
                 {
                     phase = "r11_financial_graph";
