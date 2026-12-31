@@ -241,7 +241,7 @@ class LocalMcp(unittest.TestCase):
             self.assertEqual(store.exact_symbols_in_file(APP_SOURCE,symbol=PREFIX+"A.Test"),[])
 
     def test_wide_scope_schema_explicit_optional_marker_and_bounds(self):
-        from server import tool_spec,CLAIM_MAX_LARGE_WRITE_PATHS,CLAIM_MAX_LARGE_WRITE_SYMBOLS
+        from server import tool_spec,CLAIM_MAX_LARGE_WRITE_PATHS,CLAIM_MAX_LARGE_WRITE_SYMBOLS,CLAIM_MAX_READ_PATHS,CLAIM_MAX_LARGE_READ_PATHS
         for name in ("claims_acquire","claims_plan"):
             props=tool_spec(name)["inputSchema"]["properties"]
             candidate=props["candidate"] if name=="claims_acquire" else props["candidates"]["items"]
@@ -249,12 +249,20 @@ class LocalMcp(unittest.TestCase):
             self.assertEqual(candidate["properties"]["writeSymbols"]["maxItems"],32)
             self.assertNotIn("largeWriteScopeConfirmed",candidate["required"])
             self.assertEqual(candidate["properties"]["largeWriteScopeConfirmed"]["type"],"boolean")
+            self.assertEqual(candidate["properties"]["readPaths"]["maxItems"],96)
+            self.assertNotIn("largeReadScopeConfirmed",candidate["required"])
+            self.assertEqual(candidate["properties"]["largeReadScopeConfirmed"]["type"],"boolean")
         draft=tool_spec("scope_draft")["inputSchema"]
         self.assertEqual(draft["properties"]["writeSelectors"]["maxItems"],32)
         self.assertEqual(draft["properties"]["writePaths"]["maxItems"],32)
         self.assertNotIn("largeWriteScopeRequested",draft["required"])
         self.assertNotIn("largeWriteScopeConfirmed",draft["properties"])
+        self.assertEqual(draft["properties"]["readPaths"]["maxItems"],96)
+        self.assertFalse(draft["properties"]["largeReadScopeRequested"]["default"])
+        self.assertNotIn("largeReadScopeRequested",draft["required"])
+        self.assertNotIn("largeReadScopeConfirmed",draft["properties"])
         self.assertEqual((CLAIM_MAX_LARGE_WRITE_PATHS,CLAIM_MAX_LARGE_WRITE_SYMBOLS),(32,32))
+        self.assertEqual((CLAIM_MAX_READ_PATHS,CLAIM_MAX_LARGE_READ_PATHS),(50,96))
 
     def test_scope_draft_is_read_only_standalone_and_requires_verified_index(self):
         store=IndexStore(self.repo,self.index)

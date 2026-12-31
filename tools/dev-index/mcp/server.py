@@ -53,8 +53,10 @@ TASK_LIMIT = {"type": "integer", "minimum": 1, "maximum": 30, "default": 20}
 MAX_BATCH_ITEMS = 6
 MAX_BATCH_ITEM_BYTES = 8192
 MAX_BATCH_BYTES = 65536
-# Keep in lockstep with dispatch.plan.MAX_READ_PATHS (regression-tested).
+# Keep in lockstep with dispatch.plan (regression-tested). Schema ceiling
+# admits explicit wide review; scope() still enforces the ordinary cap.
 CLAIM_MAX_READ_PATHS = 50
+CLAIM_MAX_LARGE_READ_PATHS = 96
 CLAIM_MAX_LARGE_WRITE_PATHS = 32
 CLAIM_MAX_LARGE_WRITE_SYMBOLS = 32
 GIT_ONLY_TOOLS = {"audit_docs", "scenario_refs", "todo_queue", "todo_card", "todo_inventory"}
@@ -72,7 +74,7 @@ def tool_spec(name):
                "domain":{"type":"string","enum":["functional","legacy","optimization","forge","acceptance"],"maxLength":12},
                "priority":{"type":"string","enum":["P0","P1","P2","P3"],"maxLength":2},
                "owner":{"type":"string","minLength":1,"maxLength":96,"description":"Explicit coordinator label only; no authentication or ownership inference."}}
-        for field,low,high,length in (("writePaths",1,CLAIM_MAX_LARGE_WRITE_PATHS,220),("readPaths",0,CLAIM_MAX_READ_PATHS,220),
+        for field,low,high,length in (("writePaths",1,CLAIM_MAX_LARGE_WRITE_PATHS,220),("readPaths",0,CLAIM_MAX_LARGE_READ_PATHS,220),
                 ("writeMechanisms",0,12,96),("readMechanisms",0,12,96),("dependencies",0,12,80)):
             props[field]={"type":"array","minItems":low,"maxItems":high,"items":{"type":"string","minLength":1,"maxLength":length}}
         selector={"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":220},
@@ -82,6 +84,7 @@ def tool_spec(name):
             props[field]={"type":"array","minItems":0,"maxItems":CLAIM_MAX_LARGE_WRITE_SYMBOLS if field=="writeSelectors" else 6,"items":selector}
         req=list(props)
         props["largeWriteScopeRequested"]={"type":"boolean","default":False,"description":"Explicitly request draft only for 13–32 exact write files. Returned largeWriteScopeConfirmed stays false until independently reviewed; default cap12."}
+        props["largeReadScopeRequested"]={"type":"boolean","default":False,"description":"Only with largeWriteScopeRequested: allow a complete distinct read scope over 50 up to 96. Draft largeReadScopeConfirmed remains false; no impact truncation or authorization."}
     elif name in claims_client.TOOLS:
         props, req = {"repo_sha":{"type":"string","minLength":40,"maxLength":64,
                       "description":"Exact pinned local HEAD SHA; must match enrolled client and LAN registry."}}, ["repo_sha"]
@@ -95,13 +98,14 @@ def tool_spec(name):
                          "scopeConfirmed":{"type":"boolean"},"priority":{"type":"string","enum":["P0","P1","P2","P3"],"maxLength":2},
                          "authorization":{"type":"string","enum":["confirmed","required"],"maxLength":9},
                          "continuationConfirmed":{"type":"boolean"}}
-            for field, low, high, length in (("writePaths",1,CLAIM_MAX_LARGE_WRITE_PATHS,4096),("readPaths",0,CLAIM_MAX_READ_PATHS,4096),
+            for field, low, high, length in (("writePaths",1,CLAIM_MAX_LARGE_WRITE_PATHS,4096),("readPaths",0,CLAIM_MAX_LARGE_READ_PATHS,4096),
                     ("writeMechanisms",0,12,96),("readMechanisms",0,12,96),
                     ("writeSymbols",0,CLAIM_MAX_LARGE_WRITE_SYMBOLS,800),("readSymbols",0,6,800),("dependencies",0,12,96)):
                 candidate[field]={"type":"array","minItems":low,"maxItems":high,
                                   "items":{"type":"string","minLength":1,"maxLength":length}}
             required=list(candidate)
             candidate["largeWriteScopeConfirmed"]={"type":"boolean","description":"Explicitly reviewed complete 13–32 exact write paths and anchors; absent for ordinary ≤12, never inferred from task or draft."}
+            candidate["largeReadScopeConfirmed"]={"type":"boolean","description":"Independently reviewed complete 51-96 exact read paths, only with confirmed 13-32 write paths. Absent for ordinary reads; never inferred from draft."}
             candidate_schema={"type":"object","properties":candidate,"required":required,"additionalProperties":False}
             if name == "claims_plan":
                 props["candidates"]={"type":"array","minItems":1,"maxItems":claims_client.MAX_PLAN_CANDIDATES,"items":candidate_schema}

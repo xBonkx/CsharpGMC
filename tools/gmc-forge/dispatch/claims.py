@@ -44,9 +44,10 @@ SNAPSHOT_FIELDS={"status","repository","repoSha","owner","snapshotDigest","total
 
 
 def valid_candidate_fields(row):
-    # Existing ordinary clients/claims retain their exact field shape. Wide
-    # confirmation is the only optional new field; scope() validates its value.
-    return isinstance(row,dict) and set(row) in (FIELDS,FIELDS|{plan.LARGE_SCOPE_FIELD})
+    # Existing ordinary clients/claims retain their exact field shape. Only
+    # the explicit wide-scope confirmation fields are optional; scope() validates them.
+    return (isinstance(row,dict) and FIELDS<=set(row)
+            and set(row)-FIELDS<={plan.LARGE_SCOPE_FIELD,plan.LARGE_READ_SCOPE_FIELD})
 
 
 def hold(reason,**extra):

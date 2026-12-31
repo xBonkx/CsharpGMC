@@ -101,6 +101,37 @@ class Fixtures(unittest.TestCase):
             with self.assertRaises(p.Refusal):p.scope(self.root,dict(wide,**changed))
         with self.assertRaises(p.Refusal):p.scope(self.root,dict(base,writeSymbols=wide["writeSymbols"]))
 
+    def test_explicit_wide_read_cap_roundtrip_tail_conflict_and_ordinary_shape(self):
+        writes=[f"src/W{i:02}.cs" for i in range(21)]
+        reads=[f"src/R{i:02}.cs" for i in range(97)]
+        base=candidate(1,writePaths=writes,largeWriteScopeConfirmed=True,readPaths=reads[:75])
+        for flags in ({},{"largeReadScopeConfirmed":False},{"largeReadScopeConfirmed":1}):
+            with self.assertRaisesRegex(p.Refusal,"LARGE_READ_SCOPE_CONFIRMATION_REQUIRED"):
+                p.scope(self.root,dict(base,**flags))
+        wide=dict(base,largeReadScopeConfirmed=True)
+        for changes,reason in (
+            (dict(readPaths=reads[:50]),"LARGE_READ_SCOPE_FLAG_ONLY_FOR_WIDE"),
+            (dict(readPaths=reads),"LARGE_READ_SCOPE_BOUND"),
+            (dict(readPaths=reads[:74]+[reads[0].upper()]),"DUPLICATE_SCOPE_ENTRY"),
+        ):
+            with self.subTest(reason=reason),self.assertRaisesRegex(p.Refusal,reason):
+                p.scope(self.root,dict(wide,**changes))
+        with self.assertRaisesRegex(p.Refusal,"LARGE_READ_SCOPE_REQUIRES_LARGE_WRITE_SCOPE"):
+            p.scope(self.root,candidate(1,readPaths=reads[:75],largeReadScopeConfirmed=True))
+        ordinary=p.scope(self.root,candidate(1,readPaths=reads[:50]))
+        self.assertNotIn(p.LARGE_READ_SCOPE_FIELD,ordinary);self.assertNotIn(p.LARGE_SCOPE_FIELD,ordinary)
+        self.assertNotIn(p.LARGE_READ_SCOPE_FIELD,p.scope(self.root,dict(base,readPaths=reads[:50])))
+        self.assertEqual(p.scope(self.root,dict(wide,readPaths=reads[:96]))["readPaths"],reads[:96])
+        self.assertEqual(p.scope(self.root,wide,claim=True)["readPaths"],reads[:75])
+        self.assertTrue(p.scope(self.root,wide,claim=True)[p.LARGE_READ_SCOPE_FIELD])
+        late=candidate(2,writePaths=[reads[74].upper()])
+        proposed,held=self.choose([wide,late])
+        self.assertEqual(proposed[0]["readPaths"],reads[:75]);self.assertTrue(proposed[0][p.LARGE_READ_SCOPE_FIELD])
+        self.assertEqual(held[0]["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(held[0]["conflictEvidence"]["otherKey"],reads[74])
+        self.assertEqual(p.conflict(wide,late),p.conflict(late,wide))
+        self.assertIsNone(p.conflict(wide,candidate(2,readPaths=[reads[74]])))
+
     def test_large_scope_exact_21_files_every_existing_csharp_anchor_and_direct_reads(self):
         sources=[f"src/F{i:02}.cs" for i in range(13)];prospective="src/New.cs"
         tests=[f"tests/T{i:02}.cs" for i in range(6)]+["tests/GmcSmeta.App.Checks/Program.cs"]
@@ -436,11 +467,13 @@ class HighFanout(unittest.TestCase):
         self.assertTrue(all(r["reason"]=="OUTPUT_BUDGET" for r in result["held"]))
 
     def test_read_cap_schema_and_late_overlap(self):
-        from server import tool_spec
+        from server import tool_spec,CLAIM_MAX_READ_PATHS,CLAIM_MAX_LARGE_READ_PATHS
         from index_store import MAX_LIMIT
         self.assertEqual(p.MAX_DIRECT_IMPACT_FILES,MAX_LIMIT)
+        self.assertEqual(CLAIM_MAX_READ_PATHS,p.MAX_READ_PATHS)
+        self.assertEqual(CLAIM_MAX_LARGE_READ_PATHS,p.MAX_LARGE_READ_PATHS)
         field=tool_spec("claims_acquire")["inputSchema"]["properties"]["candidate"]["properties"]["readPaths"]
-        self.assertEqual(field["maxItems"],p.MAX_READ_PATHS)
+        self.assertEqual(field["maxItems"],p.MAX_LARGE_READ_PATHS)
         self.assertEqual(p.MAX_READ_PATHS,p.MAX_DIRECT_IMPACT_FILES)
         full=[f"src/GmcSmeta.App/Bound{i:02}.cs" for i in range(p.MAX_READ_PATHS)]
         scoped=p.scope(self.root,dict(self.row,readPaths=full));self.assertEqual(len(scoped["readPaths"]),50)

@@ -125,6 +125,70 @@ class ClaimsTests(unittest.TestCase):
         normal=self.request("bob","acquire",candidate=b);self.assertEqual(normal["status"],"ACQUIRED")
         self.assertNotIn("largeWriteScopeConfirmed",self.request("alice","list")["claims"][0])
 
+    def test_wide_read_r75_http_store_digest_tail_race_and_canonical_coverage(self):
+        # Actual HTTP/SQLite transaction, synthetic exact semantic graph.
+        sources=[f"src/WideR{i:02}.cs" for i in range(13)]
+        writes=sources+[f"tests/T{i:02}.cs" for i in range(8)]
+        declared=[f"src/OriginalR{i:02}.cs" for i in range(38)]
+        added=[f"src/DirectR{i:02}.cs" for i in range(37)]
+        reads=declared+added;direct=writes[:9]+declared[:4]+added
+        for path in writes:
+            f=self.repo/path;f.parent.mkdir(parents=True,exist_ok=True);f.touch()
+        ids=[f"X:M:WideRead.F{i}" for i in range(13)];lookup=dict(zip(ids,sources))
+        impacts={sid:(direct[:33],direct[28:39],direct[42:],direct[37:44])[i%4] for i,sid in enumerate(ids)}
+        a=self.candidate("BUG-1","alice","src/A.cs",writePaths=writes,writeSymbols=ids,
+                         readPaths=reads,largeWriteScopeConfirmed=True,largeReadScopeConfirmed=True)
+        b=self.candidate("BUG-2","bob",reads[-1].upper())
+        evidence=[]
+        class Store:
+            repo=self.repo
+            def query(_,name,args):
+                sid=args["symbol"]
+                if name=="definition":return {"rows":[{"id":sid,"file":lookup[sid]}],"truncated":False}
+                files=impacts[sid]
+                return {"rows":[{"file":path} for path in files],"total":len(files),
+                        "indexed":True,"scope":"direct","truncated":False}
+        def gate(root,index,sha,candidate):
+            if candidate["id"]!="BUG-1":return True
+            result=c.plan.semantic_scope(Store(),candidate);evidence.append(result);return result["ok"]
+        self.registry.verify=gate
+        absent=dict(a);absent.pop("largeReadScopeConfirmed")
+        for bad,reason in (
+            (absent,"LARGE_READ_SCOPE_CONFIRMATION_REQUIRED"),
+            (dict(a,largeReadScopeConfirmed=False),"LARGE_READ_SCOPE_CONFIRMATION_REQUIRED"),
+            (dict(a,largeReadScopeConfirmed=1),"LARGE_READ_SCOPE_CONFIRMATION_REQUIRED"),
+            (dict(a,readPaths=reads[:50]),"LARGE_READ_SCOPE_FLAG_ONLY_FOR_WIDE"),
+            (dict(a,readPaths=reads+[f"src/ExtraR{i}.cs" for i in range(22)]),"LARGE_READ_SCOPE_BOUND"),
+            (dict(a,readPaths=reads[:-1]+[reads[0].upper()]),"DUPLICATE_SCOPE_ENTRY"),
+        ):
+            self.assertEqual(self.request("alice","acquire",candidate=bad)["reason"],reason)
+        self.assertEqual(evidence,[])
+        omitted=self.request("alice","acquire",candidate=dict(a,readPaths=reads[:-1]))
+        self.assertEqual(omitted["reason"],"CANONICAL_TASK_OR_SEMANTIC_SCOPE_NOT_VERIFIED")
+        self.assertEqual(evidence[-1]["reason"],"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE")
+        self.assertEqual(self.request("alice","list")["claims"],[])
+        receipt=self.request("alice","acquire",candidate=a);self.assertEqual(receipt["status"],"ACQUIRED")
+        self.assertEqual(evidence[-1]["knownDirectConsumerFiles"],50)
+        self.assertEqual(evidence[-1]["readPathCount"],75)
+        header,rows=c.complete_snapshot(self.repo,self.sha,"alice",self.snapshot_fetch)
+        self.assertEqual(header["totalClaims"],1)
+        self.assertEqual(rows[0]["readPaths"],reads);self.assertTrue(rows[0]["largeReadScopeConfirmed"])
+        self.assertEqual(rows,self.request("bob","list")["claims"])
+        bad=dict(rows[0]);bad.pop("largeReadScopeConfirmed")
+        with self.assertRaises(c.plan.Refusal):c.verify_snapshot_claim(self.repo,self.sha,bad)
+        def drop_tail(request,timeout):
+            value=self.snapshot_fetch(request,timeout)
+            if request["action"]=="snapshot-page":value["claims"][0]["readPaths"]=reads[:-1]
+            return value
+        with self.assertRaisesRegex(c.plan.Refusal,"CLAIMS_SNAPSHOT_DIGEST_OR_COUNT_MISMATCH"):
+            c.complete_snapshot(self.repo,self.sha,"alice",drop_tail)
+        self.assertEqual(self.request("bob","acquire",candidate=b)["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(self.release(receipt)["status"],"RELEASED")
+        race=self.race(a,b)
+        self.assertEqual(sorted(r["status"] for r in race),["ACQUIRED","HOLD"])
+        self.assertEqual(next(r for r in race if r["status"]=="HOLD")["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(self.release(next(r for r in race if r["status"]=="ACQUIRED"))["status"],"RELEASED")
+
     def test_high_fanout_canonical_omission_bounds_and_late_overlap(self):
         files=[f"src/Fanout{i:02}.cs" for i in range(39)]
         sid="Demo:M:Ledger.RecordFailure"

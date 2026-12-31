@@ -32,9 +32,13 @@ MAX_LARGE_WRITE_PATHS=32
 MAX_WRITE_SYMBOLS=6
 MAX_LARGE_WRITE_SYMBOLS=32
 LARGE_SCOPE_FIELD="largeWriteScopeConfirmed"
-# Fixed complete-read bound, aligned with the existing graph impact limit.
-# Increasing it requires explicit protocol/semantic proof, not a larger cap alone.
+# Ordinary read and *per-symbol* complete direct-impact bounds stay 50.
+# Only an explicitly reviewed wide write task may reserve a wider distinct
+# union (e.g. actual PERF-068.01 required 75 reads). No individual impact query
+# is widened or truncated to obtain the aggregate scope.
 MAX_READ_PATHS=50
+MAX_LARGE_READ_PATHS=96
+LARGE_READ_SCOPE_FIELD="largeReadScopeConfirmed"
 MAX_DIRECT_IMPACT_FILES=50
 ALLOWED_TOP={"src","tests","tools","docs",".github"}
 ALLOWED_ROOT={"AGENTS.md","CURRENT_TASK.md","GmcSmeta.slnx","Directory.Build.props","Directory.Build.targets",
@@ -140,14 +144,24 @@ def scope(root,row,claim=False):
     wide=len(write_paths)>MAX_WRITE_PATHS
     if wide and row.get(LARGE_SCOPE_FIELD) is not True: fail("LARGE_WRITE_SCOPE_CONFIRMATION_REQUIRED")
     if not wide and LARGE_SCOPE_FIELD in row: fail("LARGE_WRITE_SCOPE_FLAG_ONLY_FOR_WIDE")
+    read_paths=row.get("readPaths")
+    if not isinstance(read_paths,list): fail("MISSING_OR_UNBOUNDED_SCOPE")
+    wide_read=len(read_paths)>MAX_READ_PATHS
+    if not wide_read and LARGE_READ_SCOPE_FIELD in row: fail("LARGE_READ_SCOPE_FLAG_ONLY_FOR_WIDE")
+    if wide_read:
+        if not wide:
+            fail("LARGE_READ_SCOPE_REQUIRES_LARGE_WRITE_SCOPE" if LARGE_READ_SCOPE_FIELD in row else "MISSING_OR_UNBOUNDED_SCOPE")
+        if row.get(LARGE_READ_SCOPE_FIELD) is not True: fail("LARGE_READ_SCOPE_CONFIRMATION_REQUIRED")
+        if len(read_paths)>MAX_LARGE_READ_PATHS: fail("LARGE_READ_SCOPE_BOUND")
     result={"id":id,"domain":domain,"owner":owner,
             "writePaths":bounded_list(write_paths,MAX_LARGE_WRITE_PATHS if wide else MAX_WRITE_PATHS,lambda v:exact_path(root,v),False),
-            "readPaths":bounded_list(row.get("readPaths"),MAX_READ_PATHS,lambda v:exact_path(root,v)),
+            "readPaths":bounded_list(read_paths,MAX_LARGE_READ_PATHS if wide_read else MAX_READ_PATHS,lambda v:exact_path(root,v)),
             "writeMechanisms":bounded_list(row.get("writeMechanisms"),12,mechanism),
             "readMechanisms":bounded_list(row.get("readMechanisms"),12,mechanism),
             "writeSymbols":bounded_list(row.get("writeSymbols"),MAX_LARGE_WRITE_SYMBOLS if wide else MAX_WRITE_SYMBOLS,symbol_id),
             "readSymbols":bounded_list(row.get("readSymbols"),6,symbol_id)}
     if wide: result[LARGE_SCOPE_FIELD]=True
+    if wide_read: result[LARGE_READ_SCOPE_FIELD]=True
     if claim:
         # A claim may cover a non-indexed file; explicit paths and shared keys
         # are still protected. Never auto-release a claim on elapsed time.
@@ -341,6 +355,8 @@ def semantic_scope(store,candidate):
                 else: anchored.append(path)
         if missing: return {"ok":False,"reason":"LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE","missingWritePaths":missing}
         evidence.update(largeWriteScope=True,anchoredExistingWriteFiles=anchored,prospectiveWritePaths=prospective)
+    if candidate.get(LARGE_READ_SCOPE_FIELD) is True:
+        evidence.update(largeReadScope=True,readPathCount=len(candidate["readPaths"]))
     return evidence
 
 
@@ -485,7 +501,7 @@ def select_batch(snapshot,evidence):
             continue
         selected.append(row)
         proposed.append({"id":id,"state":"proposed","priority":row["priority"],"domain":row["domain"],
-                         **({LARGE_SCOPE_FIELD:True} if row.get(LARGE_SCOPE_FIELD) is True else {}),
+                         **({field:True for field in (LARGE_SCOPE_FIELD,LARGE_READ_SCOPE_FIELD) if row.get(field) is True}),
                          "writePaths":row["writePaths"],"readPaths":row["readPaths"],
                          "writeMechanisms":row["writeMechanisms"],"readMechanisms":row["readMechanisms"],
                          "requiresLiveCoordinatorConfirmation":True,"evidence":evidence[id]})

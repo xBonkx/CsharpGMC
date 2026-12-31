@@ -42,8 +42,19 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
         row.update(scopeConfirmed=True,authorization="required",continuationConfirmed=False,writeSymbols=[],readSymbols=[])
         requested=args.get("largeWriteScopeRequested",False)
         if type(requested) is not bool: return hold("LARGE_WRITE_SCOPE_REQUEST_INVALID")
+        read_requested=args.get("largeReadScopeRequested",False)
+        if type(read_requested) is not bool: return hold("LARGE_READ_SCOPE_REQUEST_INVALID")
+        if read_requested and not requested: return hold("LARGE_READ_SCOPE_REQUIRES_LARGE_WRITE_SCOPE")
         if requested: row[plan.LARGE_SCOPE_FIELD]=True
+        initial_reads=row["readPaths"]
+        if isinstance(initial_reads,list) and len(initial_reads)>plan.MAX_READ_PATHS:
+            if not read_requested:
+                return hold("LARGE_READ_SCOPE_REQUEST_REQUIRED",declaredReadPathCount=len(initial_reads),readPathBound=plan.MAX_READ_PATHS)
+            if len(initial_reads)>plan.MAX_LARGE_READ_PATHS:
+                return hold("LARGE_READ_SCOPE_BOUND",declaredReadPathCount=len(initial_reads),readPathBound=plan.MAX_LARGE_READ_PATHS)
+            row[plan.LARGE_READ_SCOPE_FIELD]=True  # shape validation only
         row=plan.scope(root,row)
+        row.pop(plan.LARGE_READ_SCOPE_FIELD,None)  # discard temporary shape marker before proof
         wide=row.get(plan.LARGE_SCOPE_FIELD) is True
         if any(not (root/path).is_file() for path in row["readPaths"]): return hold("DECLARED_READ_FILE_NOT_FOUND")
         if row["dependencies"]: return hold("DECLARED_DEPENDENCY_REQUIRES_VERIFIED_CLEARANCE")
@@ -66,20 +77,32 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
                     symbols.append(sid)
                 row[field]=plan.bounded_list(symbols,limit,plan.symbol_id)
             if not row["writeSymbols"] and not row["readSymbols"]: return hold("NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE")
-            added={}
+            added={}; direct=set()
+            declared_reads=len(row["readPaths"])
             for sid in row["writeSymbols"]:
                 check(); impact=plan.direct_impact(store,sid)
                 if impact is None: return hold("DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE")
                 for path in impact:
                     path=plan.exact_path(root,path)
                     if not (root/path).is_file(): return hold("DIRECT_READ_FILE_NOT_FOUND")
-                    if path.casefold() not in allowed: added.setdefault(path.casefold(),path)
-            if len(row["readPaths"])+len(added)>plan.MAX_READ_PATHS: return hold("DIRECT_IMPACT_SCOPE_BOUND")
-            row["readPaths"]=row["readPaths"]+sorted(added.values(),key=str.casefold)
+                    key=path.casefold()
+                    direct.add(key)
+                    if key not in allowed: added.setdefault(key,path)
+            required_reads=declared_reads+len(added)
+            bound=plan.MAX_LARGE_READ_PATHS if wide and read_requested else plan.MAX_READ_PATHS
+            counts={"declaredReadPathCount":declared_reads,"addedReadPathCount":len(added),
+                    "requiredReadPathCount":required_reads,"knownDirectConsumerFiles":len(direct),"readPathBound":bound}
+            if required_reads>bound:
+                return hold("DIRECT_IMPACT_SCOPE_BOUND",**counts)
+            # Revalidate the full union without granting any new authorization.
+            row["readPaths"]=plan.bounded_list(row["readPaths"]+sorted(added.values(),key=str.casefold),
+                                               bound,lambda path:plan.exact_path(root,path))
+            wide_read=required_reads>plan.MAX_READ_PATHS
             evidence=plan.semantic_scope(store,row)
             if not evidence["ok"]:
                 extra={"missingWritePaths":evidence["missingWritePaths"]} if evidence["reason"]=="LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE" else {}
                 return bounded(hold(evidence["reason"],**extra),result_limit)
+            if wide_read: evidence.update(counts)
             record=card["records"][0]; criterion=record.get("criterion",{}).get("text") or record.get("text","")
             if not isinstance(criterion,str) or not criterion.strip(): return hold("CURRENT_TASK_CRITERION_UNRESOLVED")
             evidence.update(basis="exact indexed declarations + complete known direct file rows; not confirmed scope or complete runtime evidence",
@@ -89,6 +112,7 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
         if plan.git(root,"rev-parse","--verify","HEAD").strip()!=head: return hold("STALE_DRAFT_SHA")
         row.update(scopeConfirmed=False,authorization="required",continuationConfirmed=False)
         if wide: row[plan.LARGE_SCOPE_FIELD]=False
+        if wide_read: row[plan.LARGE_READ_SCOPE_FIELD]=False
         return bounded({"status":"DRAFT_ONLY","draftOnly":True,"dispatchCount":0,"repoSha":head,
                         "requiresCoordinatorReview":True,"candidate":row,"suggestedReadPaths":sorted(added.values(),key=str.casefold),
                         "evidence":evidence},result_limit)

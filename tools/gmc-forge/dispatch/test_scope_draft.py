@@ -86,6 +86,83 @@ class DraftTests(unittest.TestCase):
         denied=self.run_draft();self.assertEqual(denied["reason"],"LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE")
         self.assertEqual(denied["missingWritePaths"],[sources[-1]]);self.assertNotIn("candidate",denied)
 
+    def wide_read_fixture(self):
+        # Shape from the verified external PERF-068.01 reproduction, synthetic
+        # files/IDs here: 21 W, 38 explicit R, 25 write symbols, 50 distinct
+        # incoming files = 9 W + 4 existing R + 37 new R. No product data.
+        sources=[f"src/W{i:02}.cs" for i in range(13)]
+        writes=sources+[f"tests/T{i:02}.cs" for i in range(8)]
+        reads=[f"src/OriginalR{i:02}.cs" for i in range(38)]
+        added=[f"src/Consumer{i:02}.cs" for i in range(37)]
+        for file in writes+reads+added:
+            path=self.root/file;path.parent.mkdir(parents=True,exist_ok=True);path.touch()
+        direct=writes[:9]+reads[:4]+added
+        selectors=[];impacts={}
+        for i in range(25):
+            file=sources[i%len(sources)];sid=f"Demo:M:Demo.W{i}.Run"
+            self.store.by_id[sid]=[{"id":sid,"name":"Run","file":file}]
+            selectors.append({"path":file,"symbol":sid})
+            files=(direct[:33],direct[28:39],direct[42:],direct[37:44])[i%4]
+            impacts[sid]={"rows":[{"file":f} for f in files],"total":len(files),
+                          "indexed":True,"scope":"direct","truncated":False}
+        query=self.store.query
+        self.store.query=lambda name,args,check=lambda:None: impacts[args["symbol"]] if name=="impact" else query(name,args,check)
+        self.args.update(writePaths=writes,readPaths=reads,writeSelectors=selectors,readSelectors=[],
+                         largeWriteScopeRequested=True)
+        return reads,added,impacts
+
+    def test_wide_read_complete_distinct_r75_draft_is_never_authority(self):
+        reads,added,impacts=self.wide_read_fixture()
+        expected=dict(declaredReadPathCount=38,addedReadPathCount=37,requiredReadPathCount=75,knownDirectConsumerFiles=50)
+        denied=self.run_draft()
+        self.assertEqual(denied["reason"],"DIRECT_IMPACT_SCOPE_BOUND")
+        self.assertEqual({k:denied[k] for k in expected},expected)
+        self.assertEqual(denied["readPathBound"],50);self.assertNotIn("candidate",denied)
+        self.args["largeReadScopeRequested"]=True
+        result=self.run_draft();self.assertEqual(result["status"],"DRAFT_ONLY")
+        cand=result["candidate"]
+        self.assertEqual(cand["readPaths"],reads+sorted(added,key=str.casefold))
+        self.assertEqual(result["suggestedReadPaths"],sorted(added,key=str.casefold))
+        self.assertEqual(len(cand["writePaths"]),21);self.assertEqual(len(cand["writeSymbols"]),25)
+        self.assertEqual({k:result["evidence"][k] for k in expected},expected)
+        self.assertEqual(result["evidence"]["readPathBound"],96)
+        self.assertFalse(cand["scopeConfirmed"]);self.assertFalse(cand["largeWriteScopeConfirmed"])
+        self.assertFalse(cand["largeReadScopeConfirmed"]);self.assertFalse(cand["continuationConfirmed"])
+        self.assertEqual(cand["authorization"],"required");self.assertEqual(result["dispatchCount"],0)
+        self.assertNotIn("candidate",self.run_draft(result_limit=100))
+        # The same complete explicit list may be reviewed without additions;
+        # request is still mandatory and the candidate confirmation stays false.
+        self.args["readPaths"]=cand["readPaths"]
+        full=self.run_draft();self.assertEqual(full["candidate"]["readPaths"],cand["readPaths"])
+        self.assertFalse(full["candidate"]["largeReadScopeConfirmed"]);self.assertEqual(full["suggestedReadPaths"],[])
+        self.args.pop("largeReadScopeRequested")
+        denied=self.run_draft();self.assertEqual(denied["reason"],"LARGE_READ_SCOPE_REQUEST_REQUIRED")
+        self.assertEqual(denied["declaredReadPathCount"],75);self.assertNotIn("candidate",denied)
+        self.args["largeReadScopeRequested"]=True
+        next(iter(impacts.values()))["truncated"]=True
+        denied=self.run_draft();self.assertEqual(denied["reason"],"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE")
+        self.assertNotIn("candidate",denied)
+
+    def test_wide_read_96_bound_and_flag_only_when_required(self):
+        reads,added,_=self.wide_read_fixture()
+        self.args["largeReadScopeRequested"]=True
+        more=[f"src/AdditionalR{i:02}.cs" for i in range(22)]
+        for f in more:(self.root/f).touch()
+        self.args["readPaths"]=reads+more[:-1]
+        result=self.run_draft();self.assertEqual(result["status"],"DRAFT_ONLY")
+        self.assertEqual(len(result["candidate"]["readPaths"]),96)
+        self.args["readPaths"]=reads+more
+        denied=self.run_draft();self.assertEqual(denied["reason"],"DIRECT_IMPACT_SCOPE_BOUND")
+        self.assertEqual(denied["requiredReadPathCount"],97);self.assertEqual(denied["readPathBound"],96)
+        self.assertEqual(denied["knownDirectConsumerFiles"],50);self.assertNotIn("candidate",denied)
+        self.args["readPaths"]=reads[:4]
+        result=self.run_draft();self.assertEqual(len(result["candidate"]["readPaths"]),41)
+        self.assertNotIn("largeReadScopeConfirmed",result["candidate"])
+        self.args["largeReadScopeRequested"]=1
+        self.assertEqual(self.run_draft()["reason"],"LARGE_READ_SCOPE_REQUEST_INVALID")
+        self.args["largeReadScopeRequested"]=True;self.args["largeWriteScopeRequested"]=False
+        self.assertEqual(self.run_draft()["reason"],"LARGE_READ_SCOPE_REQUIRES_LARGE_WRITE_SCOPE")
+
     def test_dirty_missing_code_ready_and_stale_fail_closed(self):
         for change in ({"dirtyDocs":["docs/MASTER_TODO.md"]},{"sourceDocsMissing":["docs/S1_START.md"]},{"truncated":True}):
             self.assertEqual(self.run_draft(change)["reason"],"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY")

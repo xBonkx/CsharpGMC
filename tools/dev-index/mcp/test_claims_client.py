@@ -333,6 +333,53 @@ class ClaimsMcp(unittest.TestCase):
         self.assertEqual(plan["held"][0]["conflictEvidence"]["otherKey"],paths[-1])
         self.assertEqual(self.call("claims_release",id="BUG-1",claim_id=receipt["claimId"],confirmed=True)["status"],"RELEASED")
 
+    def test_wide_read_r75_mcp_plan_acquire_snapshot_and_tail_conflict(self):
+        # Real TLS + registry + MCP schema/client/planner with injected graph proof.
+        writes=[f"src/WideReadW{i:02}.cs" for i in range(21)]
+        reads=[f"src/WideReadR{i:02}.cs" for i in range(75)]
+        row=dict(self.candidate(),writePaths=writes,readPaths=reads,
+                 largeWriteScopeConfirmed=True,largeReadScopeConfirmed=True)
+        absent=dict(row);absent.pop("largeReadScopeConfirmed")
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("no network for unconfirmed wide read")):
+            for bad in (absent,dict(row,largeReadScopeConfirmed=False),dict(row,readPaths=reads[:50])):
+                self.assertEqual(self.call("claims_acquire",candidate=bad,confirmed=True)["status"],"HOLD")
+            self.assertEqual(self.call("claims_acquire",candidate=row,confirmed=False)["status"],"HOLD")
+            self.assertEqual(self.call("claims_plan",candidates=[absent])["status"],"HOLD")
+        seen=[]
+        def evidence(root,index,snapshot,verify_cache):
+            self.assertTrue(verify_cache)
+            for candidate in snapshot["candidates"]:
+                if candidate["id"]=="BUG-1":
+                    self.assertEqual(candidate["readPaths"],reads);self.assertTrue(candidate["largeReadScopeConfirmed"])
+                seen.append(candidate["id"])
+            return {r["id"]:{"ok":True,"exactSymbols":1,"knownDirectConsumerFiles":50} for r in snapshot["candidates"]},{"mode":"fixture-complete"}
+        with patch.object(self.protocol.plan,"evidence_for",side_effect=evidence):
+            proposed=self.call("claims_plan",candidates=[row])
+        self.assertEqual(seen,["BUG-1"]);self.assertEqual(proposed["status"],"PROPOSALS_ONLY")
+        self.assertEqual(proposed["dispatchCount"],0);self.assertEqual(proposed["proposed"][0]["readPaths"],reads)
+        self.assertTrue(proposed["proposed"][0]["largeReadScopeConfirmed"])
+        self.assertEqual(self.call("claims_status")["claims"],[])
+        with patch.object(self.protocol,"verified_index_pin",return_value=True):
+            receipt=self.call("claims_acquire",candidate=row,confirmed=True)
+        self.assertEqual(receipt["status"],"ACQUIRED")
+        state=self.call("claims_status")
+        self.assertEqual(state["status"],"CLAIMS_COMPLETE");self.assertEqual(state["claims"][0]["readPaths"],reads)
+        self.assertTrue(state["claims"][0]["largeReadScopeConfirmed"])
+        overlap=dict(self.candidate(),id="BUG-2",writePaths=[reads[-1].upper()])
+        plan=self.call("claims_plan",candidates=[overlap])
+        self.assertEqual(plan["status"],"HOLD");self.assertEqual(plan["held"][0]["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(plan["held"][0]["conflictEvidence"]["otherKey"],reads[-1])
+        self.assertEqual(plan["held"][0]["conflictEvidence"]["otherAccess"],"read")
+        self.assertEqual(self.call("claims_release",id="BUG-1",claim_id=receipt["claimId"],confirmed=True)["status"],"RELEASED")
+        # Ordinary client and stored shape remain flag-free.
+        with patch.object(self.protocol,"verified_index_pin",return_value=True):
+            ordinary=self.call("claims_acquire",candidate=dict(self.candidate(),readPaths=reads[:50]),confirmed=True)
+        self.assertEqual(ordinary["status"],"ACQUIRED")
+        old=self.call("claims_status")["claims"][0]
+        self.assertEqual(old["readPaths"],reads[:50]);self.assertNotIn("largeReadScopeConfirmed",old)
+        self.assertNotIn("largeWriteScopeConfirmed",old)
+        self.assertEqual(self.call("claims_release",id="BUG-1",claim_id=ordinary["claimId"],confirmed=True)["status"],"RELEASED")
+
     def test_high_fanout_mcp_status_budget_never_returns_partial_claims(self):
         # Actual MCP HTTPS acquire/release of a 39-read scope with explicit
         # synthetic local/host semantic proof (real proof covered separately).
