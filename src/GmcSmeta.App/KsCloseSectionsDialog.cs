@@ -86,12 +86,15 @@ internal static class KsCloseSectionsDialog
             if (first is not null) first.Focus();
             else cancel.Focus();
         };
-        bool? accepted = null;
-        ok.Click += (_, _) => { accepted = true; dialog.DialogResult = true; };
-        cancel.Click += (_, _) => { accepted = false; dialog.DialogResult = false; };
-        dialog.ShowDialog();
-        return accepted == true
-            ? checks.Where(kv => kv.Value.IsChecked == true).Select(kv => kv.Key).ToHashSet()
-            : null;
+        // Closing the modal can reenter controls. Freeze the exact IDs on
+        // Save, before setting DialogResult starts that lifecycle.
+        HashSet<long>? chosen = null;
+        ok.Click += (_, _) =>
+        {
+            chosen = checks.Where(kv => kv.Value.IsChecked == true).Select(kv => kv.Key).ToHashSet();
+            dialog.DialogResult = true;
+        };
+        cancel.Click += (_, _) => { chosen = null; dialog.DialogResult = false; };
+        return dialog.ShowDialog() == true ? chosen : null;
     }
 }

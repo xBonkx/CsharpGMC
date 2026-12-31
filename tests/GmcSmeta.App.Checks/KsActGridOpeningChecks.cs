@@ -38,6 +38,7 @@ internal static class KsActGridOpeningChecks
         try
         {
             CheckActPropertiesModalValidation();
+            CheckCloseSectionsModalSelection();
             CheckScopedExtraDeleteReentry(sheet);
             foreach (var mode in new[] { "accept", "cursor", "cancel", "newSource" })
             {
@@ -230,6 +231,93 @@ internal static class KsActGridOpeningChecks
                 }
             }
             Console.WriteLine("PASS actual KS-2 properties: 33 refused in modal, Cancel null, 32/blank exact, date adjustment preserved (no SQL).");
+        }
+        finally { owner.Close(); }
+    }
+
+    private static void CheckCloseSectionsModalSelection()
+    {
+        static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+        {
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+                if (child is T match) yield return match;
+                foreach (var nested in Descendants<T>(child)) yield return nested;
+            }
+        }
+
+        // Real detached WPF dialog. Its Closing callback deliberately changes
+        // the controls after Save has been clicked, not the captured IDs.
+        var content = new StackPanel();
+        var owner = new Window
+        {
+            Title = "Detached KS section selection", Width = 320, Height = 220,
+            Content = content, ShowInTaskbar = false
+        };
+        try
+        {
+            owner.Show();
+            foreach (var mode in new[] { "save", "empty", "cancel", "close" })
+            {
+                Exception? failure = null;
+                bool interacted = false, closingChanged = false;
+                var drive = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+                drive.Tick += (_, _) =>
+                {
+                    var modal = Application.Current.Windows.OfType<Window>().SingleOrDefault(w => w.IsVisible &&
+                        ReferenceEquals(w.Owner, owner) && w.Title == "Закрыть разделы");
+                    if (modal is null) return;
+                    drive.Stop();
+                    try
+                    {
+                        modal.UpdateLayout();
+                        CheckBox Section(string label) => Descendants<CheckBox>(modal).Single(c =>
+                            c.Content is string text && text.StartsWith(label + "   ", StringComparison.Ordinal));
+                        var a = Section("A");
+                        var b = Section("B");
+                        var c = Section("C");
+                        if (a.IsChecked != true || b.IsChecked != true || c.IsChecked != false)
+                            throw new Exception("Initial section selection differs from the native remainder.");
+                        a.IsChecked = c.IsChecked = mode != "empty";
+                        b.IsChecked = false;
+                        modal.Closing += (_, _) =>
+                        {
+                            a.IsChecked = c.IsChecked = false;
+                            b.IsChecked = true;
+                            closingChanged = a.IsChecked == false && c.IsChecked == false && b.IsChecked == true;
+                        };
+                        interacted = true;
+                        if (mode == "close") modal.Close();
+                        else
+                        {
+                            var caption = mode == "cancel" ? "Отмена" : "Сохранить";
+                            Descendants<Button>(modal).Single(button => Equals(button.Content, caption))
+                                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                    }
+                    catch (Exception ex) { failure = ex; if (modal.IsVisible) modal.DialogResult = false; }
+                };
+                using var watchdog = new System.Threading.Timer(_ =>
+                {
+                    Console.Error.WriteLine("Detached KS section selection timed out: " + mode);
+                    Environment.Exit(1);
+                }, null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+                drive.Start();
+                HashSet<long>? result;
+                try
+                {
+                    result = KsCloseSectionsDialog.Show(content, "7", [(30L, "A", 15m), (10L, "B", 2m), (20L, "C", 0.005m)]);
+                }
+                finally { drive.Stop(); }
+                if (failure is not null) throw new InvalidOperationException("Actual KS section modal failed.", failure);
+                if (!interacted || !closingChanged)
+                    throw new Exception("The actual section modal/Closing reentry was never exercised: " + mode);
+                if (mode == "save" ? result is null || !result.SetEquals([30L, 20L]) || !result.SequenceEqual([30L, 20L]) :
+                    mode == "empty" ? result is null || result.Count != 0 : result is not null)
+                    throw new Exception("Section modal returned a later selection, lost explicit empty, or returned IDs on cancel: " + mode);
+            }
+            Console.WriteLine("PASS actual KS close sections: Save exact A/C through Closing -> B; explicit empty; Cancel and window close null (no SQL).");
         }
         finally { owner.Close(); }
     }
