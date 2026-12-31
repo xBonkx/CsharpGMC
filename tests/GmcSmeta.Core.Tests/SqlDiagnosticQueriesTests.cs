@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.RemoteSqlBench;
 using Microsoft.Data.SqlClient;
@@ -44,6 +45,41 @@ public sealed class SqlDiagnosticQueriesTests
         using var conn = new SqlConnection();
         foreach (var ids in new long[][] { [], [0], [1,1], Enumerable.Range(1,513).Select(i => (long)i).ToArray() })
             Assert.Throws<ArgumentException>(() => SqlServerDirector.CreateContractMetricsReadCommand(conn, ids, true));
+    }
+
+    [Fact]
+    public void ProcurementPlanAndIoUseBothFullProjectionQueriesWithTheSameBoundContract()
+    {
+        using var conn = new SqlConnection();
+        const int id = 314;
+        using var actual = SqlDiagnostics.ProcurementReadCommand(conn, id, reference: false);
+        using var reference = SqlDiagnostics.ProcurementReadCommand(conn, id, reference: true);
+        Assert.Equal(SqlServerProcurement.BuyRowsQuery(), actual.CommandText);
+        Assert.Equal(SqlDiagnosticQueries.BuyReferenceSql, reference.CommandText);
+        Assert.NotEqual(actual.CommandText, reference.CommandText);
+        foreach (var command in new[] { actual, reference })
+        {
+            Assert.Same(conn, command.Connection);
+            Assert.Equal(CommandType.Text, command.CommandType);
+            Assert.Equal(120, command.CommandTimeout);
+            var parameter = Assert.Single(command.Parameters.Cast<SqlParameter>());
+            Assert.Equal("@id", parameter.ParameterName);
+            Assert.Equal(SqlDbType.BigInt, parameter.SqlDbType);
+            Assert.Equal(id, parameter.Value);
+        }
+        Assert.Equal(ConnectionState.Closed, conn.State);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(-1, false)]
+    [InlineData(-1, true)]
+    public void ProcurementDiagnosticsRejectUnboundContract(int id, bool reference)
+    {
+        using var conn = new SqlConnection();
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlDiagnostics.ProcurementReadCommand(conn, id, reference));
+        Assert.Equal(ConnectionState.Closed, conn.State);
     }
 
     [Fact]

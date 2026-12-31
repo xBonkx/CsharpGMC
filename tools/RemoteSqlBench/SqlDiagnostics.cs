@@ -184,9 +184,16 @@ internal static class SqlDiagnostics
         Run("procurement_movement_parity", "procurement-parity.json",
             (conn, path) => CompareMovements(conn, contractId, path));
         Run("procurement_io_time", "procurement-io-time.txt",
-            (conn, path) => ReadIoTime(conn, contractId, path));
+            (conn, path) => ReadIoTime(conn, () => ProcurementReadCommand(conn, contractId, reference: false), path));
         Run("procurement_actual_plan", "procurement-actual-plan.sqlplan",
-            (conn, path) => ReadActualPlan(conn, contractId, path));
+            (conn, path) => ReadProcurementActualPlan(conn, contractId, path, reference: false));
+        // Same contract and complete projection as the all-column parity check.
+        // Each capture gets a separate guarded non-pooled session, like the production capture.
+        // This is an independent query oracle, not a measured previous-release baseline.
+        Run("procurement_reference_io_time", "procurement-reference-io-time.txt",
+            (conn, path) => ReadIoTime(conn, () => ProcurementReadCommand(conn, contractId, reference: true), path));
+        Run("procurement_reference_actual_plan", "procurement-reference-actual-plan.sqlplan",
+            (conn, path) => ReadProcurementActualPlan(conn, contractId, path, reference: true));
         foreach (var lines in new[] { false, true })
         {
             var kind = lines ? "lines" : "candidates";
@@ -344,8 +351,11 @@ internal static class SqlDiagnostics
         command.ExecuteNonQuery();
     }
 
-    private static (bool Ok, string Detail) ReadIoTime(SqlConnection conn, int id, string path) =>
-        ReadIoTime(conn, () => Command(conn, SqlServerProcurement.BuyRowsQuery(), id), path);
+    internal static SqlCommand ProcurementReadCommand(SqlConnection conn, int id, bool reference)
+    {
+        if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
+        return Command(conn, reference ? SqlDiagnosticQueries.BuyReferenceSql : SqlServerProcurement.BuyRowsQuery(), id);
+    }
 
     private static (bool Ok, string Detail) ReadIoTime(SqlConnection conn, Func<SqlCommand> create, string path)
     {
@@ -389,12 +399,15 @@ internal static class SqlDiagnostics
         (message.StartsWith("SQL Server ", StringComparison.Ordinal) &&
             message.Contains("CPU time", StringComparison.OrdinalIgnoreCase));
 
-    private static (bool Ok, string Detail) ReadActualPlan(SqlConnection conn, int id, string path)
+    private static (bool Ok, string Detail) ReadProcurementActualPlan(SqlConnection conn, int id, string path,
+        bool reference)
     {
-        var plans = ReadActualPlans(conn, () => Command(conn, SqlServerProcurement.BuyRowsQuery(), id));
+        var plans = ReadActualPlans(conn, () => ProcurementReadCommand(conn, id, reference));
         if (plans.Count != 1) return (false, $"Expected one actual plan, got {plans.Count}.");
         File.WriteAllText(path, plans[0]);
-        return (true, "Actual plan collected; review operators manually.");
+        return (true, reference
+            ? "Actual reference-query plan collected; not a previous-release baseline."
+            : "Actual plan collected; review operators manually.");
     }
 
     private static List<string> ReadActualPlans(SqlConnection conn, Func<SqlCommand> create)
