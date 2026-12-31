@@ -456,7 +456,184 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void RunNativeRaw()
     {
+        RoundRowsWarmReuse();
         OrdinaryNativeSale(false); OrdinaryNativeSale(true);
+    }
+
+    // A1266 is a local rule/owner acceptance, not a SQL transport test.
+    // The real EstimateView and both cost panels are mounted in the offline
+    // ScopedEnterHarness; only the input read packet is locally constructed.
+    // Never open a SQL connection, fabricate a receipt or admit a write.
+    private static void RoundRowsWarmReuse()
+    {
+        const int contract=41,system=7;
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+        const string off="""{"round_rows":false}""",on="""{"round_rows":true}""";
+        const string absent="{}",broken="{damaged",duplicate="""{"round_rows":true,"round_rows":false}""";
+        TagRules Tags(string json,string form="kp")
+        {
+            using var table=new DataTable();table.Columns.Add("key");table.Columns.Add("rules");
+            table.Rows.Add(form,json);using var reader=table.CreateDataReader();return TagRules.Read(reader);
+        }
+        foreach(var baselineJson in new[]{off,on})
+        {
+            var rules=Tags(baselineJson);var rule=rules.RowRounding("kp");
+            var roots=new[]{new EstimateRow(RowKind.Position,1,1,1,false,"1","Material","u",2m,10m,20m,null,false,"")
+                {SystemId=system}.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(2d,10d,null))};
+            var section=new EstimateRow(RowKind.System,0,0,0,false,"","System","",0,0,20m,null,false,""){SystemId=system};
+            var totals=Totals.CalculateOne(rules,new(contract,"kp","kp",0,"sum",0,0,0,0),
+                [new(system,0)],[new(system,2m,10m,0,false,false)],1);
+            var baseline=new EstimateDocument(contract,"Local rule","KP","","","kp",0m,false,false,"",1,1,[section,..roots],roots,totals)
+            {
+                RoundRows=rule.Effective,RowRounding=rule,FormRuleEvidence=rules.ExactForm("kp"),
+                SmrMode="sum",Statistics=EstimateReader.Statistics(totals)
+            };
+            using var h=new ScopedEnterHarness(baseline);
+            object? Call(string name,params object?[] args)=>typeof(EstimateView).GetMethod(name,flags)!.Invoke(h.Page,args);
+            void Need(bool b,string detail){if(!b)throw new InvalidOperationException("A1266 local rule "+baselineJson+": "+detail);}
+            var kinds=(IReadOnlySet<string>)h.Get("_scopedFeedKinds")!;
+            string connection=(string)h.Get("_sqlConnectionString")!;
+            using var originConnection=new Microsoft.Data.SqlClient.SqlConnection(connection); // closed, metadata only
+
+            SqlServerCostTotals.OwnedTotals Packet(string json,string form)
+            {
+                var tag=Tags(json,form);var decided=tag.RowRounding(form);
+                // Keep the original total object for the same form; a foreign
+                // form has the same financial values, not the same owner.
+                var header=form=="kp"?totals:totals with {Form=form};
+                List<CostSummaryRow> rows=[SqlServerCostSummary.MapNativeSummaryPosition(
+                    roots[0].Id,system,roots[0].Name,roots[0].Unit,2d,10d,null,null,null,null,"","","",true,null)];
+                var raw=new CostSummaryData([(system,"System",false)],rows,[],[],header.Smr)
+                {
+                    Origin=CostSummaryOrigin.From(originConnection,contract),DocumentTotals=header,
+                    RoundClientRows=decided.Effective,RowRounding=decided
+                };
+                var data=SqlServerCostSummary.FinalizePrivateSummaryRows(rows,default,openingBounds:true,
+                    roundClientRows:decided.Effective)!.Attach(raw);
+                var amounts=CostSummaryAmounts.PrepareSnapshot(data);
+                Need(amounts.Exact && data.Rows is SqlServerCostSummary.OpeningRows owning && owning.IsOwner(data) &&
+                    ReferenceEquals(amounts.Data,data),"packet lacks exact local opening/amount owner");
+                var totalData=SqlServerCostTotals.ProjectTotals(amounts.Amounts,header,0m,false,false,true,0m,0m,0m,0m,0m,0m,0m);
+                return new(totalData,null,h.Cursor,kinds,false)
+                {
+                    Document=header,Opening=new SqlServerCostTotals.SummaryOpening(h.Nonce,data,tag,null){Amounts=amounts}
+                };
+            }
+
+            // Invoke the actual application prewarm matcher and its async
+            // consumer. Positive packet is required first: a generic missing
+            // owner/focus/refused fixture cannot make negative cases pass.
+            SqlServerCostTotals.OwnedTotals Probe(EstimateDocument current,string packetJson,string form,bool accept)
+            {
+                h.Set("_estimate",current);
+                var packet=Packet(packetJson,form);
+                using var lifetime=new CancellationTokenSource();
+                var held=typeof(EstimateView).GetNestedType("CostOpeningPrewarm",BindingFlags.NonPublic)!
+                    .GetConstructors(flags).Single(c=>c.GetParameters().Length==11).Invoke(
+                    [current,h.Get("_doc"),h.Cursor,connection,h.Nonce,h.Session,h.Get("_serverRevision"),
+                        kinds,lifetime,Task.FromResult(packet),null]);
+                h.Set("_costOpeningPrewarm",held);
+                try
+                {
+                    Need(ReferenceEquals(Call("MatchCostOpeningPrewarm",held),packet)==accept,
+                        "actual prewarm matcher accepted/refused wrong rule/form: "+packetJson+"/"+form);
+                    var awaiting=(Task)Call("AwaitCostOpeningPrewarmAsync",current,h.Cursor,CancellationToken.None)!;
+                    ScopedEnterHarness.Wait(()=>awaiting.IsCompleted,"local rule prewarm consumer");
+                    awaiting.GetAwaiter().GetResult();
+                    var result=awaiting.GetType().GetProperty("Result")!.GetValue(awaiting);
+                    Need((result is not null)==accept,"actual prewarm async consumer disagreed");
+                    if(result is not null)
+                    {
+                        Need(ReferenceEquals(result.GetType().GetField("Item1")!.GetValue(result),packet),
+                            "async consumer did not keep exact matching owner");
+                        var stillCurrent=(Func<bool>)result.GetType().GetField("Item2")!.GetValue(result)!;
+                        Need(stillCurrent(),"matching prewarm owner lost before any change");
+                    }
+                    return packet;
+                }
+                finally{h.Set("_costOpeningPrewarm",null);}
+            }
+
+            var summary=EstimateView.EnsureSummaryView((Border)h.Page.FindName("SummaryPanel"),h.Page);
+            h.Set("_estimate",null);h.Page.RetentionCostMode("summary");
+            h.WaitMountedCostGrid(summary.SummaryGrid);h.Set("_summaryMode","kp");
+            void RenderSummary(SqlServerCostTotals.OwnedTotals packet)
+            {
+                var data=packet.Opening!.Data;
+                h.Set("_costSummaryData",data);Call("SummaryRebuild",false,null);
+                h.Window.UpdateLayout();
+                Need(summary.SummaryGrid.IsLoaded && summary.SummaryGrid.IsVisible &&
+                    summary.SummaryGrid.Items.OfType<EstimateView.SummaryRow>().Any(r=>r.Kind=="pos"&&r.PositionId==1) &&
+                    summary.SummaryTileMatValue.Text==Money.Format(totals.Materials) &&
+                    h.Get("_summaryPublishedAmounts") is CostSummaryAmounts.Snapshot amounts &&
+                    amounts.Data.RowRounding==data.RowRounding && amounts.Data.DocumentTotals==data.DocumentTotals,
+                    "actual Summary full local publication lost rule/amount/row");
+            }
+            RenderSummary(Probe(baseline,baselineJson,"kp",true));
+            var changes=rule.Effective?new[]{duplicate}:new[]{absent,broken};
+            EstimateDocument Fresh(string json)
+            {
+                var next=Tags(json);var decision=next.RowRounding("kp");
+                Need(decision!=rule&&decision.Effective==rule.Effective,"fixture is not same-effective drift");
+                return baseline with {RowRounding=decision,RoundRows=decision.Effective,FormRuleEvidence=next.ExactForm("kp")};
+            }
+            foreach(var nextJson in changes)
+            {
+                Probe(baseline,nextJson,"kp",false);
+                var fresh=Fresh(nextJson);
+                Probe(fresh,baselineJson,"kp",false);
+                RenderSummary(Probe(fresh,nextJson,"kp",true));
+            }
+            Probe(baseline,baselineJson,"other",false);
+            RenderSummary(Probe(baseline,baselineJson,"kp",true));
+
+            // Independently exercise the actual warm Materials patch gate on
+            // the same real page and grid. A rejected patch must not advance
+            // the old publication; full local rebuild is the legitimate fallback.
+            Call("EnsureMaterialsView");h.Set("_estimate",null);h.Page.RetentionCostMode("materials");
+            var materialsPanel=(EstimateMaterialsPanel)((Border)h.Page.FindName("MaterialsPanel")).Child;
+            var grid=materialsPanel.MaterialsGrid;h.WaitMountedCostGrid(grid);h.Set("_estimate",baseline);
+            h.Set("_materialsMode","kp");h.Set("_materialsSort","kp");
+            CostMaterialsData Materials(string json,string form="kp")=>
+                new CostMaterialsData([(system,"System",false,null)],
+                    [new CostMaterialsPosition(1,system,null,roots[0].Name,roots[0].Unit,2m,10m,null,null,"","","",false)
+                        .CaptureNativeSaleInputs(2d,10d)],0m,null,false)
+                {NativeRowRounding=CostMaterialsData.MaterialRowRounding.Read(form,form,json)};
+            void SetData(CostMaterialsData data)
+            {h.Set("_materialsData",data);Call("MaterialsPrepareCache");}
+            bool Patch(CostMaterialsData data)=>Call("TryPatchMaterialsKp",data,default((decimal,decimal,decimal,int,int)),null) is true;
+            void CheckMaterials(CostMaterialsData data)
+            {
+                h.Window.UpdateLayout();
+                var found=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==1);
+                Need(grid.IsVisible&&grid.IsLoaded&&ReferenceEquals(h.Get("_materialsKpPublished"),data)&&
+                    h.Get("_materialsKpCounts") is MaterialsTileTotals.GroupedCounts counts&&ReferenceEquals(counts.Source,data.Positions)&&
+                    ReferenceEquals(found.Source,data.Positions[0])&&found.PendingAmountText==Money.Format(20m),
+                    "actual Materials publication/amount/source mismatch");
+            }
+            CostMaterialsData Positive()
+            {
+                h.Set("_estimate",baseline);
+                var initial=Materials(baselineJson);SetData(initial);Call("MaterialsRebuild",false,false);
+                CheckMaterials(initial);
+                var same=initial with {Positions=initial.Positions.ToArray()};SetData(same);
+                Need(Patch(same),"exact same-rule mounted patch was refused");
+                CheckMaterials(same);return same;
+            }
+            foreach(var nextJson in changes)
+            {
+                var previous=Positive();var fresh=Fresh(nextJson);var next=Materials(nextJson);
+                SetData(next);Need(!Patch(next),"changed provenance was reused by mounted Materials patch");
+                Need(ReferenceEquals(h.Get("_materialsKpPublished"),previous),"refused patch advanced old publication");
+                h.Set("_estimate",fresh);Call("MaterialsRebuild",true,false);CheckMaterials(next);
+            }
+            var owner=Positive();var foreign=Materials(baselineJson,"other");SetData(foreign);
+            Need(!Patch(foreign)&&ReferenceEquals(h.Get("_materialsKpPublished"),owner),"foreign form advanced a warm Materials patch");
+            Positive();
+            Need(h.Submitted.Length==0&&originConnection.State==ConnectionState.Closed,
+                "local verification issued a writer or opened an origin connection");
+            Console.WriteLine($"PASS A1266 local mounted rule guards: base={rule.Rule}, same-effective drift={changes.Length}, foreign form refused, fresh Summary/Materials published; no SQL server/receipt");
+        }
     }
 
     // Real Materials editor, native prepared adapter, FIFO and existing token.

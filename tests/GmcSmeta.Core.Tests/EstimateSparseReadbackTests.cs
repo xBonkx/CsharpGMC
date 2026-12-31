@@ -111,6 +111,8 @@ public sealed class EstimateSparseReadbackTests : IDisposable
     [Theory]
     [InlineData("{\"round_rows\":true}","{\"round_rows\":false}")]
     [InlineData("{\"round_rows\":false}","{}")]
+    [InlineData("{\"round_rows\":false}","{damaged")]
+    [InlineData("{\"round_rows\":true}","{\"round_rows\":true,\"round_rows\":false}")]
     [InlineData("{}","{damaged")]
     [InlineData("{damaged","{\"round_rows\":false}")]
     public void ChangedRoundingDecisionCannotKeepOldUnaddressedRows(string beforeRules,string afterRules)
@@ -124,6 +126,11 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         var full=EstimateReader.Load(_conn,_contract);
         Assert.NotEqual(before.RowRounding,full.RowRounding);
         Assert.Equal(TagRules.ParseRoundRows(afterRules),full.RowRounding);
+        // A direct same-effective provenance change still requires a full
+        // read, but must not change the arithmetic of the unaddressed row.
+        if(before.RoundRows==full.RoundRows)
+            Assert.Equal(before.PositionsInOrder.Single(r=>r.Id==_top).Amount,
+                full.PositionsInOrder.Single(r=>r.Id==_top).Amount);
         Database.Exec(_conn,$"UPDATE positions SET qty=3 WHERE id={_otherSystemRow}");
         var sparse=Assert.IsType<EstimateDocument>(EstimateReader.ReadSparse(_conn,_contract,full,[_otherSystemRow]));
         AssertDocumentsEqual(EstimateReader.Load(_conn,_contract),sparse);
