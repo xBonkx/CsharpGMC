@@ -66,14 +66,13 @@ internal static class OwnedTotalsArticleReadbackChecks
 
     private static void RequirePrivateDesktop()
     {
-        var expected = Environment.GetEnvironmentVariable("GMC_ACCEPT813_EXPECTED_DESKTOP");
         Need(Thread.CurrentThread.GetApartmentState() == ApartmentState.STA &&
-            !string.IsNullOrWhiteSpace(expected) && expected.Length < 240 &&
-            !string.Equals(expected, "Default", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(expected, "Winlogon", StringComparison.OrdinalIgnoreCase),
-            "explicit non-default reviewed private STA desktop required");
+            Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1",
+            "explicit reviewed private STA desktop launch required");
         string actual = DesktopName(GetThreadDesktop(GetCurrentThreadId()));
-        Need(string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase), "process is on a different native desktop");
+        Need(System.Text.RegularExpressions.Regex.IsMatch(actual, @"\AGmcIsolatedQa_[0-9a-f]{32}\z",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant),
+            "thread is not on the stock isolated QA native desktop");
         IntPtr input = OpenInputDesktop(0, false, 1); // DESKTOP_READOBJECTS, not SwitchDesktop
         Need(input != IntPtr.Zero, "cannot prove private desktop differs from input desktop");
         try { Need(!string.Equals(actual, DesktopName(input), StringComparison.OrdinalIgnoreCase), "test must not run on the interactive input desktop"); }
