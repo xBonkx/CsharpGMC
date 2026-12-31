@@ -81,14 +81,29 @@ internal static class OwnedTotalsArticleReadbackChecks
 
     // expectedManifestSha is supplied by the reviewing coordinator, not derived
     // by the runner. Hold a no-write/no-delete share until the trial is finished.
-    internal static int Run(string manifestPath, string expectedManifestSha)
+    internal static int Run(string manifestPath, string expectedManifestSha) =>
+        RunCore(manifestPath, expectedManifestSha, foreignWindow: false);
+
+    // Independent one-use supplement to acceptance 843; does not replay the
+    // five already proven own positive/inverse cases in acceptance 813.
+    internal static int RunForeignWindow(string manifestPath, string expectedManifestSha) =>
+        RunCore(manifestPath, expectedManifestSha, foreignWindow: true);
+
+    private static int RunCore(string manifestPath, string expectedManifestSha, bool foreignWindow)
     {
+        string acceptance = foreignWindow ? "843" : "813";
         if (Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY") != "YES" ||
-            Environment.GetEnvironmentVariable("GMC_ACCEPT813_RUN_PRIVATE") != "YES")
-            throw new InvalidOperationException("ACCEPT813: explicit disposable and private trial approval required");
+            Environment.GetEnvironmentVariable($"GMC_ACCEPT{acceptance}_RUN_PRIVATE") != "YES")
+            throw new InvalidOperationException($"ACCEPT{acceptance}: explicit disposable and private trial approval required");
         RequirePrivateDesktop();
         Need(Path.IsPathFullyQualified(manifestPath) && expectedManifestSha.Length == 64 &&
             expectedManifestSha.All(Uri.IsHexDigit), "exact reviewed manifest path/hash required");
+        // Stage reservation is enforced separately before the reviewed build.
+        // On the actual trial, refuse even the marker if the volume is below
+        // the coordinator's protected 6.5e9-byte disk floor.
+        if (foreignWindow)
+            Need(new DriveInfo(Path.GetPathRoot(Path.GetFullPath(manifestPath))!).AvailableFreeSpace >= 6_500_000_000L,
+                "843 protected disk floor not met");
         using var manifest = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var sha = Convert.ToHexString(SHA256.HashData(manifest));
         Need(string.Equals(sha, expectedManifestSha, StringComparison.OrdinalIgnoreCase), "manifest SHA256 differs");
@@ -103,16 +118,16 @@ internal static class OwnedTotalsArticleReadbackChecks
         // One shot even if preflight, UI, native ACK or readback later fails.
         // Never replay an ambiguous submission by rerunning this manifest.
         using (var marker = new FileStream(Path.Combine(dir,
-            $"accept813-{fixture.DatabaseGuid:N}-{fixture.Epoch:N}.once"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            $"accept{acceptance}-{fixture.DatabaseGuid:N}-{fixture.Epoch:N}.once"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            marker.Write(Encoding.UTF8.GetBytes("ACCEPT813 strict-expense-clear-v1 " + sha));
+            marker.Write(Encoding.UTF8.GetBytes($"ACCEPT{acceptance} strict-expense-clear-v1 " + sha));
             marker.Flush(true);
         }
         var initialProof = OwnedEstimateOpeningGrantChecks.ReadProof(fixture);
         Need(initialProof.JournalRows == 0 && initialProof.Cursor.ProtocolEpoch == fixture.Epoch &&
             !initialProof.Cursor.IsPartial, "fresh exact native owner/checkpoint/J0 required");
 
-        var output = Directory.CreateDirectory(Path.Combine(dir, "accept813-wpf-" + Guid.NewGuid().ToString("N"))).FullName;
+        var output = Directory.CreateDirectory(Path.Combine(dir, $"accept{acceptance}-wpf-" + Guid.NewGuid().ToString("N"))).FullName;
         var trace = Directory.CreateDirectory(Path.Combine(output, "trace")).FullName;
         var settings = EstimateUiSettings.CheckProfileDirectory;
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -140,7 +155,7 @@ internal static class OwnedTotalsArticleReadbackChecks
             {
                 Need(++calls == 1, "unexpected second owner/tab invocation");
                 RequirePrivateDesktop();
-                Exercise(page, fixture, initialProof, trace);
+                Exercise(page, fixture, initialProof, trace, foreignWindow);
             });
             Need(calls == 1, "actual mounted Totals owner was not exercised");
             return result;
@@ -183,6 +198,47 @@ internal static class OwnedTotalsArticleReadbackChecks
             }
         }
         return new(metrics, marks);
+    }
+
+    private sealed record ParentTrace(int FullBatch, int FullFallback, int SnapshotWorker, int RetainedGraph, int RetainedIdentity);
+
+    // These are the existing production native timings, not probe-created
+    // markers. In the exact parent reader, FullFallback unconditionally enters
+    // ReadSqlDocumentAsync; the full batch is measured by EstimateReader itself.
+    private static ParentTrace ReadParentTrace(string directory)
+    {
+        int fullBatch = 0, fallback = 0, worker = 0, retainedGraph = 0, retainedIdentity = 0;
+        foreach (var path in Directory.EnumerateFiles(directory, $"performance-{Environment.ProcessId}-*.csv"))
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            _ = reader.ReadLine();
+            while (reader.ReadLine() is { } line)
+            {
+                var parts = line.Split(',');
+                if (parts.Length != 14) continue;
+                if (parts[3] == "estimate_sql_batch") fullBatch++;
+                else if (parts[3] == "p0_native_snapshot_worker") worker++;
+            }
+        }
+        foreach (var path in Directory.EnumerateFiles(directory, $"startup-{Environment.ProcessId}-*.csv"))
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            _ = reader.ReadLine();
+            while (reader.ReadLine() is { } line)
+            {
+                var parts = line.Split(',');
+                if (parts.Length != 6) continue;
+                switch (parts[2])
+                {
+                    case "p0_native_full_fallback_enter": fallback++; break;
+                    case "estimate_scoped_header_graph_retained": retainedGraph++; break;
+                    case "estimate_scoped_header_identity_retained": retainedIdentity++; break;
+                }
+            }
+        }
+        return new(fullBatch, fallback, worker, retainedGraph, retainedIdentity);
     }
 
     private static Native ReadNative(OwnedEstimateOpeningGrantChecks.Fixture fixture, int document)
@@ -251,7 +307,7 @@ internal static class OwnedTotalsArticleReadbackChecks
     }
 
     private static void Exercise(EstimateView page, OwnedEstimateOpeningGrantChecks.Fixture fixture,
-        OwnedEstimateOpeningGrantChecks.Proof initialProof, string trace)
+        OwnedEstimateOpeningGrantChecks.Proof initialProof, string trace, bool foreignWindow)
     {
         var window = Window.GetWindow(page) ?? throw new InvalidOperationException("ACCEPT813: no mounted real window");
         window.Activate(); window.UpdateLayout();
@@ -356,6 +412,155 @@ internal static class OwnedTotalsArticleReadbackChecks
         string ExpectedDisplay(SqlWriteValue value) => Money.Format(Money.FromDouble((double)value.Value!));
         var col = grid.Columns.Single(c => c.SortMemberPath == "cost");
         var undo = (Button)page.FindName("UndoButton");
+        if (foreignWindow)
+        {
+            // An actual edited cell prevents the idle Totals poll from retiring
+            // the old published cursor while this other native session changes
+            // another article of the SAME ordinary document. No artificial
+            // wait, injected publication, replacement writer, or raw UPDATE.
+            var ownArticle = SqlTotalsArticle.PnrCost;
+            var foreignArticle = SqlTotalsArticle.ReserveCost;
+            string ownKey = SqlTotalsArticlePolicy.ExpenseLine(ownArticle)!;
+            string peerKey = SqlTotalsArticlePolicy.ExpenseLine(foreignArticle)!;
+            var owner = Published();
+            var parentFloor = Field(page, "_scopedCursor") as SqlWriteFeedCursor ??
+                throw new InvalidOperationException("ACCEPT843: exact parent cursor missing");
+            Need(Matches(baseline, owner) && parentFloor.IsSameCompletedCheckpoint(baseline.Cursor),
+                "843 exact matching parent and Totals published cursors required");
+
+            baseline.Original.RequireEditable([ownArticle]);
+            baseline.Original.RequireEditable([foreignArticle]);
+            SqlWriteValue oldOwn = baseline.Original.Value(ownArticle);
+            SqlWriteValue oldPeer = baseline.Original.Value(foreignArticle);
+            decimal ownAmount = Money.FromDouble((double)oldOwn.Value!) + 1.25m;
+            decimal foreignAmount = Money.FromDouble((double)oldPeer.Value!) + 2.5m;
+            SqlWriteValue ownDesired = SqlWriteValue.From((double)ownAmount);
+            SqlWriteValue foreignDesired = SqlWriteValue.From((double)foreignAmount);
+
+            var row = grid.Items.OfType<EstimateView.TotalsRow>().Single(r => r.Key == ownKey && r.Kind == "line");
+            Need(row.CanEdit("cost") && owner.Read.Totals.MatchesShownArticle(ownKey, "cost", oldOwn),
+                "843 exact owned cost cell unavailable");
+            var editor = ScopedEnterHarness.Begin(grid, row, col) ??
+                throw new InvalidOperationException("ACCEPT843: actual own editor refused");
+            string typed = ownAmount.ToString(CultureInfo.CurrentCulture);
+            editor.Text = typed;
+            bool EditorCurrent() => editor.IsLoaded && editor.IsVisible && editor.IsEnabled && editor.Text == typed &&
+                ReferenceEquals(grid.CurrentCell.Item, row) && ReferenceEquals(grid.CurrentCell.Column, col) &&
+                ScopedEnterHarness.VisibleCell(grid, row, col) is { IsEditing: true };
+            bool OriginalOwnerCurrent()
+            {
+                var actual = Published();
+                return actual.Read.Cursor.IsSameCompletedCheckpoint(baseline.Cursor) &&
+                    Field(page, "_scopedCursor") is SqlWriteFeedCursor currentParent &&
+                    currentParent.IsSameCompletedCheckpoint(parentFloor) &&
+                    ReferenceEquals(owner.Parent, actual.Parent) && ReferenceEquals(owner.Cells, actual.Cells);
+            }
+            Need(EditorCurrent() && OriginalOwnerCurrent(), "843 real open editor and old owner cursor required");
+            var parentBeforePeer = ReadParentTrace(trace);
+            Need(parentBeforePeer.FullBatch > 0, "843 initial full parent timing unavailable");
+
+            var peerActor = Guid.NewGuid();
+            Need(peerActor != session, "843 true distinct native peer session required");
+            var peerWrite = SqlTotalsArticleCommand.CreateOwnedSchema32(fixture.Nonce, baseline.Original,
+                Guid.NewGuid(), peerActor, new Dictionary<SqlTotalsArticle, decimal?> { [foreignArticle] = foreignAmount });
+            var peerPrepared = SqlWriteExecutor.Prepare(peerWrite.Intent, peerWrite);
+            // Real SQL on a separate worker while the actual WPF editor
+            // remains open; keep pumping the UI dispatcher, no timing claim.
+            var peerTask = Task.Run(() => SqlWriteExecutor.ExecutePrepared(fixture.Connection, peerPrepared));
+            Program.PumpUntil(() => peerTask.IsCompleted, "843 real native foreign session while editor open");
+            var peerReceipt = peerTask.GetAwaiter().GetResult();
+            VerifyReceipt((peerPrepared, peerReceipt), peerActor, foreignArticle, oldPeer, foreignDesired);
+            var peerOnly = ReadNative(fixture, doc);
+            NativeEquals(baseline, peerOnly, 1, foreignArticle, foreignDesired);
+            var parentAfterPeer = ReadParentTrace(trace);
+            Need(EditorCurrent() && OriginalOwnerCurrent() && parentAfterPeer == parentBeforePeer &&
+                History().Length == 0 && History(false).Length == 0 && !Unsafe(),
+                "843 peer event did not remain inside the old actual editor publication window");
+            Console.WriteLine("ACCEPT843_PEER_BEFORE_ENTER distinct_native_session=true same_document=true " +
+                "second_wpf=false actual_editor_open=true both_published_cursors_unchanged=true journal=1");
+
+            // The own receipt is allowed only if its exact selected cost CAS
+            // is still current. The complete window now contains the extra
+            // real foreign receipt, which cannot qualify as an own-only feed.
+            ScopedEnterHarness.Enter(grid);
+            WaitPublishedAfter(baseline.Cursor, ownArticle, ownDesired, 1, "843 actual own ACK with prior foreign event");
+            var parentAfterOwn = ReadParentTrace(trace); // stop production interval BEFORE independent oracle
+            var applied = Published();
+            var ownAfterPeer = ReadNative(fixture, doc);
+            NativeEquals(peerOnly, ownAfterPeer, 2, ownArticle, ownDesired);
+            VerifyReceipt(History().Single(), session, ownArticle, oldOwn, ownDesired);
+            Need(Matches(ownAfterPeer, applied), "843 own authoritative publication did not preserve foreign native postimage");
+
+            bool parentFull = parentAfterOwn.FullFallback == parentAfterPeer.FullFallback + 1 &&
+                parentAfterOwn.FullBatch == parentAfterPeer.FullBatch + 1 &&
+                parentAfterOwn.SnapshotWorker == parentAfterPeer.SnapshotWorker + 1 &&
+                parentAfterOwn.RetainedGraph == parentAfterPeer.RetainedGraph &&
+                parentAfterOwn.RetainedIdentity == parentAfterPeer.RetainedIdentity;
+            bool replacedParent = !ReferenceEquals(owner.Parent, applied.Parent);
+            bool replacedCells = !ReferenceEquals(owner.Cells, applied.Cells);
+            var expected = owner.Read.Totals.PreviewLine(peerKey, "cost", foreignAmount)
+                .PreviewLine(ownKey, "cost", ownAmount);
+            bool visible = applied.Read.Totals.SameTotals(expected) &&
+                grid.Items.OfType<EstimateView.TotalsRow>().Single(r => r.Key == ownKey && r.Kind == "line").CostDisplay ==
+                    ExpectedDisplay(ownDesired) &&
+                grid.Items.OfType<EstimateView.TotalsRow>().Single(r => r.Key == peerKey && r.Kind == "line").CostDisplay ==
+                    ExpectedDisplay(foreignDesired) &&
+                view.TotalsTileCostValue.Text == Money.Format(expected.ArticleSubtotals().Cost) &&
+                view.TotalsTileSellValue.Text == Money.Format(expected.ArticleSubtotals().Sell);
+            bool oracle;
+            try { oracle = FullOracle(ownAfterPeer, applied, "843_foreign_own_window"); }
+            catch (Exception ex)
+            {
+                oracle = false;
+                Console.WriteLine($"ACCEPT843_ORACLE_REFUSED error_type={ex.GetType().Name}");
+            }
+            Console.WriteLine($"ACCEPT843_PARENT_FALLBACK actual_own_ack=true exact_foreign_window=true " +
+                $"full_fallback_delta={parentAfterOwn.FullFallback-parentAfterPeer.FullFallback} " +
+                $"full_batch_delta={parentAfterOwn.FullBatch-parentAfterPeer.FullBatch} " +
+                $"snapshot_worker_delta={parentAfterOwn.SnapshotWorker-parentAfterPeer.SnapshotWorker} " +
+                $"retained_graph_delta={parentAfterOwn.RetainedGraph-parentAfterPeer.RetainedGraph} " +
+                $"parent_refs_replaced={replacedParent} cells_refs_replaced={replacedCells} " +
+                $"terminal_visible={visible} full_oracle_exact={oracle} journal=2");
+
+            // Only confirmed, matching own history may be undone; the peer
+            // native postimage must survive the actual owning toolbar inverse.
+            // If ownership/readback is uncertain, fail closed; never resend.
+            Need(undo.IsVisible && undo.IsEnabled && History().Length == 1 && History(false).Length == 0 &&
+                Published().Read.Cursor.IsSameCompletedCheckpoint(ownAfterPeer.Cursor),
+                "843 actual own inverse unavailable or context changed");
+            NativeEquals(ownAfterPeer, ReadNative(fixture, doc), 2);
+            undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitPublishedAfter(ownAfterPeer.Cursor, ownArticle, oldOwn, 0, "843 actual owning toolbar Undo");
+            var ownRestored = ReadNative(fixture, doc);
+            NativeEquals(peerOnly, ownRestored, 3);
+            VerifyReceipt(History(false).Single(), session, ownArticle, ownDesired, oldOwn);
+            Need(Matches(ownRestored, Published()) &&
+                Published().Read.Totals.SameTotals(owner.Read.Totals.PreviewLine(peerKey, "cost", foreignAmount)),
+                "843 own Undo failed to preserve the peer's exact change");
+            Console.WriteLine("ACCEPT843_OWN_UNDO actual_click=true native_exact=true peer_retained=true journal=3");
+
+            // Now revert only the known native peer command with the peer's
+            // own inverse. Never fabricate a second WPF client or undo by SQL.
+            NativeEquals(ownRestored, ReadNative(fixture, doc), 3);
+            var peerInverse = peerWrite.CreateInverse(peerActor, peerReceipt, Guid.NewGuid());
+            var peerInversePrepared = SqlWriteExecutor.Prepare(peerInverse.Intent, peerInverse);
+            var peerInverseReceipt = SqlWriteExecutor.ExecutePrepared(fixture.Connection, peerInversePrepared);
+            VerifyReceipt((peerInversePrepared, peerInverseReceipt), peerActor, foreignArticle, foreignDesired, oldPeer);
+            WaitPublishedAfter(ownRestored.Cursor, foreignArticle, oldPeer, null, "843 peer native own-session inverse");
+            var final = ReadNative(fixture, doc);
+            NativeEquals(baseline, final, 4);
+            Need(Matches(final, Published()) && Published().Read.Totals.SameTotals(owner.Read.Totals),
+                "843 complete exact native and canonical restoration failed");
+            Console.WriteLine("ACCEPT843_PEER_INVERSE native_exact=true original_restored=true journal=4");
+
+            Need(parentFull && replacedParent && replacedCells && visible && oracle,
+                "843 foreign parent full fallback proof RED (confirmed inverses restored)");
+            Console.WriteLine("ACCEPT843_FOREIGN_OWN_WINDOW_PASS actual prior peer event in own complete window, " +
+                "genuine full parent read, retained peer postimage, own toolbar and peer native inverses; " +
+                "one isolated WPF client; no unknown-COMMIT or replay claim");
+            return;
+        }
+
         long journal = 0;
         bool allExact = true;
         foreach (var article in Expenses)
