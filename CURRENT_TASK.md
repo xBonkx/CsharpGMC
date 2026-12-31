@@ -1,7 +1,7 @@
 # Текущая работа S‑01
 
 - 31.12 — [PERF-068.01](docs/PERFORMANCE_TODO_20261124.md#perf-068) PARTIAL. Зависимые вставки до ответа SQL, точечная публикация WPF и проверка двух клиентов.
-- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN MCP/rebind, complete scope cap50 + actual claims_plan verified snapshot. Explicit confirmed external coordination permits exact disjoint registered optimizations; default unknown HOLD, actual atomic acquire mandatory;Exact deterministic rollover preflight and digest binding; active registry remains unchanged until actual atomic rollover. PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
+- 31.12 — [GMC Forge](docs/DEVTOOLS_TODO.md): LAN MCP/rebind, complete scope cap50 + actual claims_plan verified snapshot. Explicit confirmed external coordination permits exact disjoint registered optimizations; default unknown HOLD, actual atomic acquire mandatory; deterministic rollover preflight verified live; read-only scope_draft resolves exact declarations and suggests direct reads without authorization. PC2 отдельно. [Инструкция](tools/gmc-forge/dispatch/CLAIMS_LAN.md).
 
 - 31.12 - [Parallel TODO](docs/EXECUTION_TODO_20261128.md): CTX-008.01 (new document modal owner), CTX-045.01 (rate picker accepted ID), PERF-060.01 (delete single 792->456 B/call), PERF-062.01 (2500x128 visits 640000->5000), PERF-065.01 (25000x20 stage match 16.2MB->0 Core allocation). Integrated 228/228 Core, App.Checks 0 errors, actual create/copy/Excel 5/5 + isolated loaded rate x100/manual picker, full offline WPF no SQL. Native acceptance separate; previous evidence in EXECUTION_TODO/Git.
 
