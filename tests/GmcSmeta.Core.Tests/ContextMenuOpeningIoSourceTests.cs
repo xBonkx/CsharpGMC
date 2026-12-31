@@ -29,6 +29,26 @@ public sealed class ContextMenuOpeningIoSourceTests
     }
 
     [Fact]
+    public void ExtraMoveMenuUsesBoundedNeighbourProbeAfterExistingAdmission()
+    {
+        var source = Source("ActsEditorView.ExtraMenu.cs");
+        var start = source.IndexOf("private void AddExtraMoveCommands(", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task MoveExtraFromMenuAsync(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var body = source[start..end];
+        var guard = body.IndexOf("if (_scopedExtraMovePreparing || !CanMoveExtra(row, actId, revision) || _rows is null) return;", StringComparison.Ordinal);
+        var probe = body.IndexOf("KsExtraOrdering.FindVisibleNeighbours(_rows, row,", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && probe > guard);
+        Assert.Contains("!r.IsSection && r.SystemId == selected.SystemId && (!r.OutOfKp || r.InAct)", body);
+        Assert.Contains("if (!before && !after) return;", body);
+        Assert.Contains("-1, before);", body);
+        Assert.Contains("1, after);", body);
+        Assert.Contains("await MoveExtraFromMenuAsync(row, actId, revision, direction, menuCurrent)", body);
+        Assert.DoesNotContain(".ToArray()", body);
+        Assert.DoesNotContain("Array.IndexOf(", body);
+    }
+
+    [Fact]
     public void EstimateMenuReadsFormatMetadataAndNotClipboardPayload()
     {
         var menu = Source("EstimateView.TemporaryView.cs");

@@ -45,10 +45,9 @@ public partial class ActsEditorView
     private void AddExtraMoveCommands(ContextMenu menu, KsRowVm row, long actId, string revision, Func<bool> menuCurrent)
     {
         if (_scopedExtraMovePreparing || !CanMoveExtra(row, actId, revision) || _rows is null) return;
-        var peers = _rows.Where(r => !r.IsSection && r.SystemId == row.SystemId &&
-            (!r.OutOfKp || r.InAct)).ToArray();
-        var index = Array.IndexOf(peers, row);
-        if (index < 0 || peers.Length < 2) return;
+        var (before, after) = KsExtraOrdering.FindVisibleNeighbours(_rows, row,
+            static (r, selected) => !r.IsSection && r.SystemId == selected.SystemId && (!r.OutOfKp || r.InAct));
+        if (!before && !after) return;
 
         void Add(string label, int direction, bool enabled = true)
         {
@@ -57,8 +56,8 @@ public partial class ActsEditorView
             item.Click += async (_, _) => await MoveExtraFromMenuAsync(row, actId, revision, direction, menuCurrent);
             menu.Items.Add(item);
         }
-        Add("Выше", -1, index > 0);
-        Add("Ниже", 1, index < peers.Length - 1);
+        Add("Выше", -1, before);
+        Add("Ниже", 1, after);
         Add("Переместить после позиции…", 0);
     }
 

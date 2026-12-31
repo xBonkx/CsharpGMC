@@ -8,6 +8,26 @@ public static class KsExtraOrdering
 {
     public sealed record Row(long Id, bool OutOfKp, bool InAct);
 
+    // Presentation only: availability of the three menu commands, not a move plan.
+    // The grid selects by row reference, not position ID. Preserve the first
+    // occurrence in filtered order and stop at its first visible successor.
+    public static (bool Before, bool After) FindVisibleNeighbours<T>(IReadOnlyList<T> rows, T selected,
+        Func<T, T, bool> isVisible) where T : class
+    {
+        var before = false;
+        var found = false;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var candidate = rows[i];
+            if (!isVisible(candidate, selected)) continue;
+            if (found) return (before, true);
+            if (ReferenceEquals(candidate, selected)) found = true;
+            else before = true;
+        }
+
+        return (found && before, false);
+    }
+
     public static IReadOnlyList<long> Plan(IReadOnlyList<Row> roots, long movingId,
         int direction = 0, long? anchorId = null, bool before = false)
     {
