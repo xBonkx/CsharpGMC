@@ -25,10 +25,6 @@
 
 Windows Release: первичная общая сборка выявила ошибку bool в AgreementCardView.Legal.cs, исправлена; итоговая сборка 137 предупреждений / 0 ошибок. Адресные xUnit 181/185 PASS, 0 пропусков. Четыре прежних source-сбоя (MaterialsNoteClearSourceTests: NoteAndSalePriceClearRequireSameVisitCursorAndDisplayedRowsAfterConfirmation, InlineNoteEditRequiresSameVisitAndSnapshotBeforeEvenTreatingTheEditAsNoOp, LinkedLegalNotesUseOwnedScalarProofWithoutAdmittingOtherFieldsOrStages; ScopedMaterialsFeedSourceTests.SupplierRequestUsesTheEstimateOwnerAndChecksExactAckAndUndo) воспроизведены на исходных src fc4e7d5 тем же бинарником. --materials-prewarm-check PASS (включает KpCheckedOpeningChecks на 2601 строке). Живая двухклиентская SQL/WPF, тестовый E2E agreement, замер №785, полный прогон и релиз отдельно.
 
-<a id="s01-accept-a1006"></a>
-
-- [ ] **№A1006 Настоящий первый экран КС-2 через общий OpeningGridRows (№13) - CODE READY, live acceptance NOT RUN.** После полного штатного SQL, юридической принадлежности, NativeOwner, деталей/подписи, непрерывного курсора и проверки выбора обычный unsigned standalone КС-2 показывает реальные видимые строки +4, затем по 64 в том же ActGrid/BatchRows. Одна общая реализация OpeningGridRows для КП/Материалов/Сводной/КС, строка готовится один раз. Фокус/selection сохранены; запись, меню и сортировка закрыты до штатной передачи прав. Signed/linked, история с разрывом, фильтр, сохранённый viewport и неоднозначные случаи остаются на полном пути; SQL/права не сокращались.
-
 
 <a id="s01-accept-a1008"></a>
 
