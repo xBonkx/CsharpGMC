@@ -225,26 +225,36 @@ public static class EstimateDragPlan
         if (rootIds.Any(id => !byId.TryGetValue(id, out var root) ||
             root.ParentId is not null || root.SystemId <= 0)) return null;
         if (selected.Any(id => byId[id].SystemId != byId[byId[id].ParentId ?? id].SystemId)) return null;
-        var roots = documentOrder.Where(p => rootIds.Contains(p.Id)).ToArray();
-        if (roots.Length != rootIds.Count || roots.Select(p => p.SystemId).Distinct().Count() != 1)
-            return null;
-        var system = roots[0].SystemId;
-        var order = documentOrder.Where(p => p.ParentId is null && p.SystemId == system).ToArray();
-        var first = Array.FindIndex(order, p => rootIds.Contains(p.Id));
-        var last = Array.FindLastIndex(order, p => rootIds.Contains(p.Id));
-        if (first < 0 || last < 0) return null;
-        long? anchor;
-        if (direction < 0)
+        // The global ID map already proved uniqueness and validated every selected
+        // component against its root. Only selected roots and their neighbour are
+        // needed; never materialize or sort all roots to locate a sparse block.
+        var system = byId[rootIds.First()].SystemId;
+        var ordered = new long[rootIds.Count];
+        int found = 0;
+        long? previous = null, beforePrevious = null, upAnchor = null;
+        bool canMoveUp = false;
+        foreach (var row in documentOrder)
         {
-            if (first == 0) return null;
-            anchor = first < 2 ? null : order[first - 2].Id;
+            if (row.ParentId is not null || row.SystemId != system) continue;
+            if (rootIds.Contains(row.Id))
+            {
+                if (found == 0)
+                {
+                    canMoveUp = previous.HasValue;
+                    upAnchor = beforePrevious;
+                }
+                ordered[found++] = row.Id;
+                if (found == ordered.Length && direction < 0)
+                    return canMoveUp ? new StepDestination(system, ordered, upAnchor) : null;
+            }
+            else if (found == ordered.Length)
+                return new StepDestination(system, ordered, row.Id); // first root after the last selection
+            beforePrevious = previous;
+            previous = row.Id;
         }
-        else
-        {
-            if (last == order.Length - 1) return null;
-            anchor = order[last + 1].Id;
-        }
-        return new StepDestination(system, roots.Select(p => p.Id).ToArray(), anchor);
+        // Missing roots here also covers a mixed-system selection. Down at the
+        // end of the document has no next root; neither case submits a move.
+        return null;
     }
 
     public static bool ChangesPositionSystems(IReadOnlyCollection<Position> source, PositionsResult plan)
