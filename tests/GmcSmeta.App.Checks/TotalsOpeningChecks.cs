@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using GmcSmeta.Core.Demo;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -18,6 +20,69 @@ internal static class TotalsOpeningChecks
             CheckOpening(scenario, "sum", 1);
     }
 
+    // Dedicated presentation acceptance. The ordinary --totals-rows-check
+    // also runs a legacy constructor with a local SQL address; a private
+    // launcher may call just this entry point after setting the isolated
+    // DEMO profile and clearing its SQL environment. No native SQL proof.
+    internal static void RunBadgeAcceptance()
+    {
+        if (!DemoMode.Active || Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+            throw new InvalidOperationException("A1346 requires a private desktop, isolated DEMO profile and no SQL target.");
+        _ = DemoMode.ProfilePath(System.IO.Path.GetTempPath());
+        GridEditInteraction.Install();
+        foreach (var mode in new[] { "sum", "pos", "percent", "systems" })
+            CheckOpening("confirm", mode, 2601, badgeAcceptance:true);
+        foreach (var scenario in new[] { "protected", "failure", "replace", "foreign", "changed-tile", "publication-fault" })
+            CheckOpening(scenario, "sum", 1, badgeAcceptance:true);
+        Console.WriteLine("A1346_RESULT 10/10 mounted Totals visits; generated read-only inputs, injected faults, no native SQL acceptance.");
+    }
+
+    private const string PublicationFault = "A1346 injected publication fault";
+    private sealed class FaultLines(IReadOnlyList<CostTotalsLine> rows) : IReadOnlyList<CostTotalsLine>
+    {
+        public int Count => rows.Count;
+        public CostTotalsLine this[int index] => throw new InvalidOperationException(PublicationFault);
+        public IEnumerator<CostTotalsLine> GetEnumerator() => throw new InvalidOperationException(PublicationFault);
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    // Only the dedicated private-profile visit needs the actual shell status
+    // destination. Mount the existing page before starting its Totals visit;
+    // no shell navigation, workspace startup, or document selection is faked.
+    private sealed class MountedStatusShell : IDisposable
+    {
+        private readonly MainWindow shell;
+        private readonly ContentControl host;
+        internal TextBlock Status => (TextBlock)shell.FindName("StatusText");
+        internal MountedStatusShell(ScopedEnterHarness h)
+        {
+            if (!DemoMode.Active || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+                throw new InvalidOperationException("A1346 shell must have no SQL target and an isolated profile.");
+            shell = new MainWindow { WindowState=WindowState.Normal, ShowActivated=true, ShowInTaskbar=false,
+                Width=1250, Height=820, Left=20, Top=20, WindowStartupLocation=WindowStartupLocation.Manual };
+            host = (ContentControl)shell.FindName("PageHost");
+            try
+            {
+                h.Window.Content = null;
+                ((FrameworkElement)shell.FindName("RootLayout")).IsEnabled = true;
+                ((FrameworkElement)shell.FindName("EmptyPage")).Visibility = Visibility.Collapsed;
+                host.IsEnabled = true;
+                host.Content = h.Page;
+                shell.Show();
+                ScopedEnterHarness.Wait(() => h.Page.IsLoaded && h.Page.IsVisible && h.Page.IsEnabled &&
+                    ReferenceEquals(Window.GetWindow(h.Page),shell) && h.Get("_refreshing") is false &&
+                    h.Get("_reloadCancellation") is null, "A1346 actual status shell mount");
+            }
+            catch { Dispose(); throw; }
+        }
+        public void Dispose()
+        {
+            host.Content=null;
+            shell.Close();
+        }
+    }
+
     internal sealed class CountedLines(IReadOnlyList<CostTotalsLine> rows) : IReadOnlyList<CostTotalsLine>
     {
         internal int Traversals;
@@ -27,7 +92,7 @@ internal static class TotalsOpeningChecks
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static void CheckOpening(string scenario, string mode, int count)
+    private static void CheckOpening(string scenario, string mode, int count, bool badgeAcceptance=false)
     {
         const int id = 27, obj = 14;
         const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -40,6 +105,8 @@ internal static class TotalsOpeningChecks
             { SmrMode = mode, RoundRows = true, Statistics = new(header.Materials, header.Smr, 0) };
         using var h = new ScopedEnterHarness(doc);
         var page = h.Page;
+        using var statusShell = badgeAcceptance && scenario=="publication-fault" ? new MountedStatusShell(h) : null;
+        if (badgeAcceptance) Require(ReferenceEquals(h.Get("_estimate"),doc), "mount changed the generated document");
         object? Call(string method, params object?[] args) => typeof(EstimateView).GetMethod(method, priv)!.Invoke(page, args);
         void Require(bool good, string description)
         {
@@ -51,7 +118,81 @@ internal static class TotalsOpeningChecks
         ((FrameworkElement)page.FindName("TotalsPanel")).Visibility = Visibility.Visible;
         var view = (EstimateTotalsPanel)Call("EnsureTotalsView")!;
         var grid = view.TotalsGrid;
-        h.Window.UpdateLayout();
+        (Window.GetWindow(page)??h.Window).UpdateLayout();
+        void Paint(string phase, bool ready, bool masked)
+        {
+            if (!badgeAcceptance) return;
+            ScopedEnterHarness.Wait(()=>view.IsLoaded && view.IsVisible && grid.IsLoaded && grid.IsVisible,
+                "A1346 actual Totals view "+phase);
+            Call("SyncTotalsEditAvailability");
+            view.UpdateLayout();
+            Require(view.IsLoaded && view.IsVisible && grid.IsLoaded && grid.IsVisible &&
+                ReferenceEquals(Window.GetWindow(grid),Window.GetWindow(page)), phase+" actual WPF view is not mounted");
+            bool actualReady = (bool)typeof(EstimateView).GetProperty("TotalsSnapshotReady",priv)!.GetValue(page)!;
+            Require(actualReady==ready && grid.Tag is bool tag && tag==ready &&
+                view.TotalsBindingMask.Visibility==(masked ? Visibility.Visible : Visibility.Collapsed),
+                phase+" readiness, edit Tag or incomplete binding mask changed");
+            // Exactly two displayed sections. A blank extra row/hidden badge
+            // would fail both the structure and the measured inter-section gap.
+            Require(view.RowDefinitions.Count==0 && view.Children.Count==2 &&
+                ReferenceEquals(view.Children[0],view.TotalsScroll) && ReferenceEquals(view.Children[1],view.TotalsBindingMask) &&
+                view.TotalsScroll.Content is StackPanel { Children.Count:2 }, phase+" extra badge/layout row reserved");
+            var stack = (StackPanel)view.TotalsScroll.Content;
+            Require(stack.Children[0] is Grid && ReferenceEquals(stack.Children[1],view.TotalsFrame),
+                phase+" unexpected tile/table layout children");
+            var tileGrid = (Grid)stack.Children[0];
+            var gap = view.TotalsFrame.TranslatePoint(new Point(),stack).Y -
+                tileGrid.TranslatePoint(new Point(0,tileGrid.ActualHeight),stack).Y;
+            var expectedGap = ((Thickness)view.FindResource("LayoutTotalsTileSectionGap")).Bottom;
+            Require(tileGrid.ActualHeight>0 && view.TotalsFrame.ActualHeight>0 &&
+                expectedGap==12 && Math.Abs(gap-expectedGap)<=1, phase+$" actual blank space {gap:F2} != 12 DIP");
+            static IEnumerable<DependencyObject> Visuals(DependencyObject root)
+            {
+                yield return root;
+                for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                    foreach (var descendant in Visuals(VisualTreeHelper.GetChild(root,i))) yield return descendant;
+            }
+            Require(!Visuals(view).OfType<TextBlock>().Any(t =>
+                t.Text.Contains("Итоги не подтверждены",StringComparison.OrdinalIgnoreCase)),
+                phase+" old badge still mounted");
+            if (masked)
+            {
+                var mask = view.TotalsBindingMask;
+                Require(mask.IsVisible && mask.Background is SolidColorBrush { Color.A:255, Opacity:1 } &&
+                    Math.Abs(mask.ActualWidth-view.ActualWidth)<=1 && Math.Abs(mask.ActualHeight-view.ActualHeight)<=1 &&
+                    ReferenceEquals(view.InputHitTest(new Point(view.ActualWidth/2,view.ActualHeight/2)),mask),
+                    phase+" incomplete binding does not actually cover the prior figures");
+            }
+            Require(h.Submitted.Length==0, phase+" unexpectedly submitted an edit");
+            Console.WriteLine($"A1346_LAYOUT mode={mode} scenario={scenario} phase={phase} gap_dip={gap:F2} ready={ready} mask={masked}");
+        }
+        void Editor(string phase, string side, bool admitted, bool editableColor)
+        {
+            if (!badgeAcceptance) return;
+            var row = grid.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key=="pnr");
+            var column = grid.Columns.Single(c=>c.SortMemberPath==side);
+            grid.SelectedCells.Clear();
+            grid.ScrollIntoView(row,column);
+            grid.UpdateLayout();
+            DependencyObject? target=column.GetCellContent(row);
+            while (target is not null && target is not DataGridCell) target=VisualTreeHelper.GetParent(target);
+            Require(target is DataGridCell { IsSelected:false, IsEditing:false },phase+" actual unselected PNR cell not realized");
+            var cell = (DataGridCell)target!;
+            var cream = cell.Background is SolidColorBrush brush && brush.Color==Color.FromRgb(0xFF,0xF7,0xE6);
+            Require(cream==editableColor, phase+" cell advertises wrong editing availability");
+            var editor = ScopedEnterHarness.Begin(grid,row,column);
+            Require((editor is not null)==admitted && (GridEditInteraction.EditingCellContent(grid) is not null)==admitted,
+                phase+" real BeginEdit differs from protected availability");
+            if (admitted)
+            {
+                grid.CancelEdit(DataGridEditingUnit.Cell);
+                grid.CancelEdit(DataGridEditingUnit.Row);
+                Require(GridEditInteraction.EditingCellContent(grid) is null,phase+" unchanged editor did not cancel");
+            }
+            Require(h.Submitted.Length==0, phase+" editor admission submitted a write");
+            Console.WriteLine($"A1346_EDITOR mode={mode} scenario={scenario} phase={phase} side={side} admitted={admitted} cream={cream}");
+        }
+        Paint("empty",ready:false,masked:false);
         var version = (int)h.Get("_totalsLoadVersion")!;
         var cursor = scenario == "foreign" ? new SqlWriteFeedCursor(Guid.NewGuid(), 19, 1, 7) : h.Cursor;
         var kinds = new HashSet<string> { SqlTotalsArticleCommand.FixtureKind };
@@ -82,6 +223,7 @@ internal static class TotalsOpeningChecks
                 read.SetResult(financial);
                 ScopedEnterHarness.Wait(() => openingTask.IsCompleted, "foreign Totals read");
                 Require(grid.ItemsSource is null, "foreign cursor published a prefix");
+                Paint("foreign-refused",ready:false,masked:false);
                 return;
             }
             ScopedEnterHarness.Wait(() => grid.ItemsSource is ObservableCollection<EstimateView.TotalsRow>, "read-only Totals prefix");
@@ -91,6 +233,19 @@ internal static class TotalsOpeningChecks
                 source[0].CostText == GmcSmeta.Core.Domain.TotalsDisplayPolicy.MoneyText(data.Lines[0].Cost) &&
                 h.Get("_costTotalsData") is null && h.Get("_totalsPublishedRead") is null,
                 "prefix waited for writer evidence or admitted an editable original");
+            if (badgeAcceptance)
+            {
+                // Let the actual background tail finish while the authoritative
+                // writer proof is still held. PNR is then a real would-be editor,
+                // not an already non-editable material row.
+                ScopedEnterHarness.Wait(()=>source.Count==data.Lines.Count+(data.VatTop ? 3 : 1),
+                    "A1346 pending actual Totals tail");
+                Require(!read.Task.IsCompleted && !openingTask.IsCompleted, "pending control lost the held authority");
+                Paint("pending",ready:false,masked:false);
+                Editor("pending","cost",admitted:false,editableColor:false);
+                Editor("pending","sell",admitted:false,editableColor:false);
+                grid.SelectedCells.Clear();
+            }
             var held = source[0];
             var cell = new DataGridCellInfo(held, grid.Columns[1]);
             grid.CurrentCell = cell;
@@ -107,6 +262,7 @@ internal static class TotalsOpeningChecks
                 Call("ClearTotalsOpening", version);
                 Require(grid.ItemsSource is null && view.TotalsTileCostValue.Text == tiles && h.Get("_totalsPublishedRead") is null,
                     "failure retained unconfirmed figures or evidence");
+                Paint("read-failure-retired",ready:false,masked:false);
                 return;
             }
             Require(ReferenceEquals(openingTask.GetAwaiter().GetResult(), financial), "wrong confirmed read");
@@ -114,6 +270,7 @@ internal static class TotalsOpeningChecks
             {
                 Call("ClearTotalsOpening", version);
                 Require(ReferenceEquals(grid.ItemsSource, replacement) && replacement.Count == 1, "stale binding removed the new source");
+                Paint("stale-replacement",ready:false,masked:false);
                 return;
             }
             Require(ReferenceEquals(grid.ItemsSource, source) && source.Count == data.Lines.Count + (data.VatTop ? 3 : 1),
@@ -146,6 +303,51 @@ internal static class TotalsOpeningChecks
             Call("ClearTotalsOpening", version);
             Require(ReferenceEquals(grid.ItemsSource, source) && source[0].CostText == held.CostText,
                 "completed opening discarded its real grid");
+            if (badgeAcceptance)
+            {
+                // Match LoadCostTotalsAsync's normal finally handoff; do not
+                // manufacture a read owner or change row-level permissions.
+                h.Set("_totalsLoading",false);
+                Paint("confirmed",ready:true,masked:false);
+                Editor("confirmed","cost",admitted:true,editableColor:true);
+                Editor("confirmed","sell",admitted:!locked,editableColor:!locked);
+                if (scenario=="publication-fault")
+                {
+                    Require(statusShell is not null, "actual status shell missing");
+                    var verifiedTile = view.TotalsTileSellValue.Text;
+                    var verifiedRows = source.Select(r=>(r.Key,r.CostDisplay,r.SellDisplay)).ToArray();
+                    var fault = financial with { Totals = data with { Lines = new FaultLines(data.Lines) } };
+                    try
+                    {
+                        Call("PublishScopedTotals",fault,h.Cursor,h.Get("_serverRevision"),null,
+                            (Func<bool>)(()=>ReferenceEquals(grid.ItemsSource,source)));
+                        throw new InvalidOperationException("Expected injected publication fault to escape.");
+                    }
+                    catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException error &&
+                        error.Message==PublicationFault) { }
+                    Require(h.Get("_totalsBindingIncomplete") is true && h.Get("_scopedTotalsGridOriginal") is null &&
+                        string.IsNullOrEmpty((string?)h.Get("_totalsRevision")) &&
+                        ReferenceEquals(grid.ItemsSource,source) && view.TotalsTileSellValue.Text==verifiedTile &&
+                        source.Select(r=>(r.Key,r.CostDisplay,r.SellDisplay)).SequenceEqual(verifiedRows),
+                        "publication fault exposed or admitted stale/mixed amounts");
+                    Require(statusShell!.Status.Text.Contains(PublicationFault,StringComparison.Ordinal) &&
+                        statusShell.Status.Foreground is SolidColorBrush errorBrush && errorBrush.Color==Color.FromRgb(0xC5,0x30,0x30),
+                        "actual shell fault status was lost");
+                    Console.WriteLine("A1346_STATUS actual_shell_fault=True error_foreground=True");
+                    Paint("publication-fault",ready:false,masked:true);
+                    Editor("publication-fault","cost",admitted:false,editableColor:false);
+                    Editor("publication-fault","sell",admitted:false,editableColor:false);
+                    Call("PublishScopedTotals",financial,h.Cursor,h.Get("_serverRevision"),null,
+                        (Func<bool>)(()=>ReferenceEquals(grid.ItemsSource,source)));
+                    Require(ReferenceEquals(h.Get("_totalsPublishedRead"),financial) &&
+                        ReferenceEquals(grid.ItemsSource,source) && view.TotalsTileSellValue.Text==verifiedTile &&
+                        source.Select(r=>(r.Key,r.CostDisplay,r.SellDisplay)).SequenceEqual(verifiedRows),
+                        "recovery did not restore the same exact generated figures");
+                    Paint("recovered",ready:true,masked:false);
+                    Editor("recovered","cost",admitted:true,editableColor:true);
+                    Editor("recovered","sell",admitted:true,editableColor:true);
+                }
+            }
         }
         finally
         {
