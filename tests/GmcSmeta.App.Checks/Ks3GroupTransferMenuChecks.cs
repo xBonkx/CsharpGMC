@@ -98,6 +98,85 @@ internal static class Ks3GroupTransferMenuChecks
                 menu.IsOpen = false;
             }
             Console.WriteLine("KS-3 tree right click: deferred 2 levels, signed/withheld/stale exclusions, new group PASS (no SQL).");
+            // Exercise the real rename menu and its modal. Even an unintended
+            // attempt cannot reach SQL because the parent mutation gate always refuses.
+            scopeField.SetValue(view, scope);
+            var priorCanMutate = view.CanMutate;
+            try
+            {
+                const string renameLabel = "Изменить номер и дату КС-3…";
+                const string dialogTitle = "Изменить номер и дату КС-3";
+                const string alternative = "99";
+                var group = ((Ks3GroupVm)GroupNode("1").DataContext).Info;
+                _ = scope.ExplicitGroups.Reassign(scope, group.Key, alternative,
+                    group.Acts.Select(a => a.Id).ToArray(), true, group.Date.Date);
+                var owner = Window.GetWindow(view);
+                Check(owner is not null, "detached actual group owner missing");
+                foreach (var (accepted, afterClosing, cancel, expectedAttempts) in
+                    new[] { (group.Key, alternative, false, 0), (alternative, group.Key, false, 1),
+                        (alternative, group.Key, true, 0) })
+                {
+                    int attempts = 0;
+                    view.CanMutate = () => { attempts++; return false; };
+                    menu = OpenGroup(group.Key);
+                    var rename = Item(menu, renameLabel);
+                    Check(rename.IsEnabled, "actual rename menu not offered");
+                    menu.IsOpen = false;
+                    bool observed = false, closingChanged = false;
+                    Exception? failure = null;
+                    var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle)
+                    { Interval = TimeSpan.FromMilliseconds(20) };
+                    timer.Tick += (_, _) =>
+                    {
+                        var dialog = Application.Current.Windows.OfType<Window>().SingleOrDefault(w =>
+                            w.IsVisible && ReferenceEquals(w.Owner, owner) && w.Title == dialogTitle);
+                        if (dialog is null) return;
+                        timer.Stop();
+                        observed = true;
+                        try
+                        {
+                            var panel = (StackPanel)dialog.Content;
+                            var number = panel.Children.OfType<TextBox>().Single();
+                            var date = panel.Children.OfType<DatePicker>().Single();
+                            var buttons = panel.Children.OfType<WrapPanel>().Single();
+                            Check(number.Text == group.Key && date.SelectedDate == group.Date.Date,
+                                "rename dialog initial number/date differ from exact group");
+                            number.Text = accepted;
+                            date.Text = group.Date.ToString("d", date.Language.GetSpecificCulture());
+                            Check(KsCreateActDialog.TryParseVisibleDate(date, out var savedDate) && savedDate.Date == group.Date.Date,
+                                "rename test date must validate exactly before actual Save");
+                            dialog.Closing += (_, _) => { number.Text = afterClosing; closingChanged = true; };
+                            if (cancel)
+                            {
+                                var cancelButton = buttons.Children.OfType<Button>().Single(b => b.IsCancel);
+                                var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(cancelButton);
+                                var invoke = peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                                    as System.Windows.Automation.Provider.IInvokeProvider;
+                                Check(invoke is not null, "actual modal Cancel lacks invoke provider");
+                                invoke!.Invoke();
+                            }
+                            else
+                            {
+                                var save = buttons.Children.OfType<Button>().Single(b => Equals(b.Content, "Сохранить"));
+                                save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            }
+                        }
+                        catch (Exception ex) { failure = ex; if (dialog.IsVisible) dialog.DialogResult = false; }
+                    };
+                    timer.Start();
+                    try { rename.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); }
+                    finally { timer.Stop(); }
+                    if (failure is not null) throw failure;
+                    Check(observed && closingChanged && attempts == expectedAttempts && !view.IsMutating,
+                        $"rename accepted={accepted}, closing={afterClosing}, cancel={cancel}: expected {expectedAttempts} blocked mutation attempts, got {attempts}");
+                }
+                Console.WriteLine("KS-3 group rename modal: 3/3 accepted exact number/date, Closing edits cannot create/suppress rename, Cancel no attempt, mutation gate denied (no SQL).");
+            }
+            finally
+            {
+                view.CanMutate = priorCanMutate;
+                scopeField.SetValue(view, shown);
+            }
             // Same actual tree with the owned scope/cursor that the scoped
             // route demands. No external SQL: every operation stays disabled
             // while tests only inspect composition and stale read admission.
