@@ -27,6 +27,11 @@ MAX_OUTPUT=32768
 MAX_CANDIDATES=12
 MAX_CLAIMS=24
 MAX_BATCH=6
+MAX_WRITE_PATHS=12
+MAX_LARGE_WRITE_PATHS=32
+MAX_WRITE_SYMBOLS=6
+MAX_LARGE_WRITE_SYMBOLS=32
+LARGE_SCOPE_FIELD="largeWriteScopeConfirmed"
 # Fixed complete-read bound, aligned with the existing graph impact limit.
 # Increasing it requires explicit protocol/semantic proof, not a larger cap alone.
 MAX_READ_PATHS=50
@@ -130,13 +135,19 @@ def scope(root,row,claim=False):
     owner=row.get("owner")
     if not isinstance(owner,str) or not OPAQUE.fullmatch(owner):
         fail("UNKNOWN_SCOPE_OWNER")
+    write_paths=row.get("writePaths")
+    if not isinstance(write_paths,list): fail("MISSING_OR_UNBOUNDED_SCOPE")
+    wide=len(write_paths)>MAX_WRITE_PATHS
+    if wide and row.get(LARGE_SCOPE_FIELD) is not True: fail("LARGE_WRITE_SCOPE_CONFIRMATION_REQUIRED")
+    if not wide and LARGE_SCOPE_FIELD in row: fail("LARGE_WRITE_SCOPE_FLAG_ONLY_FOR_WIDE")
     result={"id":id,"domain":domain,"owner":owner,
-            "writePaths":bounded_list(row.get("writePaths"),12,lambda v:exact_path(root,v),False),
+            "writePaths":bounded_list(write_paths,MAX_LARGE_WRITE_PATHS if wide else MAX_WRITE_PATHS,lambda v:exact_path(root,v),False),
             "readPaths":bounded_list(row.get("readPaths"),MAX_READ_PATHS,lambda v:exact_path(root,v)),
             "writeMechanisms":bounded_list(row.get("writeMechanisms"),12,mechanism),
             "readMechanisms":bounded_list(row.get("readMechanisms"),12,mechanism),
-            "writeSymbols":bounded_list(row.get("writeSymbols"),6,symbol_id),
+            "writeSymbols":bounded_list(row.get("writeSymbols"),MAX_LARGE_WRITE_SYMBOLS if wide else MAX_WRITE_SYMBOLS,symbol_id),
             "readSymbols":bounded_list(row.get("readSymbols"),6,symbol_id)}
+    if wide: result[LARGE_SCOPE_FIELD]=True
     if claim:
         # A claim may cover a non-indexed file; explicit paths and shared keys
         # are still protected. Never auto-release a claim on elapsed time.
@@ -295,6 +306,7 @@ def semantic_scope(store,candidate):
     if not symbols:
         return {"ok":False,"reason":"NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE"}
     direct=set()
+    write_declarations=set()
     for sid in symbols:
         result=store.query("definition",{"symbol":sid,"limit":20})
         rows=result.get("rows",[])
@@ -303,6 +315,7 @@ def semantic_scope(store,candidate):
             any(str(r.get("file","")).casefold() not in (writes if sid in ws else paths) for r in rows)):
             return {"ok":False,"reason":"SEMANTIC_DECLARATION_OUTSIDE_CONFIRMED_SCOPE"}
         if sid in ws:
+            write_declarations.update(r["file"].casefold() for r in rows)
             impacts=direct_impact(store,sid)
             if impacts is None:
                 return {"ok":False,"reason":"DIRECT_IMPACT_INCOMPLETE_OR_UNAVAILABLE"}
@@ -310,8 +323,25 @@ def semantic_scope(store,candidate):
             if not seen<=paths:
                 return {"ok":False,"reason":"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE"}
             direct.update(seen)
-    return {"ok":True,"exactSymbols":len(symbols),"knownDirectConsumerFiles":len(direct),
-            "basis":"coordinator-confirmed scope + exact indexed definitions/direct known consumers; not complete runtime dependency proof"}
+    evidence={"ok":True,"exactSymbols":len(symbols),"knownDirectConsumerFiles":len(direct),
+              "basis":"coordinator-confirmed scope + exact indexed definitions/direct known consumers; not complete runtime dependency proof"}
+    if candidate.get(LARGE_SCOPE_FIELD) is True:
+        # Wide scopes cannot use a single unrelated positive declaration as
+        # evidence for many independent existing product C# write files. New
+        # files still need their exact prospective path reserved; never invent
+        # symbol IDs for declarations not yet present at the pinned base.
+        root=store.repo
+        tracked={f.casefold() for f in git(root,"ls-files","-z","--cached").split("\0") if f}
+        prospective=[]; anchored=[]; missing=[]
+        for path in candidate["writePaths"]:
+            exists=(root/path).is_file(); known=path.casefold() in tracked
+            if not exists and not known: prospective.append(path);continue
+            if path.casefold().startswith("src/") and PurePosixPath(path).suffix.casefold()==".cs":
+                if path.casefold() not in write_declarations: missing.append(path)
+                else: anchored.append(path)
+        if missing: return {"ok":False,"reason":"LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE","missingWritePaths":missing}
+        evidence.update(largeWriteScope=True,anchoredExistingWriteFiles=anchored,prospectiveWritePaths=prospective)
+    return evidence
 
 
 def safe_excerpt(text):
@@ -455,6 +485,7 @@ def select_batch(snapshot,evidence):
             continue
         selected.append(row)
         proposed.append({"id":id,"state":"proposed","priority":row["priority"],"domain":row["domain"],
+                         **({LARGE_SCOPE_FIELD:True} if row.get(LARGE_SCOPE_FIELD) is True else {}),
                          "writePaths":row["writePaths"],"readPaths":row["readPaths"],
                          "writeMechanisms":row["writeMechanisms"],"readMechanisms":row["readMechanisms"],
                          "requiresLiveCoordinatorConfirmation":True,"evidence":evidence[id]})

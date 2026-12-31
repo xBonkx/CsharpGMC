@@ -316,6 +316,23 @@ class ClaimsMcp(unittest.TestCase):
             if self.config.is_symlink():self.config.unlink()
             target.rename(self.config)
 
+    def test_wide_mcp_exact_marker_roundtrip_and_late_file_hold(self):
+        paths=[f"src/Scope{i:02}.cs" for i in range(20)]+["tests/GmcSmeta.App.Checks/Program.cs"]
+        row=dict(self.candidate(),id="BUG-1",writePaths=paths,largeWriteScopeConfirmed=True)
+        bad=dict(row);bad.pop("largeWriteScopeConfirmed")
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("no network for unconfirmed wide scope")):
+            result=self.call("claims_acquire",candidate=bad,confirmed=True);self.assertEqual(result["status"],"HOLD")
+        with patch.object(self.protocol,"verified_index_pin",return_value=True):
+            receipt=self.call("claims_acquire",candidate=row,confirmed=True)
+        self.assertEqual(receipt["status"],"ACQUIRED")
+        listed=self.call("claims_status");self.assertEqual(listed["status"],"CLAIMS_COMPLETE")
+        self.assertEqual(listed["claims"][0]["writePaths"],paths);self.assertTrue(listed["claims"][0]["largeWriteScopeConfirmed"])
+        overlap=dict(self.candidate(),id="BUG-2",readPaths=[paths[-1]])
+        plan=self.call("claims_plan",candidates=[overlap]);self.assertEqual(plan["status"],"HOLD")
+        self.assertEqual(plan["held"][0]["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(plan["held"][0]["conflictEvidence"]["otherKey"],paths[-1])
+        self.assertEqual(self.call("claims_release",id="BUG-1",claim_id=receipt["claimId"],confirmed=True)["status"],"RELEASED")
+
     def test_high_fanout_mcp_status_budget_never_returns_partial_claims(self):
         # Actual MCP HTTPS acquire/release of a 39-read scope with explicit
         # synthetic local/host semantic proof (real proof covered separately).

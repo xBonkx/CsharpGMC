@@ -83,6 +83,57 @@ class Fixtures(unittest.TestCase):
         self.assertEqual([r["reason"] for r in accepted["held"]],["SHARED_MECHANISM_OVERLAP","OPTIMIZATION_SHARED_SCOPE_UNKNOWN"])
         self.assertEqual(accepted["dispatchCount"],0);self.assertEqual(accepted["optimizationCoordination"],"registered-exact")
 
+    def test_large_write_scope_explicit_bound_preserves_ordinary_shape(self):
+        paths=[f"src/F{i:02}.cs" for i in range(33)];base=candidate(1,writePaths=paths[:12])
+        ordinary=p.scope(self.root,base);self.assertNotIn(p.LARGE_SCOPE_FIELD,ordinary)
+        for flag in ({}, {p.LARGE_SCOPE_FIELD:False}, {p.LARGE_SCOPE_FIELD:1}):
+            with self.assertRaisesRegex(p.Refusal,"LARGE_WRITE_SCOPE_CONFIRMATION_REQUIRED"):
+                p.scope(self.root,dict(base,writePaths=paths[:13],**flag))
+        with self.assertRaisesRegex(p.Refusal,"LARGE_WRITE_SCOPE_FLAG_ONLY_FOR_WIDE"):
+            p.scope(self.root,dict(base,largeWriteScopeConfirmed=True))
+        wide=dict(base,writePaths=paths[:21],largeWriteScopeConfirmed=True,
+                  writeSymbols=[f"X:M:Example.F{i}" for i in range(13)])
+        self.assertEqual(p.scope(self.root,wide)["writePaths"],paths[:21])
+        stored=p.scope(self.root,wide,claim=True);self.assertTrue(stored[p.LARGE_SCOPE_FIELD]);self.assertEqual(stored["writeSymbols"],wide["writeSymbols"])
+        self.assertEqual(p.scope(self.root,dict(wide,writePaths=paths[:32]))["writePaths"],paths[:32])
+        for changed in (dict(writePaths=paths),dict(writeSymbols=[f"X:M:Example.F{i}" for i in range(33)]),
+                        dict(readPaths=[f"src/R{i}.cs" for i in range(51)]),dict(writePaths=paths[:20]+[paths[0].upper()])):
+            with self.assertRaises(p.Refusal):p.scope(self.root,dict(wide,**changed))
+        with self.assertRaises(p.Refusal):p.scope(self.root,dict(base,writeSymbols=wide["writeSymbols"]))
+
+    def test_large_scope_exact_21_files_every_existing_csharp_anchor_and_direct_reads(self):
+        sources=[f"src/F{i:02}.cs" for i in range(13)];prospective="src/New.cs"
+        tests=[f"tests/T{i:02}.cs" for i in range(6)]+["tests/GmcSmeta.App.Checks/Program.cs"]
+        for file in sources+tests:
+            q=self.root/file;q.parent.mkdir(parents=True,exist_ok=True);q.touch()
+        ids=[f"X:M:Example.F{i}" for i in range(len(sources))]
+        lookup=dict(zip(ids,sources));direct=["src/Caller.cs","src/LateCaller.cs"]
+        row=p.scope(self.root,candidate(1,writePaths=sources+[prospective]+tests,writeSymbols=ids,
+                            readPaths=direct,largeWriteScopeConfirmed=True))
+        class Store:
+            repo=self.root
+            def query(_,name,args):
+                if name=="definition":return {"rows":[{"id":args["symbol"],"file":lookup[args["symbol"]]}],"truncated":False}
+                return {"rows":[{"file":path} for path in direct],"total":len(direct),"indexed":True,"scope":"direct","truncated":False}
+        with patch.object(p,"git",return_value="\0".join(sources+tests)):
+            result=p.semantic_scope(Store(),row);self.assertTrue(result["ok"]);self.assertEqual(result["anchoredExistingWriteFiles"],sources)
+            self.assertEqual(result["prospectiveWritePaths"],[prospective]);self.assertEqual(result["knownDirectConsumerFiles"],2)
+            self.assertEqual(p.semantic_scope(Store(),dict(row,writeSymbols=ids[:-1]))["reason"],"LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE")
+            self.assertEqual(p.semantic_scope(Store(),dict(row,readPaths=direct[:-1]))["reason"],"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE")
+        # A tracked absent file cannot masquerade as prospective.
+        with patch.object(p,"git",return_value="\0".join(sources+tests+[prospective])):
+            self.assertEqual(p.semantic_scope(Store(),row)["reason"],"LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE")
+
+    def test_wide_output_budget_never_returns_partial_proposal(self):
+        rows=[candidate(n,largeWriteScopeConfirmed=True,
+                        writePaths=[f"src/W{n}-{i:02}-"+"x"*160+".cs" for i in range(32)],
+                        readPaths=[f"src/R{n}-{i:02}-"+"x"*160+".cs" for i in range(50)]) for n in range(1,4)]
+        request=raw(rows);self.assertLessEqual(len(json.dumps(request,separators=(",",":")).encode()),p.MAX_INPUT)
+        with patch.object(p,"git",side_effect=[str(self.root),HEAD,HEAD]),patch.object(p,"evidence_for",return_value=(proof(rows),{"mode":"fixture-complete"})):
+            result=p.plan_dispatch(self.root,"cache",request,now=NOW)
+        self.assertEqual(result["status"],"HOLD");self.assertEqual(result["reason"],"OUTPUT_BUDGET");self.assertEqual(result["proposed"],[])
+        self.assertTrue(all(r["reason"]=="OUTPUT_BUDGET" for r in result["held"]))
+
     def test_limit_deterministic_seven_candidates(self):
         a,b=self.choose([candidate(i) for i in reversed(range(1,8))])
         self.assertEqual(len(a),6)

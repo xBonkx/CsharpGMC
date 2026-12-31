@@ -76,6 +76,55 @@ class ClaimsTests(unittest.TestCase):
         results=self.race(dict(a,readPaths=["src/C.cs"]),dict(b,readPaths=["src/C.cs"]))
         self.assertEqual([r["status"] for r in results],["ACQUIRED","ACQUIRED"])
         self.assertEqual(len(self.request("bob","list")["claims"]),2)
+    def test_wide_exact_scope_roundtrip_atomic_late_file_and_program_conflicts(self):
+        paths=[f"src/Wide{i:02}.cs" for i in range(20)]+["tests/GmcSmeta.App.Checks/Program.cs"]
+        existing=paths[:13];ids=[f"X:M:Wide.F{i}" for i in range(len(existing))];lookup=dict(zip(ids,existing))
+        for path in existing:(self.repo/path).touch()
+        direct=["src/Caller.cs"]
+        a=self.candidate("BUG-1","alice","src/A.cs",writePaths=paths,largeWriteScopeConfirmed=True,writeSymbols=ids,readPaths=direct)
+        b=self.candidate("BUG-2","bob","src/B.cs")
+        evidence=[]
+        class Store:
+            repo=self.repo
+            def query(_,name,args):
+                if name=="definition":return {"rows":[{"id":args["symbol"],"file":lookup[args["symbol"]]}],"truncated":False}
+                return {"rows":[{"file":path} for path in direct],"total":len(direct),"indexed":True,"scope":"direct","truncated":False}
+        def gate(root,index,sha,candidate):
+            if candidate["id"]!="BUG-1":return True
+            result=c.plan.semantic_scope(Store(),candidate);evidence.append(result);return result["ok"]
+        self.registry.verify=gate
+        absent=dict(a);absent.pop("largeWriteScopeConfirmed")
+        for bad in (absent,dict(a,largeWriteScopeConfirmed=False),dict(a,largeWriteScopeConfirmed=1),
+                    dict(a,writePaths=paths+[f"src/Extra{i}.cs" for i in range(12)]),dict(a,writePaths=paths[:-1]+[paths[0].upper()])):
+            self.assertEqual(self.request("alice","acquire",candidate=bad)["status"],"HOLD")
+        self.assertEqual(self.request("alice","list")["claims"],[])
+        for bad,reason in ((dict(a,writeSymbols=ids[:-1]),"LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE"),
+                           (dict(a,readPaths=[]),"DIRECT_IMPACT_OUTSIDE_CONFIRMED_SCOPE")):
+            result=self.request("alice","acquire",candidate=bad)
+            self.assertEqual(result["reason"],"CANONICAL_TASK_OR_SEMANTIC_SCOPE_NOT_VERIFIED")
+            self.assertEqual(evidence[-1]["reason"],reason)
+        receipt=self.request("alice","acquire",candidate=a);self.assertEqual(receipt["status"],"ACQUIRED")
+        self.assertEqual(evidence[-1]["anchoredExistingWriteFiles"],existing)
+        header,rows=c.complete_snapshot(self.repo,self.sha,"alice",self.snapshot_fetch)
+        self.assertEqual(header["totalClaims"],1);self.assertEqual(rows[0]["writePaths"],paths);self.assertTrue(rows[0]["largeWriteScopeConfirmed"])
+        self.assertEqual(rows,self.request("bob","list")["claims"])
+        bad=dict(rows[0]);bad.pop("largeWriteScopeConfirmed")
+        with self.assertRaises(c.plan.Refusal):c.verify_snapshot_claim(self.repo,self.sha,bad)
+        for path in (paths[19],paths[20]):
+            self.assertEqual(self.request("bob","acquire",candidate=dict(b,readPaths=[path]))["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(self.release(receipt)["status"],"RELEASED")
+        # Synthetic graph gate only; actual HTTP server/transaction and late write/read conflict.
+        race=self.race(a,dict(b,readPaths=[paths[-1]]));self.assertEqual(sorted(r["status"] for r in race),["ACQUIRED","HOLD"])
+        self.assertEqual(next(r for r in race if r["status"]=="HOLD")["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(self.release(next(r for r in race if r["status"]=="ACQUIRED"))["status"],"RELEASED")
+        disjoint=dict(b,writePaths=[f"src/Other{i}.cs" for i in range(21)],largeWriteScopeConfirmed=True)
+        race=self.race(a,disjoint);self.assertEqual([r["status"] for r in race],["ACQUIRED","ACQUIRED"])
+        _,rows=c.complete_snapshot(self.repo,self.sha,"alice",self.snapshot_fetch);self.assertEqual(len(rows),2)
+        self.assertTrue(all(len(r["writePaths"])==21 and r["largeWriteScopeConfirmed"] is True for r in rows))
+        for r in race:self.assertEqual(self.release(r)["status"],"RELEASED")
+        normal=self.request("bob","acquire",candidate=b);self.assertEqual(normal["status"],"ACQUIRED")
+        self.assertNotIn("largeWriteScopeConfirmed",self.request("alice","list")["claims"][0])
+
     def test_high_fanout_canonical_omission_bounds_and_late_overlap(self):
         files=[f"src/Fanout{i:02}.cs" for i in range(39)]
         sid="Demo:M:Ledger.RecordFailure"

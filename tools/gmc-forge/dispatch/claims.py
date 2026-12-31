@@ -43,6 +43,12 @@ SNAPSHOT_FIELDS={"status","repository","repoSha","owner","snapshotDigest","total
 
 
 
+def valid_candidate_fields(row):
+    # Existing ordinary clients/claims retain their exact field shape. Wide
+    # confirmation is the only optional new field; scope() validates its value.
+    return isinstance(row,dict) and set(row) in (FIELDS,FIELDS|{plan.LARGE_SCOPE_FIELD})
+
+
 def hold(reason,**extra):
     return {"status":"HOLD","reason":reason,**extra}
 
@@ -356,7 +362,7 @@ class Claims:
                 refuse_unless(snapshot.get("repoSha")==self.sha,"DASHBOARD_INVENTORY_PIN_MISMATCH")
             if action=="acquire":
                 row=raw["candidate"]
-                refuse_unless(isinstance(row,dict) and set(row)==FIELDS,"INVALID_CLAIM_SCOPE_FIELDS")
+                refuse_unless(valid_candidate_fields(row),"INVALID_CLAIM_SCOPE_FIELDS")
                 candidate=plan.scope(self.root,row)
                 refuse_unless(candidate["owner"]==owner and candidate["domain"] in domains and candidate["authorization"]=="confirmed","OWNER_SCOPE_NOT_AUTHORIZED")
                 refuse_unless(not candidate["dependencies"],"DEPENDENCY_REQUIRES_CLEARANCE")

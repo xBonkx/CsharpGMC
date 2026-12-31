@@ -260,12 +260,12 @@ def request(store, tool, args, check, *, result_limit):
             require(isinstance(candidates,list) and 1<=len(candidates)<=MAX_PLAN_CANDIDATES,
                     "CLAIMS_PLAN_CANDIDATES_BOUND")
             for candidate in candidates:
-                require(isinstance(candidate,dict) and set(candidate)==protocol.FIELDS,"INVALID_CLAIM_SCOPE_FIELDS")
+                require(protocol.valid_candidate_fields(candidate),"INVALID_CLAIM_SCOPE_FIELDS")
                 normalized=protocol.plan.scope(root,candidate)
                 require(normalized["owner"]==owner,"CLAIMS_PLAN_OWNER_MISMATCH")
         if action == "acquire":
             candidate = args["candidate"]
-            require(isinstance(candidate, dict) and set(candidate) == protocol.FIELDS, "INVALID_CLAIM_SCOPE_FIELDS")
+            require(protocol.valid_candidate_fields(candidate), "INVALID_CLAIM_SCOPE_FIELDS")
             normalized = protocol.plan.scope(root, candidate)
             require(normalized["owner"] == owner and normalized["authorization"] == "confirmed" and not normalized["dependencies"],
                     "OWNER_SCOPE_NOT_AUTHORIZED")

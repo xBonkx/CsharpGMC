@@ -67,6 +67,25 @@ class DraftTests(unittest.TestCase):
         self.store.impacts=initial;self.assertEqual(self.run_draft(result_limit=100)["reason"],"DRAFT_OUTPUT_BOUND")
         self.args["readPaths"].append("src/Missing.cs");self.assertEqual(self.run_draft()["reason"],"DECLARED_READ_FILE_NOT_FOUND");self.args["readPaths"].pop()
         (self.root/"src/C.cs").unlink();self.assertEqual(self.run_draft()["reason"],"DIRECT_READ_FILE_NOT_FOUND")
+    def test_large_draft_requires_explicit_request_but_never_confirms(self):
+        sources=[f"src/W{i:02}.cs" for i in range(12)];new="src/New.cs";tests=[f"tests/T{i}.cs" for i in range(8)]
+        for f in sources+tests:
+            path=self.root/f;path.parent.mkdir(parents=True,exist_ok=True);path.touch()
+        selectors=[]
+        for i,file in enumerate(sources):
+            sid=f"Demo:M:Demo.W{i}.Run";self.store.by_id[sid]=[{"id":sid,"name":"Run","file":file}]
+            selectors.append({"path":file,"name":"Run"})
+        self.args.update(writePaths=sources+[new]+tests,writeSelectors=selectors)
+        self.assertEqual(self.run_draft()["reason"],"LARGE_WRITE_SCOPE_CONFIRMATION_REQUIRED")
+        self.args["largeWriteScopeRequested"]=True
+        result=self.run_draft();self.assertEqual(result["status"],"DRAFT_ONLY");cand=result["candidate"]
+        self.assertEqual(len(cand["writePaths"]),21);self.assertEqual(len(cand["writeSymbols"]),12)
+        self.assertFalse(cand["scopeConfirmed"]);self.assertFalse(cand["largeWriteScopeConfirmed"]);self.assertEqual(cand["authorization"],"required")
+        self.assertEqual(result["evidence"]["prospectiveWritePaths"],[new]);self.assertEqual(result["suggestedReadPaths"],["src/C.cs"])
+        self.args["writeSelectors"]=selectors[:-1]
+        denied=self.run_draft();self.assertEqual(denied["reason"],"LARGE_WRITE_FILE_WITHOUT_SYMBOL_EVIDENCE")
+        self.assertEqual(denied["missingWritePaths"],[sources[-1]]);self.assertNotIn("candidate",denied)
+
     def test_dirty_missing_code_ready_and_stale_fail_closed(self):
         for change in ({"dirtyDocs":["docs/MASTER_TODO.md"]},{"sourceDocsMissing":["docs/S1_START.md"]},{"truncated":True}):
             self.assertEqual(self.run_draft(change)["reason"],"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY")

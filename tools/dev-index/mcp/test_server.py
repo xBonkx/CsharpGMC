@@ -240,6 +240,22 @@ class LocalMcp(unittest.TestCase):
             self.assertEqual(store.exact_symbols_in_file(SOURCE,symbol=PREFIX+"A.Test"),[PREFIX+"A.Test"])
             self.assertEqual(store.exact_symbols_in_file(APP_SOURCE,symbol=PREFIX+"A.Test"),[])
 
+    def test_wide_scope_schema_explicit_optional_marker_and_bounds(self):
+        from server import tool_spec,CLAIM_MAX_LARGE_WRITE_PATHS,CLAIM_MAX_LARGE_WRITE_SYMBOLS
+        for name in ("claims_acquire","claims_plan"):
+            props=tool_spec(name)["inputSchema"]["properties"]
+            candidate=props["candidate"] if name=="claims_acquire" else props["candidates"]["items"]
+            self.assertEqual(candidate["properties"]["writePaths"]["maxItems"],32)
+            self.assertEqual(candidate["properties"]["writeSymbols"]["maxItems"],32)
+            self.assertNotIn("largeWriteScopeConfirmed",candidate["required"])
+            self.assertEqual(candidate["properties"]["largeWriteScopeConfirmed"]["type"],"boolean")
+        draft=tool_spec("scope_draft")["inputSchema"]
+        self.assertEqual(draft["properties"]["writeSelectors"]["maxItems"],32)
+        self.assertEqual(draft["properties"]["writePaths"]["maxItems"],32)
+        self.assertNotIn("largeWriteScopeRequested",draft["required"])
+        self.assertNotIn("largeWriteScopeConfirmed",draft["properties"])
+        self.assertEqual((CLAIM_MAX_LARGE_WRITE_PATHS,CLAIM_MAX_LARGE_WRITE_SYMBOLS),(32,32))
+
     def test_scope_draft_is_read_only_standalone_and_requires_verified_index(self):
         store=IndexStore(self.repo,self.index)
         args=dict(workspace=str(self.repo),repo_sha=self.data["repoSha"],id="BUG-1",domain="functional",priority="P1",owner="pc1",
