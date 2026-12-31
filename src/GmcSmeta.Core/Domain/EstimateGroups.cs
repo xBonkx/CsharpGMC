@@ -155,11 +155,20 @@ public static class EstimateGroups
     {
         if (members.Count < 2) return null;
         var ids = members.ToHashSet();
-        if (ids.Count != members.Count || changes.Any(c => c.Target.Entity != SqlWriteEntity.Position ||
-                !ids.Contains(c.Target.Id) || c.Target.Field is not ("price" or "formula_price"))) return null;
-        var prices = changes.Where(c => c.Target.Field == "price").ToArray();
-        if (prices.Length != ids.Count || prices.Select(c => c.Target.Id).Distinct().Count() != ids.Count) return null;
-        var byId = prices.ToDictionary(c => c.Target.Id);
+        if (ids.Count != members.Count) return null;
+        ArgumentNullException.ThrowIfNull(changes, "source");
+        var byId = new Dictionary<long, SqlWriteChange>(ids.Count);
+        var duplicatePrice = false;
+        foreach (var change in changes)
+        {
+            if (change.Target.Entity != SqlWriteEntity.Position || !ids.Contains(change.Target.Id) ||
+                change.Target.Field is not ("price" or "formula_price")) return null;
+            // Formula entries belong to this vector but do not contribute a price.
+            // Keep validating later targets even after finding a duplicate price.
+            if (change.Target.Field == "price" && !byId.TryAdd(change.Target.Id, change))
+                duplicatePrice = true;
+        }
+        if (duplicatePrice || byId.Count != ids.Count) return null;
         try
         {
             decimal before = 0, after = 0;

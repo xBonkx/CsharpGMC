@@ -3,7 +3,7 @@ using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
-public sealed class EstimateGroupTests
+public sealed class EstimateGroupTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static EstimateRow Sy(int sort, int id, string name) =>
         new(RowKind.System, 0, sort, 0, false, "", name, "", 0, 0, 0, null, false, "")
@@ -76,6 +76,124 @@ public sealed class EstimateGroupTests
         Assert.Null(EstimateGroups.PreviewPreparedPriceAmount(doc, members, 3m, changes));
         Assert.Null(EstimateGroups.PreviewPreparedPriceAmount(doc with { Locked = true }, members, 2m, changes));
         Assert.Equal(2m, rows.Sum(r => r.Amount));
+    }
+
+    [Fact]
+    public void PreparedPriceVectorOnePassMatchesLegacyAdmissionAndNativeEvidence()
+    {
+        static SqlWriteChange Change(long id, string field = "price", object? before = null,
+            object? after = null, SqlWriteEntity entity = SqlWriteEntity.Position) =>
+            new(new(entity, id, field), SqlWriteValue.From(before), SqlWriteValue.From(after));
+        var a = Pos(1, 101, 1, "x", "unit", 1m, 2m)
+            .CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d, 2d, null));
+        var b = Pos(2, 102, 2, "x", "unit", 1m, 0m)
+            .CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d, null, null));
+        var p = Change(101, before: 2d, after: 3d);
+        var q = Change(102, after: 4d);
+        var f = Change(101, "formula_price", null, "1+2");
+        var g = Change(102, "formula_price", "2+3", null);
+        EstimateRow[] rows = [a, b];
+        long[] members = [101, 102];
+        void Check(decimal? expected, IReadOnlyList<EstimateRow> rs, IReadOnlyList<long> ids,
+            IReadOnlyList<SqlWriteChange> cs, decimal displayed = 2m)
+        {
+            Assert.Equal(expected, LegacyPreparedPriceAmount(rs, ids, displayed, cs));
+            Assert.Equal(expected, EstimateGroups.PreviewPreparedPriceAmount(rs, ids, displayed, cs));
+        }
+        Check(7m, rows, members, [f, q, p, g]);
+        Check(7m, rows, members, [p, q, f, f, g]); // formula multiplicity is not a price duplicate
+        Check(7m, [b, a, Pos(3, 103, 1, "other", "unit", 1m, 20m)], members, [q, p]);
+        Check(null, rows, [101, 101], [p, q]);
+        Check(null, rows, [101], [p]);
+        Check(null, rows, members, [p, f, g]);
+        Check(null, rows, members, [p, q, p]);
+        Check(null, rows, members, [p, p]);
+        Check(null, rows, members, [p, q, Change(103, "formula_price", null, "x")]);
+        Check(null, rows, members, [p, q, Change(103, before: 2d, after: 4d)]);
+        Check(null, rows, members, [p, q, Change(102, "qty", 1d, 2d)]);
+        Check(null, rows, members, [p, q, Change(102, "formula_price", entity: SqlWriteEntity.System)]);
+        Check(null, rows, members, [p, q, p, Change(102, "qty", 1d, 2d)]);
+        Check(null, [a], members, [p, q]);
+        Check(null, [a, b, b], members, [p, q]);
+        Check(null, rows, members, [p, q], displayed: 3m);
+        Check(null, [a, b with { OutOfKp = true }], members, [p, q]);
+        Check(null, [a, b with { ParentPositionId = 101 }], members, [p, q]);
+        Check(null, [a, b with { IsAreaSummary = true }], members, [p, q]);
+        Check(null, [a, b with { Amount = 1m }], members, [p, q]);
+        Check(null, rows, members, [Change(101, before: 2.0000000000000004d, after: 3d), q]);
+        Check(null, rows, members, [p, Change(102, before: 0d, after: 4d)]);
+        Check(null, [a, b with { Note = "uncaptured" }], members, [p, q]);
+        Check(null, rows, members, [p, Change(102, after: -1d)]);
+        Check(null, rows, members, [p, Change(102, after: 4m)]);
+        Check(null, rows, members, [p, Change(102, after: 1e30d)]);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(32)]
+    [InlineData(128)]
+    public void PreparedPriceVectorAllocatesLessThanLegacyPasses(int count)
+    {
+        var rows = Enumerable.Range(1, count).Select(i => Pos(i, i, 1, "x", "unit", 1m, 2m)).ToArray();
+        var ids = rows.Select(r => (long)r.Id).ToArray();
+        var changes = rows.SelectMany(r => new[]
+        {
+            new SqlWriteChange(new(SqlWriteEntity.Position, r.Id, "formula_price"),
+                SqlWriteValue.From(null), SqlWriteValue.From("1+2")),
+            new SqlWriteChange(new(SqlWriteEntity.Position, r.Id, "price"),
+                SqlWriteValue.From(2d), SqlWriteValue.From(3d))
+        }).ToArray();
+        (long Bytes, decimal? Sum) Measure(bool legacy, int n)
+        {
+            decimal? sum = 0;
+            var start = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < n; i++)
+                sum += legacy ? LegacyPreparedPriceAmount(rows, ids, 2m * count, changes) :
+                    EstimateGroups.PreviewPreparedPriceAmount(rows, ids, 2m * count, changes);
+            return (GC.GetAllocatedBytesForCurrentThread() - start, sum);
+        }
+        const int repeats = 1000;
+        _ = Measure(true, repeats);
+        _ = Measure(false, repeats);
+        var before = Measure(true, repeats);
+        var after = Measure(false, repeats);
+        Assert.Equal(3m * count * repeats, before.Sum);
+        Assert.Equal(before.Sum, after.Sum);
+        output.WriteLine($"{count} members, {repeats} repetitions: {before.Bytes} -> {after.Bytes} bytes");
+        Assert.True(after.Bytes < before.Bytes, $"Expected less allocation: {before.Bytes} -> {after.Bytes} bytes");
+    }
+
+    // Exact previous implementation, used only for behavior and allocation parity.
+    private static decimal? LegacyPreparedPriceAmount(IReadOnlyList<EstimateRow> rows,
+        IReadOnlyList<long> members, decimal displayed, IReadOnlyList<SqlWriteChange> changes)
+    {
+        if (members.Count < 2) return null;
+        var ids = members.ToHashSet();
+        if (ids.Count != members.Count || changes.Any(c => c.Target.Entity != SqlWriteEntity.Position ||
+                !ids.Contains(c.Target.Id) || c.Target.Field is not ("price" or "formula_price"))) return null;
+        var prices = changes.Where(c => c.Target.Field == "price").ToArray();
+        if (prices.Length != ids.Count || prices.Select(c => c.Target.Id).Distinct().Count() != ids.Count) return null;
+        var byId = prices.ToDictionary(c => c.Target.Id);
+        try
+        {
+            decimal before = 0, after = 0;
+            foreach (var row in rows)
+            {
+                if (!ids.Contains(row.Id)) continue;
+                if (!byId.Remove(row.Id, out var change) || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
+                    change.Expected.Value is not (null or double) || change.Desired.Value is not double next ||
+                    !double.IsFinite(next) || next < 0 ||
+                    (change.Expected.Value is double old ? !double.IsFinite(old) || Money.FromDouble(old)!=row.Price :
+                        row.Price!=0m || row.NativeReadValues?.MatchesSaleBefore("price",change.Expected)!=true) ||
+                    row.Amount != Money.Amount(row.Qty, row.Price) ||
+                    row.NativeReadValues is {} native && !native.MatchesSaleBefore("price",change.Expected))
+                    return null;
+                before += row.Amount;
+                after += Money.Amount(row.Qty, Money.FromDouble(next));
+            }
+            return byId.Count == 0 && before == displayed ? after : null;
+        }
+        catch (OverflowException) { return null; }
     }
 
     [Fact]
