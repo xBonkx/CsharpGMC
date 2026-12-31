@@ -48,10 +48,6 @@ Windows Release: первичная общая сборка выявила ош�
 
 Windows Release: первичная общая сборка выявила C# 14 contextual field в signer, исправлено this.field; итоговая сборка 477 предупреждений / 0 ошибок. Адресные xUnit 251/253 PASS, 0 пропусков. Два прежних source-сбоя (KsActTransitionSourceTests.FullActPublicationRechecksOwnerInsideSynchronousGridRebind, AgreementPdfHistorySourceTests.ReenteringThePdfCardRepaintsTheExistingRecoveryControlWithoutReplayOrReread) воспроизведены на исходных src 928f9f4 тем же бинарником. --ks-opening-grid-check PASS (2601 строка, no SQL); --materials-prewarm-check PASS. --ui-response-check: новые проверки display/rollback same-row note прошли до прежнего CheckOrder, который остановился на MissingMethodException MaterialsOrderBasis; старый reflection вызов и действующий тип не менялись. Живой SQL/WPF, E2E opt-in agreement, двухклиентская приёмка, №785, полный прогон и релиз отдельно.
 
-<a id="s01-accept-a1012"></a>
-
-- [ ] **№A1012 Стабильная ширина колонок Сводной при открытии (№13) - CODE READY, live acceptance NOT RUN.** При tail Add каскада SummaryColumnFit больше не сбрасывает измерения каждой невидимой строки. Фактическое изменение видимого viewport собирается после layout (один запрос), прежний минимум удерживается только на той же верхней строке/источнике/offset/размере окна; широкое значение на нижней границе не раскручивает обратный reflow. Скролл, новый источник, реальные правки, resize/DPI/шрифт и ручная настройка допускают измерение. SQL poll каждые 10 сек. и блок на открытии не менялись. Отдельно обнаружено очищение grid при поиске/сворачивании в начальном кадре, затем полный UI rebuild; не исправляли в этом срезе. Живое дёрганье у владельца до взаимодействия требует повторной проверки после обновления.
-
 
 <a id="s01-accept-a1014"></a>
 
