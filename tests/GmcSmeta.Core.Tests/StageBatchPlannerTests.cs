@@ -263,7 +263,7 @@ public sealed class StageBatchPlannerTests(Xunit.Abstractions.ITestOutputHelper 
             throw new ArgumentOutOfRangeException(nameof(stageCount));
         if (selected.Count == 0 || selected.Count > StageBatchPlanner.MaxPositions ||
             selected.Any(x => x <= 0) || selected.Distinct().Count() != selected.Count)
-            throw new ArgumentException("╨Т╤Л╨▒╨╡╤А╨╕ ╤А╨╡╨░╨╗╤М╨╜╤Л╨╡ ╨┐╨╛╨╖╨╕╤Ж╨╕╨╕ ╨▒╨╡╨╖ ╨┐╨╛╨▓╤В╨╛╤А╨╡╨╜╨╕╨╣ (╨╜╨╡ ╨▒╨╛╨╗╤М╤И╨╡ 10 000).",
+            throw new ArgumentException("Выбери реальные позиции без повторений (не больше 10 000).",
                 nameof(selected));
         if (action is not (StageAction.PutRemaining or StageAction.ReturnSelected))
             throw new ArgumentOutOfRangeException(nameof(action));
@@ -272,7 +272,7 @@ public sealed class StageBatchPlannerTests(Xunit.Abstractions.ITestOutputHelper 
 
         var all = rows.ToDictionary(r => r.PositionId);
         if (selected.Any(id => !all.ContainsKey(id)))
-            throw new InvalidOperationException("╨б╨╛╤Б╤В╨░╨▓ ╨▓╤Л╨┤╨╡╨╗╨╡╨╜╨╜╤Л╤Е ╤Б╤В╤А╨╛╨║ ╨╕╨╖╨╝╨╡╨╜╨╕╨╗╤Б╤П. ╨Ю╨▒╨╜╨╛╨▓╨╕ ╤Б╨╝╨╡╤В╤Г.");
+            throw new InvalidOperationException("Состав выделенных строк изменился. Обнови смету.");
 
         var changes = new List<Change>();
         void AddChange(long id, int index, decimal before, decimal after)
@@ -285,7 +285,7 @@ public sealed class StageBatchPlannerTests(Xunit.Abstractions.ITestOutputHelper 
             var row = all[id];
             if (row.PerStage is null || row.PerStage.Count != stageCount ||
                 row.FullQty < 0 || row.PerStage.Any(q => q < 0))
-                throw new InvalidOperationException("╨Ю╤И╨╕╨▒╨║╨░ ╨║╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨░ ╨╕╨╗╨╕ ╤Б╨╛╤Б╤В╨░╨▓╨░ ╤Н╤В╨░╨┐╨╛╨▓.");
+                throw new InvalidOperationException("Ошибка количества или состава этапов.");
 
             if (action == StageAction.PutRemaining)
             {
@@ -294,7 +294,7 @@ public sealed class StageBatchPlannerTests(Xunit.Abstractions.ITestOutputHelper 
                 var updated = decimal.Round(current + row.Remaining, 6,
                     MidpointRounding.ToEven);
                 if (updated > NumberText.MaxNumber)
-                    throw new InvalidOperationException("╨Ъ╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨╛ ╨▓╤Л╤Е╨╛╨┤╨╕╤В ╨╖╨░ ╨┤╨╛╨┐╤Г╤Б╤В╨╕╨╝╤Л╨╣ ╨┐╤А╨╡╨┤╨╡╨╗.");
+                    throw new InvalidOperationException("Количество выходит за допустимый предел.");
                 if (updated - current > StageAllocationPresentation.Epsilon)
                     AddChange(id, targetIndex, current, updated);
             }
