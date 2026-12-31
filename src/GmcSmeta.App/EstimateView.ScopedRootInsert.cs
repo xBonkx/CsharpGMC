@@ -405,11 +405,12 @@ public partial class EstimateView
         if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission()) throw new SqlWriteDependencyException("Undo/Redo context changed before admission.");
         // Remapped append history belongs to the replayed section. Starting a
         // new editor would steal the user's current cell and block its next Redo.
-        if (replay is null)
+        long previewId = 0;
+        if (!root.IsPlainAppend)
         {
             if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(prepared.Intent.OperationId, visit);
+            previewId = undo && firstIds is null && !root.IsClipboardInsert ? id : 0;
         }
-        var previewId = undo && !root.IsPlainAppend && firstIds is null && !root.IsClipboardInsert ? id : 0;
         EstimateDocument? shownDelete = null;
         EditableEstimateRow[]? afterBatchSelection = null;
         bool DisplayCurrent() => !_detached && visit == _scopedEstimateVisit &&

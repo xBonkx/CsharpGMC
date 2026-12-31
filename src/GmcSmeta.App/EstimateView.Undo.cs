@@ -38,8 +38,15 @@ public partial class EstimateView
         }
         if (_scopedReadNonce is not null)
         {
-            UndoButton.IsEnabled = PendingSectionHistoryReady(true) || ScopedHistoryReady(true);
-            RedoButton.IsEnabled = PendingSectionHistoryReady(false) || CanReplayLocalSection() || ScopedHistoryReady(false);
+            if (_blankBurst is { StartsWithSection:true })
+            {
+                UndoButton.IsEnabled = PendingSectionHistoryReady(true);
+                RedoButton.IsEnabled = PendingSectionHistoryReady(false);
+                return;
+            }
+            UndoButton.IsEnabled = ScopedHistoryReady(true);
+            if (CanReplayLocalSection()) RedoButton.IsEnabled = true;
+            else RedoButton.IsEnabled = ScopedHistoryReady(false);
             return;
         }
         var canEdit = _estimate?.Locked == false && !_serverConflict &&

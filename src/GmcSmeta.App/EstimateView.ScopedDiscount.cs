@@ -2290,10 +2290,14 @@ public partial class EstimateView
             PruneMixedHistoryCertificates();
             return;
         }
-        if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true } deletion && !deletion.IsOwnSectionUndo)
+        if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true })
         {
-            ClearScopedEstimateHistory();
-            return;
+            // Only a receipt-bound inverse can move between history stacks.
+            if (prepared.Adapter is not SqlEstimateIdentityCommand { IsOwnSectionUndo:true })
+            {
+                ClearScopedEstimateHistory();
+                return;
+            }
         }
         // An Undo/Redo can itself lose the transaction-local postimage on journal
         // reconciliation. Test the inverse factory in BOTH directions before

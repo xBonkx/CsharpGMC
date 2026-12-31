@@ -342,14 +342,15 @@ public static partial class SqlServerDatabase
         timestamp.Scale = 7;
         timestamp.Value = audit.Timestamp ?? throw new InvalidDataException("Missing section deletion audit timestamp.");
         using var reader = cmd.ExecuteReader();
-        for (var order = 0; order < remaining.Count; order++)
+        foreach (var expected in remaining)
         {
             if (!reader.Read())
                 throw new DBConcurrencyException("SQL не подтвердил оставшийся состав разделов.");
-            var expected = remaining[order];
+            // Undo must also restore gaps in the original SQL order.
+            var order = expected.Order;
             var actual = ReadNativeSectionEntry(reader);
             if (expected.Native is null || actual.Id != expected.Id || actual.ParentId != expected.ParentId ||
-                actual.Order != expected.Order || actual.Native != expected.Native)
+                actual.Order != order || actual.Native != expected.Native)
                 throw new DBConcurrencyException("SQL не подтвердил точный результат удаления раздела.");
         }
         if (reader.Read())

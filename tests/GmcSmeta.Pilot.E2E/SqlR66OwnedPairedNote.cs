@@ -193,7 +193,17 @@ internal static class SqlR66OwnedPairedNote
                 if (!strictFullAccess || filteredGroupSupplierAbsences || sectionHistoryRows.HasValue)
                 {
                     SqlCatalogPurchaseIndexes.Ensure(seed,tx);
-                    if (sectionHistoryRows.HasValue) SqlGeneratedSystemRanges.Ensure(seed,tx);
+                    if (sectionHistoryRows.HasValue)
+                    {
+                        SqlGeneratedSystemRanges.Ensure(seed,tx);
+                        // Only the fresh synthetic history profile. The minimal
+                        // Pilot company table lacks the print reader's columns.
+                        using var printShape=new SqlCommand("""
+                            ALTER TABLE dbo.companies ADD address nvarchar(max) NULL, inn_kpp nvarchar(max) NULL,
+                                phone nvarchar(max) NULL, email nvarchar(max) NULL, logo varbinary(max) NULL;
+                            """,seed,tx);
+                        printShape.ExecuteNonQuery();
+                    }
                     using var ownerIndexes=new SqlCommand(SqlRuntimeInstaller.LegalIndexDdl,seed,tx);
                     ownerIndexes.ExecuteNonQuery();
                 }

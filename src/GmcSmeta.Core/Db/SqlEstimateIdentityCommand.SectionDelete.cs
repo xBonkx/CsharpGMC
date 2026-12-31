@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Domain;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
@@ -56,6 +57,32 @@ internal sealed partial class SqlEstimateIdentityCommand
                 SqlWriteValue.From(retained.Digest)));
         Intent=new(operation,session,Kind,[new(target,SqlWriteValue.From(plan.SourceDigest),SqlWriteValue.From("deleted"))],
             dependencies,Guid.NewGuid(),owner.Owner.ProtocolEpoch);
+    }
+
+    // An empty newly created section has a complete per-section membership
+    // even when unrelated positions exceed the document-wide cell edit limit.
+    // This witness is private to the inverse. Never publish it as a cell basis.
+    internal static Task<SqlWritePreparedCommand> PrepareOwnSectionUndoAsync(string connection,string nonce,
+        SqlEstimateIdentityOriginal? cells,SqlSectionCreateCommand.Original tree,long id,
+        SqlRootPositionInsertCommand.Original? section,EstimateDocument displayed,SqlWriteFeedCursor shown,
+        Guid session,SqlSectionCreateCommand creation,SqlWriteExecutionResult result)
+    {
+        if (nonce!=creation.FixtureNonce || creation.Before.Identity!=tree.Identity ||
+            displayed.ContractId!=tree.Identity.ContractId || displayed.Locked) throw ResizeConflict();
+        if (cells is null)
+        {
+            if (displayed.Positions<=EstimateDragPlan.MaxPositions ||
+                displayed.NativePositionOrders?.Count!=displayed.Positions ||
+                section is not { RequiresProtectedIdentity:true, Members.Count:0 } ||
+                section.SystemId!=id || section.Identity!=tree.Identity ||
+                !tree.Sections.Any(s=>s.Id==id && s.Name==section.Name && s.ParentId==section.ParentSystemId) ||
+                displayed.NativePositionOrders.Values.Any(p=>p.SystemId==id) ||
+                displayed.PositionsInOrder.Any(p=>p.SystemId==id)) throw ResizeConflict();
+            // ReadResize independently checks the owner and every position
+            // in the target range, then repeats the read under write locks.
+            cells=new(nonce,tree.Identity,[]) { EstimateCells=true };
+        }
+        return PrepareSectionDeletionAsync(connection,cells,tree,id,shown,session,creation,result);
     }
 
     internal static Task<SqlWritePreparedCommand> PrepareSectionDeletionAsync(string connection,SqlEstimateIdentityOriginal owner,

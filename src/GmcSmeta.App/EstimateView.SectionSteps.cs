@@ -166,7 +166,7 @@ public partial class EstimateView
                     original.Identity!=tree.Identity || !tree.Sections.Any(s=>s.Id==anchor && s.Name==original.Name &&
                         s.ParentId==original.ParentSystemId))
                     throw new SqlWriteDependencyException("Раздел для позиции не подтверждён.");
-                var row=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,step.Operation,session,null);
+                var row=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,step.Operation,session,null,sectionStep:true);
                 return SqlWriteExecutor.Prepare(row.Intent,row);
             });
             if (i>=b.Entries.Count || !ReferenceEquals(step,b.Entries[i])) continue;

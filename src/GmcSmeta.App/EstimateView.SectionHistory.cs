@@ -32,26 +32,27 @@ public partial class EstimateView
         var session=_scopedSession;
         var stack=undo?_scopedUndo:_scopedRedo;
         var identity=_scopedEstimateIdentity;
+        var sections=_scopedPositionInsertOriginals;
         bool Owner()=>!_detached && IsLoaded && IsVisible && IsEnabled && !_serverConflict &&
             _scopedEstimateVisit==visit && _scopedSession==session && _scopedReadNonce==nonce &&
             ReferenceEquals(window,Window.GetWindow(this)) && _sqlConnectionString==connection &&
             ReferenceEquals(snapshot,_estimate) && ReferenceEquals(tree,_scopedSystemCreateOriginal) &&
-            ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(cursor,_scopedCursor) &&
+            ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(sections,_scopedPositionInsertOriginals) && ReferenceEquals(cursor,_scopedCursor) &&
             _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true && _scopedFeedCursor.Version==cursor.Version &&
             stack.Count!=0 && ReferenceEquals(stack[^1].Command,previous.Command) &&
             ReferenceEquals(stack[^1].Result,previous.Result) && _publishedEstimateRevision==_serverRevision &&
             _visibleEstimateMode=="estimate" && !_inlineStagesOn && EstimateWriteStateCurrent() &&
             ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
         SqlWritePreparedCommand prepared;
-        if (undo && adapter is SqlSectionCreateCommand creation && identity is not null &&
+        if (undo && adapter is SqlSectionCreateCommand creation &&
             tree.Sections.Count==creation.Before.Sections.Count+1)
         {
             var old=creation.Before.Sections.Select(s=>s.Id).ToHashSet();
             // The difference is only a candidate. The worker and locked writer
             // both require the original marker, generated ID and exact empty tree.
             var target=tree.Sections.Single(s=>!old.Contains(s.Id));
-            prepared=await SqlEstimateIdentityCommand.PrepareSectionDeletionAsync(connection,identity,tree,
-                target.Id,cursor,session,creation,previous.Result);
+            prepared=await SqlEstimateIdentityCommand.PrepareOwnSectionUndoAsync(connection,nonce,identity,tree,
+                target.Id,sections?.GetValueOrDefault(target.Id),snapshot,cursor,session,creation,previous.Result);
         }
         else if (!undo && adapter is SqlEstimateIdentityCommand deletion)
             prepared=await deletion.PrepareSectionRedoAsync(connection,session,previous.Result,tree,cursor,

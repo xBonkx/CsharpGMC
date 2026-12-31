@@ -127,13 +127,13 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             (conn,tx,ct)=>Read(conn,tx,contract,system,expectEmpty:true,token:ct),token);
 
     internal static SqlRootPositionInsertCommand CreateOwnedSchema32(string nonce,Original original,
-        Guid operation,Guid session,long? afterId=null,long? parentPositionId=null)
+        Guid operation,Guid session,long? afterId=null,long? parentPositionId=null,bool sectionStep=false)
     {
         ArgumentNullException.ThrowIfNull(original);
         if(!Guid.TryParseExact(nonce,"N",out _) || !Admitted(original.Identity) || original.SystemId<=0 ||
             Members(original).Count>=SqlPositionOrderOriginal.MaxPositions || Members(original).Any(e=>e.StageSource is not null))
             throw new SqlWriteDependencyException("Exact owned blank root insertion required.");
-        return new(nonce,original,operation,session,afterId:afterId,parentPositionId:parentPositionId);
+        return new(nonce,original,operation,session,afterId:afterId,parentPositionId:parentPositionId) { SectionStep=sectionStep };
     }
 
     private static bool Admitted(SqlSectionIdentity i) => i.Schema32Fixture && !i.Locked && i.Kind=="kp" &&
@@ -382,7 +382,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         // separate payload; native recovery and the locked inverse recheck it.
         if(receipt.GeneratedIdentity is { } payload)
             VerifyProtectedCreatedId(identity,payload,null,createdId);
-        return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId,catalog,clipboard,batch);
+        return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId,catalog,clipboard,batch) { SectionStep=SectionStep };
     }
 
     internal SqlRootPositionInsertCommand CreateUndo(Guid owner,SqlWriteExecutionResult result,Guid operation,
@@ -420,7 +420,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             operation==removal.ConfirmedOperation)
             throw new ArgumentException("Expected a confirmed own root removal and a fresh operation.");
         _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return new(FixtureNonce,original,operation,owner,new(new SqlWriteGeneratedIds.RequestIdentity(Intent),removal.PositionId,Delete:false),afterId,parentPositionId,catalog,clipboard,batch);
+        return new(FixtureNonce,original,operation,owner,new(new SqlWriteGeneratedIds.RequestIdentity(Intent),removal.PositionId,Delete:false),afterId,parentPositionId,catalog,clipboard,batch) { SectionStep=SectionStep };
     }
 
     private SqlWriteReceipt RemoveExactOwnRoot(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,Reverse removal,bool record)
@@ -508,7 +508,8 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     }
     internal bool RemovesRoot => reverse is { Delete:true };
     internal long? RetiredBlank => RemovesRoot && IsPlainAppend ? reverse!.PositionId : null;
-    internal bool IsPlainAppend => !CreatesFirstSection && original.RequiresProtectedIdentity &&
+    private bool SectionStep { get; init; }
+    internal bool IsPlainAppend => SectionStep && !CreatesFirstSection && original.RequiresProtectedIdentity &&
         afterId is null && parentPositionId is null && catalog is null && clipboard is null && batch is null;
     internal long? ReplacesBlank => IsPlainAppend && reverse is { Delete:false } redo ? redo.PositionId : null;
 
@@ -533,7 +534,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         SqlWriteReceipt.RequireConfirmed(session,Intent,result);
         // Apply rechecks the exact removal marker, retired ID, absence of
         // incoming references and complete remapped membership under locks.
-        return new(FixtureNonce,expected,Guid.NewGuid(),session,new(new(Intent),removal.PositionId,Delete:false));
+        return new(FixtureNonce,expected,Guid.NewGuid(),session,new(new(Intent),removal.PositionId,Delete:false)) { SectionStep=true };
     }
 
     internal static Task<Original> CaptureForDisplayedAsync(string cs,string nonce,long contract,long system,
