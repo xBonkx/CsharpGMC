@@ -30,11 +30,78 @@ internal static class ProcurementGridDesignChecks
 
         AuditSmallFixture(output, writeEvidence);
         AuditVirtualizationAndSelection();
+        AuditRequestRangePaste();
 
         Console.WriteLine("PASS PRC-VIS-02: the procurement grid keeps 4/4 cells, 6/8 headers, a 27-DIP minimum " +
             "row height bound to the font instead of a fixed height, both group colours, the amber warning " +
             "glyph, optional name wrap, retained cell selection and virtualization at 96/120/144 DPI.");
         if (writeEvidence) Console.WriteLine("PRC-VIS-02 evidence: " + output);
+    }
+
+    // Use the actual request from Materials, not a stand-in DataGrid. Its rows
+    // are a detached print copy; neither Make nor any SQL action is invoked.
+    private static void AuditRequestRangePaste()
+    {
+        const int count=100;
+        const string supplier="Paste fixture supplier";
+        var source=Enumerable.Range(1,count).Select(i=>new SqlServerProcurement.BuyRow(i,"System",
+            "Original "+i,"pc",i,100m,"none","New","","",supplier,"","","",10m,null,"","original note",
+            false,0m,0m,false,false,[])).ToArray();
+        var dialog=new ProcurementRequestDialog(new("Paste fixture","","Detached request",""),
+            source,new HashSet<long>(),"1",supplier)
+        {
+            ShowInTaskbar=false,ShowActivated=false, WindowStartupLocation=WindowStartupLocation.Manual,
+            Left=-10000,Top=-10000,
+        };
+        dialog.Show();
+        try
+        {
+            Flush(dialog);
+            var grid=Descendants(dialog).OfType<DataGrid>().Single();
+            var rows=grid.Items.OfType<ProcurementRequestDialog.PreviewLine>().ToArray();
+            Require(rows.Length==count,"Actual request must mount the full detached fixture.");
+            string[] allow=[nameof(ProcurementRequestDialog.PreviewLine.Name),nameof(ProcurementRequestDialog.PreviewLine.Unit),
+                nameof(ProcurementRequestDialog.PreviewLine.Quantity),nameof(ProcurementRequestDialog.PreviewLine.UnitPrice),
+                nameof(ProcurementRequestDialog.PreviewLine.Note)];
+            var columns=grid.Columns.Where(c=>c.Visibility==Visibility.Visible).OrderBy(c=>c.DisplayIndex).Take(5).ToArray();
+            var fields=columns.OfType<DataGridTextColumn>().Select(c=>(c.Binding as Binding)?.Path?.Path ?? "").ToArray();
+            Require(columns.Length==5 && columns.All(c=>!c.IsReadOnly) && fields.ToHashSet(StringComparer.Ordinal).SetEquals(allow),
+                "Request must provide five contiguous editable preview fields.");
+            var initial=rows.Select(r=>(r.Name,r.Unit,r.Quantity,r.UnitPrice,r.Note,r.OriginalQuantity,r.Systems,Id:r.PositionIds.Single())).ToArray();
+            var oldSource=grid.ItemsSource;
+            string Text(string field,int i,bool invalid)=>field switch
+            {
+                nameof(ProcurementRequestDialog.PreviewLine.Name)=>"New "+i,
+                nameof(ProcurementRequestDialog.PreviewLine.Unit)=>"set",
+                nameof(ProcurementRequestDialog.PreviewLine.Quantity)=>invalid && i==count-1 ? "bad" : (i+1)+",25",
+                nameof(ProcurementRequestDialog.PreviewLine.UnitPrice)=>i%2==0?"7,50":"",
+                nameof(ProcurementRequestDialog.PreviewLine.Note)=>"Note "+i,
+                _=>throw new InvalidOperationException("Unexpected preview field."),
+            };
+            string Payload(bool invalid)=>string.Join("\r\n",Enumerable.Range(0,count).Select(i=>
+                string.Join("\t",fields.Select(field=>Text(field,i,invalid)))));
+            grid.ScrollIntoView(rows[0],columns[0]);
+            grid.CurrentCell=new DataGridCellInfo(rows[0],columns[0]);
+            Flush(dialog);
+            Require(!PreviewGridPaste.TryApply<ProcurementRequestDialog.PreviewLine>(grid,Payload(true),allow,out var error) &&
+                error.Contains(count.ToString(),StringComparison.Ordinal) &&
+                initial.SequenceEqual(rows.Select(r=>(r.Name,r.Unit,r.Quantity,r.UnitPrice,r.Note,r.OriginalQuantity,r.Systems,Id:r.PositionIds.Single()))),
+                "Invalid quantity in the final row must reject the entire actual 500-cell request range: "+error);
+            Require(PreviewGridPaste.TryApply<ProcurementRequestDialog.PreviewLine>(grid,Payload(false),allow,out error),
+                "Valid actual request range paste: "+error);
+            for(var i=0;i<count;i++)
+                Require(rows[i].Name=="New "+i && rows[i].Unit=="set" && rows[i].Quantity==i+1.25m &&
+                    rows[i].UnitPrice==(i%2==0?7.50m:(decimal?)null) && rows[i].Note=="Note "+i &&
+                    rows[i].OriginalQuantity==initial[i].OriginalQuantity && rows[i].Systems==initial[i].Systems &&
+                    rows[i].PositionIds.SequenceEqual(new[]{initial[i].Id}),"Exact pasted DTO and original identity at row "+(i+1));
+            Require(ReferenceEquals(grid.ItemsSource,oldSource) && grid.SelectedCells.Count==count*5 &&
+                ReferenceEquals(grid.CurrentCell.Item,rows[0]) && ReferenceEquals(grid.CurrentCell.Column,columns[0]),
+                "Actual request range selection and current cell must be retained.");
+            Require(source.Select((r,i)=>r.Name=="Original "+(i+1)&&r.Unit=="pc"&&r.Qty==i+1&&r.CostPrice==10m&&r.Note=="original note").All(ok=>ok) &&
+                !dialog.FileSaved && dialog.MarkedIds.Count==0,"Detached paste must not change source or publish a request.");
+            Console.WriteLine("PASS actual request preview paste: 100 rows/500 cells, invalid late quantity atomic refusal, full exact values and selection, source unchanged; no SQL or export.");
+        }
+        finally { dialog.Close(); }
     }
 
     private static ProcurementPreviewRow Row(int index, string name, string group, bool system,

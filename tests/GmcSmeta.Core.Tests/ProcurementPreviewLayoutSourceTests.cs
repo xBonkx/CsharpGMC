@@ -72,6 +72,35 @@ public sealed class ProcurementPreviewLayoutSourceTests
     }
 
     [Fact]
+    public void RangePasteReusesOnlyImmutablePropertyMetadataInsideOneValidatedRange()
+    {
+        var source=Source("PreviewGridPaste.cs");
+        var apply=source.IndexOf("internal static bool TryApply<T>",StringComparison.Ordinal);
+        var cache=source.IndexOf("var properties = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal)",StringComparison.Ordinal);
+        var resolve=source.IndexOf("bool Resolve(ClipboardRangePlan.Cell cell",StringComparison.Ordinal);
+        var row=source.IndexOf("grid.Items[cell.Row] is not T item",StringComparison.Ordinal);
+        var binding=source.IndexOf("columns[cell.Column] is not DataGridTextColumn column || column.IsReadOnly",StringComparison.Ordinal);
+        var allowed=source.IndexOf("!editableProperties.Contains(propertyName)",StringComparison.Ordinal);
+        var lookup=source.IndexOf("!properties.TryGetValue(propertyName, out var property)",StringComparison.Ordinal);
+        var reflection=source.IndexOf("typeof(T).GetProperty(propertyName)",StringComparison.Ordinal);
+        var validate=source.IndexOf("property?.SetMethod is not { IsPublic: true } || property.GetIndexParameters().Length != 0",StringComparison.Ordinal);
+        var remember=source.IndexOf("properties.Add(propertyName, property)",StringComparison.Ordinal);
+        var input=source.IndexOf("var input = cell.Text;",StringComparison.Ordinal);
+        var duplicate=source.IndexOf("!seen.Add(propertyName)",StringComparison.Ordinal);
+        var plan=source.IndexOf("ClipboardRangePlan.TryCreate<",StringComparison.Ordinal);
+        var current=source.IndexOf("if (!SameView() ||",plan,StringComparison.Ordinal);
+        var mutation=source.IndexOf("target.Property.SetValue(",StringComparison.Ordinal);
+        Assert.True(apply>=0 && cache>apply && resolve>cache && row>resolve && binding>row && allowed>binding &&
+            lookup>allowed && reflection>lookup && validate>reflection && remember>validate && input>remember &&
+            duplicate>input && plan>duplicate && current>plan && mutation>current);
+        Assert.Single(source.Split("typeof(T).GetProperty(propertyName)", StringSplitOptions.None).Skip(1));
+        Assert.Contains("binding.Source is not null",source[binding..lookup]);
+        Assert.Contains("binding.Converter is not null",source[binding..lookup]);
+        Assert.Contains("NumberText.MaxNumber",source[input..duplicate]);
+        Assert.Contains("return false;",source[validate..remember]);
+    }
+
+    [Fact]
     public void RangePasteRejectsAliasedTargetsAndNonEditableBindingsBeforeMutation()
     {
         var source = Source("PreviewGridPaste.cs");

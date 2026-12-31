@@ -55,6 +55,9 @@ internal static class PreviewGridPaste
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex).ToArray();
         int col = Array.IndexOf(columns, anchor.Column), row = grid.Items.IndexOf(anchor.Item);
         var plannedFields = new Dictionary<T, HashSet<string>>(ReferenceEqualityComparer.Instance);
+        // Reflection metadata for this closed DTO type is immutable. Reuse it
+        // only within this range; all live row/column/binding checks stay per cell.
+        var properties = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
         bool Resolve(ClipboardRangePlan.Cell cell, out (T Row, PropertyInfo Property, object? Value) target, out string error)
         {
             target = default;
@@ -69,9 +72,13 @@ internal static class PreviewGridPaste
                 !string.IsNullOrEmpty(binding.XPath) ||
                 binding.Path?.Path is not string propertyName || !editableProperties.Contains(propertyName))
             { error = "В диапазоне есть недоступная для редактирования колонка."; return false; }
-            var property = typeof(T).GetProperty(propertyName);
-            if (property?.SetMethod is not { IsPublic: true } || property.GetIndexParameters().Length != 0)
-            { error = "Колонка не поддерживает вставку."; return false; }
+            if (!properties.TryGetValue(propertyName, out var property))
+            {
+                property = typeof(T).GetProperty(propertyName);
+                if (property?.SetMethod is not { IsPublic: true } || property.GetIndexParameters().Length != 0)
+                { error = "Колонка не поддерживает вставку."; return false; }
+                properties.Add(propertyName, property);
+            }
             var input = cell.Text;
             object? value;
             if (property.PropertyType == typeof(string)) value = input;
