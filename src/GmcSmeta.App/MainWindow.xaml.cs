@@ -2419,6 +2419,14 @@ public partial class MainWindow : Window
         var diagnosisActions = new StackPanel { Orientation = Orientation.Horizontal };
         diagnosisActions.Children.Add(diagnosisToggle); diagnosisActions.Children.Add(openLogs);
         diagnostics.Children.Add(diagnosisActions); diagnostics.Children.Add(diagnosisStatus);
+        var captureLayout = new Button
+        {
+            Name = "PerformanceLayoutSnapshotButton", Content = "Снять показатели таблиц",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            ToolTip = "Разовый снимок уже созданных строк и ячеек основного окна, без названий и значений. Не сохраняется автоматически."
+        };
+        WorkspaceWindowUi.StyleButton(captureLayout);
+        diagnostics.Children.Add(captureLayout);
         void RefreshDiagnosticsStatus()
         {
             diagnosisToggle.IsChecked = PerformanceDiagnostics.IsEnabled;
@@ -2456,6 +2464,12 @@ public partial class MainWindow : Window
         var close = Action("Закрыть"); close.Click += (_, _) => window.Close();
         CancellationTokenSource? active = null;
         window.Closed += (_, _) => { _aboutWindow = null; active?.Cancel(); };
+        captureLayout.Click += (_, _) =>
+        {
+            if (active is not null || _startupClosed) return;
+            try { report.Text = PerformanceLayoutSnapshot.Capture(this).ToReport(); }
+            catch (Exception) { report.Text = "Не удалось снять показатели таблиц. Повторите попытку."; }
+        };
         copy.Click += (_, _) =>
         {
             try { Clipboard.SetText(report.Text); }
@@ -2467,7 +2481,7 @@ public partial class MainWindow : Window
             if (active is not null || _startupClosed) return;
             using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             active = cancellation;
-            check.IsEnabled = copy.IsEnabled = false;
+            check.IsEnabled = copy.IsEnabled = captureLayout.IsEnabled = false;
             var launch=LaunchReport()+"\n\n";
             report.Text = launch+"Проверяем подключение и готовность S-01…";
             try
@@ -2481,7 +2495,7 @@ public partial class MainWindow : Window
             finally
             {
                 active = null;
-                if (ReferenceEquals(_aboutWindow, window)) check.IsEnabled = copy.IsEnabled = true;
+                if (ReferenceEquals(_aboutWindow, window)) check.IsEnabled = copy.IsEnabled = captureLayout.IsEnabled = true;
             }
         };
         window.Content = panel;

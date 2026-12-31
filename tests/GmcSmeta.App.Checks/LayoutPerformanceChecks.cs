@@ -108,6 +108,39 @@ internal static class LayoutPerformanceChecks
                 if (!pass) failures++;
                 Write(area, requested, grid, viewer, phase, elapsed, counts.Rows, counts.Cells,
                     counts.Nodes, viewer?.VerticalOffset ?? 0, pass ? "PASS" : "FAIL");
+                // Warm-up samples only and outside the measured layout interval.
+                // Compare built-in user snapshot with an independent mounted-tree oracle.
+                if (iteration == 0)
+                {
+                    var oldOffset = viewer?.VerticalOffset;
+                    var oldCell = grid.CurrentCell;
+                    var oldMeasure = grid.IsMeasureValid;
+                    var oldArrange = grid.IsArrangeValid;
+                    var capture = PerformanceLayoutSnapshot.Capture(grid);
+                    var sample = capture.Grids.Single();
+                    var dpi = VisualTreeHelper.GetDpi(grid);
+                    var complete = counts.Nodes <= PerformanceLayoutSnapshot.MaxNodes;
+                    var matchingCounts = complete
+                        ? capture.Complete && capture.VisitedNodes == counts.Nodes && sample.VisualNodes == counts.Nodes &&
+                            sample.RealizedRows == counts.Rows && sample.RealizedCells == counts.Cells
+                        : !capture.Complete && capture.ReachedLimit == PerformanceLayoutSnapshot.Limit.Nodes &&
+                            capture.VisitedNodes == PerformanceLayoutSnapshot.MaxNodes && sample.VisualNodes <= counts.Nodes &&
+                            sample.RealizedRows <= counts.Rows && sample.RealizedCells <= counts.Cells;
+                    var viewportMatches = viewer is null || !ReferenceEquals(viewer.TemplatedParent, grid) ||
+                        (sample.ViewportWidth == viewer.ViewportWidth && sample.ViewportHeight == viewer.ViewportHeight &&
+                            sample.LogicalScroll == viewer.CanContentScroll);
+                    var invariant = oldOffset == viewer?.VerticalOffset && oldCell.Equals(grid.CurrentCell) &&
+                        oldMeasure == grid.IsMeasureValid && oldArrange == grid.IsArrangeValid;
+                    if (!matchingCounts || !viewportMatches || !invariant ||
+                        sample.WidthDip != grid.ActualWidth || sample.HeightDip != grid.ActualHeight ||
+                        sample.DpiX != dpi.PixelsPerInchX || sample.DpiY != dpi.PixelsPerInchY)
+                        throw new InvalidOperationException("Built-in layout snapshot diverged from mounted grid.");
+                    var capped = PerformanceLayoutSnapshot.Capture(grid, nodeLimit: 1);
+                    if (capped.Complete || capped.ReachedLimit != PerformanceLayoutSnapshot.Limit.Nodes ||
+                        capped.VisitedNodes != 1 || capped.Grids.Single().RealizedRows != 0 ||
+                        !capped.ToReport().Contains("Неполный снимок", StringComparison.Ordinal))
+                        throw new InvalidOperationException("Built-in layout snapshot did not disclose its node limit.");
+                }
             }
         }
 
@@ -175,6 +208,7 @@ internal static class LayoutPerformanceChecks
                     host.PresentObjectCardItems(Array.Empty<object>(), 0, true);
                     Flush(host);
                 }
+                AboutLayoutSnapshotCase(host, pageHost);
             }
             finally { host.Close(); }
         }
@@ -186,6 +220,67 @@ internal static class LayoutPerformanceChecks
             output.WriteLine(FormattableString.Invariant(
                 $"{name},{count},{viewer?.ViewportWidth ?? element.ActualWidth:F2},{viewer?.ViewportHeight ?? element.ActualHeight:F2},{dpi.PixelsPerInchX:F2},{dpi.PixelsPerInchY:F2},{phase},{elapsed:F4},{rows},{cells},{nodes},{offset:F2},{status},{iteration}"));
             output.Flush();
+        }
+    }
+
+    private static void AboutLayoutSnapshotCase(MainWindow host, ContentControl pageHost)
+    {
+        const string privateMarker = "PRIVATE_LAYOUT_SNAPSHOT_TEST_CONTENT";
+        var materials = new EstimateMaterialsPanel();
+        var grid = (DataGrid)materials.FindName("MaterialsGrid");
+        grid.ItemsSource = Enumerable.Range(1, 300).Select(i => new EstimateView.MaterialsRow
+        {
+            PositionId = i, Num = i.ToString(), Name = privateMarker, Unit = "шт",
+            QtyText = "1", PriceText = "100", AmountText = "100", CostText = "80", CostSumText = "80"
+        }).ToArray();
+        // A second mounted grid verifies that a partial result is explicit
+        // when a visible grid cannot be included. Its row is synthetic too.
+        var second = new DataGrid
+        {
+            Style = (Style)Application.Current.FindResource("DocumentTable"),
+            AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
+            ItemsSource = new[] { privateMarker }
+        };
+        second.Columns.Add(new DataGridTextColumn { Binding = new Binding("."), Width = 130 });
+        var content = new Grid();
+        content.ColumnDefinitions.Add(new ColumnDefinition());
+        content.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(second, 1);
+        content.Children.Add(materials);
+        content.Children.Add(second);
+        pageHost.Content = content;
+        Flush(host);
+        if (!grid.IsVisible || CountVisuals(grid).Rows == 0 || !second.IsVisible)
+            throw new InvalidOperationException("About layout snapshot requires mounted, visible grids.");
+        var capped = PerformanceLayoutSnapshot.Capture(content, gridLimit: 1);
+        if (capped.Complete || capped.ReachedLimit != PerformanceLayoutSnapshot.Limit.Grids ||
+            capped.Grids.Count != 1 || !capped.ToReport().Contains("достигнут лимит таблиц", StringComparison.Ordinal))
+            throw new InvalidOperationException("Built-in layout snapshot did not disclose its grid limit.");
+        var recording = PerformanceDiagnostics.IsEnabled;
+        var offset = FindViewer(grid)?.VerticalOffset;
+        Window? about = null;
+        try
+        {
+            typeof(MainWindow).GetMethod("ShowAbout", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.Invoke(host, null);
+            about = Application.Current.Windows.Cast<Window>().Single(w => ReferenceEquals(w.Owner, host) && w.Title == "О программе");
+            Flush(about);
+            var capture = Descendants(about).OfType<Button>().Single(b => b.Name == "PerformanceLayoutSnapshotButton");
+            var report = Descendants(about).OfType<TextBox>().Single(t => t.IsReadOnly && t.AcceptsReturn);
+            capture.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, capture));
+            if (!report.Text.StartsWith("Снимок производительности таблиц", StringComparison.Ordinal) ||
+                !report.Text.Contains("Создано строк:", StringComparison.Ordinal) ||
+                report.Text.Contains(privateMarker, StringComparison.Ordinal) ||
+                report.Text.Contains("Режим запуска:", StringComparison.Ordinal) ||
+                PerformanceDiagnostics.IsEnabled != recording || FindViewer(grid)?.VerticalOffset != offset)
+                throw new InvalidOperationException("Actual About snapshot failed privacy, visibility or nonmutation checks.");
+            Console.WriteLine("PASS actual About on-demand layout snapshot of a mounted material grid; no SQL.");
+        }
+        finally
+        {
+            about?.Close();
+            grid.ItemsSource = null;
+            second.ItemsSource = null;
         }
     }
 
