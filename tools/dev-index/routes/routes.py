@@ -173,7 +173,77 @@ SCOPE_BARRIERS = {"Window", "UserControl", "Page", "Popup", "ContextMenu", "Reso
                   "Setter", "DataTemplate", "ControlTemplate", "ItemsPanelTemplate", "HierarchicalDataTemplate"}
 
 
-def xaml_sites(data):
+# Explicit built-in controls only; no custom types, styles, or generated template inference.
+INLINE_TEMPLATE_OWNERS = frozenset(("Button ToggleButton RepeatButton CheckBox RadioButton "
+                                   "ContentControl Label TextBox PasswordBox ComboBox ComboBoxItem "
+                                   "ListBox ListBoxItem ScrollViewer DataGrid DataGridCell DataGridRow "
+                                   "TabControl TabItem Slider ProgressBar TreeView TreeViewItem").split())
+
+
+class InlineTemplateParts:
+    """Collect a lexical owner/part declaration, never an instantiated WPF namescope."""
+    def __init__(self):
+        self.frames, self.candidates = [], {}
+        self.unsupported_names = False
+
+    def start(self, tag, attrs, stack, line, column, site_id, root_class, in_root_markup, crosses_scope):
+        element = tag.rsplit("|", 1)[-1]
+        parent_owner, parent_property, parent_template, parent_root = (
+            self.frames[-1] if self.frames else (None, None, None, True))
+        owner = prop = template = None
+        name_attrs = [attrs[k] for k in (XNS + "Name", "Name") if k in attrs]
+        name = name_attrs[0] if len(name_attrs) == 1 and IDENT.fullmatch(name_attrs[0]) else None
+        location = {"line": line, "column": column, "element": element}
+        # Property-element names aren't counted by the literal-attribute index. Don't
+        # assert uniqueness when they occur anywhere in the pinned document.
+        if element.endswith(".Name") or tag == XNS + "Name":
+            self.unsupported_names = True
+        ordinary = (tag == PNS + element and "." not in element and (not stack or XNS + "Class" not in attrs)
+                    and not any("NameScope" in k.rsplit("|", 1)[-1] for k in attrs)
+                    and not any(k.startswith(XNS) and k not in (XNS + "Class", XNS + "Name", XNS + "Uid", XNS + "FieldModifier")
+                                for k in attrs))
+        root_path = parent_root and ordinary and (not stack or not crosses_scope(tag))
+
+        if name and root_class and in_root_markup and root_path and element in INLINE_TEMPLATE_OWNERS:
+            owner = {"location": dict(location, name=name), "properties": 0,
+                     "attribute": any(k.rsplit("|", 1)[-1].rsplit(".", 1)[-1] == "Template" for k in attrs)}
+        if parent_owner is not None and element.endswith(".Template"):
+            parent_owner["properties"] += 1
+            prop = {"owner": parent_owner, "children": 0, "eligible": tag == stack[-1] + ".Template" and not attrs}
+        if parent_property is not None:
+            parent_property["children"] += 1
+            owner_location = parent_property["owner"]["location"]
+            if (parent_property["eligible"] and tag == PNS + "ControlTemplate"
+                    and attrs == {"TargetType": owner_location["element"]}):
+                template = {"property": parent_property, "location": location, "roots": 0}
+        elif parent_template is not None:
+            if stack[-1] == PNS + "ControlTemplate":
+                parent_template["roots"] += 1
+        if parent_template is not None and ordinary and not crosses_scope(tag):
+            # Do not cross property setters, nested templates/resources, custom XAML, or other scopes.
+            template = parent_template
+            if name and site_id is not None:
+                self.candidates[site_id] = (template, dict(location, name=name))
+        self.frames.append((owner, prop, template, root_path))
+
+    def end(self):
+        self.frames.pop()
+
+    def unique(self, names):
+        result = {}
+        if self.unsupported_names:
+            return result
+        for site_id, (template, part) in self.candidates.items():
+            prop = template["property"]
+            owner = prop["owner"]
+            loc = owner["location"]
+            if (not owner["attribute"] and owner["properties"] == prop["children"] == template["roots"] == 1
+                    and len(names[loc["name"]]) == len(names[part["name"]]) == 1):
+                result[site_id] = {"owner": loc, "template": template["location"], "part": part}
+        return result
+
+
+def xaml_sites(data, *, inline_parts=None):
     """Pinned markup evidence only; never evaluate WPF objects, resources or bindings."""
     parser = expat.ParserCreate(namespace_separator="|")
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
@@ -189,6 +259,7 @@ def xaml_sites(data):
     unknown_binding = False
     unsupported_target = False
     resource_blocks, binding_blocks = 0, 0
+    template_parts = InlineTemplateParts() if inline_parts is not None else None
 
     def lname(tag):
         return tag.rsplit("|", 1)[-1]
@@ -253,6 +324,7 @@ def xaml_sites(data):
                 match = ELEMENT_NAME.fullmatch(value.strip())
                 if match:
                     simple_elements.append({"attribute": attr, "value": short(value, 360), "name": match[1]})
+        site_id = None
         if labels or bindings or simple_elements:
             site_id = len(sites)
             sites.append((line, element, labels, bindings))
@@ -261,12 +333,16 @@ def xaml_sites(data):
                                          in_root_markup and not any(k.rsplit(".", 1)[-1] == "CommandTarget" for k in attrs))
             for link in simple_elements:
                 element_uses[site_id].append(dict(link, column=column, eligible=in_root_markup))
+        if template_parts is not None:
+            template_parts.start(tag, attrs, stack, line, column, site_id, root_class, in_root_markup, crosses_scope)
         stack.append(tag)
 
     def end(tag):
         if not stack or stack[-1] != tag:
             raise ValueError("invalid XAML stack")
         stack.pop()
+        if template_parts is not None:
+            template_parts.end()
     parser.StartElementHandler, parser.EndElementHandler = start, end
     parser.Parse(data, True)
     commands, element_links = {}, {}
@@ -284,6 +360,8 @@ def xaml_sites(data):
                 info["target"] = {k: v for k, v in targets[0].items() if k != "eligible"}
             result.append(info)
         element_links[site_id] = result
+    if template_parts is not None:
+        inline_parts.update(template_parts.unique(names))
     return root_class, sites, commands, element_links
 
 def symbol_summary(d):
@@ -433,13 +511,15 @@ def run(repo_path, index, query, limit, depth, include_docs, *, verifiedRepoSha=
     starts = set()
     for path, data in root.blobs([APP.rstrip("/")], (".xaml",), 256):
         try:
-            cls, sites, commands, element_links = xaml_sites(data)
+            inline_parts = {}
+            cls, sites, commands, element_links = xaml_sites(data, inline_parts=inline_parts)
         except (expat.ExpatError, ValueError):
             if len(root.notes) < 8:
                 root.notes.append("XAML not parsed: " + path)
             continue
         for site_id, (line, tag, labels, bindings) in enumerate(sites):
             local_links = element_links.get(site_id, ())
+            inline_part = inline_parts.get(site_id)
             corpus = "\n".join([tag, *labels.values(), *bindings.values(), *(link["value"] for link in local_links)])
             task_line = None
             if not matcher.search(corpus):
@@ -479,6 +559,16 @@ def run(repo_path, index, query, limit, depth, include_docs, *, verifiedRepoSha=
                                     reason="unique literal name outside unsupported scopes; WPF binding not evaluated")
                     markup.append(info)
                 site["markupReferences"] = markup
+            if inline_part is not None:
+                if path in root.dirty:
+                    site["inlineTemplatePart"] = {"status": "unresolved", "runtimeStatus": "unresolved",
+                                                  "reason": "worktree differs from pinned XAML"}
+                else:
+                    site["inlineTemplatePart"] = {
+                        "status": "inline template declaration", "runtimeStatus": "unresolved",
+                        "evidence": "unique literal owner and part in same-document inline ControlTemplate",
+                        "reason": "runtime template instance, FindName and bindings are not evaluated",
+                        **{k: dict(v, file=path) for k, v in inline_part.items()}}
             for event, val in bindings.items():
                 direct = event != "Command" and IDENT.fullmatch(val)
                 found = list(graph.handlers.get((cls,val), {}).values()) if direct and cls else []
@@ -521,7 +611,8 @@ def run(repo_path, index, query, limit, depth, include_docs, *, verifiedRepoSha=
                     b["reason"] = "no matching indexed method"
                 site["bindings"].append(b)
             if not bindings:
-                site["status"] = "markup evidence only" if local_links else "no handler on element"
+                site["status"] = ("markup evidence only" if local_links or (inline_part is not None and path not in root.dirty)
+                                  else "no handler on element")
             out["sites"].append(site)
     # Programmatic menus can have no XAML. Do not equate any source string with a working button.
     slots = max(0, limit - len(out["sites"]))

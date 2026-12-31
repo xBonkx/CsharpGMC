@@ -200,6 +200,18 @@ class StaticMarkupRouteTests(unittest.TestCase):
         <DataGrid x:Name="EditGrid" PreparingCellForEdit="PrepareEdit"/>
         <Border Tag="{Binding ElementName=EditGrid}"/>
         <DataGrid Tag="{Binding IsOdd}"/>
+        <Button x:Name="TransportTile">
+            <Button.Template>
+                <ControlTemplate TargetType="Button">
+                    <Border>
+                        <StackPanel>
+                            <TextBlock x:Name="TransportCaption"/>
+                            <TextBlock Name="TransportValue"/>
+                        </StackPanel>
+                    </Border>
+                </ControlTemplate>
+            </Button.Template>
+        </Button>
     </Grid>
 </Window>"""
         cls.xaml.write_text(cls.markup, encoding="utf-8")
@@ -273,6 +285,106 @@ class StaticMarkupRouteTests(unittest.TestCase):
         self.assertEqual(links[0]["target"]["line"],8)
         self.assertNotIn("symbolId",links[0])
         self.assertFalse(any(site.get("markupReferences") for site in xaml_routes(self.repo,self.index,"IsOdd")["sites"]))
+
+    def test_inline_template_part_exact_static_route(self):
+        for name, line in (("TransportCaption", 16), ("TransportValue", 17)):
+            with self.subTest(name=name):
+                result = xaml_routes(self.repo, self.index, name)
+                self.assertEqual(len(result["sites"]), 1)
+                site = result["sites"][0]
+                self.assertEqual(site["line"], line)
+                self.assertEqual(site["status"], "markup evidence only")
+                link = site["inlineTemplatePart"]
+                self.assertEqual(link["status"], "inline template declaration")
+                self.assertEqual(link["runtimeStatus"], "unresolved")
+                self.assertIn("FindName", link["reason"])
+                self.assertEqual((link["owner"]["name"], link["owner"]["element"], link["owner"]["line"]), ("TransportTile", "Button", 11))
+                self.assertEqual((link["template"]["element"], link["template"]["line"]), ("ControlTemplate", 13))
+                self.assertEqual((link["part"]["name"], link["part"]["line"]), (name, line))
+                for record in (link["owner"], link["template"], link["part"]):
+                    self.assertEqual(record["file"], "src/GmcSmeta.App/Commands.xaml")
+                    self.assertGreater(record["column"], 0)
+                    self.assertNotIn("symbolId", record)
+                self.assertFalse(site["bindings"])
+                self.assertFalse(result["calls"])
+                self.assertFalse(result["symbols"])
+        capped = xaml_routes(self.repo, self.index, "Transport", limit=2)
+        self.assertEqual(len(capped["sites"]), 2)
+        self.assertTrue(capped["truncated"])
+        self.assertLessEqual(len(json.dumps(capped, ensure_ascii=False, separators=(",", ":")).encode()), MAX_JSON)
+
+    def test_inline_template_dirty_markup_has_no_resolved_owner(self):
+        original = self.xaml.read_bytes()
+        try:
+            self.xaml.write_text("changed checkout markup", encoding="utf-8")
+            result = xaml_routes(self.repo, self.index, "TransportCaption")
+            site = result["sites"][0]
+            self.assertIn("worktree differs", site["markupState"])
+            link = site["inlineTemplatePart"]
+            self.assertEqual(link["status"], "unresolved")
+            self.assertEqual(link["runtimeStatus"], "unresolved")
+            self.assertNotIn("owner", link)
+            self.assertNotIn("template", link)
+            self.assertNotIn("part", link)
+            self.assertFalse(result["calls"])
+        finally:
+            self.xaml.write_bytes(original)
+
+    def test_inline_template_part_parser_fail_closed(self):
+        before = ('<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" '
+                  'xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" '
+                  'xmlns:custom="clr-namespace:Example" x:Class="Example.View">')
+        part = '<TextBlock x:Name="Part"/>'
+        template = '<ControlTemplate TargetType="Button"><Border>' + part + '</Border></ControlTemplate>'
+        prop = '<Button.Template>' + template + '</Button.Template>'
+        button = '<Button x:Name="Owner">' + prop + '</Button>'
+        def parse(markup):
+            parts = {}
+            cls, sites, commands, links = xaml_sites(markup.encode("utf-8"), inline_parts=parts)
+            return parts, links
+        positive, _ = parse(before + button + '</Grid>')
+        self.assertEqual(len(positive), 1)
+        self.assertEqual(next(iter(positive.values()))["owner"]["name"], "Owner")
+        # No claim about runtime namescopes through indirect markup, and no guessing
+        # duplicate/missing owner or template identities even in one pinned file.
+        samples = {
+            "missing owner name": button.replace(' x:Name="Owner"', ''),
+            "duplicate owner": button + '<Button x:Name="Owner"/>',
+            "duplicate part": button + '<TextBlock x:Name="Part"/>',
+            "two name attributes": button.replace('x:Name="Part"', 'x:Name="Part" Name="Part"'),
+            "nonliteral target": button.replace('TargetType="Button"', 'TargetType="{x:Type Button}"'),
+            "wrong target": button.replace('TargetType="Button"', 'TargetType="TextBox"'),
+            "template resource key": button.replace('TargetType="Button"', 'TargetType="Button" x:Key="Resource"'),
+            "dynamic template": button.replace('x:Name="Owner"', 'x:Name="Owner" Template="{DynamicResource T}"'),
+            "alias property": button.replace("Button.Template", "Control.Template"),
+            "duplicate properties": '<Button x:Name="Owner">' + prop + '<Button.Template/></Button>',
+            "multiple template children": button.replace(template, template + '<ControlTemplate/>'),
+            "multiple visual roots": button.replace('</Border></ControlTemplate>', '</Border><Grid/></ControlTemplate>'),
+            "wrong owner type": button.replace("Button", "Grid"),
+            "custom owner": button.replace('<Button', '<custom:Button').replace('</Button', '</custom:Button'),
+            "custom template descendant": button.replace('<Border>', '<custom:Border>').replace('</Border>', '</custom:Border>'),
+            "nested popup": button.replace(part, '<Popup>' + part + '</Popup>'),
+            "nested template": button.replace(part, '<DataTemplate>' + part + '</DataTemplate>'),
+            "property wrapper": button.replace(part, '<Border.Tag>' + part + '</Border.Tag>'),
+            "outer resources": '<Grid.Resources>' + button + '</Grid.Resources>',
+            "outer custom scope": '<custom:Control>' + button + '</custom:Control>',
+            "implicit style": '<Style><Setter>' + template + '</Setter></Style>',
+            "explicit namescope": button.replace('<Border>', '<Border NameScope.NameScope="{Binding Scope}">'),
+            "nested class": button.replace('<Border>', '<Border x:Class="Example.Nested">'),
+            "keyed part": button.replace('x:Name="Part"', 'x:Name="Part" x:Key="Resource"'),
+            "property-element names": button + '<TextBlock><TextBlock.Name>Part</TextBlock.Name></TextBlock>',
+        }
+        for reason, markup in samples.items():
+            with self.subTest(reason=reason):
+                parts, _ = parse(before + markup + '</Grid>')
+                self.assertEqual(parts, {})
+        parts, _ = parse(before.replace(' x:Class="Example.View"', '') + button + '</Grid>')
+        self.assertEqual(parts, {})
+        # A template-part declaration is NOT a root ElementName binding candidate.
+        parts, links = parse(before + button + '<Border Tag="{Binding ElementName=Part}"/></Grid>')
+        self.assertEqual(len(parts), 1)
+        self.assertTrue(links)
+        self.assertTrue(all("target" not in link for rows in links.values() for link in rows))
 
     def test_command_parser_fail_closed_unsupported_markup(self):
         samples = {
