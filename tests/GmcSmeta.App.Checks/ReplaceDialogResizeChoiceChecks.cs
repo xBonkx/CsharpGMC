@@ -9,7 +9,7 @@ using GmcSmeta.App;
 namespace GmcSmeta.App.Checks;
 
 // The actual shared WPF clipboard-replace dialog, tested with detached
-// incoming rows. No clipboard access, database, file, writer or Accept click.
+// incoming rows. No clipboard access, database, file or writer.
 internal static class ReplaceDialogResizeChoiceChecks
 {
     private static void Need(bool condition,string why)
@@ -122,6 +122,118 @@ internal static class ReplaceDialogResizeChoiceChecks
         if(failure is not null)throw failure;
         Need(checkedActual&&result!=true&&!dialog.IsVisible,"actual Cancel did not close the tested modal without Accept");
     }
+    private static void AcceptedSnapshot(int oldCount, int incomingCount, bool changeMode)
+    {
+        var old = Enumerable.Range(1, oldCount).Select(i => Row("OLD", i)).ToArray();
+        var incoming = Enumerable.Range(1, incomingCount)
+            .Select(i => new ReplaceDialog.ReplaceRowData("NEW-" + i, "unit-" + i,
+                i + 2, 10.25m + i, null, true)).ToArray();
+        var dialog = new ReplaceDialog(old, incoming, []) { ShowInTaskbar = false, ShowActivated = true };
+        bool exercised = false, closingChanged = false;
+        Exception? failure = null;
+        IReadOnlyList<ReplaceDialog.ReplaceField>? acceptedPreview = null;
+        decimal factor = 1.25m;
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) =>
+        {
+            if (!dialog.IsLoaded || !dialog.IsVisible) return;
+            timer.Stop();
+            try
+            {
+                var accept = Named<Button>(dialog, "AcceptButton");
+                var name = Named<CheckBox>(dialog, "TakeName");
+                var unit = Named<CheckBox>(dialog, "TakeUnit");
+                var qty = Named<CheckBox>(dialog, "TakeQty");
+                var markupMode = Named<RadioButton>(dialog, "ModeMarkup");
+                var priceMode = Named<RadioButton>(dialog, "ModePrice");
+                var markup = Named<TextBox>(dialog, "MarkupBox");
+                markupMode.IsChecked = true;
+                markup.Text = "not-a-number";
+                Need(!accept.IsEnabled, "invalid draft markup admitted before acceptance");
+                markup.Text = GmcSmeta.Core.Money.EditorText(factor);
+                name.IsChecked = unit.IsChecked = qty.IsChecked = true;
+                Need(accept.IsEnabled, "valid exact markup did not restore acceptance");
+                acceptedPreview = dialog.ComputeResult().ToArray();
+                var expected = incoming.Select(r => new ReplaceDialog.ReplaceField(r.Name, r.Unit, r.Qty,
+                    decimal.Round(r.Price * factor, 2, MidpointRounding.AwayFromZero), r.Price)).ToArray();
+                Need(acceptedPreview.SequenceEqual(expected), "reviewed markup/name/unit/quantity payload unexpected");
+                dialog.Closing += (_, _) =>
+                {
+                    if (changeMode)
+                    {
+                        name.IsChecked = unit.IsChecked = qty.IsChecked = false;
+                        priceMode.IsChecked = true;
+                    }
+                    else markup.Text = "not-a-number";
+                    closingChanged = true;
+                };
+                exercised = true;
+                accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            catch (Exception ex) { failure = ex; if (dialog.IsVisible) dialog.DialogResult = false; }
+        };
+        timer.Start();
+        bool? result;
+        try { result = dialog.ShowDialog(); }
+        finally { timer.Stop(); }
+        if (failure is not null) throw failure;
+        Need(exercised && closingChanged && result == true && acceptedPreview is not null,
+            "actual Accept and Closing mutation were not exercised");
+        var frozen = dialog.ComputeResult();
+        Need(frozen.SequenceEqual(acceptedPreview!), "accepted replacement result followed later controls");
+        Need(frozen is IList<ReplaceDialog.ReplaceField> { IsReadOnly: true },
+            "accepted replacement result is not a read-only list");
+        Need(ReferenceEquals(frozen, dialog.ComputeResult()) && ReplaceDialog.LastMarkup == factor &&
+            ReplaceDialog.LastPriceMode == "markup", "accepted result or remembered choice was recomputed after closing");
+        Console.WriteLine($"REPLACE_ACCEPT_SNAPSHOT case={oldCount}->{incomingCount} closing_change_mode={changeMode} accepted_payload_frozen=true no_writer=true");
+    }
+
+    private static void CanceledClosingReleasesSnapshot()
+    {
+        var old = new[] { Row("OLD", 1) };
+        var incoming = new[] { new ReplaceDialog.ReplaceRowData("NEW", "unit", 3m, 20m, null, true) };
+        var dialog = new ReplaceDialog(old, incoming, []) { ShowInTaskbar = false, ShowActivated = true };
+        bool exercised = false, canceledClosing = false;
+        Exception? failure = null;
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) =>
+        {
+            if (!dialog.IsLoaded || !dialog.IsVisible) return;
+            timer.Stop();
+            try
+            {
+                var accept = Named<Button>(dialog, "AcceptButton");
+                var name = Named<CheckBox>(dialog, "TakeName");
+                var markupMode = Named<RadioButton>(dialog, "ModeMarkup");
+                var markup = Named<TextBox>(dialog, "MarkupBox");
+                markupMode.IsChecked = true;
+                markup.Text = GmcSmeta.Core.Money.EditorText(1.25m);
+                name.IsChecked = true;
+                Need(accept.IsEnabled && dialog.ComputeResult()[0].Name == "NEW", "first draft not accepted");
+                dialog.Closing += (_, e) =>
+                {
+                    if (canceledClosing) return;
+                    e.Cancel = true;
+                    canceledClosing = true;
+                    name.IsChecked = false;
+                };
+                accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Need(canceledClosing && dialog.IsVisible && dialog.DialogResult != true &&
+                    dialog.ComputeResult()[0].Name is null, "canceled Closing kept stale accepted snapshot");
+                exercised = true;
+                ActualCancel(dialog);
+            }
+            catch (Exception ex) { failure = ex; if (dialog.IsVisible) dialog.DialogResult = false; }
+        };
+        timer.Start();
+        bool? result;
+        try { result = dialog.ShowDialog(); }
+        finally { timer.Stop(); }
+        if (failure is not null) throw failure;
+        Need(exercised && result != true, "actual Cancel after canceled Closing failed");
+        Console.WriteLine("REPLACE_ACCEPT_SNAPSHOT canceled_closing_released=true actual_cancel=true no_writer=true");
+    }
+
     internal static int Run(bool requireFixed)
     {
         Application? app=null;
@@ -137,6 +249,13 @@ internal static class ReplaceDialogResizeChoiceChecks
                 Console.Error.Flush();Environment.Exit(1);
             },null,TimeSpan.FromSeconds(75),Timeout.InfiniteTimeSpan);
             Modal(2,1,requireFixed);Modal(1,2,requireFixed);Modal(2,2,requireFixed);
+            if (requireFixed)
+            {
+                AcceptedSnapshot(2, 2, changeMode: true);
+                AcceptedSnapshot(1, 2, changeMode: false);
+                CanceledClosingReleasesSnapshot();
+                Console.WriteLine("REPLACE_ACCEPT_SNAPSHOT_RESULT 3/3 actual accepted equal/resize, Closing changes cannot alter result; canceled Closing returns to live draft and actual Cancel, no SQL");
+            }
             Console.WriteLine($"REPLACE_RESIZE_CHOICE_RESULT mode={(requireFixed?"fixed":"baseline")} actual_modals=3 resize_choices_correct={requireFixed} shrink_and_grow=true equal_count_optional=true actual_cancel_3=true clipboard_file_sql_writer=false");
             return 0;
         }

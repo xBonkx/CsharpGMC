@@ -22,7 +22,9 @@ public sealed class ReplaceMarkupValidationSourceTests
         var source = AppResourceSource.ReadSource("ReplaceDialog.xaml.cs");
         var compute = source[source.IndexOf("internal IReadOnlyList<ReplaceField> ComputeResult()", StringComparison.Ordinal)..
             source.IndexOf("private const string InvalidMarkupMessage", StringComparison.Ordinal)];
-        Assert.Contains("if (!TryMarkupForResult(out var markup))", compute);
+        var acceptedResult = compute.IndexOf("if (_acceptedResult is { } accepted) return accepted;", StringComparison.Ordinal);
+        var validateCurrent = compute.IndexOf("if (!TryMarkupForResult(out var markup))", StringComparison.Ordinal);
+        Assert.True(acceptedResult >= 0 && validateCurrent > acceptedResult);
         Assert.Contains("throw new InvalidOperationException(InvalidMarkupMessage);", compute);
         Assert.Contains("return ComputeResult(markup);", compute);
         Assert.Contains("decimal.Round(v * markup!.Value, 2, MidpointRounding.AwayFromZero)", compute);
@@ -49,8 +51,17 @@ public sealed class ReplaceMarkupValidationSourceTests
         var validate = accept.IndexOf("if (!TryMarkupForResult(out var markup))", StringComparison.Ordinal);
         var focus = accept.IndexOf("MarkupBox.Focus();", validate, StringComparison.Ordinal);
         var stop = accept.IndexOf("return;", focus, StringComparison.Ordinal);
-        var remember = accept.IndexOf("if (markup is decimal remembered) LastMarkup = remembered;", stop, StringComparison.Ordinal);
+        var freeze = accept.IndexOf("_acceptedResult = Array.AsReadOnly(ComputeResult(markup).ToArray());", stop, StringComparison.Ordinal);
+        var remember = accept.IndexOf("if (markup is decimal remembered) LastMarkup = remembered;", freeze, StringComparison.Ordinal);
         var close = accept.IndexOf("DialogResult = true;", remember, StringComparison.Ordinal);
-        Assert.True(validate >= 0 && focus > validate && stop > focus && remember > stop && close > remember);
+        Assert.True(validate >= 0 && focus > validate && stop > focus && freeze > stop && remember > freeze && close > remember);
+        Assert.Contains("if (DialogResult != true) _acceptedResult = null;", accept[close..]);
+        Assert.DoesNotContain("_acceptedResult", preview);
+        var legacy = AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.Contains("if (dialog.ShowDialog() != true) return;", legacy);
+        Assert.Contains("var result = dialog.ComputeResult();", legacy);
+        var scoped = AppResourceSource.ReadSource("EstimateView.ExcelReplace.cs");
+        Assert.Contains("if(dialog.ShowDialog()!=true || !Current()) return;", scoped);
+        Assert.Contains("var choices=dialog.ComputeResult();", scoped);
     }
 }

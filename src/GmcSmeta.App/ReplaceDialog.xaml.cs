@@ -39,6 +39,7 @@ public partial class ReplaceDialog : Window
     private readonly IReadOnlyList<ReplaceRowData> _old;
     private readonly IReadOnlyList<ReplaceRowData> _new;
     private readonly IReadOnlyList<string> _excluded;
+    private IReadOnlyList<ReplaceField>? _acceptedResult;
 
     /// <summary>Строка для замены: то, что было в КП, и то, что пришло из буфера.</summary>
     public record ReplaceRowData(string Name, string Unit, decimal Qty, decimal Price,
@@ -90,6 +91,7 @@ public partial class ReplaceDialog : Window
     /// <summary>Для каждой пары (или каждой строки буфера) — какие поля проставить.</summary>
     internal IReadOnlyList<ReplaceField> ComputeResult()
     {
+        if (_acceptedResult is { } accepted) return accepted;
         if (!TryMarkupForResult(out var markup))
             throw new InvalidOperationException(InvalidMarkupMessage);
         return ComputeResult(markup);
@@ -197,11 +199,16 @@ public partial class ReplaceDialog : Window
             MarkupBox.Focus();
             return;
         }
+        // The writer reads the result only after the modal's Closing handlers.
+        // Freeze the exact validated preview choices before any of those can run.
+        _acceptedResult = Array.AsReadOnly(ComputeResult(markup).ToArray());
         LastPriceMode = ModePurch.IsChecked == true ? "purch"
             : ModePrice.IsChecked == true ? "price"
             : ModeMarkup.IsChecked == true ? "markup" : "none";
         if (markup is decimal remembered) LastMarkup = remembered;
         if (SameCount) LastReplaceQty = TakeQty.IsChecked == true;
         DialogResult = true;
+        // A canceled Closing event leaves the editor open for further choices.
+        if (DialogResult != true) _acceptedResult = null;
     }
 }
