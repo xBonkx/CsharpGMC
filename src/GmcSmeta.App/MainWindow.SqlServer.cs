@@ -235,7 +235,13 @@ public partial class MainWindow
             dialog.ConfigureAgreements(SqlServerAgreements.Read(_serverConn, objectId));
             if (revision != SqlServerDatabase.Revision(_serverConn))
                 throw new InvalidOperationException("Данные изменились во время чтения договоров.");
-            if (dialog.ShowDialog() != true || !ObjectMutationCurrent(obj, captured)) return;
+            // The modal dispatcher can navigate away and return to the same cached page.
+            var sourcePage = PageHost.Content;
+            var navigationGeneration = _estimateOpenGeneration;
+            var sourceConnection = _serverConn;
+            if (dialog.ShowDialog() != true || !LegacyObjectPropertiesOwnerCurrent(_startupClosed,
+                    navigationGeneration, _estimateOpenGeneration, sourcePage, PageHost.Content, sourceConnection, _serverConn) ||
+                !ObjectMutationCurrent(obj, captured)) return;
             if (dialog.ImportExcelRequested)
             {
                 await ImportExcelForObjectAsync(objectId);

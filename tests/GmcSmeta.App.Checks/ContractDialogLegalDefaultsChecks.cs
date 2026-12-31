@@ -392,6 +392,71 @@ internal static class ContractDialogLegalDefaultsChecks
         Console.WriteLine("OBJECT_PROPERTIES_OWNER_RESULT 5/5 actual detached ObjectDialog Save, exact owner and away-return/page/connection/closed rejected; no SQL");
     }
 
+    private static void CheckNewContractModalOwner()
+    {
+        foreach (var scenario in new[] { "current", "away-return", "different-page", "different-connection", "closed" })
+        {
+            bool copy = scenario == "away-return";
+            bool excel = scenario == "different-page";
+            long? copySourceId = copy ? 41L : null;
+            var dialog = new ContractDialog("Synthetic", [(41L, "Existing estimate", "kp")],
+                [new CompanyInfo(1, "Synthetic company", 22m)], [new ObjectTag("", "Synthetic")],
+                kind: "kp", copyFromId: copySourceId, defaultCompany: 1, allowExcelImport: !copy)
+                { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+            dialog.ConfigureAgreements([]);
+            var sourcePage = new Border();
+            var pageHost = new ContentControl { Content = sourcePage };
+            using var sourceConnection = new Microsoft.Data.SqlClient.SqlConnection();
+            using var replacementConnection = new Microsoft.Data.SqlClient.SqlConnection();
+            var currentConnection = sourceConnection;
+            const long sourceGeneration = 11;
+            long currentGeneration = sourceGeneration;
+            bool closed = false;
+            Exception? failure = null;
+            bool OwnerCurrent() => MainWindow.LegacyObjectPropertiesOwnerCurrent(closed, sourceGeneration,
+                currentGeneration, sourcePage, pageHost.Content, sourceConnection, currentConnection);
+            dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try
+                {
+                    Need(OwnerCurrent(), "same visit must admit new/copy/Excel modal context");
+                    if (scenario == "away-return")
+                    {
+                        pageHost.Content = new Border();
+                        currentGeneration++;
+                        pageHost.Content = sourcePage;
+                        currentGeneration++;
+                    }
+                    else if (scenario == "different-page") pageHost.Content = new Border();
+                    else if (scenario == "different-connection") currentConnection = replacementConnection;
+                    else if (scenario == "closed") closed = true;
+                    if (excel)
+                    {
+                        var import = (Button)dialog.FindName("ImportExcelButton");
+                        Need(import.IsVisible, "actual Excel outcome must be offered");
+                        import.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    else
+                    {
+                        ((TextBox)dialog.FindName("NameBox")).Text = "New estimate";
+                        ((TextBox)dialog.FindName("NumberBox")).Text = "KP-1";
+                        ((TextBox)dialog.FindName("DateBox")).Text = "02.02.2026";
+                        ((Button)dialog.FindName("OkButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                }
+                catch (Exception ex) { failure = ex; dialog.Close(); }
+            }));
+            var accepted = dialog.ShowDialog();
+            if (failure is not null) throw failure;
+            Need(accepted == true && (excel
+                ? dialog.ImportExcelRequested && dialog.Result is null
+                : !dialog.ImportExcelRequested && dialog.Result is { Name: "New estimate", Kind: "kp" } result &&
+                    result.CopyFrom == copySourceId), "actual new/copy/Excel confirmed outcome " + scenario);
+            Need(OwnerCurrent() == (scenario == "current"), "new contract modal owner " + scenario);
+        }
+        Console.WriteLine("NEW_CONTRACT_MODAL_OWNER_RESULT 5/5 actual detached create/copy/Excel outcomes, exact visit and four stale contexts; no SQL");
+    }
+
     internal static void Run()
     {
         foreach (var kind in new[] {"legacy-empty","explicit-selected","explicit-unselected","explicit-duplicate"})
@@ -403,6 +468,7 @@ internal static class ContractDialogLegalDefaultsChecks
         CheckConfirmedAnnexBase();
         CheckEditedAnnexBase();
         CheckObjectPropertiesOwner();
+        CheckNewContractModalOwner();
         CheckActualCardAndExcel();
         Console.WriteLine("LEGAL_SELECTION_CAPTION_RESULT 3/3 actual ContractDialog/card/Excel distinct labels and exact selected IDs; no SQL/workbook I/O");
         foreach (var kind in new[] {"existing-unassigned", "existing-assigned", "existing-explicit-assignment", "new-default",

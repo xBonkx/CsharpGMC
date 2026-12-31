@@ -76,6 +76,34 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void NewLegacyContractModalRechecksExactShellVisitBeforeAnyConfirmedOutcome()
+    {
+        var route = Source("GmcSmeta.App", "MainWindow.SqlServer.cs").Split(
+            "private async void NewSqlServerContractFlow(", StringSplitOptions.None)[1]
+            .Split("private void SaveSqlServerObjectRename(", StringSplitOptions.None)[0];
+        var show = route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        var capture = route[..show];
+        Assert.Contains("var sourcePage = PageHost.Content;", capture);
+        Assert.Contains("var navigationGeneration = _estimateOpenGeneration;", capture);
+        Assert.Contains("var sourceConnection = _serverConn;", capture);
+        Assert.Contains("revision != SqlServerDatabase.Revision(_serverConn)", capture);
+        var excel = route.IndexOf("if (dialog.ImportExcelRequested)", StringComparison.Ordinal);
+        Assert.True(excel > show);
+        var guard = route[show..excel];
+        Assert.Contains("!LegacyObjectPropertiesOwnerCurrent(_startupClosed,", guard);
+        Assert.Contains("navigationGeneration, _estimateOpenGeneration, sourcePage, PageHost.Content, sourceConnection, _serverConn)", guard);
+        Assert.Contains("!ObjectMutationCurrent(obj, captured)) return;", guard);
+        Assert.DoesNotContain("SqlServerDatabase.Revision(", guard);
+        var outcomes = route[excel..];
+        Assert.Contains("await ImportExcelForObjectAsync(objectId);", outcomes);
+        Assert.Contains("if (dialog.Result is not { } value) return;", outcomes);
+        Assert.Contains("!DocumentLocallyCurrent(source) || !CanStartDocumentMutation(source)", outcomes);
+        Assert.Contains("!LegacyNewContractBaseCurrent(value, metadata, objectId,", outcomes);
+        Assert.Contains("SqlServerWorkspace.CopyContract(captured.Connection, sourceId, data, revision)", outcomes);
+        Assert.Contains("SqlServerWorkspace.CreateEmptyContract(captured.Connection, objectId, data, revision)", outcomes);
+    }
+
+    [Fact]
     public void ContractPropertiesUsesTheSameConfirmedDocumentForLegalBaselineAndDialog()
     {
         var ui = Source("GmcSmeta.App", "MainWindow.SqlServer.cs").Split(
