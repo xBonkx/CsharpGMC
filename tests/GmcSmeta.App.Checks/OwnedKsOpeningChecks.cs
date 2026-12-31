@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
@@ -221,6 +222,7 @@ internal static class OwnedKsOpeningChecks
                     Exception? observedFailure=null;
                     bool interrupted=false;
                     string? earlyFooter=null;
+                    PrefixInput? firstInput=null;
                     void Render(object? sender,EventArgs e)
                     {
                         if (firstSource is not null || !grid.IsVisible || grid.ItemsSource is not ObservableCollection<KsRowVm> source) return;
@@ -247,6 +249,18 @@ internal static class OwnedKsOpeningChecks
                             var row=visible.First(r=>!r.IsSection);
                             grid.CurrentCell=new DataGridCellInfo(row,quantity);
                             Need(!grid.BeginEdit() && GridEditInteraction.EditingCellContent(grid) is null,"early editor admitted");
+                            if(!linked && mode=="complete")
+                            {
+                                Need(host.IsActive && Keyboard.Modifiers==ModifierKeys.None,
+                                    "isolated native opening window must own keyboard input");
+                                firstInput=MovePrefixSelection(grid,visible);
+                                // The actual visible prefix's PreviewKeyDown handler must see
+                                // the gesture, not a reflected write to the opening state.
+                                var opening=M(view,"_openingGrid");
+                                Need(opening?.GetType().GetField("Interacted",Members)?.GetValue(opening) is true &&
+                                    source.Count==firstMounted && grid.IsReadOnly && bind is {IsCompleted:false},
+                                    "local navigation did not interact with the still-incomplete native prefix");
+                            }
                             if(mode=="replace")
                             {
                                 stoppedCount=source.Count;
@@ -323,6 +337,11 @@ internal static class OwnedKsOpeningChecks
                                 "first native row/collection identity was lost");
                             Need(probe.Additions==roots+2-firstMounted && probe.MaxPortion is >0 and <=64 && probe.Error is null,
                                 $"background tail not proven: appended {probe.Additions}, max portion {probe.MaxPortion}, {probe.Error}");
+                            if(!linked)
+                            {
+                                Need(firstInput is not null,"no actual first-frame selection/focus witness");
+                                VerifyPrefixInput(grid,firstInput!,"after native publication");
+                            }
                             var expected=Read(initial,lease.Cursor);
                             Need(expected.Acts.Single(a=>a.Id==initial).Materials==(initial==draft?106875m:53437.5m),
                                 "native materials differ from seeded amounts");
@@ -332,6 +351,18 @@ internal static class OwnedKsOpeningChecks
                             var finalFooter=CompactFooter(view);
                             if(initial==draft) verifiedDraftFooter=finalFooter;
                             Need(earlyFooter==finalFooter,"first and confirmed native footer text differs");
+                            if(!linked)
+                            {
+                                // Normal queued layout/focus work must also leave this exact selection
+                                // alone. Do not select, refocus or open another editor before checking.
+                                grid.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+                                Need(ReferenceEquals(grid.ItemsSource,firstSource) && view.SelectedActId==initial &&
+                                    view.ScopedReadCursor?.IsSameCompletedCheckpoint(lease.Cursor)==true,
+                                    "native publication owner changed before the final focus check");
+                                VerifyPrefixInput(grid,firstInput!,"after native publication/dispatcher idle");
+                                Console.WriteLine($"{label} native_prefix_input=down position={firstInput!.Row.PositionId} " +
+                                    $"column={firstInput.Column.Header} selected_cells=1 same_focused_element=True pass=True");
+                            }
                             Need(BeginQuantity(grid,quantity)==!linked,"completed editor has wrong linked/unsigned admission");
                             grid.CancelEdit(DataGridEditingUnit.Cell);
                             grid.CancelEdit(DataGridEditingUnit.Row);
@@ -397,6 +428,72 @@ internal static class OwnedKsOpeningChecks
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally{app?.Shutdown();EstimateUiSettings.CheckProfileDirectory=oldProfile;}
+    }
+
+    private sealed record PrefixInput(KsRowVm Row,DataGridColumn Column,IInputElement Focus);
+
+    private static DataGridCell? MountedPrefixCell(DataGrid grid,KsRowVm row,DataGridColumn column)
+    {
+        if(grid.ItemContainerGenerator.ContainerFromItem(row) is not DataGridRow {IsVisible:true} container)
+            return null;
+        for(DependencyObject? element=column.GetCellContent(container);
+            element is not null && !ReferenceEquals(element,container);
+            element=VisualTreeHelper.GetParent(element))
+            if(element is DataGridCell {IsVisible:true} cell &&
+                ReferenceEquals(cell.Column,column) && ReferenceEquals(cell.DataContext,row))
+                return cell;
+        return null;
+    }
+
+    private static PrefixInput MovePrefixSelection(DataGrid grid,IReadOnlyList<KsRowVm> visible)
+    {
+        var rows=visible.Where(r=>!r.IsSection && r.PositionId>0).OrderBy(r=>grid.Items.IndexOf(r)).Take(2).ToArray();
+        Need(rows.Length==2 && !ReferenceEquals(rows[0],rows[1]) && grid.Items.IndexOf(rows[0])>=0 && grid.Items.IndexOf(rows[1])==grid.Items.IndexOf(rows[0])+1,"two adjacent mounted native position rows required");
+        var column=grid.Columns.Single(c=>Equals(c.Header,"Наименование"));
+        var from=MountedPrefixCell(grid,rows[0],column);
+        var to=MountedPrefixCell(grid,rows[1],column);
+        Need(from is not null && to is not null && !ReferenceEquals(from,to),
+            "native input cells must both already be realized in the first viewport");
+
+        // Establish one real cell as the starting keyboard selection. The
+        // subsequent movement is the actual DataGrid's routed Down gesture.
+        var start=new DataGridCellInfo(rows[0],column);
+        grid.CurrentCell=start;
+        grid.SelectedCells.Clear();
+        grid.SelectedCells.Add(start);
+        Need(from!.Focus() && from.IsKeyboardFocusWithin &&
+            ReferenceEquals(grid.CurrentCell.Item,rows[0]) && ReferenceEquals(grid.CurrentCell.Column,column),
+            "could not focus the actual mounted starting cell");
+        Need(grid.SelectedCells.Count==1 && grid.SelectedCells.Contains(start),"starting selection not exact");
+        var presentation=PresentationSource.FromVisual(from);
+        Need(presentation is not null,"native cell has no presentation source");
+        var key=new KeyEventArgs(Keyboard.PrimaryDevice,presentation!,Environment.TickCount,Key.Down)
+            {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+        from.RaiseEvent(key);
+        if(!key.Handled)
+        {
+            key.RoutedEvent=Keyboard.KeyDownEvent;
+            from.RaiseEvent(key);
+        }
+        // Never set the target cell/focus directly if the key failed to navigate.
+        var focus=Keyboard.FocusedElement;
+        Need(focus is not null && to!.IsKeyboardFocusWithin,"local Down did not focus the next mounted cell");
+        var result=new PrefixInput(rows[1],column,focus!);
+        VerifyPrefixInput(grid,result,"native first frame after Down");
+        return result;
+    }
+
+    private static void VerifyPrefixInput(DataGrid grid,PrefixInput input,string phase)
+    {
+        var cell=MountedPrefixCell(grid,input.Row,input.Column);
+        Need(cell is not null && cell.IsKeyboardFocusWithin && grid.IsKeyboardFocusWithin &&
+            ReferenceEquals(input.Focus,Keyboard.FocusedElement) &&
+            ReferenceEquals(grid.CurrentCell.Item,input.Row) && ReferenceEquals(grid.CurrentCell.Column,input.Column) &&
+            grid.SelectedCells.Count==1 &&
+            ReferenceEquals(grid.SelectedCells[0].Item,input.Row) &&
+            ReferenceEquals(grid.SelectedCells[0].Column,input.Column) &&
+            GridEditInteraction.EditingCellContent(grid) is null,
+            $"exact native selection/focus lost {phase}");
     }
 
     private static bool BeginQuantity(DataGrid grid,DataGridColumn column)
