@@ -406,6 +406,14 @@ public partial class TrashWindow : Window
     {
         if(!_canWrite || !IsLoaded || !ScopedReadCurrent || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             _scopedDisplayedCursor is not { IsPartial:false } shown) return;
+        var batchLimit = forget
+            ? Math.Max(SqlTrashForgetCommand.OrdinaryBatchLimit, SqlServerTrash.StageForgetChainLimit)
+            : SqlStageRestoreCommand.RestoreBatchLimit;
+        // Count only typed rows (the selection can contain placeholders). Reject an
+        // over-limit prefix before sorting or materializing; both checks run on the UI thread.
+        bool FitsBatchLimit(int maxRows) => TrashGrid.SelectedItems.Count <= maxRows ||
+            !TrashGrid.SelectedItems.OfType<Row>().Skip(maxRows).Any();
+        if (!FitsBatchLimit(batchLimit)) return;
         var selected=TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id).ToArray();
         if(forget?!CanSelectBatch(selected):!CanSelectRestoreBatch(selected)) return;
         using var cancellation=new CancellationTokenSource();
@@ -417,6 +425,7 @@ public partial class TrashWindow : Window
         EmptyText.Visibility=Visibility.Visible;
         bool SameSelection()=>!token.IsCancellationRequested && IsLoaded && ScopedReadCurrent &&
             ReferenceEquals(_scopedDisplayedCursor,shown) &&
+            FitsBatchLimit(selected.Length) &&
             selected.SequenceEqual(TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id));
         IReadOnlyList<SqlTrashForgetCommand.Original>? batch=null;
         SqlStageRestoreCommand.BatchOriginal? group=null;

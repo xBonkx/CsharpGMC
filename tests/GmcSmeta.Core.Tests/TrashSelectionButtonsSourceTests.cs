@@ -61,4 +61,54 @@ public sealed class TrashSelectionButtonsSourceTests
         Assert.Contains("hasProtected = canCheckBatch ? selected.Any(IsProtected) : rows.Any(IsProtected);", present);
         Assert.DoesNotContain("Take(", present);
     }
+
+    [Fact]
+    public void ScopedBatchClickRejectsOversizedTypedSelectionBeforeSortOrNativeCapture()
+    {
+        var source = AppResourceSource.ReadSource("TrashWindow.xaml.cs");
+        var click = source[source.IndexOf("private async Task SelectScopedBatchAsync", StringComparison.Ordinal)..
+            source.IndexOf("private async Task ForgetAsync", StringComparison.Ordinal)].ReplaceLineEndings("\n");
+        Assert.Contains("var batchLimit = forget\n            ? Math.Max(SqlTrashForgetCommand.OrdinaryBatchLimit, SqlServerTrash.StageForgetChainLimit)\n            : SqlStageRestoreCommand.RestoreBatchLimit;", click);
+        Assert.Contains("bool FitsBatchLimit(int maxRows) => TrashGrid.SelectedItems.Count <= maxRows ||\n            !TrashGrid.SelectedItems.OfType<Row>().Skip(maxRows).Any();", click);
+        var guard = click.IndexOf("if (!FitsBatchLimit(batchLimit)) return;", StringComparison.Ordinal);
+        var sort = click.IndexOf("var selected=TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id).ToArray();", StringComparison.Ordinal);
+        var admissible = click.IndexOf("if(forget?!CanSelectBatch(selected):!CanSelectRestoreBatch(selected)) return;", StringComparison.Ordinal);
+        var capture = click.IndexOf("CaptureOwnedEntriesAsync", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && sort > guard && admissible > sort && capture > admissible);
+        Assert.Contains("ReferenceEquals(_scopedDisplayedCursor,shown) &&\n            FitsBatchLimit(selected.Length) &&\n            selected.SequenceEqual(TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id));", click);
+        Assert.Contains("if(!SameSelection()) return;", click);
+        Assert.Contains("==MessageBoxResult.Yes && SameSelection();", click);
+        Assert.Contains("if(accepted && (batch is not null||group is not null) && SameSelection())", click);
+    }
+
+    [Theory]
+    [InlineData(16, 15, 0, true, 0)]
+    [InlineData(16, 16, 0, true, 0)]
+    [InlineData(16, 17, 0, false, 17)]
+    [InlineData(200, 199, 0, true, 0)]
+    [InlineData(200, 200, 0, true, 0)]
+    [InlineData(200, 201, 0, false, 201)]
+    [InlineData(200, 2500, 0, false, 201)]
+    [InlineData(200, 10000, 0, false, 201)]
+    [InlineData(200, 200, 3, true, 203)]
+    [InlineData(200, 201, 3, false, 204)]
+    public void TypedSelectionBoundModelStopsAtFirstExcessRowAndIgnoresPlaceholders(
+        int limit, int typedRows, int placeholders, bool fits, int expectedScans)
+    {
+        // Model the LINQ guard separately from the source assertion; this is not WPF timing.
+        var items = Enumerable.Repeat<object>(new object(), placeholders)
+            .Concat(Enumerable.Range(0, typedRows).Select(id => (object)id)).ToArray();
+        var scans = 0;
+        IEnumerable<object> Counted()
+        {
+            foreach (var item in items)
+            {
+                scans++;
+                yield return item;
+            }
+        }
+
+        Assert.Equal(fits, items.Length <= limit || !Counted().OfType<int>().Skip(limit).Any());
+        Assert.Equal(expectedScans, scans);
+    }
 }
