@@ -70,6 +70,85 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(r["context"]["records"][0]["criterion"]["text"],"actual current criterion")
         self.assertEqual(r["runnerFlag"],"--verify-example")
 
+    def test_backend_review_required_is_deny_only_even_with_resolved_context(self):
+        from reference_catalog import BACKEND_REVIEW_BLOCKED, lookup_references
+        residual={"commit":self.sha,"path":"docs/Task.md","anchor":'<a id="task"></a>',
+                  "kind":"residual-record"}
+        row=dict(self.row,backendReviewRequired=True,historicalReference=residual)
+        catalog=self.catalog(row)
+        ctx={"resolution":"resolved","task":{"reportedStatus":"CODE READY","acceptanceVerified":False},
+             "records":[{"line":2,"criterion":{"text":"actual current criterion","partial":False}}]}
+        with patch.object(v,"query_context",return_value=ctx):
+            plan=self.plan(index="existing",catalog=catalog)
+        self.assertEqual(plan["planStatus"],BACKEND_REVIEW_BLOCKED)
+        self.assertEqual(plan["executionStatus"],BACKEND_REVIEW_BLOCKED)
+        self.assertIs(plan["backendReviewRequired"],True)
+        self.assertIn("not authorization",plan["executionPrerequisites"][0])
+        self.assertEqual(plan["historicalReference"]["kind"],"residual-record")
+        self.assertIn("not a native PASS assertion",plan["historicalReference"]["historicalStatus"])
+        self.assertFalse(plan["historicalReference"]["currentPass"])
+        no_index=self.plan(catalog=catalog)
+        self.assertEqual(no_index["planStatus"],BACKEND_REVIEW_BLOCKED)
+        self.assertEqual(no_index["context"]["resolution"],"blocked")
+        with patch("reference_catalog.load_catalog",return_value=catalog):
+            result=lookup_references(self.repo,"№563")
+        refs=result["scenarioReferences"]
+        self.assertEqual(refs["status"],"POINTERS_RESOLVED")
+        self.assertEqual(refs["executionStatus"],BACKEND_REVIEW_BLOCKED)
+        self.assertIs(refs["backendReviewRequired"],True)
+        self.assertFalse(result["currentPass"] or result["executionAllowed"] or
+                         refs["currentPass"] or refs["executionAllowed"])
+        for bad in (False,None,0,1,"true","reviewed"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.catalog(dict(self.row,backendReviewRequired=bad))
+        # Existing registry rows without this field retain their exact prior plan.
+        with patch.object(v,"query_context",return_value=ctx):
+            old=self.plan(index="existing")
+        self.assertEqual(old["planStatus"],"READY_PLAN_ONLY")
+        self.assertEqual(old["executionStatus"],"BLOCKED_FRESH_MANIFEST_REQUIRED")
+        self.assertNotIn("backendReviewRequired",old)
+
+    def test_backend_review_does_not_hide_bad_reference_or_choose_ambiguous_runner(self):
+        from reference_catalog import BACKEND_REVIEW_BLOCKED
+        row=dict(self.row,backendReviewRequired=True)
+        entry=dict(row["entryReferences"][0],signature="private void Missing()")
+        stale=self.plan(catalog=self.catalog(dict(row,entryReferences=[entry])))
+        self.assertEqual(stale["planStatus"],"BLOCKED_SOURCE_REFERENCE")
+        self.assertEqual(stale["executionStatus"],BACKEND_REVIEW_BLOCKED)
+        old=dict(row["historicalReference"],commit="0"*40)
+        with patch.object(v,"query_context",return_value={"resolution":"resolved","records":[{}]}):
+            history=self.plan(index="existing",catalog=self.catalog(dict(row,historicalReference=old)))
+        self.assertEqual(history["planStatus"],"BLOCKED_HISTORICAL_REFERENCE")
+        self.assertEqual(history["executionStatus"],BACKEND_REVIEW_BLOCKED)
+        other=dict(row,variantId="R25.21.other")
+        ambiguous=self.plan(catalog=self.catalog(row,other))
+        self.assertEqual(ambiguous["planStatus"],"AMBIGUOUS_SCENARIO")
+        self.assertNotIn("runnerFlag",ambiguous)
+
+    def test_registered_a1000_stock_route_is_residual_and_backend_blocked(self):
+        from reference_catalog import load_catalog, select, for_context
+        catalog=load_catalog()
+        row,=select(catalog,"A1000")
+        self.assertEqual(row["variantId"],"A1000.kp-checked-opening")
+        self.assertEqual(select(catalog,"№A1000"),[row])
+        self.assertIn(row,for_context(catalog,"A1000"))
+        self.assertIs(row["backendReviewRequired"],True)
+        anchor='<a id="s01-accept-a1000"></a>'
+        self.assertEqual(row["taskReference"],{"path":"docs/S1_ACCEPT_A1000.md","locator":anchor})
+        self.assertEqual(row["historicalReference"],{"commit":"18d639236f365df90f6c2c7fa1c7c63842047475",
+                         "path":"docs/S1_ACCEPT_A1000.md","anchor":anchor,"kind":"residual-record"})
+        self.assertEqual(row["fixturePolicy"],"fresh-approved-isolated-native-fixture")
+        self.assertEqual(row["testReference"],{"path":"tests/GmcSmeta.App.Checks/OwnedEstimateOpeningGrantChecks.cs",
+                         "signature":"internal static int Run(string manifestPath,string documentText,string expectedJournalText,string expectedCheckpointText)"})
+        self.assertEqual(row["runner"]["flag"],"--owned-estimate-opening-grant-check")
+        self.assertEqual([x["path"] for x in row["entryReferences"]],
+                         ["src/GmcSmeta.App/EstimateView.xaml.cs","src/GmcSmeta.App/EstimateView.OpeningViewport.cs",
+                          "src/GmcSmeta.App/OpeningGridRows.cs"])
+        self.assertEqual([x["signature"] for x in row["entryReferences"]],
+                         ["internal async Task ShowInitialEstimateViewportAsync(long request, EstimateDocument document, SqlWriteFeedCursor? cursor,",
+                          "internal Task<bool> BindOpeningRows<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,",
+                          "internal static async Task<bool> Bind<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,"])
+
     def test_unknown_ambiguous_never_query(self):
         with patch.object(v,"Pinned",side_effect=AssertionError("unknown should not inspect repo")):
             self.assertEqual(self.plan("other")["planStatus"],"UNKNOWN_SCENARIO")

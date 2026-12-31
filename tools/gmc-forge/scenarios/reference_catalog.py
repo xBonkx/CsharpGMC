@@ -14,6 +14,7 @@ MAX_PINNED_BYTES = 8 * 1024 * 1024
 MAX_PINNED_FILES = 64
 MAX_BYTES = 32768
 MAX_REGISTRY = 64 * 1024
+BACKEND_REVIEW_BLOCKED = "BLOCKED_BACKEND_REVIEW_REQUIRED"
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 SOURCE_PREFIXES = ("src/GmcSmeta.App/", "src/GmcSmeta.Core/", "tests/GmcSmeta.App.Checks/")
 MODULE = None
@@ -76,6 +77,10 @@ def validate_catalog(catalog):
         label=row.get("feature")
         if not isinstance(label,str) or len(label)>180 or any(ord(c)<32 for c in label):
             raise ValueError("invalid feature label")
+        # Optional deny-only metadata: absence preserves older reference plans.
+        # A catalog row can document a missing backend, never grant admission.
+        if "backendReviewRequired" in row and row["backendReviewRequired"] is not True:
+            raise ValueError("backendReviewRequired must be true when present")
         check_reference(row.get("taskReference"),"locator")
         entries=row.get("entryReferences")
         if not isinstance(entries,list) or not 1<=len(entries)<=8:
@@ -269,7 +274,7 @@ def resolve_references(root, ref, *, compact=False, limit=8):
         task,test,runner,history=pointer(task),pointer(test),pointer(runner),pointer(history,True)
     else:
         entry_rows=all_entries
-    return {"variantId":ref["variantId"],"feature":ref["feature"],"canonicalContextId":ref["contextId"],
+    result={"variantId":ref["variantId"],"feature":ref["feature"],"canonicalContextId":ref["contextId"],
             "repoSha":root.sha,"runnerFlag":ref["runner"]["flag"],"fixturePolicy":ref["fixturePolicy"],
             "status":state,"currentPass":False,"executionAllowed":False,
             "taskReference":task,"entryReferences":entry_rows,"testReference":test,
@@ -277,6 +282,9 @@ def resolve_references(root, ref, *, compact=False, limit=8):
             "changedSourcePaths":dirty,
             "entryReferencesTruncated":len(entry_rows)<len(all_entries),
             "evidence":"exact pinned Git literal pointers; no current test/SQL/acceptance execution"}
+    if ref.get("backendReviewRequired") is True:
+        result.update(backendReviewRequired=True,executionStatus=BACKEND_REVIEW_BLOCKED)
+    return result
 
 
 def lookup_at(root, catalog, task_id, limit=8):

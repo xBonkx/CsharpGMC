@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 # Keep existing public imports for affected/other consumers; one resolver implementation.
-from reference_catalog import Pinned, load_catalog, validate_catalog, select, key, SHA, MAX_BYTES, MCP, resolve_references
+from reference_catalog import Pinned, load_catalog, validate_catalog, select, key, SHA, MAX_BYTES, MCP, resolve_references, BACKEND_REVIEW_BLOCKED
 
 
 def query_context(root, index, task_id, limit, *, verify_cache=False):
@@ -79,6 +79,9 @@ def _plan(repo,index,scenario_id,limit,catalog,*,verify_cache=False):
                   "current build and independent native readback; unknown commit/timeout never replay"],
                 boundary="Read-only plan. A historical proof or checklist is never current PASS.")
     references=resolve_references(root,ref)
+    if references.get("backendReviewRequired") is True:
+        result.update(backendReviewRequired=True,executionStatus=BACKEND_REVIEW_BLOCKED)
+        result["executionPrerequisites"].insert(0,"separately reviewed exact native backend and immutable fresh admission; a stock runner pointer is not authorization")
     for field in ("taskReference","entryReferences","testReference","runnerReference",
                   "historicalReference","changedSourcePaths"):
         result[field]=references[field]
@@ -88,6 +91,10 @@ def _plan(repo,index,scenario_id,limit,catalog,*,verify_cache=False):
         return dict(base,planStatus="BLOCKED_HEAD_CHANGED",reason="retry with a stable checkout")
     if references["status"]=="BLOCKED_SOURCE_REFERENCE":
         result["planStatus"]="BLOCKED_SOURCE_REFERENCE"
+    elif references.get("backendReviewRequired") is True and references["status"]=="POINTERS_RESOLVED":
+        # Show the known execution blocker even when no graph is available.
+        # The context response still reports its own independent proof state.
+        result["planStatus"]=BACKEND_REVIEW_BLOCKED
     elif result["context"]["resolution"]!="resolved":
         result["planStatus"]="BLOCKED_INDEX"
     elif references["status"]=="BLOCKED_HISTORICAL_REFERENCE":

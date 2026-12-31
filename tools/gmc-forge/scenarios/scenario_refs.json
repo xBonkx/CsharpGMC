@@ -572,6 +572,50 @@
         "passMarker": "**A2070 / 07.3 blank DOP** - PASS"
       },
       "fixturePolicy": "fresh-approved-isolated-native-fixture"
+    },
+    {
+      "variantId": "A1000.kp-checked-opening",
+      "aliases": [
+        "A1000",
+        "№A1000"
+      ],
+      "contextId": "A1000",
+      "feature": "Ordinary standalone Estimate opening: real viewport prefix and native readiness; backend review pending",
+      "taskReference": {
+        "path": "docs/S1_ACCEPT_A1000.md",
+        "locator": "<a id=\"s01-accept-a1000\"></a>"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/EstimateView.xaml.cs",
+          "signature": "internal async Task ShowInitialEstimateViewportAsync(long request, EstimateDocument document, SqlWriteFeedCursor? cursor,"
+        },
+        {
+          "path": "src/GmcSmeta.App/EstimateView.OpeningViewport.cs",
+          "signature": "internal Task<bool> BindOpeningRows<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,"
+        },
+        {
+          "path": "src/GmcSmeta.App/OpeningGridRows.cs",
+          "signature": "internal static async Task<bool> Bind<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/OwnedEstimateOpeningGrantChecks.cs",
+        "signature": "internal static int Run(string manifestPath,string documentText,string expectedJournalText,string expectedCheckpointText)"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--owned-estimate-opening-grant-check\", var grantManifest, var grantDoc, var grantJournal, var grantCheckpoint]) return OwnedEstimateOpeningGrantChecks.Run(grantManifest, grantDoc, grantJournal, grantCheckpoint);",
+        "flag": "--owned-estimate-opening-grant-check"
+      },
+      "historicalReference": {
+        "commit": "18d639236f365df90f6c2c7fa1c7c63842047475",
+        "path": "docs/S1_ACCEPT_A1000.md",
+        "anchor": "<a id=\"s01-accept-a1000\"></a>",
+        "kind": "residual-record"
+      },
+      "fixturePolicy": "fresh-approved-isolated-native-fixture",
+      "backendReviewRequired": true
     }
   ]
 }
