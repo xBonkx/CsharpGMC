@@ -326,7 +326,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             cmd.CommandTimeout=10;
             cmd.CommandText="SELECT CONVERT(nvarchar(128),@@SERVERNAME),DB_NAME(),DB_ID(),rs.database_guid,r.deployment_id,r.epoch,r.contract_version,CHANGE_TRACKING_CURRENT_VERSION(),ct.begin_version,ct.object_id,(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),ORIGINAL_LOGIN())),2) FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id JOIN sys.database_recovery_status rs ON rs.database_id=DB_ID() JOIN sys.change_tracking_tables ct ON ct.object_id=p.journal_table_object_id AND ct.begin_version=p.journal_tracking_begin_version WHERE r.id=1";
             using var reader=cmd.ExecuteReader();
-            Need(reader.Read()&&Same(reader.GetString(0),"WIN-PJILKU9M5U1")&&reader.GetString(1)==Catalog&&reader.GetInt32(2)==193&&
+            Need(reader.Read()&&Same(reader.GetString(0),"WIN-PJILKU9M5U1")&&reader.GetString(1)==Catalog&&Convert.ToInt32(reader.GetValue(2),System.Globalization.CultureInfo.InvariantCulture)==193&&
                 reader.GetGuid(3)==DatabaseGuid&&reader.GetString(4)==S(t,"deployment")&&reader.GetGuid(5)==owner.Cursor.ProtocolEpoch&&
                 Convert.ToInt32(reader.GetValue(6),System.Globalization.CultureInfo.InvariantCulture)==1&&reader.GetInt64(7)==owner.Cursor.Version&&reader.GetInt64(8)==L(c,"trackingBegin")&&
                 reader.GetInt32(9)==L(c,"journalTableObjectId")&&reader.GetInt64(10)==L(c,"journalCount")&&
