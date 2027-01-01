@@ -1008,8 +1008,15 @@ internal static class ScopedEstimateEnterChecks
             Require(h.Submitted.Select(x=>x.Intent.OperationId).Distinct().Count()==3 && HistoryDisabled(),
                 "Repeated A must be another owned FIFO operation.");
             h.AckNext();
-            _=h.HoldConfirmedReadback();
+            // The input-continuation hook deliberately requires one receipt
+            // per current cell. A/B/A must retain three FIFO events but only
+            // two terminal keys; do not make that required read supersedable.
+            // Observe the actual collector fence before the ordinary read can
+            // open even the fixture's nonexistent SQL transport.
+            ScopedEnterHarness.AwaitSettledReceiptFence(h.Page);
+            var ready=typeof(EstimateView).GetMethod("ScopedHistoryReady",BindingFlags.NonPublic|BindingFlags.Instance)!;
             Require(HistoryDisabled() && h.Get("_saveAwaitingReadback") is true &&
+                ready.Invoke(h.Page,[true,false]) is false && ready.Invoke(h.Page,[false,false]) is false &&
                 h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==2 &&
                 repeatHistory!.Count==4 && repeatHistory.Skip(1).Select(x=>x.Command.Intent.OperationId)
                     .SequenceEqual(h.Submitted.Select(x=>x.Intent.OperationId)),
@@ -1022,8 +1029,8 @@ internal static class ScopedEstimateEnterChecks
                     step.Result.Receipt!.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
                     "Every own receipt retains its separate exact inverse.");
             }
-            Require(h.Submitted.Length==3 && HistoryDisabled(),"Held readback must not replay or auto-dispatch history.");
-            Console.WriteLine("PASS KP direct A/B/A: three actual editors and local sums before held ACK; complete FIFO and separate inverses; history remains disabled through mandatory readback (synthetic transport).");
+            Require(h.Submitted.Length==3 && HistoryDisabled(),"Mandatory readback fence must not replay or auto-dispatch history.");
+            Console.WriteLine("PASS KP direct A/B/A: three actual editors and local sums before held ACK; complete FIFO and separate inverses; history remains disabled at mandatory readback fence (synthetic transport).");
             return;
         }
         if(!holdRead)
