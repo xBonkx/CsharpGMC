@@ -15,9 +15,9 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeOpeningOverlapChecks
 {
     internal static (TreeView Tree,ContentControl Host,TreeViewItem[] Nodes) ResolveRealTreeTargets(
-        MainWindow window,IReadOnlyList<DocRow> documents)
+        MainWindow window,IReadOnlyList<DocRow> documents,bool allowSingleManaged=false)
     {
-        if(documents.Count<2||documents.Select(d=>d.Id).Distinct().Count()!=documents.Count||
+        if(documents.Count<(allowSingleManaged?1:2)||documents.Select(d=>d.Id).Distinct().Count()!=documents.Count||
             documents.Any(d=>d.Kind!="kp"||d.IsStage||d.StageRest))
             throw new InvalidOperationException("Distinct ordinary KPs required.");
         const BindingFlags privateFields=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -40,7 +40,12 @@ internal static class RuntimeOpeningOverlapChecks
             Expand(owner);
         }
         Program.PumpUntil(()=>documents.All(d=>documentNodes.ContainsKey(d.Id)),"real tree target nodes");
-        return (tree,host,documents.Select(d=>documentNodes[d.Id]).ToArray());
+        var nodes=documents.Select(d=>documentNodes[d.Id]).ToArray();
+        if(allowSingleManaged && (documents.Count!=1 || nodes[0].Tag is not DocRow admitted ||
+            admitted.Id!=documents[0].Id || admitted.ObjectId!=documents[0].ObjectId || admitted.Locked ||
+            admitted.IsKpArchived || admitted.BaseContractId is not null))
+            throw new InvalidOperationException("Exact managed ordinary KP node required.");
+        return (tree,host,nodes);
     }
 
     internal static int Run(MainWindow window,string connection,DocRow first,DocRow second)

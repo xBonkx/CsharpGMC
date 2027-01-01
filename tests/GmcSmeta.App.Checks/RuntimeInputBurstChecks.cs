@@ -30,7 +30,7 @@ internal static class RuntimeInputBurstChecks
             if (RuntimePhysicalInputChecks.SharedStandGroupRequested)
                 return RuntimePhysicalInputChecks.DescribeSharedStandGroupRequest(sectionScenario);
             if (RuntimeCostOpeningReadOnlyChecks.ManagedRequested)
-                return RuntimeCostOpeningReadOnlyChecks.DescribeManagedReadOnlyRequest(sectionScenario);
+                return RuntimeManagedReadOnlyHandshake.Run(sectionScenario);
             if (sectionScenario is not null) RuntimeSectionStepsChecks.RequireTarget();
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateSelector();

@@ -40,7 +40,7 @@ internal static class RuntimeCostOpeningReadOnlyChecks
     // selector fail-closed until the shared managed backend can mount this
     // exact owner via ordinary runtime admission, verify the live lease and
     // native prefix, and independently compare the terminal checkpoint/hashes.
-    internal static int DescribeManagedReadOnlyRequest(string? sectionScenario)
+    internal static void ValidateManagedSelector(string? sectionScenario)
     {
         var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {ManagedOpeningFlag,ManagedOwnerManifest,ManagedOwnerManifestSha};
@@ -52,12 +52,8 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             !Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
                 name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase) && !allowed.Contains(name)),
             "managed read-only opening requires one exclusive selector and exact manifest pin");
-        // No connection, application, manifest read, or legacy fallthrough here.
-        Console.WriteLine("MANAGED_COST_OPENING_READONLY status=BLOCKED_BACKEND_REVIEW_REQUIRED "+
-            "policy=gmc-forge.managed-target.v1 case=gmc-forge.managed-readonly-owner.v1 "+
-            "required=authenticated_lease,exact_native_owner,nonzero_checkpoint,terminal_collateral_proof "+
-            "product_sql=0 product_wpf=0 current_pass=false");
-        return 78;
+        // A selector alone never authorizes SQL or WPF. The owned handshake
+        // independently verifies the host, private files and one-shot gate.
     }
 
     // Shared observer for the actual existing Materials opening: no delay,
@@ -84,9 +80,12 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         private int sourceChanges,initialMounted,firstMounted,firstVisible,measuredBudget,removedBeforeFirst,added;
         private bool missed,invalid,turnSeen,disposed;
         private bool firstFocusInGrid;
-        internal MaterialsCascadeWitness(EstimateView page,Func<DataGrid?> findGrid,Func<bool> pending)
+        private readonly bool managed;
+        private bool earlyEditFence,postEditOpen;
+        private DataGridCellInfo gestureCell;
+        internal MaterialsCascadeWitness(EstimateView page,Func<DataGrid?> findGrid,Func<bool> pending,bool managed=false)
         {
-            this.page=page;this.findGrid=findGrid;this.pending=pending;
+            this.page=page;this.findGrid=findGrid;this.pending=pending;this.managed=managed;
             page.LayoutUpdated+=Discover;
             page.Dispatcher.Hooks.OperationStarted+=OperationStarted;
             CompositionTarget.Rendering+=Rendered;
@@ -94,7 +93,7 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         }
         private void OperationStarted(object? sender,DispatcherHookEventArgs args)
         {
-            if(page.Dispatcher.CheckAccess()){turn++;turnSeen=true;}
+            if(page.Dispatcher.CheckAccess()){turn++;turnSeen=true;if(managed)Discover(null,EventArgs.Empty);}
         }
         private void Discover(object? sender,EventArgs args)
         {
@@ -142,8 +141,45 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             firstCurrent=grid.CurrentCell;firstSelection=grid.SelectedCells.ToArray();
             firstFocusInGrid=grid.IsKeyboardFocusWithin;firstFocus=Keyboard.FocusedElement;
             firstOffsets=GridViewportOffsets.Capture(grid);
+            if(managed)page.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(ExerciseEarlyEditorFence));
         }
-        internal void Report(CostMaterialsData native,DataGrid actual)
+        private void ExerciseEarlyEditorFence()
+        {
+            if(disposed||grid is null||source is null||!pending()||!ReferenceEquals(grid.ItemsSource,source))return;
+            var target=source.Cast<object>().OfType<EstimateView.MaterialsRow>()
+                .LastOrDefault(r=>r.Source is not null&&!r.IsSub&&!r.IsGroup&&!r.IsSystemHeader);
+            var col=grid.Columns.FirstOrDefault(c=>c.Visibility==Visibility.Visible&&
+                RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="price"&&!c.IsReadOnly);
+            if(target is null||col is null)return;
+            grid.ScrollIntoView(target,col);grid.UpdateLayout();
+            if(!pending()||!ReferenceEquals(grid.ItemsSource,source))return;
+            static DataGridCell? FindCell(DependencyObject root,DataGridColumn column)
+            {
+                if(root is DataGridCell cell && ReferenceEquals(cell.Column,column))return cell;
+                for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                    if(FindCell(VisualTreeHelper.GetChild(root,i),column) is {} found)return found;
+                return null;
+            }
+            if(grid.ItemContainerGenerator.ContainerFromItem(target) is not DataGridRow row ||
+                FindCell(row,col) is not {} cell || !cell.IsVisible)return;
+            var info=new DataGridCellInfo(target,col);
+            grid.CurrentCell=info;grid.SelectedCells.Clear();grid.SelectedCells.Add(info);
+            cell.Focus();Keyboard.Focus(cell);
+            if(!pending()||!ReferenceEquals(grid.ItemsSource,source)||!grid.CurrentCell.Equals(info)||
+                !grid.IsKeyboardFocusWithin)return;
+            bool began=grid.BeginEdit();
+            if(began)
+            {
+                grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+                invalid=true;return; // A real premature editor was admitted; no typed value or submit.
+            }
+            earlyEditFence=GridEditInteraction.EditingCellContent(grid) is null && !page.HasUnsettledCacheWrites;
+            if(!earlyEditFence)return;
+            gestureCell=info;firstCurrent=grid.CurrentCell;firstSelection=grid.SelectedCells.ToArray();
+            firstFocusInGrid=grid.IsKeyboardFocusWithin;firstFocus=Keyboard.FocusedElement;
+            firstOffsets=GridViewportOffsets.Capture(grid);
+        }
+        internal RuntimeManagedReadOnlyHandshake.Criteria Report(CostMaterialsData native,DataGrid actual,bool hiddenPrewarm=false)
         {
             var final=actual.ItemsSource as System.Collections.IList;
             bool retained=firstRows is {Length:>0} prefix && final is not null &&
@@ -171,8 +207,15 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             var offsets=GridViewportOffsets.Capture(actual);
             bool scrollWitnessed=firstOffsets is { } o && (o.Vertical!=0 || o.Horizontal!=0);
             bool scrollRetained=scrollWitnessed && offsets==firstOffsets;
-            // Do not infer direct edit-fence or stale/failed owner coverage from
-            // this passive route; those remain separate observed actions.
+            // Do not infer stale/failed coverage from a positive opening. Only
+            // actual pre-publication refusal and post-publication editor count.
+            if(managed&&earlyEditFence&&selectionRetained&&focusRetained&&gestureCell.IsValid&&
+                actual.CurrentCell.Equals(gestureCell)&&!pending()&&!page.HasUnsettledCacheWrites)
+            {
+                bool began=actual.BeginEdit();
+                postEditOpen=began&&GridEditInteraction.EditingCellContent(actual) is not null;
+                if(began){actual.CancelEdit(DataGridEditingUnit.Cell);actual.CancelEdit(DataGridEditingUnit.Row);}
+            }
             Console.WriteLine($"MATERIALS_CASCADE_WITNESS first_visible={firstVisible} first_mounted={firstMounted} "+
                 $"measured_budget={measuredBudget} full_mounted={final?.Count??0} added={added} "+
                 $"dispatch_turns={additions.Count} max_additions_per_turn={max} "+
@@ -180,7 +223,9 @@ internal static class RuntimeCostOpeningReadOnlyChecks
                 $"viewport_plus4={viewportExact} portions_le64={portionsExact} "+
                 $"selection_witnessed={selectionWitnessed} selection_retained={selectionRetained} "+
                 $"focus_retained={focusRetained} scroll_witnessed={scrollWitnessed} scroll_retained={scrollRetained} "+
-                "early_edit_fence_witnessed=false stale_failed_owner_witnessed=false current_pass=false");
+                $"early_edit_fence_witnessed={earlyEditFence} post_publication_editor={postEditOpen} hidden_prewarm_witnessed={hiddenPrewarm} stale_failed_owner_witnessed=false current_pass=false");
+            return new(viewportExact,portionsExact,sourceExact&&retained,headersExact,
+                selectionRetained,focusRetained,scrollRetained,earlyEditFence&&postEditOpen,hiddenPrewarm,false);
         }
         public void Dispose()
         {
@@ -197,6 +242,20 @@ internal static class RuntimeCostOpeningReadOnlyChecks
     {
         Need(document.Id==30072 && Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES",
             "reviewed large disposable KP required");
+        Observe(host,node,connection,document,null,null);
+        return 0;
+    }
+    internal static RuntimeManagedReadOnlyHandshake.Observation RunManaged(ContentControl host,TreeViewItem node,string connection,
+        DocRow document,RuntimeManagedReadOnlyHandshake.Owner owner,Func<bool> admissionCurrent)
+    {
+        Need(admissionCurrent()&&document.Id==owner.DocumentId&&document.ObjectId==owner.ObjectId&&
+            document is {Kind:"kp",Locked:false,BaseContractId:null,IsStage:false,StageRest:false,IsKpArchived:false},
+            "admitted managed ordinary owner");
+        return Observe(host,node,connection,document,owner,admissionCurrent);
+    }
+    private static RuntimeManagedReadOnlyHandshake.Observation Observe(ContentControl host,TreeViewItem node,string connection,
+        DocRow document,RuntimeManagedReadOnlyHandshake.Owner? managed,Func<bool>? admissionCurrent)
+    {
         string phase="kp";
         using var provider=new F61NetworkSqlTrace(new SqlConnectionStringBuilder(connection).InitialCatalog,()=>Volatile.Read(ref phase));
         var opening=Stopwatch.StartNew();
@@ -205,12 +264,17 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             !p.CacheReadOrWriteInProgress && !p.HasUnsettledCacheWrites && !string.IsNullOrEmpty(p.ServerRevision),"large native KP");
         var page=(EstimateView)host.Content;
         object? State(string name)=>Member(page,name);
-        bool Unsafe()=>page.HasUnsettledCacheWrites || State("_scopedUnresolved") is not null ||
+        bool Unsafe()=>admissionCurrent?.Invoke()==false || page.HasUnsettledCacheWrites || page.HasCellRecovery || State("_scopedUnresolved") is not null ||
             State("_saveError") is not null || State("_serverConflict") is true;
         var parent=(EstimateDocument)State("_estimate")!;
         var owner=(SqlWriteFeedCursor)State("_scopedCursor")!;
         var revision=page.ServerRevision;
         Need(parent.ContractId==document.Id && parent.Positions>=2500 && !owner.IsPartial && !Unsafe(),"exact large native owner");
+        if(managed is not null)
+            Need(owner.IsSameCompletedCheckpoint(managed.Cursor)&&
+                parent.NativePositionOrders is {} nativePositions&&nativePositions.Keys.Select(x=>(long)x).Order().SequenceEqual(managed.PositionIds)&&
+                parent.NativeSectionOrders is {} nativeSystems&&nativeSystems.Keys.Select(x=>(long)x).Order().SequenceEqual(managed.SystemIds),
+                "managed exact native parent roster");
         bool Current()=>ReferenceEquals(host.Content,page) && ReferenceEquals(State("_estimate"),parent) &&
             ReferenceEquals(State("_scopedCursor"),owner) && page.ServerRevision==revision && !Unsafe();
         FrameworkElement? Panel(string name)=>((Border)page.FindName(name)).Child as FrameworkElement;
@@ -237,8 +301,10 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         var matBefore=State("_materialsData") as CostMaterialsData;
         var loan=Member(State("_materialsAcceptedPrewarm"),"Read") as Task;
         var prewarm=matBefore is not null?"ready":loan is not null || State("_materialsLoading") is true?"pending":"cold";
+        bool pendingHidden=managed is not null&&matBefore is null&&loan is {IsCompleted:false}&&
+            Grid("MaterialsPanel","MaterialsGrid") is not {IsVisible:true};
         using var cascade=new MaterialsCascadeWitness(page,()=>Grid("MaterialsPanel","MaterialsGrid"),
-            ()=>Current() && State("_checkedMaterialsOpening") is not null && State("_materialsData") is null);
+            ()=>Current() && State("_checkedMaterialsOpening") is not null && State("_materialsData") is null,managed is not null);
         var mv=Version("materials");
         Volatile.Write(ref phase,"materials");
         var timer=Stopwatch.StartNew();
@@ -291,8 +357,20 @@ internal static class RuntimeCostOpeningReadOnlyChecks
                 marginText.EndsWith(((mt.Cov-mt.Cost)/mt.Cov*100m).ToString("0.0",CultureInfo.GetCultureInfo("ru-RU"))+"%",StringComparison.Ordinal)),
             "Materials totals differ from native packet");
         ReportSql("materials",matFirst,matReady,matVisible.Length,matMounted,mv,Version("materials"),prewarm,mo is not null,matEvidence);
-        cascade.Report(matEnd,mg);
+        var criteria=cascade.Report(matEnd,mg,pendingHidden && loan is {IsCompletedSuccessfully:true});
         cascade.Dispose();
+        if(managed is not null)
+        {
+            Need(Current()&&!page.HasUnsettledCacheWrites&&GridEditInteraction.EditingCellContent(mg) is null,
+                "managed observer left a pending edit");
+            // Single positive owner does not exercise canceled/stale replacement.
+            // Keep the exact missing criterion open; the host must independently
+            // prove terminal J/CT/prefix/owner/collateral and receipt absence.
+            bool full=criteria.ViewportPlus4&&criteria.PortionsLe64&&criteria.SameCollection&&criteria.ExactHeaderSums&&
+                criteria.SelectionRetained&&criteria.FocusRetained&&criteria.ScrollRetained&&criteria.EarlyEditFenceWitnessed&&
+                (managed.TaskId!="980"||criteria.HiddenPrewarmWitnessed)&&criteria.StaleFailedOwnerWitnessed;
+            return new(criteria,full);
+        }
 
         var sv=Version("summary");
         Volatile.Write(ref phase,"summary");
@@ -345,6 +423,6 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         Need(tiles.All(tile=>Text(sp,tile.Name)==Money.Format(tile.Value)),"Summary six tiles differ from native packet");
         ReportSql("summary",sumFirst,sumReady,sumVisible.Length,sumMounted,sv,Version("summary"),"cold",so is not null,sumEvidence);
         Need(Current() && !page.HasUnsettledCacheWrites,"opening diagnostic left any write");
-        return 0;
+        return new(criteria,false);
     }
 }
