@@ -1061,10 +1061,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1284 · №13 · Вставка таблицы с новой номенклатурой в пустое КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Known catalog picker already connected. External ordinary Ctrl+V accepts missing/new or existing canonical catalog keys; existing first-section ApplyAddCatalogFirstSection and unique gap/CatalogSuffix codec, same typed receipt for section/position/catalog ordinal namespaces and actual ID map. Undo/Redo preserves shared generated cards and exact map, no fresh creation on redo; positive contract ID scope and known-card wire unchanged. Internal/family/formula missing-key cases stay closed.
 
-<a id="s01-accept-a1285"></a>
-
-- [ ] **№A1285 · №15.1 · Общая проверка native суммы для всех четырёх режимов СМР · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual authoritative same warm mixed qty/sale+article route no longer skips raw ClientBasis verification in sum/percent. All four SMR modes same exact TryAdvance+TryReprice incl changed fixed SMR/percentage and PNR/transport header. Supplied wrong native owner or one-bit wrong expected FLOAT cannot silently fall back; old no-source sum/percent route unchanged. No SQL, no changed arithmetic/no new UI admissions. Full false/absent row display needs coherent contractual sum semantics and raw preview publication in every consumer; not changed piecemeal.
-
 Общие проверки A1280–A1285: Windows-target Release App.Checks 141 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests адресный фильтр 616/623 PASS, 0 skipped; 7 прежних source checks, новых нет. При общей сборке исправлено только пересечение имени локальной переменной и соответствующие текстовые assertions, semantic guard unchanged. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
 
 <a id="s01-accept-a1287"></a>
