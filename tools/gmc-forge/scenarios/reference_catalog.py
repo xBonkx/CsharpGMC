@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
+from collections import Counter
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -15,6 +17,10 @@ MAX_PINNED_FILES = 64
 MAX_BYTES = 32768
 MAX_REGISTRY = 64 * 1024
 BACKEND_REVIEW_BLOCKED = "BLOCKED_BACKEND_REVIEW_REQUIRED"
+ASSERTION_REVIEW_BLOCKED = "BLOCKED_ASSERTION_MAPPING_REVIEW_REQUIRED"
+TASK_ID = re.compile(r"(?:[A-Z]+(?:-[A-Z]+)*-?[0-9]+|[0-9]+)(?:\.[0-9]+)*\Z",re.I)
+ACCEPT_ID = re.compile(r"(?:[5-9]\d{2}|A[1-9]\d{3,})\Z",re.I)
+HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 SOURCE_PREFIXES = ("src/GmcSmeta.App/", "src/GmcSmeta.Core/", "tests/GmcSmeta.App.Checks/")
 MODULE = None
@@ -108,6 +114,18 @@ def validate_catalog(catalog):
                 not re.search(r"\b"+re.escape(identity)+r"\b",marker) or
                 not re.fullmatch(r"\*\*[^\r\n*]+\*\*\s*[-–—]\s*PASS",marker)):
                 raise ValueError("explicit historical PASS marker required")
+        assertions=row.get("acceptanceAssertions",[])
+        if not isinstance(assertions,list) or len(assertions)>8:
+            raise ValueError("invalid explicit acceptance assertion mappings")
+        mapped=set()
+        for assertion in assertions:
+            if not isinstance(assertion,dict) or set(assertion)!={"taskId","criterionSha256","assertionReference"}:
+                raise ValueError("invalid exact acceptance assertion mapping")
+            task=exact_task_id(assertion["taskId"])
+            if not task or not ACCEPT_ID.fullmatch(task) or task in mapped or not HEX64.fullmatch(str(assertion["criterionSha256"])):
+                raise ValueError("distinct numbered acceptance ID and exact criterion digest required")
+            mapped.add(task)
+            check_reference(assertion["assertionReference"],"signature",True)
         if row.get("fixturePolicy")!="fresh-approved-isolated-native-fixture":
             raise ValueError("fixture isolation policy required")
     return catalog
@@ -123,7 +141,9 @@ def load_catalog():
 
 def select(catalog, value):
     query=key(value)
-    return [r for r in catalog["scenarios"] if query in {key(r["variantId"]),*(key(a) for a in r["aliases"])}]
+    task=exact_task_id(value)
+    return [r for r in catalog["scenarios"] if query in {key(r["variantId"]),*(key(a) for a in r["aliases"])}
+            or (task and task in {exact_task_id(a["taskId"]) for a in r.get("acceptanceAssertions",())})]
 
 
 def for_context(catalog, value):
@@ -308,13 +328,189 @@ def lookup_at(root, catalog, task_id, limit=8):
     return canonical,refs
 
 
+
+def exact_task_id(value):
+    if not isinstance(value,str):
+        return None
+    value=re.sub(r"^\u2116\s*", "", value.strip()).upper()
+    return value if TASK_ID.fullmatch(value) else None
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
+
+
+def task_identity(requested,canonical):
+    # Numbered aliases never inherit the criterion of a parent R-ID.
+    requested_id=exact_task_id(requested)
+    return requested_id if requested_id and ACCEPT_ID.fullmatch(requested_id) else exact_task_id(canonical)
+
+
+def read_exact_card(root, task):
+    """Existing installed task-card reader, without scenarios (no recursion or graph)."""
+    spec=importlib.util.spec_from_file_location("_gmc_scenario_gap_bridge",MCP/"route_bridge.py")
+    if not spec or spec.loader is None:
+        return None
+    bridge=importlib.util.module_from_spec(spec);spec.loader.exec_module(bridge)
+    card=bridge.invoke_todo_card(root.root,task,8,scenarios=False)
+    if card.get("repoSha")!=root.sha:
+        raise ValueError("task card pin changed while resolving scenario gap")
+    return card
+
+
+def criterion_pointer(root, task, card):
+    """Only one exact open committed criterion; never a parent, clipped or historical alias."""
+    if not isinstance(card,dict) or card.get("repoSha")!=root.sha or card.get("sourceDocsMissing") or card.get("notes"):
+        return None
+    meta=card.get("task",{}); records=card.get("records",[])
+    if exact_task_id(meta.get("id"))!=task or meta.get("exactRecords")!=1 or len(records)!=1 or meta.get("acceptanceVerified"):
+        return None
+    record=records[0]; criterion=record.get("criterion",{}); status=meta.get("reportedStatus","")
+    if record.get("checkbox")=="checked" or status in {"DONE","PASS","CLOSED","COMPLETED","ACCEPTED"}:
+        return None
+    if record.get("checkbox")!="unchecked" and status not in {"TODO","OPEN","IN PROGRESS","CODE READY","PARTIAL","BLOCKED","PLANNED","NOT RUN"}:
+        return None
+    file=record.get("file"); line=record.get("line"); text=criterion.get("text")
+    if not isinstance(text,str) or not text.strip() or criterion.get("partial") is not False or len(text)>2000 or not safe_path(file) or type(line) is not int or line<1:
+        return None
+    locator=record.get("acceptanceLocator",{}); relevant={file}
+    if ACCEPT_ID.fullmatch(task):
+        if locator.get("id")!=task or not HEX64.fullmatch(str(locator.get("criterionBlockSha256",""))) or not safe_path(locator.get("indexFile")):
+            return None
+        relevant.add(locator["indexFile"]); sha=locator["criterionBlockSha256"]; basis="exact indexed acceptance block"
+    else:
+        lines=root.blob(root.sha,file)
+        if lines is None or line>len(lines):return None
+        sha=digest([file,lines[line-1],text]);basis="exact tracked record line"
+    if relevant.intersection(card.get("dirtyDocs",())):
+        return None
+    return {"taskId":task,"reportedStatus":status,"file":file,"line":line,"criterionSha256":sha,
+            "criterionBasis":basis,"requiredAssertion":text,**({"anchor":locator["anchor"]} if locator.get("anchor") else {})}
+
+
+def script_key(ref):
+    return digest(["forge-script-route-v1",ref["runner"],ref["testReference"],ref["fixturePolicy"]])
+
+
+def variant_key(ref):
+    return digest([script_key(ref),ref["entryReferences"],ref["contextId"]])
+
+
+def mapped_tasks(ref):
+    return sorted({task for value in [*ref["aliases"],*(a["taskId"] for a in ref.get("acceptanceAssertions",()))]
+                   if (task:=exact_task_id(value)) and ACCEPT_ID.fullmatch(task)})
+
+
+def canonical_forge_task(root, task):
+    path="docs/DEVTOOLS_TODO.md"; lines=root.blob(root.sha,path) or ()
+    found=[i for i,line in enumerate(lines,1) if line.startswith("| "+task+" |")]
+    return {"id":task,"file":path,"line":found[0],"registration":"EXISTING_CANONICAL_TODO"} if len(found)==1 else {"id":task,"registration":"REVIEW_CANONICAL_TODO"}
+
+
+def scenario_gap(root, task, criterion, refs):
+    if criterion is None:
+        return None
+    kind=("SCENARIO_MAPPING_MISSING" if refs.get("status")=="UNKNOWN_SCENARIO" else
+          "BACKEND_REVIEW_REQUIRED" if refs.get("backendReviewRequired") is True and refs.get("status")=="POINTERS_RESOLVED" else
+          "ASSERTION_MAPPING_REVIEW_REQUIRED" if refs.get("executionStatus")==ASSERTION_REVIEW_BLOCKED else None)
+    if kind is None:return None
+    # Mapping -> backend stage retains the same key; an unrelated new Git pin
+    # never creates another TODO, only a changed exact criterion can do that.
+    gap={"gapKey":digest(["forge-scenario-gap-v1",task,criterion["criterionSha256"]]),"repoSha":root.sha,
+         "taskId":task,"gapKind":kind,"criterion":criterion,
+         "forgeTask":canonical_forge_task(root,"DEV-SCENARIO-03"),"registrationAction":"ATTACH_KEY_ONCE_TO_EXISTING_TASK; NO_AUTOMATIC_WRITE",
+         "dispatch":"VERIFY_LIVE_CLAIMS_AND_ACQUIRE_EXACT_SCOPE; DO_NOT_REPLACE_PEER_CLAIM",
+         "missing":(["exact scenario catalog mapping; runner/data/admission not yet established"] if kind=="SCENARIO_MAPPING_MISSING" else
+                    ["reviewed exact current native backend and immutable one-attempt admission"] if kind=="BACKEND_REVIEW_REQUIRED" else
+                    ["exact current criterion-to-native-assertion binding"]),
+         "suggestedScope":{"writePaths":["tools/gmc-forge/scenarios/scenario_refs.json"],"readPaths":[criterion["file"]]},
+         "fixtureRequirement":"Prefer the designated existing QA DB only with exact owner, deployment, epoch, native J0 and one-attempt admission; if unavailable HOLD. No duplicate DB, consumed reset, or unverified replay.",
+         "requeueWhen":["same exact open criterion and reviewed scenario mapping", "verified current product route/build and exact native backend/data/admission", "coordinator acquired exact nonoverlapping scope; collect real per-ID WPF/SQL evidence"],
+         "currentPass":False,"executionAllowed":False,"autoClose":False,"runs":0}
+    if gap["forgeTask"]["registration"]!="EXISTING_CANONICAL_TODO":
+        gap["registrationAction"]="REVIEW_CANONICAL_TODO; NO_AUTOMATIC_WRITE"
+    if kind=="BACKEND_REVIEW_REQUIRED":
+        gap["backendTask"]=canonical_forge_task(root,"DEV-TEST-STAND-02")
+        gap["backendTask"]["coordination"]="Existing stand owner may hold this scope; wait for live claim coordination, no duplicate backend."
+    return gap
+
+
+def source_witness(root, ref, refs):
+    if refs.get("status")!="POINTERS_RESOLVED":return None
+    paths=sorted({x["path"] for x in [*ref["entryReferences"],ref["testReference"],ref["runner"],
+                                      *(a["assertionReference"] for a in ref.get("acceptanceAssertions",()))]})
+    if root.dirty(paths):return None
+    raw=root.git(root.root,"ls-tree","-z",root.sha,"--",*paths)
+    rows={}
+    for value in raw.rstrip("\0").split("\0") if raw else []:
+        if "\t" not in value:return None
+        meta,path=value.split("\t",1); parts=meta.split()
+        if path not in paths or path in rows or len(parts)!=3 or parts[0] not in {"100644","100755"} or parts[1]!="blob" or not SHA.fullmatch(parts[2]):return None
+        rows[path]=parts
+    return digest(rows) if set(rows)==set(paths) else None
+
+
+def reuse_plan(root,catalog,ref,refs,criterion,task):
+    route_key=script_key(ref); candidates=[x for x in catalog["scenarios"] if script_key(x)==route_key]
+    mapping=next((x for x in ref.get("acceptanceAssertions",()) if exact_task_id(x["taskId"])==task),None)
+    status="NO_EXPLICIT_ASSERTION_MAPPING"; assertion=None
+    if mapping is not None:
+        link=mapping["assertionReference"]; pointer=root.locate(link,"signature",True)
+        if criterion and criterion["criterionSha256"]==mapping["criterionSha256"] and pointer["resolution"]=="resolved" and not root.dirty([link["path"]]):
+            status="EXACT_DECLARED_ASSERTION_POINTER";assertion=pointer
+        else:status="ASSERTION_MAPPING_STALE_OR_UNVERIFIED"
+    variants=[{"variantId":x["variantId"],"variantRouteKey":variant_key(x),"candidateAcceptanceIds":mapped_tasks(x)} for x in candidates[:8]]
+    definitions=Counter(digest([variant_key(x),mapped_tasks(x),sorted(key(a) for a in x["aliases"])]) for x in candidates)
+    result={"scriptRouteKey":route_key,"variantRouteKey":variant_key(ref),"sourceWitnessSha256":source_witness(root,ref,refs),
+            "candidateVariants":variants,"candidateCount":len(candidates),"truncated":len(candidates)>8,
+            "duplicateDefinitionCount":sum(n-1 for n in definitions.values() if n>1),"currentTask":criterion or {"taskId":task,"status":"NO_EXACT_CURRENT_OPEN_CRITERION"},
+            "assertionMappingStatus":status,"groupedRunAllowed":False,"evidenceReuseAllowed":False,"currentPass":False,
+            "requiredForEvidenceReuse":["exact current product SHA, route and source witness", "each exact criterion digest and separately asserted native result", "same verified runner/build, fixture owner/deployment/epoch and run/target proof", "independent WPF/SQL terminal evidence and full per-ID coverage; missing or changed evidence needs run"],
+            "nextAction":"Reuse one script where route keys match; review each assertion and fixture before grouping. Same runner name is not acceptance coverage."}
+    if assertion is not None:result["declaredAssertionReference"]=assertion
+    return result
+
+
+def enrich_refs(root,catalog,requested,canonical,refs,card=None):
+    """Shared MCP/CLI gap and script-reuse planning. No writes or dispatch."""
+    task=task_identity(requested,canonical)
+    if not task:return refs
+    matches=select(catalog,requested)
+    if len(matches)!=1 and refs.get("status")!="UNKNOWN_SCENARIO":return refs
+    if card is None:card=read_exact_card(root,task)
+    criterion=criterion_pointer(root,task,card)
+    refs=dict(refs)
+    if len(matches)==1:
+        plan=reuse_plan(root,catalog,matches[0],refs,criterion,task);refs["reusePlan"]=plan
+        if plan["assertionMappingStatus"]=="ASSERTION_MAPPING_STALE_OR_UNVERIFIED" and refs.get("backendReviewRequired") is not True:
+            refs["executionStatus"]=ASSERTION_REVIEW_BLOCKED
+    gap=scenario_gap(root,task,criterion,refs)
+    if gap:refs.update(gapCard=gap,gapStatus="EXACT_GAP_READY_FOR_COORDINATOR")
+    elif refs.get("status")=="UNKNOWN_SCENARIO" or refs.get("executionStatus") in {BACKEND_REVIEW_BLOCKED,ASSERTION_REVIEW_BLOCKED}:
+        refs["gapStatus"]="NO_EXACT_CURRENT_OPEN_CRITERION_OR_UNRESOLVED_SOURCE"
+    return refs
+
+
+def reuse_groups(cards):
+    groups={}
+    for card in cards:
+        plan=card.get("scenarioReferences",{}).get("reusePlan",{}); criterion=plan.get("currentTask",{})
+        if not plan.get("scriptRouteKey") or not criterion.get("criterionSha256"):continue
+        groups.setdefault(plan["scriptRouteKey"],[]).append({"taskId":criterion["taskId"],"criterionSha256":criterion["criterionSha256"],
+            "file":criterion["file"],"line":criterion["line"],"assertionMappingStatus":plan["assertionMappingStatus"],"variantRouteKey":plan["variantRouteKey"]})
+    return [{"scriptRouteKey":key,"tasks":rows,"groupedRunAllowed":False,"evidenceReuseAllowed":False,
+             "currentPass":False,"nextAction":"Review individual criteria/assertions and compatible fixture; one grouped run only after proof."}
+            for key,rows in groups.items() if len({r["taskId"] for r in rows})>1]
+
+
 def lookup_references(repo, task_id, limit=8):
     """Pinned Git-only scenario evidence; no Roslyn dependency, no runtime admission."""
     if type(limit) is not int or not 1<=limit<=8:
         raise ValueError("limit must be 1..8")
     key(task_id)
     root=Pinned(repo)
-    _,refs=lookup_at(root,load_catalog(),task_id,limit)
+    catalog=load_catalog();canonical,refs=lookup_at(root,catalog,task_id,limit)
+    refs=enrich_refs(root,catalog,task_id,canonical,refs)
     if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
         raise ValueError("HEAD changed while reading scenario references; retry")
     return {"repoSha":root.sha,"scope":"registered Git pointers only; not full task context",

@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 # Keep existing public imports for affected/other consumers; one resolver implementation.
-from reference_catalog import Pinned, load_catalog, validate_catalog, select, key, SHA, MAX_BYTES, MCP, resolve_references, BACKEND_REVIEW_BLOCKED
+from reference_catalog import Pinned, load_catalog, validate_catalog, select, key, SHA, MAX_BYTES, MCP, resolve_references, BACKEND_REVIEW_BLOCKED, ASSERTION_REVIEW_BLOCKED, enrich_refs, exact_task_id
 
 
 def query_context(root, index, task_id, limit, *, verify_cache=False):
@@ -66,8 +66,14 @@ def _plan(repo,index,scenario_id,limit,catalog,*,verify_cache=False):
     base={"query":scenario_id,"executionAllowed":False,"currentPass":False,"runs":0}
     candidates=select(catalog,scenario_id)
     if len(candidates)!=1:
-        return dict(base,planStatus="UNKNOWN_SCENARIO" if not candidates else "AMBIGUOUS_SCENARIO",
+        result=dict(base,planStatus="UNKNOWN_SCENARIO" if not candidates else "AMBIGUOUS_SCENARIO",
                     candidateIds=[r["variantId"] for r in candidates][:8])
+        if not candidates and exact_task_id(scenario_id):
+            root=Pinned(repo);refs=enrich_refs(root,catalog,scenario_id,scenario_id,{"status":"UNKNOWN_SCENARIO"})
+            if root.git(root.root,"rev-parse","--verify","HEAD").strip()!=root.sha:
+                return dict(base,planStatus="BLOCKED_HEAD_CHANGED",reason="retry with a stable checkout")
+            result.update(repoSha=root.sha,**{k:refs[k] for k in ("gapCard","gapStatus","reusePlan") if k in refs})
+        return result
     ref=candidates[0]
     root=Pinned(repo)
     result=dict(base,repoSha=root.sha,variantId=ref["variantId"],feature=ref["feature"],
@@ -78,7 +84,8 @@ def _plan(repo,index,scenario_id,limit,catalog,*,verify_cache=False):
                   "exact manifest, deployment, epoch and one-attempt admission verified by existing runner",
                   "current build and independent native readback; unknown commit/timeout never replay"],
                 boundary="Read-only plan. A historical proof or checklist is never current PASS.")
-    references=resolve_references(root,ref)
+    references=enrich_refs(root,catalog,scenario_id,ref["contextId"],resolve_references(root,ref))
+    result.update({k:references[k] for k in ("gapCard","gapStatus","reusePlan") if k in references})
     if references.get("backendReviewRequired") is True:
         result.update(backendReviewRequired=True,executionStatus=BACKEND_REVIEW_BLOCKED)
         result["executionPrerequisites"].insert(0,"separately reviewed exact native backend and immutable fresh admission; a stock runner pointer is not authorization")
@@ -95,6 +102,8 @@ def _plan(repo,index,scenario_id,limit,catalog,*,verify_cache=False):
         # Show the known execution blocker even when no graph is available.
         # The context response still reports its own independent proof state.
         result["planStatus"]=BACKEND_REVIEW_BLOCKED
+    elif references.get("executionStatus")==ASSERTION_REVIEW_BLOCKED:
+        result.update(planStatus=ASSERTION_REVIEW_BLOCKED,executionStatus=ASSERTION_REVIEW_BLOCKED)
     elif result["context"]["resolution"]!="resolved":
         result["planStatus"]="BLOCKED_INDEX"
     elif references["status"]=="BLOCKED_HISTORICAL_REFERENCE":

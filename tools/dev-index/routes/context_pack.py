@@ -483,6 +483,7 @@ def _todo_snapshot(repo, task_ids, limit, *, scenarios=False):
                   notes=warnings,truncated=bool(card_shared["sourceDocsMissing"] or warnings),
                   presentation={"rawRecordsOmitted":omissions,"fullContextAvailable":True})
         if refs is not None:
+            refs=module.enrich_refs(root,catalog,requested,query,refs,card)
             card["scenarioReferences"]=refs
             if requested!=query:
                 card["requestedTaskId"]=requested
@@ -504,8 +505,10 @@ def todo_card(repo,task_id,limit=8,*,scenarios=False):
 def todo_cards(repo,task_ids,limit=8,*,scenarios=False):
     """One pinned Git read for several distinct IDs, with exact individual card payloads."""
     shared,cards=_todo_snapshot(repo,task_ids,limit,scenarios=scenarios)
-    return dict(shared,cards=[{k:v for k,v in card.items() if k not in shared} for card in cards],
+    result=dict(shared,cards=[{k:v for k,v in card.items() if k not in shared} for card in cards],
                 sharedFields=list(shared),count=len(cards),truncated=any(card["truncated"] for card in cards))
+    if scenarios:result["scenarioReuseGroups"]=installed_reference_catalog().reuse_groups(cards)
+    return result
 
 
 def scenario_semantic_entries(index, attachment, limit):
