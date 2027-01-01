@@ -14,6 +14,13 @@ internal static class TotalsOpeningChecks
 {
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_A1358_TOTALS_KEYED")=="1")
+        {
+            if(!A1358FocusWitness.Enabled)
+                throw new InvalidOperationException("A1358 keyed route requires strict private focus witness.");
+            CheckOpening("keyed-shape","sum",2601);
+            return;
+        }
         foreach (var mode in new[] { "sum", "pos", "percent", "systems" })
             CheckOpening("confirm", mode, 2601);
         foreach (var scenario in new[] { "protected", "failure", "replace", "foreign", "changed-tile" })
@@ -254,7 +261,7 @@ internal static class TotalsOpeningChecks
             grid.CurrentCell = cell;
             if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
             Require(!grid.BeginEdit(), "pending native read allowed cell editing");
-            var focus = scenario=="confirm" ? A1358FocusWitness.Capture(grid,held,cell.Column,"Totals") : null;
+            var focus = scenario is "confirm" or "keyed-shape" ? A1358FocusWitness.Capture(grid,held,cell.Column,"Totals") : null;
             var replacement = new ObservableCollection<EstimateView.TotalsRow>([new() { Key = "new" }]);
             if (scenario == "replace") { active = false; grid.ItemsSource = replacement; }
             if (scenario == "failure") read.SetException(new InvalidOperationException("Held SQL failure"));
@@ -289,7 +296,7 @@ internal static class TotalsOpeningChecks
                 ReferenceEquals(h.Get("_totalsPublishedRead"), financial) &&
                 (locked || source.Any(row => row.SellEditable)),
                 "confirmed writer or selection did not join the actual rows");
-            focus?.Retained("opening-tail-and-confirmation");
+            focus?.Retained(scenario=="keyed-shape"?"confirmation-small-panel":"opening-tail-and-confirmation");
             int passes = counted.Traversals - readsAtConfirmation;
             Require(scenario=="changed-tile" ? passes>=2 : passes==0,
                 $"confirmation traversals {passes}; changed figures must rebind, exact figures must not");
@@ -308,6 +315,8 @@ internal static class TotalsOpeningChecks
             Call("ClearTotalsOpening", version);
             Require(ReferenceEquals(grid.ItemsSource, source) && source[0].CostText == held.CostText,
                 "completed opening discarded its real grid");
+            if(scenario=="keyed-shape")
+                CheckActualKeyedTotals(h,view,financial,header,count,locked,mode);
             if (badgeAcceptance)
             {
                 // Match LoadCostTotalsAsync's normal finally handoff; do not
@@ -363,4 +372,84 @@ internal static class TotalsOpeningChecks
             Call("ClearTotalsOpening", version);
         }
     }
+
+    private static void CheckActualKeyedTotals(ScopedEnterHarness h, EstimateTotalsPanel view,
+        SqlServerCostTotals.OwnedTotals initial, ContractTotals header, int count, bool locked, string mode)
+    {
+        var grid=view.TotalsGrid;
+        var page=h.Page;
+        const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
+        var publish=typeof(EstimateView).GetMethod("PublishScopedTotals",priv)!;
+        var build=typeof(EstimateView).GetMethod("BuildTotalsRows",priv)!;
+        var names=new[]{"mat","smr","pnr","trans","consumables","other","reserve","total","vat","grand"};
+        long Key(object item)=>Array.IndexOf(names,((EstimateView.TotalsRow)item).Key);
+        void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("A1358 Totals keyed "+why);}
+        void Layout(){h.Window.UpdateLayout();grid.UpdateLayout();grid.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.Loaded);h.Window.UpdateLayout();}
+        CostTotalsData Shape(bool vatTop)=>SqlServerCostTotals.ProjectTotals(
+            new(50m*count,0,5m*count,0,0,0,header.Materials,header.Smr),header,0,vatTop,locked,!locked&&mode=="sum",
+            0,3,0,4,0,0,0);
+        SqlServerCostTotals.OwnedTotals Publish(CostTotalsData figure,Func<bool>? live=null)
+        {
+            var read=initial with{Totals=figure};
+            publish.Invoke(page,[read,h.Cursor,h.Get("_serverRevision"),null,live]);
+            Layout();return read;
+        }
+        ObservableCollection<EstimateView.TotalsRow> Rows()=> (ObservableCollection<EstimateView.TotalsRow>)grid.ItemsSource;
+        var column=grid.Columns.Single(c=>c.SortMemberPath=="sell");
+        A1358FocusWitness FocusKey(string key)
+        {
+            var row=Rows().Single(r=>r.Key==key);
+            return A1358FocusWitness.Capture(grid,row,column,"Totals")!;
+        }
+        void ExactCanonical(CostTotalsData figure)
+        {
+            var (cost,sell)=figure.ArticleSubtotals();
+            var expected=(IReadOnlyList<EstimateView.TotalsRow>)build.Invoke(page,[figure,cost,sell,null,null])!;
+            Need(Rows().Select(row=>(row.Key,row.CostDisplay,row.SellDisplay,row.Margin))
+                .SequenceEqual(expected.Select(row=>(row.Key,row.CostDisplay,row.SellDisplay,row.Margin))),"non-canonical rebound rows");
+            Need(h.Submitted.Length==0,"read-only selection test unexpectedly submitted write");
+        }
+        // Genuine same-owner 10->8 and 8->10 changed physical Key list.
+        var old=Rows(); var prior=old.Single(r=>r.Key=="pnr"); var witness=FocusKey("pnr");
+        var nextFigure=Shape(false); var read1=Publish(nextFigure);
+        Need(!ReferenceEquals(Rows(),old)&&Rows().Count==8&&
+            Rows().Count(r=>r.Key=="pnr")==1&&!ReferenceEquals(Rows().Single(r=>r.Key=="pnr"),prior)&&
+            ReferenceEquals(h.Get("_totalsPublishedRead"),read1),"actual 10->8 replacement missing");
+        witness.Rebuilt(Key,"actual-canonical-shape-10-to-8"); ExactCanonical(nextFigure);
+        old=Rows(); prior=old.Single(r=>r.Key=="pnr"); witness=FocusKey("pnr");
+        var backFigure=Shape(true); var read2=Publish(backFigure);
+        Need(!ReferenceEquals(Rows(),old)&&Rows().Count==10&&!ReferenceEquals(Rows().Single(r=>r.Key=="pnr"),prior)&&
+             ReferenceEquals(h.Get("_totalsPublishedRead"),read2),"actual 8->10 replacement missing");
+        witness.Rebuilt(Key,"actual-canonical-shape-8-to-10"); ExactCanonical(backFigure);
+        // Controlled malformed old visual cache: do not promote the duplicate old anchor.
+        var dup=new EstimateView.TotalsRow{Key="pnr",Kind="line",Name="deliberate ambiguous visual row"};
+        Rows().Add(dup); Layout();
+        var ambiguous=Rows().First(r=>r.Key=="pnr");
+        _=A1358FocusWitness.Capture(grid,ambiguous,column,"Totals-ambiguous-old");
+        Publish(Shape(false));
+        Need(Rows().Count(r=>r.Key=="pnr")==1 && !grid.SelectedCells.Any(c=>c.Item is EstimateView.TotalsRow {Key:"pnr"}) &&
+            grid.CurrentCell.Item is not EstimateView.TotalsRow {Key:"pnr"},"ambiguous old key promoted");
+        Console.WriteLine("A1358_TOTALS_AMBIGUOUS_OLD_PASS");
+        // Controlled reentrant mount: retire old publication and install independently derived current test owner's actual rows.
+        var oldSource=Rows(); var oldRead=h.Get("_totalsPublishedRead");
+        var freshFigure=Shape(false);
+        var (cc,ss)=freshFigure.ArticleSubtotals();
+        var fresh=new ObservableCollection<EstimateView.TotalsRow>(
+            (IReadOnlyList<EstimateView.TotalsRow>)build.Invoke(page,[freshFigure,cc,ss,null,null])!);
+        var chosen=fresh.Single(r=>r.Key=="reserve"); var active=true; var mounted=false;
+        var descriptor=System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty,typeof(DataGrid));
+        EventHandler switched=(_,_)=>{
+            if(mounted||ReferenceEquals(grid.ItemsSource,oldSource))return;
+            mounted=true; active=false; grid.ItemsSource=fresh;
+            grid.CurrentCell=new DataGridCellInfo(chosen,column);
+            if(!grid.SelectedCells.Contains(grid.CurrentCell))grid.SelectedCells.Add(grid.CurrentCell);
+        };
+        descriptor.AddValueChanged(grid,switched);
+        try{Publish(Shape(true),()=>active);}finally{descriptor.RemoveValueChanged(grid,switched);}
+        Need(mounted&&!active&&ReferenceEquals(grid.ItemsSource,fresh)&&ReferenceEquals(grid.CurrentCell.Item,chosen)&&
+            grid.SelectedCells.Any(c=>ReferenceEquals(c.Item,chosen)&&ReferenceEquals(c.Column,column))&&
+            ReferenceEquals(h.Get("_totalsPublishedRead"),oldRead)&&h.Submitted.Length==0,"retired mount overwrote new source/selection");
+        Console.WriteLine("A1358_TOTALS_REENTRANT_MOUNT_PASS exact_new_source=true current=true selection=true no_sql=true");
+    }
+
 }
