@@ -434,6 +434,22 @@ class ClaimsTests(unittest.TestCase):
             self.assertEqual(result.returncode,2); self.assertIn("HOLD",result.stdout+result.stderr)
         self.assertEqual(self.request("alice","list")["claims"],[])
 
+    def test_watch_is_explicit_host_serve_only_and_never_implicit_rollover(self):
+        cli=Path(c.__file__)
+        common=["--repo",str(self.repo),"--sha",self.sha]
+        all_watch=["--watch-source",str(self.repo),"--watch-targets",str(self.home),"--watch-cache-home",str(self.home)]
+        for action,extra,reason in (("list",all_watch,"WATCH_EXPLICIT_HOST_SERVE_ONLY"),
+                                    ("rollover",all_watch,"WATCH_EXPLICIT_HOST_SERVE_ONLY"),
+                                    ("serve",["--watch-seconds","60"],"WATCH_EXPLICIT_HOST_SERVE_ONLY"),
+                                    ("serve",all_watch+["--watch-seconds","1"],"WATCH_EXPLICIT_HOST_SERVE_ONLY"),
+                                    ("serve",all_watch+["--watch-source",str(self.repo)],"DUPLICATE_WATCH_OPTION")):
+            with self.subTest(action=action,reason=reason):
+                result=subprocess.run([sys.executable,"-B",str(cli),action,*common,*extra],
+                                      capture_output=True,text=True,timeout=20)
+                self.assertEqual(result.returncode,2)
+                self.assertEqual(json.loads(result.stdout)["reason"],reason)
+        self.assertEqual(self.request("alice","list")["claims"],[])
+
     def test_rollover_same_db_requires_verified_new_pin_and_zero_active_claims(self):
         newer=self.home/"newer"
         subprocess.run(["git","clone","-q","--no-hardlinks",str(self.repo),str(newer)],capture_output=True,check=True)

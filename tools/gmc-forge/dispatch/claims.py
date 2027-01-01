@@ -594,6 +594,10 @@ def main(argv=None):
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
     p.add_argument("--cache-home",help="existing deterministic Forge cache, preflight or rollover only")
+    p.add_argument("--watch-source",help="opt-in host-only trusted checkout for published main polling")
+    p.add_argument("--watch-targets",help="existing physical directory of detached exact-sha prepared host checkouts")
+    p.add_argument("--watch-cache-home",help="existing deterministic verified cache; watch never builds an index")
+    p.add_argument("--watch-seconds",type=int,default=60)
     p.add_argument("--bind",default="127.0.0.1"); p.add_argument("--port",type=int,default=8765)
     p.add_argument("--cert"); p.add_argument("--key"); p.add_argument("--enrollment-ca",help="explicit public CA enables TLS one-time enrollment on host")
     p.add_argument("--owner"); p.add_argument("--ttl",type=int,default=180); p.add_argument("--enroll-dir")
@@ -610,6 +614,11 @@ def main(argv=None):
     if args.action in ("status","check"): args.action="list"
     try:
         root=identity(args.repo,args.sha)
+        watch_flags=[v.split("=",1)[0] for v in raw if v.startswith("--watch-")]
+        refuse_unless(len(watch_flags)==len(set(watch_flags)),"DUPLICATE_WATCH_OPTION")
+        watch_requested=bool(watch_flags)
+        refuse_unless(not watch_requested or (args.action=="serve" and args.watch_source and args.watch_targets
+                      and args.watch_cache_home and 15<=args.watch_seconds<=300),"WATCH_EXPLICIT_HOST_SERVE_ONLY")
         refuse_unless(args.action=="dashboard" or not (args.output or args.once or args.open or args.refresh!=15),"DASHBOARD_OPTIONS_ONLY")
         refuse_unless(args.action in ("pair-code","pair-status") or not (args.owner or args.ttl!=180),"PAIR_CODE_OPTIONS_ONLY")
         refuse_unless(args.action!="pair-status" or (args.owner and args.ttl==180 and not (args.endpoint or args.auth_file or args.ca or args.cert or args.key or args.enrollment_ca or args.old_sha or args.claims_config or args.enroll_dir or args.leaf_sha256 or args.bind!="127.0.0.1" or args.port!=8765)),"PAIR_STATUS_HOST_ARGUMENTS_ONLY")
@@ -658,13 +667,24 @@ def main(argv=None):
                 print(code,flush=True)  # local interactive display only; never redirected logs/API
                 return 0
             else:
+                # Opt-in watcher uses the same durable DB and configured TLS/owner grants.
+                # Restart reconciles exact durable pin rather than replaying a transition.
+                watcher=None
+                if watch_requested:
+                    from host_watch import HostWatch
+                    watcher=HostWatch(args.watch_source,args.watch_targets,args.watch_cache_home,args.watch_seconds)
+                    registry=watcher.recover(registry)
                 # Validate existing registry before accepting any network request.
                 db=registry.connect()
                 try: registry._active(db)
                 finally: db.close()
                 with make_server(registry,args.bind,args.port,args.cert,args.key,args.enrollment_ca) as server:
-                    print(json.dumps({"status":"SERVING","repoSha":args.sha,"tls":args.cert is not None}),flush=True)
-                    server.serve_forever()
+                    print(json.dumps({"status":"SERVING","repoSha":registry.sha,"tls":args.cert is not None}),flush=True)
+                    if watcher is not None:
+                        watcher.start(server,lambda result:print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True))
+                    try: server.serve_forever()
+                    finally:
+                        if watcher is not None: watcher.stop()
                 return 0
         else:
             refuse_unless(args.endpoint and args.auth_file and not (args.db or args.index or args.grants or args.cert or args.key or args.old_sha),"CLIENT_ARGUMENTS_REQUIRED")
