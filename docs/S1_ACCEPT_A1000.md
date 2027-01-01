@@ -1203,10 +1203,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1317 · №04 · Плановая XLSX-книга номерного приложения · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Shared OnlyLegalPlanWorkbookOwner handles exact numbered MAIN Number/Annex+Agreement row version, SummaryLink no base, complete native system set/ordinary roots and NULL fact with native no incoming child DS/stage/acts/links/signed. Existing ReadSummaryPlanBasis + one graph/receipt/own inverse, raw formula unchanged and exact owner stamp, no additional SQL/sale/transport/fact admission. Numbered MAIN actual fact and unnumbered MAIN remain.
 
-<a id="s01-accept-a1318"></a>
-
-- [ ] **№A1318 · №11 · Поиск КП во время холодного показа таблицы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual TextChanged during mounted read-only prefix stops obsolete tail (including synchronous ItemsSource events), preserves exact source/current/selection until same native request/owner/cursor full projection; latest raw match off UI via existing EstimateSearchIndex/GridSearchRequestSlot and common final folds/GridViewportOffsets anchor. A→B→clear and foreign cursor/owner checked; no new query/timer/writer. Before mounted source previous full path, final VM fold remains UI; live separate.
-
 <a id="s01-accept-a1319"></a>
 
 - [ ] **№A1319 · №15 · Пакетная сверка 128 квитанций количества КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1314 one owner and per-operation payload read becomes one bounded ordered batch up to 128; shared existing VerifyRootTextBatch SQL/decoder ReadSingleRowProofBatch/DecodeSingleRowProofBatch. Exact version/outcome native session/hash, ordinal bounds/order, duplicate/missing, verified native byte length and per-command DecodeProof/nonce/epoch/ID/receipt bytes; all company payloads required or fallback, text route partial verified set/incoming links unchanged. Receipt-review subroute 129→2 SQL commands (prior 384), native rows/terms/owner/writer unchanged.

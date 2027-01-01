@@ -19,12 +19,18 @@ internal static class LinkedKpMoneyOpeningChecks
     // prewarm fixture's footer geometry, viewport anchor or dispatcher timing.
     internal static void Run()
     {
+        bool a1318 = Environment.GetEnvironmentVariable("GMC_A1318_KP_OPENING") == "1";
+        if (a1318 && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION"))))
+            throw new InvalidOperationException("A1318 requires private desktop and no SQL target.");
         A1358FocusWitness.VerifyAdmission();
         using var strictProfile=A1358FocusWitness.EnterPrivateProfile();
         var profile=Path.Combine(Path.GetTempPath(),"gmc-linked-kp-opening-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         EstimateUiSettings.CheckProfileDirectory=profile;
+        var previousTableProfile=TableColumnMenu.TestProfileDirectory;
+        if (a1318) TableColumnMenu.TestProfileDirectory=profile;
         var window=new Window
         {
             Width=1280, Height=800, ShowActivated=false, ShowInTaskbar=false,
@@ -39,12 +45,15 @@ internal static class LinkedKpMoneyOpeningChecks
             window.Show();
             window.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
-            Run(page);
+            if (a1318)
+                KpCheckedOpeningChecks.RunMounted(page);
+            else Run(page);
         }
         finally
         {
             window.Close();
             EstimateUiSettings.CheckProfileDirectory=previousProfile;
+            if (a1318) TableColumnMenu.TestProfileDirectory=previousTableProfile;
             Directory.Delete(profile,recursive:true);
         }
     }
