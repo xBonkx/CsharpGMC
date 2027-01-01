@@ -18,6 +18,10 @@ MAX_BYTES = 32768
 MAX_REGISTRY = 64 * 1024
 BACKEND_REVIEW_BLOCKED = "BLOCKED_BACKEND_REVIEW_REQUIRED"
 ASSERTION_REVIEW_BLOCKED = "BLOCKED_ASSERTION_MAPPING_REVIEW_REQUIRED"
+MANAGED_FIXTURE_BOUNDARY = ("Use only the sole coordinator-designated existing QA DB (Test_Home on the current managed stand), "
+                            "with exact native Jbase/CT, current owner, deployment, epoch and reviewed one-attempt managed admission. "
+                            "Legacy fresh-J0-only runners stay BLOCKED until reviewed adaptation. No duplicate DB; never create, restore, "
+                            "reset to J0, or replay a database to obtain acceptance. The legacy fixturePolicy label is not authorization.")
 TASK_ID = re.compile(r"(?:[A-Z]+(?:-[A-Z]+)*-?[0-9]+|[0-9]+)(?:\.[0-9]+)*\Z",re.I)
 ACCEPT_ID = re.compile(r"(?:[5-9]\d{2}|A[1-9]\d{3,})\Z",re.I)
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -296,6 +300,7 @@ def resolve_references(root, ref, *, compact=False, limit=8):
         entry_rows=all_entries
     result={"variantId":ref["variantId"],"feature":ref["feature"],"canonicalContextId":ref["contextId"],
             "repoSha":root.sha,"runnerFlag":ref["runner"]["flag"],"fixturePolicy":ref["fixturePolicy"],
+            "fixturePolicyBoundary":MANAGED_FIXTURE_BOUNDARY,
             "status":state,"currentPass":False,"executionAllowed":False,
             "taskReference":task,"entryReferences":entry_rows,"testReference":test,
             "runnerReference":runner,"historicalReference":history,
@@ -421,11 +426,11 @@ def scenario_gap(root, task, criterion, refs):
          "forgeTask":canonical_forge_task(root,"DEV-SCENARIO-03"),"registrationAction":"ATTACH_KEY_ONCE_TO_EXISTING_TASK; NO_AUTOMATIC_WRITE",
          "dispatch":"VERIFY_LIVE_CLAIMS_AND_ACQUIRE_EXACT_SCOPE; DO_NOT_REPLACE_PEER_CLAIM",
          "missing":(["exact scenario catalog mapping; runner/data/admission not yet established"] if kind=="SCENARIO_MAPPING_MISSING" else
-                    ["reviewed exact current native backend and immutable one-attempt admission"] if kind=="BACKEND_REVIEW_REQUIRED" else
+                    ["reviewed exact current native backend and immutable managed Jbase/CT one-attempt admission"] if kind=="BACKEND_REVIEW_REQUIRED" else
                     ["exact current criterion-to-native-assertion binding"]),
          "suggestedScope":{"writePaths":["tools/gmc-forge/scenarios/scenario_refs.json"],"readPaths":[criterion["file"]]},
-         "fixtureRequirement":"Prefer the designated existing QA DB only with exact owner, deployment, epoch, native J0 and one-attempt admission; if unavailable HOLD. No duplicate DB, consumed reset, or unverified replay.",
-         "requeueWhen":["same exact open criterion and reviewed scenario mapping", "verified current product route/build and exact native backend/data/admission", "coordinator acquired exact nonoverlapping scope; collect real per-ID WPF/SQL evidence"],
+         "fixtureRequirement":MANAGED_FIXTURE_BOUNDARY,
+         "requeueWhen":["same exact open criterion and reviewed scenario mapping", "verified current product route/build and exact native backend/data/managed Jbase/CT admission", "coordinator acquired exact nonoverlapping scope; collect real per-ID WPF/SQL evidence"],
          "currentPass":False,"executionAllowed":False,"autoClose":False,"runs":0}
     if gap["forgeTask"]["registration"]!="EXISTING_CANONICAL_TODO":
         gap["registrationAction"]="REVIEW_CANONICAL_TODO; NO_AUTOMATIC_WRITE"
@@ -465,7 +470,7 @@ def reuse_plan(root,catalog,ref,refs,criterion,task):
             "candidateVariants":variants,"candidateCount":len(candidates),"truncated":len(candidates)>8,
             "duplicateDefinitionCount":sum(n-1 for n in definitions.values() if n>1),"currentTask":criterion or {"taskId":task,"status":"NO_EXACT_CURRENT_OPEN_CRITERION"},
             "assertionMappingStatus":status,"groupedRunAllowed":False,"evidenceReuseAllowed":False,"currentPass":False,
-            "requiredForEvidenceReuse":["exact current product SHA, route and source witness", "each exact criterion digest and separately asserted native result", "same verified runner/build, fixture owner/deployment/epoch and run/target proof", "independent WPF/SQL terminal evidence and full per-ID coverage; missing or changed evidence needs run"],
+            "requiredForEvidenceReuse":["exact current product SHA, route and source witness", "each exact criterion digest and separately asserted native result", "same verified runner/build, managed target native Jbase/CT, current owner/deployment/epoch and run/target proof", "independent WPF/SQL terminal evidence and full per-ID coverage; missing or changed evidence needs run"],
             "nextAction":"Reuse one script where route keys match; review each assertion and fixture before grouping. Same runner name is not acceptance coverage."}
     if assertion is not None:result["declaredAssertionReference"]=assertion
     return result

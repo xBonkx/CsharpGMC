@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 # Keep existing public imports for affected/other consumers; one resolver implementation.
-from reference_catalog import Pinned, load_catalog, validate_catalog, select, key, SHA, MAX_BYTES, MCP, resolve_references, BACKEND_REVIEW_BLOCKED, ASSERTION_REVIEW_BLOCKED, enrich_refs, exact_task_id
+from reference_catalog import Pinned, load_catalog, validate_catalog, select, key, SHA, MAX_BYTES, MCP, resolve_references, BACKEND_REVIEW_BLOCKED, ASSERTION_REVIEW_BLOCKED, MANAGED_FIXTURE_BOUNDARY, enrich_refs, exact_task_id
 
 
 def query_context(root, index, task_id, limit, *, verify_cache=False):
@@ -78,17 +78,18 @@ def _plan(repo,index,scenario_id,limit,catalog,*,verify_cache=False):
     root=Pinned(repo)
     result=dict(base,repoSha=root.sha,variantId=ref["variantId"],feature=ref["feature"],
                 canonicalContextId=ref["contextId"],fixturePolicy=ref["fixturePolicy"],
+                fixturePolicyBoundary=MANAGED_FIXTURE_BOUNDARY,
                 runnerFlag=ref["runner"]["flag"],
                 executionStatus="BLOCKED_FRESH_MANIFEST_REQUIRED",
-                executionPrerequisites=["explicit authorization for a fresh isolated fixture",
-                  "exact manifest, deployment, epoch and one-attempt admission verified by existing runner",
+                executionPrerequisites=["explicit authorization for a reviewed managed admission on the designated existing QA DB only",
+                  "exact native Jbase/CT, current owner/deployment/epoch and immutable manifest; a fresh manifest is not a new DB or J0 reset",
                   "current build and independent native readback; unknown commit/timeout never replay"],
                 boundary="Read-only plan. A historical proof or checklist is never current PASS.")
     references=enrich_refs(root,catalog,scenario_id,ref["contextId"],resolve_references(root,ref))
     result.update({k:references[k] for k in ("gapCard","gapStatus","reusePlan") if k in references})
     if references.get("backendReviewRequired") is True:
         result.update(backendReviewRequired=True,executionStatus=BACKEND_REVIEW_BLOCKED)
-        result["executionPrerequisites"].insert(0,"separately reviewed exact native backend and immutable fresh admission; a stock runner pointer is not authorization")
+        result["executionPrerequisites"].insert(0,"separately reviewed exact native backend and immutable managed Jbase/CT admission; a stock runner pointer is not authorization")
     for field in ("taskReference","entryReferences","testReference","runnerReference",
                   "historicalReference","changedSourcePaths"):
         result[field]=references[field]
