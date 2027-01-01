@@ -30,6 +30,7 @@ public sealed class ProcurementMovementDialog : Window
     private readonly DataGrid _grid;
     private readonly DatePicker _date;
     private DateTime? _acceptedMovementDate;
+    private (string Document, string Note, bool DirectToSite)? _acceptedMovementDetails;
     private readonly TextBox _document;
     private readonly TextBox _note;
     private readonly CheckBox _direct;
@@ -42,9 +43,9 @@ public sealed class ProcurementMovementDialog : Window
     // view. After confirmation, return the accepted date, not the live picker.
     public DateTime? MovementDate => _acceptedMovementDate ??
         (KsCreateActDialog.TryParseVisibleDate(_date, out var date) ? date.Date : null);
-    public string Document => _document.Text.Trim();
-    public string Note => _note.Text.Trim();
-    public bool DirectToSite => _direct.IsChecked == true;
+    public string Document => _acceptedMovementDetails?.Document ?? _document.Text.Trim();
+    public string Note => _acceptedMovementDetails?.Note ?? _note.Text.Trim();
+    public bool DirectToSite => _acceptedMovementDetails?.DirectToSite ?? (_direct.IsChecked == true);
 
     public ProcurementMovementDialog(string kind,
         IReadOnlyList<ProcurementPreviewRow> rows,
@@ -288,7 +289,16 @@ public sealed class ProcurementMovementDialog : Window
             MessageBox.Show(this,"Количество возврата не может превышать выданное.", "Проверка",MessageBoxButton.OK,MessageBoxImage.Warning);
             return;
         }
+        // DialogResult starts Closing; the writer must receive the values just accepted.
         _acceptedMovementDate = date.Date;
+        _acceptedMovementDetails = (_document.Text.Trim(), _note.Text.Trim(), _direct.IsChecked == true);
         DialogResult = true;
+        // A canceled Closing event leaves the dialog open for another attempt.
+        if (DialogResult != true)
+        {
+            _acceptedMovementDate = null;
+            _acceptedMovementDetails = null;
+            Items = Array.Empty<SqlServerProcurement.MovementInput>();
+        }
     }
 }
