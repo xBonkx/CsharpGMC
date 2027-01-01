@@ -170,5 +170,46 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(result.stdout.decode().strip(),hashlib.sha256(harmless.read_bytes()).hexdigest())
 
 
+def managed_fixture():
+    from test_managed_target_policy import shared_fixture
+    m,_=shared_fixture()
+    roles={}
+    for role,task,entry in zip(r.OPENING.roles,r.OPENING.tasks,m["sharedCohort"]["participants"]):
+        baseline=shared_fixture()[0]["baseline"]
+        baseline["owner"].update(kind="kp",documentIds=entry["documentIds"])
+        roles[role]=dict(taskId=task,runId=entry["claimId"],baseline=baseline,
+            casePayload=dict(m["casePayload"],basename=f"owner-{role}.json",sha256=role*64))
+    return dict(case=r.OPENING.case,target=m["target"],roles=roles,
+        **{k:m["build"][k] for k in ("productSha","toolingSha","executableSha256","assemblySha256")})
+
+
+class ManagedRecipeTest(unittest.TestCase):
+    def test_existing_owner_and_nonzero_checkpoint(self):
+        meta=r.managed_pair(managed_fixture())
+        for role in r.OPENING.roles:
+            env=dict(r.managed_environment(Path.cwd()/"manifest.json",role,meta))
+            self.assertEqual(len(env),3)
+            self.assertEqual(env[r.OPENING.selector],"1")
+            self.assertTrue(all(k.startswith("GMC_INPUT_MANAGED_") for k in env))
+            payload=r.owner_payload(meta,role)
+            self.assertEqual(payload["checkpoint"]["journalCount"],295)
+            self.assertEqual(payload["forgeClaimId"],meta["roles"][role]["runId"])
+            self.assertNotIn("childPid",payload)
+
+    def test_reject_foreign_owner_duplicate_claim_drift_and_write(self):
+        for path,value in [(("target","databaseId"),194),(("roles","a","taskId"),"980"),
+                (("roles","b","runId"),"2"*32),(("roles","a","baseline","ctVersion"),296),
+                (("roles","b","baseline","owner","synthetic"),True),
+                (("roles","b","casePayload","basename"),"../owner-b.json"),
+                (("roles","b","casePayload","schema"),"gmc-forge.managed-group-owner.v1")]:
+            meta=managed_fixture()
+            obj=meta
+            for key in path[:-1]:
+                obj=obj[key]
+            obj[path[-1]]=value
+            with self.subTest(path=path),self.assertRaises(r.managed.Refused):
+                r.managed_pair(meta)
+
+
 if __name__=="__main__":
     unittest.main()

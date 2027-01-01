@@ -309,5 +309,76 @@ class MachineTest(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
 
+class ManagedAdapter(Adapter):
+    def managed_checkpoint(self,a):
+        self.events.append("native-baseline")
+        return H("5")
+
+    def start_role(self,a,spec,marker_sha):
+        assert spec.mode=="--runtime-input-burst-check"
+        assert len(spec.fixed_environment)==3
+        self.events.append("start-"+spec.role)
+        return r.OwnHandle(spec.role,"own-"+spec.role)
+
+    def observe_pair(self,a,handles,marker_sha,deadline):
+        assert [h.role for h in handles]==["a","b"]
+        self.events.append("live-pair")
+        self.role_results={}
+        self.native_hashes={}
+        if self.unknown:
+            raise r.Refused("FOREIGN_CHILD")
+
+    def wait_role(self,handle,seconds):
+        self.events.append("exit-"+handle.role)
+        self.role_results[handle.role]={"synthetic":True}
+        return dict(role=handle.role,completed=True,exitCode=0,runId={"a":"2","b":"3"}[handle.role]*32)
+
+    def managed_postflight(self,a,marker_sha):
+        self.events.append("closed")
+        return H("4")
+
+
+class ManagedRunTest(unittest.TestCase):
+    def setUp(self):
+        from test_role_recipe import managed_fixture
+        case=MachineTest()
+        case.setUp()
+        self.addCleanup(case.tearDown)
+        meta=managed_fixture()
+        target=meta["target"]
+        a=case.admission
+        a.manifest.write_text(json.dumps(meta))
+        case.pin.update(case=r.OPENING.case,fixedMode=r.OPENING.mode,variantSelector=r.OPENING.selector,
+            repoSha=meta["productSha"],manifestSha256=r.rr.digest(a.manifest),roleTargets=r.OPENING.targets(),
+            expectedJournal=295,expectedPositionAudit=0,reviewedEvidenceSha256={"approvedTarget":H("b")})
+        case.admission=replace(a,case=r.OPENING.case,identity=tuple(target[k] for k in ("databaseGuid","deployment","epoch")),
+            repo_sha=meta["productSha"],native_j0_sha=None,approved_target_sha=H("b"),
+            recipe_pin_sha=r.recipe_pin(case.pin),manifest_sha=case.pin["manifestSha256"])
+        case.adapter=ManagedAdapter()
+        self.case=case
+
+    def test_consumed_once_parallel_pair_nonzero_baseline(self):
+        out=self.case.execute()
+        self.assertEqual(out["status"],"SYNTHETIC_TERMINAL_MATCH",out)
+        self.assertFalse(out["accepted"])
+        self.assertEqual(self.case.adapter.events[-6:],["start-a","start-b","live-pair","exit-a","exit-b","closed"])
+        marker=json.loads(self.case.marker.read_bytes())
+        self.assertNotIn("nativeJ0Sha256",marker)
+        self.assertEqual(marker["liveCheckpointSha256"],H("5"))
+        evidence=json.loads((self.case.admission.run_dir/"terminal-evidence-summary.json").read_bytes())
+        self.assertEqual((evidence["journalCount"],evidence["ctVersion"],evidence["writes"]),(295,295,0))
+        self.assertFalse(evidence["taskAcceptanceVerified"])
+        self.assertFalse(self.case.execute()["attemptConsumedByThisRun"])
+        self.assertEqual(self.case.adapter.events.count("live-pair"),1)
+
+    def test_pair_refusal_stops_only_own_handles_no_retry(self):
+        self.case.adapter.unknown=True
+        out=self.case.execute()
+        self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
+        self.assertEqual(self.case.adapter.stopped,["own-a","own-b"])
+        self.assertFalse(out["retryAllowed"])
+        self.assertNotIn("closed",self.case.adapter.events)
+
+
 if __name__=="__main__":
     unittest.main()

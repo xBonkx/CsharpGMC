@@ -1,23 +1,29 @@
 """Fixed reviewed Windows backend; disabled until separately pinned live admission.
 
-Reviewed role wrapper and both native proof drivers are immutable fixture-local
-scripts. Each must wait for its exact adapter-created gate BEFORE any child, SQL
-or WPF action. The backend assigns WinPS to an owned Windows Job first. Users
+Fixed managed scripts and pinned historical drivers wait for a gate before SQL
+or WPF action. The backend assigns the host to an owned Windows Job first. Users
 cannot provide argv/connection strings/SQL/driver paths to the public runner.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 from pathlib import Path
 import re
 import tempfile
 import uuid
+import base64
+import hashlib
+import os
+import ctypes
+from ctypes import wintypes
+import sys
+import time
 
 import role_recipe as rr
 import run_reviewed as machine
-from case_policy import case_policy, FIVE, THREE
+from case_policy import OPENING, case_policy, FIVE, THREE
 from owned_winps import OwnedChild, OwnedProcessError
 
 
@@ -51,6 +57,122 @@ class BackendPins:
             "nativeJ0":asdict(self.native_j0),"nativeTerminal":asdict(self.native_terminal)})
 
 
+# Fixed data-only parameters. No script path, SQL or selector from the fixture.
+GATE_PS=r"""
+$ErrorActionPreference='Stop'
+function CheckFile($path,$hash) {
+    if ($script:portableReady) {
+        if ((Get-ForgePortableRoleSha256 $path) -cne $hash) {throw 'pin'}
+        return
+    }
+    $stream=[IO.File]::OpenRead($path)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {if ([BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') -ine $hash) {throw 'pin'}}
+    finally {$sha.Dispose();$stream.Dispose()}
+}
+try {
+    $limit=[DateTime]::UtcNow.AddSeconds(10)
+    while (![IO.File]::Exists($p.gate) -and [DateTime]::UtcNow -lt $limit) {Start-Sleep -Milliseconds 20}
+    CheckFile $p.gate $p.gateHash
+    CheckFile $p.manifest $p.manifestHash
+    if ($p.attemptHash) {CheckFile $p.marker $p.attemptHash}
+"""
+ROLE_PS=GATE_PS+r"""
+    CheckFile $p.portable $p.portableHash
+    . $p.portable
+    $script:portableReady=$true
+    CheckFile $p.exe $p.exeHash
+    CheckFile $p.dll $p.dllHash
+    CheckFile $p.core $p.coreHash
+    CheckFile $p.launcher $p.launcherHash
+    CheckFile $p.clear $p.clearHash
+    CheckFile $p.owner $p.ownerHash
+    . $p.clear
+    if (@(Get-ChildItem Env: | Where-Object Name -like 'GMC_*').Count) {throw 'env'}
+    $env:ComSpec=$p.cmd
+    if ($p.preflight) {[Console]::WriteLine($p.harmless);exit 0}
+    if ([IO.File]::Exists($p.log)) {throw 'log'}
+    $profileStream=[IO.File]::Open($p.profile,'Open','Read','Read')
+    try {
+        CheckFile $p.profile $p.profileHash
+        $target=[IO.File]::ReadAllText($p.profile)|ConvertFrom-Json
+    } finally {$profileStream.Dispose()}
+    $child=@{GMC_SMETA_SQL_CONNECTION=$target.ConnectionString
+        GMC_INPUT_MANAGED_COST_OPENING_READONLY='1'
+        GMC_INPUT_MANAGED_READONLY_OWNER_MANIFEST=$p.owner
+        GMC_INPUT_MANAGED_READONLY_OWNER_SHA256=$p.ownerHash}
+    & $p.launcher -Mode '--runtime-input-burst-check' -Log $p.relative -ExecutablePath $p.exe -ChildEnvironment $child -TimeoutSeconds 630 | Out-Null
+    exit $LASTEXITCODE
+} catch {exit 1}
+"""
+NATIVE_PS=GATE_PS+r"""
+    CheckFile $p.warm $p.warmHash
+    CheckFile $p.observer $p.observerHash
+    . $p.warm
+    . $p.observer
+    $handles=[Collections.Generic.List[IO.FileStream]]::new()
+    $ms=[IO.File]::Open($p.runtime,'Open','Read','Read'); $handles.Add($ms)
+    if ((Read-ManagedHash $ms) -ine $p.runtimeHash) {throw 'runtime'}
+    $m=Read-ManagedManifest (Read-ManagedJson $ms 2097152)
+    Assert-ManagedSourceParity $p.repo $m
+    $dir=Assert-ManagedLocalPath (Join-Path $p.repo $script:ManagedBuildRelative)
+    Assert-ManagedArtifactFiles $dir $m $handles
+    $ps=[IO.File]::Open((Assert-ManagedLocalPath $p.profile),'Open','Read','Read'); $handles.Add($ps)
+    if ((Read-ManagedHash $ps) -ine $p.profileHash -or $m.ProfileSha256 -ine $p.profileHash) {throw 'profile'}
+    $profile=Read-ManagedProfile (Read-ManagedJson $ps 65536)
+    if ($profile.Deployment -cne $p.deployment -or [Guid]$profile.Epoch -ne [Guid]$p.epoch) {throw 'target'}
+    $context=Open-ManagedDriverContext $dir $m
+    $options=@{Profile=$profile;Core=$context.Core;ExpectedPid=0;PeerPid=0;ManagedCheckPhase=$p.phase;
+        BaselineCT=$p.ct;BaselineJournal=$p.journal;BaselinePrefixSha256=$p.prefix}
+    if ($p.phase -in 'mounted','observed') {
+        $options.ExpectedPid=$p.first.childPid;$options.PeerPid=$p.second.childPid
+        $options.ExpectedStartUtcTicks=$p.first.childStartUtcTicks;$options.PeerStartUtcTicks=$p.second.childStartUtcTicks
+        $options.CheckExe=$p.exe;$options.CheckExeSha256=$p.exeHash
+    }
+    if ($p.phase -eq 'checkpoint') {
+        foreach ($k in 'BaselineCT','BaselineJournal','BaselinePrefixSha256') {$options.Remove($k)}
+    }
+    $options.Owner=([IO.File]::ReadAllText($p.manifest)|ConvertFrom-Json).roles.a.baseline.owner
+    $result=Read-ManagedJournalWindow @options
+    $raw=[Text.UTF8Encoding]::new($false).GetBytes(($result|ConvertTo-Json -Compress -Depth 30))
+    $out=[IO.File]::Open($p.output,'CreateNew','Write','None')
+    try {$out.Write($raw);$out.Flush($true)} finally {$out.Dispose()}
+    [Console]::WriteLine([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant())
+} catch {exit 1}
+"""
+
+
+@dataclass(frozen=True)
+class ManagedPins:
+    admission: machine.Admission
+    winps_sha: str
+    cmd_sha: str
+    pwsh: Path
+    pwsh_sha: str
+    warm_sha: str
+    observer_sha: str
+    runtime_sha: str
+
+    def digest(self):
+        return machine.canonical_digest(dict(protocol=PROTOCOL,winps=self.winps_sha,cmd=self.cmd_sha,
+            pwsh=str(self.pwsh),pwshSha256=self.pwsh_sha,warm=self.warm_sha,observer=self.observer_sha,
+            runtime=self.runtime_sha,wrapper=script_hash(ROLE_PS),native=script_hash(NATIVE_PS)))
+
+
+def script_hash(script):
+    return hashlib.sha256(script.encode("ascii")).hexdigest()
+
+
+def managed_command(shell,script,params):
+    machine.need(script in (ROLE_PS,NATIVE_PS),"FIXED_MANAGED_SCRIPT_REQUIRED")
+    data=base64.b64encode(json.dumps(params,ensure_ascii=True).encode()).decode("ascii")
+    source="$p=([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+data+"'))|ConvertFrom-Json)\n"+script
+    argv=[str(shell),"-NoProfile","-NonInteractive"]
+    if script==ROLE_PS:
+        argv+=["-ExecutionPolicy","RemoteSigned"]
+    return argv+["-EncodedCommand",base64.b64encode(source.encode("utf-16le")).decode()]
+
+
 def check_name(value,suffix):
     machine.need(isinstance(value,str) and BASENAME.fullmatch(value) is not None and
                  value.endswith(suffix) and value not in (".",".."),"UNSAFE_REVIEWED_DRIVER_NAME")
@@ -64,23 +186,168 @@ def check_driver(pin):
                  machine.sha(pin.oracle_sha),"INVALID_REVIEWED_PROOF_DRIVER")
 
 
+def forge_client():
+    mcp=rr.LAB.parents[1]/"dev-index"/"mcp"
+    sys.path.insert(0,str(mcp))
+    try:
+        import claims_client
+        machine.need(Path(claims_client.__file__).resolve()==mcp/"claims_client.py","INSTALLED_FORGE_REQUIRED")
+        return claims_client
+    finally:
+        sys.path.pop(0)
+
+
+def verified_pair(meta,snapshot):
+    """Match the exact LAN claims, not a subset of a truncated claims_status."""
+    p=rr.managed
+    rows=snapshot.get("claims")
+    machine.need(snapshot.get("status")=="VERIFIED_INTERNAL_SNAPSHOT" and
+        snapshot.get("claimsComplete") is True and snapshot.get("snapshotVerified") is True and
+        snapshot.get("repoSha")==meta["toolingSha"] and snapshot.get("configuredOwner")=="pc1" and
+        type(rows) is list and p.same(snapshot.get("snapshotClaimCount"),len(rows)) and
+        machine.sha(snapshot.get("snapshotDigest")),"COMPLETE_VERIFIED_SNAPSHOT_REQUIRED")
+    expected={r["runId"]:r for r in meta["roles"].values()}
+    seen=set()
+    for claim in rows:
+        reads,writes=claim["readMechanisms"],claim["writeMechanisms"]
+        relevant=any(k==p.MECHANISM or k.startswith("qa-testhome-193-") for k in reads+writes)
+        cid=claim["claimId"]
+        if not relevant and cid not in expected:
+            continue
+        machine.need(cid in expected and cid not in seen,"FOREIGN_TARGET_LEASE")
+        row=expected[cid]
+        doc=row["baseline"]["owner"]["documentIds"][0]
+        machine.need(claim["scopeConfirmed"] is True and claim["repoSha"]==meta["toolingSha"] and
+            claim["owner"]=="pc1" and claim["id"]==row["taskId"] and claim["domain"]=="acceptance" and
+            writes==[] and sorted(reads)==sorted([p.MECHANISM,f"qa-testhome-193-doc{doc}"]),
+            "EXACT_READ_ONLY_LEASE_REQUIRED")
+        seen.add(cid)
+    machine.need(seen==set(expected),"BOTH_READ_ONLY_LEASES_REQUIRED")
+    return snapshot["snapshotDigest"]
+
+
+def check_owner(meta,window,phase):
+    owner=window["OwnerObservation"]
+    baseline=meta["roles"]["a"]["baseline"]
+    machine.need(window["Phase"]==phase and owner["Complete"] is True and
+        owner["ExecutionAllowed"] is False and owner["CurrentPass"] is False and
+        rr.managed.same(owner["BusinessTableCount"],40) and
+        all(owner[k[0].upper()+k[1:]]==baseline[k] for k in ("ownerNamespaceProofSha256",
+            "ownerFingerprintSha256","targetRowsSha256","collateralSha256")),"MANAGED_OWNER_OR_COLLATERAL_CHANGED")
+
+
+def check_window(meta,window,participants=None):
+    """Consume Read-ManagedJournalWindow output. J and CT are independent."""
+    p=rr.managed
+    b=meta["roles"]["a"]["baseline"]
+    machine.need(window["Status"]=="NATIVE_JOURNAL_OBSERVED" and window["Operations"]==[] and
+        all(p.same(window[k],b[field]) for k,field in (
+            ("Journal","journalCount"),("CT","ctVersion"),("TrackingBegin","trackingBegin"),
+            ("JournalObject","journalTableObjectId"),("PriorJournalPrefixSha256","priorJournalPrefixSha256"),
+            ("PrefixCount","journalCount"),("BaseCT","ctVersion"))),"MANAGED_NATIVE_CHECKPOINT_CHANGED")
+    if participants is not None:
+        roster=window["ReadOnlyRoster"]
+        keys=("processId","processStartUtcTicks","principalSha256","nativeSessions")
+        wanted=sorted(({k:r[k] for k in keys} for r in participants),key=lambda r:r["processId"])
+        machine.need(roster["Status"]=="NATIVE_READONLY_SESSION_ROSTER_OBSERVED" and
+            all(p.same(roster[k],window[k]) for k in ("Journal","CT","TrackingBegin","JournalObject")) and
+            p.same(roster["Participants"],wanted),"NATIVE_ROSTER_CHANGED")
+
+
+def opening_report(text):
+    lines=text.replace("\r\n","\n").replace("\r","\n").split("\n")
+    begin,end="MANAGED_READONLY_REPORT_BEGIN","MANAGED_READONLY_REPORT_END"
+    machine.need(lines.count(begin)==lines.count(end)==1,"EXACT_REPORT_BLOCK_REQUIRED")
+    body=lines[lines.index(begin)+1:lines.index(end)]
+    for prefix in ("MATERIALS_CASCADE_WITNESS ","COST_OPENING_READONLY mode=materials "):
+        matches=[line for line in body if line.startswith(prefix)]
+        machine.need(len(matches)==1,"EXACT_MATERIALS_OBSERVER_REQUIRED")
+    machine.need(all(token in matches[0].split() for token in ("same_packet=True","provider_failed=0",
+        "provider_unfinished=0","provider_complete=True","exact_tiles=True","clean=True")),"UNCLEAN_MATERIALS_OBSERVER")
+    return hashlib.sha256(("\n".join(body)+"\n").encode()).hexdigest()
+
+
+def isolated_window(hwnd,expected_pid):
+    user=ctypes.WinDLL("user32",use_last_error=True)
+    user.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
+    user.GetThreadDesktop.argtypes=[wintypes.DWORD]
+    user.GetThreadDesktop.restype=wintypes.HANDLE
+    user.GetUserObjectInformationW.argtypes=[wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    user.GetClassNameW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
+    user.IsWindowVisible.argtypes=[wintypes.HWND]
+    pid=wintypes.DWORD()
+    thread=user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+    machine.need(thread and pid.value==expected_pid,"FOREIGN_WINDOW_HANDLE")
+    desk=user.GetThreadDesktop(thread)
+    size=wintypes.DWORD()
+    name=ctypes.create_unicode_buffer(256)
+    cls=ctypes.create_unicode_buffer(512)
+    machine.need(desk and user.GetUserObjectInformationW(desk,2,name,ctypes.sizeof(name),ctypes.byref(size)) and
+        re.fullmatch(r"GmcIsolatedQa_[0-9a-f]{32}",name.value) and user.IsWindowVisible(hwnd) and
+        user.GetClassNameW(hwnd,cls,len(cls)) and cls.value.startswith("HwndWrapper["),
+        "ISOLATED_WPF_DESKTOP_REQUIRED")
+    return name.value
+
+
+def host_start_ticks(process):
+    k=ctypes.WinDLL("kernel32",use_last_error=True)
+    machine.need(process.poll() is None,"ROLE_HOST_EXITED")
+    k.GetProcessTimes.argtypes=[wintypes.HANDLE]+[ctypes.POINTER(wintypes.FILETIME)]*4
+    times=[wintypes.FILETIME() for _ in range(4)]
+    machine.need(k.GetProcessTimes(int(process._handle),*(ctypes.byref(t) for t in times)),"HOST_PID_UNAVAILABLE")
+    return (times[0].dwHighDateTime<<32)+times[0].dwLowDateTime+504911232000000000
+
+
+def verify_job_process(job,row,exe):
+    """Keep one OS process handle across membership, image and creation-time checks."""
+    k=job.k
+    k.IsProcessInJob.argtypes=[wintypes.HANDLE,wintypes.HANDLE,ctypes.POINTER(wintypes.BOOL)]
+    k.QueryFullProcessImageNameW.argtypes=[wintypes.HANDLE,wintypes.DWORD,wintypes.LPWSTR,ctypes.POINTER(wintypes.DWORD)]
+    k.GetProcessTimes.argtypes=[wintypes.HANDLE]+[ctypes.POINTER(wintypes.FILETIME)]*4
+    k.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+    pid=row["processId"]
+    machine.need(type(pid) is int and 0<pid<2**32,"INVALID_WPF_PID")
+    proc=k.OpenProcess(0x101000,False,pid) # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+    machine.need(proc,"WPF_PROCESS_NOT_AVAILABLE")
+    try:
+        member=wintypes.BOOL()
+        path=ctypes.create_unicode_buffer(32768)
+        size=wintypes.DWORD(len(path))
+        times=[wintypes.FILETIME() for _ in range(4)]
+        machine.need(job.handle and k.IsProcessInJob(proc,job.handle,ctypes.byref(member)) and member.value and
+            k.QueryFullProcessImageNameW(proc,0,path,ctypes.byref(size)) and Path(path.value)==exe and
+            k.GetProcessTimes(proc,*(ctypes.byref(t) for t in times)) and
+            ((times[0].dwHighDateTime<<32)+times[0].dwLowDateTime+504911232000000000)==row["processStartUtcTicks"] and
+            rr.digest(exe)==row["executableSha256"] and k.WaitForSingleObject(proc,0)==258,
+            "WPF_PID_START_IMAGE_OR_JOB_MISMATCH")
+    finally:
+        k.CloseHandle(proc)
+
+
 class ReviewedBackend:
     """Installed factory only. Synthetic child injection restricted to temp fixtures."""
-    def __init__(self,pins,*,child_factory=None):
+    def __init__(self,pins,*,child_factory=None,claims_store=None):
+        self.claims_store=claims_store
         self.pins=pins
         self.a=pins.admission
         self.policy=case_policy(self.a.case)
         self.simulated=self.a.simulated
-        check_name(pins.wrapper,".ps1")
-        check_driver(pins.native_j0)
-        check_driver(pins.native_terminal)
-        machine.need(pins.native_j0.oracle_sha==self.a.native_oracle_sha and
-                     pins.native_terminal.oracle_sha==self.a.terminal_oracle_sha and
-                     all(machine.sha(x) for x in (pins.winps_sha,pins.cmd_sha,self.a.exact_wrapper_sha)),
-                     "REVIEWED_BACKEND_HASH_MISMATCH")
-        machine.need(len({pins.wrapper.casefold(),pins.native_j0.driver.casefold(),pins.native_terminal.driver.casefold(),
-                          pins.native_j0.oracle.casefold(),pins.native_terminal.oracle.casefold()})==5,
-                     "REVIEWED_DRIVER_PATHS_NOT_DISTINCT")
+        if self.policy==OPENING:
+            machine.need(isinstance(pins,ManagedPins) and self.a.exact_wrapper_sha==script_hash(ROLE_PS)
+                and self.a.native_oracle_sha==self.a.terminal_oracle_sha==script_hash(NATIVE_PS)
+                and pins.pwsh.name.lower()=="pwsh.exe" and pins.pwsh.is_absolute(),"MANAGED_DRIVER_PINS_REQUIRED")
+        else:
+            check_name(pins.wrapper,".ps1")
+            check_driver(pins.native_j0)
+            check_driver(pins.native_terminal)
+            machine.need(pins.native_j0.oracle_sha==self.a.native_oracle_sha and
+                         pins.native_terminal.oracle_sha==self.a.terminal_oracle_sha and
+                         all(machine.sha(x) for x in (pins.winps_sha,pins.cmd_sha,self.a.exact_wrapper_sha)),
+                         "REVIEWED_BACKEND_HASH_MISMATCH")
+            machine.need(len({pins.wrapper.casefold(),pins.native_j0.driver.casefold(),pins.native_terminal.driver.casefold(),
+                              pins.native_j0.oracle.casefold(),pins.native_terminal.oracle.casefold()})==5,
+                         "REVIEWED_DRIVER_PATHS_NOT_DISTINCT")
         machine.need(machine.sha(self.a.backend_pin_sha) and pins.digest()==self.a.backend_pin_sha,
                      "REVIEWED_BACKEND_PIN_MISMATCH")
         if self.simulated:
@@ -94,8 +361,16 @@ class ReviewedBackend:
         self.fixture=self.a.manifest.parent
         self.shell,self.cmd=rr.system_binaries()
         self.children={}
+        self.gate_hashes={}
         self.role_results={}
         self.marker_sha=None
+        if self.policy==OPENING and not self.simulated:
+            client=forge_client()
+            _,pairing=client.installed()
+            self.private=client.private_verifier(self.fixture,self.a.repo,pairing)
+            self.private(self.fixture,directory=True)
+            for name in (rr.lab.MANIFEST,"owner-a.json","owner-b.json","managed-runtime.json"):
+                self.private(self.fixture/name)
 
     def _same(self,a):
         machine.need(a==self.a,"BACKEND_ADMISSION_MISMATCH")
@@ -113,13 +388,58 @@ class ReviewedBackend:
         suffix=self.a.run_dir.name
         if purpose=="harmless":
             return self.fixture/f"forge-harmless-gate-{suffix}-{role}.json"
+        if purpose in ("checkpoint","mounted","observed","closed"):
+            return self.fixture/f"forge-{purpose}-gate-{suffix}.json"
         if purpose=="native-j0":
             return self.fixture/f"forge-native-j0-gate-{suffix}.json"
         if purpose=="role":
-            return self.a.run_dir/f"role-{role}-gate.json"
+            root=self.fixture if self.policy==OPENING else self.a.run_dir
+            return root/f"role-{role}-gate.json"
         if purpose=="native-terminal":
             return self.a.run_dir/"native-terminal-gate.json"
         raise machine.Refused("UNKNOWN_REVIEWED_PURPOSE")
+
+    def _managed_argv(self,script,gate,record):
+        a=self.a
+        meta=machine.managed_metadata(a)
+        phase,role=record["purpose"],record["role"]
+        exe=a.repo/rr.lab.EXECUTABLE
+        params=dict(gate=str(gate),gateHash=hashlib.sha256(machine.record_bytes(record)).hexdigest(),
+                    manifest=str(a.manifest),manifestHash=a.manifest_sha,marker=str(self.fixture/rr.ATTEMPT_NAME),
+                    attemptHash=record["attemptSha256"],exe=str(exe),exeHash=meta["executableSha256"])
+        params.update(profile=str(Path("C:/ProgramData/GmcSmetaS01Home/runtime-launch.json")),
+                      profileHash=meta["target"]["profileSha256"])
+        if script==ROLE_PS:
+            machine.need(phase in ("harmless","role") and role in OPENING.roles,"INVALID_ROLE_PHASE")
+            spec=machine.role_specs(a)[OPENING.roles.index(role)]
+            recipe=rr.managed_recipe(a.repo,a.manifest,a.preflight_dir,role)
+            machine.need(machine.recipe_pin(recipe)==a.recipe_pin_sha,"MANAGED_ARTIFACT_DRIFT")
+            bound=recipe["preflightBoundHashes"]
+            extra=recipe["additionalObservedHashes"]
+            log=os.path.relpath(spec.log_file,a.repo/"outputs")
+            machine.need(not re.search(r'[%"!&|<>^]',str(exe)+log),"UNSAFE_MANAGED_LOG_ROUTE")
+            params.update(portable=str(spec.portable_digest),portableHash=extra["portableDigestHelper"],
+                dll=str(exe.with_suffix(".dll")),dllHash=meta["assemblySha256"],
+                core=str(exe.parent/"GmcSmeta.Core.dll"),coreHash=extra["coreAssembly"],
+                launcher=str(spec.launcher),launcherHash=bound["launcherSha256"],
+                clear=str(spec.clear_environment),clearHash=bound["clearEnvironmentSha256"],
+                owner=str(self.fixture/meta["roles"][role]["casePayload"]["basename"]),ownerHash=bound[role],
+                cmd=str(self.cmd),log=str(spec.log_file),relative=log,preflight=phase=="harmless",
+                harmless=HARMLESS_MARKER.format(role=role))
+            return managed_command(self.shell,script,params)
+        machine.need(script==NATIVE_PS and phase in ("checkpoint","mounted","observed","closed")
+            and rr.digest(self.pins.pwsh)==self.pins.pwsh_sha,"NATIVE_DRIVER_PIN_MISMATCH")
+        target=meta["target"]
+        b=meta["roles"]["a"]["baseline"]
+        params.update(phase=phase,repo=str(a.repo),warm=str(rr.LAB.parents[1]/"runtime-setup/Launch-S01ManagedWarm.ps1"),
+            warmHash=self.pins.warm_sha,observer=str(rr.LAB/"managed_native_observation.ps1"),
+            observerHash=self.pins.observer_sha,runtime=str(self.fixture/"managed-runtime.json"),
+            runtimeHash=self.pins.runtime_sha,deployment=target["deployment"],epoch=target["epoch"],
+            journal=b["journalCount"],ct=b["ctVersion"],prefix=b["priorJournalPrefixSha256"],
+            output=str(self.fixture/f"native-{phase}.json"))
+        if phase in ("mounted","observed"):
+            params.update(first=self.witness["a"],second=self.witness["b"])
+        return managed_command(self.pins.pwsh,script,params)
 
     def _start(self,script,args,purpose,role=None,attempt_sha=None):
         # Only private fixed methods below call this with reviewed paths/flags.
@@ -128,15 +448,21 @@ class ReviewedBackend:
         rr.lab._no_reparse(gate,missing_leaf=True)
         machine.need(not gate.exists() and not gate.is_symlink(),"REVIEWED_GATE_ALREADY_EXISTS")
         token=uuid.uuid4().hex
-        argv=[str(self.shell),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
-              "-File",str(script),*args,"-ForgeGate",str(gate),"-GateToken",token]
+        record={"protocol":PROTOCOL,"purpose":purpose,"gateToken":token,"case":self.a.case,
+                "role":role,"repoSha":self.a.repo_sha,"manifestSha256":self.a.manifest_sha,
+                "attemptSha256":attempt_sha}
+        if self.policy==OPENING:
+            record["repoSha"]=machine.managed_metadata(self.a)["toolingSha"]
+            argv=self._managed_argv(script,gate,record)
+        else:
+            argv=[str(self.shell),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+                  "-File",str(script),*args,"-ForgeGate",str(gate),"-GateToken",token]
         child=self.factory(argv)
-        # No gate is published until the reviewed process factory assigned its owned
-        # WinPS to a kill-on-close Job. Drivers/wrapper must validate this token.
+        # No gate until the process belongs to the existing kill-on-close Job.
         try:
-            machine.write_new(gate,{"protocol":PROTOCOL,"purpose":purpose,"gateToken":token,"case":self.a.case,
-                                    "role":role,"repoSha":self.a.repo_sha,"manifestSha256":self.a.manifest_sha,
-                                    "attemptSha256":attempt_sha})
+            gate_sha=machine.write_new(gate,record)
+            if purpose=="role":
+                self.gate_hashes[role]=gate_sha
         except Exception:
             child.stop()
             raise
@@ -158,7 +484,8 @@ class ReviewedBackend:
         except Exception:
             child.stop()
             raise
-        self._refuse_fixed_h_child_reason(script,rc,stdout)
+        if self.policy!=OPENING:
+            self._refuse_fixed_h_child_reason(script,rc,stdout)
         machine.need(type(rc) is int and rc==0 and isinstance(stdout,str) and len(stdout.encode("utf-8"))<=65536,
                      "REVIEWED_CHILD_EXIT_OR_OUTPUT_REFUSED")
         return stdout
@@ -166,9 +493,10 @@ class ReviewedBackend:
     def harmless_role_preflight(self,a,spec):
         self._same(a)
         machine.need(spec.role in self.policy.roles and spec==machine.role_specs(a)[self.policy.roles.index(spec.role)],"UNSUPPORTED_FIXED_ROLE")
-        script=self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
+        script=ROLE_PS if self.policy==OPENING else self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
         output=self._run_fixed(script,["-Role",spec.role,"-Preflight"],"harmless",spec.role,timeout=30)
-        self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
+        if self.policy!=OPENING:
+            self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
         marker=HARMLESS_MARKER.format(role=spec.role)
         machine.need(output.splitlines()==[marker],"REVIEWED_HARMLESS_ROLE_MARKER_MISMATCH")
         return {"role":spec.role,"wrapperSha256":a.exact_wrapper_sha,"repoSha":a.repo_sha,
@@ -224,32 +552,338 @@ class ReviewedBackend:
         self._same(a)
         marker=self.fixture/rr.ATTEMPT_NAME
         machine.need(machine.sha(marker_sha) and rr.digest(marker,65536)==marker_sha,"ATTEMPT_SHA_CHANGED")
-        self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
-        self._checked_file(self.pins.native_j0.driver,self.pins.native_j0.driver_sha)
-        self._checked_file(self.pins.native_terminal.driver,self.pins.native_terminal.driver_sha)
+        if self.policy!=OPENING:
+            self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
+            self._checked_file(self.pins.native_j0.driver,self.pins.native_j0.driver_sha)
+            self._checked_file(self.pins.native_terminal.driver,self.pins.native_terminal.driver_sha)
         self._system()
         rr.lab._repo_pin(a.repo,a.repo_sha)
         meta=rr.lab._json_evidence(a.manifest)
+        if self.policy==OPENING:
+            rebuilt=rr.managed_recipe(a.repo,a.manifest,a.preflight_dir,"a")
+            self._snapshot()
+        else:
+            rebuilt=self._legacy_recipe(a,meta)
+        pin=machine.recipe_pin(rebuilt)
+        machine.need(pin==a.recipe_pin_sha,"POST_CONSUME_RECIPE_PIN_CHANGED")
+        projection={"OuterAttemptSha256":marker_sha,"ManifestSha256":a.manifest_sha,"RepoSha":a.repo_sha,
+                    "DatabaseGuid":a.identity[0],"DeploymentId":a.identity[1],"Epoch":a.identity[2],
+                    "PreflightSha256":a.preflight_sha,"Roles":list(self.policy.roles),"Case":a.case,
+                    "RoleTargets":self.policy.targets()}
+        if self.policy==OPENING:
+            projection["RepoSha"]=meta["toolingSha"]
+        machine.write_new(self._projection(),projection)
+        self.marker_sha=marker_sha
+        return {"recipePinSha256":pin,"wrapperSha256":a.exact_wrapper_sha,"attemptSha256":marker_sha}
+
+    def _projection(self):
+        root=self.fixture if self.policy==OPENING else self.a.run_dir
+        return root/"run-attempt.json"
+
+    def _snapshot(self):
+        machine.need(self.claims_store is not None,"VERIFIED_FORGE_STORE_REQUIRED")
+        snapshot=forge_client().read_verified_snapshot(self.claims_store,self.meta["toolingSha"])
+        digest=verified_pair(self.meta,snapshot)
+        # Re-acquisition always creates a new UUID. Both original claim IDs
+        # must still appear in every authenticated, complete registry read.
+        ids={r["runId"] for r in self.meta["roles"].values()}
+        pair=sorted((r for r in snapshot["claims"] if r["claimId"] in ids),key=lambda r:r["claimId"])
+        pin=machine.canonical_digest(pair)
+        if hasattr(self,"lease_pin"):
+            machine.need(self.lease_pin==pin,"LEASE_SCOPE_CHANGED")
+        self.lease_pin=pin
+        return digest
+
+    def _claims_unchanged(self):
+        pin=self.lease_pin
+        self._snapshot()
+        return pin==self.lease_pin
+
+    def _observe_native(self,phase):
+        # A reviewed driver invokes Read-ManagedJournalWindow plus the pinned
+        # owner oracle. Never interpret a child report as native evidence.
+        digest=self._snapshot()
+        path=self.fixture/f"native-{phase}.json"
+        rr.lab._no_reparse(path,missing_leaf=True)
+        machine.need(not path.exists() and not path.is_symlink(),"NATIVE_PROOF_ARTIFACT_ALREADY_EXISTS")
+        output=self._run_fixed(NATIVE_PS,[],phase,attempt_sha=self.marker_sha,timeout=80)
+        raw=rr.lab._read_metadata(path,rr.lab.MAX_EVIDENCE,"NATIVE_PROOF_MISSING")
+        proof_sha=hashlib.sha256(raw).hexdigest()
+        machine.need(output.splitlines()==[proof_sha],"NATIVE_ARTIFACT_CHANGED")
+        window=json.loads(raw.decode("utf8"),object_pairs_hook=rr.lab._unique_pairs)
+        check_window(self.meta,window)
+        check_owner(self.meta,window,phase)
+        machine.need(self._snapshot()==digest,"REGISTRY_CHANGED_DURING_OBSERVATION")
+        if phase in ("checkpoint","closed"):
+            machine.need(window["ReadOnlyRoster"]["Participants"]==[],"STAND_NOT_FREE")
+            return window,proof_sha
+        return self._pair_proof(window,phase,digest,proof_sha),proof_sha
+
+    def _pair_proof(self,window,phase,digest,proof_sha):
+        # The pinned native guard has already enforced TLS, identity, zero
+        # missing permissions and no sessions outside these two PIDs.
+        meta=self.meta
+        p=rr.managed
+        roster=window["ReadOnlyRoster"]["Participants"]
+        machine.need(len(roster)==2,"ROSTER_PAIR_REQUIRED")
+        participants=[]
+        for role,row in meta["roles"].items():
+            pid=self.witness[role]["childPid"]
+            native=next((v for v in roster if v["processId"]==pid),None)
+            machine.need(native is not None,"CHILD_MISSING_FROM_ROSTER")
+            docs=row["baseline"]["owner"]["documentIds"]
+            participants.append(dict(claimId=row["runId"],taskId=row["taskId"],owner="pc1",
+                executableSha256=meta["executableSha256"],profileSha256=meta["target"]["profileSha256"],
+                documentIds=docs,readMechanisms=sorted([p.MECHANISM,f"qa-testhome-193-doc{docs[0]}"]),
+                writeMechanisms=[],**native))
+        cohort=dict(snapshotDigest=digest,registryProofSha256=digest,complete=True,authenticatedOwner="pc1",
+            exactRepoPin=meta["toolingSha"],noTargetWriter=True,participants=sorted(participants,key=lambda r:r["claimId"]))
+        proof=dict(window=window,snapshotDigest=digest,observed={},terminal={})
+        for role,row in meta["roles"].items():
+            run=row["runId"]
+            if phase=="mounted":
+                peer="b" if role=="a" else "a"
+                build={k:meta[k] for k in ("productSha","toolingSha","assemblySha256","executableSha256")}
+                build.update(warmRuntime=True,qualifiedProcessId=self.witness[role]["childPid"],
+                             peerQualifiedProcessId=self.witness[peer]["childPid"])
+                lease=dict(forgeClaimId=run,standLeaseId=run,runId=run,mechanism=p.MECHANISM,owner="pc1",
+                           repoSha=meta["toolingSha"],targetGuid=p.DB_GUID,exclusive=False,scopeConfirmed=True)
+                evidence=dict(approvedTargetSha256=self.a.approved_target_sha,nativeBeforeSha256=self.native_hashes["checkpoint"],
+                              buildReviewSha256=self.a.recipe_pin_sha,leaseProofSha256=digest,registryProofSha256=digest)
+                runtime=dict(identityGuidIndependentlyVerified=True,verifiedTls=True,missingPermissionCount=0,
+                    principalSha256=meta["target"]["principalSha256"],guardReady=True,actualWpfQualified=True,
+                    peerWpfQualified=True,unmanagedSessionCount=0)
+                proof["observed"][role]=dict(target=meta["target"],build=build,lease=lease,baseline=row["baseline"],
+                    casePayload=row["casePayload"],runtime=runtime,registry=self.registry_before,
+                    sharedCohort=cohort,evidence=evidence)
+            else:
+                machine.need(rr.digest(self.fixture/rr.ATTEMPT_NAME,65536)==self.marker_sha,"MARKER_CHANGED")
+                owner=window["OwnerObservation"]
+                proof["terminal"][role]=dict(target=meta["target"],runId=run,journalCount=window["Journal"],
+                    ctVersion=window["CT"],trackingBegin=window["TrackingBegin"],journalTableObjectId=window["JournalObject"],
+                    priorJournalPrefixSha256=window["PriorJournalPrefixSha256"],ownerFingerprintSha256=owner["OwnerFingerprintSha256"],
+                    targetRowsSha256=owner["TargetRowsSha256"],collateralSha256=owner["CollateralSha256"],
+                    complete=owner["Complete"],uncertain=False,unknownAckRecoveryObserved=False,
+                    unknownAckRecoveryProofSha256=None,unmanagedSessionCount=0,markerConsumed=True,
+                    markerSha256=self.marker_sha,standLeaseId=run,leaseExclusiveHeld=False,
+                    terminalProofSha256=proof_sha,receipts=window["Operations"],sharedCohort=cohort,
+                    leaseContinuousHeld=self._claims_unchanged())
+        return proof
+
+    def managed_checkpoint(self,a):
+        self._same(a)
+        self.meta=machine.managed_metadata(a)
+        machine.need(rr.managed.same(self.meta["roles"]["a"]["baseline"],self.meta["roles"]["b"]["baseline"]),
+                     "SHARED_EXACT_KP_BASELINE_REQUIRED")
+        machine.need(machine.canonical_digest({r:v["baseline"] for r,v in self.meta["roles"].items()})
+                     ==a.original_native_sha,"UNREVIEWED_BASELINE")
+        for r in OPENING.roles:
+            for phase in ("ready","admit","mounted","observe","observed","close"):
+                path=self._signal(r,phase)
+                machine.need(not path.exists() and not path.is_symlink(),"STALE_ROLE_SIGNAL")
+        for path in (self._projection(),*(self._gate_path("role",r) for r in OPENING.roles)):
+            machine.need(not path.exists() and not path.is_symlink(),"STALE_MANAGED_ATTEMPT")
+        # Reviewed fixtures are the existing one-shot ledger. A prior
+        # unknown attempt on this target blocks even a different run ID.
+        runs={v["runId"] for v in self.meta["roles"].values()}
+        for entry in self.fixture.parent.iterdir():
+            if not entry.is_dir():
+                continue
+            rr.lab._no_reparse(entry)
+            marker=entry/rr.ATTEMPT_NAME
+            if marker.exists() or marker.is_symlink():
+                record=rr.lab._json_evidence(marker)
+                machine.need(not runs.intersection(record.get("claims",[])),"CLAIM_ALREADY_CONSUMED")
+                if record["identityGuidDeploymentEpoch"][0]==rr.managed.DB_GUID:
+                    name=record["runDirectoryName"]
+                    machine.need(rr.lab.RUN_NAME.fullmatch(name),"UNKNOWN_PREVIOUS_ATTEMPT")
+                    result=rr.lab._json_evidence(entry/name/"terminal-evidence-summary.json")
+                    machine.need(result["attemptSha256"]==rr.digest(marker,65536) and result["synthetic"] is False
+                        and machine.sha(result["independentNativeProofSha256"]),"PREVIOUS_ATTEMPT_UNRESOLVED")
+        _,digest=self._observe_native("checkpoint")
+        machine.need(not (self.fixture/rr.ATTEMPT_NAME).exists(),"MARKER_ALREADY_EXISTS")
+        self.registry_before=dict(complete=True,markerAbsent=True,thisRunRecorded=False,unresolvedOnTarget=False,
+            authenticatedOwner="pc1",exactRepoPin=self.meta["toolingSha"])
+        self.native_hashes={"checkpoint":digest}
+        self.started=machine.time_utc()
+        return digest
+
+    def _signal(self,role,phase):
+        file=self.meta["roles"][role]["casePayload"]["basename"]
+        return self.fixture/f"{file}.{phase}.json"
+
+    def _receive(self,handle,phase,deadline):
+        spec,child=self._owned(handle)
+        role=spec.role
+        path=self._signal(role,phase)
+        until=min(deadline,time.monotonic()+(300 if phase=="observed" else 90))
+        while not path.exists():
+            machine.need(time.monotonic()<until and child.process.poll() is None,"MANAGED_BARRIER_LOST")
+            time.sleep(.05)
+        if not self.simulated:
+            self.private(path)
+        raw=rr.lab._read_metadata(path,65536,"MANAGED_SIGNAL_MISSING")
+        machine.need(raw.endswith(b"\n") and b"\r" not in raw,"SIGNAL_ENCODING")
+        value=json.loads(raw.decode("utf8"),object_pairs_hook=rr.lab._unique_pairs)
+        self.hashes[role,phase]=hashlib.sha256(raw).hexdigest()
+        row=self.meta["roles"][role]
+        p=rr.managed
+        now=machine.time_utc()
+        created=datetime.fromisoformat(value["createdAtUtc"].replace("Z","+00:00"))
+        machine.need(created.utcoffset()==timedelta() and self.started<=created<=now and
+                     (now-created).total_seconds()<90,"STALE_ROLE_SIGNAL")
+        if phase=="ready":
+            p.pin(value["childNonce"],32,"ROLE_NONCE")
+            p.number(value["childStartUtcTicks"],1,"PROCESS_START")
+            self.witness[role]=dict(runId=row["runId"],role=role,casePayloadSha256=row["casePayload"]["sha256"],
+                childPid=value["childPid"],childStartUtcTicks=value["childStartUtcTicks"],childNonce=value["childNonce"])
+            expiry=datetime.fromisoformat(value["deadlineUtc"].replace("Z","+00:00"))
+            machine.need(expiry.utcoffset()==timedelta() and now<expiry<=created+timedelta(seconds=91),"READY_EXPIRED")
+            self.expires[role]=expiry
+            fields=dict(status="READY_NO_SQL",deadlineUtc=value["deadlineUtc"],
+                        executableSha256=self.meta["executableSha256"],assemblySha256=self.meta["assemblySha256"])
+        elif phase=="mounted":
+            p.pin(value["runtimeSessionId"],32,"RUNTIME_SESSION")
+            p.number(value["windowHandle"],1,"WINDOW_HANDLE")
+            self.windows[role]=(value["windowHandle"],value["runtimeSessionId"])
+            checkpoint={k:row["baseline"][k] for k in ("ctVersion","trackingBegin","journalTableObjectId","complete")}
+            fields=dict(status="MOUNTED",admitSha256=self.hashes[role,"admit"],
+                        checkpoint=dict(checkpoint,epoch=self.meta["target"]["epoch"]),
+                        runtimeSessionId=value["runtimeSessionId"],windowHandle=value["windowHandle"])
+        else:
+            status=value["status"]
+            machine.need(status in ("WITNESSED","NOT_WITNESSED_TIMING"),"MANAGED_OBSERVER_REFUSED")
+            criteria=p.fields(value["criteria"],"viewportPlus4 portionsLe64 sameCollection exactHeaderSums "
+                "selectionRetained focusRetained scrollRetained earlyEditFenceWitnessed hiddenPrewarmWitnessed "
+                "staleFailedOwnerWitnessed","INVALID_CRITERIA")
+            machine.need(all(type(v) is bool for v in criteria.values()),"INVALID_CRITERIA_VALUE")
+            self.timing[role]=status
+            self.criteria[role]=criteria
+            self.reports[role]=p.pin(value["reportSha256"],64,"OBSERVER_REPORT_REQUIRED")
+            fields=dict(status=status,criteria=criteria,observeSha256=self.hashes[role,"observe"],
+                        reportSha256=self.reports[role])
+        expected=dict(self.witness[role],schema=f"gmc-forge.managed-readonly-{phase}.v1",
+                      createdAtUtc=value["createdAtUtc"],**fields)
+        machine.need(p.same(value,expected),"MANAGED_ROLE_WITNESS_MISMATCH")
+        self._verify_process(handle)
+
+    def _verify_process(self,handle):
+        spec,child=self._owned(handle)
+        w=self.witness[spec.role]
+        machine.need(child.process.poll() is None and rr.digest(spec.executable.with_suffix(".dll"))==self.meta["assemblySha256"],
+                     "ROLE_EXITED_OR_ASSEMBLY_CHANGED")
+        verify_job_process(child.job,dict(processId=w["childPid"],processStartUtcTicks=w["childStartUtcTicks"],
+                           executableSha256=self.meta["executableSha256"]),spec.executable)
+        if spec.role in self.windows:
+            hwnd=self.windows[spec.role][0]
+            name=isolated_window(hwnd,w["childPid"])
+            machine.need(name==self.desktops.setdefault(spec.role,name),"WPF_DESKTOP_CHANGED")
+
+    def _publish(self,handles,phase):
+        self._snapshot()
+        lease=self.lease_pin
+        machine.need(rr.digest(self.fixture/rr.ATTEMPT_NAME,65536)==self.marker_sha,"ATTEMPT_SHA_CHANGED")
+        for h in handles:
+            self._verify_process(h)
+        for h in handles:
+            role=h.role
+            path=self._signal(role,phase)
+            temp=path.with_suffix(".tmp")
+            gate=self._gate_path("role",role)
+            machine.need(rr.digest(gate)==self.gate_hashes[role],"ROLE_GATE_CHANGED")
+            now=machine.time_utc()
+            if phase=="admit":
+                machine.need(now<self.expires[role],"READY_EXPIRED")
+                token=rr.lab._json_evidence(gate)["gateToken"]
+                host=self._owned(h)[1].process
+                fields=dict(status="ADMITTED",readySha256=self.hashes[role,"ready"],manifestSha256=self.a.manifest_sha,
+                    attemptSha256=self.marker_sha,gateSha256=self.gate_hashes[role],
+                    gateTokenSha256=hashlib.sha256(token.encode("ascii")).hexdigest(),
+                    hostPid=host.pid,hostStartUtcTicks=host_start_ticks(host),leaseProofSha256=lease,
+                    nativeBeforeSha256=self.native_hashes["checkpoint"])
+            elif phase=="observe":
+                fields=dict(status="OBSERVE",mountedSha256=self.hashes[role,"mounted"],
+                            nativeMountedProofSha256=self.native_hashes["mounted"])
+            else:
+                fields=dict(status="TERMINAL_OK",observedSha256=self.hashes[role,"observed"],
+                            terminalProofSha256=self.native_hashes["observed"],leaseProofSha256=lease)
+            expiry=now+timedelta(seconds=300 if phase=="observe" else 90)
+            message=dict(self.witness[role],schema=f"gmc-forge.managed-readonly-{phase}.v1",
+                         deadlineUtc=expiry.isoformat().replace("+00:00","Z"),**fields)
+            self.hashes[role,phase]=machine.write_new(temp,message)
+            # Windows rename is atomic and refuses an existing destination.
+            os.rename(temp,path)
+
+    def _match_pair(self,proof,terminal):
+        p=rr.managed
+        for role in OPENING.roles:
+            row=self.meta["roles"][role]
+            child=self.witness[role]
+            if not terminal:
+                observed=proof["observed"][role]
+                m=dict(row,schema=p.SCHEMA_SHARED,target=self.meta["target"],
+                    approval=dict(managedSingleDatabase=True,reviewed=True),
+                    scenario=dict(mode="read_only",operations=[],expectedCtDelta=0,requiresUnknownAckRecovery=False),
+                    **{k:observed[k] for k in ("lease","build","sharedCohort","evidence")})
+                result=p.validate_review_only(m,observed)
+                machine.need(result["status"]=="READY_FOR_REVIEW",result.get("reason","SHARED_POLICY_REFUSED"))
+                machine.need(all(m["build"][k]==self.meta[k] for k in
+                    ("productSha","toolingSha","assemblySha256","executableSha256")) and
+                    m["build"]["qualifiedProcessId"]==child["childPid"],"WRONG_CHILD_BUILD")
+                self.bound[role]=(m,observed)
+                cohort=m["sharedCohort"]
+            else:
+                m,observed=self.bound[role]
+                end=proof["terminal"][role]
+                result=p.compare_terminal(m,observed,end)
+                machine.need(result["status"]=="TERMINAL_METADATA_MATCHED" and end["markerSha256"]==self.marker_sha,
+                             result.get("reason","TERMINAL_MARKER_MISMATCH"))
+                cohort=end["sharedCohort"]
+            machine.need(cohort["snapshotDigest"]==proof["snapshotDigest"],"SNAPSHOT_NOT_BOUND")
+            participants=cohort["participants"]
+            for key,entry in self.meta["roles"].items():
+                c=self.witness[key]
+                own=next((v for v in participants if v["claimId"]==entry["runId"]),None)
+                machine.need(own is not None and own["processId"]==c["childPid"] and
+                    own["processStartUtcTicks"]==c["childStartUtcTicks"] and own["taskId"]==entry["taskId"] and
+                    own["documentIds"]==entry["baseline"]["owner"]["documentIds"],"FOREIGN_CHILD_OR_OWNER")
+            check_window(self.meta,proof["window"],participants)
+
+    def observe_pair(self,a,handles,marker_sha,deadline):
+        self._same(a)
+        machine.need(marker_sha==self.marker_sha and tuple(h.role for h in handles)==OPENING.roles,"PAIR_REQUIRED")
+        self.witness,self.bound,self.timing,self.desktops={},{},{},{}
+        self.hashes,self.windows,self.reports,self.criteria,self.expires={},{},{},{},{}
+        for phase,release in (("ready","admit"),("mounted","observe"),("observed","close")):
+            for h in handles:
+                self._receive(h,phase,deadline)
+            for key in ("childPid","childNonce"):
+                machine.need(len({w[key] for w in self.witness.values()})==2,"DUPLICATE_WPF_PID_OR_NONCE")
+            if phase!="ready":
+                machine.need(len(set(self.desktops.values()))==2 and all(len(set(values))==2 for values in zip(*self.windows.values())),"DUPLICATE_WINDOW_OR_SESSION")
+                proof,self.native_hashes[phase]=self._observe_native(phase)
+                self._match_pair(proof,phase=="observed")
+            self._publish(handles,release)
+
+    def managed_postflight(self,a,marker_sha):
+        self._same(a)
+        _,digest=self._observe_native("closed")
+        machine.need(marker_sha==self.marker_sha==rr.digest(self.fixture/rr.ATTEMPT_NAME,65536) and
+                     set(self.role_results)==set(OPENING.roles),
+                     "MANAGED_ROLES_STILL_ACTIVE")
+        self.native_hashes["closed"]=digest
+        return digest
+
+    def _legacy_recipe(self,a,meta):
         refs=rr.lab._artifacts(self.fixture,meta["evidence"],a.case)
         bound,extra,preflight_sha=rr.preflight_proof(a.repo,a.manifest,a.preflight_dir,meta,
                                                       a.repo/rr.lab.EXECUTABLE,machine.time_utc())
-        rebuilt={"repoSha":a.repo_sha,"case":a.case,"manifestSha256":bound["manifestSha256"],
+        return {"repoSha":a.repo_sha,"case":a.case,"manifestSha256":bound["manifestSha256"],
                  "preflightResultSha256":preflight_sha,"preflightBoundHashes":bound,"additionalObservedHashes":extra,
                  "reviewedEvidenceSha256":{k:v["sha256"] for k,v in refs.items()},
                  "fixedMode":rr.lab.MODE,"variantSelector":self.policy.selector,"requiredRoles":list(self.policy.roles),
                  "expectedJournal":self.policy.journal_count,"expectedPositionAudit":self.policy.position_audit_rows,
                  "roleTargets":self.policy.targets()}
-        pin=machine.recipe_pin(rebuilt)
-        machine.need(pin==a.recipe_pin_sha,"POST_CONSUME_RECIPE_PIN_CHANGED")
-        # Compatibility projection for the reviewed wrapper. Fixture-root marker is
-        # authority; this run-dir record can never create an independent attempt.
-        projection={"OuterAttemptSha256":marker_sha,"ManifestSha256":a.manifest_sha,"RepoSha":a.repo_sha,
-                    "DatabaseGuid":a.identity[0],"DeploymentId":a.identity[1],"Epoch":a.identity[2],
-                    "PreflightSha256":a.preflight_sha,"Roles":list(self.policy.roles),"Case":a.case,
-                    "RoleTargets":self.policy.targets()}
-        machine.write_new(a.run_dir/"run-attempt.json",projection)
-        self.marker_sha=marker_sha
-        return {"recipePinSha256":pin,"wrapperSha256":a.exact_wrapper_sha,"attemptSha256":marker_sha}
 
     def start_role(self,a,spec,marker_sha):
         self._same(a)
@@ -260,11 +894,11 @@ class ReviewedBackend:
                      spec.trace_dir==a.run_dir/f"trace-{spec.role}" and spec.trace_dir.is_dir(),
                      "FIXED_ROLE_ATTEMPT_OR_PATH_MISMATCH")
         claim=rr.lab._json_evidence(a.run_dir/f"role-{spec.role}-start.json")
-        projection=rr.lab._json_evidence(a.run_dir/"run-attempt.json")
+        projection=rr.lab._json_evidence(self._projection())
         machine.need(claim=={"role":spec.role,"attemptSha256":marker_sha} and
                      projection.get("OuterAttemptSha256")==marker_sha and projection.get("ManifestSha256")==a.manifest_sha and
                      projection.get("Roles")==list(self.policy.roles),"FIXED_ROLE_MARKER_PROJECTION_MISMATCH")
-        script=self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
+        script=ROLE_PS if self.policy==OPENING else self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
         child=self._start(script,["-Role",spec.role,"-AttemptSha",marker_sha],"role",spec.role,marker_sha)
         token=uuid.uuid4().hex
         handle=machine.OwnHandle(spec.role,token)
@@ -279,10 +913,20 @@ class ReviewedBackend:
     def wait_role(self,handle,seconds):
         spec,child=self._owned(handle)
         rc,stdout=child.wait(seconds)
-        self._refuse_fixed_h_child_reason(self.fixture/self.pins.wrapper,rc,stdout)
-        self._checked_file(self.pins.wrapper,self.a.exact_wrapper_sha)
+        if self.policy!=OPENING:
+            self._refuse_fixed_h_child_reason(self.fixture/self.pins.wrapper,rc,stdout)
+            self._checked_file(self.pins.wrapper,self.a.exact_wrapper_sha)
         # Inspect only this exact role log; never echo raw lines or credentials.
         text=rr.lab._read_metadata(spec.log_file,rr.lab.MAX_EVIDENCE,"ROLE_LOG_MISSING").decode("utf-8-sig")
+        if self.policy==OPENING:
+            role=spec.role
+            report=opening_report(text)
+            machine.need(report==self.reports[role] and role not in self.role_results,"UNBOUND_OBSERVER_REPORT")
+            self.role_results[role]=dict(logSha256=rr.digest(spec.log_file,rr.lab.MAX_EVIDENCE),
+                reportSha256=report,status=self.timing[role],criteria=self.criteria[role],
+                pid=self.witness[role]["childPid"],processStartUtcTicks=self.witness[role]["childStartUtcTicks"],
+                windowHandle=self.windows[role][0],desktop=self.desktops[role],session=self.windows[role][1])
+            return dict(role=role,completed=True,exitCode=rc,runId=self.witness[role]["runId"])
         if self.policy==FIVE:
             markers=[line for line in text.splitlines() if line.startswith("FORGE_NATURAL_FIVE ")]
         else:

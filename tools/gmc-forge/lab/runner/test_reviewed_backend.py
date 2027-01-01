@@ -184,5 +184,155 @@ class FixedHReasonTest(unittest.TestCase):
         self.assertIsNone(backend._refuse_fixed_h_child_reason(Path("h-role.ps1"),1,"H_GATE_CONTENT_MISMATCH"))
 
 
+class ManagedBackendTest(unittest.TestCase):
+    def setUp(self):
+        from test_role_recipe import managed_fixture
+        self.meta=managed_fixture()
+        self.rows=[dict(claimId=row["runId"],id=row["taskId"],owner="pc1",repoSha=self.meta["toolingSha"],
+            scopeConfirmed=True,domain="acceptance",writeMechanisms=[],
+            readMechanisms=[rr.managed.MECHANISM,"qa-testhome-193-doc"+str(row["baseline"]["owner"]["documentIds"][0])])
+            for row in self.meta["roles"].values()]
+        self.snapshot=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,
+            repoSha=self.meta["toolingSha"],configuredOwner="pc1",snapshotClaimCount=2,claims=self.rows,snapshotDigest=H("e"))
+
+    def test_forge_claims_exact_even_for_unrelated_writer(self):
+        self.assertEqual(b.verified_pair(self.meta,self.snapshot),H("e"))
+        for change in (dict(owner="pc2"),dict(scopeConfirmed=False),dict(id="980"),
+                       dict(claimId="9"*32),dict(writeMechanisms=[rr.managed.MECHANISM]),dict(readMechanisms=[])):
+            with self.subTest(change=change),self.assertRaises(m.Refused):
+                b.verified_pair(self.meta,dict(self.snapshot,claims=[dict(self.rows[0],**change),self.rows[1]]))
+        with self.assertRaises(m.Refused):
+            b.verified_pair(self.meta,dict(self.snapshot,claimsComplete=False))
+        with self.assertRaises(m.Refused):
+            b.verified_pair(self.meta,dict(self.snapshot,snapshotClaimCount=3,
+                claims=self.rows+[dict(self.rows[0],claimId="4"*32,writeMechanisms=[rr.managed.MECHANISM])]))
+
+    def test_exact_native_and_terminal_pair(self):
+        from test_managed_target_policy import shared_fixture,shared_terminal
+        import copy
+        backend=object.__new__(b.ReviewedBackend)
+        backend.meta=self.meta
+        backend.bound={}
+        backend.marker_sha=H("b")
+        backend.witness={}
+        shared=shared_fixture()[0]["sharedCohort"]
+        participants=shared["participants"]
+        window=dict(Status="NATIVE_JOURNAL_OBSERVED",Journal=295,CT=295,TrackingBegin=0,JournalObject=1070626857,
+                    PrefixCount=295,BaseCT=295,PriorJournalPrefixSha256=H("5"),Operations=[])
+        roster={k:window[k] for k in ("Journal","CT","TrackingBegin","JournalObject")}
+        roster.update(Status="NATIVE_READONLY_SESSION_ROSTER_OBSERVED",Participants=[
+            {k:v[k] for k in ("processId","processStartUtcTicks","principalSha256","nativeSessions")} for v in participants])
+        window["ReadOnlyRoster"]=roster
+        proof=dict(window=window,snapshotDigest=H("d"),observed={},terminal={})
+        for i,role in enumerate(("a","b")):
+            row=self.meta["roles"][role]
+            part=participants[i]
+            part["taskId"]=row["taskId"]
+            backend.witness[role]=dict(childPid=part["processId"],childStartUtcTicks=part["processStartUtcTicks"])
+            _,obs=shared_fixture()
+            obs.update(sharedCohort=shared,baseline=row["baseline"],casePayload=row["casePayload"])
+            obs["lease"].update(runId=row["runId"],standLeaseId=row["runId"],forgeClaimId=row["runId"])
+            obs["build"].update(qualifiedProcessId=part["processId"],peerQualifiedProcessId=participants[1-i]["processId"])
+            proof["observed"][role]=obs
+        backend._match_pair(proof,False)
+        for role,(manifest,_) in backend.bound.items():
+            proof["terminal"][role]=shared_terminal(manifest)
+        backend._match_pair(proof,True)
+        for change in (dict(CT=296),dict(Journal=296),dict(Operations=[1]),dict(PriorJournalPrefixSha256=H("7"))):
+            with self.assertRaises(m.Refused):
+                backend._match_pair(dict(proof,window=dict(window,**change)),True)
+        bad=copy.deepcopy(proof)
+        bad["window"]["ReadOnlyRoster"]["Participants"][0]["nativeSessions"][0]["sessionId"]+=2
+        with self.assertRaises(m.Refused):
+            backend._match_pair(bad,True)
+        bad=copy.deepcopy(proof)
+        bad["terminal"]["b"]["collateralSha256"]=H("9")
+        with self.assertRaises(m.Refused):
+            backend._match_pair(bad,True)
+        backend.witness["a"]["childStartUtcTicks"]+=1
+        with self.assertRaises(m.Refused):
+            backend._match_pair(proof,True)
+
+
+    def test_native_full_pair_policy_projection_and_closed_drift(self):
+        from types import SimpleNamespace
+        from test_managed_target_policy import shared_fixture
+        meta=self.meta
+        meta["roles"]["b"]["baseline"]=meta["roles"]["a"]["baseline"]
+        backend=object.__new__(b.ReviewedBackend)
+        backend.a=SimpleNamespace(approved_target_sha=H("b"),recipe_pin_sha=H("1"))
+        backend.meta=meta
+        backend.native_hashes={"checkpoint":H("5")}
+        backend.registry_before=shared_fixture()[1]["registry"]
+        backend._claims_unchanged=lambda:True
+        backend.bound={}
+        backend.witness={}
+        roster=[]
+        for i,role in enumerate(("a","b")):
+            backend.witness[role]=dict(childPid=30+i,childStartUtcTicks=100+i)
+            roster.append(dict(processId=30+i,processStartUtcTicks=100+i,principalSha256=H("c"),
+                nativeSessions=[dict(sessionId=50+i,loginUtcTicks=120+i)]))
+        cursor=dict(Journal=295,CT=295,TrackingBegin=0,JournalObject=1070626857)
+        owner=dict(Complete=True,BusinessTableCount=40,ExecutionAllowed=False,CurrentPass=False,
+            OwnerNamespaceProofSha256=H("a"),OwnerFingerprintSha256=H("6"),TargetRowsSha256=H("7"),CollateralSha256=H("8"))
+        window=dict(cursor,Phase="mounted",Status="NATIVE_JOURNAL_OBSERVED",OwnerObservation=owner,
+            Operations=[],PrefixCount=295,BaseCT=295,PriorJournalPrefixSha256=H("5"),
+            ReadOnlyRoster=dict(cursor,Status="NATIVE_READONLY_SESSION_ROSTER_OBSERVED",Participants=roster))
+        b.check_owner(meta,window,"mounted")
+        backend._match_pair(backend._pair_proof(window,"mounted",H("d"),H("5")),False)
+        with tempfile.TemporaryDirectory() as d:
+            backend.fixture=Path(d)
+            backend.marker_sha=m.write_new(backend.fixture/rr.ATTEMPT_NAME,{"once":True})
+            window["Phase"]="observed"
+            terminal=backend._pair_proof(window,"observed",H("e"),H("6"))
+            backend._match_pair(terminal,True)
+            backend._claims_unchanged=lambda:False
+            with self.assertRaises(m.Refused):
+                backend._match_pair(backend._pair_proof(window,"observed",H("e"),H("6")),True)
+        window["Phase"]="closed"
+        for key in ("OwnerFingerprintSha256","OwnerNamespaceProofSha256","CollateralSha256","TargetRowsSha256"):
+            with self.assertRaises(m.Refused):
+                b.check_owner(meta,dict(window,OwnerObservation=dict(owner,**{key:H("0")})),"closed")
+
+    def test_report_hash_includes_normalized_content_only(self):
+        import hashlib
+        body=("MATERIALS_CASCADE_WITNESS first_visible=10\n"
+              "COST_OPENING_READONLY mode=materials provider_failed=0 provider_unfinished=0 "
+              "provider_complete=True exact_tiles=True same_packet=True clean=True\n")
+        text="prefix\nMANAGED_READONLY_REPORT_BEGIN\n"+body+"MANAGED_READONLY_REPORT_END\nsuffix"
+        self.assertEqual(b.opening_report(text.replace("\n","\r\n")),hashlib.sha256(body.encode()).hexdigest())
+        for bad in (text+text,text.replace("clean=True","clean=False"),text.replace("materials","summary"),body):
+            with self.assertRaises(m.Refused):
+                b.opening_report(bad)
+
+    def test_private_ready_gate_bound_and_stale_refusal(self):
+        from types import SimpleNamespace
+        backend=object.__new__(b.ReviewedBackend)
+        backend.simulated=True
+        backend.meta=self.meta
+        backend.started=m.time_utc()
+        backend.hashes,backend.expires,backend.witness={},{},{}
+        h=m.OwnHandle("a","token")
+        child=SimpleNamespace(process=SimpleNamespace(poll=lambda:None))
+        backend.children={h.token:(SimpleNamespace(role="a"),child)}
+        backend._verify_process=lambda handle:self.assertEqual(handle,h)
+        row=self.meta["roles"]["a"]
+        ready=dict(schema="gmc-forge.managed-readonly-ready.v1",runId=row["runId"],role="a",
+            casePayloadSha256=H("a"),childPid=151,childStartUtcTicks=155,childNonce="b"*32,
+            executableSha256=H("f"),assemblySha256=H("1"),status="READY_NO_SQL",
+            createdAtUtc=m.time_utc().isoformat(),deadlineUtc=(m.time_utc()+m.timedelta(seconds=60)).isoformat())
+        with tempfile.TemporaryDirectory() as d:
+            backend.fixture=Path(d)
+            path=backend._signal("a","ready")
+            digest=m.write_new(path,ready)
+            backend._receive(h,"ready",b.time.monotonic()+1)
+            self.assertEqual(backend.hashes["a","ready"],digest)
+            for change in (dict(role="b"),dict(childNonce="0"*32),dict(extra=1),dict(assemblySha256=H("9")),
+                           dict(deadlineUtc=backend.started.isoformat()),dict(casePayloadSha256=H("9"))):
+                path.write_bytes(m.record_bytes(dict(ready,**change)))
+                with self.assertRaises(ValueError):
+                    backend._receive(h,"ready",b.time.monotonic()+1)
+
+
 if __name__=="__main__":
     unittest.main()
