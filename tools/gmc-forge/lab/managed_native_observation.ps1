@@ -140,15 +140,287 @@ function Confirm-ManagedReadOnlyRoster($Start,$End,$Journal,$Rows,[int]$Expected
         Journal=[long]$Journal.Journal;CT=[long]$Journal.CT;TrackingBegin=[long]$Journal.TrackingBegin
         JournalObject=[int]$Journal.JournalObject;Participants=$participants}
 }
+# App.Checks children on an independent reviewed desktop are NOT stock product
+# windows. Astra's Job/window proof is separate; map only exact local PIDs,
+# binary pin and starts here, before/after the same native observation.
+function Get-ManagedCheckPairStarts([int]$A,[int]$B,[string]$Exe,[string]$Sha,[long]$ATicks,[long]$BTicks) {
+    if([Environment]::MachineName -ne 'WIN-PJILKU9M5U1' -or $A -le 0 -or $B -le 0 -or $A -eq $B -or
+       $ATicks -le 0 -or $BTicks -le 0 -or ![IO.Path]::IsPathFullyQualified($Exe) -or
+       [IO.Path]::GetFileName($Exe) -cne 'GmcSmeta.App.Checks.exe'){Refuse-ManagedJournal 'CHECK_PAIR_IDENTITY_REFUSED'}
+    $file=Get-Item -LiteralPath $Exe -ErrorAction Stop
+    if($file.PSIsContainer -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+       (ConvertTo-ManagedJournalHash (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash) -cne
+       (ConvertTo-ManagedJournalHash $Sha)){Refuse-ManagedJournal 'CHECK_PAIR_EXE_REFUSED'}
+    $processes=@(Get-ManagedLocalApps);Assert-ManagedProcessSet $processes @($A,$B)
+    $starts=@{}
+    foreach($process in $processes){
+        $w=Read-ManagedProcessWitness $process;$procId=[int]$w.Pid
+        $expected=if($procId -eq $A){$ATicks}else{$BTicks}
+        if($w.ExecutablePath -ine $file.FullName -or $w.StartUtcTicks -ne $expected){
+            Refuse-ManagedJournal 'CHECK_PAIR_PROCESS_REFUSED'
+        }
+        $starts[$procId]=[long]$w.StartUtcTicks
+    }
+    $starts
+}
+function Confirm-ManagedCheckPhase($Phase,[int]$ExpectedPid,[int]$PeerPid,[bool]$IncludeRoster,
+    [string]$CheckExe,[string]$CheckExeSha256,[long]$ExpectedStartUtcTicks,[long]$PeerStartUtcTicks,
+    [Nullable[long]]$BaselineCT,$Owner) {
+    $outer=$Phase -in @('checkpoint','closed')
+    if(($Phase -ceq 'checkpoint') -ne ($null -eq $BaselineCT)){Refuse-ManagedJournal 'PHASE_BASELINE_REQUIRED'}
+    $null=Confirm-ManagedNativeOwnerDescriptor $Owner
+    if($outer){
+        if($ExpectedPid -ne 0 -or $PeerPid -ne 0 -or $IncludeRoster -or $CheckExe -or $CheckExeSha256 -or
+           $ExpectedStartUtcTicks -or $PeerStartUtcTicks){Refuse-ManagedJournal 'OUTER_ZERO_CLIENT_REQUIRED'}
+    } elseif($ExpectedPid -le 0 -or $PeerPid -le 0 -or $ExpectedPid -eq $PeerPid -or
+             !$CheckExe -or !$CheckExeSha256 -or $ExpectedStartUtcTicks -le 0 -or $PeerStartUtcTicks -le 0){
+        Refuse-ManagedJournal 'INNER_EXACT_CHECK_PAIR_REQUIRED'
+    }
+    [bool]$outer
+}
+function Confirm-ManagedCheckPhaseReadOnly($Phase,$Start,$End,$Journal) {
+    if($Journal.Status -cne 'NATIVE_JOURNAL_OBSERVED' -or $Journal.Operations.Count -ne 0 -or
+       $Journal.BaseCT -ne $Journal.CT -or $Journal.PrefixCount -ne $Journal.Journal -or
+       $Start.OtherSessions -ne 0 -or $End.OtherSessions -ne 0){Refuse-ManagedJournal 'PHASE_READONLY_DRIFT'}
+    if($Phase -in @('checkpoint','closed') -and
+       ($Start.OwnSessions -ne 0 -or $Start.PeerSessions -ne 0 -or
+        $End.OwnSessions -ne 0 -or $End.PeerSessions -ne 0)){Refuse-ManagedJournal 'OUTER_NATIVE_ZERO_CLIENT_REQUIRED'}
+}
+# The caller supplies the exact authenticated owner descriptor from the managed
+# plan. Native rows, NOT fields in that descriptor, produce the four hashes.
+function ConvertTo-ManagedNativeIds($Values,[int]$Cap) {
+    $out=[Collections.Generic.List[long]]::new()
+    $prior=0L
+    foreach($value in @($Values)) {
+        if(($value -isnot [int] -and $value -isnot [long]) -or [long]$value -le $prior -or $out.Count -ge $Cap){
+            Refuse-ManagedJournal 'OWNER_ID_ROSTER_REFUSED'
+        }
+        $prior=[long]$value;$out.Add($prior)
+    }
+    if($out.Count -eq 0){Refuse-ManagedJournal 'OWNER_ID_ROSTER_REFUSED'}
+    ,$out.ToArray()
+}
+function Confirm-ManagedNativeOwnerDescriptor($Owner) {
+    if($null -eq $Owner -or ($Owner.objectId -isnot [int] -and $Owner.objectId -isnot [long]) -or
+       $Owner.objectId -le 0 -or $Owner.kind -isnot [string] -or $Owner.kind -cnotmatch '^[A-Za-z0-9_.:-]{1,96}$' -or
+       $Owner.synthetic -isnot [bool]){Refuse-ManagedJournal 'OWNER_DESCRIPTOR_REFUSED'}
+    if($Owner.synthetic){
+        if($Owner.namespace -cne 'gmc-managed-qa' -or $Owner.fixtureId -isnot [string] -or
+           $Owner.fixtureId -cnotmatch '^[a-f0-9]{32}$' -or $Owner.fixtureId -match '^0{32}$' -or
+           $Owner.ownerMarker -cne ('GMC-QA-MANAGED-'+$Owner.fixtureId)){Refuse-ManagedJournal 'OWNER_NAMESPACE_REFUSED'}
+    } elseif($Owner.namespace -cne 'existing-read-only' -or $null -ne $Owner.fixtureId -or $null -ne $Owner.ownerMarker){
+        Refuse-ManagedJournal 'OWNER_NAMESPACE_REFUSED'
+    }
+    [pscustomobject]@{ObjectId=[long]$Owner.objectId;Kind=$Owner.kind;Namespace=$Owner.namespace
+        Synthetic=$Owner.synthetic;FixtureId=$Owner.fixtureId;Marker=$Owner.ownerMarker
+        Documents=ConvertTo-ManagedNativeIds $Owner.documentIds 32
+        Systems=ConvertTo-ManagedNativeIds $Owner.systemIds 10000
+        Positions=ConvertTo-ManagedNativeIds $Owner.positionIds 10000}
+}
+function Confirm-ManagedNativeOwnerRoster($Owner,$Documents,$Systems,$Positions) {
+    $native=@{Documents=$Documents;Systems=$Systems;Positions=$Positions}
+    foreach($name in @('Documents','Systems','Positions')){
+        $a=@($Owner.$name);$b=@($native[$name])
+        if($a.Count -ne $b.Count -or ($a -join ',') -cne ($b -join ',')){Refuse-ManagedJournal 'NATIVE_OWNER_ROSTER_CHANGED'}
+    }
+}
+function Get-ManagedNativeDigest($Value) {
+    $json=ConvertTo-Json -InputObject $Value -Depth 15 -Compress
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($json))).ToLowerInvariant()
+}
+function Add-ManagedOwnerParameters($Command,$Owner) {
+    $Command.Parameters.Add('@objectId',[Data.SqlDbType]::BigInt).Value=$Owner.ObjectId
+    $Command.Parameters.Add('@kind',[Data.SqlDbType]::NVarChar,96).Value=$Owner.Kind
+    $Command.Parameters.Add('@marker',[Data.SqlDbType]::NVarChar,96).Value=if($null -eq $Owner.Marker){[DBNull]::Value}else{$Owner.Marker}
+    $Command.Parameters.Add('@docs',[Data.SqlDbType]::NVarChar,-1).Value=ConvertTo-Json -InputObject @($Owner.Documents) -Compress
+}
+function Read-ManagedOwnerRosterInSnapshot($Connection,$Transaction,$Owner) {
+    $command=$Connection.CreateCommand();$command.Transaction=$Transaction;$command.CommandTimeout=10;$reader=$null
+    try {
+        $command.CommandText=@'
+SELECT COUNT_BIG(*) FROM dbo.objects o WHERE o.id=@objectId AND
+ (@marker IS NULL OR o.name COLLATE Latin1_General_100_BIN2=@marker COLLATE Latin1_General_100_BIN2);
+SELECT c.id FROM dbo.contracts c WHERE c.object_id=@objectId AND c.kind COLLATE Latin1_General_100_BIN2=@kind COLLATE Latin1_General_100_BIN2
+ AND c.id IN(SELECT CONVERT(bigint,[value]) FROM OPENJSON(@docs)) ORDER BY c.id;
+SELECT s.id FROM dbo.systems s JOIN dbo.contracts c ON c.id=s.contract_id
+ WHERE c.object_id=@objectId AND c.id IN(SELECT CONVERT(bigint,[value]) FROM OPENJSON(@docs)) ORDER BY s.id;
+SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id JOIN dbo.contracts c ON c.id=s.contract_id
+ WHERE c.object_id=@objectId AND c.id IN(SELECT CONVERT(bigint,[value]) FROM OPENJSON(@docs)) ORDER BY p.id;
+'@
+        Add-ManagedOwnerParameters $command $Owner
+        $reader=$command.ExecuteReader()
+        if(!$reader.Read() -or $reader.GetInt64(0) -ne 1 -or $reader.Read()){Refuse-ManagedJournal 'NATIVE_OWNER_IDENTITY_REFUSED'}
+        $lists=[Collections.Generic.List[object]]::new()
+        foreach($cap in @(32,10000,10000)){
+            if(!$reader.NextResult() -or $reader.FieldCount -ne 1){Refuse-ManagedJournal 'NATIVE_OWNER_ROSTER_MISSING'}
+            $ids=[Collections.Generic.List[long]]::new();$prior=0L
+            while($reader.Read()){
+                if($reader.IsDBNull(0) -or $ids.Count -ge $cap){Refuse-ManagedJournal 'NATIVE_OWNER_ROSTER_BOUNDED_OR_NULL'}
+                $id=[long]$reader.GetValue(0)
+                if($id -le $prior){Refuse-ManagedJournal 'NATIVE_OWNER_ROSTER_NOT_UNIQUE'}
+                $prior=$id;$ids.Add($id)
+            }
+            $lists.Add($ids.ToArray())
+        }
+        if($reader.NextResult()){Refuse-ManagedJournal 'UNEXPECTED_NATIVE_OWNER_RESULT'}
+        Confirm-ManagedNativeOwnerRoster $Owner $lists[0] $lists[1] $lists[2]
+    }finally{if($reader){$reader.Dispose()};$command.Dispose()}
+}
+# Every protected business table from the same compiled guard inventory. The
+# existing MigrationValueHash frames native bytes in exact primary-key order.
+function Read-ManagedBusinessSchema($Connection,$Transaction,$Core) {
+    $predicate=Read-ManagedCoreLiteral $Core 'GmcSmeta.Core.Db.SqlWriteProtocolSchema' 'BusinessTablePredicate'
+    $command=$Connection.CreateCommand();$command.Transaction=$Transaction;$command.CommandTimeout=10;$reader=$null
+    $tables=[ordered]@{}
+    try {
+        $command.CommandText=@"
+SELECT t.name,c.column_id,c.name,TYPE_NAME(c.system_type_id),c.max_length,c.precision,c.scale,
+ c.is_nullable,c.is_computed,c.collation_name,c.user_type_id,t.object_id,COALESCE(k.key_ordinal,0)
+FROM sys.tables t JOIN sys.columns c ON c.object_id=t.object_id
+LEFT JOIN sys.indexes pk ON pk.object_id=t.object_id AND pk.is_primary_key=1
+LEFT JOIN sys.index_columns k ON k.object_id=pk.object_id AND k.index_id=pk.index_id AND k.column_id=c.column_id
+WHERE ($predicate) ORDER BY t.name COLLATE Latin1_General_100_BIN2,c.column_id;
+"@
+        $reader=$command.ExecuteReader()
+        $allowed=@('bigint','int','smallint','tinyint','bit','decimal','numeric','money','smallmoney','float','real',
+          'date','time','datetime','datetime2','smalldatetime','datetimeoffset','char','varchar','nchar','nvarchar',
+          'binary','varbinary','timestamp','rowversion','uniqueidentifier')
+        while($reader.Read()){
+            $table=$reader.GetString(0);$column=$reader.GetString(2);$type=$reader.GetString(3)
+            if($table -cnotmatch '^[A-Za-z_][A-Za-z0-9_]{0,127}$' -or $column -cnotmatch '^[A-Za-z_][A-Za-z0-9_]{0,127}$' -or
+               $type -cnotin $allowed){Refuse-ManagedJournal 'BUSINESS_SCHEMA_UNSUPPORTED'}
+            if(!$tables.Contains($table)){
+                if($tables.Count -ge 128){Refuse-ManagedJournal 'BUSINESS_SCHEMA_BOUNDED'}
+                $tables.Add($table,[Collections.Generic.List[object]]::new())
+            }
+            $cols=$tables[$table]
+            if($cols.Count -ge 256 -or ($cols.Count -gt 0 -and $reader.GetInt32(1) -le $cols[$cols.Count-1].Ordinal)){
+                Refuse-ManagedJournal 'BUSINESS_SCHEMA_AMBIGUOUS'
+            }
+            $cols.Add([pscustomobject][ordered]@{Ordinal=$reader.GetInt32(1);Name=$column;Type=$type
+                MaxLength=[int]$reader.GetValue(4);Precision=[int]$reader.GetValue(5);Scale=[int]$reader.GetValue(6)
+                Nullable=$reader.GetBoolean(7);Computed=$reader.GetBoolean(8)
+                Collation=if($reader.IsDBNull(9)){$null}else{$reader.GetString(9)}
+                UserTypeId=$reader.GetInt32(10);ObjectId=$reader.GetInt32(11);KeyOrder=[int]$reader.GetValue(12)})
+        }
+        if($reader.NextResult() -or $tables.Count -eq 0){Refuse-ManagedJournal 'BUSINESS_SCHEMA_MISSING'}
+        foreach($name in @('objects','contracts','systems','positions','procurement')){
+            if(!$tables.Contains($name)){Refuse-ManagedJournal 'NATIVE_OWNER_TABLE_MISSING'}
+        }
+        $tables
+    }finally{if($reader){$reader.Dispose()};$command.Dispose()}
+}
+function Read-ManagedBusinessTableDigest($Connection,$Transaction,$Core,[string]$Table,$Columns,[string]$Where,$Owner,$Budget) {
+    # Table/column identifiers come solely from validated sys catalog; WHERE is
+    # a constant at the call site. IDs and marker are bound parameters.
+    $command=$Connection.CreateCommand();$command.Transaction=$Transaction;$command.CommandTimeout=30
+    $reader=$null;$hash=$null
+    try{
+        $ordered=@($Columns|Where-Object {$_.KeyOrder -gt 0}|Sort-Object KeyOrder)
+        if($ordered.Count -eq 0 -or ($ordered.KeyOrder -join ',') -cne ((1..$ordered.Count) -join ',')){
+            Refuse-ManagedJournal 'BUSINESS_PRIMARY_KEY_MISSING'
+        }
+        $parts=@(foreach($c in $Columns){"CONVERT(varbinary(max),t.[$($c.Name)])"})
+        $sizes=@(foreach($c in $Columns){"COALESCE(CONVERT(bigint,DATALENGTH(t.[$($c.Name)])),0)"})
+        $order=@($ordered|ForEach-Object {"t.[$($_.Name)]"}) -join ','
+        $source="FROM dbo.[$Table] t"+$(if($Where){" WHERE "+$Where}else{""})
+        $partSql=$parts -join ',';$sizeSql=$sizes -join '+'
+        $command.CommandText=@"
+DECLARE @cnt bigint,@bytes bigint;
+SELECT @cnt=COUNT_BIG(*),@bytes=COALESCE(SUM($sizeSql),0) $source;
+IF @cnt>@maxRows OR @bytes>@maxBytes THROW 51000,'Managed business witness budget exceeded',1;
+SELECT @cnt,@bytes;
+SELECT $partSql $source ORDER BY $order;
+"@
+        Add-ManagedOwnerParameters $command $Owner
+        $command.Parameters.Add('@maxRows',[Data.SqlDbType]::BigInt).Value=[long]$Budget.Rows
+        $command.Parameters.Add('@maxBytes',[Data.SqlDbType]::BigInt).Value=[long]$Budget.Bytes
+        $reader=$command.ExecuteReader([Data.CommandBehavior]::SequentialAccess)
+        if(!$reader.Read() -or $reader.FieldCount -ne 2){Refuse-ManagedJournal 'BUSINESS_TABLE_WITNESS_MISSING'}
+        $count=$reader.GetInt64(0);$bytes=$reader.GetInt64(1)
+        if($count -lt 0 -or $bytes -lt 0 -or $count -gt $Budget.Rows -or $bytes -gt $Budget.Bytes -or
+           $reader.Read() -or !$reader.NextResult() -or $reader.FieldCount -ne $Columns.Count){
+            Refuse-ManagedJournal 'BUSINESS_TABLE_WITNESS_REFUSED'
+        }
+        # Actual existing raw migration witness codec (length-framed NULL and
+        # exact SQL-native binary values), reused from the loaded reviewed Core.
+        $hash=[Activator]::CreateInstance($Core.GetType('GmcSmeta.Core.Db.MigrationValueHash',$true))
+        $rows=0L;$readBytes=0L
+        while($reader.Read()){
+            if($rows -ge $count){Refuse-ManagedJournal 'BUSINESS_TABLE_ROW_COUNT_DRIFT'}
+            for($i=0;$i -lt $Columns.Count;$i++){
+                if($reader.IsDBNull($i)){$hash.Append($null)}else{
+                    $raw=[byte[]]$reader.GetValue($i);$readBytes+=$raw.LongLength
+                    if($readBytes -gt $Budget.Bytes){Refuse-ManagedJournal 'BUSINESS_TABLE_BYTE_BUDGET'}
+                    $hash.Append($raw)
+                }
+            }
+            $rows++
+        }
+        if($rows -ne $count -or $reader.NextResult()){Refuse-ManagedJournal 'BUSINESS_TABLE_ROW_COUNT_DRIFT'}
+        $digest=ConvertTo-ManagedJournalHash $hash.Finish()
+        $Budget.Rows-=$count;$Budget.Bytes-=$readBytes
+        [pscustomobject][ordered]@{Table=$Table;SchemaSha256=Get-ManagedNativeDigest ($Columns.ToArray())
+            RowCount=$count;RawBytes=$readBytes;RowsSha256=$digest}
+    }finally{if($reader){$reader.Dispose()};if($hash){$hash.Dispose()};$command.Dispose()}
+}
+function Read-ManagedOwnerCollateralInSnapshot($Connection,$Transaction,$Core,$Owner) {
+    $o=Confirm-ManagedNativeOwnerDescriptor $Owner
+    Read-ManagedOwnerRosterInSnapshot $Connection $Transaction $o
+    $tables=Read-ManagedBusinessSchema $Connection $Transaction $Core
+    $budget=@{Rows=100000L;Bytes=268435456L}
+    $elapsed=[Diagnostics.Stopwatch]::StartNew()
+    $all=[Collections.Generic.List[object]]::new()
+    foreach($name in $tables.Keys){
+        if($elapsed.Elapsed.TotalSeconds -gt 60){Refuse-ManagedJournal 'BUSINESS_WITNESS_TIME_BOUNDED'}
+        $all.Add((Read-ManagedBusinessTableDigest $Connection $Transaction $Core $name $tables[$name] '' $o $budget))
+    }
+    $ownerRows=[Collections.Generic.List[object]]::new();$targetRows=[Collections.Generic.List[object]]::new()
+    $doc='t.id IN(SELECT CONVERT(bigint,[value]) FROM OPENJSON(@docs)) AND t.object_id=@objectId'
+    $system='t.contract_id IN(SELECT CONVERT(bigint,[value]) FROM OPENJSON(@docs))'
+    $position='EXISTS(SELECT 1 FROM dbo.systems s WHERE s.id=t.system_id AND s.contract_id IN(SELECT CONVERT(bigint,[value]) FROM OPENJSON(@docs)))'
+    $procurement='EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=t.position_id AND s.contract_id IN(SELECT CONVERT(bigint,[value]) FROM OPENJSON(@docs)))'
+    $scoped=@{Rows=100000L;Bytes=134217728L}
+    $ownerRows.Add((Read-ManagedBusinessTableDigest $Connection $Transaction $Core 'objects' $tables['objects'] 't.id=@objectId' $o $scoped))
+    $ownerRows.Add((Read-ManagedBusinessTableDigest $Connection $Transaction $Core 'contracts' $tables['contracts'] $doc $o $scoped))
+    $ownerRows.Add((Read-ManagedBusinessTableDigest $Connection $Transaction $Core 'systems' $tables['systems'] $system $o $scoped))
+    $targetRows.Add((Read-ManagedBusinessTableDigest $Connection $Transaction $Core 'positions' $tables['positions'] $position $o $scoped))
+    $targetRows.Add((Read-ManagedBusinessTableDigest $Connection $Transaction $Core 'procurement' $tables['procurement'] $procurement $o $scoped))
+    if($ownerRows[0].RowCount -ne 1 -or $ownerRows[1].RowCount -ne $o.Documents.Count -or
+       $ownerRows[2].RowCount -ne $o.Systems.Count -or $targetRows[0].RowCount -ne $o.Positions.Count){
+        Refuse-ManagedJournal 'OWNER_WITNESS_ROSTER_CHANGED'
+    }
+    # The read-only collateral hash intentionally covers ALL business tables,
+    # including target rows; stronger than a disjoint complement, explicitly
+    # unsuitable for claiming a mutating case's independent collateral.
+    [pscustomobject]@{Status='NATIVE_READONLY_OWNER_OBSERVED';ExecutionAllowed=$false;CurrentPass=$false
+        OwnerNamespaceProofSha256=Get-ManagedNativeDigest @('gmc-managed-owner-native-v1',$o,$ownerRows[0].RowsSha256)
+        OwnerFingerprintSha256=Get-ManagedNativeDigest ($ownerRows.ToArray())
+        TargetRowsSha256=Get-ManagedNativeDigest ($targetRows.ToArray())
+        CollateralSha256=Get-ManagedNativeDigest ($all.ToArray())
+        BusinessTableCount=$all.Count;Complete=$true}
+}
+
 function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
     [Nullable[long]]$BaselineCT=$null,[Nullable[long]]$BaselineJournal=$null,
-    [string]$BaselinePrefixSha256='', [int]$PeerPid=0, [switch]$IncludeReadOnlyRoster) {
+    [string]$BaselinePrefixSha256='', [int]$PeerPid=0, [switch]$IncludeReadOnlyRoster,
+    [ValidateSet('','checkpoint','mounted','observed','closed')][string]$ManagedCheckPhase='',
+    [string]$CheckExe='', [string]$CheckExeSha256='', [long]$ExpectedStartUtcTicks=0, [long]$PeerStartUtcTicks=0, $Owner=$null) {
     # Caller supplies artifacts already verified by reviewed warm admission.
-    if($ExpectedPid -le 0 -or $PeerPid -lt 0 -or $PeerPid -eq $ExpectedPid -or -not (Get-Command Read-ManagedNative -ErrorAction SilentlyContinue) -or
+    $phase=$ManagedCheckPhase -ne ''; $outer=$false
+    if($phase){
+        $outer=Confirm-ManagedCheckPhase $ManagedCheckPhase $ExpectedPid $PeerPid ([bool]$IncludeReadOnlyRoster) $CheckExe $CheckExeSha256 $ExpectedStartUtcTicks $PeerStartUtcTicks $BaselineCT $Owner
+        if($outer){Assert-ManagedProcessSet @(Get-ManagedLocalApps) @()}else{$IncludeReadOnlyRoster=$true}
+    } elseif($null -ne $Owner -or $CheckExe -or $CheckExeSha256 -or $ExpectedStartUtcTicks -or $PeerStartUtcTicks){
+        Refuse-ManagedJournal 'EXPLICIT_CHECK_PHASE_REQUIRED'
+    }
+    if(($ExpectedPid -lt 0 -or ($ExpectedPid -eq 0 -and !$outer)) -or $PeerPid -lt 0 -or ($PeerPid -gt 0 -and $PeerPid -eq $ExpectedPid) -or -not (Get-Command Read-ManagedNative -ErrorAction SilentlyContinue) -or
        -not (Get-Command Assert-ManagedConnection -ErrorAction SilentlyContinue) -or
        -not (Get-Command Set-ManagedGuardTransport -ErrorAction SilentlyContinue)){Refuse-ManagedJournal 'REVIEWED_WARM_API_REQUIRED'}
     $processStarts=$null
-    if($IncludeReadOnlyRoster){$processStarts=Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid}
+    if($IncludeReadOnlyRoster){
+        $processStarts=if($phase){Get-ManagedCheckPairStarts $ExpectedPid $PeerPid $CheckExe $CheckExeSha256 $ExpectedStartUtcTicks $PeerStartUtcTicks}else{Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid}
+    }
     if($null -ne $BaselineCT -and ($BaselineCT -lt 0 -or $null -eq $BaselineJournal -or $BaselineJournal -lt 0)){
         Refuse-ManagedJournal 'BASELINE_REQUIRED'
     }
@@ -161,7 +433,7 @@ function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
     Assert-ManagedConnection $builder ([Environment]::MachineName)
     Set-ManagedGuardTransport $builder
     $conn=[Microsoft.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
-    $tx=$null;$cmd=$null;$reader=$null
+    $tx=$null;$cmd=$null;$reader=$null;$ownerObservation=$null
     try {
         $conn.Open();$tx=$conn.BeginTransaction([Data.IsolationLevel]::Snapshot)
         $cmd=$conn.CreateCommand();$cmd.Transaction=$tx;$cmd.CommandTimeout=30
@@ -263,7 +535,9 @@ IF @includeRoster=1
             }
         }
         if($reader.NextResult()){Refuse-ManagedJournal 'UNEXPECTED_NATIVE_RESULT'}
-        $reader.Dispose();$reader=$null;$tx.Commit()
+        $reader.Dispose();$reader=$null
+        if($phase){$ownerObservation=Read-ManagedOwnerCollateralInSnapshot $conn $tx $Core $Owner}
+        $tx.Commit()
     } catch {
         if($_.Exception.Message -cmatch '^ManagedJournal:[A-Z0-9_]+$'){throw}
         Refuse-ManagedJournal 'NATIVE_READ_REFUSED'
@@ -272,9 +546,21 @@ IF @includeRoster=1
     }
     $after=Read-ManagedNative $Profile $Core $ExpectedPid $PeerPid
     $journal=Confirm-ManagedJournalWindow $before $after $native ($rows.ToArray()) $BaselineCT $BaselineJournal $BaselinePrefixSha256
+    if($phase){
+        Confirm-ManagedCheckPhaseReadOnly $ManagedCheckPhase $before $after $journal
+        if($outer){Assert-ManagedProcessSet @(Get-ManagedLocalApps) @()}
+        $journal|Add-Member -NotePropertyName Phase -NotePropertyValue $ManagedCheckPhase
+        $journal|Add-Member -NotePropertyName OwnerObservation -NotePropertyValue $ownerObservation
+        if($outer){
+            $journal|Add-Member -NotePropertyName ReadOnlyRoster -NotePropertyValue ([pscustomobject]@{
+                Status='NATIVE_READONLY_SESSION_ROSTER_OBSERVED';ExecutionAllowed=$false;CurrentPass=$false
+                Journal=$journal.Journal;CT=$journal.CT;TrackingBegin=$journal.TrackingBegin;JournalObject=$journal.JournalObject;Participants=@()})
+        }
+    }
     if($IncludeReadOnlyRoster){
-        $finalStarts=Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid
+        $finalStarts=if($phase){Get-ManagedCheckPairStarts $ExpectedPid $PeerPid $CheckExe $CheckExeSha256 $ExpectedStartUtcTicks $PeerStartUtcTicks}else{Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid}
         $roster=Confirm-ManagedReadOnlyRoster $before $after $journal ($sessionRows.ToArray()) $ExpectedPid $PeerPid $processStarts $finalStarts
+        if($phase){$roster|Add-Member -NotePropertyName Role -NotePropertyValue 'App.Checks'}
         $journal|Add-Member -NotePropertyName ReadOnlyRoster -NotePropertyValue $roster
     }
     $journal

@@ -82,4 +82,26 @@ $dst=[TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
 Must-Hold {ConvertTo-ManagedLoginUtcTicks ([datetime]'2026-11-01T01:30:00') $dst} 'ambiguous DST'
 Must-Hold {ConvertTo-ManagedLoginUtcTicks ([datetime]'2026-03-08T02:30:00') $dst} 'invalid DST'
 Must-Hold {Read-ManagedJournalWindow $null $null 1 -PeerPid 1 -IncludeReadOnlyRoster} 'invalid roster pair'
+# Managed App.Checks phase metadata/refusal checks. No process or SQL launch.
+$owner=[pscustomobject]@{namespace='existing-read-only';kind='kp';fixtureId=$null;ownerMarker=$null
+    objectId=2;documentIds=@(13);systemIds=@(100,101);positionIds=@(1000,1001);synthetic=$false}
+$normalized=Confirm-ManagedNativeOwnerDescriptor $owner
+Confirm-ManagedNativeOwnerRoster $normalized @(13L) @(100L,101L) @(1000L,1001L)
+Need-Test ($normalized.Documents.Count -eq 1 -and $normalized.Positions.Count -eq 2) 'native owner exact descriptor'
+Must-Hold {Confirm-ManagedNativeOwnerRoster $normalized @(13L) @(100L,101L) @(1000L,1002L)} 'unverified native roster'
+$badOwner=Clone-Record $owner;$badOwner.positionIds=@(1001,1000)
+Must-Hold {Confirm-ManagedNativeOwnerDescriptor $badOwner} 'unsorted native owner ids'
+$badOwner=Clone-Record $owner;$badOwner.ownerMarker='not-approved'
+Must-Hold {Confirm-ManagedNativeOwnerDescriptor $badOwner} 'existing owner cannot forge marker'
+Need-Test (Confirm-ManagedCheckPhase checkpoint 0 0 $false '' '' 0 0 $null $owner) 'checkpoint zero-client'
+Need-Test (Confirm-ManagedCheckPhase closed 0 0 $false '' '' 0 0 295L $owner) 'closed zero-client'
+Need-Test (-not (Confirm-ManagedCheckPhase mounted 12 13 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 295L $owner)) 'mounted exact pair shape'
+Must-Hold {Confirm-ManagedCheckPhase checkpoint 12 0 $false '' '' 0 0 $null $owner} 'checkpoint PID refused'
+Must-Hold {Confirm-ManagedCheckPhase closed 0 0 $false '' '' 0 0 $null $owner} 'closed baseline required'
+Must-Hold {Confirm-ManagedCheckPhase mounted 12 12 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 295L $owner} 'pair same PID refused'
+$zero=Clone-Record $ro;$zero.OwnSessions=0;$zero.PeerSessions=0
+Confirm-ManagedCheckPhaseReadOnly checkpoint $zero $zero $start
+Must-Hold {Confirm-ManagedCheckPhaseReadOnly closed $zero $ro $start} 'outer native session drift'
+Must-Hold {Confirm-ManagedCheckPhaseReadOnly observed $ro $ro $observed} 'read-only managed phase no journal delta'
+
 'MANAGED_NATIVE_OBSERVATION_OFFLINE_PASS (metadata comparison only; no SQL/WPF)'
