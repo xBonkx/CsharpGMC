@@ -375,22 +375,45 @@ def criterion_pointer(root, task, card):
         return None
     if record.get("checkbox")!="unchecked" and status not in {"TODO","OPEN","IN PROGRESS","CODE READY","PARTIAL","BLOCKED","PLANNED","NOT RUN"}:
         return None
-    file=record.get("file"); line=record.get("line"); text=criterion.get("text")
-    if not isinstance(text,str) or not text.strip() or criterion.get("partial") is not False or len(text)>2000 or not safe_path(file) or type(line) is not int or line<1:
+    file=record.get("file"); line=record.get("line"); text=criterion.get("text"); partial=criterion.get("partial")
+    if not isinstance(text,str) or not text.strip() or type(partial) is not bool or not safe_path(file) or type(line) is not int or line<1:
         return None
-    locator=record.get("acceptanceLocator",{}); relevant={file}
+    locator=record.get("acceptanceLocator",{}); relevant={file}; continuation=None
     if ACCEPT_ID.fullmatch(task):
         if locator.get("id")!=task or not HEX64.fullmatch(str(locator.get("criterionBlockSha256",""))) or not safe_path(locator.get("indexFile")):
             return None
         relevant.add(locator["indexFile"]); sha=locator["criterionBlockSha256"]; basis="exact indexed acceptance block"
+        # Cards abbreviate the display excerpt at 650 chars. Recover the exact
+        # committed literal, not a guessed continuation of a clipped excerpt.
+        lines=root.blob(root.sha,file); first=locator.get("anchorLine"); last=locator.get("lastLine")
+        anchor=locator.get("anchor"); token=f'<a id="s01-accept-{task.lower()}"></a>'
+        if (lines is None or type(first) is not int or type(last) is not int or not 1<=first<=line<=last<=len(lines)
+                or anchor!="s01-accept-"+task.lower() or token not in lines[first-1].casefold()):
+            return None
+        block=lines[first-1:last]
+        if sum(x.casefold().count(token) for x in block)!=1 or hashlib.sha256("\n".join(block).encode("utf-8")).hexdigest()!=sha:
+            return None
+        checks=[(first+i,x) for i,x in enumerate(block) if re.match(r"^\s*[-*] \[[ xX]\]",x)]
+        if not checks or len(checks)!=locator.get("checklistCount") or checks[0][0]!=line or not re.match(r"^\s*[-*] \[ \]",checks[0][1]):
+            return None
+        literal=checks[0][1]
+        if (partial and (len(literal)<=len(text) or not literal.startswith(text))) or (not partial and literal!=text):
+            return None
+        text=literal[:2000]
+        if len(literal)>2000 or len(checks)>1:
+            continuation={"file":file,"anchor":anchor,"firstLine":first,"lastLine":last,"criterionSha256":sha,
+                          "checklistCount":len(checks),"literalChars":len(literal),"reason":"full committed block must be reviewed before assertion reuse"}
     else:
+        if partial or len(text)>2000:return None
         lines=root.blob(root.sha,file)
         if lines is None or line>len(lines):return None
         sha=digest([file,lines[line-1],text]);basis="exact tracked record line"
     if relevant.intersection(card.get("dirtyDocs",())):
         return None
-    return {"taskId":task,"reportedStatus":status,"file":file,"line":line,"criterionSha256":sha,
+    result={"taskId":task,"reportedStatus":status,"file":file,"line":line,"criterionSha256":sha,
             "criterionBasis":basis,"requiredAssertion":text,**({"anchor":locator["anchor"]} if locator.get("anchor") else {})}
+    if continuation:result.update(criterionContinuation=continuation,requiresFullCriterionReview=True)
+    return result
 
 
 def script_key(ref):
@@ -461,7 +484,7 @@ def reuse_plan(root,catalog,ref,refs,criterion,task):
     status="NO_EXPLICIT_ASSERTION_MAPPING"; assertion=None
     if mapping is not None:
         link=mapping["assertionReference"]; pointer=root.locate(link,"signature",True)
-        if criterion and criterion["criterionSha256"]==mapping["criterionSha256"] and pointer["resolution"]=="resolved" and not root.dirty([link["path"]]):
+        if criterion and not criterion.get("requiresFullCriterionReview") and criterion["criterionSha256"]==mapping["criterionSha256"] and pointer["resolution"]=="resolved" and not root.dirty([link["path"]]):
             status="EXACT_DECLARED_ASSERTION_POINTER";assertion=pointer
         else:status="ASSERTION_MAPPING_STALE_OR_UNVERIFIED"
     variants=[{"variantId":x["variantId"],"variantRouteKey":variant_key(x),"candidateAcceptanceIds":mapped_tasks(x)} for x in candidates[:8]]
@@ -490,7 +513,7 @@ def enrich_refs(root,catalog,requested,canonical,refs,card=None):
         if plan["assertionMappingStatus"]=="ASSERTION_MAPPING_STALE_OR_UNVERIFIED" and refs.get("backendReviewRequired") is not True:
             refs["executionStatus"]=ASSERTION_REVIEW_BLOCKED
     gap=scenario_gap(root,task,criterion,refs)
-    if gap:refs.update(gapCard=gap,gapStatus="EXACT_GAP_READY_FOR_COORDINATOR")
+    if gap:refs.update(gapCard=gap,gapStatus="EXACT_GAP_REQUIRES_FULL_CRITERION_REVIEW" if criterion.get("requiresFullCriterionReview") else "EXACT_GAP_READY_FOR_COORDINATOR")
     elif refs.get("status")=="UNKNOWN_SCENARIO" or refs.get("executionStatus") in {BACKEND_REVIEW_BLOCKED,ASSERTION_REVIEW_BLOCKED}:
         refs["gapStatus"]="NO_EXACT_CURRENT_OPEN_CRITERION_OR_UNRESOLVED_SOURCE"
     return refs
@@ -500,7 +523,7 @@ def reuse_groups(cards):
     groups={}
     for card in cards:
         plan=card.get("scenarioReferences",{}).get("reusePlan",{}); criterion=plan.get("currentTask",{})
-        if not plan.get("scriptRouteKey") or not criterion.get("criterionSha256"):continue
+        if not plan.get("scriptRouteKey") or not criterion.get("criterionSha256") or criterion.get("requiresFullCriterionReview"):continue
         groups.setdefault(plan["scriptRouteKey"],[]).append({"taskId":criterion["taskId"],"criterionSha256":criterion["criterionSha256"],
             "file":criterion["file"],"line":criterion["line"],"assertionMappingStatus":plan["assertionMappingStatus"],"variantRouteKey":plan["variantRouteKey"]})
     return [{"scriptRouteKey":key,"tasks":rows,"groupedRunAllowed":False,"evidenceReuseAllowed":False,

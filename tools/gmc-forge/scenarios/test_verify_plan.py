@@ -364,9 +364,12 @@ class GapReuseTests(unittest.TestCase):
         for path in [*cp.TODOS,*cp.ACCEPT_SOURCES]:
             (r/path).parent.mkdir(parents=True,exist_ok=True);(r/path).write_text("# Fixture\n",encoding="utf-8")
         (r/"docs/DEVTOOLS_TODO.md").write_text("| ID | P | Task | Status |\n|--|--|--|--|\n| DEV-SCENARIO-03 | P0 | scenario gaps | IN PROGRESS |\n| DEV-TEST-STAND-02 | P0 | reviewed backend | IN PROGRESS |\n",encoding="utf-8")
-        ids=("A1000","A1001","A1002","A1003")
+        ids=("A1000","A1001","A1002","A1003","A1004")
         (r/cp.ACCEPT_INDEX).write_text("\n".join(f'- <a id="s01-accept-{i.lower()}"></a>[\u2116{i}](S1_ACCEPT_A1000.md#s01-accept-{i.lower()})' for i in ids)+"\n",encoding="utf-8")
-        (r/cp.ACCEPT_DOCS[2]).write_text("\n".join(f'<a id="s01-accept-{i.lower()}"></a>\n- [{"x" if i=="A1003" else " "}] **\u2116{i} - CODE READY** exact assertion {i}' for i in ids)+"\n",encoding="utf-8")
+        def assertion(i):
+            literal=f'<a id="s01-accept-{i.lower()}"></a>\n- [{"x" if i=="A1003" else " "}] **\u2116{i} - CODE READY** exact assertion {i}'
+            return literal+(" detail"*130 if i=="A1002" else " long continuation"*130 if i=="A1004" else "")
+        (r/cp.ACCEPT_DOCS[2]).write_text("\n".join(assertion(i) for i in ids)+"\n",encoding="utf-8")
         for path,text in {
             "src/GmcSmeta.App/Entry.cs":"private void Handler()\n",
             "tests/GmcSmeta.App.Checks/Test.cs":"internal static int Run(string manifest)\nprivate void AssertSecond()\n",
@@ -398,6 +401,9 @@ class GapReuseTests(unittest.TestCase):
         task="A1002";refs=self.route(task);gap=refs["gapCard"]
         self.assertEqual(gap["gapKind"],"SCENARIO_MAPPING_MISSING")
         self.assertEqual(gap["criterion"],self.criteria[task])
+        self.assertGreater(len(gap["criterion"]["requiredAssertion"]),650)
+        self.assertTrue(self.cp.todo_card(self.repo,task)["records"][0]["criterion"]["partial"])
+        self.assertNotIn("requiresFullCriterionReview",gap["criterion"])
         self.assertEqual(gap["forgeTask"]["registration"],"EXISTING_CANONICAL_TODO")
         self.assertEqual(gap["forgeTask"]["id"],"DEV-SCENARIO-03")
         self.assertFalse(gap["executionAllowed"] or gap["autoClose"] or gap["currentPass"])
@@ -410,6 +416,27 @@ class GapReuseTests(unittest.TestCase):
             self.assertEqual(self.cp.todo_card(self.repo,task,scenarios=True)["scenarioReferences"],refs)
         for absent in ("A9999","A1003"):
             self.assertNotIn("gapCard",self.route(absent))
+
+    def test_full_literal_tamper_and_bounded_continuation(self):
+        import copy
+        root=self.ref.Pinned(self.repo); card=self.cp.todo_card(self.repo,"A1002")
+        self.assertIsNotNone(self.ref.criterion_pointer(root,"A1002",card))
+        for field in ("prefix","digest","anchor","line","checkbox","checklistCount"):
+            bad=copy.deepcopy(card);rec=bad["records"][0];loc=rec["acceptanceLocator"]
+            if field=="prefix":rec["criterion"]["text"]="different prefix"
+            elif field=="digest":loc["criterionBlockSha256"]="0"*64
+            elif field=="anchor":loc["anchor"]="s01-accept-a1001"
+            elif field=="line":rec["line"]+=1
+            elif field=="checkbox":rec["checkbox"]="checked"
+            else:loc["checklistCount"]+=1
+            self.assertIsNone(self.ref.criterion_pointer(root,"A1002",bad),field)
+        big=self.route("A1004");c=big["gapCard"]["criterion"]
+        self.assertEqual(big["gapStatus"],"EXACT_GAP_REQUIRES_FULL_CRITERION_REVIEW")
+        self.assertEqual(len(c["requiredAssertion"]),2000)
+        self.assertTrue(c["requiresFullCriterionReview"])
+        self.assertGreater(c["criterionContinuation"]["literalChars"],2000)
+        self.assertEqual(c["criterionContinuation"]["criterionSha256"],c["criterionSha256"])
+        self.assertFalse(big["gapCard"]["executionAllowed"] or big["gapCard"]["currentPass"])
 
     def test_backend_same_gap_key_and_designated_fixture_no_replay(self):
         r=self.route("A1000");gap=r["gapCard"]
