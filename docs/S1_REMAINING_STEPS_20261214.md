@@ -533,7 +533,6 @@
 - <a id="s01-accept-520"></a>[№520](S1_ACCEPTANCE.md#s01-accept-520)
 - <a id="s01-accept-521"></a>[№521](S1_ACCEPTANCE.md#s01-accept-521)
 - <a id="s01-accept-522"></a>[№522](S1_ACCEPTANCE.md#s01-accept-522)
-- <a id="s01-accept-523"></a>[№523](S1_ACCEPTANCE.md#s01-accept-523)
 - <a id="s01-accept-524"></a>[№524](S1_ACCEPTANCE.md#s01-accept-524)
 - <a id="s01-accept-525"></a>[№525](S1_ACCEPTANCE.md#s01-accept-525)
 - <a id="s01-accept-526"></a>[№526](S1_ACCEPTANCE.md#s01-accept-526)

@@ -35,7 +35,6 @@
 - <a id="s01-accept-520"></a>[№520 · R53.20](S1_ACCEPT_500.md#s01-accept-520)
 - <a id="s01-accept-521"></a>[№521 · R57.23](S1_ACCEPT_500.md#s01-accept-521)
 - <a id="s01-accept-522"></a>[№522 · R59.24](S1_ACCEPT_500.md#s01-accept-522)
-- <a id="s01-accept-523"></a>[№523 · R59.26](S1_ACCEPT_500.md#s01-accept-523)
 - <a id="s01-accept-524"></a>[№524 · R54.20](S1_ACCEPT_500.md#s01-accept-524)
 - <a id="s01-accept-525"></a>[№525 · R54.22](S1_ACCEPT_500.md#s01-accept-525)
 - <a id="s01-accept-526"></a>[№526 · R41.25](S1_ACCEPT_500.md#s01-accept-526)

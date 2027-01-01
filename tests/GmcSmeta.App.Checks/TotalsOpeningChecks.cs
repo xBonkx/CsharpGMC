@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Demo;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
@@ -19,6 +20,17 @@ internal static class TotalsOpeningChecks
             if(!A1358FocusWitness.Enabled)
                 throw new InvalidOperationException("A1358 keyed route requires strict private focus witness.");
             CheckOpening("keyed-shape","sum",2601);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("GMC_R5926_OWNERSHIP")=="1")
+        {
+            if (!A1358FocusWitness.Enabled || Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+                !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")) ||
+                string.IsNullOrEmpty(EstimateUiSettings.CheckProfileDirectory) ||
+                string.IsNullOrEmpty(TableColumnMenu.TestProfileDirectory))
+                throw new InvalidOperationException("R59.26 requires isolated desktop, existing private settings profile and no SQL target.");
+            A1358FocusWitness.VerifyAdmission();
+            CheckOpening("r5926-ownership","sum",1);
             return;
         }
         foreach (var mode in new[] { "sum", "pos", "percent", "systems" })
@@ -317,6 +329,8 @@ internal static class TotalsOpeningChecks
                 "completed opening discarded its real grid");
             if(scenario=="keyed-shape")
                 CheckActualKeyedTotals(h,view,financial,header,count,locked,mode);
+            if(scenario=="r5926-ownership")
+                CheckPublicationOwnership(h,view,doc,financial);
             if (badgeAcceptance)
             {
                 // Match LoadCostTotalsAsync's normal finally handoff; do not
@@ -371,6 +385,272 @@ internal static class TotalsOpeningChecks
             ScopedEnterHarness.Wait(() => openingTask.IsCompleted, "offline Totals cleanup");
             Call("ClearTotalsOpening", version);
         }
+    }
+
+    // R59.26 is a presentation-only admission. The production WPF callbacks
+    // are synchronous; use two real mounted EstimateViews (different document
+    // identities), synthetic read-only figures, and the same publication route
+    // as a normal scoped reload. No database or writer execution is involved.
+    private static void CheckPublicationOwnership(ScopedEnterHarness a, EstimateTotalsPanel aView,
+        EstimateDocument doc, SqlServerCostTotals.OwnedTotals initial)
+    {
+        const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+        var peerDoc = doc with { ContractId = doc.ContractId + 1, Title = "R59.26 B",
+            Totals = doc.Totals with { Id = doc.ContractId + 1 } };
+        using var b = new ScopedEnterHarness(peerDoc);
+        object? Call(ScopedEnterHarness h, string name, params object?[] args) =>
+            typeof(EstimateView).GetMethod(name, priv)!.Invoke(h.Page, args);
+        void Need(bool condition, string why)
+        {
+            if (!condition) throw new InvalidOperationException("R59.26 #523: " + why);
+        }
+        FrameworkElement Panel(ScopedEnterHarness h) => (FrameworkElement)h.Page.FindName("TotalsPanel");
+        int Visit(ScopedEnterHarness h) => (int)h.Get("_totalsFeedVisit")!;
+        int Load(ScopedEnterHarness h) => (int)h.Get("_totalsLoadVersion")!;
+        // ScopedEnterHarness installs its nonce after the constructor, so the
+        // normal early InitializeScopedEstimateFeed returned without wiring
+        // visibility. Initialize that existing production subscription once;
+        // never enable the poll itself on these read-only supplied snapshots.
+        void StopPoll(ScopedEnterHarness h) =>
+            ((System.Windows.Threading.DispatcherTimer)h.Get("_scopedEstimatePollTimer")!).Stop();
+        void ArmVisibilityVisits(ScopedEnterHarness h)
+        {
+            if (h.Get("_scopedEstimatePollTimer") is null) Call(h,"InitializeScopedEstimateFeed");
+            Need(h.Get("_scopedEstimatePollTimer") is System.Windows.Threading.DispatcherTimer,
+                "real visibility/feed subscription was not initialized");
+            StopPoll(h);
+        }
+        // Deliberately keep pages mounted so that the original A panel is
+        // reused on return. Real IsVisibleChanged retires the feed visit; the
+        // existing supersede method retires its outstanding load generation.
+        void Show(ScopedEnterHarness h, bool totals)
+        {
+            var visit = Visit(h);
+            var load = Load(h);
+            var panel = Panel(h);
+            Need(panel.IsVisible!=totals, "owner switch must begin in the opposite actual visibility");
+            try
+            {
+                h.Set("_visibleEstimateMode", totals ? "totals" : "estimate");
+                panel.Visibility = totals ? Visibility.Visible : Visibility.Collapsed;
+                ((FrameworkElement)h.Page.FindName("EstimateTablePanel")).Visibility =
+                    totals ? Visibility.Collapsed : Visibility.Visible;
+                Call(h, "SupersedeTotalsRead");
+            }
+            finally { StopPoll(h); }
+            Need(panel.IsVisible==totals && Visit(h)>visit && Load(h)>load,
+                $"visibility did not retire the actual visit/load: owner={h.Get("_contractId")} totals={totals} visible={panel.IsVisible} visits={visit}->{Visit(h)} loads={load}->{Load(h)}");
+        }
+
+        // The two visible owners use their own exact Document, nonce and
+        // cursor. Keep B initially hidden but resident in its own real window.
+        b.Set("_visibleEstimateMode", "estimate");
+        Panel(b).Visibility = Visibility.Collapsed;
+        var bView = (EstimateTotalsPanel)Call(b, "EnsureTotalsView")!;
+        a.Set("_totalsLoading", false);
+        a.Window.UpdateLayout();
+        b.Window.UpdateLayout();
+        ArmVisibilityVisits(a); ArmVisibilityVisits(b);
+        bool PeerMounted() => bView.TotalsGrid.IsLoaded && bView.TotalsGrid.IsVisible &&
+            ReferenceEquals(Window.GetWindow(bView.TotalsGrid),b.Window);
+        // Ensure the lazy peer grid really completed its first Loaded/layout
+        // before any outer synchronous ItemsSource/property notification.
+        // Collapsing a mounted, retained WPF view does not detach its tree.
+        Show(b,true);
+        try
+        {
+            b.Window.UpdateLayout();
+            ScopedEnterHarness.Wait(() => { StopPoll(b); return PeerMounted(); },
+                "R59.26 actual peer Totals first mount");
+        }
+        finally { StopPoll(b); }
+        Show(b,false);
+        Need(bView.TotalsGrid.IsLoaded && !bView.TotalsGrid.IsVisible &&
+            ReferenceEquals(Window.GetWindow(bView.TotalsGrid),b.Window),
+            "peer Totals did not retain its actual mounted tree");
+        Need(aView.TotalsGrid.IsLoaded && aView.TotalsGrid.IsVisible &&
+            ReferenceEquals(Window.GetWindow(aView.TotalsGrid), a.Window) &&
+            a.Get("_contractId") is int ai && b.Get("_contractId") is int bi && ai != bi &&
+            ReferenceEquals(b.Get("_estimate"), peerDoc), "independent mounted WPF owner setup");
+        var kinds = initial.EnabledKinds;
+        var values = SqlTotalsArticlePolicy.Articles.Select(article => SqlWriteValue.From((double)(article switch
+        {
+            SqlTotalsArticle.TransportAmount => 4, SqlTotalsArticle.PnrAmount => 3,
+            SqlTotalsArticle.SmrAmount => 10, _ => 0
+        }))).ToArray();
+        var peerOriginal = (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(priv).Single().Invoke(
+            [(long)peerDoc.ContractId, 14L, b.Cursor.ProtocolEpoch, SqlWriteValue.From("kp"), values,
+                SqlWriteValue.From(false), SqlWriteValue.From("sum"), true, null, null, false, false, false, false]);
+        var peerRead = new SqlServerCostTotals.OwnedTotals(initial.Totals, peerOriginal, b.Cursor, kinds, false)
+            { Document = peerDoc.Totals };
+        ScopedEnterHarness active = a;
+        bool Active(ScopedEnterHarness h) => ReferenceEquals(active, h);
+        void Publish(ScopedEnterHarness h, SqlServerCostTotals.OwnedTotals read) =>
+            Call(h, "PublishScopedTotals", read, h.Cursor, h.Get("_serverRevision"), null,
+                (Func<bool>)(() => Active(h)));
+        ObservableCollection<EstimateView.TotalsRow> Rows(EstimateTotalsPanel view) =>
+            (ObservableCollection<EstimateView.TotalsRow>)view.TotalsGrid.ItemsSource;
+        // Every stale/current frame has different amounts. Varying VAT changes
+        // the canonical role list and sell caption. Opposite margin signs
+        // force the real final tile Foreground setter as well as Text.
+        int seed = 10;
+        CostTotalsData Shape(bool vatTop, bool negative)
+        {
+            var n = ++seed;
+            var lines = initial.Totals.Lines.Select((line, i) => line with
+            {
+                Cost = line.Cost.HasValue ? (decimal?)(n+i+1)*(negative ? 9 : 1) : null,
+                Sell = line.Sell.HasValue ? (decimal?)(n+i+1)*(negative ? 1 : 9) : null
+            }).ToArray();
+            var figure = initial.Totals with { Lines = lines, VatTop = vatTop, VatRate = vatTop ? 20m : 0m };
+            var (_, sell) = figure.ArticleSubtotals();
+            return figure with { Vat = vatTop ? sell/5m : 0m, Total = vatTop ? sell*1.2m : sell };
+        }
+        static object RowValue(EstimateView.TotalsRow row) =>
+            (row.Key, row.Kind, row.Name, row.NameTip, row.CostText, row.CostDisplay, row.CostRaw,
+                row.SellText, row.SellDisplay, row.SellRaw, row.Margin, row.MarginText, row.PctText,
+                row.MarginNeg, row.CostEditable, row.SellEditable, row.SellTip);
+        void Exact(ScopedEnterHarness h, EstimateTotalsPanel view, SqlServerCostTotals.OwnedTotals read,
+            string phase)
+        {
+            var rows = Rows(view);
+            var figure = read.Totals;
+            var (cost, sell) = figure.ArticleSubtotals();
+            var canonical = (IReadOnlyList<EstimateView.TotalsRow>)Call(h, "BuildTotalsRows", figure, cost, sell, null, null)!;
+            Need(rows.Select(RowValue).SequenceEqual(canonical.Select(RowValue)), phase + " stale or mixed rows");
+            var margin = sell-cost;
+            var pct = TotalsDisplayPolicy.PercentText(cost,sell);
+            var marginText = pct.Length>0 ? $"{Money.Format(margin)}  ·  {pct}" : sell!=0 ? Money.Format(margin) : "—";
+            Need(view.TotalsTileCostValue.Text==Money.Format(cost) &&
+                view.TotalsTileSellCaption.Text==(figure.VatTop ? "Розница — всего с НДС" : "Розница — всего") &&
+                view.TotalsTileSellValue.Text==Money.Format(figure.VatTop ? figure.Total : sell) &&
+                view.TotalsTileMarginValue.Text==marginText &&
+                ReferenceEquals(view.TotalsTileMarginValue.Foreground, margin<0 ? CellRenderBrushes.Danger : CellRenderBrushes.Text),
+                phase + " stale or mixed tiles");
+            Need(ReferenceEquals(h.Get("_costTotalsData"),figure) &&
+                ReferenceEquals(h.Get("_totalsShownData"),figure) &&
+                Equals(h.Get("_totalsShownSubtotals"),(cost,sell)) &&
+                ReferenceEquals(h.Get("_totalsPublishedRead"),read) &&
+                ReferenceEquals(h.Get("_totalsPublishedCursor"),read.Cursor) &&
+                ReferenceEquals(h.Get("_totalsFeedOwner"),h.Cursor) &&
+                ReferenceEquals(h.Get("_totalsFeedObserved"),read.Cursor) &&
+                ReferenceEquals(h.Get("_scopedTotalsGridOriginal"),read.Original) &&
+                Equals(h.Get("_totalsRevision"),h.Get("_serverRevision")) &&
+                h.Get("_totalsBindingIncomplete") is false && h.Submitted.Length==0,
+                phase + " stale publication authority/revision or unexpected submission");
+        }
+        Action Witness(ScopedEnterHarness h, EstimateTotalsPanel view, SqlServerCostTotals.OwnedTotals read, string phase)
+        {
+            Exact(h,view,read,phase);
+            var grid = view.TotalsGrid;
+            var rows = Rows(view);
+            var instances = rows.ToArray();
+            var cell = new DataGridCellInfo(rows.Single(row=>row.Key=="reserve"),
+                grid.Columns.Single(column=>column.SortMemberPath=="sell"));
+            grid.SelectedCells.Clear();
+            grid.CurrentCell=cell;
+            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+            Need(grid.CurrentCell.Equals(cell) && grid.SelectedCells.Contains(cell), phase+" actual selected/current cell");
+            return () =>
+            {
+                Exact(h,view,read,phase+" after retired callback");
+                Need(ReferenceEquals(grid.ItemsSource,rows) && rows.SequenceEqual(instances) &&
+                    grid.CurrentCell.Equals(cell) && grid.SelectedCells.Count==1 && grid.SelectedCells.Contains(cell),
+                    phase+" stale source/row/current/selected identity");
+            };
+        }
+        // Positive controls: same-key update preserves canonical row objects;
+        // an actual change in roles rebuilds the list in both directions.
+        var normal = initial with { Totals = Shape(true,false) };
+        Publish(a,normal); Exact(a,aView,normal,"ordinary 10 roles");
+        var originalRows = Rows(aView); var originals = originalRows.ToArray();
+        var sameKeys = initial with { Totals = Shape(true,false) };
+        Publish(a,sameKeys); Exact(a,aView,sameKeys,"ordinary same-key update");
+        Need(ReferenceEquals(Rows(aView),originalRows) && originalRows.SequenceEqual(originals),
+            "ordinary update replaced retained row instances");
+        var fewer = initial with { Totals=Shape(false,false) };
+        Publish(a,fewer); Exact(a,aView,fewer,"ordinary role change 10->8");
+        Need(!ReferenceEquals(Rows(aView),originalRows) && Rows(aView).Count==8 && originalRows.Count==10,
+            "ordinary role replacement did not rebuild the canonical keys");
+        var eight = Rows(aView);
+        var more = initial with { Totals=Shape(true,false) };
+        Publish(a,more); Exact(a,aView,more,"ordinary role change 8->10");
+        Need(!ReferenceEquals(Rows(aView),eight) && Rows(aView).Count==10, "ordinary roles did not recover");
+        Console.WriteLine("R5926_ORDINARY_PASS same_instances=true roles=10-8-10 no_sql=true");
+
+        foreach (var phase in new[] {"items-source","row-notification","tile-cost","tile-caption",
+            "tile-sell","tile-margin","tile-brush"})
+        {
+            var baseline = initial with { Totals=Shape(true,false) };
+            Publish(a,baseline); Exact(a,aView,baseline,phase+" before");
+            var oldRows = Rows(aView);
+            var stale = initial with { Totals=Shape(phase is not ("items-source" or "tile-caption"),true) };
+            var currentB = peerRead with { Totals=Shape(false,true) };
+            var currentA = initial with { Totals=Shape(true,false) };
+            var oldVisit = Visit(a); var oldLoad = Load(a);
+            int callbacks = 0;
+            Exception? callbackFailure = null;
+            Action? checkB = null, checkA = null;
+            void Switch()
+            {
+                if (callbacks++!=0) return;
+                try
+                {
+                    Need(Active(a), phase+" did not enter the actual A publication");
+                    // During this callback the old parent predicate is false
+                    // for B, then becomes true again for A. Only a genuinely
+                    // retired visit/load and exact publication can reject A0.
+                    active=b;
+                    Show(a,false); Show(b,true);
+                    Need(PeerMounted(),
+                        $"{phase} B is not mounted: loaded={bView.TotalsGrid.IsLoaded} visible={bView.TotalsGrid.IsVisible} owner={ReferenceEquals(Window.GetWindow(bView.TotalsGrid),b.Window)}");
+                    Publish(b,currentB);
+                    checkB=Witness(b,bView,currentB,phase+" B");
+                    checkB();
+                    active=a;
+                    Show(b,false); Show(a,true);
+                    Publish(a,currentA);
+                    checkA=Witness(a,aView,currentA,phase+" newest A");
+                    checkA();
+                }
+                catch(Exception error) { callbackFailure=error; throw; }
+            }
+
+            var grid = aView.TotalsGrid;
+            var first = oldRows[0];
+            System.ComponentModel.DependencyPropertyDescriptor? descriptor = null;
+            DependencyObject? target = null;
+            EventHandler dpChanged = (_,_)=>Switch();
+            System.ComponentModel.PropertyChangedEventHandler rowChanged = (_,_)=>Switch();
+            if (phase=="row-notification") first.PropertyChanged+=rowChanged;
+            else
+            {
+                (DependencyObject Target, System.ComponentModel.DependencyPropertyDescriptor Descriptor) binding = phase switch
+                {
+                    "items-source" => (grid,System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty,typeof(DataGrid))),
+                    "tile-cost" => (aView.TotalsTileCostValue,System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock))),
+                    "tile-caption" => (aView.TotalsTileSellCaption,System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock))),
+                    "tile-sell" => (aView.TotalsTileSellValue,System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock))),
+                    "tile-margin" => (aView.TotalsTileMarginValue,System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock))),
+                    _ => (aView.TotalsTileMarginValue,System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.ForegroundProperty,typeof(TextBlock)))
+                };
+                (target,descriptor) = binding;
+                descriptor!.AddValueChanged(target,dpChanged);
+            }
+            try { Publish(a,stale); }
+            finally
+            {
+                if (phase=="row-notification") first.PropertyChanged-=rowChanged;
+                else descriptor!.RemoveValueChanged(target,dpChanged);
+            }
+            if (callbackFailure is not null) throw new InvalidOperationException(phase+" synchronous callback failed",callbackFailure);
+            Need(callbacks>0 && checkA is not null && checkB is not null && Active(a) &&
+                Visit(a)>oldVisit && Load(a)>oldLoad, phase+" lacked real A->B->A callback/retirement");
+            checkB!(); checkA!();
+            Console.WriteLine($"R5926_CALLBACK_PASS phase={phase} callbacks={callbacks} visits={oldVisit}->{Visit(a)} loads={oldLoad}->{Load(a)} B_exact=true newest_A_exact=true row_tile_cursor_selection_exact=true no_sql=true");
+        }
+        Need(a.Submitted.Length==0 && b.Submitted.Length==0, "test attempted a submission");
+        Console.WriteLine("R5926_RESULT callbacks=7/7 ordinary=PASS native_sql=false submissions=0");
     }
 
     private static void CheckActualKeyedTotals(ScopedEnterHarness h, EstimateTotalsPanel view,
