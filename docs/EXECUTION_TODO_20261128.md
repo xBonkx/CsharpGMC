@@ -34,14 +34,14 @@
 
 | Тип | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| CODE TODO (C, функциональные) | 102 | 2 | 21 | 76 | 0 | 1 | 1 | 1 |
-| CODE TODO (D, дизайн) | 7 | 1 | 0 | 6 | 0 | 0 | 0 | 0 |
+| CODE TODO (C, функциональные) | 101 | 2 | 21 | 75 | 0 | 1 | 1 | 1 |
+| CODE TODO (D, дизайн) | 6 | 1 | 0 | 5 | 0 | 0 | 0 | 0 |
 | TEST TODO (T) | 5 | 1 | 3 | 0 | 0 | 1 | 0 | 0 |
 | ACCEPTANCE TODO (A) | 54 | 47 | 3 | 0 | 0 | 1 | 3 | 0 |
 | BACKLOG (B) | 18 | 0 | 8 | 0 | 0 | 10 | 0 | 0 |
-| **Всего** | 186 | 51 | 35 | 82 | 0 | 13 | 4 | 1 |
+| **Всего** | 184 | 51 | 35 | 80 | 0 | 13 | 4 | 1 |
 
-Из 186 рабочих строк: 82 CODE READY, 104 в остальных статусах. Остаток до DONE — 186; это не количество глобальных TODO и не количество обязательных правок кода. CODE READY требует приёмки родителя, BACKLOG выделен отдельно. GRID-UNIFY-01 и S‑01 живут в профильных списках, не прибавлять к этим строкам.
+Из 184 рабочих строк: 80 CODE READY, 104 в остальных статусах. Остаток до DONE — 184; это не количество глобальных TODO и не количество обязательных правок кода. CODE READY требует приёмки родителя, BACKLOG выделен отдельно. GRID-UNIFY-01 и S‑01 живут в профильных списках, не прибавлять к этим строкам.
 
 ## Функциональные дефекты
 
@@ -125,8 +125,6 @@
 | CTX-009.03 | P0 | C | Возвраты, корзина и permanent forget | Последствия, зависимые файлы и записи; атомарность, отказ без потери данных. | CODE READY | 29.11: [return/trash dependency closure](CONTEXT_MENU_TODO_20261124.md#ctx-00903-completion-0116) — exact old-ID archive/history guards, capture/restore/forget checks in transaction, explicit return edit/restore confirmation and regressions; live Pilot/WPF acceptance pending |
 | CTX-009.04 | P0 | C | Общие опасные подтверждения | Инвентарь оставшихся диалогов, Enter не запускает действие по умолчанию, Cancel/Esc без изменений. | CODE READY | 26.12: [A1879](S1_ACCEPT_A1000.md#s01-accept-a1879), production inventory 499 App, общий default/CANCEL, исправлены опасные групповые подтверждения; live отдельно. |
 | CTX-009.05 | P0 | A | Удаление и восстановление | Pilot: отмена, зависимость, архив, stale revision, read-only и rollback; до/после. | UNVERIFIED | —  27.12: Trash common selection availability, deselect/unknown/partial disabled, actual14/14 and Core25/25. [Wave 18](NIGHT_GMC_20261227.md#wave-18--смр-видимые-строки-возврат-кэша-предмет-договора-корзина) |
-| CTX-014.01 | P2 | C | Главное меню: фокус и состояния | Esc, PlacementTarget, эксклюзивный выбор шрифта; команда срабатывает на правильной цели. | CODE READY | [CTX-014.01](CONTEXT_MENU_TODO_20261124.md): font-scale owner/current indicator, source checks; native WPF Esc/focus and live menu verification pending CTX-049.02 |
-| CTX-014.02 | P2 | D | Главное меню: popup и иконки | Направление, подменю и исходные Python-иконки; сравнение парных ресурсов. | CODE READY | 29.11: [main menu popup and exact Python icon comparison](CONTEXT_MENU_TODO_20261124.md#ctx-01402--main-popup-and-python-icon-parity-20261129); 16 paired commands, 11 geometries, 3 source tests authored; Windows/DPI pending |
 | CTX-022.01 | P1 | C | Меню столбцов: общий и специальные маршруты | Инвентарь XAML/динамических таблиц, защищённые и групповые столбцы, header ПКМ и checkbox. | CODE READY | 26.12: 38 XAML DataGrid (37 общих, 1 специальная Смета с общим menu builder), 22 программных места; добавлены поиск карточки, списки допуска/приказов и писем с/без объекта. ПКМ/клавиатура проверяют живой видимый столбец, обязательные поля защищены; [прежняя реализация](PERFORMANCE_TODO_20261124.md#perf-044-fit-owner-0046). Windows/масштаб/галочки/перезапуск — отдельная приёмка. |
 | CTX-022.03 | P1 | A | Все таблицы и перезапуск | Реальный ПКМ, StaysOpenOnClick, ширина, порядок, видимость и масштаб после перезапуска. | UNVERIFIED | — |
 | CTX-027.01 | P1 | C | Сводная: команды изменения | Сравнить Python команды и C# guards/пакетные действия, исправить отсутствующее. | CODE READY | [Summary command parity](SUMMARY_COMMAND_GUARDS_20261129.md#summary-command-parity-20261129) — hidden editable supplier field, exact batch/active-tab guards, Python command audit, tests authored; WPF/SQL acceptance pending; 26.12: ПКМ в «По поставщикам → Без поставщика», одна физическая позиция, очистка цены материала через штатную команду ячейки, native guard/Undo, выбор/снимок повторно. |

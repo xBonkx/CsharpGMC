@@ -77,19 +77,19 @@ GRID-UNIFY-01 — PARTIAL, дочерний UNIFY-01; 12 PARTIAL / 0 DONE, не 
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 15 | 0 | 2 | 11 | 0 | 0 | 2 | 0 | 0 | 0 |
 | [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 38 | 0 | 17 | 21 | 0 | 0 | 0 | 0 | 0 | 0 |
-| [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 47 | 0 | 19 | 28 | 0 | 0 | 0 | 0 | 0 | 0 |
+| [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 46 | 0 | 19 | 27 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 8 | 0 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 108 | 0 | 38 | 68 | 0 | 0 | 2 | 0 | 0 | 0 |
+| **Всего** | 107 | 0 | 38 | 67 | 0 | 0 | 2 | 0 | 0 | 0 |
 
-**Открыто 108, из них 68 CODE READY и 40 в других статусах.** Завершённые записи исключены из текущего реестра. N/A/DUPLICATE не входят в активный знаменатель. CODE READY не означает DONE. Семь ID отключённых модулей вынесены в [DEFERRED_PTO_METAL](DEFERRED_PTO_METAL_20261201.md); исключение не является закрытием.
+**Открыто 107, из них 67 CODE READY и 40 в других статусах.** Завершённые записи исключены из текущего реестра. N/A/DUPLICATE не входят в активный знаменатель. CODE READY не означает DONE. Семь ID отключённых модулей вынесены в [DEFERRED_PTO_METAL](DEFERRED_PTO_METAL_20261201.md); исключение не является закрытием.
 
 | Раздел | P0 открыто | P1 открыто | P2 открыто | Осталось |
 |---|---:|---:|---:|---:|
 | Визуальный паритет | 3 | 11 | 1 | 15 |
 | Быстродействие | 9 | 27 | 2 | 38 |
-| Контекстные меню | 7 | 30 | 10 | 47 |
+| Контекстные меню | 7 | 30 | 9 | 46 |
 | Функциональные дефекты | 3 | 5 | 0 | 8 |
-| **Всего** | 22 | 73 | 13 | 108 |
+| **Всего** | 22 | 73 | 12 | 107 |
 
 Сверять сводку по строкам после каждого изменения статусов; приёмка и рабочие пакеты имеют собственные таблицы и могут пересекаться. [Рабочая очередь](EXECUTION_TODO_20261128.md) · [Приёмка](ACCEPTANCE_TODO.md) · [Унификация](GRID_UNIFY_TODO_20261213.md).
 
@@ -180,7 +180,6 @@ GRID-UNIFY-01 — PARTIAL, дочерний UNIFY-01; 12 PARTIAL / 0 DONE, не 
 | [CTX-011](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L104) | P1 | подтверждено: ПКМ документа C# добавляет этапы, отдельные экспортные варианты, закупки, выдачу, КС, вложения, ссылку, свойства и общие пункты; Python короче и группирует иначе. | CODE READY | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L830) | Windows build/xUnit, KP/main/dop/stages/rest/archived/locked, 8+1 exports, .gmcs, SQL Pilot stale/rollback and attachment acceptance |
 | [CTX-012](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L105) | P1 | : меню карточки объекта MainWindow.xaml.cs:544+ vs object_view.py:254–260. | CODE READY | 28.11.2026: MainWindow object/card menus, ExcelImport/ExcelExistingUpdate, CardImportTargetSourceTests (not run), prior object mutation fence | Windows build/xUnit, active/archive, PDF selection/open, import/cancel, passport and SQL Pilot two-client acceptance |
 | [CTX-013](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L106) | P1 | подтверждено: MainWindow.Navigation.cs:19–89 и MainWindow.xaml:418–432 vs main_window.py:1282–1325. | CODE READY | 28.11.2026: MainWindow.Navigation/XAML, MainAndAddMenuParitySourceTests, App.Checks settings menu (not run) | Windows build/xUnit/App.Checks, Ctrl+P/F1/F5, PTO on/off, font scale, SQL Pilot/read-only, server backup info |
-| [CTX-014](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L107) | P2 | : глобальный SidebarMenuHeader шаблон MainWindow.xaml:63+ — проверить направление первого popup (вниз), подменю вправо, Esc, фокус, привязку PlacementTarget, эксклюзивный выбор размера шрифта, иконки каждого пункта. | CODE READY | [последняя запись по ID](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L47) | CTX-014.01/.02 CODE READY: [main popup/icon evidence](CONTEXT_MENU_TODO_20261124.md#ctx-01402--main-popup-and-python-icon-parity-20261129); CTX-049.02/.03 Windows/DPI/Pilot acceptance pending |
 | [CTX-015](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L110) | P1 | подтверждено: EstimateView.TemporaryView.cs:21–115 vs kp_editor.py:2350–2399 отсутствуют в меню «Сделать комплектующим строки выше Ctrl+]» и «Сделать обычной строкой Ctrl+[». | CODE READY | 28.11.2026: IndentHierarchyPlan, guarded menu/keyboard/SQL writer; 9 domain cases and PilotIndentCases (not run) | Windows build/xUnit, keyboard/menu, SQL Pilot round-trip/rollback/financial parity |
 | [CTX-016](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L111) | P1 | подтверждено: Python «Цену X — всем таким же строкам (N)» появляется только при ненулевой цене и наличии отличающихся совпадений; C# «Цена как у этой…» с выбором клиент/закуп. | CODE READY | 28.11.2026: PriceLikeBatchPlan, SqlServerPriceLike, EstimateView.Cells/TemporaryView, domain/source/Pilot regressions (not run) | Windows build/xUnit, SQL Pilot stale/rollback, menu/keyboard and 2500+ rows |
 | [CTX-017](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L112) | P1 | подтверждено: «Копировать систему…» доступна Python при любом key; C# включена лишь для IsSystem. | CODE READY | 28.11.2026 ChatGPT/main: actual owning-system resolution, stale row rejection, source/Domain tests (not run), F2 and existing shortcut routes | Windows build/xUnit, mouse/keyboard and SQL Pilot copy; verify menu layout |
