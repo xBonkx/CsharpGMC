@@ -1001,10 +1001,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1269 · №04 · Смешанная XLSX-книга КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same mixed sale+plan workbook for exact independent company roots, source from one published native graph/IndependentCompanyQuantities; no separate numeric/plain read or separate company plan admission. Same bounded native company SQL before DML/after journal, exact company owner/all selected root IDs and both native prices, two DML in one graph transaction/receipt/Undo, raw formula map/NULL distinct. Common preview/workbook. Existing procurement/fact/linked/staged/special forms remain.
 
-<a id="s01-accept-a1270"></a>
-
-- [ ] **№A1270 · №03 · Проверка ссылок и сохранённых результатов формул Excel · 24.12.2026 · CODE READY, live acceptance NOT RUN.** XLSX/XLSM physical reader refuses blank/error formula cache and #REF! even with stale numeric result; flag blocks append, qty/review before preflight, comparison read-only. Valid cached result referencing added source row reused in existing atomic package; actual file regression valid D3=D4*2, corrupt ref with cached number and error cache. Legacy parser lastTop.Children/Flatten/direct staged copy cannot represent child-of-child; expressions never persisted; no fake deep nesting, no invented dynamic Excel formula language. Legacy .xls error cache not exposed.
-
 <a id="s01-accept-a1271"></a>
 
 - [ ] **№A1271 · №09 · Количество Материалов/Сводной → цена той же позиции КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Generalized WarmEstimateNumber existing sale-only, exact SameWarmRootNumbers and both native originals, retained actual cost qty token/AcceptedMoneyImage and existing bulkMoneyBasis. Same current owner/visit/feed, sale/amount/header immediately without qty recomputation; cost literal qty uses same native terminal journal guarantee, exact predecessor ACK, own inverses/ordered receipt, refusal/unknown blocks dependent. Opposite KP sale→cost qty, third switch and long dependent chain remain.
