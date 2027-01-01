@@ -56,6 +56,12 @@ class ClaimsTests(unittest.TestCase):
                "writePaths":[path],"readPaths":[],"writeMechanisms":[],"readMechanisms":[],"writeSymbols":[],"readSymbols":[],
                "priority":"P1","authorization":"confirmed","continuationConfirmed":False,"dependencies":[]}
         return dict(value,**changes)
+    def direct_attempt_fields(self,parent=None):
+        import base64,hashlib
+        tree=self.git("rev-parse","HEAD^{tree}");base=parent or self.sha
+        raw=(f"tree {tree}\nparent {base}\nauthor QA <qa@example.invalid> 1 +0000\ncommitter QA <qa@example.invalid> 1 +0000\n\nsynthetic exact direct candidate\n").encode("ascii")
+        return {"candidateSha":hashlib.sha1(b"commit "+str(len(raw)).encode()+b"\0"+raw).hexdigest(),"candidateCommit":base64.b64encode(raw).decode("ascii")}
+
     def request(self,owner,action,**payload):
         if action=="close-reserve":payload.setdefault("recoveryProtocol",c.CLOSE_RECOVERY_PROTOCOL)
         return c.remote(self.endpoint,owner,self.tokens[owner],{"schemaVersion":1,"repository":c.REPO_ID,"repoSha":self.sha,"action":action,**payload})
@@ -460,8 +466,8 @@ class ClaimsTests(unittest.TestCase):
         undone=self.request("alice","close-unreserve",receipt=reserved);self.assertEqual(undone["status"],"ACCEPTANCE_CLOSE_UNRESERVED",undone)
         self.assertTrue(all(not row["writePaths"] for row in self.request("bob","list")["claims"]))
         reserved=self.request("alice","close-reserve",members=members);self.assertEqual(reserved["status"],"ACCEPTANCE_CLOSE_RESERVED",reserved)
-        attempted=self.request("alice","close-attempt",receipt=reserved,candidateSha="a"*40);self.assertEqual(attempted["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempted)
-        self.remote_main.return_value="a"*40
+        fields=self.direct_attempt_fields();attempted=self.request("alice","close-attempt",receipt=reserved,**fields);self.assertEqual(attempted["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempted)
+        self.remote_main.return_value=fields["candidateSha"]
         released=self.request("alice","close-release",receipt=reserved);self.assertEqual((released["status"],released["releasedCount"]),("ACCEPTANCE_CLOSE_RELEASED",6))
         self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{b["claimId"],peer["claimId"]})
 
@@ -504,8 +510,8 @@ class ClaimsTests(unittest.TestCase):
         reviewed=[dict(m,testedRepoSha=self.sha,evidenceSha256="d"*64) for m in acquired["members"][:2]]
         reserved=self.request("alice","close-reserve",members=reviewed);self.assertEqual(reserved["status"],"ACCEPTANCE_CLOSE_RESERVED",reserved)
         self.assertEqual(self.request("bob","list")["status"],"CLAIMS_COMPLETE")
-        attempted=self.request("alice","close-attempt",receipt=reserved,candidateSha="a"*40);self.assertEqual(attempted["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempted)
-        self.remote_main.return_value="a"*40
+        fields=self.direct_attempt_fields();attempted=self.request("alice","close-attempt",receipt=reserved,**fields);self.assertEqual(attempted["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempted)
+        self.remote_main.return_value=fields["candidateSha"]
         released=self.request("alice","close-release",receipt=reserved);self.assertEqual((released["status"],released["releasedCount"]),("ACCEPTANCE_CLOSE_RELEASED",2))
         self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{disjoint["claimId"],acquired["members"][2]["claimId"]})
         self.assertEqual(self.request("bob","acquire",candidate=dict(candidate(ids[7],"bob"),writeMechanisms=[key]))["reason"],"SHARED_MECHANISM_OVERLAP")
@@ -634,12 +640,33 @@ class ClaimsTests(unittest.TestCase):
         raw={"receipt":receipt,"evidenceFiles":{own["id"]:str(shared)},"confirmed":True}
         def push(target):
             with closing(sqlite3.connect(self.db)) as db:
-                self.assertEqual(c.close_event(db,receipt["receiptDigest"],"attempt"),{"candidateSha":target,"receiptDigest":receipt["receiptDigest"],"repoSha":self.sha})
+                import base64
+                raw_commit=subprocess.check_output(["git","-C",str(client),"cat-file","commit",target])
+                proof=c.close_commit_proof(self.sha,target,base64.b64encode(raw_commit).decode("ascii"))
+                self.assertEqual(c.close_event(db,receipt["receiptDigest"],"attempt"),{"receiptDigest":receipt["receiptDigest"],"repoSha":self.sha,**proof})
             published[0]=target;self.remote_main.return_value=target
         result=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:published[0],push=push)
         self.assertEqual(result["status"],"ACCEPTANCE_CLOSE_PUBLISHED",result)
         self.assertEqual(self.request("bob","list")["claims"],[row for row in initial if row["claimId"]==peer["claimId"]])
         with closing(sqlite3.connect(self.db)) as db:self.assertEqual(c.close_event(db,receipt["receiptDigest"],"terminal")["status"],"ACCEPTANCE_CLOSE_RELEASED")
+
+    def test_attempt_requires_exact_direct_commit_object_and_upgrade(self):
+        from contextlib import closing
+        import sqlite3
+        ids,candidate,member=self.close_fixture();own=self.request("alice","acquire",candidate=candidate(ids[0],"alice"))
+        receipt=self.request("alice","close-reserve",members=[member(own)],recoveryProtocol=c.CLOSE_RECOVERY_PROTOCOL)
+        self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt);fields=self.direct_attempt_fields();digest=receipt["receiptDigest"]
+        self.assertEqual(self.request("alice","close-attempt",receipt=receipt,candidateSha=fields["candidateSha"])["reason"],"ACCEPTANCE_CLOSE_ATTEMPT_PROOF_UPGRADE_REQUIRED")
+        self.assertEqual(self.request("alice","close-attempt",receipt=receipt,**dict(fields,candidateCommit="not-base64"))["reason"],"ACCEPTANCE_CLOSE_COMMIT_PROOF_INVALID")
+        self.assertEqual(self.request("alice","close-attempt",receipt=receipt,**dict(fields,candidateSha="a"*40))["reason"],"ACCEPTANCE_CLOSE_COMMIT_HASH_MISMATCH")
+        self.assertEqual(self.request("alice","close-attempt",receipt=receipt,**self.direct_attempt_fields(parent="b"*40))["reason"],"ACCEPTANCE_CLOSE_DIRECT_COMMIT_REQUIRED")
+        with closing(sqlite3.connect(self.db)) as db:self.assertIsNone(c.close_event(db,digest,"attempt"))
+        proof=c.close_commit_proof(self.sha,fields["candidateSha"],fields["candidateCommit"])
+        result=self.request("alice","close-attempt",receipt=receipt,**fields)
+        self.assertEqual(result,c.close_attempt_receipt(self.sha,"alice",receipt,proof))
+        with closing(sqlite3.connect(self.db)) as db:
+            record=c.close_event(db,digest,"attempt");self.assertEqual(record,{"receiptDigest":digest,"repoSha":self.sha,**proof})
+            self.assertNotIn("candidateCommit",record)
 
     def test_close_push_url_mismatch_or_multiple_refuses_before_write_or_attempt(self):
         import hashlib,sqlite3

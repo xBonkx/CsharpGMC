@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
 import hashlib
 import hmac
@@ -620,6 +621,10 @@ CLOSE_MEMBER_FIELDS={"id","claimId","criterionBlockSha256","testedRepoSha","evid
 CLOSE_RECEIPT_FIELDS={"status","repoSha","repository","owner","members","writePaths","receiptDigest","accepted","executionAllowed"}
 CLOSE_RECOVERY_PROTOCOL="durable-attempt-v1"
 CLOSE_RECOVERY_NONCE="recoveryNonce"
+CLOSE_COMMIT_MAX_BYTES=16*1024
+CLOSE_ATTEMPT_V1_FIELDS={"receiptDigest","candidateSha","repoSha"}
+CLOSE_ATTEMPT_PROOF_FIELDS={"candidateSha","candidateParent","candidateTree","commitProofSha256"}
+CLOSE_ATTEMPT_V2_FIELDS=CLOSE_ATTEMPT_V1_FIELDS|CLOSE_ATTEMPT_PROOF_FIELDS
 CLOSE_RECOVERY_SCHEMA={
     "acceptance_close_events":("table","CREATE TABLE acceptance_close_events (receipt_digest TEXT NOT NULL, phase TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(receipt_digest,phase))"),
     "acceptance_close_no_update":("trigger","CREATE TRIGGER acceptance_close_no_update BEFORE UPDATE ON acceptance_close_events BEGIN SELECT RAISE(ABORT,'immutable acceptance close event'); END"),
@@ -769,6 +774,32 @@ def close_unpromotion(root,row,receipt):
     return dict(plan.scope(root,stored,claim=True),scopeConfirmed=True)
 
 
+def close_commit_proof(base,candidate,encoded):
+    """Verify the actual Git commit object, retaining only cryptographic metadata.
+
+    The hash binds the entire raw commit (including its unique direct parent).
+    No unreviewed content or Git object is installed on the host. A valid
+    candidate can only be an ordinary direct child of the reserved base.
+    """
+    refuse_unless(isinstance(base,str) and isinstance(candidate,str) and plan.SHA.fullmatch(base)
+                  and plan.SHA.fullmatch(candidate) and len(base)==len(candidate) and candidate!=base
+                  and isinstance(encoded,str) and 0<len(encoded)<=4*((CLOSE_COMMIT_MAX_BYTES+2)//3),"ACCEPTANCE_CLOSE_COMMIT_PROOF_REQUIRED")
+    try:raw=base64.b64decode(encoded,validate=True)
+    except (ValueError,TypeError):plan.fail("ACCEPTANCE_CLOSE_COMMIT_PROOF_INVALID")
+    refuse_unless(0<len(raw)<=CLOSE_COMMIT_MAX_BYTES and base64.b64encode(raw).decode("ascii")==encoded,"ACCEPTANCE_CLOSE_COMMIT_PROOF_INVALID")
+    algorithm=hashlib.sha1 if len(candidate)==40 else hashlib.sha256
+    refuse_unless(algorithm(b"commit "+str(len(raw)).encode("ascii")+b"\0"+raw).hexdigest()==candidate,"ACCEPTANCE_CLOSE_COMMIT_HASH_MISMATCH")
+    header,separator,_=raw.partition(b"\n\n");lines=header.split(b"\n")
+    trees=[line[5:] for line in lines if line.startswith(b"tree ")]
+    parents=[line[7:] for line in lines if line.startswith(b"parent ")]
+    refuse_unless(separator and len(trees)==1 and lines[0]==b"tree "+trees[0] and parents==[base.encode("ascii")]
+                  and len(lines)>1 and lines[1]==b"parent "+parents[0],"ACCEPTANCE_CLOSE_DIRECT_COMMIT_REQUIRED")
+    try:tree=trees[0].decode("ascii")
+    except UnicodeError:plan.fail("ACCEPTANCE_CLOSE_COMMIT_PROOF_INVALID")
+    refuse_unless(plan.SHA.fullmatch(tree) and len(tree)==len(candidate),"ACCEPTANCE_CLOSE_COMMIT_PROOF_INVALID")
+    return {"candidateSha":candidate,"candidateParent":base,"candidateTree":tree,"commitProofSha256":hashlib.sha256(raw).hexdigest()}
+
+
 def close_recovery_record(root,db,receipt,rows,before):
     """Strictly bind the durable receipt and complete prior/active member bytes."""
     digest=receipt["receiptDigest"]
@@ -787,16 +818,21 @@ def close_recovery_record(root,db,receipt,rows,before):
                   and json.loads(old[cid])==close_unpromotion(root,rows[0],receipt),"ACCEPTANCE_CLOSE_RECOVERY_SCOPE_CHANGED")
     attempt=close_event(db,digest,"attempt")
     if attempt is not None:
-        refuse_unless(isinstance(attempt,dict) and set(attempt)=={"receiptDigest","candidateSha","repoSha"}
+        refuse_unless(isinstance(attempt,dict) and set(attempt) in (CLOSE_ATTEMPT_V1_FIELDS,CLOSE_ATTEMPT_V2_FIELDS)
                       and attempt["receiptDigest"]==digest and attempt["repoSha"]==receipt["repoSha"]
                       and isinstance(attempt["candidateSha"],str) and plan.SHA.fullmatch(attempt["candidateSha"])
                       and attempt["candidateSha"]!=receipt["repoSha"],"ACCEPTANCE_CLOSE_RECOVERY_ATTEMPT_CHANGED")
+        if set(attempt)==CLOSE_ATTEMPT_V2_FIELDS:
+            refuse_unless(attempt["candidateParent"]==receipt["repoSha"] and isinstance(attempt["candidateTree"],str)
+                          and plan.SHA.fullmatch(attempt["candidateTree"]) and len(attempt["candidateTree"])==len(attempt["candidateSha"])
+                          and len(attempt["candidateParent"])==len(attempt["candidateSha"])
+                          and isinstance(attempt["commitProofSha256"],str) and SNAPSHOT_DIGEST.fullmatch(attempt["commitProofSha256"]),"ACCEPTANCE_CLOSE_RECOVERY_ATTEMPT_CHANGED")
     return old[cid],attempt
 
 
-def close_attempt_receipt(sha,owner,receipt,candidate):
+def close_attempt_receipt(sha,owner,receipt,proof):
     return {"status":"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED","repoSha":sha,"owner":owner,
-            "receiptDigest":receipt["receiptDigest"],"candidateSha":candidate,"accepted":False,"executionAllowed":False}
+            "receiptDigest":receipt["receiptDigest"],**proof,"accepted":False,"executionAllowed":False}
 
 
 def evidence_batch_candidates(root,owner,rows):
@@ -1505,6 +1541,8 @@ class Claims:
                         candidate=raw["candidateSha"]
                         refuse_unless(attempt is None and receipt["repoSha"]==self.sha and isinstance(candidate,str)
                                       and plan.SHA.fullmatch(candidate) and candidate!=self.sha,"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+                        refuse_unless("candidateCommit" in raw,"ACCEPTANCE_CLOSE_ATTEMPT_PROOF_UPGRADE_REQUIRED")
+                        commit_proof=close_commit_proof(self.sha,candidate,raw["candidateCommit"])
                         expected_published=self.sha
                     else:
                         refuse_unless(attempt is not None,"ACCEPTANCE_CLOSE_ATTEMPT_REQUIRED")
@@ -1537,8 +1575,8 @@ class Claims:
                 refuse_unless(before==promotion_registry and rows==selected,"ACCEPTANCE_CLOSE_REGISTRY_CHANGED_BEFORE_ATTEMPT")
                 _,attempt=close_recovery_record(self.root,db,receipt,rows,before)
                 refuse_unless(attempt is None,"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
-                append_close_event(db,receipt["receiptDigest"],"attempt",{"receiptDigest":receipt["receiptDigest"],"candidateSha":candidate,"repoSha":self.sha})
-                expected=before;result=close_attempt_receipt(self.sha,owner,receipt,candidate)
+                append_close_event(db,receipt["receiptDigest"],"attempt",{"receiptDigest":receipt["receiptDigest"],"repoSha":self.sha,**commit_proof})
+                expected=before;result=close_attempt_receipt(self.sha,owner,receipt,commit_proof)
             elif action=="close-unreserve":
                 if CLOSE_RECOVERY_NONCE in receipt:
                     replacement,attempt=close_recovery_record(self.root,db,receipt,rows,before)
@@ -1579,8 +1617,10 @@ class Claims:
             common={"schemaVersion","repository","repoSha","action"}
             fields={"acquire":{"candidate"},"list":set(),"dashboard":set(),"release":{"claimId","id"},
                     "snapshot":set(),"snapshot-page":{"snapshotDigest","pageIndex"},
-                    "close-reserve":{"members"},"close-unreserve":{"receipt"},"close-release":{"receipt"},"close-attempt":{"receipt","candidateSha"},"evidence-acquire-batch":{"candidates"}}
-            refuse_unless(isinstance(action,str) and action in fields and (set(raw)==common|fields[action] or (action=="close-reserve" and set(raw)==common|fields[action]|{"recoveryProtocol"} and raw["recoveryProtocol"]==CLOSE_RECOVERY_PROTOCOL)),"INVALID_CLAIMS_REQUEST")
+                    "close-reserve":{"members"},"close-unreserve":{"receipt"},"close-release":{"receipt"},"close-attempt":{"receipt","candidateSha","candidateCommit"},"evidence-acquire-batch":{"candidates"}}
+            refuse_unless(isinstance(action,str) and action in fields and (set(raw)==common|fields[action]
+                          or (action=="close-reserve" and set(raw)==common|fields[action]|{"recoveryProtocol"} and raw["recoveryProtocol"]==CLOSE_RECOVERY_PROTOCOL)
+                          or (action=="close-attempt" and set(raw)==common|{"receipt","candidateSha"})),"INVALID_CLAIMS_REQUEST")
             identity(self.root,self.sha)
             if action in ("close-reserve","close-unreserve","close-release","close-attempt"):
                 return self._acceptance_close(owner,domains,raw)
@@ -1878,7 +1918,8 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                     refuse_unless(result["members"]==close_members(request["members"]) and (CLOSE_RECOVERY_NONCE in result)==(request.get("recoveryProtocol")==CLOSE_RECOVERY_PROTOCOL),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
                 elif action=="close-attempt":
                     receipt=verify_close_receipt(request["receipt"],owner)
-                    refuse_unless(CLOSE_RECOVERY_NONCE in receipt and result==close_attempt_receipt(request["repoSha"],owner,receipt,request["candidateSha"]),"ACCEPTANCE_CLOSE_ATTEMPT_RECEIPT_UNVERIFIED")
+                    proof=close_commit_proof(request["repoSha"],request["candidateSha"],request.get("candidateCommit"))
+                    refuse_unless(CLOSE_RECOVERY_NONCE in receipt and result==close_attempt_receipt(request["repoSha"],owner,receipt,proof),"ACCEPTANCE_CLOSE_ATTEMPT_RECEIPT_UNVERIFIED")
                 elif action in ("close-unreserve","close-release"):
                     receipt=verify_close_receipt(request["receipt"],owner)
                     expected={"status":"ACCEPTANCE_CLOSE_UNRESERVED" if action=="close-unreserve" else "ACCEPTANCE_CLOSE_RELEASED", "repoSha":request["repoSha"],"owner":owner,"receiptDigest":receipt["receiptDigest"],"accepted":False,"executionAllowed":False}
@@ -1994,9 +2035,12 @@ def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
     if CLOSE_RECOVERY_NONCE in receipt:
         # Never push without a durable exact candidate attempt. A lost response
         # does not authorize either a retry or an unreserve after a recorded attempt.
-        try:attempt=fetch(snapshot_request(sha,"close-attempt",receipt=receipt,candidateSha=target),60.0)
+        raw_commit=subprocess.check_output(["git","-C",str(root),"--no-replace-objects","cat-file","commit",target],stderr=subprocess.PIPE,timeout=10)
+        encoded_commit=base64.b64encode(raw_commit).decode("ascii")
+        proof=close_commit_proof(sha,target,encoded_commit)
+        try:attempt=fetch(snapshot_request(sha,"close-attempt",receipt=receipt,candidateSha=target,candidateCommit=encoded_commit),60.0)
         except (OSError,ValueError,subprocess.SubprocessError):attempt=None
-        if attempt!=close_attempt_receipt(sha,owner,receipt,target):
+        if attempt!=close_attempt_receipt(sha,owner,receipt,proof):
             if isinstance(attempt,dict) and attempt.get("reason")=="ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED":return stale_base_before_push(target)
             return hold("ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED",localCommit=target,receiptDigest=receipt["receiptDigest"])
     try:
