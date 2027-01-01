@@ -235,6 +235,7 @@ internal static class ColumnMenuChecks
             Require(applied == 2, "Current reset command was not executed.");
 
             CheckPendingResizeReset(directory);
+            CheckOrderResetAndCachedReload(directory);
             CheckProgressPriceProfileMigration(directory);
             Console.WriteLine("Column menu profile/visibility/width/order checks passed (no SQL).");
         }
@@ -320,6 +321,94 @@ internal static class ColumnMenuChecks
                 "A fresh resize after reset did not persist its exact gripper width.");
             AssertIndependentFields();
             Console.WriteLine("PASS routed real column resize/reset: old queued save suppressed, fresh resize persists, order/visibility intact (no SQL).");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void CheckOrderResetAndCachedReload(string directory)
+    {
+        const string key = "cached-order-reset";
+        var path = Path.Combine(directory, key + ".json");
+        File.WriteAllText(path,
+            """{"Widths":{"cost#0":147,"legacy#0":182},"Order":["name#0","legacy#0","mode#0","cost#0"],"Shown":["legacy#0"]}""");
+        var cached = CreateGrid(key);
+        var peer = CreateGrid(key);
+        var loaded = 0;
+        var unloaded = 0;
+        cached.Loaded += (_, _) => loaded++;
+        cached.Unloaded += (_, _) => unloaded++;
+        var host = new Window { Content = cached, Width = 480, Height = 240, ShowInTaskbar = false, ShowActivated = false };
+
+        void Drain()
+        {
+            host.UpdateLayout();
+            host.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
+            host.UpdateLayout();
+        }
+        void Independent(DataGrid grid, bool hiddenCost)
+        {
+            Require(grid.Columns[1].Width.IsAbsolute && grid.Columns[1].Width.Value == 147 &&
+                grid.Columns[3].Width.IsAbsolute && grid.Columns[3].Width.Value == 182 &&
+                grid.Columns[3].Visibility == Visibility.Visible &&
+                grid.Columns[2].Visibility == Visibility.Collapsed &&
+                grid.Columns[1].Visibility == (hiddenCost ? Visibility.Collapsed : Visibility.Visible),
+                "Order-only reset or cached reload changed independent width/visibility fields.");
+        }
+        void DefaultOrder(DataGrid grid) =>
+            Require(grid.Columns.Select(c => c.DisplayIndex).SequenceEqual(new[] { 0, 1, 2, 3 }),
+                "Order-only reset did not reapply the declared default with the fixed mode slot.");
+
+        try
+        {
+            host.Show();
+            Drain();
+            Require(cached.IsLoaded && loaded > 0 && cached.Columns[1].DisplayIndex == 3 &&
+                cached.Columns[3].DisplayIndex == 1, "The cached grid did not load the saved custom order.");
+            Independent(cached, hiddenCost: false);
+            var stale = Menu(cached);
+            var staleWidth = Item(stale, "Вернуть ширину столбцов по умолчанию");
+            var staleCost = Item(stale, "Закупка");
+
+            host.Content = peer;
+            Drain();
+            Require(!cached.IsLoaded && unloaded > 0 && peer.IsLoaded &&
+                peer.Columns[1].DisplayIndex == 3, "The same-key peer did not load after actual cached detach.");
+            var peerReset = Item(Menu(peer), "Вернуть порядок столбцов");
+            Require(peerReset.IsEnabled, "The ordinary loaded grid could not reset its order.");
+            peerReset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Drain();
+            DefaultOrder(peer);
+            Independent(peer, hiddenCost: false);
+            Click(Item(Menu(peer), "Закупка"), false);
+            Drain();
+            DefaultOrder(peer);
+            Independent(peer, hiddenCost: true);
+            using (var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path)))
+            {
+                var root = json.RootElement;
+                Require(root.GetProperty("Order").GetArrayLength() == 0 &&
+                    root.GetProperty("Widths").GetProperty("cost#0").GetDouble() == 147 &&
+                    root.GetProperty("Widths").GetProperty("legacy#0").GetDouble() == 182 &&
+                    root.GetProperty("Shown").EnumerateArray().Any(v => v.GetString() == "legacy#0") &&
+                    root.GetProperty("Hidden").EnumerateArray().Any(v => v.GetString() == "cost#0"),
+                    "Order reset or peer visibility change did not persist independent settings exactly.");
+            }
+            var saved = File.ReadAllBytes(path);
+            host.Content = cached;
+            Drain();
+            Require(ReferenceEquals(host.Content, cached) && cached.IsLoaded && loaded >= 2 && !peer.IsLoaded,
+                "The old cached instance did not actually reload.");
+            DefaultOrder(cached);
+            Independent(cached, hiddenCost: true);
+            Require(File.ReadAllBytes(path).SequenceEqual(saved), "Cached reload overwrote the newer profile.");
+            // A stale menu from before the detach may not undo the newer same-key settings.
+            staleWidth.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Click(staleCost, true);
+            Drain();
+            DefaultOrder(cached);
+            Independent(cached, hiddenCost: true);
+            Require(File.ReadAllBytes(path).SequenceEqual(saved), "A stale cached menu overwrote newer peer settings.");
+            Console.WriteLine("PASS actual order-only reset and same-key cached unload/reload: saved width/visibility retained, stale menu no write (no SQL).");
         }
         finally { host.Close(); }
     }
