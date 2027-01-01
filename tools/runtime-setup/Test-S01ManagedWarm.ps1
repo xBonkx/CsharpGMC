@@ -44,6 +44,13 @@ $builder=[pscustomobject]@{InitialCatalog=$script:ManagedCatalog;DataSource='tcp
     PersistSecurityInfo=$false;ApplicationIntent='ReadWrite'}
 Assert-ManagedConnection $builder 'OTHER-PC'
 Check $true 'approved remote password-free TLS target'
+# Microsoft.Data.SqlClient is a DbConnectionStringBuilder dictionary in PowerShell.
+# Use canonical spaced SQL keywords; never change the child runtime profile.
+$guardKeywords=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+Set-ManagedGuardTransport $guardKeywords
+Check ($guardKeywords.Count -eq 3 -and $guardKeywords['Pooling'] -eq $false -and
+    $guardKeywords['Connect Retry Count'] -eq 0 -and $guardKeywords['Connect Timeout'] -eq 10 -and
+    -not $guardKeywords.ContainsKey('ConnectTimeout')) 'canonical independent guard transport keywords'
 $builder.InitialCatalog='another-db'
 MustHold {Assert-ManagedConnection $builder 'OTHER-PC'} 'all other catalogs refused'
 $builder.InitialCatalog=$script:ManagedCatalog; $builder.TrustServerCertificate=$true

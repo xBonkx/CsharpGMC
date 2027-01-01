@@ -286,6 +286,14 @@ function Read-ManagedCoreLiteral($Core,[string]$Type,[string]$Name) {
     if ([string]::IsNullOrWhiteSpace($value)) { Refuse-ManagedWarm 'NATIVE_GUARD_CONSTANT_EMPTY' }
     return $value
 }
+function Set-ManagedGuardTransport($Builder) {
+    # Microsoft.Data.SqlClient's PowerShell dictionary adapter requires the
+    # canonical connection-string keywords, not CLR property spellings.
+    # This is the independent guard's builder only, never the child profile.
+    $Builder['Pooling']=$false
+    $Builder['Connect Retry Count']=0
+    $Builder['Connect Timeout']=10
+}
 function Read-ManagedNative($Profile,$Core,[int]$ExpectedPid,[int]$PeerPid=0) {
     if ($ExpectedPid -lt 0 -or $PeerPid -lt 0 -or ($PeerPid -gt 0 -and $PeerPid -eq $ExpectedPid)) {
         Refuse-ManagedWarm 'PAIR_DUPLICATE_OR_INVALID_PID'
@@ -302,9 +310,7 @@ function Read-ManagedNative($Profile,$Core,[int]$ExpectedPid,[int]$PeerPid=0) {
     $builder=[Microsoft.Data.SqlClient.SqlConnectionStringBuilder]::new($Profile.ConnectionString)
     Assert-ManagedConnection $builder ([Environment]::MachineName)
     # Guard connection never leaves an idle SQL pool that could masquerade as a peer.
-    $builder.Pooling=$false
-    $builder.ConnectRetryCount=0
-    $builder.ConnectTimeout=10
+    Set-ManagedGuardTransport $builder
     $connection=[Microsoft.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
     $tx=$null; $command=$null; $reader=$null
     try {
