@@ -122,7 +122,7 @@ def trusted_engine(repo, trusted):
     return dll
 
 
-def run_engine(dll, repo, action, index=None, *, reuse_core=None):
+def run_engine(dll, repo, action, index=None, *, reuse_core=None, transfer_from=None):
     """Fixed installed engine only; no shell, arbitrary DLL, product or SQL."""
     args = ["dotnet", str(dll), action, "--repo", str(repo)]
     if action == "verify-cache":
@@ -131,26 +131,31 @@ def run_engine(dll, repo, action, index=None, *, reuse_core=None):
         args += ["--out", str(index)]
         if reuse_core is not None:
             args += ["--reuse-core", str(reuse_core)]
+    elif action == "transfer-identical":
+        if transfer_from is None:raise RuntimeError("Exact prior repo and graph required")
+        prior_root,prior_index=transfer_from
+        args += ["--out",str(index),"--from-repo",str(prior_root),"--from-index",str(prior_index)]
     elif action != "cache-key":
         raise RuntimeError("unsupported engine operation")
+    if transfer_from is not None and action!="transfer-identical":raise RuntimeError("Transfer is only an explicit engine operation")
     if reuse_core is not None and action != "build":
         raise RuntimeError("Core reuse is only an explicit build option")
     try:
         process = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
-                                 timeout=300 if action == "build" else 120, check=False)
+                                 timeout=300 if action in ("build","transfer-identical") else 120, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        status = "BUILD_UNCONFIRMED" if action == "build" else "ENGINE_VERIFICATION_UNAVAILABLE"
+        status = "BUILD_UNCONFIRMED" if action in ("build","transfer-identical") else "ENGINE_VERIFICATION_UNAVAILABLE"
         raise Refusal(status, "Installed engine did not complete the requested operation; no automatic retry.") from exc
     if process.returncode or len(process.stdout) > 32768:
-        status = "BUILD_UNCONFIRMED" if action == "build" else "ENGINE_VERIFICATION_REFUSED"
+        status = "BUILD_UNCONFIRMED" if action in ("build","transfer-identical") else "ENGINE_VERIFICATION_REFUSED"
         raise Refusal(status, "Installed engine refused the operation; no fallback to another graph.")
     try:
         result = json.loads(process.stdout)
     except (ValueError, UnicodeError) as exc:
-        raise Refusal("BUILD_UNCONFIRMED" if action == "build" else "ENGINE_VERIFICATION_REFUSED",
+        raise Refusal("BUILD_UNCONFIRMED" if action in ("build","transfer-identical") else "ENGINE_VERIFICATION_REFUSED",
                       "Installed engine returned no valid bounded proof.") from exc
     if not isinstance(result, dict):
-        raise Refusal("BUILD_UNCONFIRMED" if action == "build" else "ENGINE_VERIFICATION_REFUSED",
+        raise Refusal("BUILD_UNCONFIRMED" if action in ("build","transfer-identical") else "ENGINE_VERIFICATION_REFUSED",
                       "Invalid installed engine result.")
     return result
 
@@ -168,7 +173,8 @@ def key_for(repo, dll):
     # cache-key response, not an inference from source text or DLL timestamps.
     features = key.get("features")
     return {**{k: key[k] for k in ("worktreeId", "graphKey", "sourceFingerprint", "indexedAtSha")},
-            "reuseCoreSupported": isinstance(features, list) and "reuse-core" in features}
+            "reuseCoreSupported": isinstance(features, list) and "reuse-core" in features,
+            "transferIdenticalSupported": isinstance(features,list) and "transfer-identical" in features}
 
 
 def proof_for(repo, dll, path, key):
@@ -296,11 +302,14 @@ def mcp_snippet(trusted, repo, index, worktree):
                       "args = " + fmt(args), "cwd = " + fmt(str(repo))))
 
 
-def manage(repo, cache_home=None, candidate_index=None, *, ensure=False, snippet=False, reuse_core=None,
+def manage(repo, cache_home=None, candidate_index=None, *, ensure=False, snippet=False, reuse_core=None, transfer_from=None,
            _trusted=TRUSTED_ROOT):
     os.environ["GIT_NO_LAZY_FETCH"] = "1"
     os.environ["GIT_TERMINAL_PROMPT"] = "0"
     try:
+        if transfer_from is not None and (not ensure or candidate_index is not None or reuse_core is not None
+                                           or not isinstance(transfer_from,(tuple,list)) or len(transfer_from)!=2):
+            raise Refusal("INVALID_OPTION","Identical transfer requires explicit ensure, deterministic target, and one prior exact repo/index pair.")
         if reuse_core is not None and (not ensure or candidate_index is not None):
             raise Refusal("INVALID_OPTION", "--reuse-core is only for explicit ensure of a deterministic target, not status or candidate-index.")
         trusted, root = checkout(_trusted), checkout(repo)
@@ -311,11 +320,27 @@ def manage(repo, cache_home=None, candidate_index=None, *, ensure=False, snippet
         candidate = candidate_index is not None
         index = safe_index(home, candidate_index) if candidate else derived
         prior, prior_stamp = prior_core(home, reuse_core, derived) if reuse_core is not None else (None, None)
+        transfer_root=transfer_index=transfer_stamp=transfer_key=None
+        transfer_info=None
+        if transfer_from is not None:
+            transfer_root=checkout(transfer_from[0]);transfer_index,transfer_stamp=prior_core(home,transfer_from[1],derived)
+            if transfer_root==root:raise Refusal("INVALID_REUSE_CORE","Identical transfer requires a distinct prior checkout.")
+            transfer_info={"requested":True,"reused":False,"reason":"unsupported_engine"}
+            if key["transferIdenticalSupported"]:
+                if trusted_engine(transfer_root,trusted)!=dll:
+                    raise Refusal("ENGINE_BUILD_REQUIRED","Prior checkout differs from installed trusted engine.")
+                transfer_key=key_for(transfer_root,dll)
+                transfer_info["reason"]="different_source_fingerprint"
+                if transfer_key["sourceFingerprint"]==key["sourceFingerprint"]:
+                    proof=proof_for(transfer_root,dll,transfer_index,transfer_key)
+                    if proof["indexedAtSha"]!=transfer_key["indexedAtSha"]:
+                        raise Refusal("INVALID_REUSE_CORE","Transfer prior graph is not indexed at its exact previous pin.")
+                    transfer_info["reason"]="eligible_source_fingerprint"
         identity = {"workspace": str(root), "cacheHome": str(home), "derivedIndex": str(derived),
                     "trustedForgeCli": str(trusted / FORGE_CLI), "trustedServer": str(trusted / SERVER),
                     "currentHead": key["indexedAtSha"], "worktreeId": key["worktreeId"],
                     "graphKey": key["graphKey"], "sourceFingerprint": key["sourceFingerprint"],
-                    "reuseCoreSupported": key["reuseCoreSupported"]}
+                    "reuseCoreSupported": key["reuseCoreSupported"],"transferIdenticalSupported":key["transferIdenticalSupported"]}
         if prior is not None:
             identity["coreReuseRequested"] = True
         result = check_graph(root, dll, home, index, key, candidate=candidate)
@@ -332,6 +357,26 @@ def manage(repo, cache_home=None, candidate_index=None, *, ensure=False, snippet
                     raise Refusal("PLAN_CHANGED", "Inputs changed before build; replan explicitly.")
                 result = check_graph(root, dll, home, derived, key, candidate=False)
                 if result["status"] == "NEEDS_BUILD":
+                    summary=None
+                    if transfer_info is not None and transfer_info["reason"]=="eligible_source_fingerprint":
+                        if prior_core(home,transfer_index,derived)[1]!=transfer_stamp or key_for(transfer_root,dll)!=transfer_key:
+                            raise Refusal("PLAN_CHANGED","Prior graph or exact inputs changed before transfer.")
+                        outcome=run_engine(dll,root,"transfer-identical",derived,transfer_from=(transfer_root,transfer_index))
+                        if prior_core(home,transfer_index,derived)[1]!=transfer_stamp or key_for(transfer_root,dll)!=transfer_key:
+                            raise Refusal("PLAN_CHANGED","Prior graph or exact inputs changed during transfer.")
+                        if outcome.get("eligible") is True:
+                            count=outcome.get("transferredBytes")
+                            if (outcome.get("reason")!="verified_identical_inputs" or outcome.get("repoSha")!=key["indexedAtSha"]
+                                    or outcome.get("graphKey")!=key["graphKey"] or outcome.get("fromRepoSha")!=transfer_key["indexedAtSha"]
+                                    or type(count) is not int or count<=0):
+                                raise Refusal("BUILD_UNCONFIRMED","Installed engine transfer returned no exact proof.")
+                            transfer_info={"requested":True,"reused":True,"reason":"verified_identical_inputs","transferredBytes":count}
+                            summary=outcome
+                        elif outcome=={"eligible":False,"reason":"different_verified_inputs"}:
+                            if check_graph(root,dll,home,derived,key,candidate=False)["status"]!="NEEDS_BUILD":
+                                raise Refusal("BUILD_UNCONFIRMED","Ineligible transfer occupied the target cache.")
+                            transfer_info["reason"]="different_verified_inputs"
+                        else:raise Refusal("BUILD_UNCONFIRMED","Installed engine transfer outcome unverified; no automatic retry.")
                     if prior is not None:
                         if prior_core(home, prior, derived)[1] != prior_stamp:
                             raise Refusal("PLAN_CHANGED", "Prior graph or proof changed before build; replan explicitly.")
@@ -341,7 +386,7 @@ def manage(repo, cache_home=None, candidate_index=None, *, ensure=False, snippet
                         summary = run_engine(dll, root, "build", derived, reuse_core=prior)
                         if prior_core(home, prior, derived)[1] != prior_stamp:
                             raise Refusal("PLAN_CHANGED", "Prior graph or proof changed during build; no reuse result established.")
-                    else:
+                    elif summary is None:
                         summary = run_engine(dll, root, "build", derived)
                     dll = trusted_engine(root, trusted)
                     if key_for(root, dll) != key:
@@ -353,6 +398,7 @@ def manage(repo, cache_home=None, candidate_index=None, *, ensure=False, snippet
                     observed = incremental_metadata(summary)
                     if observed is not None:
                         result["incremental"] = observed
+                    if transfer_info is not None:result["transferIdentical"]=transfer_info
         if snippet and result["status"] == "READY":
             result["mcpConfigSnippet"] = mcp_snippet(trusted, root, result["index"], key["worktreeId"])
             result["configSaved"] = False

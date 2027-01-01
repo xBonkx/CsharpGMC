@@ -44,7 +44,40 @@ internal static class CacheProofTests
         Reject(()=>CacheProof.RequireGraphHeader(header,newHead),"changed indexedAtSha in proof");
         using var bad=new MemoryStream(Encoding.UTF8.GetBytes("{}"));
         Reject(()=>CacheProof.ReadProof(bad),"missing proof");
-        Console.WriteLine("PASS: cache identity framing/order, docs-only SHA, changed source/plan/reference/engine, worktree mismatch, publication HEAD drift, missing input, tampered key and proof roundtrip.");
+        var oldRoot=Path.Combine(Path.GetTempPath(),"forge-transfer-old");var newRoot=Path.Combine(Path.GetTempPath(),"forge-transfer-new");
+        GraphInput EngineSource(string root)=>new("engineSource",Path.Combine(root,"tools","dev-index","engine","CacheProof.cs"),CacheProof.HashWords("same engine source"));
+        var oldInputs=manifestInputs.Append(EngineSource(oldRoot)).OrderBy(x=>x.Kind,StringComparer.Ordinal).ThenBy(x=>x.Path,StringComparer.Ordinal).ToArray();
+        var newInputs=manifestInputs.Append(EngineSource(newRoot)).OrderBy(x=>x.Kind,StringComparer.Ordinal).ThenBy(x=>x.Path,StringComparer.Ordinal).ToArray();
+        var oldTransfer=Manifest(new string('a',40),"old-worktree","same-fp",oldInputs);
+        var newTransfer=Manifest(new string('b',40),"new-worktree","same-fp",newInputs);
+        Check(CacheProof.IdenticalTransferInputs(oldTransfer,newTransfer,oldRoot,newRoot),"Only exact relative engine source path changed.");
+        foreach(var i in Enumerable.Range(0,newInputs.Length))
+        {
+            var changed=newInputs.ToArray();changed[i]=changed[i] with {Sha256=CacheProof.HashWords("changed input")};
+            Check(!CacheProof.IdenticalTransferInputs(oldTransfer,Manifest(newTransfer.IndexedAtSha,newTransfer.WorktreeId,newTransfer.SourceFingerprint,changed),oldRoot,newRoot),"Reject changed transfer input "+changed[i].Kind);
+        }
+        Check(!CacheProof.IdenticalTransferInputs(oldTransfer,Manifest(newTransfer.IndexedAtSha,newTransfer.WorktreeId,"changed source",newInputs),oldRoot,newRoot),"Reject transfer source fingerprint");
+        Check(!CacheProof.IdenticalTransferInputs(oldTransfer,Manifest(newTransfer.IndexedAtSha,newTransfer.WorktreeId,newTransfer.SourceFingerprint,newInputs.Skip(1).ToArray()),oldRoot,newRoot),"Reject missing transfer input");
+        Check(!CacheProof.IdenticalTransferInputs(oldTransfer,newTransfer with {GraphKey="tampered"},oldRoot,newRoot),"Reject tampered target key");
+        Check(!CacheProof.IdenticalTransferInputs(oldTransfer,newTransfer,oldRoot,Path.Combine(newRoot,"foreign")),"Reject foreign root normalization");
+        var oldBytes=JsonSerializer.SerializeToUtf8Bytes(new{schemaVersion=1,repoSha=oldTransfer.IndexedAtSha,sourceFingerprint=oldTransfer.SourceFingerprint,
+            generatedAt="original",provenance=new{schemaVersion=1,indexedAtSha=oldTransfer.IndexedAtSha,graphKey=oldTransfer.GraphKey,worktreeId=oldTransfer.WorktreeId},
+            diagnostics=new{completeness="partial"},definitions=new[]{new{id="M:A",line=1}},references=Array.Empty<object>(),calls=Array.Empty<object>(),relations=Array.Empty<object>(),files=Array.Empty<object>()});
+        static string Hash(byte[] bytes)=>Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        static ReadOnlySpan<byte> Suffix(byte[] bytes)=>bytes.AsSpan(bytes.AsSpan().IndexOf(",\"diagnostics\":"u8));
+        using var priorGraph=new MemoryStream(oldBytes);using var transferred=new MemoryStream();var copied=CacheProof.WriteTransferredGraph(priorGraph,transferred,oldTransfer,newTransfer,Hash(oldBytes));
+        var transferredBytes=transferred.ToArray();Check(copied==Suffix(oldBytes).Length&&Suffix(oldBytes).SequenceEqual(Suffix(transferredBytes)),"Exact semantic suffix bytes retained.");
+        CacheProof.RequireGraphHeader(transferred,newTransfer);
+        using(var transferDoc=JsonDocument.Parse(transferredBytes))Check(transferDoc.RootElement.GetProperty("graphTransfer").GetProperty("fromGraphSha256").GetString()==Hash(oldBytes),"Old graph digest recorded.");
+        var changedGraph=oldBytes.ToArray();changedGraph[^2]^=1;
+        using var altered=new MemoryStream(changedGraph);using var discard=new MemoryStream();
+        Reject(()=>CacheProof.WriteTransferredGraph(altered,discard,oldTransfer,newTransfer,Hash(oldBytes)),"changed original semantic payload");
+        // A chain of docs-only publications may reuse the latest transferred
+        // graph, not its original old SHA. Only the transfer prefix changes.
+        var third=Manifest(new string('c',40),"third-worktree",newTransfer.SourceFingerprint,newInputs);
+        using var twice=new MemoryStream();CacheProof.WriteTransferredGraph(transferred,twice,newTransfer,third,Hash(transferredBytes));
+        CacheProof.RequireGraphHeader(twice,third);Check(Suffix(twice.ToArray()).SequenceEqual(Suffix(oldBytes)),"Chained transfer preserves exact original semantic payload.");
+        Console.WriteLine("PASS: cache identity framing/order, docs-only SHA, changed source/plan/reference/engine, worktree mismatch, publication HEAD drift, missing input, tampered key, proof roundtrip and exact identical-input transfer.");
     }
 
     private static void Reject(Action action,string name)

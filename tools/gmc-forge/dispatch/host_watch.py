@@ -1356,14 +1356,14 @@ def fetch_main(source,old,sha):
     need(git_read(source,"merge-base",old,sha).strip()==old,"WATCH_NOT_FAST_FORWARD")
 
 
-def ensure_exact(root,sha,cache):
+def ensure_exact(root,sha,cache,*,prior=None):
     # Manager uses its installed trusted engine. Reread the deterministic proof
     # after ensure, including on a cache hit.
     import sys
     directory=str(Path(__file__).resolve().parents[1]/"index_manager")
     if directory not in sys.path: sys.path.insert(0,directory)
     from manager import manage
-    result=manage(root,cache,ensure=True)
+    result=manage(root,cache,ensure=True,transfer_from=(prior.root,prior.index) if prior is not None else None)
     need(result.get("status")=="READY","WATCH_INDEX_"+str(result.get("reason") or result.get("status")))
     return protocol.resolve_rollover_index(root,sha,cache)
 
@@ -1380,7 +1380,7 @@ def prepare_host(watch,current,sha):
     need(git_read(target,"rev-parse","--abbrev-ref","HEAD").strip()=="HEAD",
          "WATCH_STAGED_CHECKOUT_MUST_BE_DETACHED")
     need(watch.policy_check(SimpleNamespace(root=target,sha=sha)) is True,"WATCH_RUNTIME_POLICY_UNVERIFIED")
-    ensure_exact(target,sha,watch.cache_home)
+    ensure_exact(target,sha,watch.cache_home,prior=current)
 
 
 def follow_client(root,config,cache,request):

@@ -1209,9 +1209,9 @@ class PreparationTests(unittest.TestCase):
                               cache_home=self.root)
         watch.targets.mkdir()
         with patch.object(w,"fetch_main"),patch.object(w,"ensure_exact") as ensure:
-            current=SimpleNamespace(sha=self.old)
+            current=SimpleNamespace(sha=self.old,root=self.root,index=self.root/"prior-index.json")
             w.prepare_host(watch,current,self.new)
-            ensure.assert_called_once()
+            ensure.assert_called_once_with(watch.targets/("GMCForgeClaimsHost-"+self.new),self.new,watch.cache_home,prior=current)
             watch.policy_check=lambda _:False
             with self.assertRaisesRegex(plan.Refusal,"POLICY"): w.prepare_host(watch,current,self.new)
             ensure.assert_called_once()

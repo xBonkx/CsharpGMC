@@ -27,6 +27,10 @@ class MockEngine:
         self.supports_reuse_core = False
         self.reuse_calls = []
         self.incremental = None
+        self.supports_transfer_identical=False
+        self.transfer_eligible=True
+        self.transfer_corrupt=False
+        self.transfer_calls=[]
 
     def key(self, root):
         head = git(root, "rev-parse", "HEAD")
@@ -43,12 +47,14 @@ class MockEngine:
         path.write_text(json.dumps(graph), encoding="utf-8")
         Path(str(path) + ".proof.json").write_text(json.dumps(graph), encoding="utf-8")
 
-    def __call__(self, dll, root, op, path=None, *, reuse_core=None):
+    def __call__(self, dll, root, op, path=None, *, reuse_core=None,transfer_from=None):
         self.calls.append((op, str(root), str(path) if path is not None else ""))
         if op == "cache-key":
             key = self.key(root)
-            if self.supports_reuse_core:
-                key["features"] = ["reuse-core"]
+            features=[]
+            if self.supports_reuse_core:features.append("reuse-core")
+            if self.supports_transfer_identical:features.append("transfer-identical")
+            if features:key["features"]=features
             return key
         if op == "build":
             assert (path.parent / ".ensure.lock").is_file()
@@ -68,6 +74,16 @@ class MockEngine:
             if reuse_core is not None and self.incremental is not None:
                 summary["incremental"] = self.incremental
             return summary
+        if op=="transfer-identical":
+            assert self.supports_transfer_identical and (path.parent/".ensure.lock").is_file() and transfer_from is not None
+            prior_root,prior_index=transfer_from
+            assert prior_root!=root and prior_index!=path and prior_index.is_file() and not path.exists()
+            self.transfer_calls.append((prior_root,prior_index))
+            if not self.transfer_eligible:return {"eligible":False,"reason":"different_verified_inputs"}
+            self.install(root,path)
+            key=self.key(root)
+            return {"eligible":True,"reason":"verified_identical_inputs","repoSha":key["indexedAtSha"],"graphKey":"bad" if self.transfer_corrupt else key["graphKey"],
+                    "fromRepoSha":self.key(prior_root)["indexedAtSha"],"transferredBytes":100}
         if op == "verify-cache":
             try:
                 graph = json.loads(path.read_text(encoding="utf-8"))
@@ -177,6 +193,40 @@ class Manager(unittest.TestCase):
         denied = self.manage(root=other, candidate_index=built["index"], ensure=True)
         self.assertEqual(denied["status"], "CANDIDATE_INVALID")
         self.assertEqual(self.ops().count("build"), 1)
+
+    def new_doc_worktree(self,name):
+        target=self.target.parent/name
+        git(self.target,"worktree","add","--detach",str(target),git(self.target,"rev-parse","HEAD"))
+        write(target,"README.md",name);self.commit(target,"docs only")
+        return target
+
+    def test_explicit_verified_identical_transfer_distinct_checkout_no_cold_build(self):
+        self.engine.supports_transfer_identical=True
+        old=self.manage(ensure=True);prior=Path(old["index"]);raw=prior.read_bytes()
+        other=self.new_doc_worktree("new-docs")
+        result=self.manage(root=other,ensure=True,transfer_from=(self.target,prior))
+        self.assertEqual(result["status"],"READY",result)
+        self.assertEqual(result["transferIdentical"],{"requested":True,"reused":True,"reason":"verified_identical_inputs","transferredBytes":100})
+        self.assertEqual(result["indexedAtSha"],git(other,"rev-parse","HEAD"))
+        self.assertNotEqual(result["worktreeId"],old["worktreeId"])
+        self.assertEqual(self.ops().count("build"),1);self.assertEqual(self.ops().count("transfer-identical"),1)
+        self.assertEqual(prior.read_bytes(),raw)
+        self.assertTrue(any(op=="verify-cache" and root==str(other) for op,root,_ in self.engine.calls))
+
+    def test_identical_transfer_changed_inputs_cold_once_or_invalid_outcome_hold(self):
+        self.engine.supports_transfer_identical=True
+        old=self.manage(ensure=True);prior=Path(old["index"])
+        source=self.new_doc_worktree("source-change");write(source,PRODUCT,"changed indexed source");self.commit(source,"source")
+        changed=self.manage(root=source,ensure=True,transfer_from=(self.target,prior))
+        self.assertEqual(changed["status"],"READY",changed);self.assertEqual(changed["transferIdentical"]["reason"],"different_source_fingerprint")
+        self.assertEqual(self.ops().count("transfer-identical"),0)
+        other=self.new_doc_worktree("config-change");self.engine.transfer_eligible=False
+        fallback=self.manage(root=other,ensure=True,transfer_from=(self.target,prior))
+        self.assertEqual(fallback["status"],"READY",fallback);self.assertEqual(fallback["transferIdentical"]["reason"],"different_verified_inputs")
+        self.assertEqual(self.ops().count("build"),3)
+        bad=self.new_doc_worktree("bad-transfer");self.engine.transfer_eligible=True;self.engine.transfer_corrupt=True
+        refused=self.manage(root=bad,ensure=True,transfer_from=(self.target,prior))
+        self.assertEqual(refused["status"],"BUILD_UNCONFIRMED",refused);self.assertEqual(self.ops().count("build"),3)
 
     def test_explicit_existing_special_graph_reuses_without_migration(self):
         special = self.cache / "dev-registered" / "index.json"

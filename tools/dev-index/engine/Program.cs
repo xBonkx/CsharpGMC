@@ -16,13 +16,17 @@ internal static class Program
             {
                 CacheProof.Verify(args[2],args[4]);return 0;
             }
+            if(args.Length==9 && args[0]=="transfer-identical" && args[1]=="--repo" && args[3]=="--out" && args[5]=="--from-repo" && args[7]=="--from-index")
+            {
+                Console.WriteLine(JsonSerializer.Serialize(CacheProof.TransferIdentical(args[6],args[8],args[2],args[4]),Json));return 0;
+            }
             if(args.Length==3 && args[0]=="cache-key" && args[1]=="--repo")
             {
                 var snapshot=RepoSnapshot.Capture(args[2],false);
                 var m=CacheProof.Capture(snapshot,Projects.Plan(snapshot));
                 var current=RepoSnapshot.Capture(snapshot.Root,false);
                 CacheProof.RequireMatch(m,CacheProof.Capture(current,Projects.Plan(current)),sameHead:true);
-                Console.WriteLine(JsonSerializer.Serialize(new{m.GraphKey,m.WorktreeId,m.SourceFingerprint,m.IndexedAtSha,inputs=m.Inputs.Length,features=new[]{"reuse-core"}},Json));
+                Console.WriteLine(JsonSerializer.Serialize(new{m.GraphKey,m.WorktreeId,m.SourceFingerprint,m.IndexedAtSha,inputs=m.Inputs.Length,features=new[]{"reuse-core","transfer-identical"}},Json));
                 return 0;
             }
             if(args.Length is not (5 or 7)||args[0]!="build")

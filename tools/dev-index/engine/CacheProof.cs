@@ -171,6 +171,145 @@ internal static class CacheProof
         graph.Position=0;
     }
 
+    // A transfer is not the old worktree's cache proof under a different
+    // path. Recompute the complete new manifest; only the physical root of
+    // tracked engine sources may differ. All other semantic/toolchain input
+    // keys and bytes must be exactly identical.
+    internal static bool IdenticalTransferInputs(GraphManifest old,GraphManifest current,string oldRoot,string newRoot)
+    {
+        if(old.SchemaVersion!=1||current.SchemaVersion!=1||old.Inputs is null||current.Inputs is null||
+            old.WorktreeId==current.WorktreeId||old.IndexedAtSha==current.IndexedAtSha||old.SourceFingerprint!=current.SourceFingerprint||
+            old.GraphKey!=Key(old.WorktreeId,old.SourceFingerprint,old.Inputs)||current.GraphKey!=Key(current.WorktreeId,current.SourceFingerprint,current.Inputs))return false;
+        static Dictionary<(string Kind,string Path),string>? Normalize(GraphInput[] inputs,string root)
+        {
+            var result=new Dictionary<(string,string),string>();
+            foreach(var input in inputs)
+            {
+                if(input is null||string.IsNullOrEmpty(input.Path)||input.Sha256 is not {Length:64}||
+                   input.Sha256.Any(c=>c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))||
+                   input.Kind is not ("source" or "engineBinary" or "runtime" or "model" or "plan" or "reference" or "engineSource"))return null;
+                var path=input.Path;
+                if(input.Kind=="engineSource")
+                {
+                    if(!Path.IsPathRooted(path))return null;
+                    path=Path.GetRelativePath(root,Path.GetFullPath(path)).Replace('\\','/');
+                    if(Path.IsPathRooted(path)||!path.StartsWith("tools/dev-index/engine/",StringComparison.Ordinal)||
+                        path.Split('/').Any(p=>p is "." or ".." or "")||
+                        !(path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)||path.EndsWith(".csproj",StringComparison.OrdinalIgnoreCase)))return null;
+                }
+                if(!result.TryAdd((input.Kind,path),input.Sha256))return null;
+            }
+            return result;
+        }
+        var a=Normalize(old.Inputs,oldRoot);var b=Normalize(current.Inputs,newRoot);
+        return a is not null&&b is not null&&a.Count==b.Count&&a.All(x=>b.TryGetValue(x.Key,out var value)&&value==x.Value);
+    }
+
+    private static void ReadHeaderProperty(ref Utf8JsonReader reader,string name)
+    {
+        if(!reader.Read()||reader.TokenType!=JsonTokenType.PropertyName||reader.GetString()!=name||!reader.Read())
+            throw new IOException("Unexpected original graph header layout.");
+    }
+
+    internal static long WriteTransferredGraph(Stream original,Stream output,GraphManifest old,GraphManifest current,string originalSha256)
+    {
+        original.Position=0;var prefix=new byte[4096];var size=0;
+        while(size<prefix.Length){var count=original.Read(prefix,size,prefix.Length-size);if(count==0)break;size+=count;}
+        var reader=new Utf8JsonReader(prefix.AsSpan(0,size),false,default);
+        if(!reader.Read()||reader.TokenType!=JsonTokenType.StartObject)throw new IOException("Missing original graph header.");
+        ReadHeaderProperty(ref reader,"schemaVersion");if(reader.TokenType!=JsonTokenType.Number||reader.GetInt32()!=1)throw new IOException("Original graph schema mismatch.");
+        ReadHeaderProperty(ref reader,"repoSha");if(reader.TokenType!=JsonTokenType.String||reader.GetString()!=old.IndexedAtSha)throw new IOException("Original graph SHA mismatch.");
+        ReadHeaderProperty(ref reader,"sourceFingerprint");if(reader.TokenType!=JsonTokenType.String||reader.GetString()!=old.SourceFingerprint)throw new IOException("Original source fingerprint mismatch.");
+        ReadHeaderProperty(ref reader,"generatedAt");if(reader.TokenType!=JsonTokenType.String)throw new IOException("Original graph time mismatch.");
+        var generated=reader.GetString();ReadHeaderProperty(ref reader,"provenance");
+        using(var proof=JsonDocument.ParseValue(ref reader))
+        {
+            var value=proof.RootElement;
+            if(value.ValueKind!=JsonValueKind.Object||value.EnumerateObject().Count()!=4||value.GetProperty("schemaVersion").GetInt32()!=1||
+                value.GetProperty("indexedAtSha").GetString()!=old.IndexedAtSha||value.GetProperty("graphKey").GetString()!=old.GraphKey||
+                value.GetProperty("worktreeId").GetString()!=old.WorktreeId)throw new IOException("Original graph provenance mismatch.");
+        }
+        // Every semantic payload byte from diagnostics onward is preserved.
+        // A previously transferred graph has a small explicit transfer header;
+        // skip/replace it only if its exact recognized shape is present.
+        var cut=checked((int)reader.BytesConsumed);
+        if(prefix.AsSpan(cut,size-cut).StartsWith(",\"graphTransfer\":"u8))
+        {
+            ReadHeaderProperty(ref reader,"graphTransfer");
+            using var prior=JsonDocument.ParseValue(ref reader);var v=prior.RootElement;
+            if(v.ValueKind!=JsonValueKind.Object||v.EnumerateObject().Count()!=4||v.GetProperty("kind").GetString()!="identical_inputs"||
+                v.GetProperty("fromRepoSha").GetString() is not {Length:40}||v.GetProperty("fromGraphSha256").GetString() is not {Length:64}||
+                v.GetProperty("transferredAtUtc").ValueKind!=JsonValueKind.String)throw new IOException("Original transfer provenance mismatch.");
+            cut=checked((int)reader.BytesConsumed);
+        }
+        if(!prefix.AsSpan(cut,size-cut).StartsWith(",\"diagnostics\":"u8))throw new IOException("Original graph semantic boundary unavailable.");
+        var header=JsonSerializer.SerializeToUtf8Bytes(new{schemaVersion=1,repoSha=current.IndexedAtSha,sourceFingerprint=current.SourceFingerprint,
+            generatedAt=generated,provenance=new{schemaVersion=1,indexedAtSha=current.IndexedAtSha,graphKey=current.GraphKey,worktreeId=current.WorktreeId},
+            graphTransfer=new{kind="identical_inputs",fromRepoSha=old.IndexedAtSha,fromGraphSha256=originalSha256,transferredAtUtc=DateTimeOffset.UtcNow.ToString("O")}},Json);
+        output.Write(header,0,header.Length-1);
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);hash.AppendData(prefix.AsSpan(0,cut));
+        original.Position=cut;var buffer=new byte[1024*1024];long transferred=0;int n;
+        while((n=original.Read(buffer,0,buffer.Length))>0){hash.AppendData(buffer.AsSpan(0,n));output.Write(buffer,0,n);transferred+=n;}
+        // Hash the *actual* copied bytes, not a separate earlier read: an
+        // altered source graph can never produce a valid new proof.
+        if(Convert.ToHexStringLower(hash.GetHashAndReset())!=originalSha256||transferred<=0)throw new IOException("Original graph changed during transfer.");
+        return transferred;
+    }
+
+    private static void RequireTransferCheckout(RepoSnapshot repo)
+    {
+        if(RepoSnapshot.Git(repo.Root,"--no-replace-objects","rev-parse","--verify","HEAD").Trim()!=repo.Sha||
+            RepoSnapshot.Git(repo.Root,"--no-replace-objects","rev-parse","--abbrev-ref","HEAD").Trim()!="HEAD"||
+            RepoSnapshot.Git(repo.Root,"--no-replace-objects","status","--porcelain=v1","-z","--untracked-files=all").Length!=0||
+            RepoSnapshot.Git(repo.Root,"--no-replace-objects","for-each-ref","--format=%(refname)","refs/replace/").Length!=0)
+            throw new IOException("Transfer requires an exact clean detached checkout without replacement refs.");
+        var graft=RepoSnapshot.Git(repo.Root,"rev-parse","--git-path","info/grafts").Trim();
+        var common=RepoSnapshot.Git(repo.Root,"rev-parse","--path-format=absolute","--git-common-dir").Trim();
+        if(File.Exists(Path.GetFullPath(graft,repo.Root))||File.Exists(Path.Combine(common,"info","grafts")))throw new IOException("Transfer rejects grafts.");
+    }
+
+    internal static object TransferIdentical(string oldRoot,string oldIndex,string newRoot,string output)
+    {
+        Environment.SetEnvironmentVariable("GIT_NO_REPLACE_OBJECTS","1");
+        var oldRepo=RepoSnapshot.Capture(oldRoot,false);var newRepo=RepoSnapshot.Capture(newRoot,false);
+        RequireTransferCheckout(oldRepo);RequireTransferCheckout(newRepo);
+        if(RepoSnapshot.Git(newRepo.Root,"--no-replace-objects","merge-base",oldRepo.Sha,newRepo.Sha).Trim()!=oldRepo.Sha)
+            throw new IOException("Transfer requires a verified forward ancestry.");
+        var oldManifest=Capture(oldRepo,Projects.Plan(oldRepo));var newManifest=Capture(newRepo,Projects.Plan(newRepo));
+        oldIndex=Path.GetFullPath(oldIndex);output=Path.GetFullPath(output);PathSafety.RequireLocalPath(oldIndex);PathSafety.RequireLocalPath(ProofPath(oldIndex));
+        PathSafety.RequireLocalPath(output,allowMissing:true);PathSafety.RequireLocalPath(ProofPath(output),allowMissing:true);
+        static bool Outside(string root,string p){var rel=Path.GetRelativePath(root,p).Replace('\\','/');return Path.IsPathRooted(rel)||rel.StartsWith("../",StringComparison.Ordinal);}
+        if(oldIndex==output||!Outside(oldRepo.Root,oldIndex)||!Outside(newRepo.Root,oldIndex)||!Outside(oldRepo.Root,output)||!Outside(newRepo.Root,output)||
+            Path.GetFileName(output)!="index.json"||File.Exists(output)||File.Exists(ProofPath(output)))throw new IOException("Transfer requires unoccupied exact external target and distinct prior graph.");
+        using var graph=new FileStream(oldIndex,FileMode.Open,FileAccess.Read,FileShare.Read);
+        using var sidecar=new FileStream(ProofPath(oldIndex),FileMode.Open,FileAccess.Read,FileShare.Read);
+        var prior=ReadProof(sidecar);RequireMatch(prior.Manifest,oldManifest,sameHead:true);RequireGraphHeader(graph,oldManifest);
+        if(!IdenticalTransferInputs(oldManifest,newManifest,oldRepo.Root,newRepo.Root))
+        {
+            graph.Position=0;
+            if(Convert.ToHexStringLower(SHA256.HashData(graph))!=prior.GraphSha256)throw new IOException("Original graph content does not match proof.");
+            return new{eligible=false,reason="different_verified_inputs"};
+        }
+        var directory=Path.GetDirectoryName(output)!;Directory.CreateDirectory(directory);PathSafety.RequireLocalPath(directory);
+        var stage=Path.Combine(directory,".dev-index-transfer-"+Guid.NewGuid().ToString("N")+".tmp");var stageProof=stage+".proof";
+        try
+        {
+            long copied;
+            using(var target=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {copied=WriteTransferredGraph(graph,target,oldManifest,newManifest,prior.GraphSha256);target.Flush(true);}
+            WriteStaging(stage,stageProof,newManifest);
+            var oldEnd=RepoSnapshot.Capture(oldRepo.Root,false);var newEnd=RepoSnapshot.Capture(newRepo.Root,false);
+            RequireTransferCheckout(oldEnd);RequireTransferCheckout(newEnd);
+            RequireMatch(oldManifest,Capture(oldEnd,Projects.Plan(oldEnd)),sameHead:true);
+            RequireMatch(newManifest,Capture(newEnd,Projects.Plan(newEnd)),sameHead:true);
+            PathSafety.RequireLocalPath(stage);PathSafety.RequireLocalPath(stageProof);PathSafety.RequireLocalPath(output,allowMissing:true);
+            PathSafety.RequireLocalPath(ProofPath(output),allowMissing:true);
+            File.Move(stage,output,false);File.Move(stageProof,ProofPath(output),false);
+            return new{eligible=true,reason="verified_identical_inputs",repoSha=newManifest.IndexedAtSha,graphKey=newManifest.GraphKey,fromRepoSha=oldManifest.IndexedAtSha,transferredBytes=copied};
+        }
+        finally {if(File.Exists(stage))File.Delete(stage);if(File.Exists(stageProof))File.Delete(stageProof);}
+    }
+
     internal static void Verify(string root,string graphPath)
     {
         graphPath=Path.GetFullPath(graphPath);
