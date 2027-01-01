@@ -68,7 +68,8 @@ public sealed class KsCreationPeriodTests
         Assert.Contains("DynamicFormLayout.StyleActions(create, cancel)", source);
         Assert.Contains("DynamicFormLayout.WithFooter(body, buttons)", source);
         Assert.Contains("Content = \"Отмена\", IsCancel = true", source);
-        Assert.Contains("Content = \"Создать акт\", IsDefault = true", source);
+        Assert.Contains("Content = \"Создать акт\", IsDefault = false", source);
+        Assert.DoesNotContain("Content = \"Создать акт\", IsDefault = true", source);
         Assert.Contains("date.Template?.FindName(\"PART_TextBox\", date) is DatePickerTextBox input", source);
         Assert.Contains("input.Focus();", source);
         Assert.Contains("input.SelectAll();", source);

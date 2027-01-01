@@ -98,7 +98,7 @@ internal static class KsCreateActDialog
         body.Children.Add(error);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 84, TabIndex = 3 };
-        var create = new Button { Content = "Создать акт", IsDefault = true, MinWidth = 120, TabIndex = 4 };
+        var create = new Button { Content = "Создать акт", IsDefault = false, MinWidth = 120, TabIndex = 4 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         DynamicFormLayout.StyleActions(create, cancel);
         buttons.Children.Add(cancel);
