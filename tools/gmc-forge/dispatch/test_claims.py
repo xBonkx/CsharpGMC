@@ -14,6 +14,21 @@ from unittest.mock import patch
 import claims as c
 
 
+def synthetic_v2_adopt(registry):
+    """Only temp-test registries; use actual atomic schema/receipt primitive."""
+    from contextlib import closing
+    with closing(registry.connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        before=registry._registry_rows(db)
+        witness={"repository":c.REPO_ID,"repoSha":registry.sha,"registryVersion":1,
+                 "registryIdentityDigest":c.registry_identity_digest(registry.db),
+                 "registryRowsDigest":c.raw_scope_digest(before),"grantsDigest":"a"*64,"runtimeSha":registry.sha}
+        review={"authorizationId":"Sentinel_synthetic_registry_adoption","configDigest":"b"*64,"listenerWitness":witness}
+        receipt=c.install_registry_adoption(registry,db,review,before)
+        db.commit()
+        return receipt
+
+
 class ClaimsTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
@@ -56,6 +71,263 @@ class ClaimsTests(unittest.TestCase):
         finally: self.registry.verify=old
     def release(self,receipt):
         return self.request(receipt["owner"],"release",id=receipt["id"],claimId=receipt["claimId"])
+    def group_fixture(self):
+        self.auth=c.grants({"owners":{k:{"token":v,"domains":["functional","acceptance"]}
+                                     for k,v in self.tokens.items()}})
+        self.registry.authorized=self.auth
+        self.registry.experimental_groups=True
+        self.registry.group_verify=self.group_proof
+        return [self.candidate(f"A10{i:02}","alice","docs/S1_ACCEPTANCE.md",domain="acceptance",
+                               readPaths=[f"src/G{i}.cs"],readSymbols=[f"Demo:M:Demo.G{i}"]) for i in (4,5)]
+
+    @staticmethod
+    def group_proof(root,index,sha,candidates):
+        # Synthetic independent proof fixtures ONLY. Production default
+        # canonical_group always invokes exact Git card and verified graph.
+        return [c.group_member_proof(row,{"ok":True,"checkboxStates":["unchecked"],
+                    "sourceRecord":{"file":"docs/S1_ACCEPT_A1000.md"},
+                    "acceptanceLocator":{"id":row["id"],"indexFile":"docs/S1_ACCEPTANCE.md","indexLine":1,
+                      "anchor":"s01-accept-"+row["id"].lower(),"anchorLine":1,"lastLine":3,"checklistCount":1,
+                      "criterionBlockSha256":c.value_digest(row["id"])}}) for row in candidates]
+
+    def group_request(self,owner,action,**payload):
+        return c.remote(self.endpoint,owner,self.tokens[owner],c.group_request(self.sha,action,**payload))
+
+    def group_snapshot(self,owner="alice"):
+        return c.complete_group_snapshot(self.repo,self.sha,owner,
+                lambda request,timeout:c.remote(self.endpoint,owner,self.tokens[owner],request,timeout=timeout))
+
+    def test_group_discriminator_legacy_hold_exact_snapshot_and_cancel(self):
+        from contextlib import closing
+        members=self.group_fixture()
+        ordinary=self.request("bob","acquire",candidate=self.candidate("BUG-1","bob","src/A.cs"))
+        self.assertEqual(ordinary["status"],"ACQUIRED")
+        self.registry.experimental_groups=False
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["reason"],"GROUP_ACQUIRE_EXPERIMENT_ONLY")
+        self.registry.experimental_groups=True
+        group=self.group_request("alice","group-acquire",candidates=members)
+        self.assertEqual(group["status"],"GROUP_ACQUIRED",group)
+        self.assertEqual(group["memberIds"],["A1004","A1005"])
+        # Legacy procedures, even exact ordinary release, must not act on a
+        # partial picture. The group's row is deliberately not a legal v1 scope.
+        for reply in (self.request("bob","list"),self.request("bob","snapshot"),
+                      self.request("bob","acquire",candidate=self.candidate("BUG-2","bob","src/N.cs")),
+                      self.release(ordinary)):
+            self.assertEqual(reply["reason"],"GROUP_PROTOCOL_REQUIRED",reply)
+        header,units=self.group_snapshot("bob")
+        self.assertEqual((header["reservationCount"],header["taskCount"]),(2,3))
+        unit=next(u for u in units if u["kind"]==c.GROUP_KIND)
+        self.assertEqual(unit["unionScope"]["writePaths"],["docs/S1_ACCEPTANCE.md"])
+        self.assertEqual(c.group_receipt(unit),group)
+        with self.assertRaises(c.plan.Refusal): c.plan.scope(self.repo,unit,claim=True)
+        cancel={k:group[k] for k in ("groupClaimId","memberIds","receiptDigest")}
+        for owner,payload in (("bob",cancel),("alice",dict(cancel,receiptDigest="0"*64)),
+                              ("alice",dict(cancel,memberIds=["A1004","A1006"])),
+                              ("alice",dict(cancel,groupClaimId="0"*32))):
+            self.assertEqual(self.group_request(owner,"group-cancel",**payload)["status"],"HOLD")
+        wrong=c.remote(self.endpoint,"alice",self.tokens["alice"],c.group_request("0"*40,"group-cancel",**cancel))
+        self.assertEqual(wrong["status"],"HOLD")
+        # A restarted default listener can read and cancel the existing
+        # reservation but cannot acquire another experimental group.
+        self.server.claims=c.Claims(self.repo,self.sha,self.db,self.index,self.auth,verify=lambda *_:True)
+        self.assertEqual(self.group_snapshot()[1],units)
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["reason"],"GROUP_ACQUIRE_EXPERIMENT_ONLY")
+        self.assertEqual(self.group_request("alice","group-cancel",**cancel)["status"],"GROUP_CANCELLED_NOT_ACCEPTED")
+        self.assertEqual(self.group_request("alice","group-cancel",**cancel)["status"],"HOLD")
+        self.assertEqual(self.request("bob","list")["claims"][0]["claimId"],ordinary["claimId"])
+        with closing(self.registry.connect()) as db:
+            self.assertEqual(db.execute("SELECT claim_id FROM claims").fetchall(),[(ordinary["claimId"],)])
+            receipt=db.execute("SELECT receipt FROM group_acquire_receipts").fetchone()[0]
+            terminal=db.execute("SELECT receipt FROM group_cancel_receipts").fetchone()[0]
+            self.assertEqual(json.loads(receipt),group)
+            self.assertEqual(json.loads(terminal)["status"],"GROUP_CANCELLED_NOT_ACCEPTED")
+            for table,stored in (("group_acquire_receipts",receipt),("group_cancel_receipts",terminal)):
+                for stmt,params in ((f"DELETE FROM {table}",()),(f"UPDATE {table} SET receipt='{{}}'",()),
+                                    (f"INSERT OR REPLACE INTO {table} VALUES (?,?)",(group["groupClaimId"],"{}"))):
+                    with self.assertRaises(c.sqlite3.IntegrityError): db.execute(stmt,params)
+                self.assertEqual(db.execute(f"SELECT receipt FROM {table}").fetchone()[0],stored)
+
+    def test_group_conflict_two_coordinators_and_reproof_under_lock(self):
+        members=self.group_fixture()
+        # The second proof for a winner occurs under the transaction. Let
+        # both competing HTTP threads finish their preflight together.
+        barrier=threading.Barrier(2);local=threading.local()
+        def gate(root,index,sha,candidates):
+            if not getattr(local,"seen",False):
+                local.seen=True;barrier.wait(10)
+            return self.group_proof(root,index,sha,candidates)
+        self.registry.group_verify=gate
+        rival=[dict(row,id=f"A200{i}",owner="bob") for i,row in enumerate(members)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs=[pool.submit(self.group_request,owner,"group-acquire",candidates=rows)
+                  for owner,rows in (("alice",members),("bob",rival))]
+            results=[j.result(timeout=30) for j in jobs]
+        self.assertEqual(sorted(r["status"] for r in results),["GROUP_ACQUIRED","HOLD"],results)
+        denied=next(r for r in results if r["status"]=="HOLD")
+        self.assertEqual(denied["reason"],"FILE_SCOPE_OVERLAP")
+        winner=next(r for r in results if r["status"]=="GROUP_ACQUIRED")
+        self.assertEqual(self.group_snapshot()[0]["taskCount"],2)
+        cancel={k:winner[k] for k in ("groupClaimId","memberIds","receiptDigest")}
+        self.assertEqual(self.group_request(winner["owner"],"group-cancel",**cancel)["status"],"GROUP_CANCELLED_NOT_ACCEPTED")
+        calls=[]
+        def changed(root,index,sha,candidates):
+            calls.append(1)
+            proof=self.group_proof(root,index,sha,candidates)
+            if len(calls)==2:proof[-1]["proofDigest"]="0"*64
+            return proof
+        self.registry.group_verify=changed
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["reason"],"GROUP_PROOF_CHANGED_DURING_ACQUIRE")
+        self.assertEqual(len(calls),2);self.assertEqual(self.group_snapshot()[1],[])
+        self.registry.group_verify=self.group_proof
+        new=self.group_request("alice","group-acquire",candidates=members)
+        self.assertEqual(new["status"],"GROUP_ACQUIRED");self.assertNotEqual(new["groupClaimId"],winner["groupClaimId"])
+
+    def test_group_failure_and_capacity_never_partial(self):
+        from contextlib import closing
+        rows=self.group_fixture();a,b=rows
+        for bad in ([a], [a,dict(b,id=a["id"])], [a,dict(b,domain="functional")],
+                    [a,dict(b,owner="bob")],[a,dict(b,authorization="required")],
+                    [a,dict(b,dependencies=[a["id"]])]):
+            self.assertEqual(self.group_request("alice","group-acquire",candidates=bad)["status"],"HOLD")
+        def bad_last(*args):
+            proof=self.group_proof(*args)
+            proof[-1]["locator"]["id"]="A9999"
+            return proof
+        self.registry.group_verify=bad_last
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=rows)["status"],"HOLD")
+        self.assertEqual(self.group_snapshot()[1],[])
+        self.registry.group_verify=self.group_proof
+        ordinary=self.request("bob","acquire",candidate=self.candidate("A1005.1","bob","src/Unrelated.cs"))
+        self.assertEqual(ordinary["status"],"ACQUIRED")
+        denied=self.group_request("alice","group-acquire",candidates=rows)
+        self.assertEqual(denied["reason"],"SAME_OR_PARENT_CHILD_TASK",denied)
+        self.assertEqual(self.release(ordinary)["status"],"RELEASED")
+        # Only synthetic temp-registry rows: 23 ordinary claims + 2 group
+        # members cannot fit the original 24 logical-task cap.
+        with closing(self.registry.connect()) as db:
+            for i in range(23):
+                row=self.candidate(f"BUG-{100+i}","bob",f"src/N{i}.cs")
+                payload=json.dumps(dict(c.plan.scope(self.repo,row,claim=True),scopeConfirmed=True),separators=(",",":"))
+                db.execute("INSERT INTO claims VALUES (?,?)",(f"{i+1:032x}",payload))
+        denied=self.group_request("alice","group-acquire",candidates=rows)
+        self.assertEqual(denied["reason"],"CLAIM_CAPACITY_REACHED")
+        self.assertEqual(self.group_snapshot()[0]["taskCount"],23)
+
+    def test_group_snapshot_mutation_reordering_and_receipt_absence_hold(self):
+        from contextlib import closing
+        rows=self.group_fixture()
+        self.assertEqual(self.request("bob","acquire",candidate=self.candidate("BUG-1","bob","src/A.cs"))["status"],"ACQUIRED")
+        result=self.group_request("alice","group-acquire",candidates=rows)
+        self.assertEqual(result["status"],"GROUP_ACQUIRED",result)
+        header,units=self.group_snapshot()
+        def changed(kind):
+            def fetch(req,timeout):
+                current=c.remote(self.endpoint,"alice",self.tokens["alice"],req,timeout=timeout)
+                if req["action"]=="group-snapshot-page":
+                    if kind=="missing":return dict(current,reservation={})
+                    if kind=="reordered":return dict(current,reservation=units[1-req["pageIndex"]])
+                    if kind=="digest":return dict(current,snapshotDigest="0"*64)
+                    if kind=="member" and current["reservation"]["kind"]==c.GROUP_KIND:
+                        unit=current["reservation"]
+                        return dict(current,reservation=dict(unit,members=unit["members"][:-1]))
+                return current
+            return fetch
+        for kind in ("missing","reordered","digest","member"):
+            with self.assertRaises(c.plan.Refusal):c.complete_group_snapshot(self.repo,self.sha,"alice",changed(kind))
+        self.assertEqual(self.group_snapshot()[0],header)
+        # A corrupt or lost active marker must not silently turn the
+        # remaining ordinary row into a complete v1 or v2 snapshot.
+        with closing(self.registry.connect()) as db:
+            db.execute("DELETE FROM claims WHERE claim_id=?",(result["groupClaimId"],))
+        self.assertEqual(self.request("alice","list")["reason"],"GROUP_DURABLE_RECEIPT_UNVERIFIED")
+        self.assertEqual(self.group_request("alice","group-snapshot")["reason"],"GROUP_DURABLE_RECEIPT_UNVERIFIED")
+
+    def test_group_blocks_legacy_pairing_and_host_invalidation_and_preserves_receipts(self):
+        import pairing
+        from contextlib import closing
+        approval,_,kept=self.host_release_fixture()
+        members=self.group_fixture()
+        # A committed acquire response may be lost. Reconcile entire v2
+        # snapshot before acting, and do not replay the acquisition.
+        self.registry.request("alice",self.tokens["alice"],c.group_request(self.sha,"group-acquire",candidates=members))
+        header,units=self.group_snapshot()
+        self.assertEqual(header["taskCount"],7)
+        unit=next(u for u in units if u["kind"]==c.GROUP_KIND)
+        group=c.group_receipt(unit)
+        with closing(self.registry.connect()) as db:before=self.registry._registry_rows(db)
+        with self.assertRaisesRegex(c.plan.Refusal,"GROUP_PROTOCOL_REQUIRED"):
+            pairing.pair_status(self.registry,"alice")
+        with patch.object(self.registry,"index_verify",return_value=True),self.assertRaisesRegex(c.plan.Refusal,"GROUP_PROTOCOL_REQUIRED"):
+            self.registry.host_release_approved(approval)
+        with closing(self.registry.connect()) as db:self.assertEqual(self.registry._registry_rows(db),before)
+        denied=self.group_request("alice","group-acquire",candidates=members)
+        self.assertEqual(denied["reason"],"SAME_OR_PARENT_CHILD_TASK",denied)
+        cancel={k:group[k] for k in ("groupClaimId","memberIds","receiptDigest")}
+        self.assertEqual(self.group_request("alice","group-cancel",**cancel)["status"],"GROUP_CANCELLED_NOT_ACCEPTED")
+        self.assertIn(kept["claimId"],[r["claimId"] for r in self.request("alice","list")["claims"]])
+
+    def test_group_canonical_shared_strict_member_evidence_is_required(self):
+        rows=self.group_fixture();candidates,_=c.group_candidates(self.repo,rows)
+        artifacts={}
+        for candidate in candidates:
+            member=self.group_proof(self.repo,self.index,self.sha,[candidate])[0]
+            artifacts[candidate["id"]]={"ok":True,"checkboxStates":["unchecked"],
+                    "acceptanceLocator":member["locator"],"sourceRecord":{"file":member["detailFile"]}}
+        with patch.object(c.plan,"evidence_for",return_value=(artifacts,{})) as evidence:
+            proof=c.canonical_group(self.repo,self.index,self.sha,candidates)
+            self.assertEqual([m["candidate"]["id"] for m in proof],["A1004","A1005"])
+            self.assertTrue(evidence.call_args.kwargs["verify_cache"])
+            self.assertTrue(evidence.call_args.kwargs["exact_acceptance_group"])
+        with patch.object(c.plan,"evidence_for",return_value=({},{})),self.assertRaisesRegex(c.plan.Refusal,"ACCEPTANCE_GROUP_MEMBER_PROOF_INCOMPLETE"):
+            c.canonical_group(self.repo,self.index,self.sha,candidates)
+
+    def test_group_path_mutation_during_locked_proof_and_before_insert_holds(self):
+        from contextlib import closing
+        members=self.group_fixture()
+        changed=self.repo/"docs"/"S1_ACCEPTANCE.md"
+        self.assertFalse(changed.exists())
+        calls=[]
+        def mutate_on_reproof(*args):
+            calls.append(1)
+            proof=self.group_proof(*args)
+            if len(calls)==2: changed.mkdir(parents=True)
+            return proof
+        self.registry.group_verify=mutate_on_reproof
+        reply=self.group_request("alice","group-acquire",candidates=members)
+        self.assertEqual(reply["reason"],"NOT_EXACT_REPOSITORY_FILE",reply)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.group_snapshot()[1],[])
+        changed.rmdir()
+        # Even after the valid payload and receipt are constructed, changing
+        # an exact prospective file into a directory must not reach INSERT.
+        self.registry.group_verify=self.group_proof
+        actual=c.verify_group_unit
+        def mutate_after_check(*args):
+            unit=actual(*args)
+            changed.mkdir()
+            return unit
+        with patch.object(c,"verify_group_unit",side_effect=mutate_after_check):
+            reply=self.group_request("alice","group-acquire",candidates=members)
+        self.assertEqual(reply["reason"],"NOT_EXACT_REPOSITORY_FILE",reply)
+        self.assertEqual(self.group_snapshot()[1],[])
+        with closing(self.registry.connect()) as db:
+            if c.group_receipt_schema(db):
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM group_acquire_receipts").fetchone(),(0,))
+
+    def test_group_active_registry_conflict_keeps_group_specific_hold(self):
+        from contextlib import closing
+        members=self.group_fixture()
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["status"],"GROUP_ACQUIRED")
+        # Corrupt synthetic SQLite with an overlapping v1 row; unlike an
+        # entirely ordinary registry this must keep the group-specific reason.
+        row=self.candidate("BUG-1","bob","docs/S1_ACCEPTANCE.md")
+        payload=json.dumps(dict(c.plan.scope(self.repo,row,claim=True),scopeConfirmed=True),separators=(",",":"))
+        with closing(self.registry.connect()) as db:
+            db.execute("INSERT INTO claims VALUES (?,?)",("0"*32,payload))
+            before=self.registry._registry_rows(db)
+        self.assertEqual(self.group_request("alice","group-snapshot")["reason"],"GROUP_SNAPSHOT_CONFLICT_OR_CAPACITY")
+        with closing(self.registry.connect()) as db:self.assertEqual(self.registry._registry_rows(db),before)
+
     def host_release_fixture(self):
         import sqlite3
         from contextlib import closing
@@ -543,6 +815,99 @@ class ClaimsTests(unittest.TestCase):
             resolve(index=str(self.index),derivedIndex=str(self.index))
         proof.unlink()  # only synthetic fixture
         with self.assertRaises(FileNotFoundError): resolve()
+
+    def test_host_reviewed_group_reservation_single_use_and_remote_cas(self):
+        from contextlib import closing
+        members=self.group_fixture()
+        synthetic_v2_adopt(self.registry)
+        normalized,_=c.group_candidates(self.repo,members)
+        review={"authorizationId":"Sentinel_host_reservation_test","configDigest":"a"*64,"owner":"alice",
+                "candidateDigest":c.value_digest([dict(row,scopeConfirmed=True) for row in normalized])}
+        self.registry.host_group_review=review
+        # Core unit fixture supplies explicit synthetic guard witnesses; the
+        # host CLI integration tests exercise the real private/Git checks.
+        self.registry.host_context_guard=lambda db,deadline:None
+        self.registry.host_group_final_check=lambda db,deadline:None
+        self.registry.host_group_remote_check=lambda deadline:"b"*40
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["reason"],
+                         "GROUP_PUBLICATION_REMOTE_NOT_OLD_PIN")
+        self.assertEqual(self.group_snapshot()[1],[])
+        self.registry.host_group_remote_check=lambda deadline:self.sha
+        result=self.group_request("alice","group-acquire",candidates=members)
+        self.assertEqual(result["status"],"GROUP_ACQUIRED",result)
+        with closing(self.registry.connect()) as db:
+            stored=c.host_group_reservation_history(db,review["authorizationId"])
+            self.assertEqual(stored["groupClaimId"],result["groupClaimId"])
+            self.assertEqual(stored["configDigest"],review["configDigest"])
+            self.assertEqual(stored["candidateDigest"],review["candidateDigest"])
+            self.assertEqual(stored["receiptDigest"],result["receiptDigest"])
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["reason"],"GROUP_HOST_EXISTING_GROUP_HOLD")
+        self.assertEqual(self.group_request("alice","group-cancel",**{k:result[k] for k in ("groupClaimId","memberIds","receiptDigest")})["status"],
+                         "GROUP_CANCELLED_NOT_ACCEPTED")
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["reason"],"GROUP_HOST_REVIEW_ALREADY_CONSUMED")
+        self.registry.host_group_review=dict(review,authorizationId="Sentinel_host_reservation_second")
+        self.assertEqual(self.group_request("alice","group-acquire",candidates=members)["reason"],"GROUP_HOST_RESERVATION_ALREADY_RECORDED")
+        self.assertEqual(self.group_snapshot()[1],[])
+
+    def test_registry_v2_version_fence_persists_without_groups_and_copy_holds(self):
+        from contextlib import closing
+        import sqlite3
+        ordinary=self.request("alice","acquire",candidate=self.candidate("BUG-1","alice","src/A.cs"))
+        self.assertEqual(ordinary["status"],"ACQUIRED")
+        raw={"schemaVersion":1,"repository":c.REPO_ID,"repoSha":self.sha,"action":"list"}
+        class LegacyVersionOneHost(c.Claims):
+            def _registry_rows(self,db):
+                # Exact prior engine identity gate: not an old client wire
+                # schema. Old binaries must never process a v2 registry.
+                c.refuse_unless(db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()==[(1,c.REPO_ID,self.sha,1)],
+                                "REGISTRY_IDENTITY_MISMATCH")
+                return super()._registry_rows(db)
+        legacy=LegacyVersionOneHost(self.repo,self.sha,self.db,self.index,self.auth)
+        self.assertEqual(legacy.request("alice",self.tokens["alice"],raw)["status"],"CLAIMS_COMPLETE")
+        before=self.request("alice","list")
+        receipt=synthetic_v2_adopt(self.registry)
+        self.assertEqual(receipt["ordinaryClaimCount"],1)
+        self.assertEqual(self.request("alice","list"),before)
+        self.assertEqual(legacy.request("alice",self.tokens["alice"],raw)["reason"],"REGISTRY_IDENTITY_MISMATCH")
+        self.assertEqual(self.release(ordinary)["status"],"RELEASED")
+        self.assertEqual(self.request("alice","list")["claims"],[])
+        self.assertEqual(legacy.request("alice",self.tokens["alice"],raw)["reason"],"REGISTRY_IDENTITY_MISMATCH")
+        with closing(self.registry.connect()) as db:
+            self.assertEqual(c.registry_header(db,self.db,self.sha),(self.sha,2))
+            self.assertEqual(c.registry_adoption_history(db,self.db),receipt)
+            for sql in ("UPDATE registry SET version=1","DELETE FROM registry",
+                        "INSERT OR REPLACE INTO registry VALUES (1,'github.com/xbonkx/csharpgmc','"+"0"*40+"',1)",
+                        "DELETE FROM group_registry_adoption"):
+                with self.assertRaises(sqlite3.IntegrityError):db.execute(sql)
+        copied=self.home/"copied-claims-fixture.sqlite"
+        shutil.copy2(self.db,copied)
+        clone=c.Claims(self.repo,self.sha,copied,self.index,self.auth)
+        self.assertEqual(clone.request("alice",self.tokens["alice"],raw)["reason"],"REGISTRY_ADOPTION_PHYSICAL_IDENTITY_CHANGED")
+
+    def test_registry_version_2_without_receipt_fails_closed(self):
+        from contextlib import closing
+        with closing(self.registry.connect()) as db:db.execute("UPDATE registry SET version=2")
+        self.assertEqual(self.request("alice","list")["reason"],"REGISTRY_ADOPTION_REQUIRED")
+
+    def test_host_group_cli_denies_endpoint_extra_missing_and_duplicate_arguments(self):
+        forge=Path(c.__file__).resolve().parents[1]/"gmc.py"
+        base=[sys.executable,"-B",str(forge),"claims"]
+        common=["--repo",str(self.repo),"--sha",self.sha,
+                "--group-publication-config",str(self.home/"unused.json")]
+        for action,args in (("group-publish-status",common+["--endpoint",self.endpoint]),
+                            ("group-publish-status",common+["--sha",self.sha]),
+                            ("group-publish-attempt",common),
+                            ("group-publish-abort",common+["--prepare-digest","a"*64]),
+                            ("group-reserve-cancel",common+["--group-claim-id","a"*32]),
+                            ("group-host-adopt",common),
+                            ("group-host-adoption-status",common+["--confirm-reviewed-host-migration"]),
+                            ("list",common)):
+            with self.subTest(action=action,args=args):
+                result=subprocess.run(base+[action,*args],capture_output=True,text=True,timeout=20)
+                self.assertEqual(result.returncode,2)
+                self.assertIn("INVALID_CLAIMS_CLI_ARGUMENTS",result.stdout+result.stderr)
+                for secret in self.tokens.values():self.assertNotIn(secret,result.stdout+result.stderr)
+        self.assertEqual(self.request("alice","list")["claims"],[])
 
     def test_rollover_cli_duplicate_or_mixed_index_options_refused_without_mutation(self):
         cli=Path(c.__file__)

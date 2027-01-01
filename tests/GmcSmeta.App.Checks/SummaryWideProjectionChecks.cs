@@ -120,16 +120,17 @@ internal static class SummaryWideProjectionChecks
             throw new Exception("All-matching text filter dropped the complete financial basis.");
     }
     internal sealed record StagedSummaryCase(string Id, string Name, EstimateView.SummaryProjectionInput Input,
-        EstimateView.SummaryProjection Expected, IReadOnlyList<CostSummaryRow> NativeMatches);
+        EstimateView.SummaryProjection Expected, IReadOnlyList<CostSummaryRow> NativeMatches,
+        long[]? RequestedSystems = null, long[]? ReconciledSystems = null);
 
     // Both acceptance modes use the same staged native-shaped source; the
     // filtered fixture additionally has genuine different missing operands
     // and a label-only match. The detached comparator cannot lend ownership.
-    private static CostSummaryData StagedSummaryData(bool filtered)
+    private static CostSummaryData StagedSummaryData(bool filtered, bool picker = false, bool populatedWithoutSystem = false)
     {
-        var members = Enumerable.Range(1, 3300).Select(i =>
+        var members = Enumerable.Range(1, populatedWithoutSystem ? 3360 : 3300).Select(i =>
         {
-            int system = (i - 1) / 1100 + 1, position = (i - 1) % 1100 + 1;
+            int system = i > 3300 ? 9 : (i - 1) / 1100 + 1, position = (i - 1) % 1100 + 1;
             var name = (filtered ? position % 3 == 0 ? "Прочая " : "Искомая " : "Позиция ") + position;
             var unit = system == 3 && i % 5 == 0 ? "м" : "шт";
             var supplier = ((i + 2 * system) % 3) switch { 0 => "Снаб", 1 => "Альфа", _ => "" };
@@ -141,8 +142,11 @@ internal static class SummaryWideProjectionChecks
                 0m, 0m, 0m, 0m, false, false, false, false,
                 cost, sell, wcost, wsell, false, cost, false, false);
         }).ToList();
-        var raw = new CostSummaryData([(2, "Дочерний", true), (3, filtered ? "Искомая ветвь" : "Другой", false), (1, "Родитель", false)],
-            members, [("Доставка", 123m, 257m, "trans")], [], 777m)
+        (long Id, string Label, bool IsSub)[] systems = [(2, "Дочерний", true), (3, filtered ? "Искомая ветвь" : "Другой", false), (1, "Родитель", false)];
+        IReadOnlyList<(long Id, string Label, bool IsSub)> systemRows = picker
+            ? new SummaryRetailMenuChecks.Observed<(long, string, bool)>([(8, "Пусто", false), (9, "Без системы", false), .. systems])
+            : systems;
+        var raw = new CostSummaryData(systemRows, members, [("Доставка", 123m, 257m, "trans")], [], 777m)
             { SystemParents = new Dictionary<long, long> { [2] = 1 } };
         var data = SqlServerCostSummary.FinalizePrivateSummaryRows(members, default, openingBounds: true)!.Attach(raw);
         var detached = data with { Rows = data.Rows };
@@ -245,6 +249,48 @@ internal static class SummaryWideProjectionChecks
                 if (name == "combined" && mode == "sup")
                     yield return scenario with { Name = scenario.Name + "-stale-source" };
             }
+        }
+    }
+
+    internal static CostSummaryData A1268Data(bool populatedWithoutSystem = false) =>
+        StagedSummaryData(filtered: true, picker: true, populatedWithoutSystem: populatedWithoutSystem);
+
+    // Expected system IDs below are independent literals, not derived from
+    // ReconcilePicker/Expand. The mounted runner supplies the RAW selection
+    // to the real PrepareSummaryProjection using the captured UI options.
+    internal static IEnumerable<StagedSummaryCase> A1268Cases(CostSummaryData data)
+    {
+        var indices = EstimateView.RefreshSummaryIndices(data, null, default);
+        var plain = new EstimateView.SummaryProjectionInput(data, indices.Search, indices.Labels, null, "", "kp", "sell", false,
+            CostMissingPrice.None, new(), new(), new(), CheckedOpeningPicker: true, OpeningSource: indices);
+        var detached = data with { Rows = data.Rows };
+        foreach (var (name, requested, reconciled, expanded, mode, sort, search) in
+            new (string, long[], long[], long[]?, string, string, string)[]
+        {
+            ("parent-retail", [1], [1], [1,2], "kp", "sell", ""),
+            ("child-name", [2], [2], [2], "kp", "name", ""),
+            ("mixed-stale-retail", [1,9,99], [1], [1,2], "kp", "sell", ""),
+            ("all-stale-retail", [9,99], [], null, "kp", "sell", ""),
+            ("multiple-supplier", [2,3,9,99], [2,3], [2,3], "sup", "cost", ""),
+            ("parent-same", [1,9], [1], [1,2], "same", "margin", ""),
+            ("parent-search", [1,99], [1], [1,2], "kp", "name", "Искомая"),
+            ("multiple-search-supplier", [2,3,99], [2,3], [2,3], "sup", "name", "Искомая"),
+            ("parent-search-same", [1,9], [1], [1,2], "same", "margin", "Искомая"),
+        })
+        {
+            var route = plain with { Mode = mode, Sort = sort, Search = search, SystemIds = expanded?.ToHashSet() };
+            var members = data.Rows.Where(r => (expanded is null || expanded.Contains(r.SystemId)) &&
+                (search.Length == 0 || r.SystemId == 3 || r.Name.StartsWith("Искомая ", StringComparison.Ordinal))).ToArray();
+            if (members.Length <= 200 || (expanded is null ? members.Length != data.Rows.Count : members.Length >= data.Rows.Count) ||
+                !indices.Search.OwnsOpening(data, indices.Labels, default) ||
+                !indices.Search.Filter(search, route.SystemIds, false, CostMissingPrice.None, default, data)
+                    .SequenceEqual(members, ReferenceEqualityComparer.Instance))
+                throw new Exception($"A1268 {name}: independent native membership/index not exercised.");
+            var expected = EstimateView.BuildSummaryProjection(route with { Data = detached, OpeningSource = null }, default);
+            var scenario = new StagedSummaryCase("A1268", name, route, expected, members, requested, reconciled);
+            yield return scenario;
+            if (name == "multiple-search-supplier")
+                yield return scenario with { Name = name + "-stale-source" };
         }
     }
 

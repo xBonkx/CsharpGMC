@@ -304,6 +304,226 @@ def task_card(row,**changes):
                  "workingTreeAudited":False,"truncated":False,"repoSha":HEAD},**changes)
 
 
+class AcceptanceGroupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.members=[candidate(i,id=f"A{1040+i}",domain="acceptance",owner="one",
+                      writePaths=["docs/S1_ACCEPTANCE.md"],readPaths=[f"src/F{i}.cs"],
+                      writeSymbols=[],readSymbols=[f"Demo:M:Example.F{i}"]) for i in range(1,7)]
+        self.cards={}
+        self.definitions=[]
+        self.indexed=HEAD
+        self.verified=HEAD
+        self.original=HEAD
+
+    def make_card(self,row):
+        ident=row["id"]
+        # The synthetic route returns the exact pinned canonical locator,
+        # not a generic CODE READY item or scenario alias.
+        card=task_card(row)
+        card["task"].update(reportedStatus="CODE READY",checkboxStates=["unchecked"])
+        card["records"]=[{"file":"docs/S1_ACCEPT_A1000.md","line":2,
+                          "criterion":{"text":"individual criterion "+ident},
+                          "kind":"exact acceptance checklist ID","checkbox":"unchecked",
+                          "acceptanceLocator":{"id":ident,"indexFile":"docs/S1_ACCEPTANCE.md",
+                               "indexLine":1,"anchor":"s01-accept-"+ident.lower(),"anchorLine":1,"lastLine":3,
+                               "checklistCount":1,"criterionBlockSha256":("%064x"%int(ident[1:]))}}]
+        return card
+
+    def plan(self,members=None,claims=None,*,index="index",head_after=HEAD,overrides=None):
+        members=self.members[:2] if members is None else members
+        fixture=self
+        class Store:
+            repo=fixture.root
+            def __init__(self,repo,index,verify_cache=False):
+                fixture.assertTrue(verify_cache)
+            def verify_workspace(self,value):
+                fixture.assertEqual(value,str(fixture.root))
+            @contextmanager
+            def batch_snapshot(self):
+                yield
+            def provenance_result(self):
+                return {"verifiedRepoSha":fixture.verified,"indexedAtSha":fixture.indexed}
+            def query(self,name,args):
+                if name=="status":return {"repoSha":fixture.original}
+                if name=="definition":
+                    symbol=args["symbol"];fixture.definitions.append(symbol)
+                    return {"rows":[{"file":"src/"+symbol.rsplit(".",1)[-1]+".cs","id":symbol}],"truncated":False}
+                raise AssertionError(name)
+        actual=p.evidence_for
+        def exact_evidence(repo,index,snapshot,verify_cache,*,exact_acceptance_group):
+            self.assertTrue(exact_acceptance_group)
+            return actual(repo,index,snapshot,verify_cache,store_factory=Store,exact_acceptance_group=exact_acceptance_group)
+        def read_cards(repo,head,rows):
+            self.assertEqual(head,HEAD)
+            return {r["id"]:self.cards.get(r["id"]) or self.make_card(r) for r in rows}
+        request=raw(members,claims)
+        if overrides:request.update(overrides)
+        with patch.object(p,"git",side_effect=[str(self.root),HEAD,head_after]), \
+                patch.object(p,"read_task_cards",side_effect=read_cards), \
+                patch.object(p,"evidence_for",side_effect=exact_evidence):
+            return p._plan_acceptance_group(self.root,index,request,now=NOW)
+
+    def held(self,result,reason):
+        self.assertEqual((result["status"],result.get("reason")),("HOLD",reason),result)
+        self.assertIsNone(result["groupProposal"])
+        self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["groupAcquireAllowed"])
+        self.assertFalse(result["centralClaimsVerified"])
+        self.assertTrue(result["planOnly"])
+        self.assertEqual(result["dispatchCount"],0)
+
+    def test_exact_members_have_distinct_proofs_and_shared_union_only(self):
+        result=self.plan(self.members)
+        self.assertEqual(result["status"],"GROUP_PROPOSAL_ONLY",result)
+        self.assertFalse(result["groupAcquireAllowed"]);self.assertFalse(result["executionAllowed"])
+        self.assertFalse(result["centralClaimsVerified"]);self.assertEqual(result["dispatchCount"],0)
+        group=result["groupProposal"]
+        self.assertEqual(group["owner"],"one");self.assertTrue(group["sequentialOnly"])
+        self.assertTrue(group["requiresFutureLiveGroupAcquire"])
+        self.assertEqual(group["unionScope"]["writePaths"],["docs/S1_ACCEPTANCE.md"])
+        self.assertEqual(len(group["unionScope"]["readPaths"]),6)
+        self.assertEqual(len(group["unionScope"]["readSymbols"]),6)
+        self.assertEqual(len(self.definitions),6)
+        for out,expected in zip(group["members"],self.members):
+            self.assertEqual(out["id"],expected["id"])
+            self.assertFalse(out["scopeConfirmed"])
+            self.assertEqual(out["declaredScope"]["readSymbols"],expected["readSymbols"])
+            self.assertEqual(out["evidence"]["acceptanceLocator"]["id"],expected["id"])
+            self.assertNotIn("claimId",out)
+        self.assertEqual(len({m["evidence"]["acceptanceLocator"]["criterionBlockSha256"] for m in group["members"]}),6)
+        # Existing ordinary batch planner STILL excludes overlapping writes.
+        normalized=p.snapshot_schema(self.root,raw(self.members[:2]),HEAD,NOW)
+        proposed,held=p.select_batch(normalized,proof(normalized["candidates"]))
+        self.assertEqual(len(proposed),1);self.assertEqual(held[0]["reason"],"FILE_SCOPE_OVERLAP")
+
+    def test_noncanonical_owner_size_or_approval_never_partially_propose(self):
+        a,b=self.members[:2]
+        variants=(
+            ([a],"ACCEPTANCE_GROUP_SIZE_BOUND"),
+            (self.members+[dict(a,id="A1070")],"ACCEPTANCE_GROUP_SIZE_BOUND"),
+            ([a,dict(b,id=a["id"])],"DUPLICATE_TASK_SCOPE"),
+            ([a,dict(b,id=b["id"].lower())],"EXACT_TASK_ID_REQUIRED"),
+            ([a,dict(b,id=a["id"]+".1")],"ACCEPTANCE_GROUP_NUMBERED_TASKS_ONLY"),
+            ([a,dict(b,domain="functional")],"ACCEPTANCE_GROUP_NUMBERED_TASKS_ONLY"),
+            ([a,dict(b,owner="other")],"ACCEPTANCE_GROUP_SINGLE_OWNER_REQUIRED"),
+            ([a,dict(b,authorization="required")],"OWNER_APPROVAL_REQUIRED"),
+            ([a,dict(b,dependencies=[a["id"]])],"DECLARED_DEPENDENCY_REQUIRES_VERIFIED_CLEARANCE"),
+            ([a,dict(b,claimId="a"*32)],"INVALID_ACCEPTANCE_GROUP_CANDIDATE_FIELDS"),
+            ([a,dict(b,scopeConfirmed=False)],"UNCONFIRMED_SCOPE"))
+        for rows,reason in variants:
+            with self.subTest(reason=reason): self.held(self.plan(rows),reason)
+        self.held(self.plan(overrides={"groupAcquireAllowed":True}),"INVALID_ACCEPTANCE_GROUP_SNAPSHOT_FIELDS")
+        self.held(self.plan(overrides={"claimsComplete":False}),"OWNERSHIP_SNAPSHOT_UNCONFIRMED")
+
+    def test_group_union_bound_and_cross_access_alias(self):
+        a,b=self.members[:2]
+        cases=(
+            (dict(a,writePaths=[f"docs/W{i}.md" for i in range(8)]),dict(b,writePaths=[f"docs/V{i}.md" for i in range(5)])),
+            (dict(a,readPaths=[f"src/R{i}.cs" for i in range(30)]),dict(b,readPaths=[f"src/S{i}.cs" for i in range(21)])),
+            (dict(a,writeSymbols=[f"Demo:M:Example.W{i}" for i in range(4)]),dict(b,writeSymbols=[f"Demo:M:Example.V{i}" for i in range(3)])),
+            (dict(a,readSymbols=[f"Demo:M:Example.W{i}" for i in range(4)]),dict(b,readSymbols=[f"Demo:M:Example.V{i}" for i in range(3)])),
+            (dict(a,writeMechanisms=[f"w{i}" for i in range(7)]),dict(b,writeMechanisms=[f"v{i}" for i in range(6)])),
+            (dict(a,readMechanisms=[f"w{i}" for i in range(7)]),dict(b,readMechanisms=[f"v{i}" for i in range(6)])))
+        for left,right in cases:
+            self.held(self.plan([left,right]),"ACCEPTANCE_GROUP_UNION_SCOPE_BOUND")
+        self.held(self.plan([a,dict(b,readPaths=["docs/s1_acceptance.md"])]),"ACCEPTANCE_GROUP_SCOPE_ALIAS_AMBIGUOUS")
+        self.held(self.plan([dict(a,writePaths=[f"docs/W{i}.md" for i in range(13)],
+                                  largeWriteScopeConfirmed=True),b]),"ACCEPTANCE_GROUP_UNION_SCOPE_BOUND")
+
+    def test_external_conflict_by_every_member_no_group_or_fake_claim(self):
+        a,b=self.members[:2]
+        variants=(
+            (candidate(8,id=b["id"]+".1"),"SAME_OR_PARENT_CHILD_TASK",b["id"]),
+            (candidate(8,readPaths=["docs/S1_ACCEPTANCE.md"]),"FILE_SCOPE_OVERLAP",a["id"]),
+            (candidate(8,writePaths=b["readPaths"]),"FILE_SCOPE_OVERLAP",b["id"]),
+            (candidate(8,writeSymbols=b["readSymbols"]),"SHARED_SYMBOL_OVERLAP",b["id"]),
+            (candidate(8,writeMechanisms=["runtime"]),"SHARED_MECHANISM_OVERLAP",b["id"]))
+        for active,reason,target in variants:
+            rows=[a,dict(b,readMechanisms=["runtime"])]
+            result=self.plan(rows,[active])
+            self.held(result,reason)
+            self.assertEqual(result["blockedId"],target)
+            self.assertEqual(result["conflictsWithId"],active["id"])
+            self.assertEqual(result["conflictEvidence"]["source"],"claim-snapshot")
+
+    def test_dirty_ambiguous_stale_or_missing_member_proof_holds_whole_group(self):
+        a,b=self.members[:2]
+        pristine=self.make_card(b)
+        for bad,reason in (
+            (dict(pristine,dirtyDocs=["docs/S1_ACCEPTANCE.md"]),"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY"),
+            (dict(pristine,truncated=True),"CURRENT_TODO_SNAPSHOT_INCOMPLETE_OR_DIRTY"),
+            (dict(pristine,records=[]),"CURRENT_EXACT_TASK_RECORD_UNRESOLVED"),
+            (dict(pristine,task=dict(pristine["task"],checkboxStates=["checked"])),"CHECKLIST_ALREADY_CHECKED_OR_AMBIGUOUS"),
+            (dict(pristine,repoSha="b"*40),"CURRENT_EXACT_ACCEPTANCE_LOCATOR_UNRESOLVED"),
+            (dict(pristine,records=[dict(pristine["records"][0],acceptanceLocator={})]),"CURRENT_EXACT_ACCEPTANCE_LOCATOR_UNRESOLVED")):
+            self.cards[b["id"]]=bad
+            result=self.plan([a,b])
+            self.held(result,reason)
+            self.assertEqual(result["blockedId"],b["id"])
+        self.cards.clear()
+        self.held(self.plan([a,dict(b,readPaths=["src/Other.cs"])]),"SEMANTIC_DECLARATION_OUTSIDE_CONFIRMED_SCOPE")
+        self.held(self.plan(index=None),"EXACT_VERIFIED_DRAFT_INDEX_REQUIRED")
+        self.original=self.indexed="b"*40
+        self.held(self.plan(),"EXACT_VERIFIED_DRAFT_INDEX_REQUIRED")
+        self.original=self.indexed=HEAD
+        self.held(self.plan(head_after="b"*40),"HEAD_OR_SCOPE_CHANGED_DURING_PLAN")
+
+    def test_output_budget_never_returns_partial_member_proposal(self):
+        with patch.object(p,"MAX_OUTPUT",120):
+            self.held(self.plan(),"OUTPUT_BUDGET")
+
+
+class McpForgeScopeTests(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        p.git(self.root,"init","-q")
+        self.writes=sorted(p.MCP_DISPATCH_WRITES)
+        self.reads=sorted(p.MCP_DISPATCH_READS-p.MCP_DISPATCH_WRITES)
+        self.other="tools/dev-index/mcp/unrelated.py"
+        self.forge="tools/gmc-forge/dispatch/example.py"
+        for name in self.writes+self.reads+[self.other,self.forge]:
+            path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"# fixture\n")
+        p.git(self.root,"add","-A")
+        p.git(self.root,"-c","user.name=QA","-c","user.email=qa@example.invalid","-c","commit.gpgsign=false",
+              "commit","--no-verify","-qm","fixture")
+        self.sha=p.git(self.root,"rev-parse","HEAD").strip()
+        self.store=SimpleNamespace(repo=self.root,provenance_result=lambda:{"verifiedRepoSha":self.sha})
+        self.row={"id":"DEV-DISPATCH-15","domain":"forge","writePaths":self.writes,"readPaths":self.reads}
+
+    def test_exact_mcp_w4_r2_only_for_dispatch_and_existing_forge_unchanged(self):
+        proof=p.forge_git_paths(self.store,self.row)
+        self.assertEqual(set(proof["blobs"]),set(self.writes+self.reads))
+        for bad in (dict(self.row,id="DEV-DISPATCH-15.1"),dict(self.row,id="DEV-OTHER-01"),
+                    dict(self.row,domain="functional"),dict(self.row,writePaths=[self.reads[0]]),
+                    dict(self.row,writePaths=[self.forge,self.other]),dict(self.row,readPaths=[self.other]),
+                    dict(self.row,writePaths=["tools/dev-index/mcp/CLAIMS_CLIENT.py"])):
+            self.assertIsNone(p.forge_git_paths(self.store,bad),bad)
+        self.assertIsNotNone(p.forge_git_paths(self.store,dict(self.row,id="DEV-OTHER-01",writePaths=[self.forge],readPaths=[])))
+
+    def test_mcp_dirty_hidden_flags_or_link_never_prove(self):
+        path=self.root/self.writes[0]
+        path.write_bytes(b"# dirty\n")
+        self.assertIsNone(p.forge_git_paths(self.store,self.row))
+        p.git(self.root,"update-index","--assume-unchanged","--",self.writes[0])
+        self.assertIsNone(p.forge_git_paths(self.store,self.row))
+        p.git(self.root,"update-index","--no-assume-unchanged","--",self.writes[0])
+        path.write_bytes(b"# fixture\n")
+        p.git(self.root,"update-index","--skip-worktree","--",self.writes[0])
+        self.assertIsNone(p.forge_git_paths(self.store,self.row))
+        p.git(self.root,"update-index","--no-skip-worktree","--",self.writes[0])
+        self.assertIsNotNone(p.forge_git_paths(self.store,self.row))
+        # Path symlink check is also asserted on Windows without requiring
+        # Developer Mode privileges on the user's actual test computer.
+        original=Path.is_symlink
+        with patch.object(Path,"is_symlink",lambda obj:obj==path or original(obj)):
+            self.assertIsNone(p.forge_git_paths(self.store,self.row))
+
+
 class SemanticTests(unittest.TestCase):
     def test_existing_store_batch_proof_contract(self):
         with tempfile.TemporaryDirectory() as name:

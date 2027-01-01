@@ -1001,10 +1001,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общие проверки A1262–A1267: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2512/2535 PASS, 0 skipped; 23 прежних сбоев (A1256–A1261), новых нет. Исправлено только экранирование строки в новом тесте, production hash сохранён. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
 
-<a id="s01-accept-a1268"></a>
-
-- [ ] **№A1268 · №11 · Сводная с выбранными системами: порционный первый экран · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Shared PickerSystems exact native membership excludes previous empty WithoutSystem. ReconcilePicker removes stale IDs before Expand (all stale = all systems), same source & canonical formatter, verified prefix native ranges for retail and exact index for other sort/group/search. UI picker and latest options normalize against same source; no second full formatter unless options changed. Owner/lease/editor/row refs preserved. Materials alternate filters/borrowed source remain.
-
 <a id="s01-accept-a1269"></a>
 
 - [ ] **№A1269 · №04 · Смешанная XLSX-книга КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same mixed sale+plan workbook for exact independent company roots, source from one published native graph/IndependentCompanyQuantities; no separate numeric/plain read or separate company plan admission. Same bounded native company SQL before DML/after journal, exact company owner/all selected root IDs and both native prices, two DML in one graph transaction/receipt/Undo, raw formula map/NULL distinct. Common preview/workbook. Existing procurement/fact/linked/staged/special forms remain.

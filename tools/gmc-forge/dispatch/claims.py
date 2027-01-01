@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import sqlite3
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -40,6 +41,67 @@ SNAPSHOT_PAGE_LIMIT=REQUEST_LIMIT+2048
 SNAPSHOT_DESCRIPTOR_LIMIT=2048
 SNAPSHOT_DEADLINE_SECONDS=45
 SNAPSHOT_FIELDS={"status","repository","repoSha","owner","snapshotDigest","totalClaims","pageCount","pageSize","claimsComplete"}
+# Experimental protocol v2. A group is ONE registry reservation with a
+# discriminator deliberately invalid as an ordinary v1 scope. Its member IDs
+# are real task IDs; groupClaimId is not a task ID. No expiry or publishing.
+REGISTRY_ORDINARY_VERSION=1
+REGISTRY_ADOPTED_VERSION=2
+GROUP_SCHEMA_VERSION=2
+GROUP_KIND="acceptance-group"
+GROUP_HEADER_FIELDS={"status","schemaVersion","repository","repoSha","owner","snapshotDigest",
+                     "reservationCount","taskCount","pageCount","pageSize","claimsComplete"}
+GROUP_RECEIPT_FIELDS={"status","schemaVersion","repository","repoSha","owner","groupClaimId","memberIds","receiptDigest"}
+HOST_GROUP_REVIEW_FIELDS={"status","schemaVersion","repository","repoSha","owner","groupClaimId","memberIds",
+                          "receiptDigest","authorizationId","configDigest","candidateDigest"}
+GROUP_RECEIPT_SCHEMA={
+    "group_host_reviews":("table","CREATE TABLE group_host_reviews (authorization_id TEXT PRIMARY KEY NOT NULL, claim_id TEXT UNIQUE NOT NULL, receipt TEXT NOT NULL)"),
+    "group_host_reviews_no_update":("trigger","CREATE TRIGGER group_host_reviews_no_update BEFORE UPDATE ON group_host_reviews BEGIN SELECT RAISE(ABORT,'immutable host group review'); END"),
+    "group_host_reviews_no_delete":("trigger","CREATE TRIGGER group_host_reviews_no_delete BEFORE DELETE ON group_host_reviews BEGIN SELECT RAISE(ABORT,'immutable host group review'); END"),
+    "group_host_reviews_no_replace":("trigger","CREATE TRIGGER group_host_reviews_no_replace BEFORE INSERT ON group_host_reviews WHEN EXISTS (SELECT 1 FROM group_host_reviews WHERE authorization_id=NEW.authorization_id OR claim_id=NEW.claim_id) BEGIN SELECT RAISE(ABORT,'consumed host group review'); END")}
+
+for _table in ("group_acquire_receipts","group_cancel_receipts"):
+    GROUP_RECEIPT_SCHEMA[_table]=("table",f"CREATE TABLE {_table} (claim_id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL)")
+    for _action in ("update","delete"):
+        GROUP_RECEIPT_SCHEMA[f"{_table}_no_{_action}"]=("trigger",f"CREATE TRIGGER {_table}_no_{_action} BEFORE {_action.upper()} ON {_table} BEGIN SELECT RAISE(ABORT,'immutable group receipt'); END")
+    GROUP_RECEIPT_SCHEMA[f"{_table}_no_replace"]=("trigger",f"CREATE TRIGGER {_table}_no_replace BEFORE INSERT ON {_table} WHEN EXISTS (SELECT 1 FROM {_table} WHERE claim_id=NEW.claim_id) BEGIN SELECT RAISE(ABORT,'consumed group receipt'); END")
+# Publication stage is host-reviewed only. Experimental acquisition installs
+# the generation guards before the group's first durable mutation.
+PUBLICATION_SCHEMA={
+    "group_registry_generation":("table","CREATE TABLE group_registry_generation (singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>=0))"),
+    "group_generation_no_delete":("trigger","CREATE TRIGGER group_generation_no_delete BEFORE DELETE ON group_registry_generation BEGIN SELECT RAISE(ABORT,'immutable generation singleton'); END"),
+    "group_generation_no_replace":("trigger","CREATE TRIGGER group_generation_no_replace BEFORE INSERT ON group_registry_generation WHEN EXISTS (SELECT 1 FROM group_registry_generation) BEGIN SELECT RAISE(ABORT,'immutable generation singleton'); END"),
+    "group_generation_monotone":("trigger","CREATE TRIGGER group_generation_monotone BEFORE UPDATE ON group_registry_generation WHEN NEW.singleton!=OLD.singleton OR NEW.generation!=OLD.generation+1 BEGIN SELECT RAISE(ABORT,'nonmonotone generation'); END")}
+for _table in ("group_publication_prepares","group_publication_attempts","group_publication_terminals"):
+    PUBLICATION_SCHEMA[_table]=("table",f"CREATE TABLE {_table} (claim_id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL)")
+    for _action in ("update","delete"):
+        PUBLICATION_SCHEMA[f"{_table}_no_{_action}"]=("trigger",f"CREATE TRIGGER {_table}_no_{_action} BEFORE {_action.upper()} ON {_table} BEGIN SELECT RAISE(ABORT,'immutable publication receipt'); END")
+    PUBLICATION_SCHEMA[f"{_table}_no_replace"]=("trigger",f"CREATE TRIGGER {_table}_no_replace BEFORE INSERT ON {_table} WHEN EXISTS (SELECT 1 FROM {_table} WHERE claim_id=NEW.claim_id) BEGIN SELECT RAISE(ABORT,'consumed publication receipt'); END")
+for _table,_actions in (("claims",("insert","update","delete")),("registry",("update",)),
+                         ("group_publication_prepares",("insert",)),("group_publication_terminals",("insert",))):
+    for _action in _actions:
+        _name=f"group_generation_{_table}_{_action}"
+        PUBLICATION_SCHEMA[_name]=("trigger",f"CREATE TRIGGER {_name} AFTER {_action.upper()} ON {_table} BEGIN UPDATE group_registry_generation SET generation=generation+1 WHERE singleton=1; SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'generation unavailable') END; END")
+REGISTRY_ADOPTION_SCHEMA={
+    "group_registry_adoption":("table","CREATE TABLE group_registry_adoption (singleton INTEGER PRIMARY KEY CHECK(singleton=1), receipt TEXT NOT NULL)"),
+    "group_registry_adoption_no_update":("trigger","CREATE TRIGGER group_registry_adoption_no_update BEFORE UPDATE ON group_registry_adoption BEGIN SELECT RAISE(ABORT,'immutable registry adoption'); END"),
+    "group_registry_adoption_no_delete":("trigger","CREATE TRIGGER group_registry_adoption_no_delete BEFORE DELETE ON group_registry_adoption BEGIN SELECT RAISE(ABORT,'immutable registry adoption'); END"),
+    "group_registry_adoption_no_replace":("trigger","CREATE TRIGGER group_registry_adoption_no_replace BEFORE INSERT ON group_registry_adoption WHEN EXISTS (SELECT 1 FROM group_registry_adoption) BEGIN SELECT RAISE(ABORT,'consumed registry adoption'); END"),
+    "group_registry_version_no_downgrade":("trigger","CREATE TRIGGER group_registry_version_no_downgrade BEFORE UPDATE OF version ON registry WHEN OLD.version=2 AND NEW.version!=2 BEGIN SELECT RAISE(ABORT,'adopted registry downgrade denied'); END"),
+    "group_registry_identity_no_delete":("trigger","CREATE TRIGGER group_registry_identity_no_delete BEFORE DELETE ON registry WHEN OLD.version=2 BEGIN SELECT RAISE(ABORT,'adopted registry deletion denied'); END"),
+    "group_registry_identity_no_replace":("trigger","CREATE TRIGGER group_registry_identity_no_replace BEFORE INSERT ON registry WHEN EXISTS (SELECT 1 FROM registry WHERE version=2) BEGIN SELECT RAISE(ABORT,'adopted registry replacement denied'); END")}
+LISTENER_WITNESS_FIELDS={"repository","repoSha","registryVersion","registryIdentityDigest","registryRowsDigest","grantsDigest","runtimeSha"}
+ADOPTION_RECEIPT_FIELDS={"status","schemaVersion","repository","repoSha","previousVersion","registryVersion","authorizationId",
+                         "configDigest","listenerWitness","ordinaryClaimCount","generationBefore","generationAfter","receiptDigest"}
+PREPARE_FIELDS={"status","schemaVersion","repository","repoSha","owner","groupClaimId","memberIds","receiptDigest",
+                "targetRepoSha","targetTree","authorizationId","approvalDigest","memberEvidence","documentProofDigest",
+                "frozenGeneration","frozenRowsDigest","prepareDigest"}
+ATTEMPT_FIELDS={"status","schemaVersion","repository","repoSha","targetRepoSha","owner","groupClaimId",
+                "receiptDigest","prepareDigest","attemptDigest"}
+GROUP_HISTORY_BOUND=1024
+TERMINAL_FIELDS={"status","schemaVersion","repository","repoSha","previousRepoSha","owner","groupClaimId","memberIds",
+                 "receiptDigest","prepareDigest","targetTree","documentProofDigest","memberEvidence","authorizationId",
+                 "approvalDigest","generationBefore","generationAfter","previousRowsDigest","remainingRowsDigest",
+                 "targetRepoSha","attemptDigest"}
 HOST_APPROVAL_ID=re.compile(r"Sentinel_[A-Za-z0-9_-]{8,100}\Z")
 HOST_RELEASE_SCHEMA={
     "host_release_receipts":("table","CREATE TABLE host_release_receipts (authorization_id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL)"),
@@ -60,6 +122,329 @@ def host_release_receipt_schema(db):
     else:
         refuse_unless(existing==HOST_RELEASE_SCHEMA,"HOST_RELEASE_RECEIPT_SCHEMA_MISMATCH")
 
+
+
+def group_receipt_schema(db,*,create=False):
+    found={name:(kind,sql) for kind,name,sql in db.execute(
+        "SELECT type,name,sql FROM sqlite_master WHERE name IN ("+",".join("?" for _ in GROUP_RECEIPT_SCHEMA)+")",tuple(GROUP_RECEIPT_SCHEMA))}
+    if found:
+        refuse_unless(found==GROUP_RECEIPT_SCHEMA,"GROUP_RECEIPT_SCHEMA_MISMATCH")
+        return True
+    if create:
+        for _,sql in GROUP_RECEIPT_SCHEMA.values():db.execute(sql)
+    return create
+
+
+def publication_schema(db,*,create=False):
+    found={name:(kind,sql) for kind,name,sql in db.execute(
+        "SELECT type,name,sql FROM sqlite_master WHERE name IN ("+",".join("?" for _ in PUBLICATION_SCHEMA)+")",tuple(PUBLICATION_SCHEMA))}
+    if found:
+        refuse_unless(found==PUBLICATION_SCHEMA,"GROUP_PUBLICATION_SCHEMA_MISMATCH")
+        publication_generation(db)
+        return True
+    if create:
+        for _,sql in PUBLICATION_SCHEMA.values():db.execute(sql)
+        db.execute("INSERT INTO group_registry_generation VALUES (1,0)")
+    return create
+
+
+def publication_generation(db):
+    rows=db.execute("SELECT singleton,generation FROM group_registry_generation").fetchall()
+    refuse_unless(len(rows)==1 and rows[0][0]==1 and type(rows[0][1]) is int and 0<=rows[0][1]<2**63,
+                  "GROUP_PUBLICATION_GENERATION_UNVERIFIED")
+    return rows[0][1]
+
+
+def registry_identity_digest(path):
+    # Stable physical file identity; no database byte hash and no content
+    # read. Replacement/copy/restore/move requires separately reviewed recovery.
+    p=Path(path)
+    refuse_unless(p.is_absolute() and p.resolve(strict=True)==p and not p.is_symlink()
+                  and not getattr(p,"is_junction",lambda:False)(),"REGISTRY_PHYSICAL_IDENTITY_UNVERIFIED")
+    info=p.stat(follow_symlinks=False)
+    refuse_unless(stat.S_ISREG(info.st_mode) and type(info.st_dev) is int and type(info.st_ino) is int and info.st_ino>0,
+                  "REGISTRY_PHYSICAL_IDENTITY_UNVERIFIED")
+    return value_digest({"repository":REPO_ID,"path":str(p),"device":str(info.st_dev),"fileId":str(info.st_ino)})
+
+
+def registry_adoption_schema(db,*,create=False):
+    found={name:(kind,sql) for kind,name,sql in db.execute(
+        "SELECT type,name,sql FROM sqlite_master WHERE name IN ("+",".join("?" for _ in REGISTRY_ADOPTION_SCHEMA)+")",
+        tuple(REGISTRY_ADOPTION_SCHEMA))}
+    if found:
+        refuse_unless(found==REGISTRY_ADOPTION_SCHEMA,"REGISTRY_ADOPTION_SCHEMA_MISMATCH")
+        return True
+    if create:
+        for _,sql in REGISTRY_ADOPTION_SCHEMA.values():db.execute(sql)
+    return create
+
+
+def verify_listener_witness(value):
+    refuse_unless(isinstance(value,dict) and set(value)==LISTENER_WITNESS_FIELDS and value["repository"]==REPO_ID
+                  and type(value["registryVersion"]) is int and value["registryVersion"] in (REGISTRY_ORDINARY_VERSION,REGISTRY_ADOPTED_VERSION)
+                  and all(isinstance(value[k],str) and plan.SHA.fullmatch(value[k]) for k in ("repoSha","runtimeSha"))
+                  and all(isinstance(value[k],str) and SNAPSHOT_DIGEST.fullmatch(value[k])
+                          for k in ("registryIdentityDigest","registryRowsDigest","grantsDigest")),
+                  "REGISTRY_LISTENER_WITNESS_UNVERIFIED")
+    return value
+
+
+def verify_registry_adoption(record):
+    refuse_unless(isinstance(record,dict) and set(record)==ADOPTION_RECEIPT_FIELDS
+                  and record["status"]=="GROUP_REGISTRY_V2_ADOPTED" and type(record["schemaVersion"]) is int
+                  and record["schemaVersion"]==GROUP_SCHEMA_VERSION and record["repository"]==REPO_ID
+                  and type(record["previousVersion"]) is int and record["previousVersion"]==REGISTRY_ORDINARY_VERSION
+                  and type(record["registryVersion"]) is int and record["registryVersion"]==REGISTRY_ADOPTED_VERSION
+                  and isinstance(record["authorizationId"],str) and HOST_APPROVAL_ID.fullmatch(record["authorizationId"])
+                  and all(isinstance(record[k],str) and SNAPSHOT_DIGEST.fullmatch(record[k]) for k in ("configDigest","receiptDigest"))
+                  and type(record["ordinaryClaimCount"]) is int and 0<=record["ordinaryClaimCount"]<=plan.MAX_CLAIMS
+                  and type(record["generationBefore"]) is int and type(record["generationAfter"]) is int
+                  and record["generationBefore"]==0 and record["generationAfter"]==1,
+                  "REGISTRY_ADOPTION_RECEIPT_UNVERIFIED")
+    witness=verify_listener_witness(record["listenerWitness"])
+    refuse_unless(witness["registryVersion"]==REGISTRY_ORDINARY_VERSION and record["repoSha"]==witness["repoSha"]
+                  and value_digest({k:v for k,v in record.items() if k!="receiptDigest"})==record["receiptDigest"],
+                  "REGISTRY_ADOPTION_RECEIPT_UNVERIFIED")
+    return record
+
+
+def registry_adoption_history(db,path):
+    if not registry_adoption_schema(db):return None
+    rows=db.execute("SELECT singleton,receipt FROM group_registry_adoption").fetchall()
+    refuse_unless(len(rows)==1 and rows[0][0]==1 and isinstance(rows[0][1],str),"REGISTRY_ADOPTION_RECEIPT_UNVERIFIED")
+    record=verify_registry_adoption(read_json(rows[0][1].encode("utf-8")))
+    refuse_unless(record["listenerWitness"]["registryIdentityDigest"]==registry_identity_digest(path),
+                  "REGISTRY_ADOPTION_PHYSICAL_IDENTITY_CHANGED")
+    return record
+
+
+def registry_header(db,path,expected_sha=None,reason="REGISTRY_IDENTITY_MISMATCH"):
+    rows=db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()
+    refuse_unless(len(rows)==1 and rows[0][0:2]==(1,REPO_ID) and isinstance(rows[0][2],str)
+                  and plan.SHA.fullmatch(rows[0][2]) and (expected_sha is None or rows[0][2]==expected_sha)
+                  and type(rows[0][3]) is int and rows[0][3] in (REGISTRY_ORDINARY_VERSION,REGISTRY_ADOPTED_VERSION),reason)
+    sha,version=rows[0][2:]
+    if version==REGISTRY_ORDINARY_VERSION:
+        refuse_unless(not registry_adoption_schema(db),"REGISTRY_ADOPTION_VERSION_MISMATCH")
+    else:
+        refuse_unless(registry_adoption_history(db,path) is not None and group_receipt_schema(db)
+                      and publication_schema(db),"REGISTRY_ADOPTION_REQUIRED")
+    return sha,version
+
+
+def installed_runtime_sha(installed_repo=None):
+    root=Path(installed_repo or Path(__file__).resolve().parents[3]).resolve(strict=True)
+    sha=plan.git(root,"rev-parse","--verify","HEAD^{commit}").strip()
+    identity(root,sha)
+    return sha
+
+
+def listener_adoption_witness(registry,db,grants_path,*,installed_repo=None):
+    # Emitted only by the actual registered listener's startup. No endpoint,
+    # credentials, raw paths or claim payloads in the witness.
+    _,version=registry_header(db,registry.db,registry.sha)
+    grant_path=outside_repo(grants_path,registry.root,secret=True)
+    with grant_path.open("rb") as stream:data=stream.read(REQUEST_LIMIT+1)
+    refuse_unless(grants(read_json(data))==registry.authorized,"REGISTRY_LISTENER_GRANTS_CHANGED")
+    return verify_listener_witness({"repository":REPO_ID,"repoSha":registry.sha,"registryVersion":version,
+           "registryIdentityDigest":registry_identity_digest(registry.db),
+           "registryRowsDigest":raw_scope_digest(registry._registry_rows(db)),
+           "grantsDigest":hashlib.sha256(data).hexdigest(),"runtimeSha":installed_runtime_sha(installed_repo)})
+
+
+def install_registry_adoption(registry,db,review,before):
+    """Private host CAS primitive; caller owns exact reviewed lock/proofs."""
+    refuse_unless(registry_header(db,registry.db,registry.sha)[1]==REGISTRY_ORDINARY_VERSION
+                  and not group_receipt_schema(db) and not publication_schema(db)
+                  and registry._registry_rows(db)==before
+                  and all(unit["kind"]=="ordinary" for unit in registry._active_units(db)),
+                  "REGISTRY_ADOPTION_REQUIRES_PRISTINE_V1_GROUP_HISTORY")
+    witness=verify_listener_witness(review["listenerWitness"])
+    refuse_unless(witness["repoSha"]==registry.sha and witness["registryVersion"]==REGISTRY_ORDINARY_VERSION
+                  and witness["registryIdentityDigest"]==registry_identity_digest(registry.db)
+                  and witness["registryRowsDigest"]==raw_scope_digest(before),"REGISTRY_LISTENER_WITNESS_CHANGED")
+    group_receipt_schema(db,create=True);publication_schema(db,create=True);registry_adoption_schema(db,create=True)
+    record={"status":"GROUP_REGISTRY_V2_ADOPTED","schemaVersion":GROUP_SCHEMA_VERSION,"repository":REPO_ID,
+            "repoSha":registry.sha,"previousVersion":REGISTRY_ORDINARY_VERSION,"registryVersion":REGISTRY_ADOPTED_VERSION,
+            "authorizationId":review["authorizationId"],"configDigest":review["configDigest"],"listenerWitness":witness,
+            "ordinaryClaimCount":len(before),"generationBefore":0,"generationAfter":1}
+    record["receiptDigest"]=value_digest(record)
+    verify_registry_adoption(record)
+    db.execute("INSERT INTO group_registry_adoption VALUES (1,?)",(exact_json(record),))
+    refuse_unless(db.execute("UPDATE registry SET version=? WHERE singleton=1 AND repo=? AND sha=? AND version=?",
+                             (REGISTRY_ADOPTED_VERSION,REPO_ID,registry.sha,REGISTRY_ORDINARY_VERSION)).rowcount==1
+                  and registry_header(db,registry.db,registry.sha)[1]==REGISTRY_ADOPTED_VERSION
+                  and registry_adoption_history(db,registry.db)==record and publication_generation(db)==1
+                  and registry._registry_rows(db)==before,"REGISTRY_ADOPTION_WRITE_UNVERIFIED")
+    return record
+
+
+def verify_publication_prepare(record):
+    refuse_unless(isinstance(record,dict) and set(record)==PREPARE_FIELDS and record["status"]=="PUBLISH_PENDING"
+                  and type(record["schemaVersion"]) is int and record["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and record["repository"]==REPO_ID and all(isinstance(record[k],str) and plan.SHA.fullmatch(record[k])
+                    for k in ("repoSha","targetRepoSha","targetTree")) and record["repoSha"]!=record["targetRepoSha"]
+                  and isinstance(record["groupClaimId"],str) and CLAIM_ID.fullmatch(record["groupClaimId"])
+                  and isinstance(record["authorizationId"],str) and HOST_APPROVAL_ID.fullmatch(record["authorizationId"])
+                  and all(isinstance(record[k],str) and SNAPSHOT_DIGEST.fullmatch(record[k])
+                    for k in ("receiptDigest","approvalDigest","documentProofDigest","frozenRowsDigest","prepareDigest"))
+                  and type(record["frozenGeneration"]) is int and 0<record["frozenGeneration"]<2**63-3,
+                  "GROUP_PUBLICATION_PREPARE_UNVERIFIED")
+    owner_key(record["owner"])
+    ids=record["memberIds"]
+    evidence=record["memberEvidence"]
+    refuse_unless(isinstance(ids,list) and 2<=len(ids)<=plan.MAX_BATCH
+                  and all(isinstance(x,str) and plan.NUMBERED_ACCEPTANCE.fullmatch(x) and plan.exact_id(x)==x for x in ids)
+                  and ids==sorted(set(ids)) and isinstance(evidence,list) and len(evidence)==len(ids),
+                  "GROUP_PUBLICATION_PREPARE_UNVERIFIED")
+    for id,row in zip(ids,evidence):
+        refuse_unless(isinstance(row,dict) and set(row)=={"id","criterionBlockSha256","evidenceSha256"} and row["id"]==id
+                      and all(isinstance(row[k],str) and SNAPSHOT_DIGEST.fullmatch(row[k]) for k in ("criterionBlockSha256","evidenceSha256")),
+                      "GROUP_PUBLICATION_EVIDENCE_UNVERIFIED")
+    refuse_unless(value_digest({k:v for k,v in record.items() if k!="prepareDigest"})==record["prepareDigest"],
+                  "GROUP_PUBLICATION_PREPARE_DIGEST_MISMATCH")
+    return record
+
+
+def pending_publication(db):
+    if not publication_schema(db):return None
+    rows=db.execute("SELECT claim_id,receipt FROM group_publication_prepares p WHERE NOT EXISTS (SELECT 1 FROM group_publication_terminals t WHERE t.claim_id=p.claim_id) LIMIT 2").fetchall()
+    refuse_unless(len(rows)<=1,"GROUP_PUBLICATION_MULTIPLE_PENDING")
+    if not rows:return None
+    cid,text=rows[0]
+    value=verify_publication_prepare(read_json(text.encode("utf-8")))
+    refuse_unless(value["groupClaimId"]==cid,"GROUP_PUBLICATION_PREPARE_UNVERIFIED")
+    return value
+
+
+def verify_publication_attempt(attempt,prepare):
+    refuse_unless(isinstance(attempt,dict) and set(attempt)==ATTEMPT_FIELDS
+                  and attempt["status"]=="PUBLISH_ATTEMPT_RECORDED"
+                  and type(attempt["schemaVersion"]) is int and attempt["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and attempt["repository"]==REPO_ID
+                  and all(attempt[k]==prepare[k] for k in ("repoSha","targetRepoSha","owner","groupClaimId",
+                                                        "receiptDigest","prepareDigest"))
+                  and isinstance(attempt["attemptDigest"],str) and SNAPSHOT_DIGEST.fullmatch(attempt["attemptDigest"])
+                  and value_digest({k:v for k,v in attempt.items() if k!="attemptDigest"})==attempt["attemptDigest"],
+                  "GROUP_PUBLICATION_ATTEMPT_UNVERIFIED")
+    return attempt
+
+
+def publication_attempt(db,prepare):
+    if not publication_schema(db):return None
+    row=db.execute("SELECT receipt FROM group_publication_attempts WHERE claim_id=?",(prepare["groupClaimId"],)).fetchone()
+    return None if row is None else verify_publication_attempt(read_json(row[0].encode("utf-8")),prepare)
+
+
+def verify_publication_terminal(terminal,prepare,attempt=None):
+    status=terminal.get("status") if isinstance(terminal,dict) else None
+    published=status=="GROUP_PUBLISHED"
+    abort=status=="GROUP_PUBLICATION_ABORTED_NOT_ACCEPTED"
+    refuse_unless(isinstance(terminal,dict) and set(terminal)==TERMINAL_FIELDS and (published or abort)
+                  and type(terminal["schemaVersion"]) is int and terminal["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and terminal["repository"]==REPO_ID
+                  and terminal["repoSha"]==prepare["targetRepoSha" if published else "repoSha"]
+                  and terminal["previousRepoSha"]==prepare["repoSha"]
+                  and terminal["targetRepoSha"]==prepare["targetRepoSha"]
+                  and all(terminal[k]==prepare[k] for k in ("owner","groupClaimId","memberIds","receiptDigest","prepareDigest",
+                                                          "targetTree","documentProofDigest","memberEvidence","authorizationId","approvalDigest"))
+                  and type(terminal["generationBefore"]) is int and type(terminal["generationAfter"]) is int
+                  and 0<=terminal["generationBefore"]<terminal["generationAfter"]<2**63
+                  and terminal["generationAfter"]==terminal["generationBefore"]+(3 if published else 2)
+                  and terminal["generationBefore"]==prepare["frozenGeneration"]
+                  and terminal["previousRowsDigest"]==prepare["frozenRowsDigest"]
+                  and all(isinstance(terminal[k],str) and SNAPSHOT_DIGEST.fullmatch(terminal[k]) for k in ("previousRowsDigest","remainingRowsDigest"))
+                  and ((published and attempt is not None and terminal["attemptDigest"]==verify_publication_attempt(attempt,prepare)["attemptDigest"])
+                       or (abort and attempt is None and terminal["attemptDigest"] is None)),
+                  "GROUP_PUBLICATION_TERMINAL_UNVERIFIED")
+    return terminal
+
+
+def verified_acquire_receipt(text,cid):
+    value=read_json(text.encode("utf-8"))
+    refuse_unless(set(value)==GROUP_RECEIPT_FIELDS and value["status"]=="GROUP_ACQUIRED"
+                  and type(value["schemaVersion"]) is int and value["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and value["repository"]==REPO_ID and isinstance(value["repoSha"],str) and plan.SHA.fullmatch(value["repoSha"])
+                  and value["groupClaimId"]==cid and isinstance(cid,str) and CLAIM_ID.fullmatch(cid)
+                  and isinstance(value["receiptDigest"],str) and SNAPSHOT_DIGEST.fullmatch(value["receiptDigest"]),
+                  "GROUP_DURABLE_RECEIPT_UNVERIFIED")
+    owner_key(value["owner"])
+    ids=value["memberIds"]
+    refuse_unless(isinstance(ids,list) and 2<=len(ids)<=plan.MAX_BATCH
+                  and all(isinstance(id,str) and plan.NUMBERED_ACCEPTANCE.fullmatch(id) and plan.exact_id(id)==id for id in ids)
+                  and ids==sorted(set(ids)),"GROUP_DURABLE_RECEIPT_UNVERIFIED")
+    return value
+
+
+def publication_history(db,cid):
+    if not publication_schema(db):return None
+    row=db.execute("SELECT receipt FROM group_publication_prepares WHERE claim_id=?",(cid,)).fetchone()
+    terminal=db.execute("SELECT receipt FROM group_publication_terminals WHERE claim_id=?",(cid,)).fetchone()
+    if row is None:
+        refuse_unless(terminal is None,"GROUP_PUBLICATION_ORPHAN_TERMINAL")
+        refuse_unless(db.execute("SELECT 1 FROM group_publication_attempts WHERE claim_id=?",(cid,)).fetchone() is None,
+                      "GROUP_PUBLICATION_ORPHAN_ATTEMPT")
+        return None
+    refuse_unless(db.execute("SELECT 1 FROM group_cancel_receipts WHERE claim_id=?",(cid,)).fetchone() is None,
+                  "GROUP_PUBLICATION_CANCEL_CONFLICT")
+    prepared=verify_publication_prepare(read_json(row[0].encode("utf-8")))
+    refuse_unless(prepared["groupClaimId"]==cid,"GROUP_PUBLICATION_PREPARE_UNVERIFIED")
+    acquired=db.execute("SELECT receipt FROM group_acquire_receipts WHERE claim_id=?",(cid,)).fetchone()
+    refuse_unless(acquired is not None,"GROUP_DURABLE_RECEIPT_UNVERIFIED")
+    expected={"status":"GROUP_ACQUIRED","schemaVersion":GROUP_SCHEMA_VERSION,"repository":REPO_ID,
+              **{k:prepared[k] for k in ("repoSha","owner","groupClaimId","memberIds","receiptDigest")}}
+    refuse_unless(acquired==(exact_json(expected),) and verified_acquire_receipt(acquired[0],cid)==expected,
+                  "GROUP_DURABLE_RECEIPT_UNVERIFIED")
+    attempt=publication_attempt(db,prepared)
+    if terminal is None:return prepared
+    return verify_publication_terminal(read_json(terminal[0].encode("utf-8")),prepared,attempt)
+
+
+def verify_host_group_review(record,authorization_id,claim_id,acquired):
+    refuse_unless(isinstance(record,dict) and set(record)==HOST_GROUP_REVIEW_FIELDS
+                  and record["status"]=="HOST_REVIEWED_GROUP_RESERVED"
+                  and type(record["schemaVersion"]) is int and record["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and record["repository"]==REPO_ID
+                  and isinstance(authorization_id,str) and HOST_APPROVAL_ID.fullmatch(authorization_id)
+                  and record["authorizationId"]==authorization_id and record["groupClaimId"]==claim_id
+                  and all(record[k]==acquired[k] for k in ("repoSha","owner","groupClaimId","receiptDigest","memberIds"))
+                  and all(isinstance(record[k],str) and SNAPSHOT_DIGEST.fullmatch(record[k]) for k in ("configDigest","candidateDigest")),
+                  "GROUP_HOST_REVIEW_RECEIPT_UNVERIFIED")
+    return record
+
+
+def host_group_reservation_history(db,authorization_id):
+    if not group_receipt_schema(db):return None
+    review=db.execute("SELECT claim_id,receipt FROM group_host_reviews WHERE authorization_id=?",(authorization_id,)).fetchone()
+    if review is None:return None
+    cid,text=review
+    acquired=db.execute("SELECT receipt FROM group_acquire_receipts WHERE claim_id=?",(cid,)).fetchone()
+    refuse_unless(acquired is not None,"GROUP_HOST_REVIEW_RECEIPT_UNVERIFIED")
+    return verify_host_group_review(read_json(text.encode("utf-8")),authorization_id,cid,verified_acquire_receipt(acquired[0],cid))
+
+
+def verify_group_history(db,*,publications):
+    # Historical rows participate in determining whether a group's active
+    # marker may be absent. Never let a forged/partial terminal hide a claim.
+    cancelled=db.execute("SELECT c.claim_id,c.receipt,a.receipt FROM group_cancel_receipts c LEFT JOIN group_acquire_receipts a ON a.claim_id=c.claim_id LIMIT ?",
+                         (GROUP_HISTORY_BOUND+1,)).fetchall()
+    refuse_unless(len(cancelled)<=GROUP_HISTORY_BOUND,"GROUP_HISTORY_BOUND")
+    for cid,text,acquired in cancelled:
+        refuse_unless(isinstance(acquired,str) and read_json(text.encode("utf-8"))==dict(verified_acquire_receipt(acquired,cid),status="GROUP_CANCELLED_NOT_ACCEPTED"),
+                      "GROUP_DURABLE_RECEIPT_UNVERIFIED")
+    host_reviews=db.execute("SELECT authorization_id FROM group_host_reviews LIMIT ?",(GROUP_HISTORY_BOUND+1,)).fetchall()
+    refuse_unless(len(host_reviews)<=GROUP_HISTORY_BOUND,"GROUP_HISTORY_BOUND")
+    for (aid,) in host_reviews:host_group_reservation_history(db,aid)
+    if publications:
+        prepares=db.execute("SELECT claim_id FROM group_publication_prepares LIMIT ?",(GROUP_HISTORY_BOUND+1,)).fetchall()
+        terminals=db.execute("SELECT claim_id FROM group_publication_terminals LIMIT ?",(GROUP_HISTORY_BOUND+1,)).fetchall()
+        attempts=db.execute("SELECT claim_id FROM group_publication_attempts LIMIT ?",(GROUP_HISTORY_BOUND+1,)).fetchall()
+        refuse_unless(len(prepares)<=GROUP_HISTORY_BOUND and len(terminals)<=GROUP_HISTORY_BOUND
+                      and len(attempts)<=GROUP_HISTORY_BOUND,"GROUP_HISTORY_BOUND")
+        ids={r[0] for r in prepares}
+        refuse_unless({r[0] for r in terminals}<=ids,"GROUP_PUBLICATION_ORPHAN_TERMINAL")
+        refuse_unless({r[0] for r in attempts}<=ids,"GROUP_PUBLICATION_ORPHAN_ATTEMPT")
+        for cid in ids:publication_history(db,cid)
 
 
 def valid_candidate_fields(row):
@@ -223,6 +608,171 @@ def complete_snapshot(root,sha,owner,fetch,check=lambda:None):
     return header,rows
 
 
+def exact_json(value):
+    return json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False)
+
+
+def value_digest(value):
+    return hashlib.sha256(exact_json(value).encode("ascii")).hexdigest()
+
+
+def group_candidates(root,rows):
+    refuse_unless(isinstance(rows,list) and 2<=len(rows)<=plan.MAX_BATCH,"ACCEPTANCE_GROUP_SIZE_BOUND")
+    candidates=[]
+    for row in rows:
+        refuse_unless(valid_candidate_fields(row),"INVALID_CLAIM_SCOPE_FIELDS")
+        checked=plan.scope(root,row)
+        refuse_unless(row["id"]==checked["id"],"EXACT_TASK_ID_REQUIRED")
+        candidates.append(checked)
+    candidates.sort(key=lambda c:c["id"])
+    union=plan.acceptance_group_union({"candidates":candidates})
+    return candidates,union
+
+
+def verify_group_locator(candidate,locator,file):
+    keys={"id","indexFile","indexLine","anchor","anchorLine","lastLine","checklistCount","criterionBlockSha256"}
+    refuse_unless(isinstance(locator,dict) and set(locator)==keys
+                  and locator["id"]==candidate["id"] and locator["indexFile"]=="docs/S1_ACCEPTANCE.md"
+                  and locator["anchor"]=="s01-accept-"+candidate["id"].lower() and file in plan.ACCEPTANCE_DETAILS
+                  and all(type(locator[k]) is int and locator[k]>0 for k in ("indexLine","anchorLine","lastLine","checklistCount"))
+                  and locator["lastLine"]>=locator["anchorLine"]
+                  and isinstance(locator["criterionBlockSha256"],str) and SNAPSHOT_DIGEST.fullmatch(locator["criterionBlockSha256"]),
+                  "GROUP_CANONICAL_MEMBER_PROOF_UNVERIFIED")
+
+
+def group_member_proof(candidate,evidence):
+    refuse_unless(evidence.get("ok") is True and evidence.get("checkboxStates")==["unchecked"],
+                  "GROUP_CANONICAL_MEMBER_PROOF_UNVERIFIED")
+    locator=evidence.get("acceptanceLocator",{})
+    file=evidence.get("sourceRecord",{}).get("file")
+    verify_group_locator(candidate,locator,file)
+    return {"candidate":dict(candidate,scopeConfirmed=True),"locator":dict(locator),"detailFile":file,
+            "proofDigest":value_digest(evidence)}
+
+
+def canonical_group(root,index,sha,candidates):
+    snapshot={"repoSha":sha,"candidates":candidates,"claims":[],"optimizationState":"released-by-coordinator"}
+    evidence,_=plan.evidence_for(root,index,snapshot,verify_cache=True,exact_acceptance_group=True)
+    refuse_unless(set(evidence)=={c["id"] for c in candidates},"ACCEPTANCE_GROUP_MEMBER_PROOF_INCOMPLETE")
+    return [group_member_proof(c,evidence[c["id"]]) for c in candidates]
+
+
+def group_receipt(unit,status="GROUP_ACQUIRED"):
+    return {"status":status,"schemaVersion":GROUP_SCHEMA_VERSION,"repository":REPO_ID,
+            "repoSha":unit["repoSha"],"owner":unit["owner"],"groupClaimId":unit["groupClaimId"],
+            "memberIds":[m["candidate"]["id"] for m in unit["members"]],"receiptDigest":unit["receiptDigest"]}
+
+
+def verify_group_unit(root,sha,unit):
+    fields={"kind","schemaVersion","groupClaimId","repoSha","owner","members","unionScope","receiptDigest"}
+    refuse_unless(isinstance(unit,dict) and set(unit)==fields and unit["kind"]==GROUP_KIND
+                  and type(unit["schemaVersion"]) is int and unit["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and isinstance(unit["groupClaimId"],str) and CLAIM_ID.fullmatch(unit["groupClaimId"])
+                  and unit["repoSha"]==sha and isinstance(unit["receiptDigest"],str) and SNAPSHOT_DIGEST.fullmatch(unit["receiptDigest"])
+                  and isinstance(unit["members"],list) and 2<=len(unit["members"])<=plan.MAX_BATCH,
+                  "GROUP_RESERVATION_UNVERIFIED")
+    owner_key(unit["owner"])
+    members=unit["members"]
+    refuse_unless(all(isinstance(m,dict) and set(m)=={"candidate","locator","detailFile","proofDigest"}
+                      for m in members),"GROUP_RESERVATION_UNVERIFIED")
+    candidates,union=group_candidates(root,[m["candidate"] for m in members])
+    refuse_unless(unit["owner"]==candidates[0]["owner"] and union==unit["unionScope"],"GROUP_UNION_UNVERIFIED")
+    for member,candidate in zip(members,candidates):
+        refuse_unless(member["candidate"]==dict(candidate,scopeConfirmed=True)
+                      and isinstance(member["proofDigest"],str) and SNAPSHOT_DIGEST.fullmatch(member["proofDigest"]),
+                      "GROUP_MEMBER_SCOPE_UNVERIFIED")
+        # Validate locator shape independently from its durable, server-issued
+        # proof digest; a reader never treats this as a new task authorization.
+        verify_group_locator(candidate,member["locator"],member["detailFile"])
+    payload={k:v for k,v in unit.items() if k!="receiptDigest"}
+    refuse_unless(value_digest(payload)==unit["receiptDigest"] and len(exact_json(unit).encode("ascii"))<=REQUEST_LIMIT,
+                  "GROUP_DIGEST_OR_SIZE_UNVERIFIED")
+    return unit
+
+
+def unit_members(unit):
+    if unit["kind"]=="ordinary": return [unit["claim"]]
+    return [member["candidate"] for member in unit["members"]]
+
+
+def unit_id(unit):
+    return unit["claim"]["claimId"] if unit["kind"]=="ordinary" else unit["groupClaimId"]
+
+
+def verify_units(root,sha,units):
+    refuse_unless(isinstance(units,list) and len(units)<=plan.MAX_CLAIMS,"GROUP_SNAPSHOT_CAPACITY")
+    prior=[];last=None;tasks=0
+    for unit in units:
+        refuse_unless(isinstance(unit,dict),"GROUP_SNAPSHOT_UNIT_UNVERIFIED")
+        if unit.get("kind")=="ordinary":
+            refuse_unless(set(unit)=={"kind","claim"},"GROUP_SNAPSHOT_UNIT_UNVERIFIED")
+            verify_snapshot_claim(root,sha,unit["claim"])
+        else: verify_group_unit(root,sha,unit)
+        cid=unit_id(unit)
+        refuse_unless(last is None or cid>last,"GROUP_SNAPSHOT_UNIT_ORDER")
+        members=unit_members(unit);tasks+=len(members)
+        refuse_unless(tasks<=plan.MAX_CLAIMS and not any(plan.conflict(c,old) for c in members for old in prior),
+                      "GROUP_SNAPSHOT_CONFLICT_OR_CAPACITY")
+        prior.extend(members);last=cid
+    return tasks
+
+
+def group_snapshot_header(root,sha,owner,units):
+    tasks=verify_units(root,sha,units)
+    body={"schemaVersion":GROUP_SCHEMA_VERSION,"repository":REPO_ID,"repoSha":sha,"owner":owner,"reservations":units}
+    refuse_unless(len(exact_json(body).encode("ascii"))<=RESPONSE_LIMIT,"GROUP_SNAPSHOT_TOTAL_BOUND")
+    return {"status":"GROUP_SNAPSHOT","schemaVersion":GROUP_SCHEMA_VERSION,"repository":REPO_ID,"repoSha":sha,
+            "owner":owner,"snapshotDigest":value_digest(body),"reservationCount":len(units),"taskCount":tasks,
+            "pageCount":len(units),"pageSize":1,"claimsComplete":False}
+
+
+def verify_group_header(value,sha,owner):
+    refuse_unless(isinstance(value,dict) and set(value)==GROUP_HEADER_FIELDS and value["status"]=="GROUP_SNAPSHOT"
+                  and value["repository"]==REPO_ID and value["repoSha"]==sha and value["owner"]==owner
+                  and type(value["schemaVersion"]) is int and value["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and isinstance(value["snapshotDigest"],str) and SNAPSHOT_DIGEST.fullmatch(value["snapshotDigest"])
+                  and type(value["reservationCount"]) is int and type(value["taskCount"]) is int
+                  and 0<=value["reservationCount"]<=value["taskCount"]<=plan.MAX_CLAIMS
+                  and type(value["pageCount"]) is int and value["pageCount"]==value["reservationCount"]
+                  and type(value["pageSize"]) is int and value["pageSize"]==1 and value["claimsComplete"] is False,
+                  "GROUP_SNAPSHOT_HEADER_UNVERIFIED")
+    return value
+
+
+def verify_group_page(value,header,page):
+    refuse_unless(isinstance(value,dict) and set(value)==GROUP_HEADER_FIELDS|{"pageIndex","reservation"}
+                  and value["status"]=="GROUP_SNAPSHOT_PAGE" and type(value["pageIndex"]) is int and value["pageIndex"]==page
+                  and isinstance(value["reservation"],dict),"GROUP_SNAPSHOT_PAGE_UNVERIFIED")
+    expected=dict(header,status="GROUP_SNAPSHOT_PAGE")
+    refuse_unless(all(value[k]==v and type(value[k]) is type(v) for k,v in expected.items())
+                  and len(exact_json(value).encode("ascii"))<=SNAPSHOT_PAGE_LIMIT,"GROUP_SNAPSHOT_CHANGED")
+    return value["reservation"]
+
+
+def group_request(sha,action="group-snapshot",**fields):
+    return {"schemaVersion":GROUP_SCHEMA_VERSION,"repository":REPO_ID,"repoSha":sha,"action":action,**fields}
+
+
+def complete_group_snapshot(root,sha,owner,fetch,check=lambda:None):
+    """One bounded, fully rechecked v2 snapshot; no partial output."""
+    deadline=time.monotonic()+SNAPSHOT_DEADLINE_SECONDS
+    def get(request):
+        check();remaining=deadline-time.monotonic()
+        refuse_unless(remaining>0,"GROUP_SNAPSHOT_DEADLINE")
+        value=fetch(request,min(5.0,remaining))
+        refuse_unless(time.monotonic()<=deadline and isinstance(value,dict) and value.get("status")!="HOLD",
+                      "GROUP_SNAPSHOT_INCOMPLETE_OR_STALE")
+        return value
+    header=verify_group_header(get(group_request(sha)),sha,owner)
+    units=[]
+    for page in range(header["pageCount"]):
+        value=get(group_request(sha,"group-snapshot-page",snapshotDigest=header["snapshotDigest"],pageIndex=page))
+        units.append(verify_group_page(value,header,page))
+    refuse_unless(group_snapshot_header(root,sha,owner,units)==header,"GROUP_SNAPSHOT_DIGEST_OR_COUNT_MISMATCH")
+    refuse_unless(verify_group_header(get(group_request(sha)),sha,owner)==header,"GROUP_SNAPSHOT_CHANGED")
+    return header,units
+
+
 def canonical(root,index,sha,candidate):
     # The same exact Git-card + verified graph gates as dispatch-plan. Never
     # trust client-supplied evidence/proposal, nor load a different workspace.
@@ -266,13 +816,22 @@ def resolve_rollover_index(root,sha,cache_home,*,manage=None):
 
 
 class Claims:
-    def __init__(self,repo,sha,db,index,authorized,*,verify=canonical,index_verify=verified_index_pin,dashboard_loader=None):
+    def __init__(self,repo,sha,db,index,authorized,*,verify=canonical,index_verify=verified_index_pin,dashboard_loader=None,
+                 group_verify=canonical_group,experimental_groups=False):
         self.sha=sha
         self.root=identity(repo,sha)
         self.db=local_db(db,self.root)
         self.index=outside_repo(index,self.root,secret=True)
         self.authorized=authorized
         self.verify=verify
+        refuse_unless(type(experimental_groups) is bool,"INVALID_GROUP_EXPERIMENT_FLAG")
+        self.group_verify=group_verify
+        self.experimental_groups=experimental_groups  # Ordinary serve never enables acquire.
+        self.host_group_review=None  # Only private, explicitly opted-in local host reservation CLI sets this.
+        self.host_group_remote_check=None
+        self.host_group_final_check=None
+        self.host_context_guard=None  # Verified private host CLI context, never a network request field.
+        self.host_adoption_review=None
         self.index_verify=index_verify
         self.dashboard_loader=dashboard_loader
         self.dashboard_cache=None
@@ -311,7 +870,7 @@ class Claims:
         db=sqlite3.connect(self.db.as_uri()+"?mode=ro",uri=True,timeout=10,isolation_level=None)
         try:
             db.execute("BEGIN")
-            refuse_unless(db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()==[(1,REPO_ID,old_sha,1)],"OLD_REGISTRY_PIN_MISMATCH")
+            registry_header(db,self.db,old_sha,"OLD_REGISTRY_PIN_MISMATCH")
             refuse_unless(db.execute("SELECT claim_id FROM claims LIMIT 1").fetchone() is None,"ACTIVE_OR_UNKNOWN_CLAIMS_HOLD_ROLLOVER")
             return {"status":"PREFLIGHT_READY","previousRepoSha":old_sha,"repoSha":self.sha,
                     "repository":REPO_ID,"claimCount":0,"advisoryOnly":True}
@@ -327,9 +886,12 @@ class Claims:
         try:
             db.execute("BEGIN IMMEDIATE")
             identity(self.root,self.sha)
-            refuse_unless(db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()==[(1,REPO_ID,old_sha,1)],"OLD_REGISTRY_PIN_MISMATCH")
+            _,version=registry_header(db,self.db,old_sha,"OLD_REGISTRY_PIN_MISMATCH")
             refuse_unless(db.execute("SELECT claim_id FROM claims LIMIT 1").fetchone() is None,"ACTIVE_OR_UNKNOWN_CLAIMS_HOLD_ROLLOVER")
-            db.execute("UPDATE registry SET sha=? WHERE singleton=1 AND repo=? AND sha=? AND version=1",(self.sha,REPO_ID,old_sha))
+            refuse_unless(db.execute("UPDATE registry SET sha=? WHERE singleton=1 AND repo=? AND sha=? AND version=?",
+                                    (self.sha,REPO_ID,old_sha,version)).rowcount==1
+                          and registry_header(db,self.db,self.sha)[1]==version and not self._active_units(db),
+                          "REGISTRY_ROLLOVER_WRITE_UNVERIFIED")
             db.commit()
             return {"status":"ROLLED_OVER","previousRepoSha":old_sha,"repoSha":self.sha,"repository":REPO_ID}
         finally:
@@ -410,25 +972,250 @@ class Claims:
             return row[1]
         return None
 
-    def _active(self,db):
-        refuse_unless(db.execute("SELECT singleton,repo,sha,version FROM registry").fetchall()==[(1,REPO_ID,self.sha,1)],"REGISTRY_IDENTITY_MISMATCH")
+    def _registry_rows(self,db):
+        registry_header(db,self.db,self.sha)
         rows=db.execute("SELECT claim_id,payload FROM claims ORDER BY claim_id LIMIT ?",(plan.MAX_CLAIMS+1,)).fetchall()
         refuse_unless(len(rows)<=plan.MAX_CLAIMS,"REGISTRY_CAPACITY_OR_CORRUPTION")
-        result=[]
-        for claim_id,raw in rows:
+        return rows
+
+    def _active_units(self,db):
+        """Whole v1/v2 registry or HOLD. Never silently omit a discriminator."""
+        units=[];groups=set()
+        receipts=group_receipt_schema(db)
+        publications=publication_schema(db)
+        refuse_unless(not publications or receipts,"GROUP_DURABLE_RECEIPT_UNVERIFIED")
+        if receipts:verify_group_history(db,publications=publications)
+        pending=pending_publication(db) if publications else None
+        for claim_id,raw in self._registry_rows(db):
             refuse_unless(isinstance(claim_id,str) and CLAIM_ID.fullmatch(claim_id),"REGISTRY_CORRUPTION")
             value=read_json(raw.encode("utf-8"))
-            checked=plan.scope(self.root,value,claim=True)
-            refuse_unless(value==dict(checked,scopeConfirmed=True),"REGISTRY_CORRUPTION")
-            refuse_unless(not any(plan.conflict(checked,old) for old in result),"REGISTRY_CONFLICT_OR_CORRUPTION")
-            result.append(dict(checked,scopeConfirmed=True,claimId=claim_id,repoSha=self.sha))
-        return result
+            if value.get("kind")==GROUP_KIND:
+                unit=verify_group_unit(self.root,self.sha,value)
+                refuse_unless(receipts and unit["groupClaimId"]==claim_id
+                              and db.execute("SELECT receipt FROM group_acquire_receipts WHERE claim_id=?",(claim_id,)).fetchone()
+                                  ==(exact_json(group_receipt(unit)),)
+                              and db.execute("SELECT 1 FROM group_cancel_receipts WHERE claim_id=?",(claim_id,)).fetchone() is None
+                              and (not publications or db.execute("SELECT 1 FROM group_publication_terminals WHERE claim_id=?",(claim_id,)).fetchone() is None),
+                              "GROUP_DURABLE_RECEIPT_UNVERIFIED")
+                review_row=db.execute("SELECT authorization_id FROM group_host_reviews WHERE claim_id=?",(claim_id,)).fetchone()
+                if review_row is not None:
+                    review=host_group_reservation_history(db,review_row[0])
+                    refuse_unless(review["candidateDigest"]==value_digest([member["candidate"] for member in unit["members"]]),
+                                  "GROUP_HOST_REVIEW_CANDIDATE_CHANGED")
+                units.append(unit);groups.add(claim_id)
+            else:
+                checked=plan.scope(self.root,value,claim=True)
+                refuse_unless(value==dict(checked,scopeConfirmed=True),"REGISTRY_CORRUPTION")
+                units.append({"kind":"ordinary","claim":dict(checked,scopeConfirmed=True,claimId=claim_id,repoSha=self.sha)})
+        if receipts:
+            query="SELECT claim_id FROM group_acquire_receipts a WHERE NOT EXISTS (SELECT 1 FROM group_cancel_receipts c WHERE c.claim_id=a.claim_id)"
+            if publications:
+                query+=" AND NOT EXISTS (SELECT 1 FROM group_publication_terminals t WHERE t.claim_id=a.claim_id)"
+            active_receipts=db.execute(query+" LIMIT ?",(plan.MAX_CLAIMS+1,)).fetchall()
+            refuse_unless(len(active_receipts)==len(groups) and {r[0] for r in active_receipts}==groups,
+                          "GROUP_DURABLE_RECEIPT_UNVERIFIED")
+        if pending is not None:
+            matches=[u for u in units if u["kind"]==GROUP_KIND and unit_id(u)==pending["groupClaimId"]]
+            refuse_unless(len(matches)==1 and publication_history(db,pending["groupClaimId"])==pending
+                          and pending["repoSha"]==self.sha and pending["receiptDigest"]==matches[0]["receiptDigest"],
+                          "GROUP_PUBLICATION_PENDING_MARKER_UNVERIFIED")
+        try:
+            verify_units(self.root,self.sha,units)
+        except plan.Refusal as exc:
+            # Preserve the established v1 corruption code on an entirely
+            # ordinary registry. Physical row count was already bounded.
+            if not groups and str(exc)=="GROUP_SNAPSHOT_CONFLICT_OR_CAPACITY":
+                plan.fail("REGISTRY_CONFLICT_OR_CORRUPTION")
+            raise
+        return units
+
+    def _active(self,db):
+        units=self._active_units(db)
+        refuse_unless(all(u["kind"]=="ordinary" for u in units),"GROUP_PROTOCOL_REQUIRED")
+        return [u["claim"] for u in units]
+
+    def _group_proofs(self,candidates,deadline):
+        refuse_unless(time.monotonic()<deadline,"GROUP_ACQUIRE_PROOF_DEADLINE")
+        proof=self.group_verify(self.root,self.index,self.sha,candidates)
+        refuse_unless(time.monotonic()<deadline and isinstance(proof,list) and len(proof)==len(candidates),
+                      "GROUP_ACQUIRE_PROOF_DEADLINE_OR_INCOMPLETE")
+        # Validate even injected test verifier output before storage.
+        for member,candidate in zip(proof,candidates):
+            refuse_unless(isinstance(member,dict) and set(member)=={"candidate","locator","detailFile","proofDigest"}
+                          and member["candidate"]==dict(candidate,scopeConfirmed=True)
+                          and isinstance(member["proofDigest"],str) and SNAPSHOT_DIGEST.fullmatch(member["proofDigest"]),
+                          "GROUP_CANONICAL_MEMBER_PROOF_UNVERIFIED")
+            verify_group_locator(candidate,member["locator"],member["detailFile"])
+        return proof
+
+    def _request_group(self,owner,domains,raw):
+        refuse_unless(type(raw.get("schemaVersion")) is int and raw["schemaVersion"]==GROUP_SCHEMA_VERSION,
+                      "INVALID_GROUP_SCHEMA")
+        action=raw.get("action")
+        fields={"group-acquire":{"candidates"},"group-cancel":{"groupClaimId","memberIds","receiptDigest"},
+                "group-snapshot":set(),"group-snapshot-page":{"snapshotDigest","pageIndex"},
+                "group-publication-status":{"groupClaimId","receiptDigest"}}
+        refuse_unless(isinstance(action,str) and action in fields and
+                      set(raw)=={"schemaVersion","repository","repoSha","action"}|fields[action],"INVALID_GROUP_REQUEST")
+        identity(self.root,self.sha)
+        deadline=time.monotonic()+SNAPSHOT_DEADLINE_SECONDS
+        if action=="group-acquire":
+            # Experimental fixture-only constructor opt-in. The production
+            # serve/CLI and the existing MCP expose no group acquire.
+            refuse_unless(self.experimental_groups,"GROUP_ACQUIRE_EXPERIMENT_ONLY")
+            candidates,union=group_candidates(self.root,raw["candidates"])
+            refuse_unless(candidates[0]["owner"]==owner and "acceptance" in domains,
+                          "OWNER_SCOPE_NOT_AUTHORIZED")
+            prior_proof=self._group_proofs(candidates,deadline)
+        elif action=="group-cancel":
+            refuse_unless(isinstance(raw["groupClaimId"],str) and CLAIM_ID.fullmatch(raw["groupClaimId"])
+                          and isinstance(raw["receiptDigest"],str) and SNAPSHOT_DIGEST.fullmatch(raw["receiptDigest"])
+                          and isinstance(raw["memberIds"],list) and 2<=len(raw["memberIds"])<=plan.MAX_BATCH
+                          and all(isinstance(id,str) and plan.NUMBERED_ACCEPTANCE.fullmatch(id) and plan.exact_id(id)==id
+                                  for id in raw["memberIds"]) and raw["memberIds"]==sorted(set(raw["memberIds"])),
+                          "EXACT_GROUP_RECEIPT_REQUIRED")
+        elif action=="group-publication-status":
+            refuse_unless(isinstance(raw["groupClaimId"],str) and CLAIM_ID.fullmatch(raw["groupClaimId"])
+                          and isinstance(raw["receiptDigest"],str) and SNAPSHOT_DIGEST.fullmatch(raw["receiptDigest"]),
+                          "EXACT_GROUP_RECEIPT_REQUIRED")
+        elif action=="group-snapshot-page":
+            refuse_unless(isinstance(raw["snapshotDigest"],str) and SNAPSHOT_DIGEST.fullmatch(raw["snapshotDigest"])
+                          and type(raw["pageIndex"]) is int and 0<=raw["pageIndex"]<plan.MAX_CLAIMS,
+                          "GROUP_SNAPSHOT_PAGE_REQUEST_INVALID")
+        db=self.connect()
+        try:
+            db.execute("BEGIN" if action in ("group-snapshot","group-snapshot-page","group-publication-status") else "BEGIN IMMEDIATE")
+            identity(self.root,self.sha)
+            if action in ("group-acquire","group-cancel") and self.host_context_guard is not None:
+                self.host_context_guard(db,deadline)
+            active=self._active_units(db)
+            if action in ("group-acquire","group-cancel"):
+                refuse_unless(pending_publication(db) is None,"GROUP_PUBLICATION_PENDING")
+            if action=="group-publication-status":
+                history=publication_history(db,raw["groupClaimId"])
+                refuse_unless(history is not None and history["owner"]==owner and "acceptance" in domains
+                              and history["receiptDigest"]==raw["receiptDigest"],"EXACT_OWNER_PUBLICATION_RECEIPT_NOT_FOUND")
+                prepared=db.execute("SELECT receipt FROM group_publication_prepares WHERE claim_id=?",(raw["groupClaimId"],)).fetchone()
+                refuse_unless(prepared is not None,"GROUP_PUBLICATION_PREPARE_UNVERIFIED")
+                prepared_value=verify_publication_prepare(read_json(prepared[0].encode("utf-8")))
+                result={"status":"GROUP_PUBLICATION_RECEIPT","schemaVersion":GROUP_SCHEMA_VERSION,"repository":REPO_ID,
+                        "repoSha":self.sha,"owner":owner,"groupClaimId":raw["groupClaimId"],"receiptDigest":raw["receiptDigest"],
+                        "prepared":prepared_value,"attempt":publication_attempt(db,prepared_value),"current":history}
+            elif action in ("group-snapshot","group-snapshot-page"):
+                header=group_snapshot_header(self.root,self.sha,owner,active)
+                if action=="group-snapshot": result=header
+                else:
+                    page=raw["pageIndex"]
+                    refuse_unless(raw["snapshotDigest"]==header["snapshotDigest"] and page<header["pageCount"],
+                                  "GROUP_SNAPSHOT_CHANGED")
+                    result=dict(header,status="GROUP_SNAPSHOT_PAGE",pageIndex=page,reservation=active[page])
+                    refuse_unless(len(exact_json(result).encode("ascii"))<=SNAPSHOT_PAGE_LIMIT,"GROUP_SNAPSHOT_PAGE_BOUND")
+            elif action=="group-acquire":
+                # Explicit local host reviewed route admits one publishable
+                # group at a time; ordinary experimental fixtures retain the
+                # same external conflict semantics. Review ID is single-use.
+                host_review=self.host_group_review
+                if host_review is not None:
+                    refuse_unless(registry_header(db,self.db,self.sha)[1]==REGISTRY_ADOPTED_VERSION,
+                                  "GROUP_HOST_REGISTRY_ADOPTION_REQUIRED")
+                    refuse_unless(isinstance(host_review,dict) and set(host_review)=={"authorizationId","configDigest","owner","candidateDigest"}
+                                  and isinstance(host_review["authorizationId"],str) and HOST_APPROVAL_ID.fullmatch(host_review["authorizationId"])
+                                  and isinstance(host_review["configDigest"],str) and SNAPSHOT_DIGEST.fullmatch(host_review["configDigest"])
+                                  and host_review["owner"]==owner and host_review["candidateDigest"]==value_digest([dict(row,scopeConfirmed=True) for row in candidates])
+                                  and callable(self.host_group_remote_check) and callable(self.host_group_final_check)
+                                  and callable(self.host_context_guard),"GROUP_HOST_REVIEW_ADMISSION_UNVERIFIED")
+                    refuse_unless(all(u["kind"]=="ordinary" for u in active),"GROUP_HOST_EXISTING_GROUP_HOLD")
+                    if group_receipt_schema(db):
+                        refuse_unless(host_group_reservation_history(db,host_review["authorizationId"]) is None,
+                                      "GROUP_HOST_REVIEW_ALREADY_CONSUMED")
+                        history=db.execute("SELECT claim_id,receipt FROM group_acquire_receipts LIMIT ?",(GROUP_HISTORY_BOUND+1,)).fetchall()
+                        refuse_unless(len(history)<=GROUP_HISTORY_BOUND,"GROUP_HISTORY_BOUND")
+                        for prior_id,prior_text in history:
+                            prior=verified_acquire_receipt(prior_text,prior_id)
+                            refuse_unless(not (prior["repoSha"]==self.sha and prior["owner"]==owner
+                                                and prior["memberIds"]==[row["id"] for row in candidates]),
+                                          "GROUP_HOST_RESERVATION_ALREADY_RECORDED")
+                # Treat all other reservations' real member IDs/scopes as the
+                # external footprint; only within-group overlap is allowed.
+                existing=[c for unit in active for c in unit_members(unit)]
+                for row in candidates:
+                    for current in existing:
+                        reason=plan.conflict(row,current)
+                        if reason: return hold(reason,blockedId=row["id"],conflictsWithId=current["id"])
+                refuse_unless(len(existing)+len(candidates)<=plan.MAX_CLAIMS,"CLAIM_CAPACITY_REACHED")
+                # Reprove every exact card/graph under this lock, not just
+                # caller-provided hashes or pre-transaction evidence.
+                again,again_union=group_candidates(self.root,raw["candidates"])
+                refuse_unless(again==candidates and again_union==union,"GROUP_SCOPE_CHANGED_DURING_ACQUIRE")
+                proof=self._group_proofs(candidates,deadline)
+                refuse_unless(proof==prior_proof,"GROUP_PROOF_CHANGED_DURING_ACQUIRE")
+                identity(self.root,self.sha)
+                refuse_unless(time.monotonic()<deadline,"GROUP_ACQUIRE_PROOF_DEADLINE")
+                before=self._registry_rows(db)
+                cid=uuid.uuid4().hex
+                group_receipt_schema(db,create=True)
+                publication_schema(db,create=True)
+                refuse_unless(db.execute("SELECT 1 FROM group_acquire_receipts WHERE claim_id=?",(cid,)).fetchone() is None,
+                              "GROUP_ID_ALREADY_CONSUMED")
+                unit={"kind":GROUP_KIND,"schemaVersion":GROUP_SCHEMA_VERSION,"groupClaimId":cid,"repoSha":self.sha,
+                      "owner":owner,"members":proof,"unionScope":union}
+                unit["receiptDigest"]=value_digest(unit)
+                verify_group_unit(self.root,self.sha,unit)
+                payload=exact_json(unit)
+                result=group_receipt(unit)
+                # Revalidate exact physical paths one final time, after the
+                # in-lock proof and receipt construction, before either write.
+                if host_review is not None:
+                    refuse_unless(self.host_group_remote_check(deadline)==self.sha,"GROUP_PUBLICATION_REMOTE_NOT_OLD_PIN")
+                    self.host_group_final_check(db,deadline)
+                    refuse_unless(time.monotonic()<deadline,"GROUP_ACQUIRE_PROOF_DEADLINE")
+                final,final_union=group_candidates(self.root,raw["candidates"])
+                refuse_unless(final==candidates and final_union==union,"GROUP_SCOPE_CHANGED_DURING_ACQUIRE")
+                db.execute("INSERT INTO group_acquire_receipts VALUES (?,?)",(cid,exact_json(result)))
+                if host_review is not None:
+                    reviewed=dict(result,status="HOST_REVIEWED_GROUP_RESERVED",**{k:host_review[k] for k in ("authorizationId","configDigest","candidateDigest")})
+                    verify_host_group_review(reviewed,host_review["authorizationId"],cid,result)
+                    db.execute("INSERT INTO group_host_reviews VALUES (?,?,?)",
+                               (host_review["authorizationId"],cid,exact_json(reviewed)))
+                    refuse_unless(host_group_reservation_history(db,host_review["authorizationId"])==reviewed,
+                                  "GROUP_HOST_REVIEW_RECEIPT_UNVERIFIED")
+                db.execute("INSERT INTO claims VALUES (?,?)",(cid,payload))
+                refuse_unless(self._registry_rows(db)==sorted(before+[(cid,payload)])
+                              and self._active_units(db)==sorted(active+[unit],key=unit_id),
+                              "GROUP_ACQUIRE_UNRELATED_SCOPE_CHANGED")
+            else:
+                matches=[unit for unit in active if unit["kind"]==GROUP_KIND and unit["groupClaimId"]==raw["groupClaimId"]]
+                refuse_unless(len(matches)==1 and matches[0]["owner"]==owner and "acceptance" in domains,
+                              "EXACT_OWNER_GROUP_NOT_FOUND")
+                unit=matches[0];cid=unit_id(unit)
+                result=group_receipt(unit,status="GROUP_CANCELLED_NOT_ACCEPTED")
+                refuse_unless(result["receiptDigest"]==raw["receiptDigest"] and result["memberIds"]==raw["memberIds"],
+                              "EXACT_GROUP_RECEIPT_REQUIRED")
+                before=self._registry_rows(db)
+                db.execute("INSERT INTO group_cancel_receipts VALUES (?,?)",(cid,exact_json(result)))
+                payload=next((v for k,v in before if k==cid),None)
+                refuse_unless(payload is not None and db.execute("DELETE FROM claims WHERE claim_id=? AND payload=?",(cid,payload)).rowcount==1
+                              and self._registry_rows(db)==[r for r in before if r[0]!=cid]
+                              and self._active_units(db)==[u for u in active if unit_id(u)!=cid]
+                              and db.execute("SELECT receipt FROM group_cancel_receipts WHERE claim_id=?",(cid,)).fetchone()==(exact_json(result),),
+                              "GROUP_CANCEL_UNRELATED_SCOPE_CHANGED")
+            if action=="group-acquire":
+                if self.host_group_review is not None:self.host_group_final_check(db,deadline)
+                refuse_unless(time.monotonic()<deadline,"GROUP_ACQUIRE_PROOF_DEADLINE")
+            elif action=="group-cancel" and self.host_context_guard is not None:
+                self.host_context_guard(db,deadline)
+            db.commit()
+            return result
+        finally:db.close()
 
     def request(self,owner,secret,raw):
         domains=self.authenticate(owner,secret)
         if domains is None:
             return hold("AUTHENTICATION_REQUIRED")
         try:
+            if isinstance(raw,dict) and raw.get("schemaVersion")==GROUP_SCHEMA_VERSION and type(raw.get("schemaVersion")) is int:
+                refuse_unless(raw.get("repository")==REPO_ID and raw.get("repoSha")==self.sha,"STALE_OR_FOREIGN_REPOSITORY")
+                return self._request_group(owner,domains,raw)
             refuse_unless(isinstance(raw,dict) and raw.get("schemaVersion")==1 and type(raw.get("schemaVersion")) is int,"INVALID_CLAIMS_SCHEMA")
             refuse_unless(raw.get("repository")==REPO_ID and raw.get("repoSha")==self.sha,"STALE_OR_FOREIGN_REPOSITORY")
             action=raw.get("action")
@@ -615,6 +1402,58 @@ def make_server(claims,bind="127.0.0.1",port=8765,cert=None,key=None,enrollment_
         server.server_close(); raise
 
 
+def verify_group_response(result,request,owner):
+    action=request["action"];sha=request["repoSha"]
+    if result.get("status")=="HOLD":
+        refuse_unless(set(result)<={"status","reason","blockedId","conflictsWithId"}
+                      and isinstance(result.get("reason"),str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}",result["reason"]),
+                      "INVALID_GROUP_RESPONSE")
+        for field in ("blockedId","conflictsWithId"):
+            if field in result:
+                refuse_unless(plan.exact_id(result[field])==result[field],"INVALID_GROUP_RESPONSE")
+        return result
+    if action=="group-publication-status":
+        refuse_unless(set(result)=={"status","schemaVersion","repository","repoSha","owner","groupClaimId","receiptDigest","prepared","attempt","current"}
+                      and result["status"]=="GROUP_PUBLICATION_RECEIPT" and type(result["schemaVersion"]) is int
+                      and result["schemaVersion"]==GROUP_SCHEMA_VERSION and result["repository"]==REPO_ID
+                      and result["repoSha"]==sha and result["owner"]==owner
+                      and result["groupClaimId"]==request["groupClaimId"] and result["receiptDigest"]==request["receiptDigest"],
+                      "GROUP_PUBLICATION_RECEIPT_UNVERIFIED")
+        prepared=verify_publication_prepare(result["prepared"])
+        refuse_unless(all(prepared[k]==result[k] for k in ("owner","groupClaimId","receiptDigest")),
+                      "GROUP_PUBLICATION_RECEIPT_UNVERIFIED")
+        attempt=result["attempt"]
+        if attempt is not None:verify_publication_attempt(attempt,prepared)
+        if result["current"]!=prepared:verify_publication_terminal(result["current"],prepared,attempt)
+        else:refuse_unless(prepared["repoSha"]==sha,"GROUP_PUBLICATION_PENDING_PIN_CHANGED")
+        return result
+    if action=="group-snapshot":
+        return verify_group_header(result,sha,owner)
+    if action=="group-snapshot-page":
+        header={k:v for k,v in result.items() if k in GROUP_HEADER_FIELDS};header["status"]="GROUP_SNAPSHOT"
+        verify_group_header(header,sha,owner)
+        refuse_unless(header["snapshotDigest"]==request["snapshotDigest"],"GROUP_SNAPSHOT_CHANGED")
+        verify_group_page(result,header,request["pageIndex"])
+        return result
+    refuse_unless(action in ("group-acquire","group-cancel") and set(result)==GROUP_RECEIPT_FIELDS
+                  and result["status"]==("GROUP_ACQUIRED" if action=="group-acquire" else "GROUP_CANCELLED_NOT_ACCEPTED")
+                  and type(result["schemaVersion"]) is int and result["schemaVersion"]==GROUP_SCHEMA_VERSION
+                  and result["repository"]==REPO_ID and result["repoSha"]==sha and result["owner"]==owner
+                  and isinstance(result["groupClaimId"],str) and CLAIM_ID.fullmatch(result["groupClaimId"])
+                  and isinstance(result["receiptDigest"],str) and SNAPSHOT_DIGEST.fullmatch(result["receiptDigest"])
+                  and isinstance(result["memberIds"],list) and 2<=len(result["memberIds"])<=plan.MAX_BATCH
+                  and all(isinstance(id,str) and plan.NUMBERED_ACCEPTANCE.fullmatch(id) and plan.exact_id(id)==id
+                          for id in result["memberIds"]) and result["memberIds"]==sorted(set(result["memberIds"])),
+                  "INVALID_GROUP_RECEIPT")
+    if action=="group-acquire":
+        refuse_unless(result["memberIds"]==sorted(c["id"] for c in request["candidates"]),
+                      "INVALID_GROUP_RECEIPT")
+    else:
+        refuse_unless(all(result[k]==request[k] for k in ("groupClaimId","memberIds","receiptDigest")),
+                      "INVALID_GROUP_RECEIPT")
+    return result
+
+
 def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
     try:
         u=urlsplit(url)
@@ -637,9 +1476,15 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
             refuse_unless(len(body)<=REQUEST_LIMIT,"INPUT_TOO_LARGE")
             connection.request("POST",ROUTE,body=body,headers={"Content-Type":"application/json","Authorization":"Bearer "+secret,"X-Forge-Owner":owner})
             response=connection.getresponse()
-            limit={"snapshot":SNAPSHOT_DESCRIPTOR_LIMIT,"snapshot-page":SNAPSHOT_PAGE_LIMIT}.get(request.get("action"),RESPONSE_LIMIT)
+            limit={"snapshot":SNAPSHOT_DESCRIPTOR_LIMIT,"snapshot-page":SNAPSHOT_PAGE_LIMIT,
+                   "group-snapshot":SNAPSHOT_DESCRIPTOR_LIMIT,"group-snapshot-page":SNAPSHOT_PAGE_LIMIT,
+                   "group-acquire":SNAPSHOT_DESCRIPTOR_LIMIT,"group-cancel":SNAPSHOT_DESCRIPTOR_LIMIT,
+                   "group-publication-status":SNAPSHOT_PAGE_LIMIT}.get(request.get("action"),RESPONSE_LIMIT)
             result=read_json(response.read(limit+1),limit)
             refuse_unless(response.status in (200,400,401,404,405),"UNEXPECTED_CLAIMS_RESPONSE")
+            if request.get("schemaVersion")==GROUP_SCHEMA_VERSION:
+                if result.get("status")!="HOLD": refuse_unless(response.status==200,"INVALID_GROUP_RESPONSE")
+                return verify_group_response(result,request,owner)
             refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE","CLAIMS_SNAPSHOT","CLAIMS_SNAPSHOT_PAGE"),"INVALID_CLAIMS_RESPONSE")
             if result["status"]!="HOLD":
                 refuse_unless(result.get("repoSha")==request.get("repoSha"),"SERVER_BASE_SHA_MISMATCH")
@@ -668,7 +1513,12 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
     except (OSError,ValueError,TypeError,KeyError,http.client.HTTPException,RecursionError):
         # A timed-out acquire may already be durable. Reconcile via list;
         # never retry blindly or proceed with a local fallback.
-        return hold("SERVICE_UNAVAILABLE_OR_OUTCOME_UNKNOWN_RECONCILE_LIST")
+        return hold("GROUP_OUTCOME_UNKNOWN_RECONCILE_SNAPSHOT" if isinstance(request,dict) and request.get("schemaVersion")==GROUP_SCHEMA_VERSION
+                    else "SERVICE_UNAVAILABLE_OR_OUTCOME_UNKNOWN_RECONCILE_LIST")
+
+
+HOST_GROUP_CLI_ACTIONS=("group-host-adopt","group-host-adoption-status","group-reserve","group-reserve-status","group-reserve-cancel","group-publish-prepare",
+                        "group-publish-attempt","group-publish-finalize","group-publish-abort","group-publish-status","group-publish-reconcile")
 
 
 class SafeParser(argparse.ArgumentParser):
@@ -679,9 +1529,15 @@ class SafeParser(argparse.ArgumentParser):
 
 def main(argv=None):
     p=SafeParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","pair-status","enroll","rebind","host-release-approved"])
+    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","pair-status","enroll","rebind","host-release-approved",*HOST_GROUP_CLI_ACTIONS])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
+    p.add_argument("--group-publication-config",help="explicit ACL-private reviewed local host group config")
+    p.add_argument("--prepare-digest",help="exact immutable prepare digest, host group attempt/finalize/abort only")
+    p.add_argument("--group-claim-id",help="exact group reservation ID for pre-prepare cancellation")
+    p.add_argument("--receipt-digest",help="exact reservation receipt digest for pre-prepare cancellation")
+    p.add_argument("--confirm-no-publish-attempt",action="store_true",help="host independently verified never attempted any external push; pre-attempt abort only")
+    p.add_argument("--confirm-reviewed-host-migration",action="store_true",help="explicit reviewed migration on the actual live registry; group-host-adopt only")
     p.add_argument("--approval-file",help="private host-local exact owner-approved invalidation record; host-release-approved only")
     p.add_argument("--cache-home",help="existing deterministic Forge cache, preflight or rollover only")
     p.add_argument("--auto-update",action="store_true",help="prepare host targets or follow main on enrolled dashboard")
@@ -703,6 +1559,29 @@ def main(argv=None):
         if len(options)!=len(set(options)): p.error("duplicate rollover option")
         if args.action=="pair-status" and set(options)-{"--repo","--sha","--db","--index","--grants","--owner"}: p.error("unexpected pair status option")
         if args.action=="host-release-approved" and set(options)!={"--repo","--sha","--db","--index","--grants","--approval-file"}: p.error("unexpected host release option")
+    publication_options={"--group-publication-config","--prepare-digest","--group-claim-id","--receipt-digest","--confirm-no-publish-attempt",
+                         "--confirm-reviewed-host-migration"}
+    options=[v.split("=",1)[0] for v in raw if v.startswith("--")]
+    if args.action in HOST_GROUP_CLI_ACTIONS:
+        allowed={"--repo","--sha","--group-publication-config"}
+        if args.action in ("group-publish-attempt","group-publish-finalize","group-publish-abort"):allowed.add("--prepare-digest")
+        if args.action=="group-publish-abort":allowed.add("--confirm-no-publish-attempt")
+        if args.action=="group-reserve-cancel":allowed|={"--group-claim-id","--receipt-digest"}
+        if args.action=="group-host-adopt":allowed.add("--confirm-reviewed-host-migration")
+        if set(options)!=allowed or len(options)!=len(allowed):p.error("unexpected host group options")
+        try:
+            from host_watch import run_group_publication_cli
+            result=run_group_publication_cli(args.action,args.repo,args.sha,args.group_publication_config,
+                      prepare_digest=args.prepare_digest,group_claim_id=args.group_claim_id,receipt_digest=args.receipt_digest,
+                      no_external_attempt_confirmed=args.confirm_no_publish_attempt,
+                      confirmed_migration=args.confirm_reviewed_host_migration)
+        except plan.Refusal as exc:result=hold(str(exc))
+        except (ValueError,TypeError,KeyError,OSError,sqlite3.Error,RecursionError,subprocess.SubprocessError):
+            result=hold("GROUP_HOST_PROOF_OR_REGISTRY_UNAVAILABLE")
+        except KeyboardInterrupt:result=hold("GROUP_HOST_INTERRUPTED_RECONCILE_STATUS")
+        print(json.dumps(result,ensure_ascii=True,separators=(",",":")))
+        return 2 if result["status"]=="HOLD" else 0
+    if set(options)&publication_options:p.error("host group options only")
     if args.action in ("status","check"): args.action="list"
     try:
         watcher=None; watch_registry=None
@@ -784,10 +1663,15 @@ def main(argv=None):
                 # before requiring a potentially retired old checkout/index.
                 # Validate existing registry before accepting any network request.
                 db=registry.connect()
-                try: registry._active(db)
+                try:
+                    db.execute("BEGIN")
+                    registry._active_units(db)
+                    try:witness=listener_adoption_witness(registry,db,args.grants)
+                    except Exception:witness=None  # Ordinary v1 serving does not depend on optional migration witness.
                 finally: db.close()
                 with make_server(registry,args.bind,args.port,args.cert,args.key,args.enrollment_ca) as server:
-                    print(json.dumps({"status":"SERVING","repoSha":registry.sha,"tls":args.cert is not None}),flush=True)
+                    print(json.dumps({"status":"SERVING","repoSha":registry.sha,"tls":args.cert is not None,
+                                      "groupAdoptionWitness":witness}),flush=True)
                     if watcher is not None:
                         watcher.start(server,lambda result:print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True))
                     try: server.serve_forever()

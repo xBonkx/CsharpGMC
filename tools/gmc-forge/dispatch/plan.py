@@ -348,29 +348,50 @@ def direct_impact(store,sid):
     return sorted(seen.values(),key=str.casefold)
 
 
+# Narrow coordination task only. Exact MCP wrappers/tests may be changed;
+# index_store/route_bridge remain read-only dependencies, never W fallback.
+MCP_DISPATCH_WRITES={"tools/dev-index/mcp/"+p for p in
+                     ("claims_client.py","server.py","test_claims_client.py","test_server.py")}
+MCP_DISPATCH_READS=MCP_DISPATCH_WRITES|{"tools/dev-index/mcp/index_store.py","tools/dev-index/mcp/route_bridge.py"}
+
+
 def forge_git_paths(store,candidate):
     """Prove bounded, existing Forge files against the same verified commit."""
     writes=candidate.get("writePaths",[])
-    files=writes+candidate.get("readPaths",[])
+    reads=candidate.get("readPaths",[])
+    files=writes+reads
     if (candidate.get("domain")!="forge" or not 0<len(writes)<=MAX_WRITE_PATHS
             or len(files)>MAX_WRITE_PATHS+MAX_READ_PATHS):
         return None
-    def tooling(path):
-        return path.startswith("tools/gmc-forge/") and path.endswith((".py",".md"))
-    if not any(tooling(p) and p.endswith(".py") for p in writes) or not all(
-            tooling(p) or p in ("CURRENT_TASK.md","docs/DEVTOOLS_TODO.md") for p in files):
+    mcp_dispatch=candidate.get("id")=="DEV-DISPATCH-15"
+    def tooling(path,write):
+        return ((path.startswith("tools/gmc-forge/") and path.endswith((".py",".md")))
+                or (mcp_dispatch and path in (MCP_DISPATCH_WRITES if write else MCP_DISPATCH_READS)))
+    def allowed(path,write):
+        return tooling(path,write) or path in ("CURRENT_TASK.md","docs/DEVTOOLS_TODO.md")
+    if not any(tooling(p,True) and p.endswith(".py") for p in writes) or not (
+            all(allowed(p,True) for p in writes) and all(allowed(p,False) for p in reads)):
         return None
     sha=store.provenance_result().get("verifiedRepoSha")
     root=store.repo
     if not SHA.fullmatch(str(sha)) or git(root,"rev-parse","HEAD").strip()!=sha:
         return None
+    # The fallback cannot be used to lie about a hidden worktree edit:
+    # ordinary git diff does not notice assume-unchanged or skip-worktree.
+    try:
+        if any(exact_path(root,p)!=p or not (root/p).is_file() for p in files):return None
+    except Refusal:return None
     rows=git(root,"--no-replace-objects","--literal-pathspecs","ls-tree","-z",sha,"--",*files)
     blobs={}
     for entry in rows.rstrip("\0").split("\0"):
         meta,_,path=entry.partition("\t")
-        if not re.fullmatch(r"100(?:644|755) blob [0-9a-f]{40}",meta): return None
+        if not re.fullmatch(r"100(?:644|755) blob [0-9a-f]{40}",meta) or path in blobs:return None
         blobs[path]=meta.split()[-1]
-    if set(blobs)!=set(files) or any(not (root/p).is_file() for p in files): return None
+    if set(blobs)!=set(files):return None
+    flags=git(root,"--literal-pathspecs","ls-files","-v","-z","--",*files)
+    entries=flags.rstrip("\0").split("\0")
+    if any(not entry.startswith("H ") for entry in entries) or len(entries)!=len(set(files)) or {entry[2:] for entry in entries}!=set(files):
+        return None
     if git(root,"--literal-pathspecs","diff","--no-ext-diff","--no-textconv","--name-only",sha,"--",*files):
         return None
     return {"ok":True,"basis":"forge_git_paths","repoSha":sha,"blobs":blobs,
@@ -470,7 +491,9 @@ def optimization_hold(snapshot,row):
     return None
 
 
-def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore):
+def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore,*,exact_acceptance_group=False):
+    if exact_acceptance_group and (verify_cache is not True or index is None):
+        fail("EXACT_VERIFIED_DRAFT_INDEX_REQUIRED")
     if index is None:
         return {},{"mode":"unavailable"}
     candidates=[c for c in snapshot["candidates"] if c["authorization"]=="confirmed" and not c["dependencies"] and
@@ -484,6 +507,14 @@ def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore
     for candidate in candidates:
         id=candidate["id"]
         gate=task_gate(candidate,cards[id])
+        if not gate and exact_acceptance_group:
+            card=cards[id]
+            # Do not let generic CODE READY text substitute for a literal,
+            # open, canonical numbered acceptance checklist in a group.
+            if (candidate["domain"]!="acceptance" or card.get("repoSha")!=snapshot["repoSha"]
+                    or card["task"].get("checkboxStates")!=["unchecked"]
+                    or card["records"][0].get("checkbox")!="unchecked"):
+                gate="CURRENT_EXACT_ACCEPTANCE_LOCATOR_UNRESOLVED"
         if gate:
             evidence[id]={"ok":False,"reason":gate}
         else:
@@ -499,6 +530,9 @@ def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore
         status=store.query("status",{})
         original=status.get("repoSha")
         verified=provenance.get("verifiedRepoSha")
+        if exact_acceptance_group and (original!=snapshot["repoSha"] or
+                verified!=original or provenance.get("indexedAtSha")!=original):
+            fail("EXACT_VERIFIED_DRAFT_INDEX_REQUIRED")
         if (not SHA.fullmatch(str(original)) or (verified if verify_cache else original)!=snapshot["repoSha"]):
             fail("INDEX_IDENTITY_MISMATCH")
         if verify_cache and provenance.get("indexedAtSha")!=original:
@@ -517,6 +551,10 @@ def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore
                                                "criterionExcerpt":safe_excerpt(criterion)},
                                 reportedStatus=context["task"].get("reportedStatus"),
                                 checkboxStates=context["task"].get("checkboxStates",[]))
+            if exact_acceptance_group and semantic["ok"]:
+                locator=record["acceptanceLocator"]
+                semantic["acceptanceLocator"]={k:locator[k] for k in (
+                    "id","indexFile","indexLine","anchor","anchorLine","lastLine","checklistCount","criterionBlockSha256")}
             evidence[id]=semantic
     return evidence,{"mode":"verified-engine" if verify_cache else "strict-current",
                      "indexedAtSha":original,"currentRepoSha":snapshot["repoSha"]}
@@ -573,6 +611,132 @@ def select_batch(snapshot,evidence):
                          "writeMechanisms":row["writeMechanisms"],"readMechanisms":row["readMechanisms"],
                          "requiresLiveCoordinatorConfirmation":True,"evidence":evidence[id]})
     return proposed,held
+
+
+# Phase 1 only: the union is an advisory exclusion plan, NOT a valid
+# claim row. Individual confirmed large scopes do not imply approval of a
+# wider combined scope. No new central actions or group IDs are introduced.
+GROUP_SCOPE_CAPS={"writePaths":MAX_WRITE_PATHS,"readPaths":MAX_READ_PATHS,
+                  "writeMechanisms":12,"readMechanisms":12,
+                  "writeSymbols":MAX_WRITE_SYMBOLS,"readSymbols":6}
+
+
+def acceptance_group_union(snapshot):
+    """Build a bounded union without losing any individually reviewed scope."""
+    members=snapshot["candidates"]
+    if not 2<=len(members)<=MAX_BATCH:
+        fail("ACCEPTANCE_GROUP_SIZE_BOUND")
+    if any(row["domain"]!="acceptance" or not NUMBERED_ACCEPTANCE.fullmatch(row["id"]) for row in members):
+        fail("ACCEPTANCE_GROUP_NUMBERED_TASKS_ONLY")
+    if len({row["owner"] for row in members})!=1:
+        fail("ACCEPTANCE_GROUP_SINGLE_OWNER_REQUIRED")
+    if any(related_tasks(row["id"],other["id"]) for i,row in enumerate(members) for other in members[:i]):
+        fail("ACCEPTANCE_GROUP_RELATED_TASKS")
+    if any(row["authorization"]!="confirmed" for row in members):
+        fail("OWNER_APPROVAL_REQUIRED")
+    if any(row["dependencies"] for row in members):
+        fail("DECLARED_DEPENDENCY_REQUIRES_VERIFIED_CLEARANCE")
+    # Scope identity is case-insensitive in the existing conflict model.
+    # Do not arbitrarily choose between differently spelled exact paths or
+    # symbols from distinct members, including cross read/write declarations.
+    identity={}
+    union={}
+    for field,cap in GROUP_SCOPE_CAPS.items():
+        keys={}
+        kind=field.removeprefix("write").removeprefix("read")
+        for row in members:
+            for value in row[field]:
+                key=value.casefold()
+                prior=identity.setdefault((kind,key),value)
+                if prior!=value:
+                    fail("ACCEPTANCE_GROUP_SCOPE_ALIAS_AMBIGUOUS")
+                keys[key]=value
+        if len(keys)>cap:
+            fail("ACCEPTANCE_GROUP_UNION_SCOPE_BOUND")
+        union[field]=[keys[key] for key in sorted(keys)]
+    return union
+
+
+def acceptance_group_conflict(snapshot):
+    """Check all ordinary live claims against every group member."""
+    active=snapshot["claims"]
+    if any(conflict(row,other) for i,row in enumerate(active) for other in active[:i]):
+        fail("ACCEPTANCE_GROUP_EXISTING_SCOPE_CONTRADICTORY")
+    if len(active)+len(snapshot["candidates"])>MAX_CLAIMS:
+        fail("CLAIM_CAPACITY_REACHED")
+    # Members may share files/symbols/mechanisms within a single sequential
+    # owner plan. That does NOT exempt any external claim from any conflict.
+    for row in snapshot["candidates"]:
+        for other in active:
+            reason,witness=_conflict(row,other,explain=True)
+            if reason:
+                return {"reason":reason,"blockedId":row["id"],"conflictsWithId":other["id"],
+                        "conflictEvidence":dict(witness,source="claim-snapshot")}
+    return None
+
+
+def _plan_acceptance_group(repo,index,raw,*,now=None):
+    """Internal, all-or-none group suggestion. Never acquire or mark DONE.
+
+    Raw complete-snapshot fields are only a coordinator-supplied advisory
+    picture; the future versioned, authenticated server must reprove them.
+    Deliberately unreachable from the existing CLI/MCP acquisition protocol.
+    """
+    base={"status":"HOLD","planOnly":True,"dispatchCount":0,"groupAcquireAllowed":False,
+          "executionAllowed":False,"centralClaimsVerified":False,"groupProposal":None}
+    try:
+        root=Path(repo).resolve(strict=True)
+        if Path(git(root,"rev-parse","--show-toplevel").strip()).resolve(strict=True)!=root:
+            fail("EXACT_CHECKOUT_ROOT_REQUIRED")
+        head=git(root,"rev-parse","--verify","HEAD").strip()
+        checked_at=now or datetime.now(timezone.utc)
+        if not isinstance(raw,dict) or set(raw)!={"schemaVersion","repoSha","source","createdAt","expiresAt",
+                                                  "claimsComplete","optimizationState","claims","candidates"}:
+            fail("INVALID_ACCEPTANCE_GROUP_SNAPSHOT_FIELDS")
+        snapshot=snapshot_schema(root,raw,head,checked_at)
+        # No caller-supplied claim/group receipt or hidden opt-in flags can
+        # be interpreted as a group candidate.
+        for original,row in zip(raw["candidates"],snapshot["candidates"]):
+            if set(original)!=set(row)|{"scopeConfirmed"}:
+                fail("INVALID_ACCEPTANCE_GROUP_CANDIDATE_FIELDS")
+            if original["id"]!=row["id"]:
+                fail("EXACT_TASK_ID_REQUIRED")
+        union=acceptance_group_union(snapshot)
+        overlap=acceptance_group_conflict(snapshot)
+        if overlap is not None:
+            return dict(base,**overlap)
+        if index is None:
+            fail("EXACT_VERIFIED_DRAFT_INDEX_REQUIRED")
+        proofs,index_proof=evidence_for(root,index,snapshot,verify_cache=True,exact_acceptance_group=True)
+        # A partial proof dictionary is not a partial assignment.
+        if set(proofs)!={row["id"] for row in snapshot["candidates"]}:
+            fail("ACCEPTANCE_GROUP_MEMBER_PROOF_INCOMPLETE")
+        members=[]
+        for row in snapshot["candidates"]:
+            proof=proofs[row["id"]]
+            if proof.get("ok") is not True:
+                return dict(base,reason=proof.get("reason","SEMANTIC_PROOF_UNAVAILABLE"),blockedId=row["id"])
+            locator=proof.get("acceptanceLocator",{})
+            if (locator.get("id")!=row["id"] or locator.get("indexFile")!="docs/S1_ACCEPTANCE.md"
+                    or locator.get("anchor")!="s01-accept-"+row["id"].lower()
+                    or not re.fullmatch(r"[a-f0-9]{64}",str(locator.get("criterionBlockSha256","")))
+                    or proof.get("sourceRecord",{}).get("file") not in ACCEPTANCE_DETAILS
+                    or proof.get("checkboxStates")!=["unchecked"]):
+                return dict(base,reason="CURRENT_EXACT_ACCEPTANCE_LOCATOR_UNRESOLVED",blockedId=row["id"])
+            members.append({"id":row["id"],"priority":row["priority"],"declaredScope":{k:row[k] for k in GROUP_SCOPE_CAPS},
+                            "evidence":proof,"scopeConfirmed":False,"requiresCoordinatorReview":True})
+        if git(root,"rev-parse","--verify","HEAD").strip()!=head or (now or datetime.now(timezone.utc))>=snapshot["expiresAt"]:
+            fail("HEAD_OR_SCOPE_CHANGED_DURING_PLAN")
+        proposal={"owner":snapshot["candidates"][0]["owner"],"domain":"acceptance",
+                  "members":members,"unionScope":union,"sequentialOnly":True,
+                  "repoSha":head,"scopeSource":snapshot["source"],"scopeExpiresAt":snapshot["expiresAt"].isoformat(),
+                  "indexProof":index_proof,"requiresCoordinatorReview":True,"requiresFutureLiveGroupAcquire":True}
+        result=dict(base,status="GROUP_PROPOSAL_ONLY",groupProposal=proposal)
+        if len(json.dumps(result,ensure_ascii=False,separators=(",",":")).encode())>MAX_OUTPUT:
+            fail("OUTPUT_BUDGET")
+        return result
+    except (Refusal,OSError,ValueError,TypeError,KeyError) as exc:
+        return dict(base,reason=str(exc) if isinstance(exc,Refusal) else "CHECKOUT_OR_SCOPE_UNAVAILABLE")
 
 
 def plan_dispatch(repo,index,raw,*,verify_cache=False,now=None):
