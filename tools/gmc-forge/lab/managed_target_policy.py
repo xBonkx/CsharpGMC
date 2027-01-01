@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 SCHEMA = "gmc-forge.managed-target.v1"
+SCHEMA_SHARED = "gmc-forge.managed-target.v2-readonly-shared"
 SERVER = "WIN-PJILKU9M5U1"
 CATALOG = "GmcSmetaPilot_Test_Home_20261224_153318"
 DB_ID = 193
@@ -133,23 +134,76 @@ def baseline(v, mode):
         need(mode=="read_only" and o["synthetic"] is False and o["namespace"]=="existing-read-only"
              and o["fixtureId"] is None and o["ownerMarker"] is None,"SYNTHETIC_OWNER_REQUIRED")
 
+def shared_cohort(v, m):
+    """Metadata for exactly two current local read-only participants, never a launch grant.
+
+    The reviewed observer must independently authenticate the complete central
+    registry and native SQL session/process identities. Repeated user fields
+    are not that proof. A writer or uncertain outcome remains globally exclusive.
+    """
+    fields(v,"snapshotDigest registryProofSha256 complete authenticatedOwner exactRepoPin noTargetWriter participants","SHARED_COHORT_SCHEMA")
+    pin(v["snapshotDigest"],64,"SHARED_SNAPSHOT_DIGEST_REQUIRED")
+    need(v["registryProofSha256"]==m["evidence"]["registryProofSha256"] and v["complete"] is True
+         and v["authenticatedOwner"]=="pc1" and v["exactRepoPin"]==m["lease"]["repoSha"]
+         and v["noTargetWriter"] is True,"SHARED_VERIFIED_REGISTRY_REQUIRED")
+    need(m["target"]["clientMachine"]==SERVER and m["lease"]["owner"]=="pc1"
+         and m["build"]["peerQualifiedProcessId"] is not None,"SHARED_LOCAL_QUALIFIED_PAIR_REQUIRED")
+    rows=v["participants"]
+    need(type(rows) is list and len(rows)==2,"SHARED_EXACT_TWO_PARTICIPANTS_REQUIRED")
+    seen_claims=set(); seen_tasks=set(); seen_pids=set(); seen_sessions=set()
+    own=None
+    for row in rows:
+        fields(row,"claimId taskId owner processId processStartUtcTicks executableSha256 profileSha256 principalSha256 documentIds readMechanisms writeMechanisms nativeSessions","SHARED_PARTICIPANT_SCHEMA")
+        claim=pin(row["claimId"],32,"SHARED_CLAIM_ID_REQUIRED")
+        task=token(row["taskId"],"SHARED_TASK_REQUIRED")
+        pid=number(row["processId"],1,"SHARED_PROCESS_ID_REQUIRED")
+        number(row["processStartUtcTicks"],1,"SHARED_PROCESS_START_REQUIRED")
+        need(row["owner"]=="pc1" and claim not in seen_claims and task not in seen_tasks and pid not in seen_pids
+             and row["executableSha256"]==m["build"]["executableSha256"]
+             and row["profileSha256"]==m["target"]["profileSha256"]
+             and row["principalSha256"]==m["target"]["principalSha256"],"SHARED_DISTINCT_EXACT_PROCESSES_REQUIRED")
+        ids(row["documentIds"],"SHARED_EXACT_DOC_IDS_REQUIRED",10)
+        mechanisms=sorted([MECHANISM,*("qa-testhome-193-doc"+str(i) for i in row["documentIds"])])
+        need(same(row["readMechanisms"],mechanisms) and same(row["writeMechanisms"],[]),"SHARED_READ_MECHANISM_ONLY")
+        sessions=row["nativeSessions"]
+        need(type(sessions) is list and 1<=len(sessions)<=32,"SHARED_NATIVE_SESSIONS_REQUIRED")
+        prior=0
+        for session in sessions:
+            fields(session,"sessionId loginUtcTicks","SHARED_NATIVE_SESSION_SCHEMA")
+            sid=number(session["sessionId"],1,"SHARED_SQL_SESSION_REQUIRED")
+            number(session["loginUtcTicks"],1,"SHARED_SQL_LOGIN_REQUIRED")
+            need(sid>prior and sid not in seen_sessions,"SHARED_DISTINCT_NATIVE_SESSIONS_REQUIRED")
+            prior=sid;seen_sessions.add(sid)
+        seen_claims.add(claim);seen_tasks.add(task);seen_pids.add(pid)
+        if claim==m["runId"]:own=row
+    need([r["claimId"] for r in rows]==sorted(seen_claims)
+         and seen_pids=={m["build"]["qualifiedProcessId"],m["build"]["peerQualifiedProcessId"]}
+         and own is not None and own["taskId"]==m["taskId"]
+         and own["processId"]==m["build"]["qualifiedProcessId"]
+         and same(own["documentIds"],m["baseline"]["owner"]["documentIds"]),
+         "SHARED_EXACT_OWN_CLAIM_REQUIRED")
+
+
 def result(status, **extra):
     return {"status":status,"executionAllowed":False,"currentPass":False,**extra}
 
 def validate_review_only(manifest, observed):
     try:
-        m=fields(manifest,"schema taskId runId approval target build lease baseline scenario evidence casePayload","MANIFEST_SCHEMA")
-        o=fields(observed,"target build lease baseline evidence casePayload runtime registry","OBSERVED_SCHEMA")
-        need(m["schema"]==SCHEMA,"SCHEMA_REQUIRED"); token(m["taskId"],"TASK_ID_REQUIRED")
+        shared=type(manifest) is dict and manifest.get("schema")==SCHEMA_SHARED
+        suffix=" sharedCohort" if shared else ""
+        m=fields(manifest,"schema taskId runId approval target build lease baseline scenario evidence casePayload"+suffix,"MANIFEST_SCHEMA")
+        o=fields(observed,"target build lease baseline evidence casePayload runtime registry"+suffix,"OBSERVED_SCHEMA")
+        need(m["schema"] in (SCHEMA,SCHEMA_SHARED),"SCHEMA_REQUIRED"); token(m["taskId"],"TASK_ID_REQUIRED")
         run=pin(m["runId"],32,"RUN_ID_REQUIRED")
         a=fields(m["approval"],"managedSingleDatabase reviewed","APPROVAL_SCHEMA")
         need(a["managedSingleDatabase"] is True and type(a["reviewed"]) is bool,"MANAGED_ONLY_REQUIRED")
         target(m["target"]); build(m["build"]); scenario(m["scenario"]); baseline(m["baseline"],m["scenario"]["mode"])
+        if shared:need(m["scenario"]["mode"]=="read_only","SHARED_READ_ONLY_REQUIRED")
         l=fields(m["lease"],"forgeClaimId standLeaseId owner repoSha targetGuid runId mechanism exclusive scopeConfirmed","LEASE_SCHEMA")
         need(l["forgeClaimId"]==l["standLeaseId"]==l["runId"]==run and l["mechanism"]==MECHANISM
              and l["owner"]==("pc1" if m["target"]["clientMachine"]==SERVER else "pc2")
              and l["repoSha"]==m["build"]["toolingSha"] and l["targetGuid"]==DB_GUID and
-             l["exclusive"] is True and l["scopeConfirmed"] is True,"EXACT_EXCLUSIVE_LEASE_REQUIRED")
+             l["exclusive"] is (not shared) and l["scopeConfirmed"] is True,"EXACT_SHARED_OR_EXCLUSIVE_LEASE_REQUIRED" if shared else "EXACT_EXCLUSIVE_LEASE_REQUIRED")
         e=fields(m["evidence"],"approvedTargetSha256 nativeBeforeSha256 buildReviewSha256 leaseProofSha256 registryProofSha256","EVIDENCE_SCHEMA")
         for value in e.values():
             pin(value,64,"EVIDENCE_PIN_REQUIRED")
@@ -175,8 +229,13 @@ def validate_review_only(manifest, observed):
         need(reg["complete"] is True and reg["markerAbsent"] is True and reg["thisRunRecorded"] is False
              and reg["unresolvedOnTarget"] is False and reg["authenticatedOwner"]==l["owner"]
              and reg["exactRepoPin"]==l["repoSha"],"CONSUMED_UNKNOWN_OR_INCOMPLETE_HOLD")
+        if shared:
+            shared_cohort(m["sharedCohort"],m)
+            need(same(m["sharedCohort"],o["sharedCohort"]),"OBSERVED_SHARED_COHORT_MISMATCH")
         return result("READY_FOR_REVIEW",taskId=m["taskId"],runId=run,
-                      journalStart=m["baseline"]["journalCount"],ctStart=m["baseline"]["ctVersion"])
+                      journalStart=m["baseline"]["journalCount"],ctStart=m["baseline"]["ctVersion"],
+                      **({"leaseMode":"shared_read_only","backgroundConcurrency":2,"nativeBackendApproved":False,
+                          "timingMode":"concurrent_not_solo_baseline"} if shared else {}))
     except Refused as exc:
         return result("HOLD",reason=str(exc))
     except (TypeError,KeyError,RecursionError):
@@ -193,12 +252,25 @@ def compare_terminal(manifest, observed_before, terminal):
     if admission["status"]!="READY_FOR_REVIEW":
         return admission
     try:
-        m=manifest; b=m["baseline"]; s=m["scenario"]; ops=s["operations"]
-        t=fields(terminal,"target runId journalCount ctVersion trackingBegin journalTableObjectId priorJournalPrefixSha256 ownerFingerprintSha256 targetRowsSha256 collateralSha256 complete uncertain unknownAckRecoveryObserved unknownAckRecoveryProofSha256 unmanagedSessionCount markerConsumed markerSha256 standLeaseId leaseExclusiveHeld terminalProofSha256 receipts","TERMINAL_SCHEMA")
+        m=manifest; b=m["baseline"]; s=m["scenario"]; ops=s["operations"]; shared=m["schema"]==SCHEMA_SHARED
+        suffix=" sharedCohort leaseContinuousHeld" if shared else ""
+        t=fields(terminal,"target runId journalCount ctVersion trackingBegin journalTableObjectId priorJournalPrefixSha256 ownerFingerprintSha256 targetRowsSha256 collateralSha256 complete uncertain unknownAckRecoveryObserved unknownAckRecoveryProofSha256 unmanagedSessionCount markerConsumed markerSha256 standLeaseId leaseExclusiveHeld terminalProofSha256 receipts"+suffix,"TERMINAL_SCHEMA")
         need(same(t["target"],m["target"]) and t["runId"]==m["runId"] and t["complete"] is True
              and t["uncertain"] is False,"TERMINAL_IDENTITY_OR_UNKNOWN")
         need(t["markerConsumed"] is True and t["standLeaseId"]==m["lease"]["standLeaseId"]
-             and t["leaseExclusiveHeld"] is True,"TERMINAL_MARKER_LEASE_REQUIRED")
+             and t["leaseExclusiveHeld"] is (not shared),"TERMINAL_MARKER_LEASE_REQUIRED")
+        if shared:
+            # The current complete registry proof may have a different snapshot
+            # digest after unrelated source-only claim changes. The two exact
+            # participants, native sessions, identity and own continuous lease
+            # must still match. No writes or consumed/uncertain run are allowed.
+            cohort=t["sharedCohort"]
+            fields(cohort,"snapshotDigest registryProofSha256 complete authenticatedOwner exactRepoPin noTargetWriter participants","SHARED_COHORT_SCHEMA")
+            pin(cohort["registryProofSha256"],64,"SHARED_TERMINAL_REGISTRY_PROOF_REQUIRED")
+            final_manifest=dict(m,evidence=dict(m["evidence"],registryProofSha256=cohort["registryProofSha256"]))
+            shared_cohort(cohort,final_manifest)
+            need(t["leaseContinuousHeld"] is True and same(cohort["participants"],m["sharedCohort"]["participants"]),
+                 "SHARED_COHORT_OR_CONTINUOUS_LEASE_CHANGED")
         pin(t["markerSha256"],64,"TERMINAL_MARKER_HASH_REQUIRED")
         need(t["unknownAckRecoveryObserved"] is s["requiresUnknownAckRecovery"],"UNKNOWN_ACK_RECOVERY_EVIDENCE_REQUIRED")
         if s["requiresUnknownAckRecovery"]:

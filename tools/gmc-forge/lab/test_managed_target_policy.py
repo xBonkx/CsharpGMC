@@ -2,7 +2,7 @@
 import copy
 import unittest
 from managed_target_policy import (
-    DB_GUID, DB_ID, CATALOG, SERVER, SCHEMA, MECHANISM,
+    DB_GUID, DB_ID, CATALOG, SERVER, SCHEMA, SCHEMA_SHARED, MECHANISM,
     validate_review_only, compare_terminal
 )
 H=lambda c:c*64
@@ -58,6 +58,30 @@ def terminal(m):
         leaseExclusiveHeld=True,terminalProofSha256=H("a"),receipts=receipts,
         **{k:b[k] for k in ("priorJournalPrefixSha256","ownerFingerprintSha256","targetRowsSha256","collateralSha256")})
 
+def shared_fixture():
+    m,o=fixture()
+    m["schema"]=SCHEMA_SHARED;m["lease"]["exclusive"]=False
+    m["build"]["peerQualifiedProcessId"]=12346
+    def participant(claim,task,pid,doc,sid):
+        return dict(claimId=claim,taskId=task,owner="pc1",processId=pid,processStartUtcTicks=100+pid,
+                    executableSha256=m["build"]["executableSha256"],profileSha256=m["target"]["profileSha256"],
+                    principalSha256=m["target"]["principalSha256"],documentIds=[doc],
+                    readMechanisms=sorted([MECHANISM,"qa-testhome-193-doc"+str(doc)]),writeMechanisms=[],
+                    nativeSessions=[dict(sessionId=sid,loginUtcTicks=1000+sid)])
+    m["sharedCohort"]=dict(snapshotDigest=H("d"),registryProofSha256=m["evidence"]["registryProofSha256"],
+        complete=True,authenticatedOwner="pc1",exactRepoPin=m["build"]["toolingSha"],noTargetWriter=True,
+        participants=[participant(m["runId"],m["taskId"],12345,20,90),participant(U("3"),"A1147",12346,21,91)])
+    for k in ("lease","build","sharedCohort"):o[k]=copy.deepcopy(m[k])
+    o["runtime"]["peerWpfQualified"]=True
+    return m,o
+
+
+def shared_terminal(m):
+    t=terminal(m);t["leaseExclusiveHeld"]=False;t["leaseContinuousHeld"]=True
+    t["sharedCohort"]=copy.deepcopy(m["sharedCohort"])
+    return t
+
+
 class PolicyTests(unittest.TestCase):
     def assert_status(self,r,status):
         self.assertEqual(r["status"],status,r)
@@ -72,6 +96,61 @@ class PolicyTests(unittest.TestCase):
         m,o=fixture("mutating_reversible")
         self.assert_status(validate_review_only(m,o),"READY_FOR_REVIEW")
         self.assert_status(compare_terminal(m,o,terminal(m)),"TERMINAL_METADATA_MATCHED")
+    def test_shared_local_readonly_cohort_is_metadata_only(self):
+        m,o=shared_fixture()
+        admission=validate_review_only(m,o);self.assert_status(admission,"READY_FOR_REVIEW")
+        self.assertEqual(admission["leaseMode"],"shared_read_only")
+        self.assertEqual(admission["backgroundConcurrency"],2)
+        self.assertEqual(admission["timingMode"],"concurrent_not_solo_baseline")
+        self.assertIs(admission["nativeBackendApproved"],False)
+        t=shared_terminal(m);self.assert_status(compare_terminal(m,o,t),"TERMINAL_METADATA_MATCHED")
+        t["sharedCohort"]["snapshotDigest"]=H("9");t["sharedCohort"]["registryProofSha256"]=H("8")
+        self.assert_status(compare_terminal(m,o,t),"TERMINAL_METADATA_MATCHED")
+        m["sharedCohort"]["participants"][1]["documentIds"]=[20]
+        m["sharedCohort"]["participants"][1]["readMechanisms"]=sorted([MECHANISM,"qa-testhome-193-doc20"])
+        o["sharedCohort"]=copy.deepcopy(m["sharedCohort"])
+        self.assert_status(validate_review_only(m,o),"READY_FOR_REVIEW")
+
+    def test_shared_rejects_unqualified_writer_stale_or_incomplete_roster(self):
+        for k,value in (("complete",False),("noTargetWriter",False),("authenticatedOwner","pc2"),
+                        ("exactRepoPin",S("f")),("snapshotDigest","bad"),("registryProofSha256",H("d"))):
+            m,o=shared_fixture();m["sharedCohort"][k]=value;o["sharedCohort"]=copy.deepcopy(m["sharedCohort"])
+            self.assert_status(validate_review_only(m,o),"HOLD")
+        for k,value in (("claimId",U("2")),("taskId","A1042"),("processId",12345),("processStartUtcTicks",0),
+                        ("writeMechanisms",[MECHANISM]),("readMechanisms",[MECHANISM]),("documentIds",[21,21]),
+                        ("owner","pc2"),("executableSha256",H("9")),("profileSha256",H("9")),("principalSha256",H("9")),
+                        ("nativeSessions",[dict(sessionId=90,loginUtcTicks=1091)])):
+            with self.subTest(field=k):
+                m,o=shared_fixture();m["sharedCohort"]["participants"][1][k]=value;o["sharedCohort"]=copy.deepcopy(m["sharedCohort"])
+                self.assert_status(validate_review_only(m,o),"HOLD")
+        m,o=shared_fixture();m["sharedCohort"]["participants"][0]["documentIds"]=[99]
+        m["sharedCohort"]["participants"][0]["readMechanisms"]=sorted([MECHANISM,"qa-testhome-193-doc99"])
+        o["sharedCohort"]=copy.deepcopy(m["sharedCohort"]);self.assert_status(validate_review_only(m,o),"HOLD")
+        m,o=shared_fixture();o["sharedCohort"]["participants"][0]["nativeSessions"][0]["loginUtcTicks"]+=1
+        self.assert_status(validate_review_only(m,o),"HOLD")
+        m,o=shared_fixture();o["runtime"]["unmanagedSessionCount"]=1
+        self.assert_status(validate_review_only(m,o),"HOLD")
+        m,o=shared_fixture();o["registry"]["unresolvedOnTarget"]=True
+        self.assert_status(validate_review_only(m,o),"HOLD")
+        m,o=fixture("mutating_reversible");m["schema"]=SCHEMA_SHARED
+        m["lease"]["exclusive"]=False;o["lease"]=copy.deepcopy(m["lease"])
+        m["sharedCohort"],o["sharedCohort"]={},{}
+        self.assert_status(validate_review_only(m,o),"HOLD")
+
+    def test_shared_terminal_keeps_exact_owner_session_and_zero_journal(self):
+        for k,value in (("leaseContinuousHeld",False),("leaseExclusiveHeld",True),("journalCount",296),("ctVersion",296),
+                        ("receipts",[{}]),("uncertain",True),("markerConsumed",False),("targetRowsSha256",H("9")),
+                        ("priorJournalPrefixSha256",H("9")),("unmanagedSessionCount",1)):
+            m,o=shared_fixture();t=shared_terminal(m);t[k]=value
+            self.assert_status(compare_terminal(m,o,t),"HOLD")
+        m,o=shared_fixture();t=shared_terminal(m)
+        t["sharedCohort"]["participants"][1]["nativeSessions"][0]["loginUtcTicks"]+=1
+        self.assert_status(compare_terminal(m,o,t),"HOLD")
+        m,o=shared_fixture();t=shared_terminal(m);t["sharedCohort"]["noTargetWriter"]=False
+        self.assert_status(compare_terminal(m,o,t),"HOLD")
+        m,o=shared_fixture();t=shared_terminal(m);del t["sharedCohort"]
+        self.assert_status(compare_terminal(m,o,t),"HOLD")
+
     def test_metadata_never_authorizes(self):
         m,o=fixture();m["approval"]["reviewed"]=True
         self.assert_status(validate_review_only(m,o),"READY_FOR_REVIEW")
