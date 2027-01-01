@@ -449,6 +449,43 @@ class ReconciliationTest(unittest.TestCase):
         log=self.run/"role-a.log";log.write_text("OTHER_HOLD\n")
         with self.assertRaises(m.Refused):self.history()
 
+    def test_retained_pair_refusal_is_exact_reviewed_attempt_not_full_snapshot(self):
+        approval=self.fixture/b.RECONCILIATION_APPROVAL
+        old=dict(self.approval)
+        new={k:v for k,v in old.items() if k not in ("historicalRegistrySnapshotSha256","historicalRegistryObservedUtc")}
+        new.update(schemaVersion=2,historicalEvidenceKind=b.RECONCILIATION_RETAINED_KIND,
+            reviewedUtc=old["historicalRegistryObservedUtc"],retainedAdmitSha256={
+                role:rr.digest(self.fixture/(self.meta["roles"][role]["casePayload"]["basename"]+".admit.json"))
+                for role in m.OPENING.roles})
+        for role in m.OPENING.roles:
+            (self.run/f"role-{role}.log").write_bytes(b"MANAGED_READONLY_HOLD InvalidCastException\r\n")
+        approval.write_bytes(m.record_bytes(new))
+        # Real exception binding is intentionally not an arbitrary approval opt-in.
+        with self.assertRaises(m.Refused):self.history()
+        fixture_pin={k:new[k] for k in b.RECONCILIATION_RETAINED_CAST if k!="roleLogSha256"}
+        fixture_pin["roleLogSha256"]=rr.digest(self.run/"role-a.log")
+        with patch.object(b,"RECONCILIATION_RETAINED_CAST",fixture_pin):
+            run,_,bindings,_,_=self.history()
+            self.assertEqual(bindings["historicalEvidenceKind"],"retained_admitted_pair_only")
+            self.assertEqual(bindings["retainedAdmitSha256"],new["retainedAdmitSha256"])
+            self.assertNotIn("historicalRegistrySnapshotSha256",bindings)
+            receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
+                case=m.OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+                bindings=bindings,reviewRegistryRepoSha="9"*40,reviewRegistrySnapshotSha256=H("e"),
+                recordedUtc="2027-01-01T05:50:00+00:00")
+            m.write_new(run/b.RECONCILIATION_NAME,receipt)
+            self.assertEqual(b._read_reconciliation_receipt(self.fixture,self.private),receipt)
+            for change in (dict(historicalRegistrySnapshotSha256=H("0")),dict(attemptSha256=H("0")),
+                           dict(historicalLeaseScopeSha256=H("0")),dict(retainedAdmitSha256=dict(a=H("0"),b=H("1")))):
+                approval.write_bytes(m.record_bytes(dict(new,**change)))
+                with self.subTest(change=change),self.assertRaises((m.Refused,rr.managed.Refused)):self.history()
+            approval.write_bytes(m.record_bytes(new))
+            (self.run/"role-b.log").write_bytes(b"MANAGED_READONLY_HOLD InvalidCastException\n")
+            with self.assertRaises(m.Refused):self.history()
+        # The old v1 approval must not become an alternative broad cast path.
+        approval.write_bytes(m.record_bytes(old))
+        with self.assertRaises(m.Refused):self.history()
+
     def test_current_authenticated_scope_refuses_foreign_target(self):
         current="9"*40
         snapshot=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,

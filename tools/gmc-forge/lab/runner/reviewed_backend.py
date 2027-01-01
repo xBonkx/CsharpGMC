@@ -261,6 +261,20 @@ RECONCILIATION_APPROVAL="reconciliation-approval.json"
 RECONCILIATION_PROOF=re.compile(r"reconcile-closed-(\d{8}-\d{9})\.json\Z")
 RECONCILIATION_KIND="host_reviewed_readonly_reconciliation"
 RECONCILIATION_LOG="MANAGED_READONLY_HOLD JsonReaderException"
+# One independently reviewed historical pre-mount refusal. Both retained ADMITs
+# were emitted by the pinned runner after its authenticated pair check. Their
+# pair digest is NOT a historical full-registry snapshot digest.
+RECONCILIATION_RETAINED_KIND="retained_admitted_pair_only"
+RECONCILIATION_RETAINED_CAST=dict(
+    attemptSha256="8b7cf0c4488eb63817be73bf084187131ed3b4ffb138d2109aff8f0c0713e143",
+    manifestSha256="0d98cf868bf01b53ec5bb919d6ef1ae09e56b101921c2e0bcc2182c8ac263934",
+    productSha="2a0d901f95f8f42d0753f01af32c004ececf36ca",
+    toolingSha="2a0d901f95f8f42d0753f01af32c004ececf36ca",
+    closedProofSha256="55bb0789663e13ea27233161c543920cfa088a53eed84873089aa6e1d5d5f47b",
+    historicalLeaseScopeSha256="a3efb01f266846bc97560d1edaa1706bc38cd375003fd4944bc8e266c9e28424",
+    retainedAdmitSha256=dict(a="fb736fc6f650f29099d64055198cda5a74bbc89ec9f3b5c2eea2c21f4d41deca",
+                             b="03f74a1cd211147970239ee9f4cf3aac5988f10104bb7aef56586c1cdb22119f"),
+    roleLogSha256="e4ab92409acd077efbb4494693472f2423d87390e6e37c38d6d8e232dff657b0")
 
 
 def _reconciliation_private(fixture,repo,client,pairing):
@@ -347,20 +361,31 @@ def _reconciliation_history(fixture,private):
     machine.need(not (run/"terminal-evidence-summary.json").exists() and
                  not (run/"terminal-evidence-summary.json").is_symlink(),"RECONCILIATION_TERMINAL_ALREADY_EXISTS")
     approval,approval_sha=_reconciliation_json(fixture/RECONCILIATION_APPROVAL,private)
-    p.fields(approval,"schemaVersion authorizationKind reviewId attemptSha256 manifestSha256 closedProofFile "
-        "closedProofSha256 historicalRegistrySnapshotSha256 historicalLeaseScopeSha256 historicalRegistryObservedUtc "
-        "productSha toolingSha claims","RECONCILIATION_APPROVAL_SCHEMA")
-    machine.need(p.same(approval["schemaVersion"],1) and approval["authorizationKind"]==RECONCILIATION_KIND
+    common="schemaVersion authorizationKind reviewId attemptSha256 manifestSha256 closedProofFile closedProofSha256 historicalLeaseScopeSha256 productSha toolingSha claims"
+    retained=p.same(approval.get("schemaVersion"),2)
+    if retained:
+        p.fields(approval,common+" historicalEvidenceKind retainedAdmitSha256 reviewedUtc","RECONCILIATION_APPROVAL_SCHEMA")
+        machine.need(approval["historicalEvidenceKind"]==RECONCILIATION_RETAINED_KIND and
+            all(p.same(approval[k],v) for k,v in RECONCILIATION_RETAINED_CAST.items() if k!="roleLogSha256"),
+            "RECONCILIATION_UNREVIEWED_RETAINED_PAIR")
+        historical=dict(historicalEvidenceKind=RECONCILIATION_RETAINED_KIND,
+                        retainedAdmitSha256=approval["retainedAdmitSha256"],reviewedUtc=approval["reviewedUtc"])
+        observed_at=_reconciliation_utc(approval["reviewedUtc"])
+    else:
+        p.fields(approval,common+" historicalRegistrySnapshotSha256 historicalRegistryObservedUtc","RECONCILIATION_APPROVAL_SCHEMA")
+        p.pin(approval["historicalRegistrySnapshotSha256"],64,"RECONCILIATION_APPROVAL_HASH")
+        historical=dict(historicalRegistrySnapshotSha256=approval["historicalRegistrySnapshotSha256"])
+        observed_at=_reconciliation_utc(approval["historicalRegistryObservedUtc"])
+    machine.need((retained or p.same(approval["schemaVersion"],1)) and approval["authorizationKind"]==RECONCILIATION_KIND
         and isinstance(approval["reviewId"],str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,120}",approval["reviewId"])
         and approval["attemptSha256"]==attempt_sha and approval["manifestSha256"]==manifest_sha
         and approval["productSha"]==meta["productSha"] and approval["toolingSha"]==meta["toolingSha"]
         and approval["claims"]==claims,"RECONCILIATION_APPROVAL_MISMATCH")
-    for key in ("closedProofSha256","historicalRegistrySnapshotSha256","historicalLeaseScopeSha256"):
+    for key in ("closedProofSha256","historicalLeaseScopeSha256"):
         p.pin(approval[key],64,"RECONCILIATION_APPROVAL_HASH")
     match=RECONCILIATION_PROOF.fullmatch(approval["closedProofFile"])
     machine.need(match,"RECONCILIATION_CLOSED_PROOF_PATH")
     stamp=datetime.strptime(match.group(1),"%Y%m%d-%H%M%S%f").replace(tzinfo=timezone.utc)
-    observed_at=_reconciliation_utc(approval["historicalRegistryObservedUtc"])
     before,before_sha=_reconciliation_json(fixture/"native-checkpoint.json",private)
     machine.need(before_sha==record["liveCheckpointSha256"],"RECONCILIATION_BEFORE_CHANGED")
     _closed_window(meta,before,"checkpoint")
@@ -432,7 +457,15 @@ def _reconciliation_history(fixture,private):
             and admit["gateTokenSha256"]==hashlib.sha256(gate["gateToken"].encode("ascii")).hexdigest(),
             "RECONCILIATION_ROLE_BINDING_MISMATCH")
         log,log_sha=_reconciliation_file(run/f"role-{role}.log",private,1024)
-        machine.need(log.decode("utf-8-sig").strip()==RECONCILIATION_LOG,"RECONCILIATION_UNREVIEWED_ROLE_REFUSAL")
+        # Do not generalize InvalidCastException to any other attempt, later
+        # phase, or altered role log. v1 retains its original literal rule.
+        if retained:
+            machine.need(admit_sha==approval["retainedAdmitSha256"][role] and
+                log_sha==RECONCILIATION_RETAINED_CAST["roleLogSha256"] and
+                log.decode("utf-8-sig").strip()=="MANAGED_READONLY_HOLD InvalidCastException",
+                "RECONCILIATION_UNREVIEWED_ROLE_REFUSAL")
+        else:
+            machine.need(log.decode("utf-8-sig").strip()==RECONCILIATION_LOG,"RECONCILIATION_UNREVIEWED_ROLE_REFUSAL")
         processes.extend([(ready["childPid"],ready["childStartUtcTicks"]),(admit["hostPid"],admit["hostStartUtcTicks"])])
         roles[role]=dict(taskId=row["taskId"],claimId=row["runId"],ownerPayloadSha256=owner_sha,
             readySha256=ready_sha,admitSha256=admit_sha,gateSha256=gate_sha,roleLogSha256=log_sha,
@@ -445,8 +478,7 @@ def _reconciliation_history(fixture,private):
         ownerBaselineSha256=machine.canonical_digest(meta["roles"]["a"]["baseline"]),stateSha256=state_sha,
         projectionSha256=projection_sha,nativeCheckpointSha256=before_sha,closedProofFile=approval["closedProofFile"],
         independentNativeProofSha256=closed_sha,approvalSha256=approval_sha,reviewId=approval["reviewId"],
-        historicalRegistrySnapshotSha256=approval["historicalRegistrySnapshotSha256"],
-        historicalLeaseScopeSha256=approval["historicalLeaseScopeSha256"],roles=roles)
+        historicalLeaseScopeSha256=approval["historicalLeaseScopeSha256"],roles=roles,**historical)
     return run,meta,bindings,processes,observed_at
 
 
