@@ -242,6 +242,9 @@ class LocalMcp(unittest.TestCase):
 
     def test_acceptance_close_mcp_schema_bounded_explicit_receipt(self):
         from server import tool_spec
+        cohort=tool_spec("claims_evidence_acquire_batch")["inputSchema"]
+        self.assertEqual((cohort["properties"]["candidates"]["minItems"],cohort["properties"]["candidates"]["maxItems"]),(2,12))
+        self.assertIn("confirmed",cohort["required"])
         reserve=tool_spec("claims_close_reserve")["inputSchema"]
         self.assertEqual(reserve["properties"]["members"]["maxItems"],12)
         self.assertIn("confirmed",reserve["required"])

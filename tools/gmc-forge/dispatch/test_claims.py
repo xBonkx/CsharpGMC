@@ -459,6 +459,51 @@ class ClaimsTests(unittest.TestCase):
         released=self.request("alice","close-release",receipt=reserved);self.assertEqual((released["status"],released["releasedCount"]),("ACCEPTANCE_CLOSE_RELEASED",6))
         self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{b["claimId"],peer["claimId"]})
 
+    def test_acceptance_evidence_batch_shared_native_key_same_owner_only(self):
+        from host_watch import publication_locators,publication_block_digest
+        ids,candidate,member=self.close_fixture()
+        text={f"docs/{p.name}":p.read_text(encoding="utf-8").splitlines() for p in (self.repo/"docs").iterdir()};loc,_,_=publication_locators(text)
+        def proof(root,index,sha,candidates):
+            out=[]
+            for row in candidates:
+                item=loc[row["id"]];locator={k:item[k] for k in ("id","indexLine","anchor","anchorLine","lastLine")}
+                locator.update(indexFile="docs/S1_ACCEPTANCE.md",checklistCount=len(item["checks"]),criterionBlockSha256=publication_block_digest(item,text[item["file"]]))
+                out.append(c.group_member_proof(row,{"ok":True,"checkboxStates":["unchecked"],"sourceRecord":{"file":item["file"]},"acceptanceLocator":locator}))
+            return out
+        self.registry.group_verify=proof  # exact synthetic literal; fixture has no real Roslyn engine
+        key="qa-native-shared-owner-1"
+        own=[dict(candidate(i,"alice"),writeMechanisms=[key]) for i in ids[:3]]
+        disjoint=self.request("bob","acquire",candidate=candidate(ids[6],"bob"));self.assertEqual(disjoint["status"],"ACQUIRED")
+        foreign=self.request("bob","acquire",candidate=dict(candidate(ids[7],"bob"),writeMechanisms=[key]))
+        self.assertEqual(foreign["status"],"ACQUIRED")
+        rejected=self.request("alice","evidence-acquire-batch",candidates=own)
+        self.assertEqual(rejected["reason"],"SHARED_MECHANISM_OVERLAP",rejected)
+        self.assertEqual(len(self.request("bob","list")["claims"]),2)
+        self.assertEqual(self.release(foreign)["status"],"RELEASED")
+        acquired=self.request("alice","evidence-acquire-batch",candidates=own)
+        self.assertEqual(acquired["status"],"EVIDENCE_BATCH_ACQUIRED",acquired)
+        self.assertEqual(len(acquired["members"]),3); self.assertFalse(acquired["accepted"])
+        snap=self.request("bob","list");self.assertEqual(snap["status"],"CLAIMS_COMPLETE")
+        cohort=c.plan.EVIDENCE_BATCH_PREFIX+acquired["batchId"]
+        self.assertEqual(sum(cohort in row["readMechanisms"] for row in snap["claims"]),3)
+        # A separate ordinary acquisition cannot forge or reuse the marker,
+        # even by the same owner. Another cohort is also an outside conflict.
+        forged=dict(candidate(ids[4],"alice"),readMechanisms=[c.plan.EVIDENCE_ONLY,cohort],writeMechanisms=[key])
+        self.assertEqual(self.request("alice","acquire",candidate=forged)["reason"],"ACCEPTANCE_EVIDENCE_BATCH_RESERVATION_REQUIRED")
+        self.assertEqual(self.request("alice","acquire",candidate=dict(candidate(ids[4],"alice"),writeMechanisms=[key]))["reason"],"SHARED_MECHANISM_OVERLAP")
+        self.assertEqual(self.request("bob","acquire",candidate=dict(candidate(ids[7],"bob"),writeMechanisms=[key]))["reason"],"SHARED_MECHANISM_OVERLAP")
+        self.assertEqual(self.request("alice","evidence-acquire-batch",candidates=[dict(candidate(i,"alice"),writeMechanisms=[key]) for i in ids[3:5]])["reason"],"SHARED_MECHANISM_OVERLAP")
+        # Two ready IDs close together, third remains independently visible and
+        # still protects the shared native scope. Peer unrelated work proceeds.
+        reviewed=[dict(m,testedRepoSha=self.sha,evidenceSha256="d"*64) for m in acquired["members"][:2]]
+        reserved=self.request("alice","close-reserve",members=reviewed);self.assertEqual(reserved["status"],"ACCEPTANCE_CLOSE_RESERVED",reserved)
+        self.assertEqual(self.request("bob","list")["status"],"CLAIMS_COMPLETE")
+        released=self.request("alice","close-release",receipt=reserved);self.assertEqual((released["status"],released["releasedCount"]),("ACCEPTANCE_CLOSE_RELEASED",2))
+        self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{disjoint["claimId"],acquired["members"][2]["claimId"]})
+        self.assertEqual(self.request("bob","acquire",candidate=dict(candidate(ids[7],"bob"),writeMechanisms=[key]))["reason"],"SHARED_MECHANISM_OVERLAP")
+        tail=acquired["members"][2];self.assertEqual(self.request("alice","release",id=tail["id"],claimId=tail["claimId"])["status"],"RELEASED")
+        self.assertEqual(self.request("bob","acquire",candidate=dict(candidate(ids[7],"bob"),writeMechanisms=[key]))["status"],"ACQUIRED")
+
     def test_acceptance_close_publish_one_checkout_exact_bytes_and_no_global_fence(self):
         import hashlib
         ids,candidate,member=self.close_fixture(); shared=self.home/"review.json";shared.write_text("reviewed exact synthetic evidence",encoding="utf-8")

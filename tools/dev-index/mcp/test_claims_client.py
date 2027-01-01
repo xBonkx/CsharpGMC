@@ -153,6 +153,16 @@ class ClaimsMcp(unittest.TestCase):
         with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
             self.assertEqual(self.call("claims_status")["status"],"HOLD")
 
+    def test_evidence_batch_mcp_requires_explicit_owner_and_local_index(self):
+        candidates=[dict(self.candidate(),id=i,domain="acceptance",writePaths=[],readPaths=["src/A.cs"],readSymbols=["Demo:M:A.Run"],
+                         readMechanisms=[self.protocol.plan.EVIDENCE_ONLY],writeMechanisms=["qa-route"]) for i in ("541","542")]
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("no network without confirmation")):
+            self.assertEqual(self.call("claims_evidence_acquire_batch",confirmed=False,candidates=candidates)["reason"],"CLAIMS_EXPLICIT_CONFIRMATION_REQUIRED")
+        with patch.object(self.protocol,"verified_index_pin",return_value=False):
+            self.assertEqual(self.call("claims_evidence_acquire_batch",confirmed=True,candidates=candidates)["reason"],"CLAIMS_LOCAL_INDEX_PIN_MISMATCH")
+        with patch.object(self.protocol,"verified_index_pin",return_value=True):
+            self.assertEqual(self.call("claims_evidence_acquire_batch",confirmed=True,candidates=candidates)["reason"],"OWNER_SCOPE_NOT_AUTHORIZED")
+
     def test_acceptance_close_real_tls_requires_reviewed_exact_owner_claim(self):
         member={"id":"541","claimId":"a"*32,"criterionBlockSha256":"b"*64,"testedRepoSha":self.sha,"evidenceSha256":"c"*64}
         with patch.object(self.protocol,"remote",side_effect=AssertionError("no network without confirmation")):

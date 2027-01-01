@@ -398,7 +398,22 @@ not omit it or fall back locally. No v2 long group reservation is needed.
    put the shared `docs/S1_ACCEPTANCE.md` or its three detail files in the
    long claim: the canonical card is checked independently at the immutable
    Git pin. Actual source modifications still need their own ordinary W scope.
-2. Test independent IDs under their real conflict scopes. Keep each reviewed
+2. For 2–12 related criteria that genuinely use the **same** exclusive native
+   mechanism/owner/doc, prepare each exact W0 evidence draft separately and
+   call `claims_evidence_acquire_batch` (`confirmed=true`, `candidates=[...]`).
+   The host atomically validates every exact card/semantic scope, rejects any
+   outside conflict and mints a cohort marker. Only the same authenticated
+   owner within that particular cohort may share its declared native W/R keys;
+   run those conflicting cases sequentially, never in parallel. Another owner
+   or cohort with the same key remains HOLD. No fake disjoint keys or global
+   lock: use shared runtime R and the real specific owner/object/doc W unless
+   the actual scenario requires a truly shared exclusive mechanism. The
+   ordinary snapshot includes all member claim UUIDs; each remains independently
+   releasable/closable only after its own proof. An unready member stays open.
+   Do not add a marker manually or infer same-owner permission. Use the same
+   close-reserve/publish route below for the proven subset.
+
+   Test independent IDs under their real conflict scopes. Keep each reviewed
    literal criterion digest, tested Git SHA, owned claim UUID and SHA-256 of
    its retained private evidence. The same genuine run/artifact can cover
    several distinct criteria; each must be reviewed independently. No partial,

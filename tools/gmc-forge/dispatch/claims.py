@@ -736,6 +736,37 @@ def close_unpromotion(root,row,receipt):
     return dict(plan.scope(root,stored,claim=True),scopeConfirmed=True)
 
 
+def evidence_batch_candidates(root,owner,rows):
+    refuse_unless(isinstance(rows,list) and 2<=len(rows)<=plan.MAX_CLOSE_BATCH,"ACCEPTANCE_EVIDENCE_BATCH_BOUND")
+    candidates=[]
+    for row in rows:
+        refuse_unless(valid_candidate_fields(row),"INVALID_CLAIM_SCOPE_FIELDS")
+        value=plan.scope(root,row)
+        refuse_unless(row["id"]==value["id"] and value["owner"]==owner and value["domain"]=="acceptance"
+                      and value["authorization"]=="confirmed" and not value["dependencies"] and not value["writePaths"]
+                      and plan.EVIDENCE_ONLY in value["readMechanisms"] and len(value["readMechanisms"])<=10
+                      and len(value["writeMechanisms"])<=11,"ACCEPTANCE_EVIDENCE_BATCH_MEMBER_REQUIRED")
+        candidates.append(value)
+    refuse_unless(not any(plan.related_tasks(row["id"],prior["id"]) for i,row in enumerate(candidates) for prior in candidates[:i]),
+                  "ACCEPTANCE_EVIDENCE_BATCH_RELATED_OR_DUPLICATE_ID")
+    return sorted(candidates,key=lambda row:row["id"])
+
+
+def verify_evidence_batch_receipt(result,request,owner):
+    refuse_unless(isinstance(result,dict) and set(result)=={"status","repoSha","repository","owner","batchId","members","accepted","executionAllowed"}
+                  and result["status"]=="EVIDENCE_BATCH_ACQUIRED" and result["repoSha"]==request["repoSha"]
+                  and result["repository"]==REPO_ID and result["owner"]==owner and result["accepted"] is False and result["executionAllowed"] is False
+                  and isinstance(result["batchId"],str) and CLAIM_ID.fullmatch(result["batchId"])
+                  and isinstance(result["members"],list) and len(result["members"])==len(request["candidates"]),"ACCEPTANCE_EVIDENCE_BATCH_RECEIPT_UNVERIFIED")
+    expected=sorted(row["id"] for row in request["candidates"])
+    refuse_unless(all(isinstance(row,dict) and set(row)=={"id","claimId","criterionBlockSha256"}
+                      and isinstance(row["claimId"],str) and CLAIM_ID.fullmatch(row["claimId"])
+                      and isinstance(row["criterionBlockSha256"],str) and SNAPSHOT_DIGEST.fullmatch(row["criterionBlockSha256"])
+                      for row in result["members"]) and [row["id"] for row in result["members"]]==expected
+                      and len({row["claimId"] for row in result["members"]})==len(expected),"ACCEPTANCE_EVIDENCE_BATCH_RECEIPT_UNVERIFIED")
+    return result
+
+
 def group_candidates(root,rows):
     refuse_unless(isinstance(rows,list) and 2<=len(rows)<=plan.MAX_BATCH,"ACCEPTANCE_GROUP_SIZE_BOUND")
     candidates=[]
@@ -1328,6 +1359,44 @@ class Claims:
             return result
         finally:db.close()
 
+    def _acquire_evidence_batch(self,owner,domains,raw):
+        """Atomic ordinary cohort, not a group discriminator or global fence."""
+        refuse_unless("acceptance" in domains,"OWNER_SCOPE_NOT_AUTHORIZED")
+        candidates=evidence_batch_candidates(self.root,owner,raw["candidates"])
+        deadline=time.monotonic()+SNAPSHOT_DEADLINE_SECONDS
+        # All exact literal+semantic proofs in one verified graph batch,
+        # outside the registry write lock. Existing groups are not created.
+        proof=self._group_proofs(candidates,deadline)
+        marker=uuid.uuid4().hex; key=plan.EVIDENCE_BATCH_PREFIX+marker
+        stored=[];members=[]
+        for candidate,member in zip(candidates,proof):
+            value=dict(candidate,scopeConfirmed=True,readMechanisms=candidate["readMechanisms"]+[key])
+            scope=dict(plan.scope(self.root,value,claim=True),scopeConfirmed=True)
+            payload=exact_json(scope);cid=uuid.uuid4().hex
+            refuse_unless(len(payload.encode("ascii"))<=REQUEST_LIMIT,"NORMALIZED_SCOPE_TOO_LARGE")
+            stored.append((cid,payload,scope));members.append({"id":candidate["id"],"claimId":cid,"criterionBlockSha256":member["locator"]["criterionBlockSha256"]})
+        db=self.connect()
+        try:
+            db.execute("BEGIN IMMEDIATE");identity(self.root,self.sha);active=self._active(db)
+            refuse_unless(time.monotonic()<deadline and evidence_batch_candidates(self.root,owner,raw["candidates"])==candidates,"ACCEPTANCE_EVIDENCE_BATCH_SCOPE_CHANGED")
+            refuse_unless(len(active)+len(stored)<=plan.MAX_CLAIMS,"CLAIM_CAPACITY_REACHED")
+            # The entire union must be disjoint from all existing ordinary
+            # claims, even another batch of the same owner. No partial grant.
+            for i,(cid,payload,scope) in enumerate(stored):
+                for other in active:
+                    reason=plan.conflict(scope,other)
+                    if reason:return hold(reason,conflictsWithId=other["id"])
+                refuse_unless(not any(plan.conflict(scope,prior[2]) for prior in stored[:i]),"ACCEPTANCE_EVIDENCE_BATCH_INTERNAL_CONFLICT")
+            before=self._registry_rows(db)
+            refuse_unless(not any(plan.evidence_cohort(row)==key for row in active),"ACCEPTANCE_EVIDENCE_BATCH_ID_COLLISION")
+            for cid,payload,_ in stored:db.execute("INSERT INTO claims VALUES (?,?)",(cid,payload))
+            refuse_unless(self._registry_rows(db)==sorted(before+[(cid,payload) for cid,payload,_ in stored]),"ACCEPTANCE_EVIDENCE_BATCH_UNRELATED_SCOPE_CHANGED")
+            self._active(db)  # all ordinary claims complete, same native keys only in this cohort
+            result={"status":"EVIDENCE_BATCH_ACQUIRED","repoSha":self.sha,"repository":REPO_ID,"owner":owner,"batchId":marker,
+                    "members":members,"accepted":False,"executionAllowed":False}
+            verify_evidence_batch_receipt(result,raw,owner);db.commit();return result
+        finally:db.close()
+
     def _acceptance_close(self,owner,domains,raw):
         """Short ordinary lock, never a v2 group fence or client PASS."""
         refuse_unless("acceptance" in domains,"OWNER_SCOPE_NOT_AUTHORIZED")
@@ -1393,11 +1462,12 @@ class Claims:
             common={"schemaVersion","repository","repoSha","action"}
             fields={"acquire":{"candidate"},"list":set(),"dashboard":set(),"release":{"claimId","id"},
                     "snapshot":set(),"snapshot-page":{"snapshotDigest","pageIndex"},
-                    "close-reserve":{"members"},"close-unreserve":{"receipt"},"close-release":{"receipt"}}
+                    "close-reserve":{"members"},"close-unreserve":{"receipt"},"close-release":{"receipt"},"evidence-acquire-batch":{"candidates"}}
             refuse_unless(isinstance(action,str) and action in fields and set(raw)==common|fields[action],"INVALID_CLAIMS_REQUEST")
             identity(self.root,self.sha)
             if action in ("close-reserve","close-unreserve","close-release"):
                 return self._acceptance_close(owner,domains,raw)
+            if action=="evidence-acquire-batch":return self._acquire_evidence_batch(owner,domains,raw)
             candidate=None
             payload=None
             snapshot=None
@@ -1660,7 +1730,7 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                 if result.get("status")!="HOLD": refuse_unless(response.status==200,"INVALID_GROUP_RESPONSE")
                 return verify_group_response(result,request,owner)
             refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE","CLAIMS_SNAPSHOT","CLAIMS_SNAPSHOT_PAGE",
-                    "ACCEPTANCE_CLOSE_RESERVED","ACCEPTANCE_CLOSE_UNRESERVED","ACCEPTANCE_CLOSE_RELEASED"),"INVALID_CLAIMS_RESPONSE")
+                    "ACCEPTANCE_CLOSE_RESERVED","ACCEPTANCE_CLOSE_UNRESERVED","ACCEPTANCE_CLOSE_RELEASED","EVIDENCE_BATCH_ACQUIRED"),"INVALID_CLAIMS_RESPONSE")
             if result["status"]!="HOLD":
                 refuse_unless(result.get("repoSha")==request.get("repoSha"),"SERVER_BASE_SHA_MISMATCH")
                 action=request.get("action")
@@ -1673,6 +1743,8 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                     verify_snapshot_header(header,request["repoSha"],owner)
                     refuse_unless(header["snapshotDigest"]==request["snapshotDigest"],"CLAIMS_SNAPSHOT_CHANGED_OR_PAGE_MISMATCH")
                     verify_snapshot_page(result,header,request["pageIndex"])
+                elif action=="evidence-acquire-batch":
+                    verify_evidence_batch_receipt(result,request,owner)
                 elif action=="close-reserve":
                     verify_close_receipt(result,owner)
                     refuse_unless(result["members"]==close_members(request["members"]),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
@@ -1700,7 +1772,7 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                     else "SERVICE_UNAVAILABLE_OR_OUTCOME_UNKNOWN_RECONCILE_LIST")
 
 
-CLOSE_CLIENT_ACTIONS=("close-reserve","close-unreserve","close-release","close-publish")
+CLOSE_CLIENT_ACTIONS=("close-reserve","close-unreserve","close-release","close-publish","evidence-acquire-batch")
 
 
 def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
@@ -1961,7 +2033,7 @@ def main(argv=None):
             if args.action not in ("list","dashboard"):
                 raw=read_json(sys.stdin.buffer.read(REQUEST_LIMIT+1))
                 fields={"acquire":{"candidate"},"release":{"id","claimId"},"close-reserve":{"members"},
-                        "close-unreserve":{"receipt"},"close-release":{"receipt"},"close-publish":{"receipt","evidenceFiles","confirmed"}}
+                        "close-unreserve":{"receipt"},"close-release":{"receipt"},"close-publish":{"receipt","evidenceFiles","confirmed"},"evidence-acquire-batch":{"candidates"}}
                 refuse_unless(set(raw)==fields.get(args.action),"INVALID_CLIENT_REQUEST")
                 if args.action!="close-publish":request.update(raw)
             owner=owner_key(auth["owner"]); secret=token(auth["token"])

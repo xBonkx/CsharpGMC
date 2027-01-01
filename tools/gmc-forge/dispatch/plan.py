@@ -28,6 +28,7 @@ ACCEPTANCE_DOCS=ACCEPTANCE_DETAILS|{"docs/S1_ACCEPTANCE.md"}
 EVIDENCE_ONLY="acceptance-evidence-only"
 CLOSE_PUBLICATION="acceptance-close-publication"
 CLOSE_BATCH_PREFIX="acceptance-close-batch-"
+EVIDENCE_BATCH_PREFIX="acceptance-evidence-batch-"
 MAX_CLOSE_BATCH=12
 PRIORITIES={"P0","P1","P2","P3"}
 MAX_INPUT=65536
@@ -173,7 +174,8 @@ def scope(root,row,claim=False,*,draft_shape=False):
     evidence_only=EVIDENCE_ONLY in result["readMechanisms"]
     finalization=CLOSE_PUBLICATION in result["writeMechanisms"]
     batch_keys=[key for key in result["readMechanisms"] if key.startswith(CLOSE_BATCH_PREFIX)]
-    if evidence_only or finalization or batch_keys or EVIDENCE_ONLY in result["writeMechanisms"] or CLOSE_PUBLICATION in result["readMechanisms"]:
+    cohort_keys=[key for key in result["readMechanisms"] if key.startswith(EVIDENCE_BATCH_PREFIX)]
+    if evidence_only or finalization or batch_keys or cohort_keys or EVIDENCE_ONLY in result["writeMechanisms"] or CLOSE_PUBLICATION in result["readMechanisms"] or any(key.startswith(EVIDENCE_BATCH_PREFIX) for key in result["writeMechanisms"]):
         # Opt-in numbered evidence lease: no tracked source writes. The canonical
         # card is independently verified at the immutable Git pin, not a long
         # shared TODO-file read lock. Genuine native W/R keys remain conflicts.
@@ -182,8 +184,12 @@ def scope(root,row,claim=False,*,draft_shape=False):
                 or (not result["readSymbols"] and not draft_shape)
                 or set(p.casefold() for p in result["readPaths"]) & {p.casefold() for p in ACCEPTANCE_DOCS}
                 or EVIDENCE_ONLY in result["writeMechanisms"] or CLOSE_PUBLICATION in result["readMechanisms"]
-                or any(k.startswith(CLOSE_BATCH_PREFIX) for k in result["writeMechanisms"])):
+                or any(k.startswith((CLOSE_BATCH_PREFIX,EVIDENCE_BATCH_PREFIX)) for k in result["writeMechanisms"])):
             fail("ACCEPTANCE_EVIDENCE_SCOPE_REQUIRED")
+        # Only the atomic authenticated batch acquisition mints this marker.
+        # Candidates, drafts, or an ordinary independent acquire cannot forge it.
+        if cohort_keys and (not claim or len(cohort_keys)!=1 or not re.fullmatch(EVIDENCE_BATCH_PREFIX+r"[a-f0-9]{32}",cohort_keys[0])):
+            fail("ACCEPTANCE_EVIDENCE_BATCH_RESERVATION_REQUIRED")
         if finalization:
             # Only the authenticated atomic promotion may create this stored
             # short document lease. Direct candidates cannot acquire it.
@@ -192,7 +198,7 @@ def scope(root,row,claim=False,*,draft_shape=False):
                 fail("ACCEPTANCE_CLOSE_RESERVATION_REQUIRED")
         elif result["writePaths"] or batch_keys:
             fail("ACCEPTANCE_EVIDENCE_SCOPE_REQUIRED")
-        if not ((set(result["readMechanisms"])-{EVIDENCE_ONLY,*batch_keys}) | (set(result["writeMechanisms"])-{CLOSE_PUBLICATION})):
+        if not ((set(result["readMechanisms"])-{EVIDENCE_ONLY,*batch_keys,*cohort_keys}) | (set(result["writeMechanisms"])-{CLOSE_PUBLICATION})):
             fail("ACCEPTANCE_EVIDENCE_ROUTE_REQUIRED")
         if any(not (root/path).is_file() for path in result["readPaths"]):
             fail("DECLARED_READ_FILE_NOT_FOUND")
@@ -265,6 +271,12 @@ def related_tasks(a,b):
     return a==b or a.startswith(b+".") or b.startswith(a+".")
 
 
+def evidence_cohort(row):
+    if row.get("domain")!="acceptance" or EVIDENCE_ONLY not in row.get("readMechanisms",[]):return None
+    keys=[key for key in row["readMechanisms"] if re.fullmatch(EVIDENCE_BATCH_PREFIX+r"[a-f0-9]{32}",key)]
+    return keys[0] if len(keys)==1 else None
+
+
 def _conflict(a,b,*,explain=False):
     """One canonical conflict decision; optional bounded first-reason witness."""
     if related_tasks(a["id"],b["id"]):
@@ -279,12 +291,19 @@ def _conflict(a,b,*,explain=False):
         ar={v.casefold() for v in a[read]}
         bw={v.casefold() for v in b[write]}
         br={v.casefold() for v in b[read]}
-        if aw & (bw|br) or bw & ar:
+        overlap=(aw & (bw|br)) | (bw & ar)
+        # Explicit ordinary evidence cohort members belong to one owner and
+        # are run sequentially under its reviewed union. Other owners, other
+        # batches, task/file/symbol conflicts, and publication locks never get
+        # this exception. No implicit same-owner conflict bypass.
+        cohort=evidence_cohort(a)
+        if kind=="mechanism" and cohort is not None and cohort==evidence_cohort(b) and a["owner"]==b["owner"]:
+            overlap&={CLOSE_PUBLICATION}
+        if overlap:
             evidence=None
             if explain:
                 # Preserve the reason precedence and use only scopes already
                 # normalized by the planner. One witness, never a partial grant.
-                overlap=(aw & (bw|br)) | (bw & ar)
                 key=min(overlap)
                 af=write if key in aw else read
                 bf=write if key in bw else read

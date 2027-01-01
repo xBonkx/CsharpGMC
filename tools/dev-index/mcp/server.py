@@ -19,6 +19,7 @@ DESCRIPTIONS = {
     "claims_status": "Read exact authenticated central LAN claims at the pinned repo SHA. HOLD means do not start; no fallback. Reconcile here before retrying an unknown operation.",
     "claims_plan": "Read-only bounded advisory plan from an internally verified complete paged central claims snapshot and exact local graph. No partial claims, no acquire or dispatch; only a separate live ACQUIRED receipt authorizes work.",
     "claims_acquire": "Explicitly reserve one authorized canonical task and precise scope on the central LAN service. Only ACQUIRED is a receipt. No automatic authorization, local fallback, work launch or completion. Reconcile claims_status after cancellation or uncertain outcome.",
+    "claims_evidence_acquire_batch": "Explicitly atomically acquire 2–12 numbered W0 evidence scopes for one owner, with exact independent semantic/literal proof and a server-minted cohort. Genuine overlapping native keys may be used sequentially only within this cohort; all outside conflicts remain. No global fence, launch or PASS.",
     "claims_close_reserve": "Atomically promote own 1–12 independently reviewed numbered acceptance evidence leases to one short canonical document publication lock. No PASS or task state mutation. Only ACCEPTANCE_CLOSE_RESERVED permits exact doc-only commit; no blind retry.",
     "claims_close_unreserve": "Return an exact own short publication lock to its evidence lease after a known canceled publication. Other claims remain.",
     "claims_close_release": "Release the exact own reviewed batch after verified publication or deliberate abandonment; releases reservations only, never acceptance PASS.",
@@ -91,10 +92,10 @@ def tool_spec(name):
     elif name in claims_client.TOOLS:
         props, req = {"repo_sha":{"type":"string","minLength":40,"maxLength":64,
                       "description":"Exact pinned local HEAD SHA; must match enrolled client and LAN registry."}}, ["repo_sha"]
-        if name in ("claims_acquire", "claims_release", "claims_close_reserve", "claims_close_unreserve", "claims_close_release"):
+        if name in ("claims_acquire", "claims_release", "claims_close_reserve", "claims_close_unreserve", "claims_close_release", "claims_evidence_acquire_batch"):
             props["confirmed"] = {"type":"boolean","description":"True only with explicit coordinator authorization for this exact action/scope."}
             req.append("confirmed")
-        if name in ("claims_acquire", "claims_plan"):
+        if name in ("claims_acquire", "claims_plan", "claims_evidence_acquire_batch"):
             candidate = {"id":{"type":"string","minLength":1,"maxLength":96},
                          "domain":{"type":"string","enum":["functional","legacy","optimization","forge","acceptance"],"maxLength":12},
                          "owner":{"type":"string","minLength":1,"maxLength":96},
@@ -115,6 +116,8 @@ def tool_spec(name):
                 props["optimization_coordination_confirmed"]={"type":"boolean","default":False,
                     "description":"True only after coordinator actually verifies all relevant external optimization scopes are registered, cleared, or disjoint for these candidates. Not inferred from central list or user authorization to work. Default HOLDs optimization; this is advisory coordination, never acquire."}
                 req.append("candidates")
+            elif name=="claims_evidence_acquire_batch":
+                props["candidates"]={"type":"array","minItems":2,"maxItems":12,"items":candidate_schema};req.append("candidates")
             else:
                 props["candidate"]=candidate_schema
                 req.append("candidate")
