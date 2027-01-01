@@ -106,7 +106,12 @@ function Assert-ManagedConnection($Builder,[string]$MachineName) {
     }
 }
 function Read-ManagedProfile($Element) {
-    $properties = Require-ManagedProperties $Element @('ConnectionString','Deployment','Epoch') @('ContractVersion')
+    $properties = Require-ManagedProperties $Element @('ConnectionString','Deployment','Epoch') @('ContractVersion','WindowsIdentity')
+    # The older stock Home launcher records its historical WindowsIdentity as
+    # descriptive metadata. It grants no authority and is not the active caller.
+    # The independently approved profile SHA, password-free integrated transport
+    # and actual native principal/session pre/postflight are still mandatory.
+    if ($properties.Contains('WindowsIdentity')) { $null=Get-ManagedText $Element 'WindowsIdentity' }
     $deployment = Get-ManagedText $Element 'Deployment'
     $epoch = Get-ManagedText $Element 'Epoch'
     $version = 1
@@ -203,6 +208,75 @@ function Assert-ManagedArtifactFiles([string]$Directory,$Manifest,$Handles) {
         $stream = [IO.File]::Open($file.FullName,'Open','Read','Read')
         $Handles.Add($stream)
         if ((Read-ManagedHash $stream) -cne $Manifest.Files[$relative]) { Refuse-ManagedWarm 'ARTIFACT_HASH_MISMATCH' }
+    }
+}
+function Get-ManagedResolvedRelative([string]$Directory,$Manifest,[string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathFullyQualified($Path)) {
+        Refuse-ManagedWarm 'RUNTIME_ASSET_MISSING'
+    }
+    $relative=[IO.Path]::GetRelativePath($Directory,[IO.Path]::GetFullPath($Path)).Replace('\','/')
+    if ([IO.Path]::IsPathRooted($relative) -or $relative -eq '..' -or
+        $relative.StartsWith('../',[StringComparison]::Ordinal) -or -not $Manifest.Files.ContainsKey($relative)) {
+        Refuse-ManagedWarm 'RUNTIME_ASSET_OUTSIDE_VERIFIED_CLOSURE'
+    }
+    return $relative
+}
+function Assert-ManagedDriverAssets([string]$Directory,$Manifest,[string]$Client,[string]$Core,[string]$Sni,[string]$Architecture) {
+    $arch=$Architecture.ToLowerInvariant()
+    if ($arch -cnotin @('x64','x86','arm64')) { Refuse-ManagedWarm 'RUNTIME_ARCHITECTURE_UNSUPPORTED' }
+    $clientRel=Get-ManagedResolvedRelative $Directory $Manifest $Client
+    $coreRel=Get-ManagedResolvedRelative $Directory $Manifest $Core
+    $sniRel=Get-ManagedResolvedRelative $Directory $Manifest $Sni
+    # The generic root SqlClient facade is NOT the Windows implementation.
+    if ($clientRel -cnotmatch ('^runtimes/win(?:-'+$arch+')?/lib/net[0-9]+\.[0-9]+/Microsoft\.Data\.SqlClient\.dll$') -or
+        $coreRel -cne 'GmcSmeta.Core.dll' -or
+        $sniRel -cne "runtimes/win-$arch/native/Microsoft.Data.SqlClient.SNI.dll") {
+        Refuse-ManagedWarm 'RUNTIME_WINDOWS_ASSET_REFUSED'
+    }
+}
+function Open-ManagedDriverContext([string]$Directory,$Manifest) {
+    if (-not [Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([Runtime.InteropServices.OSPlatform]::Windows)) {
+        Refuse-ManagedWarm 'RUNTIME_WINDOWS_REQUIRED'
+    }
+    # The ordinary application's already hash-pinned deps.json selects the
+    # actual Windows runtime implementation and current process RID.
+    $resolver=[Runtime.Loader.AssemblyDependencyResolver]::new((Join-Path $Directory 'GMC-Smeta-Next.dll'))
+    $clientPath=$resolver.ResolveAssemblyToPath([Reflection.AssemblyName]::new('Microsoft.Data.SqlClient'))
+    $corePath=$resolver.ResolveAssemblyToPath([Reflection.AssemblyName]::new('GmcSmeta.Core'))
+    $sniPath=$resolver.ResolveUnmanagedDllToPath('Microsoft.Data.SqlClient.SNI.dll')
+    $sniAlias=$resolver.ResolveUnmanagedDllToPath('Microsoft.Data.SqlClient.SNI')
+    if ([string]::IsNullOrWhiteSpace($sniPath) -or $sniAlias -ine $sniPath) {
+        Refuse-ManagedWarm 'RUNTIME_NATIVE_ASSET_AMBIGUOUS'
+    }
+    Assert-ManagedDriverAssets $Directory $Manifest $clientPath $corePath $sniPath ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString())
+    $native=[IntPtr]::Zero
+    try {
+        $current=[Diagnostics.Process]::GetCurrentProcess()
+        try {
+            $loaded=@($current.Modules|Where-Object {$_.ModuleName -ieq 'Microsoft.Data.SqlClient.SNI.dll'})
+            if ($loaded.Count -gt 1 -or ($loaded.Count -eq 1 -and $loaded[0].FileName -ine $sniPath)) {
+                Refuse-ManagedWarm 'RUNTIME_FOREIGN_NATIVE_MODULE'
+            }
+        } finally { $current.Dispose() }
+        # Bind the verified native implementation only within this process.
+        # No global PATH, downloads, installs or searches outside the closure.
+        $native=[Runtime.InteropServices.NativeLibrary]::Load($sniPath)
+        $current=[Diagnostics.Process]::GetCurrentProcess()
+        try {
+            $loaded=@($current.Modules|Where-Object {$_.ModuleName -ieq 'Microsoft.Data.SqlClient.SNI.dll'})
+            if ($native -eq [IntPtr]::Zero -or $loaded.Count -ne 1 -or $loaded[0].FileName -ine $sniPath) {
+                Refuse-ManagedWarm 'RUNTIME_NATIVE_MODULE_MISMATCH'
+            }
+        } finally { $current.Dispose() }
+        $client=[Reflection.Assembly]::LoadFrom($clientPath)
+        $core=[Reflection.Assembly]::LoadFrom($corePath)
+        if ($client.Location -ine $clientPath -or $core.Location -ine $corePath) {
+            Refuse-ManagedWarm 'LOADED_NATIVE_ASSEMBLY_MISMATCH'
+        }
+        return [pscustomobject]@{Client=$client;Core=$core;NativeHandle=$native}
+    } catch {
+        if ($native -ne [IntPtr]::Zero) { [Runtime.InteropServices.NativeLibrary]::Free($native) }
+        throw
     }
 }
 function Read-ManagedCoreLiteral($Core,[string]$Type,[string]$Name) {
@@ -431,7 +505,7 @@ function Invoke-ManagedWarm {
         $trace.StartsWith($repo.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or
         $trace -ieq $repo) { Refuse-ManagedWarm 'PROFILE_OR_EMPTY_TRACE_PATH_REFUSED' }
     $handles=[Collections.Generic.List[IO.FileStream]]::new()
-    $app=$null; $qualified=$false; $pairMutex=$null; $pairLocked=$false
+    $app=$null; $qualified=$false; $pairMutex=$null; $pairLocked=$false; $driver=$null
     try {
         $ms=[IO.File]::Open($manifestFile,'Open','Read','Read'); $handles.Add($ms)
         if ((Read-ManagedHash $ms) -cne $ManifestSha256) { Refuse-ManagedWarm 'MANIFEST_SHA_MISMATCH' }
@@ -444,10 +518,8 @@ function Invoke-ManagedWarm {
         $ps=[IO.File]::Open($profileFile,'Open','Read','Read'); $handles.Add($ps)
         if ((Read-ManagedHash $ps) -cne $manifest.ProfileSha256) { Refuse-ManagedWarm 'PROFILE_SHA_MISMATCH' }
         $profile=Read-ManagedProfile (Read-ManagedJson $ps 65536)
-        $client=[Reflection.Assembly]::LoadFrom((Join-Path $directory 'Microsoft.Data.SqlClient.dll'))
-        $core=[Reflection.Assembly]::LoadFrom((Join-Path $directory 'GmcSmeta.Core.dll'))
-        if ($client.Location -ine (Join-Path $directory 'Microsoft.Data.SqlClient.dll') -or
-            $core.Location -ine (Join-Path $directory 'GmcSmeta.Core.dll')) { Refuse-ManagedWarm 'LOADED_NATIVE_ASSEMBLY_MISMATCH' }
+        $driver=Open-ManagedDriverContext $directory $manifest
+        $core=$driver.Core
         Assert-ManagedConnection ([Microsoft.Data.SqlClient.SqlConnectionStringBuilder]::new($profile.ConnectionString)) ([Environment]::MachineName)
         $exe=Join-Path $directory 'GMC-Smeta-Next.exe'
         $peerPid=0
@@ -525,6 +597,7 @@ function Invoke-ManagedWarm {
         }
         $result
     } finally {
+        if ($driver) { [Runtime.InteropServices.NativeLibrary]::Free($driver.NativeHandle) }
         foreach ($handle in $handles) { $handle.Dispose() }
         if ($pairMutex) {
             if ($pairLocked) { $pairMutex.ReleaseMutex() }
