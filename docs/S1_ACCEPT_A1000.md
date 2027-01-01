@@ -1300,10 +1300,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общие проверки A1346–A1352: Windows-target Release App.Checks 147 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 616/628 адресных проверок, 0 skipped; 12 прежних source assertions (EstimateMutationGateCompletion ×6, KS extra ×2, Destructive ×2, VisibleTotalsTransport ×1, ScopedEstimateTabDraft ×1); новый устаревший settings source assertion обновлён; повторный прогон без новых сбоев. Интеграция disjoint Cells trace/cancel и missing System.Data.Common using. Live GUI/SQL/админ подготовка NOT RUN.
 
-<a id="s01-accept-a1353"></a>
-
-- [ ] **№A1353 · №14 · Договорная сумма после зависимой правки Материалов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 14.3.1 admitted ordinary root scope; same PreviewContractInputs/EstimateEditPreview and canonical ClientBasis, source exact system/qty/price/rule/owner. Both qty→sale and sale→qty, own inverse and cross-tab common AcceptedMoneyImage, 4 SMR modes, VAT/rounding/discount and full canonical Totals parity. Group/components/stage cases remain separate 14.4/5/7/8.
-
 <a id="s01-accept-a1354"></a>
 
 - [ ] **№A1354 · №14 · Договорная сумма после зависимой правки Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 14.3.2 admitted ordinary root scope; common PreviewContractInputs previously did not validate literal touched Summary rows; now SelectSummaryPreviewRows checks unique exact ID/system/qty/price and existing formula/graph gates. Equal aggregate alone insufficient. Same canonical arithmetic/own inverse and cross-tab tests as A1353; group/stage cases separate.
