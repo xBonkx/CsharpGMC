@@ -158,6 +158,161 @@ public sealed class SqlEstimateIdentityTests
         Assert.Null(SqlEstimateIdentityOriginal.ReadDisplayRow(linked,new()));
     }
 
+    // A1147: actual full displayed position decoder versus the former
+    // independent native identity decoder. No SqlConnection is opened and
+    // no SqlTransaction or successful Snapshot admission is fabricated.
+    private static readonly string[] FullIdentityDisplayNames =
+        ["id","system_id","parent_id","num","name","unit","qty","price","purchase_price","out_of_kp",
+            "note","order","work_price","area_manual","basis","extra_json","formulas","cost_color","stage_src","identity_catalog_item_id"];
+    private static readonly int[] FullIdentityOrdinals = [0,1,2,18,9,4,5,19,6,13,15,16];
+    private static readonly string[] IndependentIdentityNames =
+        ["id","system_id","parent_id","stage_src","out_of_kp","name","unit","catalog_item_id","qty","area_manual","extra_json","formulas","source_owner"];
+
+    private static object?[] FullIdentityDisplayRow(int id)
+    {
+        double? qty=(id%6) switch
+        {
+            0=>null,1=>0d,2=>BitConverter.Int64BitsToDouble(long.MinValue),
+            3=>2.67499951d,4=>2.67500049d,_=>Math.BitIncrement(7.125d)
+        };
+        double? area=(id%5) switch
+        {
+            0=>null,1=>0d,2=>BitConverter.Int64BitsToDouble(long.MinValue),
+            3=>Math.BitIncrement(.125d),_=>1.005d
+        };
+        return [(long)id,11L+(id-1)/2%3,id%2==0?(long?)id-1:null,id.ToString(),
+            (id%4) switch{0=>null,1=>"",2=>"  Труба "+id+"  ",_=>"Фланец "+id},
+            (id%3) switch{0=>null,1=>"",_=>" м "},
+            qty,123.456d,1.005d,(id%3) switch{0=>(bool?)null,1=>false,_=>true},
+            "unchanged note",id%7==0?null:(int?)(id%17),.125d,area,"",
+            (id%4) switch{0=>null,1=>"",2=>"{\"m2\":false}",_=>"{\"m2_sys\": 11}"},
+            (id%4) switch{0=>null,1=>"",2=>"{}",_=>"{\"qty\":\"=2*3\"} "},
+            "",null,(id%3) switch{0=>(long?)null,1=>0L,_=>97L+id}];
+    }
+
+    private static object?[] IndependentIdentityRow(object?[] displayed,long? sourceOwner=null) =>
+        FullIdentityOrdinals.Select(i=>displayed[i]).Append(sourceOwner).ToArray();
+
+    [Theory]
+    [InlineData(2500)]
+    [InlineData(10000)]
+    public void FullDisplayIdentityLargeBatchMatchesIndependentNativeReaderWithoutAnotherWideResult(int count)
+    {
+        var native=Owner() with {Form="kp"};
+        var cursor=new SqlWriteFeedCursor(native.ProtocolEpoch,7,1,1);
+        var document=new EstimateDocument(12,"КП","КП","","","kp",0m,false,false,"",3,count,[],[],
+            new ContractTotals(12,"kp","kp",0m,0m,0m,0m,0m,0m,count));
+        var metadata=new DocRow(12,14,"kp","КП","КП","","","",false,0m,0m,0m,count);
+        Assert.True(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native,cursor));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native with {Schema32Fixture=false},cursor));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native with {ObjectId=15},cursor));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native with {CompanyId=99},cursor));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native with {Form="other"},cursor));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native with {Locked=true},cursor));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document with {MoneyFromStages=true},metadata,native,cursor));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native,new SqlWriteFeedCursor(Guid.NewGuid(),7,1,1)));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,native,
+            new SqlWriteFeedCursor(native.ProtocolEpoch,7,1,1,8,8,Guid.NewGuid())));
+
+        var raw=Enumerable.Range(1,count).Select(FullIdentityDisplayRow).ToArray();
+        // Full visible order is nullable rank then native ID, unlike old Capture
+        // order by ID. Compare by actual native identity, never by ordinal.
+        var shown=raw.OrderBy(r=>(int?)r[11]).ThenBy(r=>(long)r[0]!).ToArray();
+        using var display=ScriptedReader.Of((FullIdentityDisplayNames,shown));
+        using var old=ScriptedReader.Of((IndependentIdentityNames,raw.Select(r=>IndependentIdentityRow(r)).ToArray()));
+        var displayBudget=new SqlFeedProjectionBudget();var oldBudget=new SqlFeedProjectionBudget();
+        var decoded=new List<Row>(count);
+        while(display.Read()) decoded.Add(Assert.IsType<Row>(SqlEstimateIdentityOriginal.ReadDisplayRow(display,displayBudget)));
+        Assert.Equal(count,decoded.Count);
+        Assert.Equal(shown.Select(r=>(long)r[0]!),decoded.Select(r=>r.Id));
+        Assert.False(display.NextResult());
+        var ordered=decoded.OrderBy(r=>r.Id).ToArray();
+        var actual=new SqlEstimateIdentityOriginal(Nonce,native,ordered){EstimateCells=true};
+        Assert.Equal(count,actual.Rows.Count);
+        Assert.Equal(native,actual.Owner);Assert.Equal(Nonce,actual.Nonce);Assert.True(actual.EstimateCells);
+        long bytes=0;
+        for(int i=0;i<count;i++)
+        {
+            Assert.True(old.Read());
+            var previous=SqlEstimateIdentityOriginal.ReadRow(old,oldBudget);
+            var row=actual.Rows[i+1];var v=raw[i];
+            Assert.Equal(previous,row);Assert.Same(ordered[i],row);
+            Assert.Equal((long)v[0]!,row.Id);Assert.Equal((long)v[1]!,row.System);
+            Assert.Equal((long?)v[2],row.Parent);Assert.Equal((bool?)v[9],row.Outside);
+            Assert.Null(row.StageSource);Assert.Null(row.SourceOwner);
+            Assert.Equal(V(v[4]),row.Name);Assert.Equal(V(v[5]),row.Unit);
+            Assert.Equal(V(v[19]),row.Catalog);
+            Assert.Equal(V(v[6]),row.Quantity);Assert.Equal(V(v[13]),row.Manual);
+            Assert.True(row.Quantity.MatchesNative(v[6]));Assert.True(row.Manual.MatchesNative(v[13]));
+            Assert.Equal(V(v[15]),row.Extra);Assert.Equal(V(v[16]),row.Formulas);
+            Assert.Null(row.Price.Value);Assert.Null(row.Purchase.Value);Assert.Null(row.Order.Value);
+            Assert.Equal((i+1)%2==1 && i+1<count,actual.HasChildren(i+1));
+            bytes+=2L*new[]{4,5,15,16}.Sum(c=>(v[c] as string)?.Length??0);
+        }
+        Assert.False(old.Read());Assert.False(old.NextResult());
+        Assert.Equal(bytes,displayBudget.Bytes);Assert.Equal(bytes,oldBudget.Bytes);
+
+        // These are actual immutable identity construction limits, not a
+        // pretend successful DisplayRead.Complete on a disconnected SQL tx.
+        Assert.Throws<ArgumentException>(()=>new SqlEstimateIdentityOriginal("invalid-nonce",native,ordered));
+        Assert.Throws<ArgumentException>(()=>new SqlEstimateIdentityOriginal(Nonce,native with {Schema32Fixture=false},ordered));
+        Assert.Throws<ArgumentException>(()=>new SqlEstimateIdentityOriginal(Nonce,native,[ordered[0],ordered[0]]));
+        if(count==EstimateDragPlan.MaxPositions)
+            Assert.Throws<SqlWriteDependencyException>(()=>new SqlEstimateIdentityOriginal(Nonce,native,
+                ordered.Append(ordered[0] with {Id=count+1L,Parent=null})));
+
+        // Compare the actual SQL builder, not a hand-written example. Shared
+        // identity appends exactly one column to the existing wide result;
+        // the pre-existing narrow native key-rank statement is retained.
+        var plain=EstimateReader.PositionReadSql(true,false,true,System.Data.IsolationLevel.Snapshot);
+        var shared=EstimateReader.PositionReadSql(true,true,true,System.Data.IsolationLevel.Snapshot);
+        Assert.Equal(plain,shared.Replace(SqlEstimateIdentityOriginal.DisplayIdentitySuffix,"",StringComparison.Ordinal));
+        var statements=shared.Split(';',StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3,statements.Length);
+        Assert.Single(statements.Where(q=>q.StartsWith("SELECT p.id,",StringComparison.Ordinal)));
+        Assert.Contains("SELECT ROW_NUMBER() OVER",statements[1]);
+        Assert.Contains("p.catalog_item_id AS identity_catalog_item_id",statements[2]);
+    }
+
+    [Fact]
+    public void FullDisplayIdentityRejectsLinkedNonNativeWrongShapeAndTextBudgetWithoutBorrowing()
+    {
+        var raw=FullIdentityDisplayRow(1);
+        Row? Read(string[] names,object?[] row,SqlFeedProjectionBudget budget)
+        {
+            using var reader=ScriptedReader.Of((names,[row]));Assert.True(reader.Read());
+            return SqlEstimateIdentityOriginal.ReadDisplayRow(reader,budget);
+        }
+        var unchangedBudget=new SqlFeedProjectionBudget();
+        foreach(var names in new[] {FullIdentityDisplayNames[..19],
+            FullIdentityDisplayNames.Select((n,i)=>i==18?"other_stage":n).ToArray(),
+            FullIdentityDisplayNames.Select((n,i)=>i==19?"catalog":n).ToArray()})
+            Assert.Null(Read(names,raw,unchangedBudget));
+        Assert.Equal(0L,unchangedBudget.Bytes);
+        var linked=(object?[])raw.Clone();linked[18]=812L;
+        Assert.Null(Read(FullIdentityDisplayNames,linked,unchangedBudget));
+        Assert.Equal(0L,unchangedBudget.Bytes);
+        using var oldLinked=ScriptedReader.Of((IndependentIdentityNames,[IndependentIdentityRow(linked,900L)]));
+        Assert.True(oldLinked.Read());
+        var previous=SqlEstimateIdentityOriginal.ReadRow(oldLinked,new());
+        Assert.Equal((long?)812L,previous.StageSource);Assert.Equal((long?)900L,previous.SourceOwner);
+
+        var tooLong=(object?[])raw.Clone();tooLong[4]=new string('x',SqlWriteBinaryCodec.MaxTextLength+1);
+        Assert.Throws<SqlWriteDependencyException>(()=>Read(FullIdentityDisplayNames,tooLong,new()));
+        var totalBudget=new SqlFeedProjectionBudget();
+        long remaining=SqlWriteBinaryCodec.MaxPayloadBytes/2L-1;
+        while(remaining>0)
+        {
+            var next=Math.Min(remaining,SqlWriteBinaryCodec.MaxTextLength);
+            totalBudget.Charge(next);remaining-=next;
+        }
+        var overTotal=(object?[])raw.Clone();overTotal[4]="xx";
+        Assert.Throws<SqlWriteDependencyException>(()=>Read(FullIdentityDisplayNames,overTotal,totalBudget));
+        Assert.Equal(SqlWriteBinaryCodec.MaxPayloadBytes-2L,totalBudget.Bytes);
+        Assert.DoesNotContain(SqlEstimateIdentityOriginal.DisplayIdentitySuffix,
+            EstimateReader.PositionReadSql(false,false,false,null),StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("ok")]
     [InlineData("owner")]
@@ -286,6 +441,10 @@ public sealed class SqlEstimateIdentityTests
         Assert.Contains("if (collectIdentity) identityRead!.Seal(document,metadata);",display);
         var capture=Source("GmcSmeta.Core","Db/SqlEstimateIdentityOriginal.cs");
         Assert.Contains("reader.IsDBNull(18) ? ReadRow(reader,budget,DisplayOrdinals) : null",capture);
+        Assert.Contains("!ReferenceEquals(tx,transaction) || !ReferenceEquals(tx.Connection,conn)",capture);
+        Assert.Contains("tx.IsolationLevel!=IsolationLevel.Snapshot",capture);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,tx)",capture);
+        Assert.Contains("catch (SqlWriteDependencyException) { rows=null; }",capture);
         Assert.Contains("rows.Count==EstimateDragPlan.MaxPositions",capture);
         Assert.Contains("rows.Count!=document.Positions",capture);
         Assert.Contains("ReferenceEquals(image,document)",capture);
@@ -299,6 +458,7 @@ public sealed class SqlEstimateIdentityTests
         var read=load.IndexOf("identityRead?.Complete(conn,tx,document,metadata,cellOwner,cursor,ct)",StringComparison.Ordinal);
         var fallback=load.IndexOf("SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true)",StringComparison.Ordinal);
         Assert.True(gate>=0 && read>gate && fallback>read);
+        Assert.Contains("identityCells ??= identityRead?.Complete(conn,tx,document,metadata,cellOwner,cursor,ct) ??",load);
         Assert.Contains("EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,",load);
         Assert.Contains("includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,",load);
         Assert.Contains("identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult()",load);

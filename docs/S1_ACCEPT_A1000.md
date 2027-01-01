@@ -1023,10 +1023,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общие проверки A1268–A1273: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2590/2614 PASS, 0 skipped; 24 прежних сбоя (23 из A1262–A1267, один добавленный ExcelPreviewVisualTests.ExistingUpdateKeepsAllApprovalGuards также воспроизведён на ea89db8). Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
 
-<a id="s01-accept-a1274"></a>
-
-- [ ] **№A1274 · №03 · Сохранённые ошибки формул старых XLS · 24.12.2026 · CODE READY, live acceptance NOT RUN.** ExcelDataReader 3.7.0 public GetCellError on null GetValue detects BIFF cached errors, ordinary blanks unaffected. Shared FormulaCacheIssues marks physical block rows in both .xls/.xlsx without extra scan, refuses typed append/qty/review, preserves valid cached numeric values. Embedded synthetic BIFF8 valid 6.0 and error #REF fixture, no real workbook. Hidden stale numeric cache/uncached blank vs intentional blank not distinguishable by current API; dynamic formulas not imported.
-
 <a id="s01-accept-a1275"></a>
 
 - [ ] **№A1275 · №09 · Цена КП → количество той же строки Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact ordinary unsigned warm native source, actual price token and untouched qty original, common WarmRootArrival/WarmSummaryRoot/WarmOpposingNumber. Retained canonical Amounts.Data/Image yields immediate row/section/contract both values; existing private FIFO/predecessor exact ACK, native physical formula lock/CAS unchanged, ordered receipts/own inverses, refusal/unknown no dependent SQL. КП sale→Материалы qty, third switch and long dependent chain remain.
