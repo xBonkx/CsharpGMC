@@ -35,7 +35,7 @@ POLICY_PATHS=("tools/gmc-forge/gmc.py","tools/gmc-forge/dispatch/claims.py","too
               "tools/gmc-forge/dispatch/scope_draft.py","tools/dev-index/mcp/index_store.py",
               "tools/dev-index/mcp/claims_client.py","tools/dev-index/mcp/server.py","tools/dev-index/mcp/route_bridge.py",
               "tools/dev-index/routes/context_pack.py","tools/dev-index/routes/routes.py","tools/gmc-forge/index_manager/manager.py",
-              "tools/gmc-forge/inventory/inventory.py","tools/gmc-forge/doc_audit/audit.py",
+              "tools/gmc-forge/inventory/inventory.py","tools/local-qa/todo_queue.py","tools/gmc-forge/doc_audit/audit.py",
               "tools/gmc-forge/scenarios/reference_catalog.py","tools/gmc-forge/scenarios/scenario_refs.json",
               "tools/dev-index/engine")
 

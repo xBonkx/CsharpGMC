@@ -277,6 +277,11 @@ class CompatibleWatchTests(unittest.TestCase):
         with self.assertRaisesRegex(plan.Refusal,"WATCH_RUNTIME_POLICY_CHANGED_RESTART_REQUIRED"):self.roll()
         self.assert_old()
 
+    def test_todo_parser_change_blocks_even_when_no_claim_scope_changes(self):
+        self.update_target("tools/local-qa/todo_queue.py","modified TODO parser")
+        with self.assertRaisesRegex(plan.Refusal,"WATCH_RUNTIME_POLICY_CHANGED_RESTART_REQUIRED"):self.roll()
+        self.assert_old()
+
     def test_slow_graph_proof_does_not_lock_concurrent_acquire_release(self):
         entered=threading.Event();proceed=threading.Event()
         def slow(target,active):
