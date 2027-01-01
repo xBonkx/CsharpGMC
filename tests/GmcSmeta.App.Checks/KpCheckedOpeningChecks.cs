@@ -59,18 +59,27 @@ internal static class KpCheckedOpeningChecks
         }
         var originalReadOnly = grid.IsReadOnly;
         var originalSort = grid.CanUserSortColumns;
+        bool a1252 = Environment.GetEnvironmentVariable("GMC_A1252_VIEWPORT_MATRIX") == "1";
+        bool originalWrap = NameWrapPreference.Current.IsEnabled;
+        if (a1252) Need(EstimateUiSettings.CheckProfileDirectory is not null, "A1252 private preferences required");
         var before = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(owner.Dispatcher));
         try
         {
-            foreach (var mode in new[] { "latest-filter", "latest-clear", "source-callback-clear", "retired-owner", "replacement", "navigation" })
+            foreach (var mode in a1252 ?
+                new[] { "height-auto", "height-fixed", "latest-filter", "latest-clear", "source-callback-clear", "retired-owner", "replacement", "navigation" } :
+                new[] { "latest-filter", "latest-clear", "source-callback-clear", "retired-owner", "replacement", "navigation" })
             {
                 search.Clear();
+                bool heightTail = mode is "height-auto" or "height-fixed";
+                bool fixedHeight = a1252 && mode is ("latest-clear" or "height-fixed");
+                if (a1252) NameWrapPreference.Current.SetEnabled(!fixedHeight);
                 Layout();
                 Need(grid.ItemsSource is null && State("_initialEstimateOpening") is null && grid.IsVisible &&
                     Equals(State("_visibleEstimateMode"), "estimate"), mode + " previous opening was not retired");
                 var raw = Enumerable.Range(1, 2601).Select(i =>
-                    new EstimateRow(RowKind.Position, 1, i - 1, i, false, i.ToString(), $"P{i}", "u",
+                    new EstimateRow(RowKind.Position, 1, i - 1, i, false, i.ToString(),
+                        a1252 && i == 1 ? $"P{i}\nA long wrapped position name for the actual opening row" : $"P{i}", "u",
                         2m, 12.31m, 24.62m, null, false, "") { SystemId = 1 }).ToArray();
                 var doc = new EstimateDocument(1, "KP", "", "", "", "", 22m, false, false, "", 1,
                     raw.Length, raw, raw, new ContractTotals(1, "kp", "", 22m, 0m, 0m, 0m, 0m, 0m, 0));
@@ -116,6 +125,7 @@ internal static class KpCheckedOpeningChecks
                 search.TextChanged += changed;
                 descriptor.AddValueChanged(grid, mounted);
                 Task paint;
+                var openingClock = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
                     paint = owner.ShowInitialEstimateViewportAsync(7, doc, cursor, offered.Rows,
@@ -150,6 +160,21 @@ internal static class KpCheckedOpeningChecks
                     Need(!read.Task.IsCompleted && (mode == "source-callback-clear" ?
                         mountCallbacks == 1 && completeCalls == 0 && ReferenceEquals(callbackSource, source) :
                         mountCallbacks == 0 && completeCalls == 1), mode + " held read or mount callback not exercised");
+                    if (a1252 && (heightTail || mode is ("latest-filter" or "latest-clear")))
+                    {
+                        var bound = OpeningGridRows.RowHeightBound(grid);
+                        var longRow = source.Single(row => row.Id == 1);
+                        var physical = grid.ItemContainerGenerator.ContainerFromItem(longRow) as DataGridRow;
+                        Need(grid.IsVisible && AdaptiveGridRowHeight.GetEnabled(grid) &&
+                            !AdaptiveGridRowHeight.GetAutoForWrappedValues(grid) && physical is { IsLoaded: true } &&
+                            GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, longRow)) &&
+                            (fixedHeight ? double.IsFinite(grid.RowHeight) && grid.RowHeight > 0 &&
+                                Math.Abs(physical!.ActualHeight - bound) <= 1 && source.Count == budget :
+                                double.IsNaN(grid.RowHeight) && physical!.ActualHeight > bound + 1 &&
+                                source.Count < budget && source.Count == visible + 4),
+                            $"A1252 actual KP height/prefix mode={mode} row={physical?.ActualHeight:F1} bound={bound:F1} budget={budget} shown={visible} prefix={source.Count}");
+                        Console.WriteLine($"A1252_KP_FIRST height={(fixedHeight ? "fixed-policy" : "auto-policy")} row={physical!.ActualHeight:F1} bound={bound:F1} offered={budget} shown={visible} prefix={source.Count} held={!read.Task.IsCompleted} elapsed_ms={openingClock.ElapsedMilliseconds}");
+                    }
                     var selected = source.Single(row => row.Id == 5);
                     var column = grid.Columns.Single(c => c.SortMemberPath == "name");
                     grid.SelectedItem = selected;
@@ -161,6 +186,62 @@ internal static class KpCheckedOpeningChecks
                         GridSelectionScope.IsCurrentVisibleCell(grid, grid.CurrentCell);
                     Need(ExactCell() && !grid.BeginEdit(), mode + " actual read-only selected cell unavailable");
                     var oldPrefix = source.ToArray();
+                    if (heightTail)
+                    {
+                        // A1252 positive same-owner tail: no search or manual
+                        // PublishFull substitute. Release the real held formatter
+                        // into ShowInitialEstimateViewportAsync's background Add.
+                        var openingScroll = GridViewportOffsets.FindScrollViewer(grid)!;
+                        var vertical = openingScroll.VerticalOffset;
+                        var topRow = GridViewportOffsets.VisibleItems(grid).FirstOrDefault();
+                        var heightWorker = Task.Run(() =>
+                        {
+                            var allRows = EstimateRowViewIndex.PrepareUnpublished(raw, true, default, offered);
+                            return EstimateRowViewIndex.PrepareInitialProjection(allRows, raw, [], [], true, default, offered);
+                        });
+                        Pump(heightWorker, mode + " canonical worker");
+                        var heightPlan = heightWorker.GetAwaiter().GetResult();
+                        Need(!read.Task.IsCompleted && !paint.IsCompleted && textEvents.Count == 0 &&
+                            search.Text.Length == 0 && topRow is not null && ExactCell() && grid.IsReadOnly &&
+                            ReferenceEquals(grid.ItemsSource, source) &&
+                            heightPlan.Visible.Take(oldPrefix.Length).SequenceEqual(oldPrefix, ReferenceEqualityComparer.Instance),
+                            mode + " held same-owner source or canonical prefix lost");
+                        int adds = 0, otherChanges = 0;
+                        System.Collections.Specialized.NotifyCollectionChangedEventHandler added = (_, changeArgs) =>
+                        {
+                            if (changeArgs.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add)
+                                adds += changeArgs.NewItems!.Count;
+                            else otherChanges++;
+                        };
+                        source.CollectionChanged += added;
+                        try
+                        {
+                            read.SetResult(heightPlan.Visible);
+                            Need(!paint.IsCompleted, mode + " tail unexpectedly completed synchronously");
+                            Pump(paint, mode + " actual background append");
+                            Layout();
+                            Need(source.Count == raw.Length && adds == raw.Length - oldPrefix.Length && otherChanges == 0 &&
+                                ReferenceEquals(grid.ItemsSource, source) &&
+                                source.SequenceEqual(heightPlan.Visible, ReferenceEqualityComparer.Instance) &&
+                                source.Take(oldPrefix.Length).SequenceEqual(oldPrefix, ReferenceEqualityComparer.Instance) &&
+                                ExactCell() && grid.IsReadOnly && !grid.BeginEdit() && textEvents.Count == 0 &&
+                                ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), openingScroll) &&
+                                Math.Abs(openingScroll.VerticalOffset - vertical) < 1 &&
+                                ReferenceEquals(GridViewportOffsets.VisibleItems(grid).FirstOrDefault(), topRow),
+                                $"{mode} exact background tail/selection viewport failed rows={source.Count} adds={adds} other={otherChanges}");
+                            owner.CompleteInitialEstimateViewport(7, doc, cursor);
+                            Layout();
+                            Need(State("_initialEstimateOpening") is null && ReferenceEquals(grid.ItemsSource, source) &&
+                                ExactCell() && grid.IsReadOnly == originalReadOnly && grid.CanUserSortColumns == originalSort &&
+                                source.Count == raw.Length && source.SequenceEqual(heightPlan.Visible, ReferenceEqualityComparer.Instance),
+                                mode + " exact completed same-owner handoff changed controls or refs");
+                            NoWrite();
+                            Console.WriteLine($"A1252_KP_TAIL height={(fixedHeight ? "fixed-policy" : "auto-policy")} prefix={oldPrefix.Length} adds={adds} full={source.Count} exact=true selected=true top=true editor_guard=true same_owner=true no_sql=true");
+                        }
+                        finally { source.CollectionChanged -= added; }
+                        grid.ItemsSource = null;
+                        continue;
+                    }
                     int obsoleteChanges = 0;
                     System.Collections.Specialized.NotifyCollectionChangedEventHandler change = (_, _) => obsoleteChanges++;
                     source.CollectionChanged += change;
@@ -317,7 +398,11 @@ internal static class KpCheckedOpeningChecks
             }
             Console.WriteLine("A1318_MOUNTED_SEARCH_PASS latest=A-to-B selected_clear=A-to-B-to-clear synchronous_mount_clear=true retired_owner=true replacement=true navigation=true writes=0 no_sql=true");
         }
-        finally { SynchronizationContext.SetSynchronizationContext(before); }
+        finally
+        {
+            if (a1252) NameWrapPreference.Current.SetEnabled(originalWrap);
+            SynchronizationContext.SetSynchronizationContext(before);
+        }
     }
 
     internal static void Run(EstimateView owner)

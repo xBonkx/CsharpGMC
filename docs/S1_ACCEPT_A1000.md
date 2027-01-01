@@ -958,10 +958,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1251 · №09 · Продажа в Материалах/Сводной и количество той же строки КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Warm ordinary exact native sale→KP qty same position before ACK, frozen raw maps both tabs, same accepted row/section preview and actual owner. Shared WarmEstimateSale/AcceptedMoneyImage/BeginScopedPricePreview, exact ACK gate/own Undo; no changed SQL/physical locks. Refusal/unknown first prohibits dependent SQL. Reverse/other modes/longer series/linked/cold remain.
 
-<a id="s01-accept-a1252"></a>
-
-- [ ] **№A1252 · №11 · Проверка авто-высоты всех основных вкладок · 24.12.2026 · CODE READY, live acceptance NOT RUN.** КП already used NaN→min+trim, now shared RowHeightBound/TryTrimToViewport with source/scroll recheck. Материалы hardcoded27/chrome64 and no trim → actual viewport and shared height bound+trim; fixed-height unchanged. Сводная/КС previous common helper kept; already-prepared Materials/Summary generic OpeningGridRows.Bind adaptive path uses common trim. Итоги only 8–10 rows vertical scroll disabled, no analogous first-viewport gate. Actual visible+4, tail background; owner/version/edit/filter/scroll/identity preserved. P2 BuyGrid full list separate. Live WPF speed not measured.
-
 
 <a id="s01-accept-a1254"></a>
 

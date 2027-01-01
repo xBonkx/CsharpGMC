@@ -275,6 +275,12 @@ internal static class MaterialsEarlyNativeOpeningChecks
         var oldNoPrice = view.MaterialsNoPriceToggle.IsChecked;
         var oldQuery = view.MaterialsSearch.Text;
         var oldHeight = grid.RowHeight;
+        bool a1252 = Environment.GetEnvironmentVariable("GMC_A1252_VIEWPORT_MATRIX") == "1";
+        bool originalWrap = NameWrapPreference.Current.IsEnabled;
+        if (a1252 && (EstimateUiSettings.CheckProfileDirectory is null ||
+            Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION"))))
+            throw new InvalidOperationException("A1252 requires private Materials preferences and no SQL target.");
         var oldUpdating = Field("_materialsUpdatingSystemFilter").GetValue(page);
         var pickerType = type.GetNestedType("MatSystemOption", BindingFlags.NonPublic)!;
         var pickerCtor = pickerType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
@@ -283,8 +289,8 @@ internal static class MaterialsEarlyNativeOpeningChecks
         CostMaterialsPosition P(long id, long system, string name, string supplier,
             decimal price = 7m, decimal? plan = 3m, decimal? fact = null,
             long? parent = null, bool area = false, bool work = false) =>
-            new(id, system, parent, name, "m", 2m, price, plan, fact, supplier, "", "", work)
-            { IsAreaSummary = area };
+            new(id, system, parent, a1252 ? name + " A long wrapped position name for the actual opening row" : name,
+                "m", 2m, price, plan, fact, supplier, "", "", work) { IsAreaSummary = area };
 
         var raw = new List<CostMaterialsPosition>();
         var hierarchy = new List<CostMaterialsPosition> {
@@ -342,6 +348,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
         };
         try
         {
+            if (a1252) NameWrapPreference.Current.SetEnabled(true);
             foreach (var c in cases)
             {
                 Set("_materialsLoading", false);
@@ -366,7 +373,17 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 finally { Set("_materialsUpdatingSystemFilter", oldUpdating); }
                 grid.ItemsSource = null;
                 Set("_materialsSearchDirty", false);
-                grid.SetCurrentValue(DataGrid.RowHeightProperty, c.AutoHeight ? double.NaN : Math.Max(30d, grid.MinRowHeight));
+                // Materials naturally stays automatic even without name wrapping.
+                // The finite branch is an explicit legacy/helper regression, not a user toggle.
+                if (a1252 && c.AutoHeight)
+                {
+                    // Re-evaluate the real binding after the finite fixture.
+                    NameWrapPreference.Current.SetEnabled(false);
+                    NameWrapPreference.Current.SetEnabled(true);
+                    if (!double.IsNaN(grid.RowHeight))
+                        throw new Exception("A1252 Materials natural automatic row policy did not return.");
+                }
+                else grid.SetCurrentValue(DataGrid.RowHeightProperty, c.AutoHeight ? double.NaN : Math.Max(30d, grid.MinRowHeight));
                 var labels = MaterialsProjection.SystemLabels(c.Data.Systems);
                 var actualSystem = c.System is long id && !c.Data.Systems.Any(s => s.Id == id) ? null : c.System;
                 var canonical = c.Mode == "kp" && c.Sort == "kp"
@@ -381,11 +398,28 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 Row[]? mountedRows = null;
                 object[]? mountedSignatures = null;
                 int beforeTail = -1, shownBeforeTail = -1;
+                double beforeTailHeight = 0, beforeTailBound = 0;
+                long firstPaintMs = -1;
+                bool firstNativeHeld = false;
+                var openingClock = new System.Diagnostics.Stopwatch();
+                using var stop = new CancellationTokenSource();
+                var native = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 void ObserveRows(object? sender, NotifyCollectionChangedEventArgs e)
                 {
                     if (e.Action != NotifyCollectionChangedAction.Add || beforeTail >= 0) return;
                     beforeTail = source!.Count - (e.NewItems?.Count ?? 1);
-                    shownBeforeTail = GridViewportOffsets.VisibleItems(grid).Count();
+                    var realized = GridViewportOffsets.VisibleItems(grid).ToArray();
+                    shownBeforeTail = realized.Length;
+                    if (a1252)
+                    {
+                        beforeTailBound = OpeningGridRows.RowHeightBound(grid);
+                        beforeTailHeight = realized.OfType<Row>().Where(row =>
+                            row.Name.Contains("actual opening row", StringComparison.Ordinal))
+                            .Select(row => grid.ItemContainerGenerator.ContainerFromItem(row) as DataGridRow)
+                            .Where(row => row is { IsLoaded: true }).Select(row => row!.ActualHeight).DefaultIfEmpty().Max();
+                        firstPaintMs = openingClock.ElapsedMilliseconds;
+                        firstNativeHeld = !native.Task.IsCompleted;
+                    }
                 }
                 void Observe(object? sender, EventArgs e)
                 {
@@ -394,8 +428,6 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     rows.CollectionChanged += ObserveRows;
                 }
                 descriptor.AddValueChanged(grid, Observe);
-                using var stop = new CancellationTokenSource();
-                var native = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Set("_materialsLoading", true);
                 try
                 {
@@ -409,11 +441,13 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     panel.Visibility = Visibility.Visible;
                     page.UpdateLayout();
                     int budget = OpeningGridRows.MeasuredViewportBudget(grid);
+                    openingClock.Start();
                     Call("ShowPrewarmedMaterialsOpening");
                     until(() => source is not null);
                     if (source is null || mountedRows is null || mountedSignatures is null || budget <= 4 ||
                         expected.Length <= budget || mountedRows.Length != budget || !mountedSignatures.SequenceEqual(expectedSignatures.Take(budget)) ||
-                        !ReferenceEquals(grid.ItemsSource, source) || projection.IsCompleted || Field("_materialsData").GetValue(page) is not null)
+                        !ReferenceEquals(grid.ItemsSource, source) || projection.IsCompleted || native.Task.IsCompleted ||
+                        Field("_materialsData").GetValue(page) is not null)
                         throw new Exception($"{c.Label}: wrong actual mounted viewport or writable early publication.");
                     var editColumn = grid.Columns.Single(col => col.ClipboardContentBinding is
                         System.Windows.Data.Binding { Path: { Path: "PriceText" } });
@@ -452,6 +486,16 @@ internal static class MaterialsEarlyNativeOpeningChecks
                         throw new Exception($"{c.Label}: tail changed membership, amount, order or first-row identity.");
                     if (shownBeforeTail <= 0 || beforeTail < shownBeforeTail || beforeTail > shownBeforeTail + 4)
                         throw new Exception($"{c.Label}: viewport before tail {beforeTail}/{shownBeforeTail}.");
+                    if (a1252)
+                    {
+                        if (!AdaptiveGridRowHeight.GetEnabled(grid) || !AdaptiveGridRowHeight.GetAutoForWrappedValues(grid) ||
+                            beforeTailHeight <= 0 || (c.AutoHeight ? !double.IsNaN(grid.RowHeight) ||
+                                beforeTailHeight <= beforeTailBound + 1 || beforeTail != shownBeforeTail + 4 || beforeTail >= budget :
+                                !(double.IsFinite(grid.RowHeight) && grid.RowHeight > 0) ||
+                                Math.Abs(beforeTailHeight - beforeTailBound) > 1 || beforeTail != budget))
+                            throw new Exception($"A1252 Materials actual height/prefix {c.Label} row={beforeTailHeight:F1} bound={beforeTailBound:F1} offered={budget} shown={shownBeforeTail} prefix={beforeTail}.");
+                        Console.WriteLine($"A1252_MATERIALS_FIRST case={c.Label} height={(c.AutoHeight ? "auto-policy" : "fixed-helper")} row={beforeTailHeight:F1} bound={beforeTailBound:F1} offered={budget} shown={shownBeforeTail} prefix={beforeTail} native_pending_at_mount=true native_held_at_first_add={firstNativeHeld} elapsed_ms={firstPaintMs} exact_tail=true");
+                    }
                     static string MoneyText(decimal v) => GmcSmeta.Core.Money.Format(v);
                     static decimal RoundMoney(decimal v) => decimal.Round(v, 2, MidpointRounding.AwayFromZero);
                     if (c.Mode is "sup" or "sup_same")
@@ -536,6 +580,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 view.MaterialsNoPriceToggle.IsChecked = oldNoPrice;
                 view.MaterialsSearch.Text = oldQuery;
                 grid.SetCurrentValue(DataGrid.RowHeightProperty, oldHeight);
+                if (a1252) NameWrapPreference.Current.SetEnabled(originalWrap);
             }
             finally { Set("_materialsUpdatingSystemFilter", oldUpdating); }
         }

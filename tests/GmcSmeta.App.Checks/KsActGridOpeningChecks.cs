@@ -21,8 +21,13 @@ internal static class KsActGridOpeningChecks
         using var strictProfile=A1358FocusWitness.EnterPrivateProfile();
         // No connection or document binding: exercise the native row formatter, actual WPF
         // grid, measured first frame and normal UI handoff on a synthetic 2601-row act.
+        bool a1252 = Environment.GetEnvironmentVariable("GMC_A1252_VIEWPORT_MATRIX") == "1";
+        if (a1252 && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION"))))
+            throw new InvalidOperationException("A1252 requires private KS and no SQL target.");
         var positions = Enumerable.Range(1, 2600).Select(i => new SqlServerActs.ActSheetRow(
-            i, 1, i.ToString(), $"Длинная позиция {i} " + new string('я', 45), "шт",
+            i, 1, i.ToString(), $"Длинная позиция {i} " + new string('я', 45) +
+                (a1252 ? "\nA long wrapped position name" : ""), "шт",
             8m, 12.31m, 0m, false, "", i, 2m, "", 12.31m, 0m, 1m, 0m, false)).ToArray();
         var sheet = new SqlServerActs.ActSheetData([new(1, "Раздел", false, 0)], positions,
             new Dictionary<long, string>(), new Dictionary<long, string>(), false, "");
@@ -42,8 +47,19 @@ internal static class KsActGridOpeningChecks
             CheckActPropertiesModalValidation();
             CheckCloseSectionsModalSelection();
             CheckScopedExtraDeleteReentry(sheet);
-            foreach (var mode in new[] { "accept", "cursor", "cancel", "newSource" })
+            var oldProfile = EstimateUiSettings.CheckProfileDirectory;
+            var oldWrap = NameWrapPreference.Current.IsEnabled;
+            var heightProfile = a1252 && oldProfile is null
+                ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "gmc-ks-height-" + Guid.NewGuid().ToString("N")) : null;
+            if (heightProfile is not null) EstimateUiSettings.CheckProfileDirectory = heightProfile;
+            try
             {
+            foreach (var mode in a1252 ? new[] { "accept", "accept-fixed", "cursor", "cancel", "newSource" } :
+                new[] { "accept", "cursor", "cancel", "newSource" })
+            {
+                bool accepting = mode is "accept" or "accept-fixed";
+                bool fixedHeight = mode == "accept-fixed";
+                if (a1252) NameWrapPreference.Current.SetEnabled(!fixedHeight);
                 var owner = new ActsEditorView();
                 var window = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
                 try
@@ -54,22 +70,50 @@ internal static class KsActGridOpeningChecks
                     ((Grid)owner.FindName("EditorRoot")).IsEnabled = false;
                     var published = new TaskCompletionSource<IReadOnlyList<KsRowVm>>(TaskCreationOptions.RunContinuationsAsynchronously);
                     var current = true;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
                     var paint = owner.OfferActGridAsync(11, sheet, cursor, all.Take(50).ToArray(),
                         () => current, () => current, () => published.Task);
                     if (grid.ItemsSource is not ObservableCollection<KsRowVm> source || !grid.IsEnabled ||
                         !grid.IsReadOnly || grid.CanUserSortColumns || ((Button)owner.FindName("PropsButton")).IsEnabled)
                         throw new Exception("КС: cold table is inaccessible or commands are enabled prematurely.");
+                    // The real native formatter is still held; observe Loaded
+                    // for the newly realized containers without releasing the tail.
+                    int beforeLoaded = source.Count;
+                    if (a1252 && accepting)
+                    {
+                        grid.UpdateLayout();
+                        grid.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                        grid.UpdateLayout();
+                    }
                     var shown = GridViewportOffsets.VisibleItems(grid).Count();
                     if (shown <= 0 || source.Count != shown + 4 || !ReferenceEquals(source[4], all[4]) ||
                         source[4].DisplayAmount != all[4].Amount || source[4].DisplayNow != all[4].Now)
                         throw new Exception("КС: first live viewport differs from native rows.");
+                    if (a1252 && accepting)
+                    {
+                        var bound = OpeningGridRows.RowHeightBound(grid);
+                        var budget = OpeningGridRows.MeasuredViewportBudget(grid);
+                        var physical = grid.ItemContainerGenerator.ContainerFromItem(source[1]) as DataGridRow;
+                        if (!grid.IsVisible || !AdaptiveGridRowHeight.GetEnabled(grid) ||
+                            AdaptiveGridRowHeight.GetAutoForWrappedValues(grid) || physical is not { IsLoaded: true } ||
+                            !GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, source[1])) ||
+                            published.Task.IsCompleted || paint.IsCompleted || source.Count != beforeLoaded ||
+                            !ReferenceEquals(grid.ItemsSource, source) ||
+                            (fixedHeight ? !double.IsFinite(grid.RowHeight) || grid.RowHeight <= 0 ||
+                                Math.Abs(physical!.ActualHeight - bound) > 1 ||
+                                source.Count != budget : !double.IsNaN(grid.RowHeight) ||
+                                physical!.ActualHeight <= bound + 1 || source.Count >= budget) ||
+                            !source.SequenceEqual(all.Take(source.Count), ReferenceEqualityComparer.Instance))
+                            throw new Exception($"A1252 KS actual height/prefix fixed={fixedHeight} row={physical?.ActualHeight:F1} bound={bound:F1} budget={budget} shown={shown} prefix={source.Count}; dp={grid.RowHeight} loaded={physical?.IsLoaded} grid_visible={grid.IsVisible} adaptive={AdaptiveGridRowHeight.GetEnabled(grid)} always_auto={AdaptiveGridRowHeight.GetAutoForWrappedValues(grid)} held={!published.Task.IsCompleted} pending={!paint.IsCompleted} before_loaded={beforeLoaded} same={ReferenceEquals(grid.ItemsSource, source)} visible_row={GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, source[1]))} refs={source.SequenceEqual(all.Take(source.Count), ReferenceEqualityComparer.Instance)}.");
+                        Console.WriteLine($"A1252_KS_FIRST height={(fixedHeight ? "fixed-policy" : "auto-policy")} row={physical!.ActualHeight:F1} bound={bound:F1} offered={budget} shown={shown} prefix={source.Count} held=true elapsed_ms={clock.ElapsedMilliseconds}");
+                    }
                     var cell = new DataGridCellInfo(source[4], A1358FocusWitness.Enabled && mode=="accept" ? grid.Columns.Single(c=>c.SortMemberPath=="Name") : grid.Columns[2]);
                     grid.CurrentCell = cell;
                     if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
                     var strictFocus = mode=="accept" ? A1358FocusWitness.Capture(grid,source[4],cell.Column,"KS") : null;
                     if (strictFocus is null) grid.Focus();
                     var focus = grid.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
-                    if (mode == "accept") grid.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount,
+                    if (accepting) grid.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount,
                         A1359ViewportWitness.Enabled ? -120 : 0) { RoutedEvent = Mouse.PreviewMouseWheelEvent });
                     // The existing prefix input witness must precede the
                     // actual measured nonzero scroll, not overwrite it later.
@@ -89,17 +133,27 @@ internal static class KsActGridOpeningChecks
                     var mounted = paint.GetAwaiter().GetResult();
                     var keptLiveView = owner.CompleteOpeningActRows(11, sheet, mode == "cursor" ?
                         new SqlWriteFeedCursor(cursor.ProtocolEpoch, 12, 1, 8) : cursor, mounted);
-                    if (keptLiveView != (mode == "accept")) throw new Exception("КС: stale cached view would override actual prefix input.");
+                    if (keptLiveView != accepting) throw new Exception("КС: stale cached view would override actual prefix input.");
                     if (mode == "newSource" ?
                         mounted is not null || !ReferenceEquals(grid.ItemsSource, fresh) || fresh.Count != 2 || source.Count != firstCount + 1 :
-                        mode == "accept" ? !ReferenceEquals(grid.ItemsSource, source) || source.Count != 2601 ||
+                        accepting ? !ReferenceEquals(grid.ItemsSource, source) || source.Count != 2601 ||
                         !ReferenceEquals(source[^1], all[^1]) || !grid.SelectedCells.Contains(cell) ||
                         !ReferenceEquals(grid.CurrentCell.Item, all[4]) || focus is not null && !ReferenceEquals(focus, Keyboard.FocusedElement) :
                         grid.ItemsSource is not null || mode == "cancel" && (mounted is not null || source.Count != firstCount + 1))
                         throw new Exception("КС: owner, focused cell or collection was not preserved.");
                     strictFocus?.Retained("opening-tail-and-prefix-input");
+                    if (a1252 && accepting && !source.SequenceEqual(all, ReferenceEqualityComparer.Instance))
+                        throw new Exception("A1252 KS exact canonical tail changed row references.");
                 }
                 finally { window.Close(); }
+            }
+            }
+            finally
+            {
+                if (a1252) NameWrapPreference.Current.SetEnabled(oldWrap);
+                EstimateUiSettings.CheckProfileDirectory = oldProfile;
+                if (heightProfile is not null && System.IO.Directory.Exists(heightProfile))
+                    System.IO.Directory.Delete(heightProfile, recursive: true);
             }
             CheckLinkedFooter(sheet, cursor);
             CheckRememberColdActViewport(sheet, cursor, dispatcher);

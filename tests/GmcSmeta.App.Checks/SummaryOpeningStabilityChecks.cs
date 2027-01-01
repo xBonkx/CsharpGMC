@@ -130,8 +130,116 @@ internal static class SummaryOpeningStabilityChecks
             CheckColdAcceptedTargets(rows);
             CheckKeyedViewport(host);
             CheckMountedSummaryOpening();
+            if (Environment.GetEnvironmentVariable("GMC_A1252_VIEWPORT_MATRIX") == "1")
+                CheckMountedAdaptiveHeight();
         }
         finally { SynchronizationContext.SetSynchronizationContext(old); }
+    }
+
+    // A1252: actual prepared adaptive Summary (the production panel, not a
+    // surrogate grid). Bind itself measures/trims the automatic first page
+    // before its background continuation. Finite height is a helper regression,
+    // not a user-toggle mode: Summary's AutoForWrappedValues deliberately stays on.
+    private static void CheckMountedAdaptiveHeight()
+    {
+        if (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+            throw new InvalidOperationException("A1252 requires isolated Summary and no SQL target.");
+        var oldProfile = EstimateUiSettings.CheckProfileDirectory;
+        var oldTableProfile = TableColumnMenu.TestProfileDirectory;
+        var profile = Path.Combine(Path.GetTempPath(), "gmc-summary-height-" + Guid.NewGuid().ToString("N"));
+        bool oldWrap = NameWrapPreference.Current.IsEnabled;
+        EstimateUiSettings.CheckProfileDirectory = profile;
+        TableColumnMenu.TestProfileDirectory = profile;
+        try
+        {
+            NameWrapPreference.Current.SetEnabled(true);
+            foreach (bool fixedHeight in new[] { false, true })
+            {
+                var panel = new EstimateSummaryPanel();
+                var grid = panel.SummaryGrid;
+                var window = new Window { Width = 1250, Height = 720, Content = panel, ShowInTaskbar = false };
+                var undo = new Stack<Action>();
+                bool retained = false;
+                bool current = true;
+                void Need(bool condition, string problem)
+                {
+                    if (!condition) throw new InvalidOperationException("A1252 Summary " + problem);
+                }
+                try
+                {
+                    window.Show();
+                    if (fixedHeight) grid.SetCurrentValue(DataGrid.RowHeightProperty, Math.Max(30d, grid.MinRowHeight));
+                    window.UpdateLayout();
+                    grid.UpdateLayout();
+                    Need(grid.IsVisible && AdaptiveGridRowHeight.GetEnabled(grid) &&
+                        AdaptiveGridRowHeight.GetAutoForWrappedValues(grid), "real adaptive panel unavailable");
+                    var budget = OpeningGridRows.MeasuredViewportBudget(grid);
+                    var bound = OpeningGridRows.RowHeightBound(grid);
+                    var rows = Enumerable.Range(1, 3300).Select(i => new Row
+                    {
+                        PositionId = i, Name = $"Position {i}\nA long wrapped position name for the actual opening row",
+                        Unit = "m", QtyText = "1", QtyRaw = "1", TotalCostText = "1", TotalSellText = "1"
+                    }).ToArray();
+                    Need(budget > 4 && budget < rows.Length, "no measured viewport budget");
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    var task = OpeningGridRows.Bind(grid, rows, () => current, undo, retained: () => retained);
+                    // Layout creates the actual containers first; dispatch only
+                    // Loaded (above Background) to observe their real Loaded event.
+                    // The initial prefix and suspended continuation must not change.
+                    grid.UpdateLayout();
+                    var offeredSource = grid.ItemsSource as ObservableCollection<Row>;
+                    var offeredCount = offeredSource?.Count;
+                    grid.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                    grid.UpdateLayout();
+                    var source = grid.ItemsSource as ObservableCollection<Row>;
+                    var visible = GridViewportOffsets.VisibleItems(grid).Cast<Row>().ToArray();
+                    var physical = source is { Count: > 0 }
+                        ? grid.ItemContainerGenerator.ContainerFromItem(source[0]) as DataGridRow : null;
+                    Need(!task.IsCompleted && source is not null && physical is { IsLoaded: true } &&
+                        ReferenceEquals(source, offeredSource) && source.Count == offeredCount &&
+                        visible.Length > 1 && visible.Any(row => ReferenceEquals(row, source[0])) &&
+                        source.SequenceEqual(rows.Take(source.Count), ReferenceEqualityComparer.Instance) &&
+                        (fixedHeight ? double.IsFinite(grid.RowHeight) && grid.RowHeight > 0 &&
+                            Math.Abs(physical!.ActualHeight - bound) <= 1 && source.Count == budget :
+                            double.IsNaN(grid.RowHeight) && physical!.ActualHeight > bound + 1 &&
+                            source.Count == visible.Length + 4 && source.Count < budget),
+                        $"actual height/prefix fixed={fixedHeight} row={physical?.ActualHeight:F1} bound={bound:F1} offered={budget} shown={visible.Length} prefix={source?.Count}; dp={grid.RowHeight} loaded={physical?.IsLoaded} pending={!task.IsCompleted} same={ReferenceEquals(source, offeredSource)} before_loaded={offeredCount} visible_first={source is { Count: > 0 } && visible.Any(row => ReferenceEquals(row, source[0]))} refs={source is not null && source.SequenceEqual(rows.Take(source.Count), ReferenceEqualityComparer.Instance)}");
+                    var prefix = source!.Count;
+                    var firstRowHeight = physical!.ActualHeight;
+                    var firstMs = clock.ElapsedMilliseconds;
+                    var selected = visible[1];
+                    var column = grid.Columns.Single(c => c.SortMemberPath == "name");
+                    grid.CurrentCell = new DataGridCellInfo(selected, column);
+                    if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
+                    Need(!task.IsCompleted && ReferenceEquals(grid.ItemsSource, source) && !grid.BeginEdit(),
+                        "unfinished actual prefix allowed an editor or already completed");
+                    Program.PumpUntil(() => task.IsCompleted, "A1252 actual Summary height tail");
+                    retained = task.GetAwaiter().GetResult();
+                    while (undo.TryPop(out var release)) release();
+                    window.UpdateLayout();
+                    Need(retained && ReferenceEquals(grid.ItemsSource, source) && source.Count == rows.Length &&
+                        source.SequenceEqual(rows, ReferenceEqualityComparer.Instance) &&
+                        ReferenceEquals(grid.CurrentCell.Item, selected) && ReferenceEquals(grid.CurrentCell.Column, column) &&
+                        grid.SelectedCells.Any(c => ReferenceEquals(c.Item, selected) && ReferenceEquals(c.Column, column)),
+                        "background tail changed source/order/selection");
+                    Console.WriteLine($"A1252_SUMMARY_FIRST height={(fixedHeight ? "fixed-helper" : "auto-policy")} row={firstRowHeight:F1} bound={bound:F1} offered={budget} shown={visible.Length} prefix={prefix} elapsed_ms={firstMs} full={source.Count} exact_tail=true");
+                }
+                finally
+                {
+                    current = false;
+                    while (undo.TryPop(out var release)) release();
+                    window.Close();
+                }
+            }
+        }
+        finally
+        {
+            NameWrapPreference.Current.SetEnabled(oldWrap);
+            EstimateUiSettings.CheckProfileDirectory = oldProfile;
+            TableColumnMenu.TestProfileDirectory = oldTableProfile;
+            if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true);
+        }
     }
 
     // A1012: run the same staged opening on the actual Summary panel, including
