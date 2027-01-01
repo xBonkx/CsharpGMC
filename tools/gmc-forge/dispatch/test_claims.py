@@ -56,6 +56,85 @@ class ClaimsTests(unittest.TestCase):
         finally: self.registry.verify=old
     def release(self,receipt):
         return self.request(receipt["owner"],"release",id=receipt["id"],claimId=receipt["claimId"])
+    def host_release_fixture(self):
+        import sqlite3
+        from contextlib import closing
+        held=[]
+        for i in range(4):
+            candidate=self.candidate(f"BUG-{i+10}","bob",f"src/B{i}.cs")
+            result=self.registry.request("bob",self.tokens["bob"],{"schemaVersion":1,"repository":c.REPO_ID,
+                "repoSha":self.sha,"action":"acquire","candidate":candidate})
+            self.assertEqual(result["status"],"ACQUIRED");held.append({"id":result["id"],"claimId":result["claimId"]})
+        kept=self.registry.request("alice",self.tokens["alice"],{"schemaVersion":1,"repository":c.REPO_ID,
+            "repoSha":self.sha,"action":"acquire","candidate":self.candidate("BUG-99","alice","src/Keep.cs")})
+        self.assertEqual(kept["status"],"ACQUIRED")
+        with closing(sqlite3.connect(self.db)) as db:raw=tuple(db.execute("SELECT claim_id,payload FROM claims ORDER BY claim_id"))
+        owner_ids={x["claimId"] for x in held}
+        owner_raw=tuple(x for x in raw if x[0] in owner_ids)
+        approval={"schemaVersion":1,"authorizationId":"Sentinel_fixture_owner_release","authorizationKind":"owner_authorized_invalidation",
+                  "approvedRepoSha":self.sha,"repoSha":self.sha,"sourceOwner":"bob","sourceOwnerFreezeVerified":False,
+                  "allOwnerClaims":True,"expectedOwnerRowsSha256":c.raw_scope_digest(owner_raw),
+                  "expectedRegistryRowsSha256":c.raw_scope_digest(raw),"claims":held}
+        return approval,raw,kept
+
+    def test_host_approved_exact_four_release_preserves_other_and_immutable_receipt(self):
+        import sqlite3,copy
+        from contextlib import closing
+        approval,raw,kept=self.host_release_fixture()
+        public=self.registry.request("bob",self.tokens["bob"],{"schemaVersion":1,"repository":c.REPO_ID,
+            "repoSha":self.sha,"action":"host-release-approved","approval":approval})
+        self.assertEqual(public["status"],"HOLD")
+        for field,value in (("repoSha","0"*40),("sourceOwner","alice"),("sourceOwnerFreezeVerified",True),
+                            ("allOwnerClaims",False),("expectedOwnerRowsSha256","f"*64),("expectedRegistryRowsSha256","e"*64),
+                            ("claims",approval["claims"][:3]),("claims",approval["claims"]+[approval["claims"][0]]),
+                            ("claims",approval["claims"][:3]+[{"id":kept["id"],"claimId":kept["claimId"]}])):
+            with self.subTest(field=field):
+                bad=copy.deepcopy(approval);bad[field]=value
+                with patch.object(self.registry,"index_verify",return_value=True),self.assertRaises(c.plan.Refusal):
+                    self.registry.host_release_approved(bad)
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(tuple(db.execute("SELECT claim_id,payload FROM claims ORDER BY claim_id")),raw)
+        with patch.object(self.registry,"index_verify",return_value=False),self.assertRaises(c.plan.Refusal):
+            self.registry.host_release_approved(approval)
+        with patch.object(self.registry,"index_verify",return_value=True):
+            result=self.registry.host_release_approved(approval)
+            self.assertEqual(result["status"],"HOST_APPROVED_OWNER_CLAIMS_RELEASED")
+            self.assertEqual(result["releasedCount"],4);self.assertEqual(result["remainingClaimCount"],1)
+            self.assertTrue(result["unrelatedRowsPreserved"]);self.assertFalse(result["sourceOwnerFreezeVerified"])
+            self.assertEqual({x["claimId"] for x in result["released"]},{x["claimId"] for x in approval["claims"]})
+            with self.assertRaisesRegex(c.plan.Refusal,"HOST_RELEASE_APPROVAL_ALREADY_CONSUMED"):
+                self.registry.host_release_approved(approval)
+        with closing(sqlite3.connect(self.db)) as db:
+            remaining=tuple(db.execute("SELECT claim_id,payload FROM claims ORDER BY claim_id"))
+            self.assertEqual(remaining,tuple(x for x in raw if x[0]==kept["claimId"]))
+            self.assertEqual(c.raw_scope_digest(remaining),result["registryRowsSha256"])
+            saved=db.execute("SELECT receipt FROM host_release_receipts WHERE authorization_id=?",(approval["authorizationId"],)).fetchone()[0]
+            self.assertEqual(json.loads(saved),result)
+            for sql,args in (("UPDATE host_release_receipts SET receipt='changed'",()),("DELETE FROM host_release_receipts",()),
+                             ("INSERT OR REPLACE INTO host_release_receipts VALUES (?,?)",(approval["authorizationId"],"replace"))):
+                with self.assertRaises(sqlite3.IntegrityError):db.execute(sql,args)
+            self.assertEqual(db.execute("SELECT receipt FROM host_release_receipts").fetchone()[0],saved)
+
+    def test_host_release_cli_exact_private_host_only(self):
+        import os,sqlite3
+        from contextlib import closing
+        import pairing
+        approval,raw,kept=self.host_release_fixture()
+        approval_file=self.home/"approved-release.json"
+        with os.fdopen(pairing.create_private_file(approval_file),"wb") as stream:
+            stream.write(json.dumps(approval).encode("utf-8"))
+        grants_file=self.home/"grants.json"
+        grants_file.write_text(json.dumps({"owners":{k:{"token":v,"domains":["functional"]} for k,v in self.tokens.items()}}),encoding="utf-8")
+        args=["host-release-approved","--repo",str(self.repo),"--sha",self.sha,"--db",str(self.db),
+              "--index",str(self.index),"--grants",str(grants_file),"--approval-file",str(approval_file)]
+        with self.assertRaises(SystemExit):c.main(args+["--endpoint",self.endpoint])
+        with closing(sqlite3.connect(self.db)) as db:self.assertEqual(tuple(db.execute("SELECT claim_id,payload FROM claims ORDER BY claim_id")),raw)
+        with patch.object(c,"verified_index_pin",return_value=True):self.assertEqual(c.main(args),0)
+        with closing(sqlite3.connect(self.db)) as db:
+            rows=tuple(db.execute("SELECT claim_id,payload FROM claims ORDER BY claim_id"))
+            self.assertEqual(rows,tuple(x for x in raw if x[0]==kept["claimId"]))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM host_release_receipts").fetchone()[0],1)
+
     def test_conflicting_real_http_races_and_disjoint(self):
         a=self.candidate("BUG-1","alice","src/A.cs")
         b=self.candidate("BUG-2","bob","src/B.cs")

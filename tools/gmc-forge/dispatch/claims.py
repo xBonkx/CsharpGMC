@@ -40,6 +40,25 @@ SNAPSHOT_PAGE_LIMIT=REQUEST_LIMIT+2048
 SNAPSHOT_DESCRIPTOR_LIMIT=2048
 SNAPSHOT_DEADLINE_SECONDS=45
 SNAPSHOT_FIELDS={"status","repository","repoSha","owner","snapshotDigest","totalClaims","pageCount","pageSize","claimsComplete"}
+HOST_APPROVAL_ID=re.compile(r"Sentinel_[A-Za-z0-9_-]{8,100}\Z")
+HOST_RELEASE_SCHEMA={
+    "host_release_receipts":("table","CREATE TABLE host_release_receipts (authorization_id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL)"),
+    "host_release_no_update":("trigger","CREATE TRIGGER host_release_no_update BEFORE UPDATE ON host_release_receipts BEGIN SELECT RAISE(ABORT,'immutable host release receipt'); END"),
+    "host_release_no_delete":("trigger","CREATE TRIGGER host_release_no_delete BEFORE DELETE ON host_release_receipts BEGIN SELECT RAISE(ABORT,'immutable host release receipt'); END"),
+    "host_release_no_replace":("trigger","CREATE TRIGGER host_release_no_replace BEFORE INSERT ON host_release_receipts WHEN EXISTS (SELECT 1 FROM host_release_receipts WHERE authorization_id=NEW.authorization_id) BEGIN SELECT RAISE(ABORT,'consumed host release approval'); END")}
+
+
+def raw_scope_digest(rows):
+    return hashlib.sha256(json.dumps(rows,ensure_ascii=True,separators=(",",":")).encode("ascii")).hexdigest()
+
+
+def host_release_receipt_schema(db):
+    existing={name:(kind,sql) for kind,name,sql in db.execute(
+        "SELECT type,name,sql FROM sqlite_master WHERE name IN (?,?,?,?)",tuple(HOST_RELEASE_SCHEMA))}
+    if not existing:
+        for _,sql in HOST_RELEASE_SCHEMA.values():db.execute(sql)
+    else:
+        refuse_unless(existing==HOST_RELEASE_SCHEMA,"HOST_RELEASE_RECEIPT_SCHEMA_MISMATCH")
 
 
 
@@ -314,6 +333,75 @@ class Claims:
             return {"status":"ROLLED_OVER","previousRepoSha":old_sha,"repoSha":self.sha,"repository":REPO_ID}
         finally:
             db.close()
+
+    def host_release_approved(self,approval):
+        """Host-local owner-authorized exact invalidation; no public action,
+        impersonation, remote process stop, task completion or credential change."""
+        fields={"schemaVersion","authorizationId","authorizationKind","approvedRepoSha","repoSha","sourceOwner",
+                "sourceOwnerFreezeVerified","allOwnerClaims","expectedOwnerRowsSha256","expectedRegistryRowsSha256","claims"}
+        refuse_unless(isinstance(approval,dict) and set(approval)==fields and type(approval["schemaVersion"]) is int
+                      and approval["schemaVersion"]==1,"HOST_RELEASE_APPROVAL_SCHEMA")
+        aid=approval["authorizationId"];source=owner_key(approval["sourceOwner"])
+        approved=approval["approvedRepoSha"]; expected=approval["expectedRegistryRowsSha256"]; owner_digest=approval["expectedOwnerRowsSha256"]
+        refuse_unless(isinstance(aid,str) and HOST_APPROVAL_ID.fullmatch(aid)
+                      and approval["authorizationKind"]=="owner_authorized_invalidation"
+                      and approval["sourceOwnerFreezeVerified"] is False
+                      and approval["allOwnerClaims"] is True and source in self.authorized,
+                      "HOST_RELEASE_EXPLICIT_OWNER_APPROVAL_REQUIRED")
+        refuse_unless(approval["repoSha"]==self.sha and isinstance(approved,str) and plan.SHA.fullmatch(approved)
+                      and isinstance(expected,str) and SNAPSHOT_DIGEST.fullmatch(expected)
+                      and isinstance(owner_digest,str) and SNAPSHOT_DIGEST.fullmatch(owner_digest),
+                      "HOST_RELEASE_EXACT_PIN_AND_DIGESTS_REQUIRED")
+        items=approval["claims"]
+        refuse_unless(isinstance(items,list) and 1<=len(items)<=plan.MAX_CLAIMS,"HOST_RELEASE_EXACT_LIST_REQUIRED")
+        selected=set(); task_ids=set(); claim_ids=set()
+        for item in items:
+            refuse_unless(isinstance(item,dict) and set(item)=={"id","claimId"}
+                          and isinstance(item["claimId"],str) and CLAIM_ID.fullmatch(item["claimId"]),
+                          "HOST_RELEASE_EXACT_CLAIM_REQUIRED")
+            task=plan.exact_id(item["id"]);cid=item["claimId"]
+            refuse_unless(task==item["id"] and task not in task_ids and cid not in claim_ids,"HOST_RELEASE_DUPLICATE_OR_NONCANONICAL_ID")
+            selected.add((task,cid));task_ids.add(task);claim_ids.add(cid)
+        from host_watch import enable_safe_git_environment,reject_rewrites,git_read,raw_rows
+        enable_safe_git_environment();reject_rewrites(self.root)
+        identity(self.root,self.sha)
+        refuse_unless(git_read(self.root,"merge-base",approved,self.sha).strip()==approved,"HOST_RELEASE_APPROVAL_PIN_NOT_ANCESTOR")
+        refuse_unless(self.index_verify(self.root,self.index,self.sha) is True,"HOST_RELEASE_CURRENT_INDEX_NOT_VERIFIED")
+        db=self.connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            identity(self.root,self.sha);reject_rewrites(self.root)
+            active=self._active(db); before=raw_rows(db)
+            refuse_unless([r[0] for r in before]==[row["claimId"] for row in active],"HOST_RELEASE_RAW_SCOPE_MISMATCH")
+            host_release_receipt_schema(db)
+            refuse_unless(db.execute("SELECT 1 FROM host_release_receipts WHERE authorization_id=?",(aid,)).fetchone() is None,
+                          "HOST_RELEASE_APPROVAL_ALREADY_CONSUMED")
+            owner_rows=[row for row in active if row["owner"]==source]
+            refuse_unless({(row["id"],row["claimId"]) for row in owner_rows}==selected,"HOST_RELEASE_EXACT_OWNER_SET_CHANGED")
+            owned_raw=tuple(row for row in before if row[0] in claim_ids)
+            refuse_unless(raw_scope_digest(before)==expected and raw_scope_digest(owned_raw)==owner_digest,"HOST_RELEASE_RAW_SCOPE_CHANGED")
+            remaining=tuple(row for row in before if row[0] not in claim_ids)
+            for _,cid in sorted(selected):
+                deleted=db.execute("DELETE FROM claims WHERE claim_id=?",(cid,))
+                refuse_unless(deleted.rowcount==1,"HOST_RELEASE_EXACT_DELETE_FAILED")
+            refuse_unless(raw_rows(db)==remaining and self._active(db)==[row for row in active if row["claimId"] not in claim_ids],
+                          "HOST_RELEASE_UNRELATED_SCOPE_CHANGED")
+            receipt={"status":"HOST_APPROVED_OWNER_CLAIMS_RELEASED","authorizationId":aid,"authorizationKind":approval["authorizationKind"],
+                     "approvedRepoSha":approved,"repoSha":self.sha,"sourceOwner":source,"sourceOwnerFreezeVerified":False,
+                     "released":[{"id":task,"claimId":cid} for task,cid in sorted(selected)],
+                     "releasedCount":len(selected),"remainingClaimCount":len(remaining),"ownerRowsSha256":owner_digest,
+                     "previousRegistryRowsSha256":expected,"registryRowsSha256":raw_scope_digest(remaining),
+                     "unrelatedRowsPreserved":True,"approvalSha256":hashlib.sha256(json.dumps(approval,sort_keys=True,ensure_ascii=True,separators=(",",":")).encode("ascii")).hexdigest(),
+                     "recordedUtc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+            payload=json.dumps(receipt,sort_keys=True,ensure_ascii=True,separators=(",",":"))
+            db.execute("INSERT INTO host_release_receipts VALUES (?,?)",(aid,payload))
+            refuse_unless(db.execute("SELECT receipt FROM host_release_receipts WHERE authorization_id=?",(aid,)).fetchone()==(payload,),
+                          "HOST_RELEASE_RECEIPT_UNVERIFIED")
+            db.commit()
+            return receipt
+        except BaseException:
+            db.rollback();raise
+        finally:db.close()
 
     def authenticate(self,owner,secret):
         row=self.authorized.get(owner) if isinstance(owner,str) else None
@@ -590,9 +678,10 @@ class SafeParser(argparse.ArgumentParser):
 
 def main(argv=None):
     p=SafeParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","pair-status","enroll","rebind"])
+    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","pair-status","enroll","rebind","host-release-approved"])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
+    p.add_argument("--approval-file",help="private host-local exact owner-approved invalidation record; host-release-approved only")
     p.add_argument("--cache-home",help="existing deterministic Forge cache, preflight or rollover only")
     p.add_argument("--watch-source",help="opt-in host-only trusted checkout for published main polling")
     p.add_argument("--watch-targets",help="existing physical directory of detached exact-sha prepared host checkouts")
@@ -607,10 +696,11 @@ def main(argv=None):
     p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
     raw=list(sys.argv[1:] if argv is None else argv)
     args=p.parse_args(raw); sys.stdout.reconfigure(encoding="utf-8")
-    if args.action in ("preflight","rollover","pair-status"):
+    if args.action in ("preflight","rollover","pair-status","host-release-approved"):
         options=[v.split("=",1)[0] for v in raw if v.startswith("--")]
         if len(options)!=len(set(options)): p.error("duplicate rollover option")
         if args.action=="pair-status" and set(options)-{"--repo","--sha","--db","--index","--grants","--owner"}: p.error("unexpected pair status option")
+        if args.action=="host-release-approved" and set(options)!={"--repo","--sha","--db","--index","--grants","--approval-file"}: p.error("unexpected host release option")
     if args.action in ("status","check"): args.action="list"
     try:
         watcher=None; watch_registry=None
@@ -635,6 +725,7 @@ def main(argv=None):
         refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
         refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard") and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
         refuse_unless(args.action=="rebind" or not args.claims_config,"CLAIMS_CONFIG_ONLY_FOR_REBIND")
+        refuse_unless(bool(args.approval_file)==(args.action=="host-release-approved"),"HOST_RELEASE_APPROVAL_FILE_ONLY")
         refuse_unless(args.cache_home is None or (bool(args.cache_home) and args.action in ("preflight","rollover") and args.index is None),"CACHE_HOME_ONLY_FOR_ROLLOVER_WITHOUT_INDEX")
         if args.action=="rebind":
             refuse_unless(args.claims_config and args.old_sha and not (args.endpoint or args.auth_file or args.ca or args.db or args.index or args.grants or args.cert or args.key or args.bind!="127.0.0.1" or args.port!=8765),"REBIND_CONFIG_AND_EXACT_SHAS_ONLY")
@@ -650,7 +741,7 @@ def main(argv=None):
                     code=getpass.getpass("One-time Forge pairing string (no echo): ").strip()
             except getpass.GetPassWarning: plan.fail("INTERACTIVE_NO_ECHO_REQUIRED")
             result=pairing.enroll(code,root,args.sha,args.enroll_dir)
-        elif args.action in ("init","serve","preflight","rollover","pair-code","pair-status"):
+        elif args.action in ("init","serve","preflight","rollover","pair-code","pair-status","host-release-approved"):
             refuse_unless(args.db and (args.index or args.cache_home) and args.grants and not (args.auth_file or args.ca) and (args.action=="pair-code" or not args.endpoint),"HOST_ARGUMENTS_REQUIRED")
             refuse_unless((args.old_sha is not None)==(args.action in ("preflight","rollover")),"OLD_SHA_ONLY_FOR_ROLLOVER")
             refuse_unless(args.action!="preflight" or args.cache_home,"PREFLIGHT_REQUIRES_DETERMINISTIC_CACHE")
@@ -665,6 +756,14 @@ def main(argv=None):
                 result=registry.rollover_preflight(args.old_sha) if args.action=="preflight" else registry.rollover(args.old_sha)
                 if graph_sha is not None:
                     result.update(index=str(registry.index),graphSha256=graph_sha)
+            elif args.action=="host-release-approved":
+                import pairing
+                from claims_client import private_verifier,ClientRefusal
+                path=outside_repo(args.approval_file,root,secret=True)
+                refuse_unless(path.parent==registry.db.parent,"HOST_RELEASE_APPROVAL_SAME_PRIVATE_DIRECTORY_REQUIRED")
+                try:private_verifier(path.parent,root,pairing)(path)
+                except ClientRefusal:plan.fail("HOST_RELEASE_APPROVAL_FILE_NOT_PRIVATE")
+                result=registry.host_release_approved(file_json(path,root))
             elif args.action=="pair-status":
                 import pairing
                 result=pairing.pair_status(registry,args.owner)
@@ -712,9 +811,11 @@ def main(argv=None):
     except (ValueError,TypeError,OSError,sqlite3.Error,RecursionError,subprocess.SubprocessError):
         result=hold("INVALID_CONFIGURATION_OR_SERVICE_UNAVAILABLE")
     except KeyboardInterrupt:
-        if args.action!="rebind":
+        if args.action=="host-release-approved":
+            result=hold("HOST_RELEASE_INTERRUPTED_RECONCILE_RECEIPT")
+        elif args.action!="rebind":
             return 0
-        result=hold("CLAIMS_REBIND_INTERRUPTED_CHECK_CONFIG")
+        else:result=hold("CLAIMS_REBIND_INTERRUPTED_CHECK_CONFIG")
     print(json.dumps(result,ensure_ascii=True,separators=(",",":")))
     return 2 if result["status"]=="HOLD" else 0
 
