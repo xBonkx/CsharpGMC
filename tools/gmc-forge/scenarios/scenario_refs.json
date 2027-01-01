@@ -744,11 +744,11 @@
     {
       "variantId": "managed.supplier-owner",
       "aliases": [],
-      "contextId": "589",
+      "contextId": "634",
       "feature": "Managed supplier mixed and selected-system owner case scaffold; backend review pending",
       "taskReference": {
         "path": "docs/S1_ACCEPT_500.md",
-        "locator": "<a id=\"s01-accept-589\"></a>"
+        "locator": "<a id=\"s01-accept-634\"></a>"
       },
       "entryReferences": [
         {

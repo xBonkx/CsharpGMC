@@ -598,7 +598,7 @@
 - <a id="s01-accept-586"></a>[№586](S1_ACCEPTANCE.md#s01-accept-586)
 - <a id="s01-accept-587"></a>[№587](S1_ACCEPTANCE.md#s01-accept-587)
 - <a id="s01-accept-588"></a>[№588](S1_ACCEPTANCE.md#s01-accept-588)
-- <a id="s01-accept-589"></a>[№589](S1_ACCEPTANCE.md#s01-accept-589)
+- <a id="s01-accept-589"></a>[№589](https://github.com/xBonkx/CsharpGMC/blob/8f803398e1f348eba313c2b46697c94ded153299/docs/S1_ACCEPT_500.md#s01-accept-589)
 - <a id="s01-accept-590"></a>[№590](S1_ACCEPTANCE.md#s01-accept-590)
 - <a id="s01-accept-591"></a>[№591](S1_ACCEPTANCE.md#s01-accept-591)
 - <a id="s01-accept-592"></a>[№592](S1_ACCEPTANCE.md#s01-accept-592)
