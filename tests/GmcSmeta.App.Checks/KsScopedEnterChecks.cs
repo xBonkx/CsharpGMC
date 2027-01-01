@@ -23,6 +23,15 @@ internal static class KsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_A1347_KS_DRAFT") == "1")
+        {
+            ScopedEstimateEnterChecks.RunA1347Isolated(()=>
+            {
+                Exercise(false,workspaceReturn:true,workspaceDraft:"grid");
+                Exercise(false,workspaceReturn:true,workspaceDraft:"charge");
+            });
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_KS2_WORKSPACE_RETURN_CHECK") == "1")
         {
             Exercise(false,precision:true,workspaceReturn:true);
@@ -88,7 +97,7 @@ internal static class KsScopedEnterChecks
     }
 
     private static void Exercise(bool superseded,bool exact=false,bool precision=false,bool discardDraft=false,bool unknownPrefix=false,
-        bool workspaceReturn=false,bool popupOnly=false)
+        bool workspaceReturn=false,bool popupOnly=false,string? workspaceDraft=null)
     {
         // Use the real main-document radios and the existing mounted workspace,
         // not an independently hidden ActsEditorView when testing tab return.
@@ -112,8 +121,9 @@ internal static class KsScopedEnterChecks
             win.UpdateLayout();
         }
         var scope=new SqlActChargeOriginal.Scope(c.ProtocolEpoch,1,2,3,"v","MAIN","","1",day,day,day,"sum","main",null,"",null,false);
+        decimal initialPnr=workspaceDraft=="charge"?2m:0m;
         var head=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(Fields).Single()
-            .Invoke([scope,10L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,Array.Empty<SqlWriteValue>(),null,null]);
+            .Invoke([scope,10L,SqlActChargeField.Pnr,SqlWriteValue.From((double)initialPnr),true,Array.Empty<SqlWriteValue>(),null,null]);
         var nonce=shell?.Nonce ?? Guid.NewGuid().ToString("N");
         var connection=workspaceReturn
             ? $@"Data Source=(localdb)\GmcSqlConcur_{nonce[..8]};Initial Catalog=GmcSmetaPilot_SqlConcur_{nonce[..12]};Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0"
@@ -144,9 +154,10 @@ internal static class KsScopedEnterChecks
                     BitConverter.DoubleToInt64Bits(10d),0)}).ToArray();
             var sheet=new SqlServerActs.ActSheetData([new(3,"Раздел",false,0)],positions,new Dictionary<long,string>(),
                 new Dictionary<long,string>(),false,""){NativeOwner=(2,10)};
-            var data=new SqlServerActs.ActDetails(10,2,"1",day,day,day,false,false,0,0,0,false,"sum");
+            var data=new SqlServerActs.ActDetails(10,2,"1",day,day,day,false,false,0,0,0,false,"sum") with {Pnr=initialPnr};
             var sum=positions.Sum(p=>p.LineQty)*10m;
-            var act=new SqlServerActs.ActInfo(10,"1",day,day,day,false,quantities.Length,sum,2,Materials:sum,RowsExact:exact);
+            var act=new SqlServerActs.ActInfo(10,"1",day,day,day,false,quantities.Length,sum+initialPnr,2,Materials:sum,RowsExact:exact)
+                {Pnr=initialPnr};
             var plain=positions.ToDictionary(p=>p.PositionId,p=>new SqlActQuantityCommand.Original(head,
                 [new(10,p.PositionId,3,SqlWriteValue.From(BitConverter.Int64BitsToDouble(p.NativeLineBits!.Value.Qty)),SqlWriteValue.From(10d),
                     SqlWriteValue.From(10d),SqlWriteValue.From(0d),"",precision ? null : 10d,precision ? null : 0d)],[]));
@@ -162,12 +173,12 @@ internal static class KsScopedEnterChecks
         var source=new CountedRows<SqlServerActs.ActSheetRow>(start.Sheet.Positions);
         start.Sheet=start.Sheet with {Positions=source};
         var initial=start.Act.Materials;
-        if(unknownPrefix) quantities[0]=2;
+        if(unknownPrefix || workspaceDraft is "grid" or "charge") quantities[0]=2;
         else if(!precision) { quantities[0]=superseded?9:2; quantities[1]=3; quantities[2]=4; }
         var after=Data(quantities,precision ? 2.675d : null);
-        if(!precision && !unknownPrefix)
+        if(workspaceDraft=="charge" || workspaceDraft is null && !precision && !unknownPrefix)
         {
-            after.Act=after.Act with {Pnr=5m,Total=after.Act.Total+5m};
+            after.Act=after.Act with {Pnr=5m,Total=after.Act.Total+5m-after.Act.Pnr};
             after.Details=after.Details with {Pnr=5m};
             var freshCharges=(IDictionary)after.Inputs.GetType().GetProperty("Charges")!.GetValue(after.Inputs)!;
             freshCharges[freshCharges.Keys.Cast<object>().Single()]=head.Advance(SqlWriteValue.From(5d));
@@ -224,6 +235,15 @@ internal static class KsScopedEnterChecks
             if(workspaceReturn) Set("_scopedActLaunchCursor",c);
             Page.GetProperty("ScopedReadCursor",Fields)!.SetValue(view,c);
             Set("_sheet",start.Sheet);Set("_details",start.Details);Set("_scopedInputs",start.Inputs);
+            if(workspaceDraft=="charge")
+            {
+                // A coherent full-document totals source: the act quantity
+                // starts at 1 of 10 for each 10-ruble row; contract PNR
+                // allows the actual admitted change from 2 to 5.
+                decimal materials=quantities.Length*100m;
+                Set("_totals",new ContractTotals(2,"main","",0m,materials,0m,materials+20m,
+                    materials+20m,0m,quantities.Length,Pnr:20m));
+            }
             Set("_acts",new List<SqlServerActs.ActInfo>{start.Act});Set("_rows",start.Rows);grid.ItemsSource=start.Rows;
             ((FrameworkElement)view.FindName("EmptyPanel")).Visibility=Visibility.Collapsed;
             var editorRoot=(FrameworkElement)view.FindName("EditorRoot");editorRoot.Visibility=Visibility.Visible;editorRoot.IsEnabled=true;
@@ -360,6 +380,143 @@ internal static class KsScopedEnterChecks
                 return (TextBox)Get("_qtyEditor")!;
             }
             var second=Active(rows[1]);
+            if(workspaceDraft is "grid" or "charge")
+            {
+                void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("A1347 KS "+workspaceDraft+": "+why);}
+                var initialSource=grid.ItemsSource;
+                var parentTab=(RadioButton)shell!.Page.FindName("ContractEstimateTab");
+                var originalOwner=workspace!.ActiveActTabEditor;
+                Need(ReferenceEquals(originalOwner,view)&&fifo.PendingCount==1&&NumberText.Parse(rows[0].DisplayNow)==2m,
+                    "actual workspace or admitted first quantity absent");
+                if(workspaceDraft=="grid")
+                {
+                    var accepted=Get("_actCells");second.Text="незавершённый ввод";
+                    var preview=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+                        {RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent,Source=parentTab};
+                    parentTab.RaiseEvent(preview);
+                    Need(!preview.Handled&&GridEditInteraction.EditingCellContent(grid) is null&&
+                        ReferenceEquals(grid.ItemsSource,initialSource)&&ReferenceEquals(accepted,Get("_actCells"))&&
+                        fifo.PendingCount==1&&NumberText.Parse(rows[0].DisplayNow)==2m&&NumberText.Parse(rows[1].DisplayNow)==1m,
+                        "actual contract preview did not cancel only the physical ActGrid draft");
+                    SelectTab("ContractEstimateTab");
+                    Need(parentTab.IsChecked==true&&!workspace.IsVisible&&
+                        ReferenceEquals(grid.ItemsSource,initialSource)&&ReferenceEquals(accepted,Get("_actCells"))&&fifo.PendingCount==1,
+                        "ordinary physical act tab discarded admitted quantity");
+                    SelectTab("ContractActsTab");
+                    Need(workspace.IsVisible&&ReferenceEquals(workspace.ActiveActTabEditor,originalOwner)&&
+                        ReferenceEquals(grid.ItemsSource,initialSource)&&NumberText.Parse(rows[0].DisplayNow)==2m,
+                        "actual act return lost owned physical draft context");
+                    Ack("position_31_qty");
+                    Program.PumpUntil(()=>reader.Calls==1,"A1347 physical quantity readback held");
+                    reader.Open.SetResult();
+                    Program.PumpUntil(()=>view.ScopedWriteCompletion?.IsCompleted==true,"A1347 physical readback complete");
+                    Need(((IList)Get("_scopedUndo")!).Count==1&&ReferenceEquals(grid.ItemsSource,after.Rows)&&
+                        held.IsEmpty&&journal.Calls==0&&fifo.PendingCount==0,
+                        "actual tab/readback lost own quantity receipt or replayed");
+                    Console.WriteLine("A1347_KS_GRID_PASS actual_contract_preview=true accepted_qty=2 draft_discarded=true own_undo=1");
+                    return;
+                }
+
+                // Keep the first committed quantity's exact reader parked.
+                // Its next, untouched physical editor remains available just
+                // as in the standard mounted KS prefix scenario; do not close
+                // the row transaction by hand before the user's focus move.
+                Ack("position_31_qty");
+                Program.PumpUntil(()=>reader.Calls==1,"A1347 quantity readback held before PNR");
+                var chargeEditor=(TextBox)view.FindName("PnrInput");
+                // Nonzero native PNR makes the tile legitimately visible
+                // through the production renderer and actual totals toggle.
+                ((System.Windows.Controls.Primitives.ToggleButton)view.FindName("TilesToggle")).IsChecked=true;
+                Page.GetMethod("FillTiles",Fields)!.Invoke(view,null);
+                win.UpdateLayout();
+                var nativeTotals=Get("_totals") as ContractTotals;
+                var nativeAct=Page.GetProperty("Current",Fields)!.GetValue(view) as SqlServerActs.ActInfo;
+                var tile=(FrameworkElement)view.FindName("PnrTile");
+                var tiles=(FrameworkElement)view.FindName("TilesPanel");
+                bool focus=chargeEditor.IsVisible&&chargeEditor.IsEnabled&&!chargeEditor.IsReadOnly&&chargeEditor.Focus();
+                Console.WriteLine($"A1347_KS_CHARGE_ADMISSION contract_pnr={nativeTotals?.Pnr} act_pnr={nativeAct?.Pnr} tile={tile.Visibility} tiles={tiles.Visibility} loaded={chargeEditor.IsLoaded} visible={chargeEditor.IsVisible} enabled={chargeEditor.IsEnabled} read_only={chargeEditor.IsReadOnly} text={chargeEditor.Text} focused={focus}");
+                Need(nativeTotals?.Pnr==20m&&nativeAct?.Pnr==initialPnr&&chargeEditor.IsVisible&&chargeEditor.IsEnabled&&!chargeEditor.IsReadOnly&&
+                    NumberText.Parse(chargeEditor.Text)==initialPnr&&focus&&chargeEditor.IsKeyboardFocusWithin,"natural independent PNR field unavailable");
+                // The embedded ActGrid is the neutral real focus target:
+                // Enter's Next traversal can instead reach a parent radio.
+                // This first charge is a normal user commit via actual
+                // LostFocus, not the later draft-cancelling tab navigation.
+                var drafts=(IDictionary)Get("_ownedChargeDrafts")!;
+                var draft=drafts.Values.Cast<object>().SingleOrDefault(value=>
+                    ReferenceEquals(value.GetType().GetField("Editor",Fields)!.GetValue(value),chargeEditor));
+                var draftOwner=draft?.GetType().GetField("Owner",Fields)!.GetValue(draft);
+                bool ownerCurrent=draftOwner is not null&&Page.GetMethod("ActInputOwnerCurrent",Fields)!
+                    .Invoke(view,[draftOwner,true]) is true;
+                var canAdmit=Page.GetMethod("CanAdmitActCell",Fields)!.Invoke(view,[head,SqlActChargeCommand.Target(head)]);
+                var canSubmit=Page.GetProperty("ScopedCanSubmit",Fields)!.GetValue(view);
+                var neutralRow=rows[2];
+                var neutral=col.GetCellContent(neutralRow);
+                DataGridCell? neutralCell=null;
+                for(DependencyObject? node=neutral;node is not null;node=VisualTreeHelper.GetParent(node))
+                    if(node is DataGridCell actual){neutralCell=actual;break;}
+                Console.WriteLine($"A1347_KS_CHARGE_BEFORE_COMMIT draft={draft is not null} owner_current={ownerCurrent} can_admit={canAdmit} can_submit={canSubmit} neutral_mounted={neutralCell is not null} fifo={fifo.PendingCount} held={held.Count}");
+                Need(ownerCurrent&&(canSubmit is true||canAdmit is true)&&neutralCell is not null&&
+                    ReferenceEquals(neutralCell.DataContext,neutralRow)&&ReferenceEquals(neutralCell.Column,col),
+                    "actual PNR draft owner/admission or neutral ActGrid cell unavailable");
+                int firstLost=0,firstKeyboardLost=0;
+                RoutedEventHandler firstLostHandler=(_,_)=>firstLost++;
+                KeyboardFocusChangedEventHandler firstKeyboardHandler=(_,_)=>firstKeyboardLost++;
+                chargeEditor.LostFocus+=firstLostHandler;chargeEditor.LostKeyboardFocus+=firstKeyboardHandler;
+                try
+                {
+                    chargeEditor.Text="5";
+                    grid.CurrentCell=new DataGridCellInfo(neutralRow,col);
+                    bool neutralFocused=neutralCell!.Focus();
+                    Need((neutralFocused||neutralCell.IsKeyboardFocusWithin)&&grid.IsKeyboardFocusWithin&&
+                        !chargeEditor.IsKeyboardFocusWithin&&ReferenceEquals(grid.ItemsSource,initialSource)&&
+                        ReferenceEquals(grid.CurrentCell.Item,neutralRow)&&ReferenceEquals(workspace.ActiveActTabEditor,view)&&workspace.IsVisible,
+                        "first charge did not leave focus for the same actual mounted owner");
+                    Program.PumpUntil(()=>firstLost>0&&firstKeyboardLost>0&&fifo.PendingCount==1&&!held.IsEmpty,
+                        "A1347 real neutral LostFocus admitted PNR");
+                }
+                finally
+                {
+                    chargeEditor.LostFocus-=firstLostHandler;chargeEditor.LostKeyboardFocus-=firstKeyboardHandler;
+                    Console.WriteLine($"A1347_KS_CHARGE_FIRST_COMMIT lost_focus={firstLost} lost_keyboard={firstKeyboardLost} text={chargeEditor.Text} drafts={drafts.Count} fifo={fifo.PendingCount} held={held.Count} source_exact={ReferenceEquals(grid.ItemsSource,initialSource)}");
+                }
+                Need(held.TryPeek(out var acceptedCharge)&&acceptedCharge.Command.Intent.Changes.Any(x=>
+                    x.Target.Field=="pnr_amount"&&x.Desired.Value is double amount&&amount==5d),
+                    "exact accepted PNR write missing");
+                var pending=Get("_actCells");
+                Need(chargeEditor.IsVisible&&chargeEditor.IsEnabled&&!chargeEditor.IsReadOnly&&chargeEditor.Focus()&&chargeEditor.IsKeyboardFocusWithin,
+                    "actual same-charge draft cannot be admitted while PNR held");
+                chargeEditor.Text="777";
+                int chargeLost=0,chargeKeyboardLost=0;
+                RoutedEventHandler lost=(_,_)=>chargeLost++;
+                KeyboardFocusChangedEventHandler keyboardLost=(_,_)=>chargeKeyboardLost++;
+                chargeEditor.LostFocus+=lost;chargeEditor.LostKeyboardFocus+=keyboardLost;
+                try
+                {
+                    SelectTab("ContractEstimateTab"); // direct Checked, not a private discard helper
+                    // If WPF retained the old logical focus on hide, complete
+                    // the actual user focus move on the now selected radio.
+                    if(chargeLost==0||chargeEditor.IsKeyboardFocusWithin)parentTab.Focus();
+                    Need(parentTab.IsChecked==true&&!workspace.IsVisible&&!chargeEditor.IsKeyboardFocusWithin&&
+                        chargeLost>0&&chargeKeyboardLost>0&&NumberText.Parse(chargeEditor.Text)==5m&&
+                        ReferenceEquals(Get("_actCells"),pending)&&ReferenceEquals(grid.ItemsSource,initialSource)&&fifo.PendingCount==1&&
+                        held.TryPeek(out var stillPending)&&ReferenceEquals(stillPending.Command,acceptedCharge.Command),
+                        "actual contract LostFocus restored stale confirmed PNR, replayed draft, or lost accepted writer");
+                }
+                finally{chargeEditor.LostFocus-=lost;chargeEditor.LostKeyboardFocus-=keyboardLost;}
+                SelectTab("ContractActsTab");
+                Need(workspace.IsVisible&&ReferenceEquals(workspace.ActiveActTabEditor,originalOwner)&&
+                    ReferenceEquals(grid.ItemsSource,initialSource)&&NumberText.Parse(chargeEditor.Text)==5m&&fifo.PendingCount==1,
+                    "actual return did not preserve accepted PNR afterimage");
+                Ack("pnr_amount");
+                Program.PumpUntil(()=>reader.Calls>=2,"A1347 accepted PNR native readback held");
+                reader.Open.SetResult();
+                Program.PumpUntil(()=>view.ScopedWriteCompletion?.IsCompleted==true,"A1347 exact charge readback complete");
+                Need(((IList)Get("_scopedUndo")!).Count==2&&ReferenceEquals(grid.ItemsSource,after.Rows)&&
+                    held.IsEmpty&&journal.Calls==0&&fifo.PendingCount==0,
+                    "physical act charge readback lost ordered own receipts or replayed");
+                Console.WriteLine($"A1347_KS_CHARGE_PASS actual_contract_checked=true natural_PNR={initialPnr} pending_PNR=5 draft=777 restored=5 lost_focus={chargeLost} lost_keyboard={chargeKeyboardLost} own_undo=2");
+                return;
+            }
             if(discardDraft)
             {
                 var pending=Get("_actCells");

@@ -435,7 +435,7 @@ internal sealed class ScopedEnterHarness : IDisposable
             var ledgerExact=held.Values.Any(v=>ReferenceEquals(v.Adapter,expected.Adapter) && Own(v.Receipt));
             var frozen=typeof(EstimateView).GetMethod("CaptureCellReadback",Private)!.Invoke(page,null);
             string? mode=(string?)Get("_visibleEstimateMode");
-            var burstCurrent=typeof(EstimateView).GetMethod("ScopedCellBurstCurrent",Private)!.Invoke(page,[burst,mode=="estimate" ? null : mode,true,false]);
+            var burstCurrent=typeof(EstimateView).GetMethod("ScopedCellBurstCurrent",Private)!.Invoke(page,[burst,mode=="estimate" ? null : mode,true,false,null]);
             object? Member(string name)=>burst.GetType().GetField(name,Private)?.GetValue(burst) ?? burst.GetType().GetProperty(name,Private)?.GetValue(burst);
             Console.WriteLine($"TAB_DRAFT_FENCE mode={mode}; ledgerExact={ledgerExact}; receiptCount={held.Count}; captured={frozen is not null}; scopedBurstCurrentForMode={burstCurrent}; primaryOwner={Member("CostTabOwner") is not null}; readOwner={Member("CostTabReadOwner") is not null}; cellBarrier={Get("_saveAwaitingReadback") is true}; published={Equals(Get("_publishedEstimateRevision"),Get("_serverRevision"))}");
         }

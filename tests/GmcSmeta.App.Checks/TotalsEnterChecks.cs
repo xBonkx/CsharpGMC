@@ -15,6 +15,11 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_A1347_HEADER_DRAFT") == "1")
+        {
+            ScopedEstimateEnterChecks.RunA1347Isolated(()=>Scenario(headerSource:true,headerDraft:true));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_TOTALS_EXPENSE_RESTORE_CHECK") == "1")
         {
             foreach (var end in new[] { "confirm", "reject", "unknown" }) Scenario(articleFrame:end, restoreBaseline:true);
@@ -43,7 +48,7 @@ internal static class TotalsEnterChecks
         Scenario(discardDraft:true); Scenario(failedDraft:true,reject:true);Scenario(failedDraft:true,unknown:true);Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
-    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null,string? mixedFrame=null,string? articleProof=null,bool restoreBaseline=false)
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false,bool failedDraft=false,string? articleFrame=null,string? mixedFrame=null,string? articleProof=null,bool restoreBaseline=false,bool headerDraft=false)
     {
         const int id=27, obj=14;
         var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
@@ -148,7 +153,7 @@ internal static class TotalsEnterChecks
             // Warm native seven-line publication, no opening Summary or SQL transport.
             h.Set("_scopedArticleOriginal",original);
             h.Set("_estimate",null); page.RetentionCostMode("estimate"); h.Set("_estimate",doc);
-            typeof(EstimateView).GetMethod("PublishEstimateMoney",priv)!.Invoke(page,[doc,false]);
+            typeof(EstimateView).GetMethod("PublishEstimateMoney",priv)!.Invoke(page,[doc,false,false,false,null]);
             typeof(EstimateView).GetMethod("SetSmrControls",priv)!.Invoke(page,[doc]);
             var pnr=(TextBox)page.FindName("PnrEdit"); h.Window.UpdateLayout();
             Check(pnr.Focus(),"native КП footer focus"); pnr.Text="13";
@@ -156,6 +161,30 @@ internal static class TotalsEnterChecks
                 {RoutedEvent=Keyboard.KeyDownEvent});
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"native КП PNR writer held");
             Check(h.Submitted[0].Intent.Changes.Single().Target.Field=="pnr_amount","wrong header writer");
+            int headerLost=0,headerKeyboardLost=0;
+            if(headerDraft)
+            {
+                var acceptedCommand=h.Submitted[0];var acceptedBurst=h.Get("_scopedCellBurst");
+                var image=typeof(EstimateView).GetProperty("CurrentHeaderPreview",priv)!.GetValue(page) as EstimateDocument;
+                Check(image?.Totals.Pnr==13m&&pnr.IsVisible&&pnr.IsEnabled&&!pnr.IsReadOnly&&pnr.Focus()&&
+                    pnr.IsKeyboardFocusWithin,"A1347 real PNR afterimage/editor unavailable");
+                pnr.Text="777";
+                var draftTab=(RadioButton)page.FindName("TotalsModeTab");
+                RoutedEventHandler lost=(_,_)=>headerLost++;
+                KeyboardFocusChangedEventHandler keyboardLost=(_,_)=>headerKeyboardLost++;
+                pnr.LostFocus+=lost;pnr.LostKeyboardFocus+=keyboardLost;
+                try
+                {
+                    // Real WPF focus transfer invokes the actual preview guard
+                    // and then LostFocus on the old footer editor.
+                    Check(draftTab.Focus()&&draftTab.IsKeyboardFocusWithin&&!pnr.IsKeyboardFocusWithin&&
+                        headerLost>0&&headerKeyboardLost>0&&NumberText.Parse(pnr.Text)==13m&&h.Submitted.Length==1&&
+                        ReferenceEquals(h.Submitted[0],acceptedCommand)&&ReferenceEquals(h.Get("_scopedCellBurst"),acceptedBurst)&&
+                        ReferenceEquals(typeof(EstimateView).GetProperty("CurrentHeaderPreview",priv)!.GetValue(page),image),
+                        "A1347 actual LostFocus restored stale header or retired accepted PNR");
+                }
+                finally{pnr.LostFocus-=lost;pnr.LostKeyboardFocus-=keyboardLost;}
+            }
             ((RadioButton)page.FindName("TotalsModeTab")).IsChecked=true;
             ScopedEnterHarness.Wait(()=>view.TotalsTileSellValue.Text==Money.Format(127m),"held header on warm Итоги");
             Check(ReferenceEquals(grid.ItemsSource,source) && rows["pnr"].SellDisplay==Money.Format(13m) &&
@@ -164,6 +193,13 @@ internal static class TotalsEnterChecks
             var tab=h.Get("_acceptedCellTab")!;
             Check(tab.GetType().GetField("SummaryAmounts",priv)!.GetValue(tab) is null && pub.Opening is null,
                 "article projection rebuilt the unrelated Summary");
+            if(headerDraft)
+            {
+                Check(NumberText.Parse(pnr.Text)==13m&&h.Submitted.Length==1&&
+                    Equals(h.Get("_visibleEstimateMode"),"totals")&&view.IsVisible,
+                    "A1347 header LostFocus replayed the draft or lost its native afterimage");
+                Console.WriteLine($"A1347_HEADER_DRAFT_PASS actual_preview_focus=true lost_focus={headerLost} lost_keyboard={headerKeyboardLost} accepted_pnr=13 draft=777 restored=13 submissions=1");
+            }
             h.RejectNext(); ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"definitive rejection");
             Check(h.Submitted.Length==1 && h.Get("_serverConflict") is true && view.TotalsTileSellValue.Text==Money.Format(117m),
                 "refused header left its prediction on Итоги");

@@ -1,4 +1,7 @@
 using System.Reflection;
+using System.IO;
+using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -17,6 +20,8 @@ internal static class ScopedEstimateEnterChecks
 
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_A1347_KP_DRAFT")=="1")
+        {RunA1347Isolated(CheckA1347EstimateDrafts);return;}
         if(Environment.GetEnvironmentVariable("GMC_CTX021_VIEW")=="1")
         {CheckTemporaryView();return;}
         if(Environment.GetEnvironmentVariable("GMC_KP_SAME_GROUP_READ") is "1" or "company-procurement")
@@ -45,6 +50,184 @@ internal static class ScopedEstimateEnterChecks
         Scenario(holdRead:true,nextField:"qty",expiryPending:true);
     }
 
+
+    // All A1347 additions share the private settings/desktop guard. The
+    // ScopedEnterHarness uses a nonexistent local named pipe and controlled
+    // delegates; this profile also isolates standalone DataGrid settings.
+    internal static void RunA1347Isolated(Action run)
+    {
+        if(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+            throw new InvalidOperationException("A1347 requires private desktop and no SQL target");
+        var oldTable=TableColumnMenu.TestProfileDirectory;
+        var oldEstimate=EstimateUiSettings.CheckProfileDirectory;
+        var profile=Path.Combine(Path.GetTempPath(),"gmc-a1347-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(profile);
+        TableColumnMenu.TestProfileDirectory=profile; EstimateUiSettings.CheckProfileDirectory=profile;
+        try{run();}
+        finally
+        {
+            TableColumnMenu.TestProfileDirectory=oldTable; EstimateUiSettings.CheckProfileDirectory=oldEstimate;
+            if(Directory.Exists(profile)&&Path.GetFileName(profile).StartsWith("gmc-a1347-",StringComparison.Ordinal))
+                Directory.Delete(profile,true);
+        }
+    }
+
+    private static void CheckA1347EstimateDrafts()
+    {
+        foreach(var field in new[]{"name","unit","area_manual"})
+        {
+            const int contract=12,obj=14,system=8;
+            var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,40,null,false,""){SystemId=system};
+            var position=new EstimateRow(RowKind.Position,1,1,31,false,"1","Воздуховод 400x300","м",2,10,20,5,false,""){SystemId=system};
+            var other=new EstimateRow(RowKind.Position,1,2,42,false,"2","Клапан","шт",2,10,20,5,false,""){SystemId=system};
+            var doc=new EstimateDocument(contract,"КП","КП","","","",0m,true,false,"",1,2,[heading,position,other],[position,other],
+                new(contract,"kp","",0,40,0,40,40,0,2)){RoundRows=true,SmrMode="pos",Statistics=new(40,0,0),
+                NativeSectionOrders=new Dictionary<int,int?>{[system]=0},NativeSectionSources=new Dictionary<int,long?>{[system]=null},
+                NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[31]=(system,null,0,null,false),[42]=(system,null,1,null,false)}};
+            using var h=new ScopedEnterHarness(doc);
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+            void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("A1347 "+field+": "+why);}
+            var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+            var nums=new Dictionary<(long,string),SqlScopedNumericCell>();
+            foreach(var r in new[]{position,other})
+                foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
+                    nums[(r.Id,f)]=ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,v);
+            var type=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!;
+            var cells=Activator.CreateInstance(type,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public,
+                null,[new Dictionary<long,SqlNoteWriteBaseline>(),nums,new Dictionary<(long,string),SqlNoteWriteBaseline>()],null);
+            h.Set("_scopedCells",cells);
+            static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+            var identities=new SqlEstimateIdentityOriginal(h.Nonce,owner,new[]{position,other}.Select(r=>
+                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V((long)r.Id+100),V(2d),V(null),V(null),V(null))))
+                {EstimateCells=true};
+            h.Set("_scopedEstimateIdentity",identities);h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",owner);
+            var grid=(DataGrid)h.Page.FindName("EstimateGrid");
+            var row=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==31);
+            var sibling=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==42);
+            var column=grid.Columns.Single(c=>c.SortMemberPath==(field=="area_manual"?"areaUnit":field));
+            if(field=="area_manual")column.Visibility=Visibility.Visible;
+            var source=grid.ItemsSource;var fifo=h.Get("_scopedQueue");var undo=h.Get("_scopedUndo");
+            var revision=h.Get("_publishedEstimateRevision");
+            h.Window.Left=20;h.Window.Top=20;h.Window.Activate();h.Window.UpdateLayout();
+            var tab=(RadioButton)h.Page.FindName("SummaryModeTab");
+            // Keep the normal non-forced destination reader held before SQL.
+            // This does not retire or alter any of the current draft owners.
+            h.Set("_summaryBusy",true);
+            var editor=ScopedEnterHarness.Begin(grid,row,column);
+            Need(editor is not null&&GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))==editor,
+                "real focused editor was not admitted");
+            var binding=editor!.GetBindingExpression(TextBox.TextProperty);
+            var property=field switch{"name"=>nameof(EditableEstimateRow.Name),"unit"=>nameof(EditableEstimateRow.Unit),
+                _=>nameof(EditableEstimateRow.AreaUnitEditText)};
+            var trigger=binding?.ParentBinding.UpdateSourceTrigger;
+            bool lostFocus=trigger==UpdateSourceTrigger.LostFocus||
+                trigger==UpdateSourceTrigger.Default&&TextBox.TextProperty.GetMetadata(typeof(TextBox)) is FrameworkPropertyMetadata
+                    { DefaultUpdateSourceTrigger: UpdateSourceTrigger.LostFocus };
+            Need(binding?.ParentBinding.Mode==BindingMode.TwoWay&&binding.ParentBinding.Path?.Path==property&&
+                lostFocus&&h.Get("_estimateTabDraft") is not null,
+                "expected actual LostFocus binding and exact captured draft");
+            string Value()=>field switch{"name"=>row.Name,"unit"=>row.Unit,_=>row.AreaUnitEditText};
+            var before=Value();var draft=field=="area_manual"?"0.777":field=="unit"?"мм":"Незавершённое имя";
+            var rowBasis=row.Source;var siblingBasis=sibling.Source;
+            editor.Text=draft;
+            // Deliberately model the binding-update-before-LostFocus race:
+            // verify that the row is dirty locally, not merely editor.Text.
+            binding!.UpdateSource();
+            Need(Value()==draft&&h.Submitted.Length==0,"actual binding did not carry the unsent local draft");
+            try
+            {
+                if(field=="name")
+                {
+                    var route=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+                        {RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent,Source=tab};
+                    tab.RaiseEvent(route);
+                    Need(!route.Handled&&GridEditInteraction.EditingCellContent(grid) is null&&Value()==before,
+                        "actual preview mouse did not restore just the local text");
+                }
+                else if(field=="unit")
+                {
+                    var route=new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice,Environment.TickCount,editor,tab)
+                        {RoutedEvent=Keyboard.PreviewGotKeyboardFocusEvent,Source=tab};
+                    tab.RaiseEvent(route);
+                    Need(!route.Handled&&GridEditInteraction.EditingCellContent(grid) is null&&Value()==before,
+                        "actual preview focus did not restore just the local text");
+                }
+                tab.IsChecked=true; // direct Checked additionally covers m²
+                h.Window.UpdateLayout();
+                Need(tab.IsChecked==true&&Equals(h.Get("_visibleEstimateMode"),"summary")&&
+                    ((FrameworkElement)h.Page.FindName("SummaryPanel")).IsVisible&&
+                    !((FrameworkElement)h.Page.FindName("EstimateTablePanel")).IsVisible&&
+                    GridEditInteraction.EditingCellContent(grid) is null&&!GridEditInteraction.HasPendingEdit(grid)&&Value()==before&&
+                    ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(row.Source,rowBasis)&&
+                    ReferenceEquals(sibling.Source,siblingBasis)&&ReferenceEquals(h.Get("_estimate"),doc)&&
+                    ReferenceEquals(h.Get("_scopedEstimateIdentity"),identities)&&ReferenceEquals(h.Get("_scopedCells"),cells)&&
+                    ReferenceEquals(h.Get("_scopedQueue"),fifo)&&ReferenceEquals(h.Get("_scopedUndo"),undo)&&
+                    Equals(h.Get("_publishedEstimateRevision"),revision)&&
+                    h.Get("_summaryBusy") is true&&h.Get("_summaryLoading") is false&&h.Submitted.Length==0,
+                    "tab switch submitted/discarded the wrong identity or did not restore original field");
+                Console.WriteLine($"A1347_KP_LOSTFOCUS_PASS field={field} route={(field=="name"?"preview_mouse":field=="unit"?"preview_focus":"direct_checked")} draft_restored=true original_exact=true submissions=0");
+            }
+            finally
+            {
+                if(GridEditInteraction.EditingCellContent(grid) is not null)
+                {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
+            }
+        }
+        CheckA1347ReentrantEditor();
+        Console.WriteLine("A1347_KP_EXTRA_PASS name/unit/area_manual=3/3 reentrant=true sql=NONE");
+    }
+
+    private sealed class A1347DraftProbe
+    {
+        public string Text {get;set;}="";
+    }
+
+    private static void CheckA1347ReentrantEditor()
+    {
+        void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("A1347 reentrant: "+why);}
+        var old=new A1347DraftProbe{Text="old"};var replacement=new A1347DraftProbe{Text="replacement"};
+        var oldSource=new System.Collections.ObjectModel.ObservableCollection<A1347DraftProbe>{old};
+        var freshSource=new System.Collections.ObjectModel.ObservableCollection<A1347DraftProbe>{replacement};
+        var grid=new DataGrid{AutoGenerateColumns=false,CanUserAddRows=false,ItemsSource=oldSource};
+        var column=new DataGridTextColumn{Header="Draft",Binding=new Binding(nameof(A1347DraftProbe.Text))
+            {Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.LostFocus}};
+        grid.Columns.Add(column);
+        var window=new Window{Content=grid,Width=640,Height=360,Left=20,Top=20,ShowInTaskbar=false,
+            WindowStartupLocation=WindowStartupLocation.Manual};
+        try
+        {
+            window.Show();window.Activate();window.UpdateLayout();
+            var first=ScopedEnterHarness.Begin(grid,old,column);
+            Need(first is not null,"first real editor unavailable");
+            first!.Text="old draft";first.GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+            Need(old.Text=="old draft","old draft source did not receive LostFocus value");
+            TextBox? next=null;
+            bool cancelled=GridEditInteraction.TryCancelTabEditor(grid,()=>true,_=>
+            {
+                // A synchronous application callback can retire the active
+                // source and mount another editor before the original cancel
+                // resumes. It must not be caught by the old cancellation.
+                old.Text="old";first.GetBindingExpression(TextBox.TextProperty)!.UpdateTarget();grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+                grid.ItemsSource=freshSource;grid.UpdateLayout();
+                next=ScopedEnterHarness.Begin(grid,replacement,column);
+                Need(next is not null,"replacement real editor unavailable");next!.Text="new draft";
+            });
+            Need(!cancelled&&next is not null&&ReferenceEquals(grid.ItemsSource,freshSource)&&
+                ReferenceEquals(grid.CurrentCell.Item,replacement)&&ReferenceEquals(grid.CurrentCell.Column,column)&&
+                ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)),next)&&
+                next.Text=="new draft"&&old.Text=="old"&&replacement.Text=="replacement","old cancellation touched the replacement editor");
+            Need(GridEditInteraction.TryCancelTabEditor(grid,()=>ReferenceEquals(grid.ItemsSource,freshSource))&&
+                GridEditInteraction.EditingCellContent(grid) is null&&!GridEditInteraction.HasPendingEdit(grid)&&replacement.Text=="replacement",
+                "replacement's own cancellation did not finish its idle row without commit");
+            Console.WriteLine("A1347_REENTRANT_PASS original_refused=true replacement_retained=true own_idle_row_finished=true");
+        }
+        finally
+        {
+            grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+            window.Content=null;window.Close();
+        }
+    }
 
     // CTX-021: synthetic read-only native-shaped rows on the actual КП view.
     // The existing private WPF harness supplies no real SQL connection.

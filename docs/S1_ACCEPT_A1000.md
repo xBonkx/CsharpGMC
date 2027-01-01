@@ -1309,10 +1309,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общие проверки A1340–A1345: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 942/954 адресных проверок, 0 skipped; 12 прежних source assertions (8 ранее известны, 4 воспроизведены на базовом source). Первичная ошибка offline synthetic schema fixtures (discount column) и новый stale source assertion исправлены; повторный прогон без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.
 
-<a id="s01-accept-a1347"></a>
-
-- [ ] **№A1347 · №16 · Незавершённый ввод отменяется при переключении вкладки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 16.2. Shared GridEditInteraction.TryCancelTabEditor cancels exact unsent active Cell and only its binding, idle row completion without cell commit, rechecks actual grid/source/item/editor before/after reentrant handlers. KP resets only exact LostFocus text/area, no clearing accepted slots or arbitrary reload. Shared preview mouse/focus/direct Checked for flat and contract tabs including physical ActGrid, header/charge unsubmitted reset preserves accepted native afterimage. Existing pending/unknown barriers retained when linked KS editor would be destroyed. Already accepted background receipt/FIFO/Undo unchanged.
-
 <a id="s01-accept-a1348"></a>
 
 - [ ] **№A1348 · №16 · Стабильная локальная сортировка КП и договоров по релевантности · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 16.3. Actual bug PublishScopedObjectRows RemoveAll+Add sent opened object to end; replace in same slot. Same-mode refresh retains order/selection/expansion, local per-DB hash/mode within-year score after confirmed meaningful visit (≥45 sec +1, ≥5min +3, promote ≥2, cap16, half each14d). Apply only natural mode re-entry/reopen, stable ties/new SQL order, no immediate jump or SQL order write, Archive/DS/stage hierarchy unchanged. Existing settings store atomic close save.
