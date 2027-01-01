@@ -29,6 +29,8 @@ internal static class RuntimeInputBurstChecks
             // Separate managed stand discovery never weakens the old disposable-copy admission.
             if (RuntimePhysicalInputChecks.SharedStandGroupRequested)
                 return RuntimePhysicalInputChecks.DescribeSharedStandGroupRequest(sectionScenario);
+            if (RuntimeCostOpeningReadOnlyChecks.ManagedRequested)
+                return RuntimeCostOpeningReadOnlyChecks.DescribeManagedReadOnlyRequest(sectionScenario);
             if (sectionScenario is not null) RuntimeSectionStepsChecks.RequireTarget();
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
