@@ -47,8 +47,8 @@ public sealed class PrimaryMenuIconParitySourceTests
             Source("ActsEditorView.xaml.cs"));
         var extra = Source("ActsEditorView.ExtraMenu.cs");
         Assert.Contains("new MenuItem { Header = label, IsEnabled = enabled }", extra);
-        Assert.Contains("Add(\"Выше\", -1, index > 0);", extra);
-        Assert.Contains("Add(\"Ниже\", 1, index < peers.Length - 1);", extra);
+        Assert.Contains("Add(\"Выше\", -1, before);", extra);
+        Assert.Contains("Add(\"Ниже\", 1, after);", extra);
         Assert.Contains("Add(\"Переместить после позиции…\", 0);", extra);
     }
 }
