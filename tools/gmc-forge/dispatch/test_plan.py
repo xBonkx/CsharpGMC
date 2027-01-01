@@ -486,7 +486,7 @@ class McpForgeScopeTests(unittest.TestCase):
         self.reads=sorted(p.MCP_DISPATCH_READS-p.MCP_DISPATCH_WRITES)
         self.other="tools/dev-index/mcp/unrelated.py"
         self.forge="tools/gmc-forge/dispatch/example.py"
-        for name in self.writes+self.reads+[self.other,self.forge]:
+        for name in sorted(set(self.writes+self.reads+[self.other,self.forge,"AGENTS.md"]) | p.DISPATCH_GUIDANCE_READS | p.CACHE_TRANSFER_WRITES | p.CACHE_TRANSFER_READS):
             path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"# fixture\n")
         p.git(self.root,"add","-A")
         p.git(self.root,"-c","user.name=QA","-c","user.email=qa@example.invalid","-c","commit.gpgsign=false",
@@ -504,6 +504,29 @@ class McpForgeScopeTests(unittest.TestCase):
                     dict(self.row,writePaths=["tools/dev-index/mcp/CLAIMS_CLIENT.py"])):
             self.assertIsNone(p.forge_git_paths(self.store,bad),bad)
         self.assertIsNotNone(p.forge_git_paths(self.store,dict(self.row,id="DEV-OTHER-01",writePaths=[self.forge],readPaths=[])))
+
+    def test_exact_cache_transfer_and_guidance_git_proofs_no_general_engine_docs_allowance(self):
+        cache={"id":"DEV-CACHE-10","domain":"forge","writePaths":sorted(p.CACHE_TRANSFER_WRITES),
+               "readPaths":sorted(p.CACHE_TRANSFER_READS),"writeMechanisms":["forge-identical-graph-transfer"],"readMechanisms":[]}
+        guide={"id":"DEV-DISPATCH-15","domain":"forge","writePaths":["AGENTS.md"],
+               "readPaths":sorted(p.DISPATCH_GUIDANCE_READS),"writeMechanisms":["forge-acceptance-guidance"],"readMechanisms":[]}
+        for row in (cache,guide):
+            proof=p.forge_git_paths(self.store,row)
+            self.assertEqual(set(proof["blobs"]),set(row["writePaths"]+row["readPaths"]))
+            for bad in (dict(row,id="DEV-OTHER-01"),dict(row,domain="functional"),dict(row,writeMechanisms=[]),
+                        dict(row,readPaths=row["readPaths"][:-1]),dict(row,writePaths=row["writePaths"]+[self.other]),
+                        dict(row,readMechanisms=["unreviewed"]),dict(row,writeSymbols=["X:M:X.Run"])):
+                self.assertIsNone(p.forge_git_paths(self.store,bad),bad)
+        for row,path in ((cache,"tools/dev-index/engine/CacheProof.cs"),(guide,"AGENTS.md")):
+            file=self.root/path;file.write_bytes(b"# dirty\n")
+            self.assertIsNone(p.forge_git_paths(self.store,row))
+            p.git(self.root,"update-index","--assume-unchanged","--",path)
+            self.assertIsNone(p.forge_git_paths(self.store,row))
+            p.git(self.root,"update-index","--no-assume-unchanged","--",path);file.write_bytes(b"# fixture\n")
+            self.assertIsNotNone(p.forge_git_paths(self.store,row))
+            original=Path.is_symlink
+            with patch.object(Path,"is_symlink",lambda obj:obj==file or original(obj)):
+                self.assertIsNone(p.forge_git_paths(self.store,row))
 
     def test_mcp_dirty_hidden_flags_or_link_never_prove(self):
         path=self.root/self.writes[0]

@@ -403,6 +403,17 @@ def direct_impact(store,sid):
 MCP_DISPATCH_WRITES={"tools/dev-index/mcp/"+p for p in
                      ("claims_client.py","server.py","test_claims_client.py","test_server.py")}
 MCP_DISPATCH_READS=MCP_DISPATCH_WRITES|{"tools/dev-index/mcp/index_store.py","tools/dev-index/mcp/route_bridge.py"}
+# Exact exceptional Git-only guidance and engine-cache transfer scopes.
+# Neither is a general docs/engine allowance or a substitute for product
+# Roslyn evidence. These tracked tool files are outside the modeled Core/App.
+DISPATCH_GUIDANCE_READS={"tools/gmc-forge/dispatch/CLAIMS_LAN.md","tools/gmc-forge/dispatch/plan.py",
+                         "tools/gmc-forge/dispatch/claims.py","tools/dev-index/mcp/server.py","tools/dev-index/mcp/claims_client.py"}
+CACHE_TRANSFER_WRITES={"tools/dev-index/engine/"+p for p in ("CacheProof.cs","Program.cs","CacheProofTests.cs")}|{
+    "tools/gmc-forge/index_manager/manager.py","tools/gmc-forge/index_manager/test_manager.py",
+    "tools/gmc-forge/dispatch/host_watch.py","tools/gmc-forge/dispatch/test_host_watch.py"}
+CACHE_TRANSFER_READS={"tools/dev-index/engine/"+p for p in ("RepoSnapshot.cs","Projects.cs","PathSafety.cs","CoreWalkReuse.cs","GmcSmeta.DevIndex.csproj")}|{
+    "tools/dev-index/mcp/index_store.py","tools/dev-index/mcp/server.py","tools/dev-index/mcp/route_bridge.py",
+    "tools/gmc-forge/gmc.py","tools/gmc-forge/dispatch/claims.py","tools/gmc-forge/dispatch/plan.py","docs/DEVTOOLS_TODO.md"}
 
 
 def forge_git_paths(store,candidate):
@@ -419,8 +430,16 @@ def forge_git_paths(store,candidate):
                 or (mcp_dispatch and path in (MCP_DISPATCH_WRITES if write else MCP_DISPATCH_READS)))
     def allowed(path,write):
         return tooling(path,write) or path in ("CURRENT_TASK.md","docs/DEVTOOLS_TODO.md")
-    if not any(tooling(p,True) and p.endswith(".py") for p in writes) or not (
-            all(allowed(p,True) for p in writes) and all(allowed(p,False) for p in reads)):
+    no_symbols=not candidate.get("writeSymbols") and not candidate.get("readSymbols")
+    guidance=(mcp_dispatch and writes==["AGENTS.md"] and len(reads)==len(DISPATCH_GUIDANCE_READS)
+              and set(reads)==DISPATCH_GUIDANCE_READS and no_symbols
+              and candidate.get("writeMechanisms")==["forge-acceptance-guidance"] and not candidate.get("readMechanisms"))
+    cache_transfer=(candidate.get("id")=="DEV-CACHE-10" and len(writes)==len(CACHE_TRANSFER_WRITES)
+                    and set(writes)==CACHE_TRANSFER_WRITES and len(reads)==len(CACHE_TRANSFER_READS)
+                    and set(reads)==CACHE_TRANSFER_READS and no_symbols
+                    and candidate.get("writeMechanisms")==["forge-identical-graph-transfer"] and not candidate.get("readMechanisms"))
+    if not (guidance or cache_transfer) and (not any(tooling(p,True) and p.endswith(".py") for p in writes) or not (
+            all(allowed(p,True) for p in writes) and all(allowed(p,False) for p in reads))):
         return None
     sha=store.provenance_result().get("verifiedRepoSha")
     root=store.repo
