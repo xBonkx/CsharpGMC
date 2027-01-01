@@ -550,10 +550,6 @@
 
 Общая проверка прохода: Windows Release `dotnet build GmcSmeta.slnx` 451 предупреждение / 0 ошибок; адресные xUnit 191/191 PASS, 0 пропусков. `SummaryWorkRenamePreviewChecks.Run` PASS в собранном App.Checks, без SQL. Живой отклик №785, двухклиентская приёмка, полный прогон и релиз не выполнялись.
 
-<a id="s01-accept-810"></a>
-
-- [ ] **№810 · Закупочная цена группы 3–8 обычных позиций КП (№18) — CODE READY, живая приёмка NOT RUN.** `PrepareScopedNumeric`/`FromOwnedEstimate` и существующий ScopedCellBurst/FIFO дают немедленный SQL-native preview заголовка группы и всех раскрытых участников; следующее независимое qty/price/work_price или note вне всего состава не ждёт SQL. Двусторонний WritesDependency, полный membership, нативные FLOAT/ключ и атомарная своя Undo. Приёмка: группа 3–8, независимый ввод и конфликт каждого члена; >8, формулы, зависимые/этапные группы отдельно.
-
 <a id="s01-accept-811"></a>
 
 - [ ] **№811 · Работа → материал в Сводной обычного КП (№19) — CODE READY, живая приёмка NOT RUN.** Подтверждённая отдельная работа без закупки/комплектующих/этапов/актов: точный native qty той же Сводной из PlainPositionEligibility + EstimateIdentity, name/unit/system/catalog/owner/epoch. При переименовании в материал состав, сортировка, фильтр и суммы обновляются прежним worker, writer/FIFO/receipt/Undo неизменны. Приёмка: обратный переход, активный фильтр, отказ; существующая закупка, связи и неизвестные владельцы отдельно.
@@ -626,10 +622,6 @@ Windows Release: итоговая сборка 125 предупреждений 
 
 Windows Release `dotnet build GmcSmeta.slnx`: 453 предупреждения / 0 ошибок; адресные xUnit 196/200 PASS, 0 пропусков. Четыре прежних source-сбоя класса EstimateMutationGateCompletionSourceTests на тех же assertions воспроизведены после восстановления исходных src от `4be034c7a` тем же тестовым бинарником. `SummarySelectedFirstSupplierChecks.Run`, `SummaryTypedSupplierPreviewChecks.Run` и `SummaryFirstSupplierPreviewChecks.Run` PASS в собранном App.Checks. Полный прогон, живая SQL/WPF, 2500+ строк на двух клиентах и №785 не выполнялись.
 
-<a id="s01-accept-834"></a>
-
-- [ ] **№834 · Закупочная цена группы 9–32 и независимый следующий ввод (№18) — CODE READY, live acceptance NOT RUN.** «Одинаковые»: полный состав группы 9–32 в существующем native direct-adapter budget, `SubmitFinancialInputAsync`/`PrepareScopedNumeric` готовят exact proof в Task.Run по опубликованному owner (включая скрытые позиции); UI перед handoff сверяет owner/visit/identity, после admission обновляет заголовок и только реализованные строки с recycling. Независимые note/qty/price/work_price другого видимого корня не ждут SQL; отпускная сумма группы не меняется от закупа, денежная правка использует `TrackCellMoneyEdit` и exact leaf postimage/collateral readback. Тот же `ScopedCellBurst`/FIFO/receipt/Undo; при конфликте или unknown прогноз отзывается без повтора COMMIT. Приёмка: 9/17/32, развернутые строки, независимый ввод, отказ, Undo. 33+, отпускная >8, СМР-группы, формулы/неполные/сложные составы — прежний защищённый путь.
-
 <a id="s01-accept-835"></a>
 
 - [ ] **№835 · Первое назначение нового имени поставщика 2–32 позициям Сводной (№19) — CODE READY, live acceptance NOT RUN.** В режиме «по поставщику» явно выбранные пустые обычные позиции получают новое введённое имя одной транзакцией. Сразу текст, после фоновой проверки выделения и справочника — группа, совпадения фильтра и суммы без ожидания ACK, ID не прогнозируются. `CheckFirstSpelling`, `CreateSummaryBatch`/`ReadNativeBatch`, один receipt, Undo по физическим ID всех закупок. SQL-эквивалентное иное написание под name-lock отклоняется до изменений закупок; unknown COMMIT не повторяется. Приёмка: выделенные 2–32, ввод нового имени, коллация, конфликт, Undo. Неизвестные объединения, существующая закупка и смена вида с комплектующей отдельно.
@@ -673,10 +665,6 @@ Windows Release `dotnet build GmcSmeta.slnx`: 453 предупреждения /
 - [ ] **№845 · Отпускная цена независимой строки и следующий qty комплектующей (№23) — CODE READY, live acceptance NOT RUN.** Обратный порядок: цена продажи обычной верхней строки → qty прямой комплектующей другого родителя до первого ACK. Исходная/ожидаемая цена, её writer, смонтированная строка, полный checkpoint и обе непересекающиеся native scope; `EstimateEditPreview`/`MaterialsTileTotals` дают цельный postimage. Два receipt/readback и отдельный Undo через прежний FIFO. Подписанный, родитель этой комплектующей, формула и план первым не открыты. Приёмка: обе правки, отказ, конфликт, деньги, Undo. Same-family plan требует зависимости второй операции от первой нативной qty/квитанции; root с детьми не имеет обычного price-original, м² требует зависимый writer, standalone plan первым допускает подпись.
 
 Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения / 0 ошибок; адресные xUnit 233/237 PASS, 0 пропусков. Четыре прежних source-сбоя `EstimateReloadSchedulingSourceTests` (`Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher`, `ScopedIdleFeedKeepsCancellationAndContextThroughPublication`) и `EstimateDocumentActionsSourceTests` (`ScopedContractDiscountUsesOneOwnedSnapshotFifoAndReadback`, `DocumentActionsDoNotDuplicateRefreshOrContractCardTools`) на тех же assertions воспроизведены после восстановления исходных src от `91ce49e6` тем же тестовым бинарником. `SummaryVacantAddendumClearChecks.Run` PASS в собранном App.Checks. Полный прогон, живая SQL/WPF, 2500+ строк на двух клиентах и №785 не выполнялись.
-
-<a id="s01-accept-846"></a>
-
-- [ ] **№846 · Отпускная цена 9–32 и СМР по позициям 2–32 в группе КП (№18) — CODE READY, live acceptance NOT RUN.** «Одинаковые»: полный native selector и все qty/ключи, для СМР неизменная цена материала, точный rounding и сумма на worker, канонические итоги. На admission сразу цена, видимые строки/группа и карточки; последующие независимые qty/price/work_price/note идут в старую FIFO. СМР не подменяет материальную сумму. Переиспользованы общий `PreparedEstimateGroup`, `TrackGroupMoneyEdit`, opt-in штатного after-journal writer (до/после и неизменившиеся, locked/pos, формулы, весь BindCurrent), отдельные Undo/Redo, unknown COMMIT без повтора. Обычный sale/формулы не переведены на новый writer. Приёмка: отпуск 9/17/32, СМР 2/9/32, recycling, следующий ввод, отказ, Undo. >32 — отдельный bulk-транспорт, linked/этапы/формулы/пересечения не расширены.
 
 <a id="s01-accept-847"></a>
 
