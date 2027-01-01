@@ -74,7 +74,7 @@ def tool_spec(name):
                "domain":{"type":"string","enum":["functional","legacy","optimization","forge","acceptance"],"maxLength":12},
                "priority":{"type":"string","enum":["P0","P1","P2","P3"],"maxLength":2},
                "owner":{"type":"string","minLength":1,"maxLength":96,"description":"Explicit coordinator label only; no authentication or ownership inference."}}
-        for field,low,high,length in (("writePaths",1,CLAIM_MAX_LARGE_WRITE_PATHS,220),("readPaths",0,CLAIM_MAX_LARGE_READ_PATHS,220),
+        for field,low,high,length in (("writePaths",0,CLAIM_MAX_LARGE_WRITE_PATHS,220),("readPaths",0,CLAIM_MAX_LARGE_READ_PATHS,220),
                 ("writeMechanisms",0,12,96),("readMechanisms",0,12,96),("dependencies",0,12,80)):
             props[field]={"type":"array","minItems":low,"maxItems":high,"items":{"type":"string","minLength":1,"maxLength":length}}
         selector={"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":220},
@@ -98,7 +98,7 @@ def tool_spec(name):
                          "scopeConfirmed":{"type":"boolean"},"priority":{"type":"string","enum":["P0","P1","P2","P3"],"maxLength":2},
                          "authorization":{"type":"string","enum":["confirmed","required"],"maxLength":9},
                          "continuationConfirmed":{"type":"boolean"}}
-            for field, low, high, length in (("writePaths",1,CLAIM_MAX_LARGE_WRITE_PATHS,4096),("readPaths",0,CLAIM_MAX_LARGE_READ_PATHS,4096),
+            for field, low, high, length in (("writePaths",0,CLAIM_MAX_LARGE_WRITE_PATHS,4096),("readPaths",0,CLAIM_MAX_LARGE_READ_PATHS,4096),
                     ("writeMechanisms",0,12,96),("readMechanisms",0,12,96),
                     ("writeSymbols",0,CLAIM_MAX_LARGE_WRITE_SYMBOLS,800),("readSymbols",0,6,800),("dependencies",0,12,96)):
                 candidate[field]={"type":"array","minItems":low,"maxItems":high,

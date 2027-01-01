@@ -135,6 +135,48 @@ class ClaimsTests(unittest.TestCase):
             self.assertEqual(rows,tuple(x for x in raw if x[0]==kept["claimId"]))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM host_release_receipts").fetchone()[0],1)
 
+    def test_managed_read_only_two_actual_claims_and_writer_conflict(self):
+        self.registry.authorized=c.grants({"owners":{k:{"token":v,"domains":["functional","acceptance"]}
+                                                  for k,v in self.tokens.items()}})
+        common=dict(domain="acceptance",writePaths=[],readPaths=["src/A.cs"],
+                    readMechanisms=["managed-test-home-native-runtime","qa-testhome-193-doc13"],
+                    readSymbols=["Demo:M:Demo.A.Run"])
+        a=self.candidate("974","alice","src/A.cs",**common)
+        b=self.candidate("980","bob","src/A.cs",**common)
+        first,second=self.race(a,b)
+        self.assertEqual((first["status"],second["status"]),("ACQUIRED","ACQUIRED"))
+        state=self.request("alice","list")
+        self.assertEqual(state["status"],"CLAIMS_COMPLETE")
+        self.assertEqual({r["id"] for r in state["claims"]},{"974","980"})
+        self.assertTrue(all(r["writePaths"]==[] and r["writeSymbols"]==[] and r["writeMechanisms"]==[] for r in state["claims"]))
+        for writer,reason in (
+            (self.candidate("BUG-1","alice","src/A.cs"),"FILE_SCOPE_OVERLAP"),
+            (self.candidate("BUG-2","alice","src/B.cs",writeMechanisms=["managed-test-home-native-runtime"]),"SHARED_MECHANISM_OVERLAP"),
+            (self.candidate("BUG-3","alice","src/B.cs",writeSymbols=["Demo:M:Demo.A.Run"]),"SHARED_SYMBOL_OVERLAP"),
+            (dict(b,id="974"),"SAME_OR_PARENT_CHILD_TASK")):
+            with self.subTest(id=writer["id"]):
+                denied=self.request(writer["owner"],"acquire",candidate=writer)
+                self.assertEqual((denied["status"],denied["reason"]),("HOLD",reason))
+        self.assertEqual(self.release(first)["status"],"RELEASED")
+        self.assertEqual(self.release(second)["status"],"RELEASED")
+        self.assertEqual(self.request("alice","list")["claims"],[])
+
+    def test_managed_read_only_rejects_empty_or_hidden_write_scope(self):
+        self.registry.authorized=c.grants({"owners":{k:{"token":v,"domains":["functional","acceptance"]}
+                                                  for k,v in self.tokens.items()}})
+        good=self.candidate("974","alice","src/A.cs",domain="acceptance",writePaths=[],readPaths=["src/A.cs"],
+            readMechanisms=["managed-test-home-native-runtime","qa-testhome-193-doc13"],readSymbols=["Demo:M:Demo.A.Run"])
+        for bad in (dict(good,domain="functional"),dict(good,id="BUG-1"),
+                    dict(good,writeMechanisms=["hidden-writer"]),dict(good,writeSymbols=["Demo:M:Demo.A.Run"]),
+                    dict(good,readPaths=[]),dict(good,readPaths=["src/Missing.cs"]),dict(good,readSymbols=[]),
+                    dict(good,readMechanisms=["managed-test-home-native-runtime"]),
+                    dict(good,readMechanisms=["managed-test-home-native-runtime","qa-testhome-193-doc0"]),
+                    dict(good,readMechanisms=["managed-test-home-native-runtime","qa-testhome-193-doc13","extra"]),
+                    dict(good,readMechanisms=["managed-test-home-native-runtime","qa-testhome-193-doc9999999999999999999"])):
+            with self.subTest(candidate=bad):
+                self.assertEqual(self.request("alice","acquire",candidate=bad)["status"],"HOLD")
+        self.assertEqual(self.request("alice","list")["claims"],[])
+
     def test_conflicting_real_http_races_and_disjoint(self):
         a=self.candidate("BUG-1","alice","src/A.cs")
         b=self.candidate("BUG-2","bob","src/B.cs")

@@ -46,6 +46,41 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(root,self.root);self.assertEqual(head,HEAD)
             row=rows[0];return {row["id"]:task_card(row,**(card_changes or {}))}
         with patch.object(plan,"git",return_value=HEAD):return d.draft(self.store,self.args,card_reader=reader,**kw)
+    def managed_card(self):
+        id=self.args["id"]
+        return {"task":{"id":id,"exactRecords":1,"acceptanceVerified":False,"reportedStatus":"CODE READY",
+                        "reportedPriority":"P1","checkboxStates":["unchecked"]},
+                "records":[{"file":"docs/S1_ACCEPT_662.md","line":10,"kind":"exact acceptance checklist ID",
+                            "criterion":{"text":"actual managed read-only opening"},"checkbox":"unchecked",
+                            "acceptanceLocator":{"id":id,"indexFile":"docs/S1_ACCEPTANCE.md","anchor":"s01-accept-"+id.lower(),
+                                "indexLine":1,"anchorLine":9,"lastLine":11,"checklistCount":1,"criterionBlockSha256":"a"*64}}]}
+
+    def test_managed_read_only_draft_resolves_exact_read_and_never_grants(self):
+        self.args.update(id="974",domain="acceptance",writePaths=[],writeMechanisms=[],writeSelectors=[],
+                         readPaths=["src/B.cs"],readMechanisms=["managed-test-home-native-runtime","qa-testhome-193-doc13"])
+        result=self.run_draft(self.managed_card())
+        self.assertEqual(result["status"],"DRAFT_ONLY")
+        cand=result["candidate"]
+        self.assertEqual((cand["writePaths"],cand["writeSymbols"],cand["writeMechanisms"]),([],[],[]))
+        self.assertEqual(cand["readSymbols"],[READ]);self.assertEqual(result["suggestedReadPaths"],[])
+        self.assertFalse(cand["scopeConfirmed"]);self.assertEqual(cand["authorization"],"required")
+        self.assertEqual(result["dispatchCount"],0)
+        self.assertEqual(plan.scope(self.root,dict(cand,scopeConfirmed=True,authorization="confirmed"))["readSymbols"],[READ])
+        self.args["readSelectors"]=[]
+        self.assertEqual(self.run_draft(self.managed_card())["status"],"HOLD")
+        self.args["readSelectors"]=[{"path":"src/B.cs","symbol":READ}]
+        self.args["writeSelectors"]=[{"path":"src/B.cs","symbol":READ}]
+        self.assertEqual(self.run_draft(self.managed_card())["status"],"HOLD")
+        self.args["writeSelectors"]=[];self.args["domain"]="functional"
+        self.assertEqual(self.run_draft(self.managed_card())["status"],"HOLD")
+
+    def test_managed_read_only_schema_exposes_zero_write_paths_on_all_entries(self):
+        from server import tool_spec
+        draft=tool_spec("scope_draft")["inputSchema"]["properties"]
+        plan_schema=tool_spec("claims_plan")["inputSchema"]["properties"]["candidates"]["items"]["properties"]
+        acquire=tool_spec("claims_acquire")["inputSchema"]["properties"]["candidate"]["properties"]
+        self.assertEqual([x["writePaths"]["minItems"] for x in (draft,plan_schema,acquire)],[0,0,0])
+
     def test_exact_draft_adds_only_missing_reads_and_not_authority(self):
         result=self.run_draft();self.assertEqual(result["status"],"DRAFT_ONLY");self.assertEqual(result["suggestedReadPaths"],["src/C.cs"])
         cand=result["candidate"];self.assertFalse(cand["scopeConfirmed"]);self.assertEqual(cand["authorization"],"required");self.assertFalse(cand["continuationConfirmed"])

@@ -53,7 +53,7 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
             if len(initial_reads)>plan.MAX_LARGE_READ_PATHS:
                 return hold("LARGE_READ_SCOPE_BOUND",declaredReadPathCount=len(initial_reads),readPathBound=plan.MAX_LARGE_READ_PATHS)
             row[plan.LARGE_READ_SCOPE_FIELD]=True  # shape validation only
-        row=plan.scope(root,row)
+        row=plan.scope(root,row,draft_shape=True)
         row.pop(plan.LARGE_READ_SCOPE_FIELD,None)  # discard temporary shape marker before proof
         wide=row.get(plan.LARGE_SCOPE_FIELD) is True
         if any(not (root/path).is_file() for path in row["readPaths"]): return hold("DECLARED_READ_FILE_NOT_FOUND")
@@ -77,6 +77,10 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
                     symbols.append(sid)
                 row[field]=plan.bounded_list(symbols,limit,plan.symbol_id)
             if not row["writeSymbols"] and not row["readSymbols"]: return hold("NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE")
+            if not row["writePaths"]:
+                # Resolve and validate the actual R symbols before any returned
+                # W0 candidate. This is still a non-authorizing DRAFT_ONLY.
+                row=plan.scope(root,dict(row,scopeConfirmed=True))
             added={}; direct=set()
             declared_reads=len(row["readPaths"])
             for sid in row["writeSymbols"]:

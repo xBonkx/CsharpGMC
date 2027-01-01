@@ -130,7 +130,7 @@ def symbol_id(value):
     return value
 
 
-def scope(root,row,claim=False):
+def scope(root,row,claim=False,*,draft_shape=False):
     if not isinstance(row,dict):
         fail("INVALID_SCOPE_ROW")
     id=exact_id(row.get("id"))
@@ -144,6 +144,8 @@ def scope(root,row,claim=False):
         fail("UNKNOWN_SCOPE_OWNER")
     write_paths=row.get("writePaths")
     if not isinstance(write_paths,list): fail("MISSING_OR_UNBOUNDED_SCOPE")
+    managed_read_only=not write_paths
+    if draft_shape and claim: fail("DRAFT_SCOPE_NEVER_CLAIM")
     wide=len(write_paths)>MAX_WRITE_PATHS
     if wide and row.get(LARGE_SCOPE_FIELD) is not True: fail("LARGE_WRITE_SCOPE_CONFIRMATION_REQUIRED")
     if not wide and LARGE_SCOPE_FIELD in row: fail("LARGE_WRITE_SCOPE_FLAG_ONLY_FOR_WIDE")
@@ -157,12 +159,27 @@ def scope(root,row,claim=False):
         if row.get(LARGE_READ_SCOPE_FIELD) is not True: fail("LARGE_READ_SCOPE_CONFIRMATION_REQUIRED")
         if len(read_paths)>MAX_LARGE_READ_PATHS: fail("LARGE_READ_SCOPE_BOUND")
     result={"id":id,"domain":domain,"owner":owner,
-            "writePaths":bounded_list(write_paths,MAX_LARGE_WRITE_PATHS if wide else MAX_WRITE_PATHS,lambda v:exact_path(root,v),False),
+            "writePaths":bounded_list(write_paths,MAX_LARGE_WRITE_PATHS if wide else MAX_WRITE_PATHS,lambda v:exact_path(root,v),managed_read_only),
             "readPaths":bounded_list(read_paths,MAX_LARGE_READ_PATHS if wide_read else MAX_READ_PATHS,lambda v:exact_path(root,v)),
             "writeMechanisms":bounded_list(row.get("writeMechanisms"),12,mechanism),
             "readMechanisms":bounded_list(row.get("readMechanisms"),12,mechanism),
             "writeSymbols":bounded_list(row.get("writeSymbols"),MAX_LARGE_WRITE_SYMBOLS if wide else MAX_WRITE_SYMBOLS,symbol_id),
             "readSymbols":bounded_list(row.get("readSymbols"),6,symbol_id)}
+    if managed_read_only:
+        # A W0 reservation is strictly a numbered managed read-only acceptance
+        # scope, not execution authority. Ordinary work still needs a W file.
+        # The draft can resolve selectors after shape validation; every live
+        # candidate and persisted claim requires positive resolved R symbols.
+        mechanisms=set(result["readMechanisms"])
+        document_keys=[m for m in mechanisms if re.fullmatch(r"qa-testhome-193-doc[1-9][0-9]{0,18}",m)]
+        if (domain!="acceptance" or not NUMBERED_ACCEPTANCE.fullmatch(id)
+                or result["writeMechanisms"] or result["writeSymbols"]
+                or not result["readPaths"] or (not result["readSymbols"] and not draft_shape)
+                or len(document_keys)!=1 or int(document_keys[0].removeprefix("qa-testhome-193-doc"))>2**63-1
+                or mechanisms!={"managed-test-home-native-runtime",document_keys[0]}):
+            fail("MANAGED_READ_ONLY_ACCEPTANCE_SCOPE_REQUIRED")
+        if any(not (root/path).is_file() for path in result["readPaths"]):
+            fail("DECLARED_READ_FILE_NOT_FOUND")
     if wide: result[LARGE_SCOPE_FIELD]=True
     if wide_read: result[LARGE_READ_SCOPE_FIELD]=True
     if claim:
