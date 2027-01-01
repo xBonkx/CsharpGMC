@@ -1,5 +1,6 @@
 using GmcSmeta.App.Checks;
 using GmcSmeta.App;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -118,6 +119,141 @@ internal static class SummaryWideProjectionChecks
             all.MCost != data.Amounts.MaterialCost || all.MSell != data.Amounts.MaterialSell)
             throw new Exception("All-matching text filter dropped the complete financial basis.");
     }
+    internal sealed record A1258Case(string Name, EstimateView.SummaryProjectionInput Input, EstimateView.SummaryProjection Expected);
+
+    // Unlike the older broad projection fixture, these native-shaped rows
+    // include actual cross-system/supplier identity merges and nonzero money.
+    // The detached comparator has the identical native row references but not
+    // permission to borrow range ownership or the cached system templates.
+    internal static IEnumerable<A1258Case> A1258Cases()
+    {
+        var members = Enumerable.Range(1, 3300).Select(i =>
+        {
+            int system = (i - 1) / 1100 + 1;
+            var name = "Позиция " + ((i - 1) % 1100 + 1);
+            var unit = system == 3 && i % 5 == 0 ? "м" : "шт";
+            var supplier = ((i + 2 * system) % 3) switch { 0 => "Снаб", 1 => "Альфа", _ => "" };
+            return new CostSummaryRow(i, system, name, unit, 1 + i % 7, supplier,
+                0m, 0m, 0m, 0m, false, false, false, false,
+                2m + i % 17, 7m + i % 13, 1m + i % 4, 3m + i % 7, false, 2m + i % 17, false, false);
+        }).ToList();
+        var raw = new CostSummaryData([(2, "Дочерний", true), (3, "Другой", false), (1, "Родитель", false)],
+            members, [("Доставка", 123m, 257m, "trans")], [], 777m)
+            { SystemParents = new Dictionary<long, long> { [2] = 1 } };
+        var data = SqlServerCostSummary.FinalizePrivateSummaryRows(members, default, openingBounds: true)!.Attach(raw);
+        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        var detached = data with { Rows = data.Rows };
+        if (data.Rows is not SqlServerCostSummary.OpeningRows native || !native.IsOwner(data) || native.IsOwner(detached) ||
+            data.Systems.Any(s => native.For(s.Id).Count != data.Rows.Count(r => r.SystemId == s.Id)))
+            throw new Exception("A1258 native range owner not exercised.");
+        var index = new CostSummarySearchIndex(detached.Rows, labels);
+        var plain = new EstimateView.SummaryProjectionInput(data, null, labels, null, "", "kp", "kp", false,
+            CostMissingPrice.None, new(), new(), new());
+        var cached = EstimateView.BuildSummaryProjection(plain, default);
+        var collapsed = plain with { CollapsedSystems = new() { 1 } };
+        foreach (var (name, route) in new (string, EstimateView.SummaryProjectionInput)[]
+        {
+            ("kp-name-folded", collapsed with { Sort = "name" }),
+            ("kp-cost", plain with { Sort = "cost" }),
+            ("kp-margin", plain with { Sort = "margin" }),
+            ("kp-percent", plain with { Sort = "pct" }),
+            ("sup-name-folded", plain with { Mode = "sup", Sort = "name", CollapsedSuppliers = new() { "Снаб" } }),
+            ("sup-retail", plain with { Mode = "sup", Sort = "sell" }),
+            ("same-name", plain with { Mode = "same", Sort = "name" }),
+            ("same-margin", plain with { Mode = "same", Sort = "margin" }),
+            ("kp-cached", plain with { CachedKpGroups = cached.KpGroups, CachedKpMembership = cached.KpMembership }),
+            ("kp-cached-folded", collapsed with { CachedKpGroups = cached.KpGroups, CachedKpMembership = cached.KpMembership }),
+            ("sup-retail-stale-source", plain with { Mode = "sup", Sort = "sell" })
+        })
+        {
+            var expected = EstimateView.BuildSummaryProjection(route with
+            { Data = detached, SearchIndex = index, CachedKpGroups = null, CachedKpMembership = null }, default);
+            yield return new(name, route, expected);
+        }
+    }
+
+    internal static void CheckA1258RowMoney(A1258Case scenario, IEnumerable<EstimateView.SummaryRow> rows)
+    {
+        var data = scenario.Input.Data;
+        var native = data.Rows.ToDictionary(r => r.Id);
+        foreach (var row in rows)
+        {
+            void Need(bool condition, string problem) { if (!condition) throw new Exception($"A1258 {scenario.Name}/{row.Kind}/{row.Name}: {problem}"); }
+            if (row.IsExtraRow)
+            {
+                var extra = data.Extra.Single(e => e.Name == row.Name);
+                Need(row.TotalCostText == Money.Format(extra.Cost) && row.TotalSellText == Money.Format(extra.Sell), "extra amount changed");
+                continue;
+            }
+            Need(row.IsTotalRow || (row.IsPositionRow || row.IsSystemHeader) && row.MemberIds.Length > 0, "missing native money membership");
+            var members = row.IsTotalRow ? data.Rows : row.MemberIds.Select(id => native[id]).ToArray();
+            var mc = members.Sum(r => r.MCost); var ms = members.Sum(r => r.MSell);
+            var wc = members.Sum(r => r.WCost); var ws = members.Sum(r => r.WSell);
+            var oc = row.IsTotalRow ? data.Extra.Sum(e => e.Cost) : 0m;
+            var os = row.IsTotalRow ? data.Extra.Sum(e => e.Sell) : 0m;
+            Need(row.MCostText == Money.Format(mc) && row.MSellText == Money.Format(ms) &&
+                row.WCostText == Money.Format(wc) && row.WSellText == Money.Format(ws) &&
+                row.TotalCostText == Money.Format(mc + wc + oc) && row.TotalSellText == Money.Format(ms + ws + os) &&
+                row.MatLegacyMargin == ms - mc && row.WorkLegacyMargin == ws - wc, "native member money/margin changed");
+        }
+    }
+
+    internal static void CheckA1258Result(A1258Case scenario, EstimateView.SummaryProjection actual)
+    {
+        var input = scenario.Input;
+        var data = input.Data;
+        var expected = scenario.Expected;
+        void Need(bool condition, string problem) { if (!condition) throw new Exception($"A1258 {scenario.Name}: {problem}"); }
+        var sums = (MC: data.Rows.Sum(r => r.MCost), MS: data.Rows.Sum(r => r.MSell),
+            WC: data.Rows.Sum(r => r.WCost), WS: data.Rows.Sum(r => r.WSell));
+        var money = new CostSummaryAmounts(sums.MC, sums.MS, sums.WC, sums.WS,
+            data.Extra.Sum(e => e.Cost), data.Extra.Sum(e => e.Sell), sums.MS, data.SmrContract);
+        Need(sums.MC > 0 && sums.MS > 0 && sums.WC > 0 && sums.WS > 0, "nonzero native money not exercised");
+        Need(ReferenceEquals(actual.AmountSnapshot.Data, data) && actual.Amounts == money &&
+            (actual.MCost, actual.MSell, actual.WCost, actual.WSell) == (sums.MC, sums.MS, sums.WC, sums.WS) &&
+            !actual.Filtered && actual.Shown == data.Rows.Count && actual.FoldedVisible == expected.FoldedVisible &&
+            SummaryRowSequence.Same(actual.Rows, expected.Rows) && actual.Rows.Count(r => r.IsExtraRow) == data.Extra.Count &&
+            actual.Rows[^1].IsTotalRow, "authoritative money/order/stripes/complete group membership changed");
+        CheckA1258RowMoney(scenario, actual.Rows);
+        var native = data.Rows.ToDictionary(r => r.Id);
+        var headers = actual.Rows.Where(r => r.IsSystemHeader).ToArray();
+        var positions = actual.Rows.Where(r => r.IsPositionRow).ToArray();
+        if (input.Mode == "same")
+        {
+            var groups = data.Rows.GroupBy(r => (r.Name, r.Unit)).ToDictionary(g => g.Key, g => g.Select(r => r.Id).Order().ToArray());
+            Need(headers.Length == 0 && positions.Length == groups.Count &&
+                positions.Any(r => r.IsMerged && r.MemberIds.Select(id => native[id].SystemId).Distinct().Count() > 1 &&
+                    r.MemberIds.Select(id => native[id].Supplier).Distinct().Count() > 1), "cross-system/supplier merge not exercised");
+            foreach (var row in positions)
+            {
+                var first = native[row.MemberIds[0]];
+                Need(row.MemberIds.Order().SequenceEqual(groups[(first.Name, first.Unit)]), "merged exact member set changed");
+            }
+            Need(positions.SelectMany(r => r.MemberIds).Order().SequenceEqual(native.Keys.Order()), "merge lost or duplicated native IDs");
+        }
+        else
+        {
+            string Key(CostSummaryRow r) => input.Mode == "sup" ? r.Supplier : r.SystemId.ToString();
+            var groups = data.Rows.GroupBy(Key).ToDictionary(g => g.Key, g => g.Select(r => r.Id).Order().ToArray());
+            Need(headers.Length == groups.Count && headers.SelectMany(r => r.MemberIds).Order().SequenceEqual(native.Keys.Order()),
+                "group headers lost or duplicated native IDs");
+            var visible = new List<long>();
+            foreach (var row in headers)
+            {
+                var first = native[row.MemberIds[0]];
+                string key = Key(first);
+                Need(row.MemberIds.Order().SequenceEqual(groups[key]), "header did not contain complete native membership");
+                bool folded = input.Mode == "sup" ? input.CollapsedSuppliers.Contains(key) : input.CollapsedSystems.Contains(first.SystemId);
+                if (!folded) visible.AddRange(groups[key]);
+            }
+            Need(positions.All(r => r.MemberIds.Length == 1) && positions.SelectMany(r => r.MemberIds).Order().SequenceEqual(visible.Order()),
+                "folded/expanded visible membership changed");
+        }
+        if (input.CachedKpGroups is { } cached)
+            Need(actual.KpGroups is { } current && current.Any(p => cached.TryGetValue(p.Key, out var previous) && ReferenceEquals(previous, p.Value)),
+                "exact cached group was not reused");
+    }
+
     internal static void CheckedRetailSort(Action<CostSummaryData, EstimateView.SummaryProjection>? warmMenu = null)
     {
         static CostSummaryRow Position(int i, int system) => new(i, system, "Позиция " + i, "шт", 2m, i % 2 == 0 ? "" : "Снаб",

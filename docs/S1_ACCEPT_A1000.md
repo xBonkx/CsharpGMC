@@ -977,10 +977,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1257 · №09 · Количество КП → продажа той же позиции Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** WarmSummaryQty Amounts.Data/Image exact already previewed qty reused for subsequent sale of same ordinary unsigned root; common keyed (id,field) warm transport, PreparedMoneyRows/PreviewContract. Native independent price original, prior exact ACK gate, full ordered journal/own inverses, refusal/unknown prevents dependent SQL. Materials reverse and other combinations/long series remain.
 
-<a id="s01-accept-a1258"></a>
-
-- [ ] **№A1258 · №11 · Сводная: порционный показ дополнительных группировок и сортировок · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact native unfiltered owner: supplier grouping, same-items merge, name/cost/margin/percent sort, collapsed/cached system modes. Global order/group proof before first emit; native ranges only KP-mode; cached AppendRows preserves row references. Shared measured first frame and background tail, no provisional totals. Search/missing/selected systems/borrowed nonowner remain full.
-
 <a id="s01-accept-a1259"></a>
 
 - [ ] **№A1259 · №08 · Создание организации без trusted FK при точных индексах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Each contracts/agreements side trusted exact nonreplication FK OR reviewed unfiltered leading BIGINT(company_id) rowlock disk index. Shared idle backup/admin preparation when missing exact index. After actual INSERT before audit and after generated receipt exact incoming ID absence range SELECT ROWLOCK/HOLDLOCK/FORCESEEK; dangling reference rolls back. No global scan/lock, new adapter or document mutation. DB/DDL not run. Delete/other master edits remain.
