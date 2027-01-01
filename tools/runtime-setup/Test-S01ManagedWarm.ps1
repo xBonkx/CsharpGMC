@@ -100,6 +100,10 @@ MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest $winClient $coreA
 MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest 'C:\foreign\Microsoft.Data.SqlClient.dll' $coreAsset $winSni 'X64'} 'provider outside full artifact closure refused'
 $paths.Remove('runtimes/win-x64/native/Microsoft.Data.SqlClient.SNI.dll')|Out-Null
 MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest $winClient $coreAsset $winSni 'X64'} 'unpinned native asset refused'
+$parameterAsset=Join-Path $assetRoot 'Microsoft.SqlServer.Server.dll'
+MustHold {Get-ManagedResolvedRelative $assetRoot $assetManifest $parameterAsset} 'unpinned SqlClient parameter dependency refused'
+$paths.Add('Microsoft.SqlServer.Server.dll',('A'*64))
+Check ((Get-ManagedResolvedRelative $assetRoot $assetManifest $parameterAsset) -ceq 'Microsoft.SqlServer.Server.dll') 'exact parameter dependency in full artifact pin'
 $proof=[pscustomobject]@{ServerExact=$true;CatalogExact=$true;DatabaseId=193;DatabaseGuid=$script:ManagedDatabaseGuid
     DeploymentExact=$true;EpochExact=$true;ContractVersionExact=$true;GuardExact=$true;ServerSessionVisibility=$true
     Journal=293;CT=293;TrackingBegin=0;JournalObject=123;MissingPermissions=0;OwnSessions=0;PeerSessions=0;OtherSessions=0;RepairPathAvailable=$false}
