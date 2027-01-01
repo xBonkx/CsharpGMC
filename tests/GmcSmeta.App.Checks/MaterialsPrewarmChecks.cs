@@ -63,6 +63,11 @@ internal static class MaterialsPrewarmChecks
             var realized = 0;
 
             MaterialsEarlyNativeOpeningChecks.Run(page, panel);
+            if (Environment.GetEnvironmentVariable("GMC_794_COLLAPSED_OPENING") == "1")
+            {
+                MaterialsEarlyNativeOpeningChecks.RunCollapsedFamily794(page, panel);
+                return;
+            }
             type.GetMethod("EnsureMaterialsView", Private)!.Invoke(page, null);
             MaterialsTransportPreviewChecks.Run(page);
             var grid = (DataGrid)((EstimateMaterialsPanel)panel.Child).FindName("MaterialsGrid");

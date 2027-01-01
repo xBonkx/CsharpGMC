@@ -377,6 +377,11 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_990_WARM_REGROUP") == "1")
+        {
+            MaterialsWarmRegroupMountedChecks.Run();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_A1301_COLD_FILTER") == "1")
         {
             MaterialsColdFilterAcceptanceChecks.Run();
