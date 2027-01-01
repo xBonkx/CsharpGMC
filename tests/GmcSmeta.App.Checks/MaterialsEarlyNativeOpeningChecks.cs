@@ -235,6 +235,8 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 }
             }
             CheckPublicationEditorFence(page, view);
+            if (Environment.GetEnvironmentVariable("GMC_MAT_VIEWPORT_MATRIX") == "1")
+                CheckGroupedViewportMatrix(page, panel, view, Until);
         }
         finally
         {
@@ -249,6 +251,291 @@ internal static class MaterialsEarlyNativeOpeningChecks
             panel.Visibility = previousVisibility;
             panel.Child = previousChild;
             SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    // Acceptance of the presentation-only path: mount the real product grid
+    // with an immutable heterogeneous input and a deliberately pending read.
+    // The test has no SQL connection or writable original.
+    private static void CheckGroupedViewportMatrix(EstimateView page, Border panel,
+        EstimateMaterialsPanel view, Action<Func<bool>> until)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(EstimateView);
+        FieldInfo Field(string name) => type.GetField(name, flags)!;
+        object? Call(string name, params object?[] args) => type.GetMethod(name, flags)!.Invoke(page, args);
+        void Set(string name, object? value) => Field(name).SetValue(page, value);
+        var generation = (int)Field("_materialsLoadVersion").GetValue(page)!;
+        var grid = view.MaterialsGrid;
+        var oldPicker = view.MaterialsSystemFilter.ItemsSource;
+        var oldSelected = view.MaterialsSystemFilter.SelectedItem;
+        var oldNoCost = view.MaterialsNoCostToggle.IsChecked;
+        var oldNoPrice = view.MaterialsNoPriceToggle.IsChecked;
+        var oldQuery = view.MaterialsSearch.Text;
+        var oldHeight = grid.RowHeight;
+        var oldUpdating = Field("_materialsUpdatingSystemFilter").GetValue(page);
+        var pickerType = type.GetNestedType("MatSystemOption", BindingFlags.NonPublic)!;
+        var pickerCtor = pickerType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null, [typeof(long?), typeof(string)], null)!;
+        object Option(long? id, string label) => pickerCtor.Invoke([id, label]);
+        CostMaterialsPosition P(long id, long system, string name, string supplier,
+            decimal price = 7m, decimal? plan = 3m, decimal? fact = null,
+            long? parent = null, bool area = false, bool work = false) =>
+            new(id, system, parent, name, "m", 2m, price, plan, fact, supplier, "", "", work)
+            { IsAreaSummary = area };
+
+        var raw = new List<CostMaterialsPosition>();
+        var hierarchy = new List<CostMaterialsPosition> {
+            P(90001, 0, "Other without section", ""),
+            P(90002, 1, "Foreign parent", ""), P(90003, 2, "Target cross-system child", "", parent: 90002),
+            P(90004, 2, "Orphan child", "", parent: 99999)
+        };
+        for (int i = 0; i < 180; i++)
+        {
+            long id = 10000 + i * 10L;
+            string name = $"Target {i:D3}";
+            // The first same-key member explicitly fails the selected-system
+            // and missing/no-price filters. Only a later member qualifies.
+            raw.Add(P(id + 1, 1, name, "ZZ-Eligible", price: 8m, plan: 2m, fact: 0m));
+            raw.Add(P(id, 2, name, "ZZ-Eligible", price: i % 2 == 0 ? 0m : 7m, plan: null));
+            raw.Add(P(id + 2, 2, name, "YY-Eligible", plan: 5m));
+            raw.Add(P(id + 3, 2, $"Other {i:D3}", "ZZ-Eligible"));
+            raw.Add(P(id + 4, 1, $"Other {i:D3}", "AA-Hidden"));
+            raw.Add(P(id + 5, 2, $"Target Work {i:D3}", "ZZ-Eligible", plan: null, work: true));
+            raw.Add(P(id + 6, 2, $"Target Fact {i:D3}", "ZZ-Eligible", plan: null, fact: 0m));
+            raw.Add(P(id + 7, 2, $"Target Component {i:D3}", "ZZ-Eligible", parent: id));
+
+            long root = 100000 + i * 10L;
+            hierarchy.Add(P(root + 1, 2, $"Target child {i:D3}", "", parent: root));
+            hierarchy.Add(P(root, 2, $"Parent {i:D3}", "", area: i % 2 == 0));
+            hierarchy.Add(P(root + 2, 2, $"Other child {i:D3}", "", parent: root));
+            hierarchy.Add(P(root + 3, 1, $"Other root {i:D3}", ""));
+            hierarchy.Add(P(root + 4, 2, $"Target root {i:D3}", "", price: 0m));
+        }
+        // Single real leaf per missing/no-price case in the first sorted
+        // viewport, so the pre-ACK edit guard is not tested only on headers.
+        raw.Add(P(80000, 2, "Target 000 Single Missing", "ZZ-Eligible", price: 8m, plan: null));
+        raw.Add(P(80001, 2, "Target 000 Single Zero", "ZZ-Eligible", price: 0m, plan: 5m));
+        var systems = new List<(long, string, bool, long?)> {
+            (3L, "Empty section", false, null), (0L, "Without section", false, null),
+            (1L, "Foreign section", false, null), (2L, "Selected section", true, 1L)
+        };
+        var groupedData = new CostMaterialsData(systems, raw, 0m, null, false);
+        var hierarchyData = new CostMaterialsData(systems, hierarchy, 0m, null, false);
+        // Full signature rather than PositionId alone (headers have no row ID).
+        static object Signature(Row r) => (r.PositionId, r.SystemId, r.Parent?.PositionId,
+            r.Parent?.SystemId, r.Parent?.Name, r.IsSystemHeader, r.IsGroup, r.IsSub,
+            r.HasChildren, r.IsExpanded, r.IsWork, r.NoCostFlag, r.NoPriceFlag,
+            r.Name, r.Num, r.Unit, r.QtyText, r.PriceText, r.AmountText, r.CostText,
+            r.CostSumText, r.MarginText, r.SupplierBranch, string.Join(",", r.MemberIds));
+        var cases = new (string Label, CostMaterialsData Data, string Mode, string Sort,
+            string Query, bool Missing, bool NoPrice, long? System, bool AutoHeight)[] {
+            ("A1277-flat-missing", groupedData, "kp", "name", "Target", true, false, 2, false),
+            ("A1277-flat-stale-system", groupedData, "kp", "costsum", "Target", false, true, 999, false),
+            ("A1282-supplier-missing", groupedData, "sup", "name", "Target", true, false, 2, true),
+            ("A1282-supplier-no-price", groupedData, "sup", "costsum", "Target", false, true, 2, false),
+            ("A1286-same-any-member", groupedData, "same", "name", "Target", true, false, 2, false),
+            ("A1286-sup-same-any-member", groupedData, "sup_same", "name", "Target", false, true, 2, true),
+            ("A1293-child-only-hierarchy", hierarchyData, "kp", "kp", "Target", false, false, 2, false)
+        };
+        try
+        {
+            foreach (var c in cases)
+            {
+                Set("_materialsLoading", false);
+                Set("_visibleEstimateMode", "estimate");
+                panel.Visibility = Visibility.Collapsed;
+                grid.ItemsSource = null;
+                Set("_materialsOrder", new MaterialsOrder());
+                Set("_materialsMode", c.Mode);
+                Set("_materialsSort", c.Sort);
+                // Populate the real filter controls without an intermediate
+                // synchronous filter publication while their cold view is empty.
+                Set("_materialsUpdatingSystemFilter", true);
+                try
+                {
+                    view.MaterialsSearch.Text = c.Query;
+                    view.MaterialsNoCostToggle.IsChecked = c.Missing;
+                    view.MaterialsNoPriceToggle.IsChecked = c.NoPrice;
+                    var picker = Option(c.System, "Test selection");
+                    view.MaterialsSystemFilter.ItemsSource = new[] { Option(null, "All"), picker };
+                    view.MaterialsSystemFilter.SelectedItem = picker;
+                }
+                finally { Set("_materialsUpdatingSystemFilter", oldUpdating); }
+                grid.ItemsSource = null;
+                Set("_materialsSearchDirty", false);
+                grid.SetCurrentValue(DataGrid.RowHeightProperty, c.AutoHeight ? double.NaN : Math.Max(30d, grid.MinRowHeight));
+                var labels = MaterialsProjection.SystemLabels(c.Data.Systems);
+                var actualSystem = c.System is long id && !c.Data.Systems.Any(s => s.Id == id) ? null : c.System;
+                var canonical = c.Mode == "kp" && c.Sort == "kp"
+                    ? EstimateView.MaterialsBuildKp(c.Data, labels, () => MaterialsTileTotals.CountBySystem(c.Data.Positions), default)
+                    : EstimateView.MaterialsBuildOrderedRows(new MaterialsOrder().Order(1, c.Mode, c.Sort,
+                        MaterialsProjection.BuildLookup(c.Data.Positions).Top, RowColorPalette.Colors), labels, c.Mode, default);
+                var expected = MaterialsVisibleRows.PrepareDetached(canonical, c.Query, c.Missing, c.NoPrice, actualSystem, default)
+                    .PreparedVisibleRows.ToArray();
+                var expectedSignatures = expected.Select(Signature).ToArray();
+                var descriptor = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
+                ObservableCollection<Row>? source = null;
+                Row[]? mountedRows = null;
+                object[]? mountedSignatures = null;
+                int beforeTail = -1, shownBeforeTail = -1;
+                void ObserveRows(object? sender, NotifyCollectionChangedEventArgs e)
+                {
+                    if (e.Action != NotifyCollectionChangedAction.Add || beforeTail >= 0) return;
+                    beforeTail = source!.Count - (e.NewItems?.Count ?? 1);
+                    shownBeforeTail = GridViewportOffsets.VisibleItems(grid).Count();
+                }
+                void Observe(object? sender, EventArgs e)
+                {
+                    if (source is not null || grid.ItemsSource is not ObservableCollection<Row> rows) return;
+                    source = rows; mountedRows = rows.ToArray(); mountedSignatures = rows.Select(Signature).ToArray();
+                    rows.CollectionChanged += ObserveRows;
+                }
+                descriptor.AddValueChanged(grid, Observe);
+                using var stop = new CancellationTokenSource();
+                var native = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Set("_materialsLoading", true);
+                try
+                {
+                    var projection = (Task)Call("PrepareCheckedMaterialsGridAsync", c.Data,
+                        Call("CaptureMaterialsProjectionOptions"), Call("CaptureMaterialsFilter"), generation,
+                        (Func<bool>)(() => !native.Task.IsFaulted), stop.Token, true, native.Task)!;
+                    until(() => Field("_prewarmedMaterialsOpening").GetValue(page) is not null || projection.IsCompleted);
+                    if (grid.ItemsSource is not null || projection.IsCompleted)
+                        throw new Exception($"{c.Label}: hidden prefix lost its pending read.");
+                    Set("_visibleEstimateMode", "materials");
+                    panel.Visibility = Visibility.Visible;
+                    page.UpdateLayout();
+                    int budget = OpeningGridRows.MeasuredViewportBudget(grid);
+                    Call("ShowPrewarmedMaterialsOpening");
+                    until(() => source is not null);
+                    if (source is null || mountedRows is null || mountedSignatures is null || budget <= 4 ||
+                        expected.Length <= budget || mountedRows.Length != budget || !mountedSignatures.SequenceEqual(expectedSignatures.Take(budget)) ||
+                        !ReferenceEquals(grid.ItemsSource, source) || projection.IsCompleted || Field("_materialsData").GetValue(page) is not null)
+                        throw new Exception($"{c.Label}: wrong actual mounted viewport or writable early publication.");
+                    var editColumn = grid.Columns.Single(col => col.ClipboardContentBinding is
+                        System.Windows.Data.Binding { Path: { Path: "PriceText" } });
+                    var editRow = mountedRows.FirstOrDefault(row => !row.IsGroup && !row.IsSystemHeader &&
+                        row.Source is { ParentId: null, IsAreaSummary: false, Work: false })
+                        ?? throw new Exception($"{c.Label}: actual individual ordinary root absent from the mounted viewport.");
+                    if (editColumn.Visibility != Visibility.Visible || editColumn.IsReadOnly || !grid.IsVisible)
+                        throw new Exception($"{c.Label}: actual editable column/grid not visible.");
+                    grid.CurrentCell = new DataGridCellInfo(editRow, editColumn);
+                    if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
+                    page.UpdateLayout();
+                    if (grid.BeginEdit())
+                    {
+                        grid.CancelEdit();
+                        throw new Exception($"{c.Label}: read-only prefix accepted an edit before ACK.");
+                    }
+                    native.SetResult(true);
+                    until(() => projection.IsCompleted);
+                    projection.GetAwaiter().GetResult();
+                    var prepared = projection.GetType().GetProperty("Result")!.GetValue(projection)!;
+                    var actualCounts = ((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice))
+                        prepared.GetType().GetProperty("Counts")!.GetValue(prepared)!;
+                    var positions = c.Data.Positions;
+                    var expectedCounts = (
+                        Rev: positions.Where(p => p.ParentId is null && !p.Work).Sum(p => p.Qty * p.Price),
+                        Cost: positions.Sum(p => (p.Fact ?? p.Plan ?? 0m) * p.Qty),
+                        Cov: positions.Where(p => p.ParentId is null && (p.Fact ?? p.Plan) is not null && p.Price != 0m)
+                            .Sum(p => p.Qty * p.Price),
+                        Missing: positions.Count(p => p.ParentId is null && !p.Work && (p.Fact ?? p.Plan) is null && p.Price != 0m),
+                        NoPrice: positions.Count(p => p.ParentId is null && p.Price == 0m));
+                    if (actualCounts != expectedCounts)
+                        throw new Exception($"{c.Label}: aggregate differs from independent raw operands.");
+                    if (!ReferenceEquals(grid.ItemsSource, source) || source.Count != expected.Length ||
+                        !source.Select(Signature).SequenceEqual(expectedSignatures) ||
+                        !mountedRows.SequenceEqual(source.Take(mountedRows.Length), ReferenceEqualityComparer.Instance))
+                        throw new Exception($"{c.Label}: tail changed membership, amount, order or first-row identity.");
+                    if (shownBeforeTail <= 0 || beforeTail < shownBeforeTail || beforeTail > shownBeforeTail + 4)
+                        throw new Exception($"{c.Label}: viewport before tail {beforeTail}/{shownBeforeTail}.");
+                    static string MoneyText(decimal v) => GmcSmeta.Core.Money.Format(v);
+                    static decimal RoundMoney(decimal v) => decimal.Round(v, 2, MidpointRounding.AwayFromZero);
+                    if (c.Mode is "sup" or "sup_same")
+                    {
+                        if (source.Any(r => r.SupplierBranch == "AA-Hidden") ||
+                            !source.Any(r => r.SupplierBranch == "ZZ-Eligible" && r.MemberIds.Length > 180))
+                            throw new Exception($"{c.Label}: supplier header lost its full group or exposed a nonmatch.");
+                        foreach (var header in source.Where(r => r.SupplierBranch is not null))
+                        {
+                            var members = positions.Where(p => p.ParentId is null && p.Supplier == header.SupplierBranch).ToArray();
+                            var sum = members.Sum(p => (p.Fact ?? p.Plan ?? 0m) * p.Qty);
+                            if (members.Length != header.MemberIds.Length ||
+                                !header.MemberIds.ToHashSet().SetEquals(members.Select(p => p.Id)) ||
+                                header.CostSumText != (sum == 0m ? "" : MoneyText(RoundMoney(sum))))
+                                throw new Exception($"{c.Label}: supplier full native membership or raw sum lost.");
+                        }
+                    }
+                    if (c.Mode is "same" or "sup_same")
+                    {
+                        var merged = source.Where(r => r.IsGroup && !r.IsSystemHeader && r.MemberIds.Length > 1).ToArray();
+                        if (merged.Length == 0 || merged.Any(r => r.IsExpanded) ||
+                            source.Any(r => r.Parent is { IsGroup: true, IsSystemHeader: false }))
+                            throw new Exception($"{c.Label}: no real collapsed duplicate group or a hidden child escaped.");
+                        bool RawMatch(CostMaterialsPosition p) => p.SystemId == c.System &&
+                            p.Name.Contains(c.Query, StringComparison.OrdinalIgnoreCase) &&
+                            (!c.Missing || (p.Fact ?? p.Plan) is null && p.Price != 0m && !p.Work) &&
+                            (!c.NoPrice || p.Price == 0m);
+                        bool provedLaterMember = false;
+                        foreach (var header in merged)
+                        {
+                            var originals = positions.Where(p => p.ParentId is null && p.Name == header.Name &&
+                                p.Unit == header.Unit && (c.Mode == "same" || p.Supplier == header.Parent?.SupplierBranch)).ToArray();
+                            var orderedOriginals = header.MemberIds.Select(id => originals.Single(p => p.Id == id)).ToArray();
+                            var qty = originals.Sum(p => p.Qty);
+                            var revenue = originals.Sum(p => RoundMoney(p.Qty * p.Price));
+                            var cost = originals.Sum(p => (p.Fact ?? p.Plan ?? 0m) * p.Qty);
+                            var covered = originals.Where(p => (p.Fact ?? p.Plan) is not null && p.Price != 0m)
+                                .Sum(p => RoundMoney(p.Qty * p.Price));
+                            if (originals.Length != header.MemberIds.Length ||
+                                !header.MemberIds.ToHashSet().SetEquals(originals.Select(p => p.Id)) ||
+                                !orderedOriginals.Any(RawMatch) || header.QtyText != GmcSmeta.Core.NumberText.QtyText(qty) ||
+                                header.AmountText != MoneyText(revenue) ||
+                                header.CostSumText != (cost == 0m ? "" : MoneyText(RoundMoney(cost))) ||
+                                header.MarginText != (cost == 0m ? "" : MoneyText(RoundMoney(covered - cost))))
+                                throw new Exception($"{c.Label}: merged exact raw membership or sums differ.");
+                            provedLaterMember |= !RawMatch(orderedOriginals[0]) && orderedOriginals.Skip(1).Any(RawMatch) &&
+                                originals.Select(p => p.SystemId).Distinct().Count() > 1;
+                        }
+                        if (!provedLaterMember)
+                            throw new Exception($"{c.Label}: no selected merged group whose first member fails and later member qualifies.");
+                    }
+                    if (c.Label == "A1293-child-only-hierarchy" &&
+                        (source.Any(r => r.IsSystemHeader && r.SystemId != 2) ||
+                         !source.Any(r => r.PositionId == 100000 && !r.IsExpanded) ||
+                         source.Any(r => r.PositionId == 100001 || r.PositionId == 90003) ||
+                         !source.Any(r => r.PositionId == 100010 && r.IsExpanded) ||
+                         !source.Any(r => r.PositionId == 100011)))
+                        throw new Exception($"{c.Label}: collapsed/expanded parent or cross-section boundary changed.");
+                    Console.WriteLine($"MAT_VIEWPORT_PASS case={c.Label} mode={c.Mode} prefix={mountedRows.Length} visible={shownBeforeTail} before_tail={beforeTail} full={source.Count} exact=true retained=true raw_totals=true preack_edit_refused=true sql=NONE");
+                }
+                finally
+                {
+                    stop.Cancel(); native.TrySetCanceled();
+                    descriptor.RemoveValueChanged(grid, Observe);
+                    if (source is not null) source.CollectionChanged -= ObserveRows;
+                    Call("HideMaterialsOpeningViewport", generation);
+                    Set("_materialsLoading", false);
+                    Set("_visibleEstimateMode", "estimate");
+                    panel.Visibility = Visibility.Collapsed;
+                    grid.ItemsSource = null;
+                }
+            }
+        }
+        finally
+        {
+            Set("_materialsUpdatingSystemFilter", true);
+            try
+            {
+                view.MaterialsSystemFilter.ItemsSource = oldPicker;
+                view.MaterialsSystemFilter.SelectedItem = oldSelected;
+                view.MaterialsNoCostToggle.IsChecked = oldNoCost;
+                view.MaterialsNoPriceToggle.IsChecked = oldNoPrice;
+                view.MaterialsSearch.Text = oldQuery;
+                grid.SetCurrentValue(DataGrid.RowHeightProperty, oldHeight);
+            }
+            finally { Set("_materialsUpdatingSystemFilter", oldUpdating); }
         }
     }
 
