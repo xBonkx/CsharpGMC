@@ -67,7 +67,7 @@ MustHold {Read-TestManifest} 'unbound profile refused'
 $payload.ProfileSha256=('C'*64)
 $proof=[pscustomobject]@{ServerExact=$true;CatalogExact=$true;DatabaseId=193;DatabaseGuid=$script:ManagedDatabaseGuid
     DeploymentExact=$true;EpochExact=$true;ContractVersionExact=$true;GuardExact=$true;ServerSessionVisibility=$true
-    Journal=293;CT=293;TrackingBegin=0;JournalObject=123;MissingPermissions=0;OwnSessions=0;OtherSessions=0;RepairPathAvailable=$false}
+    Journal=293;CT=293;TrackingBegin=0;JournalObject=123;MissingPermissions=0;OwnSessions=0;PeerSessions=0;OtherSessions=0;RepairPathAvailable=$false}
 Assert-ManagedNativeProof $proof 0
 Check $true 'nonzero journal baseline admitted'
 $proof.DatabaseGuid=[Guid]::NewGuid()
@@ -91,6 +91,72 @@ $proof.CT--;$proof.Journal++
 MustHold {Assert-ManagedUnchanged $before $proof} 'post-launch journal drift refused'
 $proof.Journal--;$proof.RepairPathAvailable=$true
 MustHold {Assert-ManagedUnchanged $before $proof} 'permission repair availability drift refused'
+$proof.RepairPathAvailable=$false
+# Pair opt-in is a complete independently pinned schema, never an extra flag on v1.
+$payload['Peer']=[ordered]@{Pid=123;Host='WIN-PJILKU9M5U1';StartUtcTicks=638000000000000000
+    ExecutableSha256=('D'*64);ProfileSha256=('C'*64);Journal=293;CT=293;TrackingBegin=0;JournalObject=123}
+$payload['PairRunId']=('a'*32);$payload['PairTraceDirectory']='C:\synthetic\pair-trace'
+MustHold {Read-TestManifest} 'schema1 cannot silently opt into a peer'
+$payload.SchemaVersion=2
+$pairManifest=Read-TestManifest
+Check ($pairManifest.Peer.Pid -eq 123 -and $pairManifest.PairRunId -ceq ('a'*32)) 'reviewed explicit peer manifest parsed'
+$payload.Peer.Pid=0
+MustHold {Read-TestManifest} 'empty peer PID refused'
+$payload.Peer.Pid=123;$payload.Peer.ExecutableSha256=('E'*64)
+MustHold {Read-TestManifest} 'other peer executable hash refused'
+$payload.Peer.ExecutableSha256=('D'*64);$payload.Peer.ProfileSha256=('E'*64)
+MustHold {Read-TestManifest} 'other peer profile hash refused'
+$payload.Peer.ProfileSha256=('C'*64);$payload.Peer.CT=-1
+MustHold {Read-TestManifest} 'invalid peer checkpoint refused'
+$payload.Peer.CT=293;$payload.PairRunId=('0'*32)
+MustHold {Read-TestManifest} 'empty one-shot run id refused'
+$payload.PairRunId=('a'*32);$payload.PairTraceDirectory='relative\trace'
+MustHold {Read-TestManifest} 'unbound pair trace refused'
+$payload.PairTraceDirectory='C:\synthetic\pair-trace'
+$pairManifest=Read-TestManifest
+$payload.SchemaVersion=1;$payload.Remove('Peer');$payload.Remove('PairRunId');$payload.Remove('PairTraceDirectory')
+
+$exe='C:\Existing Warm\GMC-Smeta-Next.exe'
+$witness=[pscustomobject]@{Pid=123;StartUtcTicks=638000000000000000;ExecutablePath=$exe;WindowReady=$true
+    CommandLine=('"'+$exe+'" --s01-runtime '+$profile.Deployment+' '+$profile.Epoch)}
+Assert-ManagedPeerWitness $pairManifest.Peer $witness $exe $profile 'WIN-PJILKU9M5U1'
+Check $true 'exact local peer process start/path/stock argv'
+MustHold {Assert-ManagedPeerWitness $pairManifest.Peer $witness $exe $profile 'OTHER-PC'} 'remote peer cannot use local proof'
+$witness.StartUtcTicks++
+MustHold {Assert-ManagedPeerWitness $pairManifest.Peer $witness $exe $profile 'WIN-PJILKU9M5U1'} 'PID reuse refused'
+$witness.StartUtcTicks--;$witness.CommandLine+=' --legacy'
+MustHold {Assert-ManagedPeerWitness $pairManifest.Peer $witness $exe $profile 'WIN-PJILKU9M5U1'} 'additional runtime args refused'
+$witness.CommandLine=('"'+$exe+'" --s01-runtime '+$profile.Deployment+' '+$profile.Epoch)
+$witness.ExecutablePath='C:\foreign\GMC-Smeta-Next.exe'
+MustHold {Assert-ManagedPeerWitness $pairManifest.Peer $witness $exe $profile 'WIN-PJILKU9M5U1'} 'different peer executable path refused'
+$witness.ExecutablePath=$exe;$witness.WindowReady=$false
+MustHold {Assert-ManagedPeerWitness $pairManifest.Peer $witness $exe $profile 'WIN-PJILKU9M5U1'} 'unready peer window refused'
+$witness.WindowReady=$true
+Assert-ManagedProcessSet @([pscustomobject]@{ProcessId=123}) @(123)
+Check $true 'one precise existing local peer'
+Assert-ManagedProcessSet @([pscustomobject]@{ProcessId=456},[pscustomobject]@{ProcessId=123}) @(123,456)
+Check $true 'exact two local PIDs independent order'
+MustHold {Assert-ManagedProcessSet @([pscustomobject]@{ProcessId=123},[pscustomobject]@{ProcessId=456},[pscustomobject]@{ProcessId=789}) @(123,456)} 'third local app refused'
+MustHold {Assert-ManagedProcessSet @([pscustomobject]@{ProcessId=123},[pscustomobject]@{ProcessId=789}) @(123,456)} 'foreign substituted local process refused'
+MustHold {Assert-ManagedProcessSet @([pscustomobject]@{ProcessId=123},[pscustomobject]@{ProcessId=123}) @(123,123)} 'duplicate PID pair refused'
+$proof.OwnSessions=0;$proof.PeerSessions=1
+Assert-ManagedNativeProof $proof 0 123
+Assert-ManagedPeerCheckpoint $pairManifest.Peer $proof
+Check $true 'native preflight only exact reviewed peer and baseline'
+MustHold {Assert-ManagedNativeProof $proof 0} 'schema1 still refuses any native peer'
+$proof.OwnSessions=1
+Assert-ManagedNativeProof $proof 456 123
+Check $true 'native postflight both precise PID sessions'
+$proof.PeerSessions=0
+MustHold {Assert-ManagedNativeProof $proof 456 123} 'native missing peer refused'
+$proof.PeerSessions=1;$proof.OtherSessions=1
+MustHold {Assert-ManagedNativeProof $proof 456 123} 'native third/foreign session refused'
+$proof.OtherSessions=0
+MustHold {Assert-ManagedNativeProof $proof 123 123} 'same native PID not two clients'
+$proof.CT++
+MustHold {Assert-ManagedPeerCheckpoint $pairManifest.Peer $proof} 'reviewed peer baseline drift refused'
+$proof.CT--
+$proof.PeerSessions=0
 
 $root=Join-Path ([IO.Path]::GetTempPath()) ('GmcManagedWarmTest_'+[Guid]::NewGuid().ToString('N'))
 $files=[Collections.Generic.List[IO.FileStream]]::new()
@@ -107,6 +173,21 @@ try {
     Assert-ManagedArtifactFiles $root $manifest $files
     Check $true 'all exact artifact files hashed without copying'
     foreach ($handle in $files) {$handle.Dispose()};$files.Clear()
+    # The marker is a tiny trace receipt, not a program copy. CreateNew and
+    # nonempty trace refuse an actual pair attempt's reuse even after exit.
+    $pairDir=Join-Path $root 'pair-trace-test'
+    [void][IO.Directory]::CreateDirectory($pairDir)
+    try {
+        New-ManagedPairMarker $pairDir $pairManifest ('F'*64)
+        $marker=Join-Path $pairDir 'managed-peer-one-shot.json'
+        Check ([IO.File]::Exists($marker)) 'pair launch one-shot receipt retained'
+        MustHold {New-ManagedPairMarker $pairDir $pairManifest ('F'*64)} 'pair trace cannot be reused'
+    } finally {
+        if ([IO.File]::Exists((Join-Path $pairDir 'managed-peer-one-shot.json'))) {
+            Remove-Item -LiteralPath (Join-Path $pairDir 'managed-peer-one-shot.json')
+        }
+        if ([IO.Directory]::Exists($pairDir)) { Remove-Item -LiteralPath $pairDir }
+    }
     [IO.File]::WriteAllText((Join-Path $root 'unexpected.tmp'),'unexpected')
     MustHold {Assert-ManagedArtifactFiles $root $manifest $files} 'extra artifact refused'
     Remove-Item -LiteralPath (Join-Path $root 'unexpected.tmp')

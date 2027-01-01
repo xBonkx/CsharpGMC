@@ -14,6 +14,11 @@ param(
 # [{Path:'relative/path',Sha256:'64 uppercase hex'}] for EVERY file in the existing
 # Release output. Manifest SHA is held independently; do not self-approve a newly
 # generated manifest at launch. Profiles and manifests remain outside Git.
+# SchemaVersion=2 is separately reviewed local pair qualification: Peer(Pid,
+# Host,StartUtcTicks,ExecutableSha256,ProfileSha256,Journal,CT,TrackingBegin,
+# JournalObject), PairRunId (lowercase GUID N), and PairTraceDirectory bind
+# one previously qualified live peer and one fresh trace/attempt. Schema 1
+# remains exclusive. Remote peers need separately reviewed shared admission.
 # Launch-S01Application.ps1 -ManagedWarm -ManagedManifestPath <path> -ManagedManifestSha256 <sha>
 #   -ManagedProfilePath <this PC's approved runtime-launch.json> -ManagedTraceDirectory <empty local dir>
 $ErrorActionPreference = 'Stop'
@@ -115,8 +120,11 @@ function Read-ManagedProfile($Element) {
         Deployment=$deployment; Epoch=$epoch; ContractVersion=$version }
 }
 function Read-ManagedManifest($Element) {
-    $null = Require-ManagedProperties $Element @('SchemaVersion','RepoSha','BuildSourceSha','ProfileSha256','Files')
-    if ($Element.GetProperty('SchemaVersion').GetInt32() -ne 1) { Refuse-ManagedWarm 'MANIFEST_SCHEMA_REFUSED' }
+    $schema=$Element.GetProperty('SchemaVersion').GetInt32()
+    $common=@('SchemaVersion','RepoSha','BuildSourceSha','ProfileSha256','Files')
+    if ($schema -eq 1) { $null = Require-ManagedProperties $Element $common }
+    elseif ($schema -eq 2) { $null = Require-ManagedProperties $Element ($common+@('Peer','PairRunId','PairTraceDirectory')) }
+    else { Refuse-ManagedWarm 'MANIFEST_SCHEMA_REFUSED' }
     $repo = Get-ManagedText $Element 'RepoSha'
     $build = Get-ManagedText $Element 'BuildSourceSha'
     $profile = Get-ManagedText $Element 'ProfileSha256'
@@ -141,7 +149,32 @@ function Read-ManagedManifest($Element) {
     foreach ($file in $script:ManagedRequiredFiles) {
         if (-not $files.ContainsKey($file)) { Refuse-ManagedWarm 'MANIFEST_REQUIRED_FILE_MISSING' }
     }
-    return [pscustomobject]@{RepoSha=$repo;BuildSourceSha=$build;ProfileSha256=$profile;Files=$files}
+    $peer=$null; $runId=$null; $pairTrace=$null
+    if ($schema -eq 2) {
+        # The independently approved manifest names exactly the existing live
+        # qualified local peer and its current checkpoint, not a bare PID/flag.
+        $e=$Element.GetProperty('Peer')
+        $null=Require-ManagedProperties $e @('Pid','Host','StartUtcTicks','ExecutableSha256','ProfileSha256',
+            'Journal','CT','TrackingBegin','JournalObject')
+        $peer=[pscustomobject]@{
+            Pid=$e.GetProperty('Pid').GetInt32(); Host=(Get-ManagedText $e 'Host')
+            StartUtcTicks=$e.GetProperty('StartUtcTicks').GetInt64()
+            ExecutableSha256=(Get-ManagedText $e 'ExecutableSha256')
+            ProfileSha256=(Get-ManagedText $e 'ProfileSha256')
+            Journal=$e.GetProperty('Journal').GetInt64(); CT=$e.GetProperty('CT').GetInt64()
+            TrackingBegin=$e.GetProperty('TrackingBegin').GetInt64()
+            JournalObject=$e.GetProperty('JournalObject').GetInt32()
+        }
+        $runId=Get-ManagedText $Element 'PairRunId'
+        $pairTrace=Get-ManagedText $Element 'PairTraceDirectory'
+        if ($peer.Pid -le 0 -or $peer.StartUtcTicks -le 0 -or $peer.Host -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$' -or
+            $peer.ExecutableSha256 -cne $files['GMC-Smeta-Next.exe'] -or $peer.ProfileSha256 -cne $profile -or
+            $peer.Journal -lt 0 -or $peer.TrackingBegin -lt 0 -or $peer.CT -lt $peer.TrackingBegin -or $peer.JournalObject -le 0 -or
+            $runId -cnotmatch '^[0-9a-f]{32}$' -or $runId -ceq ('0'*32) -or
+            $pairTrace -notmatch '^[A-Za-z]:[\\/]') { Refuse-ManagedWarm 'PAIR_MANIFEST_PIN_REFUSED' }
+    }
+    return [pscustomobject]@{RepoSha=$repo;BuildSourceSha=$build;ProfileSha256=$profile;Files=$files
+        Peer=$peer;PairRunId=$runId;PairTraceDirectory=$pairTrace}
 }
 function Assert-ManagedSourceParity([string]$Repo,$Manifest) {
     $head = & git -C $Repo rev-parse HEAD 2>$null
@@ -179,7 +212,10 @@ function Read-ManagedCoreLiteral($Core,[string]$Type,[string]$Name) {
     if ([string]::IsNullOrWhiteSpace($value)) { Refuse-ManagedWarm 'NATIVE_GUARD_CONSTANT_EMPTY' }
     return $value
 }
-function Read-ManagedNative($Profile,$Core,[int]$ExpectedPid) {
+function Read-ManagedNative($Profile,$Core,[int]$ExpectedPid,[int]$PeerPid=0) {
+    if ($ExpectedPid -lt 0 -or $PeerPid -lt 0 -or ($PeerPid -gt 0 -and $PeerPid -eq $ExpectedPid)) {
+        Refuse-ManagedWarm 'PAIR_DUPLICATE_OR_INVALID_PID'
+    }
     # Reuse the exact current compiled admission and permission inventory, not
     # a hand-maintained approximation. This independent transaction is SELECT-only.
     $identity=Read-ManagedCoreLiteral $Core 'GmcSmeta.Core.Db.SqlRuntimeSecurity' 'IdentityPredicate'
@@ -221,12 +257,16 @@ UNION ALL SELECT N'Database', N'VIEW DEFINITION'
 WHERE ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'VIEW DEFINITION'),0)<>1) missing;
 SELECT COUNT_BIG(CASE WHEN @appPid>0 AND host_process_id=@appPid
  AND host_name=@clientHost AND login_name=ORIGINAL_LOGIN() THEN 1 END),
- COUNT_BIG(CASE WHEN @appPid=0 OR ISNULL(host_process_id,-1)<>@appPid
+ COUNT_BIG(CASE WHEN @peerPid>0 AND host_process_id=@peerPid
+ AND host_name=@clientHost AND login_name=ORIGINAL_LOGIN() THEN 1 END),
+ COUNT_BIG(CASE WHEN NOT ((@appPid>0 AND ISNULL(host_process_id,-1)=@appPid)
+ OR (@peerPid>0 AND ISNULL(host_process_id,-1)=@peerPid))
  OR ISNULL(host_name,N'')<>@clientHost OR ISNULL(login_name,N'')<>ORIGINAL_LOGIN() THEN 1 END)
 FROM sys.dm_exec_sessions WHERE is_user_process=1 AND database_id=DB_ID() AND session_id<>@@SPID;
 "@
         $command.Parameters.Add('@nonce',[Data.SqlDbType]::NVarChar,40).Value=$Profile.Deployment
         $command.Parameters.Add('@appPid',[Data.SqlDbType]::Int).Value=$ExpectedPid
+        $command.Parameters.Add('@peerPid',[Data.SqlDbType]::Int).Value=$PeerPid
         $command.Parameters.Add('@clientHost',[Data.SqlDbType]::NVarChar,128).Value=[Environment]::MachineName
         $reader=$command.ExecuteReader()
         if (-not $reader.Read()) { Refuse-ManagedWarm 'NATIVE_IDENTITY_MISSING' }
@@ -243,16 +283,16 @@ FROM sys.dm_exec_sessions WHERE is_user_process=1 AND database_id=DB_ID() AND se
             GuardExact=([int]$reader.GetValue(13) -eq 1)
             ServerSessionVisibility=([int]$reader.GetValue(14) -eq 1)
             RepairPathAvailable=([int]$reader.GetValue(15) -eq 1)
-            MissingPermissions=-1; OwnSessions=-1; OtherSessions=-1
+            MissingPermissions=-1; OwnSessions=-1; PeerSessions=-1; OtherSessions=-1
         }
         if ($reader.Read() -or -not $reader.NextResult() -or -not $reader.Read()) { Refuse-ManagedWarm 'NATIVE_PERMISSION_PROOF_MISSING' }
         $proof.MissingPermissions=[long]$reader.GetValue(0)
         if ($reader.Read() -or -not $reader.NextResult() -or -not $reader.Read()) { Refuse-ManagedWarm 'NATIVE_SESSION_PROOF_MISSING' }
-        $proof.OwnSessions=[long]$reader.GetValue(0); $proof.OtherSessions=[long]$reader.GetValue(1)
+        $proof.OwnSessions=[long]$reader.GetValue(0); $proof.PeerSessions=[long]$reader.GetValue(1); $proof.OtherSessions=[long]$reader.GetValue(2)
         if ($reader.Read() -or $reader.NextResult()) { Refuse-ManagedWarm 'NATIVE_AMBIGUOUS_PROOF' }
         $reader.Close(); $reader.Dispose(); $reader=$null
         $tx.Commit()
-        Assert-ManagedNativeProof $proof $ExpectedPid
+        Assert-ManagedNativeProof $proof $ExpectedPid $PeerPid
         return $proof
     } finally {
         if ($reader) {$reader.Dispose()}
@@ -261,19 +301,82 @@ FROM sys.dm_exec_sessions WHERE is_user_process=1 AND database_id=DB_ID() AND se
         $connection.Dispose()
     }
 }
-function Assert-ManagedNativeProof($Proof,[int]$ExpectedPid) {
+function Assert-ManagedNativeProof($Proof,[int]$ExpectedPid,[int]$PeerPid=0) {
+    if ($ExpectedPid -lt 0 -or $PeerPid -lt 0 -or ($PeerPid -gt 0 -and $PeerPid -eq $ExpectedPid)) {
+        Refuse-ManagedWarm 'PAIR_DUPLICATE_OR_INVALID_PID'
+    }
     if (-not ($Proof.ServerExact -and $Proof.CatalogExact -and $Proof.DeploymentExact -and
         $Proof.EpochExact -and $Proof.ContractVersionExact -and $Proof.GuardExact -and $Proof.ServerSessionVisibility) -or
         $Proof.DatabaseId -ne $script:ManagedDatabaseId -or $Proof.DatabaseGuid -ne $script:ManagedDatabaseGuid -or
         $Proof.MissingPermissions -ne 0 -or $Proof.OtherSessions -ne 0 -or
         $Proof.Journal -lt 0 -or $Proof.TrackingBegin -lt 0 -or $Proof.CT -lt $Proof.TrackingBegin -or
         $Proof.JournalObject -le 0 -or ($ExpectedPid -eq 0 -and $Proof.OwnSessions -ne 0) -or
-        ($ExpectedPid -gt 0 -and $Proof.OwnSessions -lt 1)) { Refuse-ManagedWarm 'NATIVE_TARGET_GUARD_OR_SESSIONS_REFUSED' }
+        ($ExpectedPid -gt 0 -and $Proof.OwnSessions -lt 1) -or
+        ($PeerPid -eq 0 -and $Proof.PeerSessions -ne 0) -or ($PeerPid -gt 0 -and $Proof.PeerSessions -lt 1)) {
+        Refuse-ManagedWarm 'NATIVE_TARGET_GUARD_OR_SESSIONS_REFUSED'
+    }
 }
 function Assert-ManagedUnchanged($Before,$After) {
     foreach ($name in @('Journal','CT','TrackingBegin','JournalObject','RepairPathAvailable')) {
         if ($Before.$name -ne $After.$name) { Refuse-ManagedWarm 'NATIVE_STARTUP_DRIFT' }
     }
+}
+function Get-ManagedLocalApps {
+    return @(Get-CimInstance Win32_Process -Filter "Name='GMC-Smeta-Next.exe' OR Name='GmcSmeta.App.exe' OR Name='GmcSmeta.App.Checks.exe'")
+}
+function Assert-ManagedProcessSet($Processes,[int[]]$ExpectedPids) {
+    $actual=@($Processes | ForEach-Object {[int]$_.ProcessId} | Sort-Object)
+    $expected=@($ExpectedPids | Sort-Object)
+    if (@($expected | Sort-Object -Unique).Count -ne $expected.Count -or
+        @($actual | Sort-Object -Unique).Count -ne $actual.Count -or
+        $actual.Count -ne $expected.Count -or ($actual -join ',') -cne ($expected -join ',')) {
+        Refuse-ManagedWarm 'PAIR_UNEXPECTED_LOCAL_PROCESS'
+    }
+}
+function Test-ManagedRuntimeArgv([string]$CommandLine,[string]$Exe,$Profile) {
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    $path=[Regex]::Escape($Exe); $d=[Regex]::Escape($Profile.Deployment); $e=[Regex]::Escape($Profile.Epoch)
+    # Exact executable and three stock arguments, no extra runtime/test mode.
+    $pattern='^(?:"(?i:'+$path+')"|(?i:'+$path+'))\s+--s01-runtime\s+(?:"'+$d+'"|'+$d+')\s+(?:"'+$e+'"|'+$e+')\s*$'
+    return $CommandLine -cmatch $pattern
+}
+function Read-ManagedProcessWitness($Cim) {
+    $p=Get-Process -Id ([int]$Cim.ProcessId) -ErrorAction Stop
+    try {
+        $p.Refresh()
+        if ($p.HasExited -or [string]::IsNullOrWhiteSpace($Cim.ExecutablePath) -or
+            $p.MainModule.FileName -ine $Cim.ExecutablePath) { Refuse-ManagedWarm 'PAIR_PROCESS_IDENTITY_CHANGED' }
+        return [pscustomobject]@{
+            Pid=[int]$Cim.ProcessId; ExecutablePath=$Cim.ExecutablePath
+            StartUtcTicks=$p.StartTime.ToUniversalTime().Ticks; CommandLine=$Cim.CommandLine
+            WindowReady=($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.Responding)
+        }
+    } finally { $p.Dispose() }
+}
+function Assert-ManagedPeerWitness($Peer,$Witness,[string]$Exe,$Profile,[string]$MachineName) {
+    if ($Peer.Host -ine $MachineName -or $Peer.Pid -ne $Witness.Pid -or
+        $Peer.StartUtcTicks -ne $Witness.StartUtcTicks -or $Witness.ExecutablePath -ine $Exe -or
+        -not $Witness.WindowReady -or -not (Test-ManagedRuntimeArgv $Witness.CommandLine $Exe $Profile)) {
+        Refuse-ManagedWarm 'PAIR_PEER_PROCESS_OR_ARGUMENTS_REFUSED'
+    }
+}
+function Assert-ManagedPeerCheckpoint($Peer,$Proof) {
+    foreach ($name in @('Journal','CT','TrackingBegin','JournalObject')) {
+        if ($Peer.$name -ne $Proof.$name) { Refuse-ManagedWarm 'PAIR_REVIEWED_CHECKPOINT_DRIFT' }
+    }
+}
+function New-ManagedPairMarker([string]$Trace,$Manifest,[string]$Sha) {
+    # Trace path and fresh run identity are in the approved schema2 manifest.
+    # Consume the attempt immediately before launch; never reuse on failure.
+    if (@(Get-ChildItem -LiteralPath $Trace -Force).Count -ne 0) { Refuse-ManagedWarm 'PAIR_TRACE_ALREADY_USED' }
+    $path=Join-Path $Trace 'managed-peer-one-shot.json'
+    $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    try {
+        $json=[pscustomobject]@{RunId=$Manifest.PairRunId;PeerPid=$Manifest.Peer.Pid;ManifestSha256=$Sha;
+            StartedUtc=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json -Compress
+        $bytes=[Text.Encoding]::UTF8.GetBytes($json)
+        $file.Write($bytes,0,$bytes.Length);$file.Flush($true)
+    } finally { $file.Dispose() }
 }
 function New-ManagedStartInfo([string]$Exe,[string]$Directory,$Profile,[string]$Trace) {
     $start=[Diagnostics.ProcessStartInfo]::new($Exe)
@@ -328,7 +431,7 @@ function Invoke-ManagedWarm {
         $trace.StartsWith($repo.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or
         $trace -ieq $repo) { Refuse-ManagedWarm 'PROFILE_OR_EMPTY_TRACE_PATH_REFUSED' }
     $handles=[Collections.Generic.List[IO.FileStream]]::new()
-    $app=$null; $qualified=$false
+    $app=$null; $qualified=$false; $pairMutex=$null; $pairLocked=$false
     try {
         $ms=[IO.File]::Open($manifestFile,'Open','Read','Read'); $handles.Add($ms)
         if ((Read-ManagedHash $ms) -cne $ManifestSha256) { Refuse-ManagedWarm 'MANIFEST_SHA_MISMATCH' }
@@ -346,16 +449,40 @@ function Invoke-ManagedWarm {
         if ($client.Location -ine (Join-Path $directory 'Microsoft.Data.SqlClient.dll') -or
             $core.Location -ine (Join-Path $directory 'GmcSmeta.Core.dll')) { Refuse-ManagedWarm 'LOADED_NATIVE_ASSEMBLY_MISMATCH' }
         Assert-ManagedConnection ([Microsoft.Data.SqlClient.SqlConnectionStringBuilder]::new($profile.ConnectionString)) ([Environment]::MachineName)
-        if (@(Get-CimInstance Win32_Process -Filter "Name='GMC-Smeta-Next.exe' OR Name='GmcSmeta.App.exe' OR Name='GmcSmeta.App.Checks.exe'").Count) {
-            Refuse-ManagedWarm 'EXISTING_LOCAL_APP_PROCESS'
+        $exe=Join-Path $directory 'GMC-Smeta-Next.exe'
+        $peerPid=0
+        if ($null -eq $manifest.Peer) {
+            if (@(Get-ManagedLocalApps).Count) { Refuse-ManagedWarm 'EXISTING_LOCAL_APP_PROCESS' }
+        } else {
+            if ($manifest.Peer.Host -ine [Environment]::MachineName -or
+                (Assert-ManagedLocalPath $manifest.PairTraceDirectory) -ine $trace) {
+                Refuse-ManagedWarm 'PAIR_REMOTE_OR_TRACE_BINDING_REFUSED'
+            }
+            $peerPid=$manifest.Peer.Pid
+            # One local coordinator may qualify a second process at a time.
+            # Remote peer proof requires a reviewed shared lease; never infer it here.
+            $pairMutex=[Threading.Mutex]::new($false,'Local\GmcSmetaManagedWarmPair193')
+            try { $pairLocked=$pairMutex.WaitOne(0) }
+            catch [Threading.AbandonedMutexException] { $pairLocked=$true; Refuse-ManagedWarm 'PAIR_ABANDONED_LAUNCH_LOCK' }
+            if (-not $pairLocked) { Refuse-ManagedWarm 'PAIR_LAUNCH_ALREADY_IN_PROGRESS' }
+            $processes=@(Get-ManagedLocalApps)
+            Assert-ManagedProcessSet $processes @($peerPid)
+            $peer=Read-ManagedProcessWitness $processes[0]
+            Assert-ManagedPeerWitness $manifest.Peer $peer $exe $profile ([Environment]::MachineName)
         }
-        $before=Read-ManagedNative $profile $core 0
+        $before=Read-ManagedNative $profile $core 0 $peerPid
+        if ($peerPid -gt 0) { Assert-ManagedPeerCheckpoint $manifest.Peer $before }
         # The stock runtime's Ensure may independently request missing role grants
         # if rights change after this exact preflight. This helper never repairs;
         # it reports whether that stock path is available and refuses any drift.
         # This is not a guarantee against concurrent administrative permission changes.
         Assert-ManagedSourceParity $repo $manifest
-        $exe=Join-Path $directory 'GMC-Smeta-Next.exe'
+        if ($peerPid -gt 0) {
+            $processes=@(Get-ManagedLocalApps)
+            Assert-ManagedProcessSet $processes @($peerPid)
+            Assert-ManagedPeerWitness $manifest.Peer (Read-ManagedProcessWitness $processes[0]) $exe $profile ([Environment]::MachineName)
+            New-ManagedPairMarker $trace $manifest $ManifestSha256
+        }
         $start=New-ManagedStartInfo $exe $directory $profile $trace
         $startedUtc=[DateTime]::UtcNow
         $app=[Diagnostics.Process]::Start($start)
@@ -363,18 +490,46 @@ function Invoke-ManagedWarm {
         $ready=Wait-ManagedWorkspace $app $trace
         $app.Refresh()
         if ($app.HasExited -or $app.MainModule.FileName -ine $exe) { Refuse-ManagedWarm 'RUNTIME_PROCESS_MISMATCH' }
-        $after=Read-ManagedNative $profile $core $app.Id
+        if ($peerPid -gt 0) {
+            $processes=@(Get-ManagedLocalApps)
+            Assert-ManagedProcessSet $processes @($peerPid,$app.Id)
+            $peerCim=@($processes|Where-Object {[int]$_.ProcessId -eq $peerPid})
+            $newCim=@($processes|Where-Object {[int]$_.ProcessId -eq $app.Id})
+            Assert-ManagedPeerWitness $manifest.Peer (Read-ManagedProcessWitness $peerCim[0]) $exe $profile ([Environment]::MachineName)
+            $new=Read-ManagedProcessWitness $newCim[0]
+            if ($new.ExecutablePath -ine $exe -or -not $new.WindowReady -or
+                -not (Test-ManagedRuntimeArgv $new.CommandLine $exe $profile)) { Refuse-ManagedWarm 'PAIR_NEW_PROCESS_ARGUMENTS_REFUSED' }
+        }
+        $after=Read-ManagedNative $profile $core $app.Id $peerPid
         Assert-ManagedUnchanged $before $after
+        if ($peerPid -gt 0) {
+            Assert-ManagedPeerCheckpoint $manifest.Peer $after
+            $processes=@(Get-ManagedLocalApps)
+            Assert-ManagedProcessSet $processes @($peerPid,$app.Id)
+            $peerCim=@($processes|Where-Object {[int]$_.ProcessId -eq $peerPid})
+            Assert-ManagedPeerWitness $manifest.Peer (Read-ManagedProcessWitness $peerCim[0]) $exe $profile ([Environment]::MachineName)
+        }
         $qualified=$true
-        [pscustomobject]@{Status='MANAGED_WARM_QUALIFIED';Pid=$app.Id;RepoSha=$manifest.RepoSha
+        $result=[pscustomobject]@{Status='MANAGED_WARM_QUALIFIED';Pid=$app.Id;RepoSha=$manifest.RepoSha
             BuildSourceSha=$manifest.BuildSourceSha;ManifestSha256=$ManifestSha256
             DatabaseId=$after.DatabaseId;DatabaseGuid=$after.DatabaseGuid;Journal=$after.Journal;CT=$after.CT
             MissingPermissions=$after.MissingPermissions;OwnSessions=$after.OwnSessions;OtherSessions=$after.OtherSessions
             RepairPathAvailable=$after.RepairPathAvailable;StartedUtc=$startedUtc.ToString('o')
             WorkspaceReadyUtc=$ready.Utc;WorkspaceTraceElapsedMs=$ready.ElapsedMs;BusinessUiActions=0
             Scope='startup qualification only; not product acceptance or write permission'}
+        if ($peerPid -gt 0) {
+            $result.Status='MANAGED_WARM_PAIR_QUALIFIED'
+            $result|Add-Member -NotePropertyName PeerPid -NotePropertyValue $peerPid
+            $result|Add-Member -NotePropertyName PeerSessions -NotePropertyValue $after.PeerSessions
+            $result|Add-Member -NotePropertyName PairRunId -NotePropertyValue $manifest.PairRunId
+        }
+        $result
     } finally {
         foreach ($handle in $handles) { $handle.Dispose() }
+        if ($pairMutex) {
+            if ($pairLocked) { $pairMutex.ReleaseMutex() }
+            $pairMutex.Dispose()
+        }
         if ($app) {
             if (-not $qualified -and -not $app.HasExited) {
                 # Do not silently force-kill or retry a possibly live session.
