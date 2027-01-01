@@ -131,6 +131,7 @@ internal static class GridEditingChecks
                     Require(dialog.MovementDate==expected,"Closed movement date result followed a later picker change.");
                 }
             }
+            RunProcurementMovementAcceptedDetails(owner, row);
             Console.WriteLine("PASS actual procurement movement date: stale invalid/blank refused, exact ru-RU visible date frozen, Cancel no output (no SQL).");
         }
         finally
@@ -139,6 +140,131 @@ internal static class GridEditingChecks
             TableColumnMenu.TestProfileDirectory=priorProfile;
             if(System.IO.Directory.Exists(profile))System.IO.Directory.Delete(profile,recursive:true);
         }
+    }
+
+    private static void RunProcurementMovementAcceptedDetails(Window owner, ProcurementPreviewRow row)
+    {
+        foreach (var (name, cancelFirst, cancelAfter) in new[]
+                 { ("accept", false, false), ("reaccept", true, false), ("cancel", true, true) })
+        {
+            var dialog = new ProcurementMovementDialog("out", [row]) { Owner = owner, ShowInTaskbar = false };
+            T Field<T>(string field) where T : class => (T)typeof(ProcurementMovementDialog)
+                .GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(dialog)!;
+            var date = Field<DatePicker>("_date");
+            var document = Field<TextBox>("_document");
+            var note = Field<TextBox>("_note");
+            var direct = Field<CheckBox>("_direct");
+            var grid = Field<DataGrid>("_grid");
+            date.Language = System.Windows.Markup.XmlLanguage.GetLanguage("ru-RU");
+            var first = (Date: new DateTime(2026, 4, 3), Document: "Документ А", Note: "Получатель А", Direct: true);
+            var second = (Date: new DateTime(2026, 4, 4), Document: "Документ Б", Note: "Получатель Б", Direct: false);
+            var expected = first;
+            var late = first;
+            var acceptedClosings = 0;
+            Exception? failure = null;
+            string phase = "show dialog";
+
+            void Draft((DateTime Date, string Document, string Note, bool Direct) value)
+            {
+                date.SelectedDate = value.Date;
+                document.Text = "  " + value.Document + "  ";
+                note.Text = "  " + value.Note + "  ";
+                direct.IsChecked = value.Direct;
+            }
+            bool Matches((DateTime Date, string Document, string Note, bool Direct) value) =>
+                dialog.MovementDate == value.Date && dialog.Document == value.Document &&
+                dialog.Note == value.Note && dialog.DirectToSite == value.Direct;
+            bool RawMatches((DateTime Date, string Document, string Note, bool Direct) value) =>
+                date.SelectedDate?.Date == value.Date && document.Text.Trim() == value.Document &&
+                note.Text.Trim() == value.Note && (direct.IsChecked == true) == value.Direct;
+            bool ExactItems() => dialog.Items is [var item] && item.PositionId == row.PositionId && item.Quantity == 1m;
+
+            dialog.Closing += (_, e) =>
+            {
+                if (dialog.DialogResult != true) return;
+                acceptedClosings++;
+                try
+                {
+                    Require(Matches(expected) && ExactItems(), "Movement accepted the wrong pre-closing detail.");
+                    late = (expected.Date.AddDays(10), $"Поздний документ {acceptedClosings}",
+                        $"Поздний получатель {acceptedClosings}", !expected.Direct);
+                    Draft(late);
+                    Require(RawMatches(late), "Closing did not actually change the visible movement controls.");
+                    Require(Matches(expected) && ExactItems(),
+                        "Movement accepted details followed a reentrant Closing mutation.");
+                    if (cancelFirst && acceptedClosings == 1) e.Cancel = true;
+                }
+                catch (Exception ex) { failure = ex; e.Cancel = false; }
+            };
+            dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                try
+                {
+                    var conduct = Descendants<Button>(dialog).Single(b => Equals(b.Content, "Провести"));
+                    var cancel = Descendants<Button>(dialog).Single(b => Equals(b.Content, "Отмена"));
+                    phase = "real controls and keyboard contract";
+                    Require(document.IsKeyboardFocused && date.TabIndex == 0 && document.TabIndex == 1 &&
+                        note.TabIndex == 2 && grid.TabIndex == 3 && direct.TabIndex == 4 &&
+                        conduct.TabIndex == 5 && cancel.TabIndex == 6 && !conduct.IsDefault && cancel.IsCancel,
+                        "Movement modal focus, tab order, or default/cancel contract changed.");
+                    Require(direct.IsVisible && direct.IsEnabled, "Real out movement did not expose direct-to-site.");
+                    Require(grid.Items.OfType<ProcurementMovementDialog.Line>().ToArray() is [var line] &&
+                        line.PositionId == row.PositionId && line.Quantity == 1m,
+                        "Movement test did not mount the actual positive quantity row.");
+
+                    phase = "first conduct";
+                    Draft(first);
+                    Require(Matches(first), "Held movement did not expose the initial visible details.");
+                    conduct.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (failure is not null) throw new InvalidOperationException("Movement Closing failed", failure);
+                    if (cancelFirst)
+                    {
+                        phase = "canceled Closing";
+                        Require(acceptedClosings == 1 && dialog.IsVisible && dialog.DialogResult != true &&
+                            dialog.Items.Count == 0 && RawMatches(late) && Matches(late),
+                            "Canceled movement Closing kept a stale accepted result.");
+                        if (cancelAfter)
+                        {
+                            phase = "real Cancel";
+                            var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(cancel);
+                            var invoke = peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)
+                                as System.Windows.Automation.Provider.IInvokeProvider;
+                            Require(invoke is not null, "Movement Cancel has no actual invoke provider.");
+                            invoke!.Invoke();
+                            return;
+                        }
+                        phase = "second conduct";
+                        expected = second;
+                        Draft(second);
+                        Require(Matches(second), "Canceled Closing did not admit the new visible draft.");
+                        conduct.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (failure is not null) throw new InvalidOperationException("Movement second Closing failed", failure);
+                    }
+                    Require(!dialog.IsVisible && dialog.DialogResult == true, "Valid movement details did not close.");
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                    if (dialog.IsVisible) dialog.DialogResult = false;
+                }
+            }));
+            using var watchdog = new System.Threading.Timer(_ =>
+            {
+                Console.Error.WriteLine("Detached movement accepted details timed out at " + name + " / " + phase);
+                Environment.Exit(1);
+            }, null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+            var result = dialog.ShowDialog();
+            if (failure is not null) throw new InvalidOperationException("Actual movement details modal failed: " + name, failure);
+            if (cancelAfter)
+                Require(result != true && acceptedClosings == 1 && dialog.Items.Count == 0 && Matches(late),
+                    "Cancel after canceled Closing returned a movement draft.");
+            else
+                Require(result == true && acceptedClosings == (cancelFirst ? 2 : 1) &&
+                    RawMatches(late) && Matches(expected) && ExactItems(),
+                    "Closed movement result did not retain the exact last accepted details.");
+        }
+        Console.WriteLine("PASS actual procurement movement accepted details: real conduct/Closing, canceled close, reaccept and Cancel, focus/default/tab order (no SQL).");
     }
 
     private static void RunProcurementExtraCostIntent()
