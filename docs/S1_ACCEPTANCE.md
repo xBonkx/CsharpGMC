@@ -1063,13 +1063,13 @@
 - 05.5 linked/legal sale workbook · [№A1515](S1_ACCEPT_A1000.md#s01-accept-a1515)
 
 - КС · денежный остаток, цена единицы и сумма выделения · [№A1516](S1_ACCEPT_A1000.md#s01-accept-a1516)
-- КС · отдельный фильтр «Остатки вне акта» · [№A1517](S1_ACCEPT_A1000.md#s01-accept-a1517)
+- <a id="s01-accept-a1517"></a>[№A1517 · КС · отдельный фильтр «Остатки вне акта»](S1_ACCEPT_A1000.md#s01-accept-a1517)
 - Сводная · exact opening native capture · [№A1519](S1_ACCEPT_A1000.md#s01-accept-a1519)
 
 - 14.4.4.1 direct system-mode exact readback · [№A1521](S1_ACCEPT_A1000.md#s01-accept-a1521)
 - Новая КС-2 · общий стиль и поля дат · [№A1522](S1_ACCEPT_A1000.md#s01-accept-a1522)
 - 14.4.4.2 exact linked single root sale readback · [№A1524](S1_ACCEPT_A1000.md#s01-accept-a1524)
-- КС · общая группировка одинаковых позиций · [№A1525](S1_ACCEPT_A1000.md#s01-accept-a1525)
+- <a id="s01-accept-a1525"></a>[№A1525 · КС · общая группировка одинаковых позиций](S1_ACCEPT_A1000.md#s01-accept-a1525)
 
 - 06.4 exact native single-stage late restore receipt · [№A1526](S1_ACCEPT_A1000.md#s01-accept-a1526)
 - 14.4.4.1 direct company system exact readback · [№A1527](S1_ACCEPT_A1000.md#s01-accept-a1527)
