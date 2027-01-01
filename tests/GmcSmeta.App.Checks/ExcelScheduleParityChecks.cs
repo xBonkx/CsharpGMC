@@ -18,9 +18,22 @@ namespace GmcSmeta.App.Checks;
 internal static class ExcelScheduleParityChecks
 {
     private static bool A1274FileOnly => Environment.GetEnvironmentVariable("GMC_A1274_FORMULA_CACHE") == "1";
+    private static bool A1270FileOnly => Environment.GetEnvironmentVariable("GMC_A1270_OPENXML_CACHE") == "1";
 
     internal static void Run()
     {
+        if (A1270FileOnly)
+        {
+            Check(!A1274FileOnly && Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" &&
+                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")) &&
+                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_EXCEL_REFERENCE_ORACLE")) &&
+                Application.Current.Windows.Count == 0,"A1270 requires its private file-only process, no SQL or external workbook, and no open windows");
+            CheckA1270OpenXmlCache(false);
+            CheckA1270OpenXmlCache(true);
+            Check(Application.Current.Windows.Count==0,"A1270 file-only acceptance unexpectedly opened a window");
+            Console.WriteLine("A1270_OPENXML_CACHE_PASS formats=2 valid=2 blank=2 error=2 ref_stale_numeric=2 exact_package=true no_expr=true no_macros=true sql=NONE windows=0");
+            return;
+        }
         if (A1274FileOnly)
         {
             Check(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" &&
@@ -233,25 +246,172 @@ internal static class ExcelScheduleParityChecks
         finally{File.Delete(path);}
     }
 
-    private static GmcSmeta.Core.Db.ExcelExistingUpdatePlan ReferenceAppendPlan(ExcelImportBlock block)
+    // A genuine Open XML file in each supported format, with the physical
+    // quantity D3 referring to the independent new source row D4. Conversion
+    // to macro-enabled workbook format is performed by Open XML SDK; no macro
+    // part is created, and the actual package type is independently verified.
+    private static void CheckA1270OpenXmlCache(bool macroEnabled)
+    {
+        string format=macroEnabled?"xlsm":"xlsx";
+        string workbookType=macroEnabled?"application/vnd.ms-excel.sheet.macroEnabled.main+xml":
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+        string? sheetPart=null;
+        var path=Path.Combine(Path.GetTempPath(),"gmc-a1270-"+Guid.NewGuid().ToString("N")+"."+format);
+        try
+        {
+            using(var workbook=new XLWorkbook())
+            {
+                var sheet=workbook.AddWorksheet("\u0421\u043f\u0435\u0446\u0438\u0444\u0438\u043a\u0430\u0446\u0438\u044f");
+                var headers=new[]{"\u2116","\u041d\u0430\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u043d\u0438\u0435","\u0415\u0434.","\u041a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e","\u0426\u0435\u043d\u0430","\u0412\u0441\u0435\u0433\u043e"};
+                for(int c=0;c<headers.Length;c++)sheet.Cell(1,c+1).Value=headers[c];
+                sheet.Cell(2,2).Value="\u041f1";
+                sheet.Cell(3,1).Value=1;sheet.Cell(3,2).Value="\u0422\u0440\u0443\u0431\u0430";sheet.Cell(3,3).Value="\u043c";
+                sheet.Cell(3,4).FormulaA1="D4*2";
+                sheet.Cell(3,5).Value=10;sheet.Cell(3,6).FormulaA1="D3*E3";
+                sheet.Cell(4,1).Value=2;sheet.Cell(4,2).Value="\u041e\u0442\u0432\u043e\u0434";sheet.Cell(4,3).Value="\u043c";
+                sheet.Cell(4,4).Value=3;sheet.Cell(4,5).Value=4;sheet.Cell(4,6).FormulaA1="D4*E4";
+                sheet.Cell(5,2).Value="\u0418\u0442\u043e\u0433\u043e";sheet.Cell(5,6).FormulaA1="SUM(F3:F4)";
+                using var output=File.Create(path);
+                workbook.SaveAs(output,new SaveOptions{EvaluateFormulasBeforeSaving=true});
+            }
+            if(macroEnabled)
+            {
+                using var document=DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(path,true);
+                document.ChangeDocumentType(DocumentFormat.OpenXml.SpreadsheetDocumentType.MacroEnabledWorkbook);
+            }
+            System.Xml.Linq.XDocument ReadPart(System.IO.Compression.ZipArchive archive,string part)
+            {
+                using var input=archive.GetEntry(part)!.Open();
+                return System.Xml.Linq.XDocument.Load(input);
+            }
+            System.Xml.Linq.XElement Cell(System.Xml.Linq.XDocument xml,string address)
+            {
+                var ns=xml.Root!.Name.Namespace;
+                return xml.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")==address);
+            }
+            string ResolvePart(string owner,System.Xml.Linq.XElement relationship)
+            {
+                var target=(string?)relationship.Attribute("Target");
+                Check((string?)relationship.Attribute("TargetMode") is null or "Internal" &&
+                    !string.IsNullOrWhiteSpace(target) && !target.Contains(':') && !target.Contains('\\') &&
+                    !target.StartsWith("//",StringComparison.Ordinal),"Expected an internal synthetic package relationship");
+                // URI resolution is purely within this ZIP; never access the
+                // placeholder host or extract a relationship target to disk.
+                var part=new Uri(new Uri("https://gmc-package.invalid/"+owner),target!);
+                Check(part.Host=="gmc-package.invalid" && part.Query.Length==0 && part.Fragment.Length==0,
+                    "Unexpected package relationship target");
+                return Uri.UnescapeDataString(part.AbsolutePath.TrimStart('/'));
+            }
+            void VerifyPhysical(string issue)
+            {
+                using var archive=System.IO.Compression.ZipFile.OpenRead(path);
+                var content=ReadPart(archive,"[Content_Types].xml");
+                var rootRelationships=ReadPart(archive,"_rels/.rels");
+                var office=rootRelationships.Root!.Elements().Single(e=>((string?)e.Attribute("Type"))?.EndsWith("/officeDocument",StringComparison.Ordinal)==true);
+                var workbookPart=ResolvePart("",office);
+                // OPC permits either an exact Override or an extension Default
+                // for this part. Resolve the real officeDocument relationship,
+                // don't assume the writer emits a redundant workbook Override.
+                var declared=content.Root!.Elements().SingleOrDefault(e=>(string?)e.Attribute("PartName")=="/"+workbookPart);
+                var declarationKind="Override";
+                if(declared is null)
+                {
+                    var extension=Path.GetExtension(workbookPart).TrimStart('.');
+                    declared=content.Root.Elements().Single(e=>string.Equals((string?)e.Attribute("Extension"),extension,StringComparison.OrdinalIgnoreCase));
+                    declarationKind="Default";
+                }
+                Check((string?)declared.Attribute("ContentType")==workbookType && archive.GetEntry(workbookPart) is not null &&
+                    !archive.Entries.Any(e=>e.FullName.Contains("vbaProject",StringComparison.OrdinalIgnoreCase)) &&
+                    !content.Root.Elements().Any(e=>((string?)e.Attribute("ContentType"))?.Contains("vbaProject",StringComparison.OrdinalIgnoreCase)==true),
+                    "Invalid actual Open XML workbook format or an unexpected macro part: "+format);
+                var workbookXml=ReadPart(archive,workbookPart);var workbookNs=workbookXml.Root!.Name.Namespace;
+                var sheet=workbookXml.Root.Element(workbookNs+"sheets")!.Elements(workbookNs+"sheet").Single();
+                var sheetId=sheet.Attributes().Single(a=>a.Name.LocalName=="id").Value;
+                var slash=workbookPart.LastIndexOf('/');
+                var workbookRels=(slash>=0?workbookPart[..(slash+1)]:"")+"_rels/"+workbookPart[(slash+1)..]+".rels";
+                var relations=ReadPart(archive,workbookRels);
+                var sheetRelation=relations.Root!.Elements().Single(e=>(string?)e.Attribute("Id")==sheetId &&
+                    ((string?)e.Attribute("Type"))?.EndsWith("/worksheet",StringComparison.Ordinal)==true);
+                var actualSheet=ResolvePart(workbookPart,sheetRelation);
+                Check(sheetPart is null || sheetPart==actualSheet,"Worksheet relationship changed unexpectedly during one-cell corruption");
+                sheetPart=actualSheet;
+                if(issue=="valid")Console.WriteLine($"A1270_PACKAGE_TYPE format={format} workbook_part={workbookPart} declaration={declarationKind} mime={(string?)declared.Attribute("ContentType")} sheet_part={sheetPart}");
+                var xml=ReadPart(archive,sheetPart);var cell=Cell(xml,"D3");var ns=cell.Name.Namespace;
+                var formula=(string?)cell.Element(ns+"f");var cache=(string?)cell.Element(ns+"v");var type=(string?)cell.Attribute("t");
+                Check(formula==(issue=="reference"?"#REF!*2":"D4*2") &&
+                    (string?)Cell(xml,"D4").Element(ns+"v")=="3" &&
+                    (issue switch
+                    {
+                        "blank"=>cell.Element(ns+"v") is null,
+                        "error"=>type=="e" && cache=="#REF!",
+                        _=>type!="e" && cache=="6"
+                    }),"Physical D3 formula/cache or referenced D4 changed unexpectedly: "+format+"/"+issue);
+            }
+            VerifyPhysical("valid");
+            var (fingerprint,valid)=ExcelWorkbookReader.ReadWithFingerprint(path,CancellationToken.None);
+            var block=valid.Blocks.Single();
+            var append=CheckCachedReferenceAppend(block,fingerprint,"A1270");
+            var kept=append.Kept.Single();var added=append.Added.Sections.SelectMany(s=>s.Positions).Single();
+            var flattened=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Flatten([block]);
+            Check(kept.Existing.Id==120 && kept.Existing.Quantity==6m && kept.Source.SourceRow==3 && kept.Source.Quantity==6m &&
+                kept.Source.ParentOrdinal is null && added.SourceRow==4 && added.Quantity==3m && added.Price==4m &&
+                append.ExistingSections.SequenceEqual([14L]) && append.ChangedOrdinals is not {Length:>0} &&
+                flattened.Count==2 && flattened.Select(r=>r.SourceRow).SequenceEqual([3,4]) &&
+                flattened.All(r=>r.ParentOrdinal is null && r.Basis.Length==0 && r.ExtraJson.Length==0 && r.Note.Length==0) &&
+                block.Sections.SelectMany(s=>s.Positions).All(p=>p.Children.Count==0 && p.Extra.Count==0 && p.Note.Length==0) &&
+                added.Children.Count==0 && added.Extra.Count==0 && added.Note.Length==0 &&
+                block.FormulaReview.Contains("5"),"Valid cache did not stay a literal kept/new atomic package, or an expression acquired persistence/deep-family meaning");
+            Console.WriteLine($"A1270_PHYSICAL_VALID_PASS format={format} formula=D3=D4*2 cached_qty=6 added_source4_qty=3 kept_id=120 package_exact=true physical_type=true no_macro=true no_expr=true");
+            var pristine=File.ReadAllBytes(path);
+            foreach(var issue in new[]{"blank","error","reference"})
+            {
+                File.WriteAllBytes(path,pristine);
+                using(var archive=System.IO.Compression.ZipFile.Open(path,System.IO.Compression.ZipArchiveMode.Update))
+                {
+                    var xml=ReadPart(archive,sheetPart!);var cell=Cell(xml,"D3");var ns=cell.Name.Namespace;
+                    if(issue=="blank")cell.Element(ns+"v")!.Remove();
+                    else if(issue=="error") { cell.SetAttributeValue("t","e");cell.Element(ns+"v")!.Value="#REF!"; }
+                    else cell.Element(ns+"f")!.Value="#REF!*2"; // keep the stale native numeric cache 6
+                    archive.GetEntry(sheetPart!)!.Delete();
+                    using var output=archive.CreateEntry(sheetPart!).Open();xml.Save(output);
+                }
+                VerifyPhysical(issue);
+                var (badFingerprint,invalid)=ExcelWorkbookReader.ReadWithFingerprint(path,CancellationToken.None);
+                var damaged=invalid.Blocks.Single();
+                Check(badFingerprint!=fingerprint && damaged.HasUnusableFormulaCache &&
+                    invalid.Notes.Any(n=>n.Contains("\u043e\u0448\u0438\u0431\u043a\u043e\u0439 \u0440\u0430\u0441\u0447\u0451\u0442\u0430 \u0438\u043b\u0438 \u0441\u0441\u044b\u043b\u043a\u0438")) &&
+                    damaged.Checks.Any(c=>!c.Passed && c.Description.Contains("\u043e\u0448\u0438\u0431\u043a\u043e\u0439 \u0440\u0430\u0441\u0447\u0451\u0442\u0430 \u0438\u043b\u0438 \u0441\u0441\u044b\u043b\u043a\u0438")),
+                    "Actual Open XML reader admitted a damaged physical formula cache: "+format+"/"+issue);
+                CheckBlockedReferenceAppend(damaged,format+"-"+issue,"A1270",badFingerprint);
+                Console.WriteLine($"A1270_PHYSICAL_BLOCK_PASS format={format} case={issue} exact_xml=true distinct_file=true read_only=true");
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static GmcSmeta.Core.Db.ExcelExistingUpdatePlan ReferenceAppendPlan(ExcelImportBlock block,string? fingerprint=null)
     {
         var source=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Flatten([block]);
         var old=new GmcSmeta.Core.Db.ExcelExistingDbRow(120,14,null,"П1","","1","Труба","м",6m,10m,null,null,"","",3,
             GmcSmeta.Core.Db.ExcelSourceIdentity.Initial("{}","Труба",6m),false,false,true);
-        return GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],source,["П1"]);
+        return GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Build(42,"shown",fingerprint??new string('A',64),[old],source,["П1"]);
     }
 
-    private static void CheckCachedReferenceAppend(ExcelImportBlock block)
+    private static GmcSmeta.Core.Db.SqlExcelAppendCommand.SectionSelection CheckCachedReferenceAppend(
+        ExcelImportBlock block,string? fingerprint=null,string acceptance="A1274")
     {
         var positions=block.Sections.SelectMany(s=>s.Positions).ToArray();
         Check(!block.HasUnusableFormulaCache && positions.Select(p=>p.Quantity).SequenceEqual(new[]{6m,3m}) &&
             positions.Select(p=>p.SourceRow).SequenceEqual(new[]{3,4}),
             "Valid cached formula lost its exact source row or referenced quantity");
-        var plan=ReferenceAppendPlan(block);
-        bool Accepted() => GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)])
-            is { Added.PositionCount:1 } append && append.Kept.Single().Existing.Id==120;
-        Check(Accepted(),"Valid cached formula reference prevented exact independent append");
-        if (!A1274FileOnly) return;
+        var plan=ReferenceAppendPlan(block,fingerprint);
+        GmcSmeta.Core.Db.SqlExcelAppendCommand.SectionSelection? Select() =>
+            GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]);
+        static bool Accepted(GmcSmeta.Core.Db.SqlExcelAppendCommand.SectionSelection? candidate) =>
+            candidate is { Added.PositionCount:1 } && candidate.Kept.Single().Existing.Id==120;
+        var append=Select();
+        Check(Accepted(append) && (fingerprint is null || plan.FileSha256==fingerprint),"Valid cached formula reference prevented exact independent append");
+        if (!A1274FileOnly && !A1270FileOnly) return append!;
         // Independent guard-only control: retain the exact positive detached
         // package and every ordinary check; only present its unusable-cache bit.
         try
@@ -262,18 +422,20 @@ internal static class ExcelScheduleParityChecks
                 "Otherwise admissible detached append/combined selection ignored the cache flag");
         }
         finally { block.HasUnusableFormulaCache=false; }
-        Check(Accepted(),"Guard-only control did not restore the exact valid detached package");
-        Console.WriteLine($"A1274_VALID_CACHE_PASS sheet={block.Sheet} qty=6,3 source_rows=3,4 kept=120 added=1 flag_only_refused=true restored=true");
+        Check(Accepted(Select()),"Guard-only control did not restore the exact valid detached package");
+        Console.WriteLine($"{acceptance}_VALID_CACHE_PASS sheet={block.Sheet} qty=6,3 source_rows=3,4 kept=120 added=1 flag_only_refused=true restored=true");
+        return append!;
     }
 
-    private static void CheckBlockedReferenceAppend(ExcelImportBlock block,string label)
+    private static void CheckBlockedReferenceAppend(ExcelImportBlock block,string label,string acceptance="A1274",string? fingerprint=null)
     {
         Check(block.HasUnusableFormulaCache && block.Checks.Any(c=>!c.Passed),"Missing actual reader refusal: "+label);
-        var plan=ReferenceAppendPlan(block);
+        var plan=ReferenceAppendPlan(block,fingerprint);
+        Check(fingerprint is null || plan.FileSha256==fingerprint,"Damaged read-only comparison lost its exact file fingerprint");
         Check(GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]) is null &&
             GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)],includeQuantity:true) is null,
             "The actual damaged workbook block offered a detached write package: "+label);
-        Console.WriteLine($"A1274_BLOCKED_CACHE_PASS case={label} sheet={block.Sheet} append=false combined=false native_sql=NONE");
+        Console.WriteLine($"{acceptance}_BLOCKED_CACHE_PASS case={label} sheet={block.Sheet} append=false combined=false native_sql=NONE");
     }
 
     private static void CheckNativeBiffCache(string path,int expectedError=0x1D)

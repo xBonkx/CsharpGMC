@@ -174,6 +174,236 @@ public sealed class FinancialReadRoundtripTests
         Assert.Equal(canonical,mixed?.Document);
     }
 
+
+    // A1273: consume the exact existing typed result shapes. ScriptedReader
+    // preserves SQL NULL and signed zero (DataTable may normalize -0).
+    // No DB/provider execution or successful transaction/receipt is simulated.
+    private const double LowerNative=2.67499951d,HigherNative=2.67500049d;
+    private static double NegativeZero=>BitConverter.Int64BitsToDouble(long.MinValue);
+    private static decimal NativeDecimal(double? raw)=>raw is double value?Money.FromDouble(value):0m;
+    private static long ExpectedNativeBits(double? raw)=>
+        raw is double value?BitConverter.DoubleToInt64Bits(value):0x7ff8000000000000L;
+    private static Totals.NativeClientValues ExpectedNative(double? qty,double? price,double? work)=>
+        new(ExpectedNativeBits(qty),ExpectedNativeBits(price),ExpectedNativeBits(work));
+    private static double? AlternateRaw(double? raw)
+    {
+        if(raw is null)return 0d;
+        if(BitConverter.DoubleToInt64Bits(raw.Value)==0L)return NegativeZero;
+        if(BitConverter.DoubleToInt64Bits(raw.Value)==long.MinValue)return null;
+        return raw==LowerNative?HigherNative:raw==HigherNative?LowerNative:Math.BitIncrement(raw.Value);
+    }
+
+    private static (EstimateReader.LiteralDisplayRow Literal,Totals.NativeClientValues Native,CostSummaryRow Financial) DecodeA1273Literal(
+        int id,long contract,long system,double? qty,double? price,double? work,SqlPositionFeedFields mask)
+    {
+        // Existing strict literal mixed readback has 29 columns, including the
+        // old raw qty/price/work/formulas and financial cost-note suffix.
+        object?[] values=[Guid.Empty,system,14L,"Item "+id,"шт",null,"",null,null,"",null,3d,
+            qty,price,work,null,(int)mask,null,null,(long)id,null,id.ToString(),false,id,null,"","{}","",""];
+        using var r=ScriptedReader.Of((Enumerable.Range(0,values.Length).Select(i=>"c"+i).ToArray(),[values]));
+        Assert.True(r.Read());
+        var literal=new EstimateReader.LiteralDisplayRow(r,contract,id);
+        // Inspect only the actual private decoder result. No field mutation,
+        // fake Snapshot transaction, or attempt to authorize financial readback.
+        var evidence=typeof(EstimateReader.LiteralDisplayRow).GetField("native",
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(evidence);
+        var native=Assert.IsType<Totals.NativeClientValues>(evidence.GetValue(literal));
+        Assert.Equal(ExpectedNative(qty,price,work),native);
+        var financial=EstimateReader.LiteralDisplayRow.DecodeFinancialDisplay(r,id,checked((int)system),"Item "+id,"шт","");
+        Assert.Equal(ExpectedNative(qty,price,null),financial.NativeReadValues);
+        Assert.False(r.Read());Assert.False(r.NextResult());
+        return (literal,native,financial);
+    }
+
+    [Theory]
+    [InlineData("sum","true",false)]
+    [InlineData("pos","true",true)]
+    [InlineData("percent","true",false)]
+    [InlineData("systems","true",true)]
+    [InlineData("sum","false",true)]
+    [InlineData("pos","false",false)]
+    [InlineData("percent","false",true)]
+    [InlineData("systems","false",false)]
+    [InlineData("sum","unknown",false)]
+    [InlineData("pos","unknown",true)]
+    [InlineData("percent","unknown",false)]
+    [InlineData("systems","unknown",true)]
+    public void NativeClientWitnessThreeExistingReadersPreserveNullableFloatAndTypedChanges(string mode,string rule,bool vatTop)
+    {
+        const int contract=41,system=7;
+        var json="{"+(rule=="unknown"?"":"\"round_rows\":"+rule+",")+
+            "\"vat_top\":"+vatTop.ToString().ToLowerInvariant()+"}";
+        (double? Qty,double? Price,double? Work)[] raw=
+        [
+            (null,0d,NegativeZero),(0d,NegativeZero,null),(NegativeZero,null,0d),
+            (1d,LowerNative,HigherNative),(2d,HigherNative,LowerNative),(Math.BitIncrement(1d),1.005d,.125d)
+        ];
+        static string[] Names(int count)=>Enumerable.Range(0,count).Select(i=>"c"+i).ToArray();
+        var capture=new Totals.ClientCapture(requireNative:true);
+        using var fullReader=ScriptedReader.Of(
+            (Names(2),[["qa",json]]),
+            (Names(10),[[(long)contract,"kp","qa",20d,mode,19d,15d,2d,3d,7.5d]]),
+            (Names(3),[[(long)system,(long)contract,11d]]),
+            (Names(5),raw.Select((r,i)=>new object?[]{(long)system,r.Qty,r.Price,r.Work,(long)i+1}).ToArray()),
+            (Names(2),[[(long)contract,(long)raw.Length]]));
+        var full=Assert.Single(Totals.ReadSqlResultSets(fullReader,out var rules,true,default,capture));
+        var fromTotals=Assert.IsType<Totals.ClientBasis>(capture.Basis);
+        Assert.Same(full,fromTotals.Document);
+        Assert.False(fullReader.NextResult());
+
+        var decision=rules.RowRounding("qa");
+        Assert.Equal(rule=="unknown"?(bool?)null:rule=="true",decision.Explicit);
+        var terms=new TotalsContract(contract,"kp","qa",20m,mode,19m,15m,2m,3m,7.5m);
+        TotalsSystem[] systems=[new(system,11m)];
+        var legacyAmounts=Totals.CalculateOne(rules,terms,systems,raw.Select(r=>new TotalsPosition(system,
+            NativeDecimal(r.Qty),NativeDecimal(r.Price),NativeDecimal(r.Work),false,false)).ToArray(),raw.Length);
+        Assert.Equal(legacyAmounts,full); // existing canonical rule, no raw-cent cutover
+
+        // Actual opening Summary row layout: work_price remains ordinal 13,
+        // not UWcost/UWsell. The same row feeds OpeningClientInputs.
+        using var summaryReader=ScriptedReader.Of((Names(17),raw.Select((r,i)=>new object?[]{
+            (long)i+1,(long)system,"Item "+(i+1),"шт",r.Qty,r.Price,3d,null,null,false,null,null,"",r.Work,"","",null
+        }).ToArray()));
+        var inputs=new SqlServerCostSummary.OpeningClientInputs();
+        inputs.System(system,11m);
+        var summaryRows=new List<CostSummaryRow>(raw.Length);
+        while(summaryReader.Read())
+        {
+            var row=SqlServerCostSummary.MapSummaryPosition(summaryReader);
+            var expected=raw[checked((int)row.Id)-1];
+            Assert.Equal(ExpectedNative(expected.Qty,expected.Price,null),row.NativeReadValues);
+            inputs.Root(row,Totals.ReadClientAmount(summaryReader,13),
+                Totals.NativeClientValues.Read(summaryReader.GetValue(4),summaryReader.GetValue(5),summaryReader.GetValue(13)));
+            summaryRows.Add(row);
+        }
+        Assert.Equal(raw.Length,summaryRows.Count);Assert.False(summaryReader.NextResult());
+        var summaryCapture=new Totals.ClientCapture(requireNative:true);
+        var summaryTotal=inputs.Finish(contract,terms,rules,summaryRows,default,summaryCapture);
+        var fromSummary=Assert.IsType<Totals.ClientBasis>(summaryCapture.Basis);
+        Assert.Equal(full,summaryTotal);Assert.Same(summaryTotal,fromSummary.Document);
+        Assert.True(fromTotals.MatchesDisplayed(summaryRows));Assert.True(fromSummary.MatchesDisplayed(summaryRows));
+
+        // Build an ordinary visible document and then use the real literal
+        // display mapper + WithTotals, without needing a positive SQL lease.
+        var roots=raw.Select((r,i)=>new EstimateRow(RowKind.Position,1,i+1,i+1,false,(i+1).ToString(),
+            "Item "+(i+1),"шт",NativeDecimal(r.Qty),NativeDecimal(r.Price),
+            Money.Amount(NativeDecimal(r.Qty),NativeDecimal(r.Price)),3m,false,"")
+            {SystemId=system,WorkPrice=r.Work is null?null:NativeDecimal(r.Work)}).ToArray();
+        var header=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0m,0m,full.Materials,null,false,"")
+            {SystemId=system,SystemSmrBasis=(11m,null)};
+        var parent=new EstimateDocument(contract,"","КП","","","qa",20m,vatTop,false,"",1,raw.Length,
+            [header,..roots],roots,full)
+        {
+            SmrMode=mode,SmrPercent=terms.SmrPercent,RoundRows=decision.Effective,
+            RowRounding=decision,FormRuleEvidence=rules.ExactForm("qa"),Statistics=EstimateReader.Statistics(full)
+        };
+        foreach(var (r,i) in raw.Select((r,i)=>(r,i)))
+        {
+            var id=i+1;
+            var (literal,native,financial)=DecodeA1273Literal(id,contract,system,r.Qty,r.Price,r.Work,SqlPositionFeedFields.SalePrice);
+            Assert.Equal(summaryRows[i].NativeReadValues,financial.NativeReadValues);
+            parent=Assert.IsType<EstimateDocument>(literal.WithTotals(parent,[(long)id],full,rules));
+            var kp=parent.PositionsInOrder.Single(row=>row.Id==id);
+            Assert.Equal(native with {WorkBits=ExpectedNativeBits(null)},kp.NativeReadValues);
+            Assert.Equal(native.WorkBits,kp.NativeWorkBits);
+            Assert.Equal((NativeDecimal(r.Qty),NativeDecimal(r.Price)),(kp.Qty,kp.Price));
+            Assert.Equal(r.Work is null?null:(decimal?)NativeDecimal(r.Work),kp.WorkPrice);
+            Assert.Equal(Money.Amount(kp.Qty,kp.Price),kp.Amount); // unchanged row amount policy
+            Assert.Null((kp with {}).NativeReadValues); // not a detached/draft native witness
+            Assert.Equal(full,parent.Totals);
+            var baseline=new Totals.ClientRow(id,system,kp.Qty,kp.Price,kp.WorkPrice??0m){Native=native};
+            Assert.True(fromTotals.MatchesRow(baseline));Assert.True(fromSummary.MatchesRow(baseline));
+
+            var nextQ=AlternateRaw(r.Qty);var nextP=AlternateRaw(r.Price);var nextW=AlternateRaw(r.Work);
+            Assert.Equal(NativeDecimal(r.Qty),NativeDecimal(nextQ));
+            Assert.Equal(NativeDecimal(r.Price),NativeDecimal(nextP));
+            Assert.Equal(NativeDecimal(r.Work),NativeDecimal(nextW));
+            foreach(var basis in new[]{fromTotals,fromSummary})
+            {
+                // Raw drift in any *unaddressed* operand must refuse even
+                // though its actual decimal presentation is identical.
+                foreach(var (changed,mask) in new[]{
+                    (ExpectedNative(nextQ,r.Price,r.Work),SqlPositionFeedFields.SalePrice),
+                    (ExpectedNative(r.Qty,nextP,r.Work),SqlPositionFeedFields.Quantity),
+                    (ExpectedNative(r.Qty,r.Price,nextW),SqlPositionFeedFields.Quantity)})
+                {
+                    var fields=new Dictionary<long,SqlPositionFeedFields>{{id,mask}};
+                    var observed=new Dictionary<long,Totals.ClientRow>{{id,baseline with {Native=changed}}};
+                    Assert.False(basis.MatchesChanges(fields,observed,default));
+                    Assert.Null(basis.TryAdvance(fields,observed,default));
+                }
+                // The actual next literal reader supplies the new raw bits:
+                // the admitted typed expected/desired witness (not the
+                // display decimal) is what permits the exact addressed delta.
+                foreach(bool quantity in new[]{true,false})
+                {
+                    var mask=quantity?SqlPositionFeedFields.Quantity:SqlPositionFeedFields.SalePrice;
+                    var field=quantity?"qty":"price";
+                    var before=quantity?r.Qty:r.Price;var after=quantity?nextQ:nextP;
+                    var (_,nextNative,_)=DecodeA1273Literal(id,contract,system,
+                        quantity?nextQ:r.Qty,quantity?r.Price:nextP,r.Work,mask);
+                    var current=baseline with {Native=nextNative};
+                    var change=new SqlWriteChange(new(SqlWriteEntity.Position,id,field),SqlWriteValue.From(before),SqlWriteValue.From(after));
+                    Assert.False(basis.TryProjectLiteral(change with {Expected=SqlWriteValue.From(after)},current with {Native=null},out _));
+                    Assert.True(basis.TryProjectLiteral(change,current with {Native=null},out var projected));
+                    Assert.Equal(current,projected);
+                    var address=new Dictionary<long,SqlPositionFeedFields>{{id,mask}};
+                    var exact=new Dictionary<long,Totals.ClientRow>{{id,projected}};
+                    Assert.True(basis.MatchesChanges(address,exact,default));
+                    var advanced=Assert.IsType<Totals.ClientBasis>(basis.TryAdvance(address,exact,default));
+                    Assert.Equal(full,advanced.Document);
+                    Assert.True(advanced.MatchesRow(current));Assert.False(advanced.MatchesRow(baseline));
+                    Assert.True(basis.MatchesRow(baseline)); // immutable original
+                }
+            }
+        }
+        Assert.Equal(full,parent.Totals);
+        Assert.Null(SqlServerCostSummary.PreviewContract(parent with {Locked=true},
+            new CostSummaryData([],summaryRows,[],[],full.Smr){DocumentTotals=full},
+            [[new SqlWriteChange(new(SqlWriteEntity.Position,4,"price"),SqlWriteValue.From(LowerNative),SqlWriteValue.From(HigherNative))]],default));
+    }
+
+    [Fact]
+    public void NativeClientWitnessSharesExistingQueryFieldsWithoutAnAdditionalResult()
+    {
+        // Invoke the actual pure SQL text builder; do not execute SQL or count
+        // provider calls on a fake connection. The capture adds only the raw ID
+        // to the existing positions result, not a second result or query.
+        var builder=typeof(Totals).GetMethod("SqlBatchText",
+            System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(builder);
+        Func<string,string> owner=column=>column+"=@id";
+        var before=Assert.IsType<string>(builder.Invoke(null,[owner,true,false,null]));
+        var after=Assert.IsType<string>(builder.Invoke(null,[owner,true,true,null]));
+        Assert.Equal(before,after.Replace("p.work_price,p.id","p.work_price",StringComparison.Ordinal));
+        var sets=after.Split(';',StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(5,sets.Length);
+        Assert.Single(sets.Where(s=>s.StartsWith("SELECT p.system_id,p.qty,p.price,p.work_price,p.id",StringComparison.Ordinal)));
+        var opening=SqlServerCostSummary.OpeningSummaryBatch(false,true,totalsMetadata:true);
+        var summarySets=opening.Split(';',StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(6,summarySets.Length);
+        Assert.Contains("p.qty, p.price",summarySets[1]);Assert.Contains("p.work_price",summarySets[1]);
+        Assert.Single(summarySets.Where(s=>s.Contains("p.qty, p.price",StringComparison.Ordinal)));
+        const string literalRaw="p.purchase_price,p.qty,p.price,p.work_price,p.formulas,requested.mask";
+        Assert.Contains(literalRaw,SqlPlainPositionRead.LiteralDisplayExtra);
+        Assert.Contains(literalRaw,SqlPlainPositionRead.LiteralFinancialDisplayExtra);
+
+        var totals=Source("Domain/Totals.cs");
+        Assert.Contains("clientCapture is not null, knownSnapshotRules",totals);
+        Assert.Contains("return ReadSqlResultSets(r, out rules",totals);
+        var sum=Source("Domain/Totals.SqlSums.cs");
+        Assert.Contains("NativeClientValues.Read(rawQty,rawPrice,rawWork)",sum);
+        var summary=Source("Db/SqlServerCostSummary.Read.cs");
+        Assert.Contains("client?.Root(row, Totals.ReadClientAmount(r, 13)",summary);
+        Assert.Contains("Totals.NativeClientValues.Read(r.GetValue(4),r.GetValue(5),r.GetValue(13))",summary);
+        Assert.Contains("documentTotals = client.Finish(contractId, header, rules, rows, token, openingCapture)",summary);
+        var literal=Source("Domain/EstimateReader.Sparse.cs");
+        Assert.Contains("native=Totals.NativeClientValues.Read(r.GetValue(Columns.Qty),r.GetValue(Columns.Price),r.GetValue(Columns.Work))",literal);
+        Assert.Contains("if (!basis.MatchesChanges(fields,observed,token)) return null;",literal);
+        Assert.Contains("clientCapture:capture,observedTerms:ObserveTerms",literal);
+    }
+
     [Fact]
     public void WarmSummaryTotalsUseTheSameStageProofWithoutProbingPlainOriginalFirst()
     {

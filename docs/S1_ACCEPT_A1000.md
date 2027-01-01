@@ -512,10 +512,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1146 · №13 · Сохранить порядок по показанным цветам раздела · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Отдельная явная команда сохраняет заранее вычисленную перестановку по immutable отображённым цветам ordinary полного flat unsigned раздела; это не автоматическая сортировка будущих цветов коллеги. Existing EstimateViewProjection/EstimateMovePreview/SqlScopedOrderWrite, one receipt, scope proof after journal и own Undo/Redo. Сортировка «По цвету» временная; child/m²/formulas/links/procurement/другой owner отказ.
 
-<a id="s01-accept-a1147"></a>
-
-- [ ] **№A1147 · №15.2 · Полное КП: общие строки таблицы и native identity · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary full same Snapshot all stage_src NULL: EstimateReader добавляет только catalog_item_id к своему positions result, общий SqlEstimateIdentityOriginal.ReadRow mapping переносит exact native NULL/qty/area/formulas/extra/name/unit. Один полный SELECT N строк вместо двух, 2500–10000 rows repeated transport removed. Owner/fixture/epoch/budget exact, linked/sparse/nonordinary fallback. Живой замер отдельно.
-
 Общие проверки A1142–A1147: Windows-target Release App.Checks 150 предупреждений / 0 ошибок; Core.Tests 373/374 PASS, 0 пропусков. Исправлены only test fixture формульного native conversion, нумерация synthetic color section и native ScriptedReader; код совпадает с проверенной сборкой. Один прежний source-сбой SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback уже воспроизведён на предыдущем 89488a0 (тот же assertion); файл кода проверки не менялся. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
 
 <a id="s01-accept-a1148"></a>
