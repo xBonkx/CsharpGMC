@@ -1300,11 +1300,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общие проверки A1346–A1352: Windows-target Release App.Checks 147 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 616/628 адресных проверок, 0 skipped; 12 прежних source assertions (EstimateMutationGateCompletion ×6, KS extra ×2, Destructive ×2, VisibleTotalsTransport ×1, ScopedEstimateTabDraft ×1); новый устаревший settings source assertion обновлён; повторный прогон без новых сбоев. Интеграция disjoint Cells trace/cancel и missing System.Data.Common using. Live GUI/SQL/админ подготовка NOT RUN.
 
-<a id="s01-accept-a1354"></a>
-
-- [ ] **№A1354 · №14 · Договорная сумма после зависимой правки Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 14.3.2 admitted ordinary root scope; common PreviewContractInputs previously did not validate literal touched Summary rows; now SelectSummaryPreviewRows checks unique exact ID/system/qty/price and existing formula/graph gates. Equal aggregate alone insufficient. Same canonical arithmetic/own inverse and cross-tab tests as A1353; group/stage cases separate.
-
-
 <a id="s01-accept-a1356"></a>
 
 - [ ] **№A1356 · №10 · Раздельная защита закупки и комплектующих при смене вида строки Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 10.3 ordinary admitted matrix: separate exact native procurement/component expectations and owner for company and standalone no-child/no-proc and family/retained canonical purchase incl actual fact zero. Same before/after/own inverse native receipt, q.* supplier/buy_name/touch/raw fact and child digest preserved, same SummaryRowSale/actual UCost; no purchase DML or old text fallback reclassification. Dirty/invoice/order/issued/movement/act/stage/legal/area/opaque remain 10.7 and other explicit protections.

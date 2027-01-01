@@ -2,11 +2,19 @@ using ClosedXML.Excel;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using System.IO;
+using System.Reflection;
+using System.Windows.Threading;
 
 internal static class SummaryRoundTripExportChecks
 {
     internal static void Run()
     {
+        bool staleCalculation=Environment.GetEnvironmentVariable("GMC_686_STALE_CALC_EXPORT")=="1";
+        if(staleCalculation && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")) ||
+            GmcSmeta.Core.Demo.DemoMode.Active))
+            throw new InvalidOperationException("686 requires isolated test process without SQL/demo profile.");
         var material = new CostSummaryRow(7, 8, "=Материал", "шт", 2m, "=Поставщик",
             13.01m, 20m, 0m, 6.01m, false, false, true, false,
             5m, 10m, null, 3.005m, true, 4m, true, false, FactPrice: 5m);
@@ -115,6 +123,7 @@ internal static class SummaryRoundTripExportChecks
                 "Calculation download contains hidden import identity.");
             Require(sheet.Cell("J5").FormulaA1 == ws.Cell("J5").FormulaA1 &&
                 sheet.Cell("AB5").GetDouble() == 13.01, "Calculation lost formulas or exact totals.");
+            if(staleCalculation) CheckWholeCalculation(actual,snapshot);
             try
             {
                 _ = SummaryRoundTripWorkbook.Read(actual);
@@ -122,6 +131,7 @@ internal static class SummaryRoundTripExportChecks
             }
             catch (System.IO.InvalidDataException) { }
         }
+        if(staleCalculation) CheckStaleCalculationSave(snapshot);
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try
@@ -137,6 +147,137 @@ internal static class SummaryRoundTripExportChecks
         }
         catch (System.IO.InvalidDataException) { }
         Console.WriteLine("Editable summary workbook identity, original values and changed fields OK.");
+    }
+
+    private static void CheckWholeCalculation(XLWorkbook reopened,SummaryRoundTripExport.Snapshot snapshot)
+    {
+        var sheet=reopened.Worksheet(SummaryRoundTrip.Sheet);
+        string SumWhole(string column)=>string.Join("+",new[]{"system","extra","transport"}
+            .Select(kind=>$"SUMIF($U$4:$U$7,\"{kind}\",{column}4:{column}7)"));
+        Require(sheet.Cell("U4").GetString()=="system" && sheet.Cell("U5").IsEmpty() &&
+            sheet.Cell("U6").GetString()=="transport" && sheet.Cell("U7").GetString()=="extra" &&
+            sheet.Cell("U8").GetString()=="total" && sheet.Cell("U9").GetString()=="contract_smr" &&
+            sheet.Cell("J4").FormulaA1=="SUM(J5:J5)" && sheet.Cell("R8").FormulaA1==SumWhole("R") &&
+            sheet.Cell("S8").FormulaA1==SumWhole("S"),
+            "686 calculation section and grand formula must include each system/transport/work article once, not the physical child again.");
+        // Evaluate the physical saved workbook as reopened without changing any input.
+        reopened.RecalculateAllFormulas();
+        bool Amount(string address,decimal expected)=>Math.Abs(sheet.Cell(address).GetDouble()-(double)expected)<1e-9;
+        var source=snapshot.Summary;
+        var cost=source.Rows.Sum(r=>r.MCost+r.WCost)+source.Extra.Sum(e=>e.Cost);
+        var sale=source.Rows.Sum(r=>r.MSell+r.WSell)+source.Extra.Sum(e=>e.Sell);
+        // The workbook's position/article sale is not the document SMR policy.
+        // This fixture deliberately has 6.01 position work vs 6.00 contract SMR.
+        Require(cost==15.01m && sale==56.01m && source.TotalCost==cost && source.Amounts.PositionSell==sale &&
+            source.TotalSell==56m && source.SmrContract==6m &&
+            Amount("J4",20m) && Amount("R4",13.01m) && Amount("S4",26.01m) &&
+            Amount("R6",0m) && Amount("S6",30m) && Amount("R7",2m) && Amount("S7",0m) &&
+            Amount("R8",cost) && Amount("S8",sale) && Amount("O9",source.SmrContract),
+            "686 saved calculation must preserve whole position/article totals 15.01/56.01 and separate contract SMR 6.00.");
+        Console.WriteLine("PASS 686 reopened calculation totals: section 13.01/26.01, transport 0/30, work article 2/0, grand 15.01/56.01, separate contract SMR 6.00.");
+    }
+
+    // Execute the same actual staged-file SaveAsync used by calculation-only
+    // Summary export, but after its dialog boundary with our private destination.
+    // Never invoke a success path (it would open an external workbook viewer).
+    private static void CheckStaleCalculationSave(SummaryRoundTripExport.Snapshot snapshot)
+    {
+        var folder=Directory.CreateTempSubdirectory("gmc-686-calculation-export-");
+        var destination=Path.Combine(folder.FullName,"owned-previous.xlsx");
+        var dispatcher=Dispatcher.CurrentDispatcher;
+        var previous=SynchronizationContext.Current;
+        var dispatcherThread=Environment.CurrentManagedThreadId;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+        var entered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var freshness=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool>? save=null;
+        int ownerRevision=11, capturedRevision=ownerRevision, renders=0, freshCalls=0, renderThread=0, rendered=0;
+        var checks=new List<(bool Owner,bool Stage,int Thread)>();
+        try
+        {
+            using(var old=new XLWorkbook())
+            {
+                old.AddWorksheet("Previous").Cell("A1").Value="original owned synthetic workbook";
+                old.SaveAs(destination);
+            }
+            var oldBytes=File.ReadAllBytes(destination);
+            string[] Stages()=>Directory.GetFiles(folder.FullName,".gmc-export-*.xlsx");
+            bool Current()
+            {
+                bool owner=Volatile.Read(ref ownerRevision)==capturedRevision;
+                // The normal callback is only reached after Stage closed its
+                // stream. An unexpected render/stage failure must not pop a UI
+                // error dialog; the held-freshness witness below still fails.
+                bool stage=Volatile.Read(ref rendered)==1 && Stages().Length==1;
+                checks.Add((owner,stage,Environment.CurrentManagedThreadId));
+                return owner && stage;
+            }
+            Task RequireFresh(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                freshCalls++;
+                entered.TrySetResult(Environment.CurrentManagedThreadId==dispatcherThread);
+                return freshness.Task; // deterministic synthetic authoritative proof; never open SQL
+            }
+            void Render(Stream stream)
+            {
+                Interlocked.Increment(ref renders);renderThread=Environment.CurrentManagedThreadId;
+                using var calculation=SummaryRoundTripExport.Create(snapshot,calculationOnly:true);
+                calculation.SaveAs(stream);stream.Flush();stream.Position=0;
+                using var reopened=new XLWorkbook(stream);
+                if(reopened.Worksheets.Count!=1 || reopened.Worksheets.TryGetWorksheet(SummaryRoundTrip.Meta,out _))
+                    throw new InvalidDataException("686 staged calculation XLSX must not contain import metadata.");
+                Volatile.Write(ref rendered,1);
+            }
+            var method=typeof(ContractDocumentSave).GetMethod("SaveAsync",BindingFlags.NonPublic|BindingFlags.Static)!
+                ??throw new InvalidOperationException("686 exact shared save entry point missing.");
+            save=(Task<bool>)method.Invoke(null,[null,destination,".xlsx",(Action<Stream>)Render,CancellationToken.None,
+                (Func<bool>)Current,(Func<CancellationToken,Task>)RequireFresh])!;
+            Program.PumpUntil(()=>entered.Task.IsCompleted || save.IsCompleted,"686 real staged export reaches held freshness");
+            Require(entered.Task.IsCompletedSuccessfully && entered.Task.Result && !save.IsCompleted &&
+                renders==1 && renderThread!=dispatcherThread && freshCalls==1 && checks.SequenceEqual([(true,true,dispatcherThread)]),
+                "686 actual exporter did not stage once and hold authoritative freshness on its owning dispatcher.");
+            Require(File.ReadAllBytes(destination).SequenceEqual(oldBytes),"686 staged calculation overwrote old bytes before freshness.");
+            var stagePath=Stages().Single();
+            using(var stage=new XLWorkbook(stagePath))
+            {
+                var sheet=stage.Worksheet(SummaryRoundTrip.Sheet);
+                Require(!stage.Worksheets.TryGetWorksheet(SummaryRoundTrip.Meta,out _) && sheet.Cell("U5").IsEmpty() &&
+                    sheet.Cell("J5").FormulaA1==SummaryRoundTrip.ClientTotalFormula("price",5) && sheet.Cell("AB5").GetDouble()==13.01,
+                    "686 actual staged workbook differs from the calculation-only XLSX proof.");
+                CheckWholeCalculation(stage,snapshot);
+            }
+            Interlocked.Increment(ref ownerRevision); // document/visit captured by the caller is now stale
+            freshness.SetResult(true); // the held read itself succeeded; it cannot re-authorize the old owner
+            Program.PumpUntil(()=>save.IsCompleted,"686 obsolete owner after freshness cannot publish");
+            Require(!save.GetAwaiter().GetResult() && renders==1 && freshCalls==1 &&
+                checks.SequenceEqual([(true,true,dispatcherThread),(false,true,dispatcherThread)]) &&
+                File.ReadAllBytes(destination).SequenceEqual(oldBytes) && Stages().Length==0 &&
+                Directory.EnumerateFileSystemEntries(folder.FullName).SequenceEqual([destination]),
+                "686 changed owner must reject after freshness, preserve exact prior bytes, and dispose its staged XLSX.");
+            Console.WriteLine("PASS 686 calculation-only actual SaveAsync: held freshness success + stale captured owner, prior XLSX bytes exact, no staged file left (no SQL/dialog/viewer).");
+        }
+        finally
+        {
+            // Never strand a worker if an assertion fails before release, and
+            // never delete outside the exact uniquely owned synthetic folder.
+            Interlocked.Increment(ref ownerRevision);
+            freshness.TrySetResult(true);
+            try
+            {
+                if(save is not null && !save.IsCompleted)
+                    Program.PumpUntil(()=>save.IsCompleted,"686 release failed fixture save");
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+                File.Delete(destination);
+                // Any remnant is a failure already reported above, not a way
+                // to make the actual publication cleanup assertion pass.
+                foreach(var path in Directory.GetFiles(folder.FullName,".gmc-export-*.xlsx")) File.Delete(path);
+                Directory.Delete(folder.FullName,recursive:false);
+            }
+        }
     }
 
     private static void Require(bool condition, string message)

@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ClosedXML.Excel;
+using ExcelDataReader;
 using GmcSmeta.App;
 using GmcSmeta.Core.Domain;
 
@@ -16,8 +17,24 @@ namespace GmcSmeta.App.Checks;
 
 internal static class ExcelScheduleParityChecks
 {
+    private static bool A1274FileOnly => Environment.GetEnvironmentVariable("GMC_A1274_FORMULA_CACHE") == "1";
+
     internal static void Run()
     {
+        if (A1274FileOnly)
+        {
+            Check(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" &&
+                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")) &&
+                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_EXCEL_REFERENCE_ORACLE")) &&
+                Application.Current.Windows.Count == 0, "A1274 requires a private process, no SQL or external workbook, and no open windows");
+            // File-only exercises deliberately run before the unrelated Excel
+            // preview windows (which would reach the real column profile).
+            CheckLegacySpecificationFormulaReferences();
+            CheckSpecificationFormulaReferences();
+            Check(Application.Current.Windows.Count == 0, "A1274 file acceptance unexpectedly opened a window");
+            Console.WriteLine("A1274_FILE_CACHE_PASS native_biff8=true native_error_codes=0x1D,0x17 ordinary_blanks=true cached_qty=6,3 shared_xlsx=true detached_append_refusal=true sql=NONE windows=0");
+            return;
+        }
         CheckEquipmentTotalsAndWarnings();
         CheckSpecificationFormulaReferences();
         CheckLegacySpecificationFormulaReferences();
@@ -210,9 +227,18 @@ internal static class ExcelScheduleParityChecks
                 Check(invalid.HasUnusableFormulaCache && broken.Notes.Any(n=>n.Contains("ошибкой расчёта или ссылки")) &&
                     invalid.Checks.Any(c=>!c.Passed && c.Description.Contains("ошибкой расчёта или ссылки")),
                     "Invalid XLSX formula result was not detected: "+issue);
+                if (A1274FileOnly) CheckBlockedReferenceAppend(invalid, "xlsx-"+issue);
             }
         }
         finally{File.Delete(path);}
+    }
+
+    private static GmcSmeta.Core.Db.ExcelExistingUpdatePlan ReferenceAppendPlan(ExcelImportBlock block)
+    {
+        var source=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Flatten([block]);
+        var old=new GmcSmeta.Core.Db.ExcelExistingDbRow(120,14,null,"П1","","1","Труба","м",6m,10m,null,null,"","",3,
+            GmcSmeta.Core.Db.ExcelSourceIdentity.Initial("{}","Труба",6m),false,false,true);
+        return GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],source,["П1"]);
     }
 
     private static void CheckCachedReferenceAppend(ExcelImportBlock block)
@@ -221,13 +247,72 @@ internal static class ExcelScheduleParityChecks
         Check(!block.HasUnusableFormulaCache && positions.Select(p=>p.Quantity).SequenceEqual(new[]{6m,3m}) &&
             positions.Select(p=>p.SourceRow).SequenceEqual(new[]{3,4}),
             "Valid cached formula lost its exact source row or referenced quantity");
-        var source=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Flatten([block]);
-        var old=new GmcSmeta.Core.Db.ExcelExistingDbRow(120,14,null,"П1","","1","Труба","м",6m,10m,null,null,"","",3,
-            GmcSmeta.Core.Db.ExcelSourceIdentity.Initial("{}","Труба",6m),false,false,true);
-        var plan=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],source,["П1"]);
-        var append=GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]);
-        Check(append is not null && append.Added.PositionCount==1 && append.Kept.Single().Existing.Id==old.Id,
-            "Valid cached formula reference prevented exact independent append");
+        var plan=ReferenceAppendPlan(block);
+        bool Accepted() => GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)])
+            is { Added.PositionCount:1 } append && append.Kept.Single().Existing.Id==120;
+        Check(Accepted(),"Valid cached formula reference prevented exact independent append");
+        if (!A1274FileOnly) return;
+        // Independent guard-only control: retain the exact positive detached
+        // package and every ordinary check; only present its unusable-cache bit.
+        try
+        {
+            block.HasUnusableFormulaCache=true;
+            Check(GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]) is null &&
+                GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)],includeQuantity:true) is null,
+                "Otherwise admissible detached append/combined selection ignored the cache flag");
+        }
+        finally { block.HasUnusableFormulaCache=false; }
+        Check(Accepted(),"Guard-only control did not restore the exact valid detached package");
+        Console.WriteLine($"A1274_VALID_CACHE_PASS sheet={block.Sheet} qty=6,3 source_rows=3,4 kept=120 added=1 flag_only_refused=true restored=true");
+    }
+
+    private static void CheckBlockedReferenceAppend(ExcelImportBlock block,string label)
+    {
+        Check(block.HasUnusableFormulaCache && block.Checks.Any(c=>!c.Passed),"Missing actual reader refusal: "+label);
+        var plan=ReferenceAppendPlan(block);
+        Check(GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]) is null &&
+            GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)],includeQuantity:true) is null,
+            "The actual damaged workbook block offered a detached write package: "+label);
+        Console.WriteLine($"A1274_BLOCKED_CACHE_PASS case={label} sheet={block.Sheet} append=false combined=false native_sql=NONE");
+    }
+
+    private static void CheckNativeBiffCache(string path,int expectedError=0x1D)
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        using var stream=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        using var reader=ExcelReaderFactory.CreateBinaryReader(stream);
+        var valid=false; var invalid=false; int ordinaryBlanks=0;
+        do
+        {
+            int row=0;
+            while (reader.Read())
+            {
+                row++;
+                if (reader.Name=="Valid" && row>=2 && row<=4)
+                {
+                    for(int c=0;c<reader.FieldCount;c++)
+                        if(reader.GetValue(c) is null && reader.GetCellError(c) is null) ordinaryBlanks++;
+                    if(row==3)
+                    {
+                        Check(reader.GetValue(3) is double value && value==6d && reader.GetCellError(3) is null,
+                            "Native BIFF D3 valid numeric cache is not exactly 6");
+                        valid=true;
+                    }
+                }
+                else if(reader.Name=="Broken" && row==3)
+                {
+                    var error=reader.GetCellError(3);
+                    // The BIFF FORMULA special-result bytes distinguish
+                    // the original 0x1D (#NAME?) and explicit 0x17 (#REF!)
+                    // using the cache discriminant, not the formula text.
+                    Check(reader.GetValue(3) is null && error is not null && Convert.ToInt32(error)==expectedError,
+                        "Native BIFF D3 error cache was not distinct from an ordinary blank");
+                    invalid=true;
+                }
+            }
+        } while(reader.NextResult());
+        Check(valid && invalid && ordinaryBlanks>0,"Native BIFF fixture lacks distinct valid, error and ordinary blank cells");
+        Console.WriteLine($"A1274_NATIVE_BIFF_PASS valid_d3=6 broken_d3=null error_code=0x{expectedError:X2} ordinary_blanks={ordinaryBlanks}");
     }
 
     // Synthetic Excel 97 BIFF8 fixture, exported as .xls (not a renamed .xlsx).
@@ -266,16 +351,40 @@ internal static class ExcelScheduleParityChecks
             using(var packed=new MemoryStream(Convert.FromBase64String(LegacyReferenceFixture)))
             using(var gzip=new System.IO.Compression.GZipStream(packed,System.IO.Compression.CompressionMode.Decompress))
             using(var output=File.Create(path))gzip.CopyTo(output);
+            if (A1274FileOnly) CheckNativeBiffCache(path);
             var parsed=ExcelWorkbookReader.Read(path,CancellationToken.None);
             CheckCachedReferenceAppend(parsed.Blocks.Single(b=>b.Sheet=="Valid"));
             var broken=parsed.Blocks.Single(b=>b.Sheet=="Broken");
             Check(broken.HasUnusableFormulaCache && broken.Checks.Any(c=>!c.Passed && c.Description.Contains("ошибкой расчёта или ссылки")) &&
                 parsed.Notes.Any(n=>n.Contains("ошибкой расчёта или ссылки")),
                 "BIFF8 native error cache was treated as a blank/zero rather than a blocked source reference");
+            if (A1274FileOnly) CheckBlockedReferenceAppend(broken,"xls-native-error");
             // Ordinary blank cells in the valid sheet must never be treated as errors.
             Check(!parsed.Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache,
                 "A legacy error in another sheet leaked to a valid source block");
             var bytes=File.ReadAllBytes(path);
+            if (A1274FileOnly)
+            {
+                // The original broken formula has the 0x1D cache. Also exercise
+                // a true native #REF! (0x17) cache: change just its one error
+                // discriminant in the same private workbook, leaving formula
+                // tokens, row/column and the valid sibling sheet byte-identical.
+                byte[] brokenPattern=Convert.FromHexString("06002200020003000F0002001D000000FFFF");
+                int brokenIndex=bytes.AsSpan().IndexOf(brokenPattern);
+                Check(brokenIndex>=0 && bytes.AsSpan(brokenIndex+1).IndexOf(brokenPattern)<0,
+                    "Missing or ambiguous native Broken D3 BIFF cache");
+                var trueRef=bytes.ToArray();
+                trueRef[brokenIndex+12]=0x17;
+                Check(trueRef.Zip(bytes).Count(pair=>pair.First!=pair.Second)==1,"Native #REF cache control modified another byte");
+                File.WriteAllBytes(path,trueRef);
+                CheckNativeBiffCache(path,0x17);
+                var refParsed=ExcelWorkbookReader.Read(path,CancellationToken.None);
+                var refBroken=refParsed.Blocks.Single(b=>b.Sheet=="Broken");
+                Check(!refParsed.Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache &&
+                    refBroken.HasUnusableFormulaCache && refBroken.Checks.Any(c=>!c.Passed),"Native #REF cache or sibling-sheet isolation was lost");
+                CheckBlockedReferenceAppend(refBroken,"xls-native-ref-error");
+                File.WriteAllBytes(path,bytes);
+            }
             // D3 FORMULA header and its original cache (6.0) in this synthetic BIFF8 book.
             byte[] pattern=Convert.FromHexString("06001F00020003000F000000000000001840");
             var index=bytes.AsSpan().IndexOf(pattern);
@@ -285,15 +394,16 @@ internal static class ExcelScheduleParityChecks
             Check((refError[firstToken]&0x1F)==4,"Missing BIFF8 D4 operand");
             refError[firstToken]+=6; // ptgRef -> ptgRefErr, keep numeric cache 6 unchanged
             File.WriteAllBytes(path,refError);
-            Check(ExcelWorkbookReader.Read(path,CancellationToken.None).Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache,
-                "Deleted BIFF8 reference with a numeric cache was offered for writing");
+            var deletedReference=ExcelWorkbookReader.Read(path,CancellationToken.None).Blocks.Single(b=>b.Sheet=="Valid");
+            Check(deletedReference.HasUnusableFormulaCache,"Deleted BIFF8 reference with a numeric cache was offered for writing");
+            if (A1274FileOnly) CheckBlockedReferenceAppend(deletedReference,"xls-deleted-reference");
             foreach(string value in new[]{"0000000000002240","030000000000FFFF"})
             {
                 Convert.FromHexString(value).CopyTo(bytes,index+10);
                 File.WriteAllBytes(path,bytes);
-                var invalid=ExcelWorkbookReader.Read(path,CancellationToken.None);
-                Check(invalid.Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache,
-                    "Unchanged formula with stale or blank BIFF8 cache was admitted");
+                var invalid=ExcelWorkbookReader.Read(path,CancellationToken.None).Blocks.Single(b=>b.Sheet=="Valid");
+                Check(invalid.HasUnusableFormulaCache,"Unchanged formula with stale or blank BIFF8 cache was admitted");
+                if (A1274FileOnly) CheckBlockedReferenceAppend(invalid,value=="0000000000002240"?"xls-stale-cache":"xls-blank-cache");
             }
         }
         finally{File.Delete(path);}
