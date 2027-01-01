@@ -161,11 +161,61 @@ class CompatibleWatchTests(unittest.TestCase):
 
     def test_stale_recorded_attempt_and_legacy_do_not_automatically_demote(self):
         owned,receipt=self.stale_close_fixture();promoted,_=w.read_snapshot(self.old)
-        with patch.object(w,"published_main",return_value=self.sha):attempt=self.request(self.old,"pc1","close-attempt",receipt=receipt,candidateSha="a"*40)
-        self.assertEqual(attempt["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempt)
+        # First-slice historical attempt has candidate SHA only, never infer a
+        # direct object proof even when the candidate seems absent.
+        with closing(self.old.connect()) as db:
+            db.execute("BEGIN IMMEDIATE");c.append_close_event(db,receipt["receiptDigest"],"attempt",{"receiptDigest":receipt["receiptDigest"],"repoSha":self.sha,"candidateSha":"a"*40});db.commit()
         with self.assertRaisesRegex(plan.Refusal,"WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED"):self.roll()
         self.assert_old(promoted)
         with closing(sqlite3.connect(self.db)) as db:self.assertIsNone(c.close_event(db,receipt["receiptDigest"],"terminal"))
+
+    def record_direct_attempt(self,receipt,candidate=None):
+        import base64
+        if candidate is None:
+            tree=self.git(self.repo,"rev-parse","HEAD^{tree}")
+            raw=(f"tree {tree}\nparent {self.sha}\nauthor QA <qa@example.invalid> 1 +0000\ncommitter QA <qa@example.invalid> 1 +0000\n\nabsent exact test candidate\n").encode("ascii")
+            candidate=hashlib.sha1(b"commit "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
+        else:raw=subprocess.check_output(["git","-C",str(self.newroot),"cat-file","commit",candidate])
+        with patch.object(w,"published_main",return_value=self.sha):
+            result=self.request(self.old,"pc1","close-attempt",receipt=receipt,candidateSha=candidate,candidateCommit=base64.b64encode(raw).decode("ascii"))
+        self.assertEqual(result["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",result)
+        return candidate
+
+    def test_stale_direct_attempt_absent_complete_range_restores_evidence(self):
+        own,receipt=self.stale_close_fixture();candidate=self.record_direct_attempt(receipt)
+        result=self.roll();self.assertEqual(result["status"],"COMPATIBLE_ROLLED_OVER",result)
+        recovered=result["recoveredClose"];proof=recovered["candidateAncestry"]
+        self.assertEqual((recovered["status"],recovered["claimId"],recovered["attemptRecorded"],proof["candidateSha"],proof["candidateAbsent"]),
+                         ("ACCEPTANCE_CLOSE_RECOVERED_CANDIDATE_ABSENT",own["claimId"],True,candidate,True))
+        self.assertEqual(w.read_snapshot(self.new)[0],self.before)
+        with closing(sqlite3.connect(self.db)) as db:self.assertEqual(c.close_event(db,receipt["receiptDigest"],"terminal"),recovered)
+
+    def test_stale_direct_attempt_candidate_present_never_demotes(self):
+        own,receipt=self.stale_close_fixture();candidate=self.git(self.newroot,"rev-list","--reverse",self.sha+".."+self.nextsha).splitlines()[0]
+        self.record_direct_attempt(receipt,candidate);promoted,_=w.read_snapshot(self.old)
+        with self.assertRaisesRegex(plan.Refusal,"WATCH_CLOSE_ATTEMPT_CANDIDATE_PUBLISHED_RECONCILE_REQUIRED"):self.roll()
+        self.assert_old(promoted)
+
+    def test_stale_direct_attempt_shallow_old_boundary_is_complete(self):
+        own,receipt=self.stale_close_fixture();candidate=self.record_direct_attempt(receipt)
+        common=Path(self.git(self.newroot,"rev-parse","--path-format=absolute","--git-common-dir"));(common/"shallow").write_text(self.sha+"\n",encoding="ascii")
+        self.assertEqual(self.git(self.newroot,"rev-parse","--is-shallow-repository"),"true")
+        result=self.roll();self.assertEqual(result["status"],"COMPATIBLE_ROLLED_OVER",result)
+        proof=result["recoveredClose"]["candidateAncestry"];self.assertEqual((proof["candidateSha"],proof["shallowBoundaryCount"]),(candidate,1))
+        self.assertEqual(w.read_snapshot(self.new)[0],self.before)
+
+    def test_stale_direct_attempt_shallow_inside_range_stays_held(self):
+        own,receipt=self.stale_close_fixture();candidate=self.record_direct_attempt(receipt)
+        # A separate reachable side commit is marked shallow. OLD remains an
+        # ancestor through the ordinary chain, but the complete range is unknown.
+        tree=self.git(self.repo,"rev-parse","HEAD^{tree}")
+        side=self.git(self.newroot,"commit-tree",tree,"-p",self.sha,"-m","independent shallow side")
+        self.git(self.newroot,"-c","user.name=QA","-c","user.email=qa@example.invalid","merge","--no-ff","--no-edit",side)
+        self.nextsha=self.git(self.newroot,"rev-parse","HEAD");self.new=self.registry()
+        common=Path(self.git(self.newroot,"rev-parse","--path-format=absolute","--git-common-dir"));(common/"shallow").write_text(side+"\n",encoding="ascii")
+        self.assertEqual(self.git(self.newroot,"merge-base",self.sha,self.nextsha),self.sha);promoted,_=w.read_snapshot(self.old)
+        with self.assertRaisesRegex(plan.Refusal,"WATCH_CLOSE_ANCESTRY_SHALLOW_AMBIGUOUS"):self.roll()
+        self.assert_old(promoted)
 
     def test_stale_legacy_promotion_has_no_recovery_record_and_stays_held(self):
         owned,receipt=self.stale_close_fixture(safe=False);promoted,_=w.read_snapshot(self.old)

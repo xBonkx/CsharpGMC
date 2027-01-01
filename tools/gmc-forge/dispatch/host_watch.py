@@ -416,11 +416,56 @@ def prove_compatibility(old,new,active,published,*,read_cards=plan.read_task_car
     return stamp,origins,time.monotonic()
 
 
-def recover_stale_close_unattempted(old,new,published,before,active,*,policy_check=runtime_policy_matches):
-    """Restore only a proven abandoned, opt-in short publication lock.
+def candidate_ancestry_absence(old,new,attempt):
+    """Bounded proof of absence from the actual FF remote history, never a guess.
 
-    Legacy reservations and recorded attempts never become 'no push' by elapsed
-    time. Only the new stock protocol can produce an immutable no-attempt record.
+    An older attempt has no independently hashed direct parent. A shallow
+    boundary inside OLD..NEW could conceal a candidate, so refuse that range.
+    A shallow boundary already reachable from OLD is excluded and cannot conceal
+    a direct child of OLD in the newly published range.
+    """
+    need(set(attempt)==protocol.CLOSE_ATTEMPT_V2_FIELDS and attempt["candidateParent"]==old.sha,
+         "WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+    candidate=attempt["candidateSha"]
+    deadline=time.monotonic()+10.0
+    def git(*args):return bounded_git(deadline,new.root,*args)
+    def shallow_snapshot():
+        flag=git("rev-parse","--is-shallow-repository").strip()
+        need(flag in ("true","false"),"WATCH_CLOSE_ANCESTRY_SHALLOW_UNVERIFIED")
+        common=physical_directory(Path(git("rev-parse","--path-format=absolute","--git-common-dir").strip()))
+        path=Path(git("rev-parse","--path-format=absolute","--git-path","shallow").strip())
+        need(path.is_absolute() and path==common/"shallow" and path.resolve(strict=False)==path,
+             "WATCH_CLOSE_ANCESTRY_SHALLOW_UNVERIFIED")
+        if flag=="false":
+            need(not os.path.lexists(path),"WATCH_CLOSE_ANCESTRY_SHALLOW_UNVERIFIED")
+            return (),None
+        stamp=file_stamp(path,256*1024,deadline)
+        raw=path.read_bytes()
+        need(hashlib.sha256(raw).hexdigest()==stamp[-1],"WATCH_CLOSE_ANCESTRY_SHALLOW_CHANGED")
+        try:boundaries=tuple(raw.decode("ascii").splitlines())
+        except UnicodeError:plan.fail("WATCH_CLOSE_ANCESTRY_SHALLOW_UNVERIFIED")
+        need(boundaries and len(set(boundaries))==len(boundaries) and all(plan.SHA.fullmatch(x) and len(x)==len(old.sha) for x in boundaries),
+             "WATCH_CLOSE_ANCESTRY_SHALLOW_UNVERIFIED")
+        return boundaries,stamp
+    need(git("merge-base",old.sha,new.sha).strip()==old.sha,"WATCH_NOT_FAST_FORWARD")
+    before=shallow_snapshot()
+    commits=git("rev-list","--max-count=4097",old.sha+".."+new.sha).splitlines()
+    need(0<len(commits)<=4096 and len(set(commits))==len(commits) and new.sha in commits and old.sha not in commits
+         and all(plan.SHA.fullmatch(x) and len(x)==len(old.sha) for x in commits),"WATCH_CLOSE_ANCESTRY_RANGE_UNVERIFIED")
+    need(shallow_snapshot()==before,"WATCH_CLOSE_ANCESTRY_SHALLOW_CHANGED")
+    need(candidate not in commits,"WATCH_CLOSE_ATTEMPT_CANDIDATE_PUBLISHED_RECONCILE_REQUIRED")
+    need(not set(before[0])&set(commits),"WATCH_CLOSE_ANCESTRY_SHALLOW_AMBIGUOUS")
+    return {"candidateSha":candidate,"candidateParent":old.sha,"candidateTree":attempt["candidateTree"],
+            "commitProofSha256":attempt["commitProofSha256"],"publishedRepoSha":new.sha,"candidateAbsent":True,
+            "rangeCount":len(commits),"rangeSha256":protocol.value_digest(sorted(commits)),
+            "shallowBoundaryCount":len(before[0]),"shallowBoundariesSha256":protocol.value_digest(sorted(before[0]))}
+
+
+def recover_stale_close(old,new,published,before,active,*,policy_check=runtime_policy_matches):
+    """Restore only a proven abandoned opt-in short publication lock.
+
+    Legacy or unknown attempts never become 'no push' by elapsed time. Only a
+    durable no-attempt record or verified absent direct candidate may demote.
     Existing native evidence leases and every unrelated row survive byte-for-byte.
     """
     promoted=[row for row in active if plan.CLOSE_PUBLICATION in row["writeMechanisms"]]
@@ -440,12 +485,11 @@ def recover_stale_close_unattempted(old,new,published,before,active,*,policy_che
         rows=protocol.close_evidence_rows(active,lead["owner"],receipt["members"],receipt=receipt)
         need(rows[0]["claimId"]==cid,"WATCH_CLOSE_RECOVERY_LEAD_CHANGED")
         original,attempt=protocol.close_recovery_record(old.root,db,receipt,rows,before)
-        # Attempt unknown stays blocked; a subsequent reviewed ancestry proof may
-        # distinguish an absent candidate from a published one, not this route.
-        need(attempt is None,"WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+        recorded_attempt=attempt
     finally:db.close()
     clean(old.root,old.sha);clean(new.root,new.sha);fast_forward(old,new)
     need(old.sha!=new.sha and policy_check(new) is True and published()==new.sha,"WATCH_CLOSE_RECOVERY_BASE_NOT_ADVANCED")
+    ancestry=None if recorded_attempt is None else candidate_ancestry_absence(old,new,recorded_attempt)
     # Verify all exact canonical members still exist and their evidence source is
     # unchanged. Do not recover a vanished/modified/possibly accepted criterion.
     protocol.close_document_plan(new.root,new.sha,receipt["members"])
@@ -459,15 +503,16 @@ def recover_stale_close_unattempted(old,new,published,before,active,*,policy_che
         current_raw,current_active=snapshot(old,db)
         need(current_raw==before and current_active==active,"WATCH_CLAIMS_CHANGED_RETRY_LATER")
         current,attempt=protocol.close_recovery_record(old.root,db,receipt,rows,before)
-        need(current==original and attempt is None,"WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+        need(current==original and attempt==recorded_attempt,"WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
         need(db.execute("UPDATE claims SET payload=? WHERE claim_id=? AND payload=?",(original,cid,dict(before)[cid])).rowcount==1,"WATCH_CLOSE_RECOVERY_SCOPE_CHANGED")
         expected=tuple((key,original if key==cid else payload) for key,payload in before)
         need(raw_rows(db)==expected,"WATCH_CLOSE_RECOVERY_UNRELATED_SCOPE_CHANGED")
         old._active(db)
-        result={"status":"ACCEPTANCE_CLOSE_RECOVERED_NO_ATTEMPT","repoSha":old.sha,"publishedRepoSha":new.sha,
+        result={"status":"ACCEPTANCE_CLOSE_RECOVERED_NO_ATTEMPT" if ancestry is None else "ACCEPTANCE_CLOSE_RECOVERED_CANDIDATE_ABSENT","repoSha":old.sha,"publishedRepoSha":new.sha,
                 "owner":lead["owner"],"id":lead["id"],"claimId":cid,"receiptDigest":digest,
                 "previousRowsSha256":protocol.raw_scope_digest(before),"restoredRowsSha256":protocol.raw_scope_digest(expected),
-                "attemptRecorded":False,"evidenceRetained":True,"accepted":False,"executionAllowed":False}
+                "attemptRecorded":recorded_attempt is not None,"evidenceRetained":True,"accepted":False,"executionAllowed":False}
+        if ancestry is not None:result["candidateAncestry"]=ancestry
         protocol.append_close_event(db,digest,"terminal",result)
         db.commit();return result
     except BaseException:
@@ -482,7 +527,7 @@ def compatible_rollover(old,new,published,*,read_cards=plan.read_task_cards,grap
     clean(old.root,old.sha); clean(new.root,new.sha); fast_forward(old,new)
     need(published()==new.sha,"WATCH_PUBLISHED_MAIN_CHANGED")
     before,active=read_snapshot(old)
-    recovered_close=recover_stale_close_unattempted(old,new,published,before,active,policy_check=policy_check)
+    recovered_close=recover_stale_close(old,new,published,before,active,policy_check=policy_check)
     if recovered_close is not None:before,active=read_snapshot(old)
     stamp,origins,observed=prove_compatibility(old,new,active,published,read_cards=read_cards,
                                               graph_check=graph_check,policy_check=policy_check)
