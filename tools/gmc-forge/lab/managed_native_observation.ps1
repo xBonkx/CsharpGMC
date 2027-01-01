@@ -500,13 +500,13 @@ IF @includeRoster=1
         # independently checks compiled predicates, permissions and sessions.
         if($reader.GetString(0) -ine 'WIN-PJILKU9M5U1' -or
            $reader.GetString(1) -cne 'GmcSmetaPilot_Test_Home_20261224_153318' -or
-           $reader.GetInt32(2) -ne 193 -or $reader.GetGuid(3) -ne [Guid]'8e351f6a-2b90-4dc4-be79-558d3593a4b7' -or
+           ([int]$reader.GetValue(2)) -ne 193 -or $reader.GetGuid(3) -ne [Guid]'8e351f6a-2b90-4dc4-be79-558d3593a4b7' -or
            $reader.GetString(4) -cne $Profile.Deployment -or $reader.GetGuid(5) -ne $epoch -or
-           $reader.GetInt32(6) -ne 1 -or $reader.GetGuid(7) -ne $epoch -or $reader.GetInt32(8) -ne 2){
+           ([int]$reader.GetValue(6)) -ne 1 -or $reader.GetGuid(7) -ne $epoch -or ([int]$reader.GetValue(8)) -ne 2){
             Refuse-ManagedJournal 'EXACT_NATIVE_TARGET_REFUSED'
         }
         $native=[pscustomobject]@{CT=$reader.GetInt64(9);TrackingBegin=$reader.GetInt64(10)
-            JournalObject=$reader.GetInt32(11);Journal=$reader.GetInt64(12);MinValidCT=$reader.GetInt64(13)
+            JournalObject=[int]$reader.GetValue(11);Journal=$reader.GetInt64(12);MinValidCT=$reader.GetInt64(13)
             BaseCT=$reader.GetInt64(14);PrefixCount=$reader.GetInt64(15);PrefixSha256=$reader.GetString(16)}
         if($reader.Read() -or -not $reader.NextResult() -or $reader.FieldCount -ne 13){Refuse-ManagedJournal 'NATIVE_SHAPE_REFUSED'}
         $rows=[Collections.Generic.List[object]]::new()
@@ -514,7 +514,7 @@ IF @includeRoster=1
             if($rows.Count -ge 100 -or $reader.IsDBNull(1) -or $reader.IsDBNull(4) -or $reader.IsDBNull(5) -or $reader.IsDBNull(6)){Refuse-ManagedJournal 'UNKNOWN_OR_OVERSIZED_DELTA'}
             $rows.Add([pscustomobject]@{OperationId=$reader.GetGuid(0).ToString('N');SessionId=$reader.GetGuid(1).ToString('N')
                 CT=$reader.GetInt64(2);Change=$reader.GetString(3);RequestSha256=$reader.GetString(4).ToLowerInvariant()
-                ReceiptVersion=$reader.GetInt32(5);Outcome=$reader.GetByte(6)
+                ReceiptVersion=[int]$reader.GetValue(5);Outcome=$reader.GetByte(6)
                 ReceiptBytes=if($reader.IsDBNull(7)){$null}else{[long]$reader.GetValue(7)}
                 ReceiptSha256=if($reader.IsDBNull(8)){$null}else{$reader.GetString(8).ToLowerInvariant()}
                 NotificationBytes=if($reader.IsDBNull(9)){$null}else{[long]$reader.GetValue(9)}
