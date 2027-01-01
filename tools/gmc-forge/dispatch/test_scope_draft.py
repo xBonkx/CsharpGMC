@@ -74,6 +74,15 @@ class DraftTests(unittest.TestCase):
         self.args["writeSelectors"]=[];self.args["domain"]="functional"
         self.assertEqual(self.run_draft(self.managed_card())["status"],"HOLD")
 
+    def test_evidence_only_draft_allows_exact_native_write_keys_but_never_shared_doc_lock(self):
+        self.args.update(id="974",domain="acceptance",writePaths=[],writeMechanisms=["qa-testhome-193-doc13"],writeSelectors=[],
+                         readPaths=["src/B.cs"],readMechanisms=[plan.EVIDENCE_ONLY])
+        result=self.run_draft(self.managed_card())
+        self.assertEqual(result["status"],"DRAFT_ONLY",result)
+        self.assertFalse(result["candidate"]["scopeConfirmed"])
+        self.args["readPaths"].append("docs/S1_ACCEPTANCE.md")
+        self.assertEqual(self.run_draft(self.managed_card())["reason"],"ACCEPTANCE_EVIDENCE_SCOPE_REQUIRED")
+
     def test_managed_read_only_schema_exposes_zero_write_paths_on_all_entries(self):
         from server import tool_spec
         draft=tool_spec("scope_draft")["inputSchema"]["properties"]

@@ -24,6 +24,11 @@ DOMAINS={"functional","legacy","optimization","forge","acceptance"}
 # Same reserved numbered acceptance range as the pinned task-card parser.
 NUMBERED_ACCEPTANCE=re.compile(r"(?:[5-9]\d{2}|A[1-9]\d{3,})\Z",re.I)
 ACCEPTANCE_DETAILS={f"docs/S1_ACCEPT_{part}.md" for part in ("500","662","A1000")}
+ACCEPTANCE_DOCS=ACCEPTANCE_DETAILS|{"docs/S1_ACCEPTANCE.md"}
+EVIDENCE_ONLY="acceptance-evidence-only"
+CLOSE_PUBLICATION="acceptance-close-publication"
+CLOSE_BATCH_PREFIX="acceptance-close-batch-"
+MAX_CLOSE_BATCH=12
 PRIORITIES={"P0","P1","P2","P3"}
 MAX_INPUT=65536
 MAX_OUTPUT=32768
@@ -165,7 +170,33 @@ def scope(root,row,claim=False,*,draft_shape=False):
             "readMechanisms":bounded_list(row.get("readMechanisms"),12,mechanism),
             "writeSymbols":bounded_list(row.get("writeSymbols"),MAX_LARGE_WRITE_SYMBOLS if wide else MAX_WRITE_SYMBOLS,symbol_id),
             "readSymbols":bounded_list(row.get("readSymbols"),6,symbol_id)}
-    if managed_read_only:
+    evidence_only=EVIDENCE_ONLY in result["readMechanisms"]
+    finalization=CLOSE_PUBLICATION in result["writeMechanisms"]
+    batch_keys=[key for key in result["readMechanisms"] if key.startswith(CLOSE_BATCH_PREFIX)]
+    if evidence_only or finalization or batch_keys or EVIDENCE_ONLY in result["writeMechanisms"] or CLOSE_PUBLICATION in result["readMechanisms"]:
+        # Opt-in numbered evidence lease: no tracked source writes. The canonical
+        # card is independently verified at the immutable Git pin, not a long
+        # shared TODO-file read lock. Genuine native W/R keys remain conflicts.
+        if (not evidence_only or domain!="acceptance" or not NUMBERED_ACCEPTANCE.fullmatch(id)
+                or result["writeSymbols"] or not result["readPaths"]
+                or (not result["readSymbols"] and not draft_shape)
+                or set(p.casefold() for p in result["readPaths"]) & {p.casefold() for p in ACCEPTANCE_DOCS}
+                or EVIDENCE_ONLY in result["writeMechanisms"] or CLOSE_PUBLICATION in result["readMechanisms"]
+                or any(k.startswith(CLOSE_BATCH_PREFIX) for k in result["writeMechanisms"])):
+            fail("ACCEPTANCE_EVIDENCE_SCOPE_REQUIRED")
+        if finalization:
+            # Only the authenticated atomic promotion may create this stored
+            # short document lease. Direct candidates cannot acquire it.
+            if (not claim or len(batch_keys)!=1 or not re.fullmatch(CLOSE_BATCH_PREFIX+r"[a-f0-9]{64}",batch_keys[0])
+                    or not {"docs/S1_ACCEPTANCE.md"} < set(result["writePaths"]) <= ACCEPTANCE_DOCS):
+                fail("ACCEPTANCE_CLOSE_RESERVATION_REQUIRED")
+        elif result["writePaths"] or batch_keys:
+            fail("ACCEPTANCE_EVIDENCE_SCOPE_REQUIRED")
+        if not ((set(result["readMechanisms"])-{EVIDENCE_ONLY,*batch_keys}) | (set(result["writeMechanisms"])-{CLOSE_PUBLICATION})):
+            fail("ACCEPTANCE_EVIDENCE_ROUTE_REQUIRED")
+        if any(not (root/path).is_file() for path in result["readPaths"]):
+            fail("DECLARED_READ_FILE_NOT_FOUND")
+    elif managed_read_only:
         # A W0 reservation is strictly a numbered managed read-only acceptance
         # scope, not execution authority. Ordinary work still needs a W file.
         # The draft can resolve selectors after shape validation; every live
@@ -507,7 +538,7 @@ def evidence_for(repo,index,snapshot,verify_cache=False,store_factory=IndexStore
     for candidate in candidates:
         id=candidate["id"]
         gate=task_gate(candidate,cards[id])
-        if not gate and exact_acceptance_group:
+        if not gate and (exact_acceptance_group or EVIDENCE_ONLY in candidate["readMechanisms"]):
             card=cards[id]
             # Do not let generic CODE READY text substitute for a literal,
             # open, canonical numbered acceptance checklist in a group.

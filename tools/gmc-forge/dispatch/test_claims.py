@@ -407,6 +407,78 @@ class ClaimsTests(unittest.TestCase):
             self.assertEqual(rows,tuple(x for x in raw if x[0]==kept["claimId"]))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM host_release_receipts").fetchone()[0],1)
 
+    def close_fixture(self):
+        from host_watch import publication_locators,publication_block_digest
+        self.stop(); self.registry.authorized=c.grants({"owners":{k:{"token":v,"domains":["functional","acceptance"]} for k,v in self.tokens.items()}})
+        docs=self.repo/"docs";docs.mkdir(); ids=[str(i) for i in range(541,549)]
+        index="".join(f'- <a id="s01-accept-{i}"></a>[\u2116{i}](S1_ACCEPT_500.md#s01-accept-{i})\n' for i in ids)
+        detail="".join(f'<a id="s01-accept-{i}"></a>\n\n- [ ] **\u2116{i} CODE READY** criterion {i}\n\n' for i in ids)
+        for path,body in (("S1_ACCEPTANCE.md",index),("S1_ACCEPT_500.md",detail),("S1_ACCEPT_662.md",""),("S1_ACCEPT_A1000.md","")):
+            (docs/path).write_text(body,encoding="utf-8")
+        self.git("add",".");self.git("commit","-qm","literal acceptance fixture");self.sha=self.git("rev-parse","HEAD")
+        # Fixture only: initialize a fresh temporary registry at the new exact commit.
+        self.db=self.home/"acceptance-claims.sqlite";self.registry=c.Claims(self.repo,self.sha,self.db,self.index,self.registry.authorized,verify=lambda *_:True);self.registry.initialize()
+        self.server=c.make_server(self.registry,port=0);self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start();self.endpoint=f"http://127.0.0.1:{self.server.server_port}"
+        text={f"docs/{p.name}":p.read_text(encoding="utf-8").splitlines() for p in docs.iterdir()};loc,_,_=publication_locators(text)
+        def candidate(ident,owner):return self.candidate(ident,owner,"src/A.cs",domain="acceptance",writePaths=[],readPaths=["src/A.cs"],readSymbols=["Demo:M:Demo.A.Run"],readMechanisms=[c.plan.EVIDENCE_ONLY],writeMechanisms=["qa-route-"+ident])
+        def member(receipt,evidence="a"*64):
+            ident=receipt["id"];return {"id":ident,"claimId":receipt["claimId"],"criterionBlockSha256":publication_block_digest(loc[ident],text[loc[ident]["file"]]),"testedRepoSha":self.sha,"evidenceSha256":evidence}
+        return ids,candidate,member
+
+    def test_acceptance_evidence_two_owners_short_batch_and_foreign_writer(self):
+        ids,candidate,member=self.close_fixture()
+        a,b=self.race(candidate(ids[0],"alice"),candidate(ids[6],"bob")); self.assertEqual((a["status"],b["status"]),("ACQUIRED","ACQUIRED"))
+        own=[a]+[self.request("alice","acquire",candidate=candidate(i,"alice")) for i in ids[1:6]]
+        self.assertTrue(all(x["status"]=="ACQUIRED" for x in own),own)
+        members=[member(x) for x in own]
+        # Same native write key still conflicts even when both claims are W0.
+        conflict=self.request("bob","acquire",candidate=dict(candidate(ids[7],"bob"),writeMechanisms=["qa-route-"+ids[0]]))
+        self.assertEqual(conflict["reason"],"SHARED_MECHANISM_OVERLAP",conflict)
+        # Legacy peer can publish now while six Alice evidence claims continue.
+        legacy=self.request("bob","acquire",candidate=self.candidate(ids[7],"bob","docs/S1_ACCEPTANCE.md",domain="acceptance"))
+        self.assertEqual(legacy["status"],"ACQUIRED",legacy)
+        self.assertEqual(self.request("alice","close-reserve",members=members)["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(self.release(legacy)["status"],"RELEASED")
+        self.assertEqual(self.request("bob","close-reserve",members=members)["reason"],"ACCEPTANCE_CLOSE_EXACT_OWNER_EVIDENCE_REQUIRED")
+        invalid=[dict(members[0],criterionBlockSha256="b"*64)]+members[1:]
+        self.assertEqual(self.request("alice","close-reserve",members=invalid)["reason"],"ACCEPTANCE_CLOSE_CRITERION_OR_BLOCK_CHANGED")
+        historical=[dict(members[0],testedRepoSha=self.git("rev-parse","HEAD^"))]+members[1:]
+        self.assertEqual(self.request("alice","close-reserve",members=historical)["status"],"HOLD")
+        self.assertEqual(self.request("alice","close-reserve",members=members+members[:1])["reason"],"ACCEPTANCE_CLOSE_DUPLICATE_MEMBER")
+        reserved=self.request("alice","close-reserve",members=members)
+        self.assertEqual(reserved["status"],"ACCEPTANCE_CLOSE_RESERVED",reserved)
+        self.assertEqual(set(reserved["writePaths"]),{"docs/S1_ACCEPT_500.md","docs/S1_ACCEPTANCE.md"})
+        self.assertFalse(reserved["accepted"])
+        peer=self.request("bob","acquire",candidate=candidate(ids[7],"bob"));self.assertEqual(peer["status"],"ACQUIRED",peer)
+        snap=self.request("bob","list");self.assertEqual(snap["status"],"CLAIMS_COMPLETE");self.assertEqual(len(snap["claims"]),8)
+        self.assertEqual(self.request("bob","close-reserve",members=[member(b),member(peer)])["reason"],"FILE_SCOPE_OVERLAP")
+        self.assertEqual(self.request("bob","close-release",receipt=reserved)["reason"],"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
+        undone=self.request("alice","close-unreserve",receipt=reserved);self.assertEqual(undone["status"],"ACCEPTANCE_CLOSE_UNRESERVED",undone)
+        self.assertTrue(all(not row["writePaths"] for row in self.request("bob","list")["claims"]))
+        reserved=self.request("alice","close-reserve",members=members);self.assertEqual(reserved["status"],"ACCEPTANCE_CLOSE_RESERVED",reserved)
+        released=self.request("alice","close-release",receipt=reserved);self.assertEqual((released["status"],released["releasedCount"]),("ACCEPTANCE_CLOSE_RELEASED",6))
+        self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{b["claimId"],peer["claimId"]})
+
+    def test_acceptance_close_publish_one_checkout_exact_bytes_and_no_global_fence(self):
+        import hashlib
+        ids,candidate,member=self.close_fixture(); shared=self.home/"review.json";shared.write_text("reviewed exact synthetic evidence",encoding="utf-8")
+        evidence=hashlib.sha256(shared.read_bytes()).hexdigest()
+        own=[self.request("alice","acquire",candidate=candidate(i,"alice")) for i in ids[:6]]
+        peer=self.request("bob","acquire",candidate=candidate(ids[6],"bob"));self.assertEqual(peer["status"],"ACQUIRED")
+        members=[member(x,evidence) for x in own]; receipt=self.request("alice","close-reserve",members=members)
+        self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
+        client=self.home/"client";self.git("worktree","add","--detach",str(client),self.sha);published=[self.sha]
+        def fetch(req,timeout):return c.remote(self.endpoint,"alice",self.tokens["alice"],req,timeout=timeout)
+        raw={"receipt":receipt,"evidenceFiles":{m["id"]:str(shared) for m in members},"confirmed":True}
+        with self.assertRaisesRegex(c.plan.Refusal,"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED"):
+            c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:"a"*40,push=lambda _:self.fail("stale push"))
+        result=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:published[0],push=lambda new:published.__setitem__(0,new))
+        self.assertEqual(result["status"],"ACCEPTANCE_CLOSE_PUBLISHED",result)
+        self.assertEqual(result["closedIds"],ids[:6]);self.assertEqual(result["releasedCount"],6)
+        self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{peer["claimId"]})
+        for i in ids[:6]:self.assertNotIn("s01-accept-"+i,(client/"docs/S1_ACCEPTANCE.md").read_text(encoding="utf-8"))
+        for i in ids[6:]:self.assertIn("s01-accept-"+i,(client/"docs/S1_ACCEPTANCE.md").read_text(encoding="utf-8"))
+
     def test_managed_read_only_two_actual_claims_and_writer_conflict(self):
         self.registry.authorized=c.grants({"owners":{k:{"token":v,"domains":["functional","acceptance"]}
                                                   for k,v in self.tokens.items()}})

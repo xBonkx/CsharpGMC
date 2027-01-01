@@ -380,3 +380,55 @@ Scope fallback для следующего этапа DEV-DISPATCH-15: толь�
 В том же приватном каталоге отдельный config имеет ровно общие schemaVersion=2, repository, repoSha, owner, registryFile, grantsFile, cacheHome, mode=reviewed_host_group_registry_adoption_v2, authorizationId, listenerWitness (действительная запись запуска). Команда group-host-adopt --repo OLD_DETACHED_ROOT --sha EXACT_OLD_SHA --group-publication-config ABS_PRIVATE_JSON --confirm-reviewed-host-migration требует exact witness/old remote/graph/cards/grants, непрерывно те же raw ordinary rows, физический существующий файл и ACL-private inputs. В одной BEGIN IMMEDIATE транзакции создаёт только metadata schemas в том же SQLite, фиксирует immutable singleton GROUP_REGISTRY_V2_ADOPTED receipt и меняет только registry.version 1→2. Не меняет pin, не удаляет/изменяет обычные брони, не сбрасывает токены; допускается только оригинальный v1 без предыдущей экспериментальной group history. Неясная история — HOLD и отдельно reviewed recovery.
 
 group-host-adoption-status — exact read-only immutable receipt для потерянного ACK; повторный adopt не выполняется. Новый engine принимает прежний v1 обычный registry и valid adopted v2. V2 требует immutable receipt и прежнюю физическую identity файла, запрещает downgrade/delete/replace; старый engine, ожидающий version=1, больше не может обслуживать этот DB даже после освобождения последней группы. Обычная wire v1 выдача через новый engine продолжает работать, когда групп нет. Оба штатных rollover и group finalize сохраняют version=2. Live host CLI reserve/prepare/finalize принимает только adopted v2; normal serve по-прежнему не включает group-acquire. Перед реальным запуском обязательны независимые регрессии, сверка actual PC1 service/registry identity, согласованный rollout и PC2 rebind. На текущем этапе только исходники и синтетические сценарии; не запущена миграция действующего реестра.
+
+
+## Independent acceptance evidence and short batch publication
+
+Both coordinators should use the current same pinned Forge runtime. This opt-in
+route leaves ordinary reservations and the older managed-read-only W0 contract
+unchanged. An older client which cannot validate a new evidence row must HOLD,
+not omit it or fall back locally. No v2 long group reservation is needed.
+
+1. For a numbered registered unchecked acceptance ID whose test does not edit
+   tracked source, use `scope_draft` and `claims_acquire` with `writePaths=[]`,
+   no write selectors/symbols, positive exact read source/files and read
+   selectors, and `acceptance-evidence-only` in `readMechanisms`. Declare the
+   **real** conflicting native route/owner keys in `writeMechanisms` or
+   `readMechanisms`, as appropriate; W0 files do not mean read-only SQL. Do not
+   put the shared `docs/S1_ACCEPTANCE.md` or its three detail files in the
+   long claim: the canonical card is checked independently at the immutable
+   Git pin. Actual source modifications still need their own ordinary W scope.
+2. Test independent IDs under their real conflict scopes. Keep each reviewed
+   literal criterion digest, tested Git SHA, owned claim UUID and SHA-256 of
+   its retained private evidence. The same genuine run/artifact can cover
+   several distinct criteria; each must be reviewed independently. No partial,
+   unknown, synthetic substitute or merely CODE READY may enter the batch.
+3. When ready, on the **current authenticated pin**, invoke
+   `claims_close_reserve` (`confirmed=true`, `members` containing exact `id`,
+   `claimId`, `criterionBlockSha256`, `testedRepoSha`, `evidenceSha256`). One
+   batch contains 1–12 exact IDs, typically 5–10. The host checks ownership,
+   current immutable literal, source parity across compatible pin changes,
+   exact simple unchecked block and all remaining conflicts; it atomically
+   promotes only one own lease to the short common publication/file lock.
+   Other ordinary claims remain live and visible. Legacy whole-file W/R claims
+   remain authoritative. If HOLD, keep evidence leases and do not write docs.
+4. Save the exact `ACCEPTANCE_CLOSE_RESERVED` receipt privately. On a clean
+   existing local checkout at the receipt's current published base, use
+   `gmc claims close-publish --repo ROOT --sha SHA --claims-config PRIVATE_PIN`
+   with stdin JSON `{ "receipt": RECEIPT, "evidenceFiles": {"ID": "ABSOLUTE_PRIVATE_FILE"}, "confirmed": true }`
+   (one artifact reference per member; it may be shared if that run proves each
+   literal). This checks every actual file SHA and complete live own batch,
+   removes exactly the selected canonical single-checklist blocks/index links,
+   verifies all other IDs, bytes and modes, creates one direct doc-only commit,
+   and uses normal non-force Git publication. A changed published base refuses;
+   never overwrite external main. Only after verified remote publication does
+   it atomically release the named own batch. The operation has no authority
+   to label a test PASS, change product data, or remove unrelated claims.
+5. For a known canceled/unattempted publication, use exact
+   `claims_close_unreserve` to return the short lock to its W0 evidence lease;
+   the other members remain reserved. After a successful publication with
+   unknown release, reconcile the real remote SHA and full authenticated
+   snapshot, then release only the exact still-owned batch with
+   `claims_close_release`. Unknown mutation/push outcomes are never blindly
+   repeated. A published commit with release pending is not an instruction to
+   replay. Long evidence claims must not reserve the shared TODO list.

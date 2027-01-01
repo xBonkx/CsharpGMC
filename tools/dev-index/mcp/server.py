@@ -19,6 +19,9 @@ DESCRIPTIONS = {
     "claims_status": "Read exact authenticated central LAN claims at the pinned repo SHA. HOLD means do not start; no fallback. Reconcile here before retrying an unknown operation.",
     "claims_plan": "Read-only bounded advisory plan from an internally verified complete paged central claims snapshot and exact local graph. No partial claims, no acquire or dispatch; only a separate live ACQUIRED receipt authorizes work.",
     "claims_acquire": "Explicitly reserve one authorized canonical task and precise scope on the central LAN service. Only ACQUIRED is a receipt. No automatic authorization, local fallback, work launch or completion. Reconcile claims_status after cancellation or uncertain outcome.",
+    "claims_close_reserve": "Atomically promote own 1–12 independently reviewed numbered acceptance evidence leases to one short canonical document publication lock. No PASS or task state mutation. Only ACCEPTANCE_CLOSE_RESERVED permits exact doc-only commit; no blind retry.",
+    "claims_close_unreserve": "Return an exact own short publication lock to its evidence lease after a known canceled publication. Other claims remain.",
+    "claims_close_release": "Release the exact own reviewed batch after verified publication or deliberate abandonment; releases reservations only, never acceptance PASS.",
     "claims_release": "Release only the configured owner's exact task ID and claim receipt after verified work. Never release by age or other owner; reconcile claims_status after cancellation or uncertain outcome.",
     "search_symbols": "Find source symbols by name (case-insensitive); exact names rank first. Returns stable IDs.",
     "definition": "Get exact source declarations by symbol ID or exact unambiguous name.",
@@ -88,7 +91,7 @@ def tool_spec(name):
     elif name in claims_client.TOOLS:
         props, req = {"repo_sha":{"type":"string","minLength":40,"maxLength":64,
                       "description":"Exact pinned local HEAD SHA; must match enrolled client and LAN registry."}}, ["repo_sha"]
-        if name in ("claims_acquire", "claims_release"):
+        if name in ("claims_acquire", "claims_release", "claims_close_reserve", "claims_close_unreserve", "claims_close_release"):
             props["confirmed"] = {"type":"boolean","description":"True only with explicit coordinator authorization for this exact action/scope."}
             req.append("confirmed")
         if name in ("claims_acquire", "claims_plan"):
@@ -115,6 +118,22 @@ def tool_spec(name):
             else:
                 props["candidate"]=candidate_schema
                 req.append("candidate")
+        elif name in ("claims_close_reserve", "claims_close_unreserve", "claims_close_release"):
+            member={"type":"object","properties":{"id":{"type":"string","minLength":3,"maxLength":80},
+                    "claimId":{"type":"string","minLength":32,"maxLength":32},
+                    "criterionBlockSha256":{"type":"string","minLength":64,"maxLength":64},
+                    "testedRepoSha":{"type":"string","minLength":40,"maxLength":64},
+                    "evidenceSha256":{"type":"string","minLength":64,"maxLength":64}},
+                    "required":["id","claimId","criterionBlockSha256","testedRepoSha","evidenceSha256"],"additionalProperties":False}
+            members={"type":"array","minItems":1,"maxItems":12,"items":member}
+            if name=="claims_close_reserve":
+                props["members"]=members;req.append("members")
+            else:
+                fields={"status":{"type":"string","enum":["ACCEPTANCE_CLOSE_RESERVED"]},"repoSha":{"type":"string","minLength":40,"maxLength":64},
+                        "repository":{"type":"string","maxLength":128},"owner":{"type":"string","maxLength":96},"members":members,
+                        "writePaths":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":220}},
+                        "receiptDigest":{"type":"string","minLength":64,"maxLength":64},"accepted":{"type":"boolean"},"executionAllowed":{"type":"boolean"}}
+                props["receipt"]={"type":"object","properties":fields,"required":list(fields),"additionalProperties":False};req.append("receipt")
         elif name == "claims_release":
             props.update(id={"type":"string","minLength":1,"maxLength":96},
                          claim_id={"type":"string","minLength":32,"maxLength":32})
@@ -178,7 +197,7 @@ def tool_spec(name):
     if name == "scope_draft":
         result["annotations"]={"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}
     if name in claims_client.TOOLS:
-        result["annotations"] = {"readOnlyHint": name in ("claims_status", "claims_plan"), "destructiveHint": name == "claims_release", "idempotentHint": name in ("claims_status", "claims_plan"), "openWorldHint": True}
+        result["annotations"] = {"readOnlyHint": name in ("claims_status", "claims_plan"), "destructiveHint": name in ("claims_release","claims_close_unreserve","claims_close_release"), "idempotentHint": name in ("claims_status", "claims_plan"), "openWorldHint": True}
     return result
 
 

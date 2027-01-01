@@ -616,6 +616,126 @@ def value_digest(value):
     return hashlib.sha256(exact_json(value).encode("ascii")).hexdigest()
 
 
+CLOSE_MEMBER_FIELDS={"id","claimId","criterionBlockSha256","testedRepoSha","evidenceSha256"}
+CLOSE_RECEIPT_FIELDS={"status","repoSha","repository","owner","members","writePaths","receiptDigest","accepted","executionAllowed"}
+
+
+def close_members(rows):
+    refuse_unless(isinstance(rows,list) and 1<=len(rows)<=plan.MAX_CLOSE_BATCH,"ACCEPTANCE_CLOSE_BATCH_BOUND")
+    for row in rows:
+        refuse_unless(isinstance(row,dict) and set(row)==CLOSE_MEMBER_FIELDS and isinstance(row["id"],str)
+                      and plan.NUMBERED_ACCEPTANCE.fullmatch(row["id"]) and plan.exact_id(row["id"])==row["id"]
+                      and isinstance(row["claimId"],str) and CLAIM_ID.fullmatch(row["claimId"])
+                      and isinstance(row["testedRepoSha"],str) and plan.SHA.fullmatch(row["testedRepoSha"])
+                      and all(isinstance(row[k],str) and SNAPSHOT_DIGEST.fullmatch(row[k]) for k in ("criterionBlockSha256","evidenceSha256")),
+                      "ACCEPTANCE_CLOSE_EXACT_REVIEW_REQUIRED")
+    refuse_unless(len({r["id"] for r in rows})==len(rows)==len({r["claimId"] for r in rows}),"ACCEPTANCE_CLOSE_DUPLICATE_MEMBER")
+    return sorted(rows,key=lambda row:row["id"])
+
+
+def close_document_plan(root,sha,members):
+    """Use committed canonical parser and byte witnesses; no edits or new checkout."""
+    from types import SimpleNamespace
+    from host_watch import publication_blob,publication_lines,publication_locators,publication_block_digest
+    view=SimpleNamespace(root=root,sha=sha)
+    original={path:publication_blob(view,path) for path in plan.ACCEPTANCE_DOCS}
+    before={path:publication_lines(blob) for path,(_,blob) in original.items()}
+    text={p:v[2] for p,v in before.items()}; loc,issues,anchors=publication_locators(text)
+    ids={row["id"] for row in members}; removed={p:set() for p in before}
+    refuse_unless(ids<=set(loc),"ACCEPTANCE_CLOSE_CARD_MISSING")
+    for row in members:
+        item=loc[row["id"]]; detail=item["file"]; lines=text[detail]
+        a,z,line,idx=(item[k] for k in ("anchorLine","lastLine","line","indexLine"))
+        refuse_unless(item["checkbox"]=="unchecked" and len(item["checks"])==1
+                      and publication_block_digest(item,lines)==row["criterionBlockSha256"]
+                      and a<line<=z and lines[a-1].strip()==f'<a id="{item["anchor"]}"></a>'
+                      and all(not x.strip() for x in lines[a:line-1]+lines[line:z]),"ACCEPTANCE_CLOSE_CRITERION_OR_BLOCK_CHANGED")
+        span=set(range(a,z+1)); index="docs/S1_ACCEPTANCE.md"
+        refuse_unless(not removed[detail]&span and idx not in removed[index],"ACCEPTANCE_CLOSE_OVERLAPPING_REMOVAL")
+        removed[detail].update(span);removed[index].add(idx)
+    expected={p:bom+b"".join(line for i,line in enumerate(physical,1) if i not in removed[p])
+              for p,(bom,physical,_) in before.items()}
+    after={p:publication_lines(blob)[2] for p,blob in expected.items()}; new_loc,new_issues,new_anchors=publication_locators(after)
+    def issue_identity(rows):return sorted(exact_json({k:v for k,v in row.items() if k!="line"}) for row in rows)
+    refuse_unless(set(new_loc)==set(loc)-ids and new_anchors==anchors-ids and issue_identity(issues)==issue_identity(new_issues),
+                  "ACCEPTANCE_CLOSE_CANONICAL_SET_CHANGED")
+    for ident,item in new_loc.items():
+        prior=loc[ident]
+        refuse_unless(all(item[k]==prior[k] for k in ("file","label","anchor","checkbox"))
+                      and publication_block_digest(item,after[item["file"]])==publication_block_digest(prior,text[prior["file"]]),
+                      "ACCEPTANCE_CLOSE_NONMEMBER_CHANGED")
+    return {p:expected[p] for p in expected if removed[p]}
+
+
+def close_evidence_rows(active,owner,members,*,receipt=None):
+    by_id={row["claimId"]:row for row in active}; selected=[]
+    for i,member in enumerate(members):
+        row=by_id.get(member["claimId"])
+        refuse_unless(row is not None and row["id"]==member["id"] and row["owner"]==owner
+                      and row["domain"]=="acceptance" and plan.EVIDENCE_ONLY in row["readMechanisms"],"ACCEPTANCE_CLOSE_EXACT_OWNER_EVIDENCE_REQUIRED")
+        if receipt is not None and i==0:
+            refuse_unless(row["writePaths"]==receipt["writePaths"] and plan.CLOSE_PUBLICATION in row["writeMechanisms"]
+                          and plan.CLOSE_BATCH_PREFIX+receipt["receiptDigest"] in row["readMechanisms"],"ACCEPTANCE_CLOSE_EXACT_RESERVATION_REQUIRED")
+        else:
+            refuse_unless(not row["writePaths"] and plan.CLOSE_PUBLICATION not in row["writeMechanisms"],"ACCEPTANCE_CLOSE_EVIDENCE_NOT_AVAILABLE")
+        selected.append(row)
+    return selected
+
+
+def close_receipt(sha,owner,members,paths):
+    value={"status":"ACCEPTANCE_CLOSE_RESERVED","repoSha":sha,"repository":REPO_ID,"owner":owner,
+           "members":members,"writePaths":sorted(paths),"accepted":False,"executionAllowed":False}
+    value["receiptDigest"]=value_digest(value)
+    return value
+
+
+def verify_close_receipt(value,owner):
+    refuse_unless(isinstance(value,dict) and set(value)==CLOSE_RECEIPT_FIELDS and value.get("owner")==owner
+                  and isinstance(value.get("repoSha"),str) and plan.SHA.fullmatch(value["repoSha"])
+                  and isinstance(value.get("writePaths"),list) and all(isinstance(p,str) for p in value["writePaths"])
+                  and {"docs/S1_ACCEPTANCE.md"}<set(value["writePaths"])<=plan.ACCEPTANCE_DOCS,
+                  "ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
+    members=close_members(value["members"])
+    refuse_unless(value==close_receipt(value["repoSha"],owner,members,value["writePaths"]),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
+    return value
+
+
+def close_source_parity(root,sha,member,row):
+    tested=member["testedRepoSha"]
+    if tested!=sha:
+        refuse_unless(plan.git(root,"--no-replace-objects","merge-base",tested,sha).strip()==tested,"ACCEPTANCE_CLOSE_TESTED_SHA_NOT_ANCESTOR")
+        args=("--no-replace-objects","--literal-pathspecs","ls-tree","-z")
+        old=plan.git(root,*args,tested,"--",*row["readPaths"])
+        new=plan.git(root,*args,sha,"--",*row["readPaths"])
+        refuse_unless(old==new and len(new.rstrip("\0").split("\0"))==len(row["readPaths"]),"ACCEPTANCE_CLOSE_TESTED_SOURCE_CHANGED")
+
+
+def close_tested_card_parity(root,sha,members):
+    # The reviewed criterion must also have existed exactly in the actual
+    # tested commit, not merely happen to match today's canonical card.
+    older={}
+    for member in members:
+        if member["testedRepoSha"]!=sha:older.setdefault(member["testedRepoSha"],[]).append(member)
+    for tested,rows in older.items():
+        close_document_plan(root,tested,rows)
+
+
+def close_promotion(root,row,receipt):
+    stored={k:v for k,v in row.items() if k not in ("claimId","repoSha")}
+    stored["writePaths"]=receipt["writePaths"]
+    stored["writeMechanisms"]=stored["writeMechanisms"]+[plan.CLOSE_PUBLICATION]
+    stored["readMechanisms"]=stored["readMechanisms"]+[plan.CLOSE_BATCH_PREFIX+receipt["receiptDigest"]]
+    return dict(plan.scope(root,stored,claim=True),scopeConfirmed=True)
+
+
+def close_unpromotion(root,row,receipt):
+    stored={k:v for k,v in row.items() if k not in ("claimId","repoSha")}
+    stored["writePaths"]=[]
+    stored["writeMechanisms"]=[k for k in stored["writeMechanisms"] if k!=plan.CLOSE_PUBLICATION]
+    stored["readMechanisms"]=[k for k in stored["readMechanisms"] if k!=plan.CLOSE_BATCH_PREFIX+receipt["receiptDigest"]]
+    return dict(plan.scope(root,stored,claim=True),scopeConfirmed=True)
+
+
 def group_candidates(root,rows):
     refuse_unless(isinstance(rows,list) and 2<=len(rows)<=plan.MAX_BATCH,"ACCEPTANCE_GROUP_SIZE_BOUND")
     candidates=[]
@@ -1208,6 +1328,57 @@ class Claims:
             return result
         finally:db.close()
 
+    def _acceptance_close(self,owner,domains,raw):
+        """Short ordinary lock, never a v2 group fence or client PASS."""
+        refuse_unless("acceptance" in domains,"OWNER_SCOPE_NOT_AUTHORIZED")
+        action=raw["action"];receipt=None; selected=None
+        if action=="close-reserve":
+            members=close_members(raw["members"])
+            # Read proof and Git bytes outside the SQLite write lock. The old
+            # pin is immutable; only exact selected rows must remain identical.
+            db=self.connect()
+            try:
+                db.execute("BEGIN");selected=close_evidence_rows(self._active(db),owner,members)
+            finally:db.close()
+            for member,row in zip(members,selected): close_source_parity(self.root,self.sha,member,row)
+            close_tested_card_parity(self.root,self.sha,members)
+            patch=close_document_plan(self.root,self.sha,members)
+            receipt=close_receipt(self.sha,owner,members,patch)
+        else:
+            receipt=verify_close_receipt(raw["receipt"],owner);members=receipt["members"]
+        db=self.connect()
+        try:
+            db.execute("BEGIN IMMEDIATE");identity(self.root,self.sha);active=self._active(db)
+            rows=close_evidence_rows(active,owner,members,receipt=None if action=="close-reserve" else receipt)
+            before=self._registry_rows(db);first=rows[0];cid=first["claimId"]
+            if action=="close-reserve":
+                refuse_unless(rows==selected,"ACCEPTANCE_CLOSE_EVIDENCE_CHANGED")
+                promoted=close_promotion(self.root,first,receipt)
+                for other in active:
+                    if other["claimId"]==cid:continue
+                    reason=plan.conflict(promoted,other)
+                    if reason:return hold(reason,conflictsWithId=other["id"])
+                replacement=exact_json(promoted)
+                previous=dict(before)[cid]
+                refuse_unless(db.execute("UPDATE claims SET payload=? WHERE claim_id=? AND payload=?",(replacement,cid,previous)).rowcount==1,"ACCEPTANCE_CLOSE_SCOPE_CHANGED")
+                expected=sorted((key,replacement if key==cid else payload) for key,payload in before)
+                result=receipt
+            elif action=="close-unreserve":
+                replacement=exact_json(close_unpromotion(self.root,first,receipt));previous=dict(before)[cid]
+                refuse_unless(db.execute("UPDATE claims SET payload=? WHERE claim_id=? AND payload=?",(replacement,cid,previous)).rowcount==1,"ACCEPTANCE_CLOSE_SCOPE_CHANGED")
+                expected=sorted((key,replacement if key==cid else payload) for key,payload in before)
+                result={"status":"ACCEPTANCE_CLOSE_UNRESERVED","repoSha":self.sha,"owner":owner,"receiptDigest":receipt["receiptDigest"],"accepted":False,"executionAllowed":False}
+            else:
+                keys={row["claimId"] for row in rows}
+                for key in keys:
+                    refuse_unless(db.execute("DELETE FROM claims WHERE claim_id=? AND payload=?",(key,dict(before)[key])).rowcount==1,"ACCEPTANCE_CLOSE_SCOPE_CHANGED")
+                expected=[row for row in before if row[0] not in keys]
+                result={"status":"ACCEPTANCE_CLOSE_RELEASED","repoSha":self.sha,"owner":owner,"receiptDigest":receipt["receiptDigest"],"releasedCount":len(keys),"accepted":False,"executionAllowed":False}
+            refuse_unless(self._registry_rows(db)==expected,"ACCEPTANCE_CLOSE_UNRELATED_SCOPE_CHANGED")
+            self._active(db)  # all ordinary scopes, exact conflicts, no foreign omission
+            db.commit();return result
+        finally:db.close()
+
     def request(self,owner,secret,raw):
         domains=self.authenticate(owner,secret)
         if domains is None:
@@ -1221,9 +1392,12 @@ class Claims:
             action=raw.get("action")
             common={"schemaVersion","repository","repoSha","action"}
             fields={"acquire":{"candidate"},"list":set(),"dashboard":set(),"release":{"claimId","id"},
-                    "snapshot":set(),"snapshot-page":{"snapshotDigest","pageIndex"}}
+                    "snapshot":set(),"snapshot-page":{"snapshotDigest","pageIndex"},
+                    "close-reserve":{"members"},"close-unreserve":{"receipt"},"close-release":{"receipt"}}
             refuse_unless(isinstance(action,str) and action in fields and set(raw)==common|fields[action],"INVALID_CLAIMS_REQUEST")
             identity(self.root,self.sha)
+            if action in ("close-reserve","close-unreserve","close-release"):
+                return self._acceptance_close(owner,domains,raw)
             candidate=None
             payload=None
             snapshot=None
@@ -1485,7 +1659,8 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
             if request.get("schemaVersion")==GROUP_SCHEMA_VERSION:
                 if result.get("status")!="HOLD": refuse_unless(response.status==200,"INVALID_GROUP_RESPONSE")
                 return verify_group_response(result,request,owner)
-            refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE","CLAIMS_SNAPSHOT","CLAIMS_SNAPSHOT_PAGE"),"INVALID_CLAIMS_RESPONSE")
+            refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE","CLAIMS_SNAPSHOT","CLAIMS_SNAPSHOT_PAGE",
+                    "ACCEPTANCE_CLOSE_RESERVED","ACCEPTANCE_CLOSE_UNRESERVED","ACCEPTANCE_CLOSE_RELEASED"),"INVALID_CLAIMS_RESPONSE")
             if result["status"]!="HOLD":
                 refuse_unless(result.get("repoSha")==request.get("repoSha"),"SERVER_BASE_SHA_MISMATCH")
                 action=request.get("action")
@@ -1498,6 +1673,14 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                     verify_snapshot_header(header,request["repoSha"],owner)
                     refuse_unless(header["snapshotDigest"]==request["snapshotDigest"],"CLAIMS_SNAPSHOT_CHANGED_OR_PAGE_MISMATCH")
                     verify_snapshot_page(result,header,request["pageIndex"])
+                elif action=="close-reserve":
+                    verify_close_receipt(result,owner)
+                    refuse_unless(result["members"]==close_members(request["members"]),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
+                elif action in ("close-unreserve","close-release"):
+                    receipt=verify_close_receipt(request["receipt"],owner)
+                    expected={"status":"ACCEPTANCE_CLOSE_UNRESERVED" if action=="close-unreserve" else "ACCEPTANCE_CLOSE_RELEASED", "repoSha":request["repoSha"],"owner":owner,"receiptDigest":receipt["receiptDigest"],"accepted":False,"executionAllowed":False}
+                    if action=="close-release":expected["releasedCount"]=len(receipt["members"])
+                    refuse_unless(result==expected,"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
                 elif action=="list":
                     refuse_unless(result["status"]=="CLAIMS_COMPLETE" and result.get("claimsComplete") is True and result.get("repository")==REPO_ID and isinstance(result.get("claims"),list) and len(result["claims"])<=plan.MAX_CLAIMS,"INCOMPLETE_REGISTRY_RESPONSE")
                 else:
@@ -1517,6 +1700,83 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                     else "SERVICE_UNAVAILABLE_OR_OUTCOME_UNKNOWN_RECONCILE_LIST")
 
 
+CLOSE_CLIENT_ACTIONS=("close-reserve","close-unreserve","close-release","close-publish")
+
+
+def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
+    """One clean checkout, exact reviewed files, ordinary fast-forward only.
+
+    A receipt is not acceptance. The coordinator explicitly reviews every
+    literal against its artifact before requesting this command. Never push
+    on an unknown snapshot, dirty local tree or changed published base.
+    """
+    from types import SimpleNamespace
+    from host_watch import clean,published_main,publication_blob,git_read,enable_safe_git_environment
+    enable_safe_git_environment()
+    refuse_unless(set(raw)=={"receipt","evidenceFiles","confirmed"} and raw["confirmed"] is True,"ACCEPTANCE_CLOSE_EXPLICIT_PUBLICATION_REQUIRED")
+    receipt=verify_close_receipt(raw["receipt"],owner);members=receipt["members"]
+    refuse_unless(receipt["repoSha"]==sha,"ACCEPTANCE_CLOSE_REPLAN_ON_CURRENT_PIN")
+    files=raw["evidenceFiles"]
+    refuse_unless(isinstance(files,dict) and set(files)=={r["id"] for r in members},"ACCEPTANCE_CLOSE_EXACT_REVIEW_REQUIRED")
+    for member in members:
+        path=outside_repo(files[member["id"]],root,secret=True)
+        refuse_unless(path.is_file() and 0<path.stat().st_size<=16*1024*1024,"ACCEPTANCE_CLOSE_EVIDENCE_FILE_BOUND")
+        refuse_unless(hashlib.sha256(path.read_bytes()).hexdigest()==member["evidenceSha256"],"ACCEPTANCE_CLOSE_EVIDENCE_FILE_CHANGED")
+    clean(root,sha);remote_head=published or (lambda:published_main(root))
+    refuse_unless(remote_head()==sha,"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED")
+    _,active=complete_snapshot(root,sha,owner,fetch)
+    selected=close_evidence_rows(active,owner,members,receipt=receipt)
+    for member,row in zip(members,selected):close_source_parity(root,sha,member,row)
+    close_tested_card_parity(root,sha,members)
+    patch=close_document_plan(root,sha,members)
+    refuse_unless(sorted(patch)==receipt["writePaths"],"ACCEPTANCE_CLOSE_DOCUMENT_SCOPE_CHANGED")
+    # Recheck the exact own promoted claim after the review/patch work; no
+    # long SQLite transaction and no restriction on unrelated ordinary claims.
+    _,now=complete_snapshot(root,sha,owner,fetch)
+    refuse_unless(close_evidence_rows(now,owner,members,receipt=receipt)==selected,"ACCEPTANCE_CLOSE_EVIDENCE_CHANGED")
+    clean(root,sha)
+    for path,blob in patch.items():
+        plan.exact_path(root,path);(root/path).write_bytes(blob)
+    def git_action(*args):
+        subprocess.run(["git","-C",str(root),"--no-replace-objects",*args],check=True,
+                       stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+    git_action("--literal-pathspecs","add","--",*sorted(patch))
+    staged=git_read(root,"diff","--cached","--name-only","-z")
+    refuse_unless(set(staged.rstrip("\0").split("\0"))==set(patch),"ACCEPTANCE_CLOSE_STAGED_SCOPE_CHANGED")
+    for path,blob in patch.items():
+        actual=subprocess.check_output(["git","-C",str(root),"--no-replace-objects","show",":"+path],stderr=subprocess.PIPE,timeout=10)
+        refuse_unless(actual==blob,"ACCEPTANCE_CLOSE_STAGED_BYTES_CHANGED")
+    git_action("commit","-m","Accept reviewed IDs "+", ".join(row["id"] for row in members))
+    target=git_read(root,"rev-parse","--verify","HEAD").strip();clean(root,target)
+    base=SimpleNamespace(root=root,sha=sha);view=SimpleNamespace(root=root,sha=target)
+    refuse_unless(git_read(root,"rev-list","--parents","-n","1",target).split()==[target,sha],"ACCEPTANCE_CLOSE_DIRECT_COMMIT_REQUIRED")
+    change=git_read(root,"diff-tree","--no-commit-id","--name-only","--no-renames","-r","-z",sha,target)
+    refuse_unless(set(change.rstrip("\0").split("\0"))==set(patch),"ACCEPTANCE_CLOSE_COMMIT_SCOPE_CHANGED")
+    for path,blob in patch.items():
+        mode,actual=publication_blob(view,path)
+        refuse_unless(mode==publication_blob(base,path)[0] and actual==blob,"ACCEPTANCE_CLOSE_COMMITTED_BYTES_CHANGED")
+    # Never force, never silently rebase, never lose a competing main update.
+    # A refused/unknown push leaves the exact new local commit and reservations
+    # for explicit reconciliation; no automatic retry or rollback.
+    if remote_head()!=sha:return hold("ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED",localCommit=target,receiptDigest=receipt["receiptDigest"])
+    try:
+        _,last=complete_snapshot(root,sha,owner,fetch)
+        refuse_unless(close_evidence_rows(last,owner,members,receipt=receipt)==selected,"ACCEPTANCE_CLOSE_EVIDENCE_CHANGED")
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return hold("ACCEPTANCE_CLOSE_RESERVATION_CHANGED_BEFORE_PUSH",localCommit=target,receiptDigest=receipt["receiptDigest"])
+    try:
+        if push is None:git_action("push","origin",target+":refs/heads/main")
+        else:push(target)
+        if remote_head()!=target:return hold("ACCEPTANCE_CLOSE_PUSH_OUTCOME_UNKNOWN_RECONCILE",localCommit=target,receiptDigest=receipt["receiptDigest"])
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return hold("ACCEPTANCE_CLOSE_PUSH_OUTCOME_UNKNOWN_RECONCILE",localCommit=target,receiptDigest=receipt["receiptDigest"])
+    try:released=fetch(snapshot_request(sha,"close-release",receipt=receipt),10.0)
+    except (OSError,ValueError,subprocess.SubprocessError):released={"status":"HOLD"}
+    return {"status":"ACCEPTANCE_CLOSE_PUBLISHED" if released.get("status")=="ACCEPTANCE_CLOSE_RELEASED" else "ACCEPTANCE_CLOSE_PUBLISHED_RELEASE_PENDING",
+            "repoSha":target,"oldRepoSha":sha,"receiptDigest":receipt["receiptDigest"],"closedIds":[r["id"] for r in members],
+            "releasedCount":released.get("releasedCount",0),"accepted":False,"executionAllowed":False}
+
+
 HOST_GROUP_CLI_ACTIONS=("group-host-adopt","group-host-adoption-status","group-reserve","group-reserve-status","group-reserve-cancel","group-publish-prepare",
                         "group-publish-attempt","group-publish-finalize","group-publish-abort","group-publish-status","group-publish-reconcile")
 
@@ -1529,7 +1789,7 @@ class SafeParser(argparse.ArgumentParser):
 
 def main(argv=None):
     p=SafeParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","pair-status","enroll","rebind","host-release-approved",*HOST_GROUP_CLI_ACTIONS])
+    p.add_argument("action",choices=["init","serve","preflight","rollover","list","status","check","acquire","release","dashboard","pair-code","pair-status","enroll","rebind","host-release-approved",*HOST_GROUP_CLI_ACTIONS,*CLOSE_CLIENT_ACTIONS])
     p.add_argument("--repo",required=True); p.add_argument("--sha",required=True)
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
     p.add_argument("--group-publication-config",help="explicit ACL-private reviewed local host group config")
@@ -1607,8 +1867,8 @@ def main(argv=None):
         refuse_unless(args.action!="pair-status" or (args.owner and args.ttl==180 and not (args.endpoint or args.auth_file or args.ca or args.cert or args.key or args.enrollment_ca or args.old_sha or args.claims_config or args.enroll_dir or args.leaf_sha256 or args.bind!="127.0.0.1" or args.port!=8765)),"PAIR_STATUS_HOST_ARGUMENTS_ONLY")
         refuse_unless(args.action in ("pair-code","serve") or not args.enrollment_ca,"ENROLLMENT_CA_ONLY_FOR_HOST")
         refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
-        refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard") and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
-        refuse_unless(auto_client or args.action=="rebind" or not args.claims_config,"CLAIMS_CONFIG_ONLY_FOR_REBIND")
+        refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard",*CLOSE_CLIENT_ACTIONS) and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
+        refuse_unless(auto_client or args.action in ("rebind",*CLOSE_CLIENT_ACTIONS) or not args.claims_config,"CLAIMS_CONFIG_ONLY_FOR_REBIND")
         refuse_unless(bool(args.approval_file)==(args.action=="host-release-approved"),"HOST_RELEASE_APPROVAL_FILE_ONLY")
         refuse_unless(auto_client or args.cache_home is None or (bool(args.cache_home) and args.action in ("preflight","rollover") and args.index is None),"CACHE_HOME_ONLY_FOR_ROLLOVER_WITHOUT_INDEX")
         if args.action=="rebind":
@@ -1679,6 +1939,15 @@ def main(argv=None):
                         if watcher is not None: watcher.stop()
                 return 0
         else:
+            if args.action in CLOSE_CLIENT_ACTIONS:
+                # New commands use the already enrolled private client config;
+                # never put a token in argv, JSON input or output.
+                refuse_unless(args.claims_config and not (args.endpoint or args.auth_file or args.ca or args.leaf_sha256),"ACCEPTANCE_CLOSE_ENROLLED_CONFIG_REQUIRED")
+                from claims_client import verify_private
+                import pairing
+                pin,auth_file,ca_file=verify_private(args.claims_config,root,sys.modules[__name__],pairing)
+                refuse_unless(pin["repoSha"]==args.sha,"CLAIMS_CONFIG_PIN_OR_SCHEMA_MISMATCH")
+                args.endpoint=pin["endpoint"];args.auth_file=str(auth_file);args.ca=str(ca_file);args.leaf_sha256=pin["leafSha256"]
             if auto_client:
                 from claims_client import verify_private
                 import pairing
@@ -1691,11 +1960,16 @@ def main(argv=None):
             request={"schemaVersion":1,"repository":REPO_ID,"repoSha":args.sha,"action":args.action}
             if args.action not in ("list","dashboard"):
                 raw=read_json(sys.stdin.buffer.read(REQUEST_LIMIT+1))
-                refuse_unless(set(raw)==({"candidate"} if args.action=="acquire" else {"id","claimId"}),"INVALID_CLIENT_REQUEST")
-                request.update(raw)
+                fields={"acquire":{"candidate"},"release":{"id","claimId"},"close-reserve":{"members"},
+                        "close-unreserve":{"receipt"},"close-release":{"receipt"},"close-publish":{"receipt","evidenceFiles","confirmed"}}
+                refuse_unless(set(raw)==fields.get(args.action),"INVALID_CLIENT_REQUEST")
+                if args.action!="close-publish":request.update(raw)
             owner=owner_key(auth["owner"]); secret=token(auth["token"])
             ca=outside_repo(args.ca,root,secret=True) if args.ca else None
-            if args.action=="dashboard":
+            if args.action=="close-publish":
+                def fetch(value,timeout):return remote(args.endpoint,owner,secret,value,ca,leaf_sha256=args.leaf_sha256,timeout=timeout)
+                result=close_publish(root,args.sha,owner,raw,fetch)
+            elif args.action=="dashboard":
                 import dashboard
                 auth_path=outside_repo(args.auth_file,root,secret=True)
                 output=outside_repo(args.output or str(auth_path.parent/"forge-dashboard.html"),root)

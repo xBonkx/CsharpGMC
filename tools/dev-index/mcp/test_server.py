@@ -240,6 +240,16 @@ class LocalMcp(unittest.TestCase):
             self.assertEqual(store.exact_symbols_in_file(SOURCE,symbol=PREFIX+"A.Test"),[PREFIX+"A.Test"])
             self.assertEqual(store.exact_symbols_in_file(APP_SOURCE,symbol=PREFIX+"A.Test"),[])
 
+    def test_acceptance_close_mcp_schema_bounded_explicit_receipt(self):
+        from server import tool_spec
+        reserve=tool_spec("claims_close_reserve")["inputSchema"]
+        self.assertEqual(reserve["properties"]["members"]["maxItems"],12)
+        self.assertIn("confirmed",reserve["required"])
+        for name in ("claims_close_unreserve","claims_close_release"):
+            schema=tool_spec(name)["inputSchema"]
+            self.assertIn("confirmed",schema["required"])
+            self.assertFalse(schema["properties"]["receipt"]["additionalProperties"])
+
     def test_wide_scope_schema_explicit_optional_marker_and_bounds(self):
         from server import tool_spec,CLAIM_MAX_LARGE_WRITE_PATHS,CLAIM_MAX_LARGE_WRITE_SYMBOLS,CLAIM_MAX_READ_PATHS,CLAIM_MAX_LARGE_READ_PATHS
         for name in ("claims_acquire","claims_plan"):

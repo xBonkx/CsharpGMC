@@ -153,6 +153,18 @@ class ClaimsMcp(unittest.TestCase):
         with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
             self.assertEqual(self.call("claims_status")["status"],"HOLD")
 
+    def test_acceptance_close_real_tls_requires_reviewed_exact_owner_claim(self):
+        member={"id":"541","claimId":"a"*32,"criterionBlockSha256":"b"*64,"testedRepoSha":self.sha,"evidenceSha256":"c"*64}
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("no network without confirmation")):
+            self.assertEqual(self.call("claims_close_reserve",confirmed=False,members=[member])["reason"],"CLAIMS_EXPLICIT_CONFIRMATION_REQUIRED")
+        denied=self.call("claims_close_reserve",confirmed=True,members=[member])
+        self.assertEqual(denied["reason"],"OWNER_SCOPE_NOT_AUTHORIZED",denied)
+        key,domains=self.registry.authorized["alice"]
+        self.registry.authorized["alice"]=(key,domains|{"acceptance"}) # synthetic fixture only
+        actual=self.call("claims_close_reserve",confirmed=True,members=[member])
+        self.assertEqual(actual["reason"],"ACCEPTANCE_CLOSE_EXACT_OWNER_EVIDENCE_REQUIRED",actual)
+        self.assertEqual(self.call("claims_status")["claims"],[])
+
     def test_missing_config_schema_no_credentials_or_batch(self):
         self.store.claims_config=None
         self.assertEqual(self.call("claims_status")["reason"],"CLAIMS_CLIENT_NOT_CONFIGURED")

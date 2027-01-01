@@ -14,7 +14,7 @@ import subprocess
 import route_bridge
 
 DISPATCH = Path(__file__).resolve().parents[2] / "gmc-forge" / "dispatch"
-TOOLS = ("claims_status", "claims_acquire", "claims_release", "claims_plan")
+TOOLS = ("claims_status", "claims_acquire", "claims_release", "claims_plan", "claims_close_reserve", "claims_close_unreserve", "claims_close_release")
 # Trusted installed Python callers only. Not a tool, CLI action, or public
 # interface for caller-supplied callbacks/credentials.
 _INTERNAL_SNAPSHOT = "_internal_verified_snapshot"
@@ -259,11 +259,12 @@ def request(store, tool, args, check, *, result_limit):
         owner = protocol.owner_key(pin["owner"])
         pairing.public_ca(ca)
         action = {"claims_status":"list", "claims_acquire":"acquire", "claims_release":"release", "claims_plan":"snapshot",
+                  "claims_close_reserve":"close-reserve", "claims_close_unreserve":"close-unreserve", "claims_close_release":"close-release",
                   _INTERNAL_SNAPSHOT:"snapshot"}[tool]
         payload = {"schemaVersion": 1, "repository": protocol.REPO_ID, "repoSha": sha, "action": action}
         candidates = None
         optimization_coordination_confirmed = False
-        if action in ("acquire", "release"):
+        if action in ("acquire", "release", "close-reserve", "close-unreserve", "close-release"):
             require(args.get("confirmed") is True, "CLAIMS_EXPLICIT_CONFIRMATION_REQUIRED")
         if tool == "claims_plan":
             optimization_coordination_confirmed=args.get("optimization_coordination_confirmed",False)
@@ -287,6 +288,10 @@ def request(store, tool, args, check, *, result_limit):
             payload["id"] = protocol.plan.exact_id(args["id"])
             require(isinstance(args["claim_id"], str) and protocol.CLAIM_ID.fullmatch(args["claim_id"]), "INVALID_CLAIM_ID")
             payload["claimId"] = args["claim_id"]
+        elif action == "close-reserve":
+            payload["members"] = protocol.close_members(args["members"])
+        elif action in ("close-unreserve", "close-release"):
+            payload["receipt"] = protocol.verify_close_receipt(args["receipt"],owner)
         auth = protocol.file_json(auth_file, root)
         require(set(auth) == {"owner", "token"} and auth["owner"] == owner, "CLAIMS_CONFIG_OWNER_MISMATCH")
         secret = protocol.token(auth["token"])
