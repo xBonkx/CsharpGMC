@@ -721,6 +721,7 @@ def _private_window_worker(hwnd,expected_pid):
         machine.need(desk,"PRIVATE_DESKTOP_OPEN_FAILED")
         attached=False
         try:
+            machine.need(desktop_name(desk)==name,"PRIVATE_DESKTOP_HANDLE_NAME_MISMATCH")
             machine.need(user.SetThreadDesktop(desk),"PRIVATE_DESKTOP_ATTACH_FAILED");attached=True
             machine.need(desktop_name(user.GetThreadDesktop(tid))==name,"PRIVATE_DESKTOP_ATTACH_MISMATCH")
             found=0;count=0
@@ -736,9 +737,13 @@ def _private_window_worker(hwnd,expected_pid):
             pid=wintypes.DWORD();thread=user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
             if not thread or pid.value!=expected_pid:return False
             cls=ctypes.create_unicode_buffer(512)
-            machine.need(desktop_name(user.GetThreadDesktop(thread))==name and user.IsWindowVisible(hwnd) and
-                         user.GetClassNameW(hwnd,cls,len(cls)) and cls.value.startswith("HwndWrapper["),
-                         "ISOLATED_WPF_DESKTOP_REQUIRED")
+            # Actual DB-free private WPF pair: foreign GetThreadDesktop(TID)
+            # returns ERROR_ACCESS_DENIED even with exact verified membership.
+            # EnumDesktopWindows(desk) already proves this top-level HWND belongs
+            # to the independently named/attached non-input desktop; preserve
+            # exact PID/TID, visible WPF class, repeat ownership and unique match.
+            machine.need(user.IsWindowVisible(hwnd) and user.GetClassNameW(hwnd,cls,len(cls)) and
+                         cls.value.startswith("HwndWrapper["),"ISOLATED_WPF_DESKTOP_REQUIRED")
             final_pid=wintypes.DWORD()
             machine.need(user.GetWindowThreadProcessId(hwnd,ctypes.byref(final_pid))==thread and
                          final_pid.value==expected_pid,"WINDOW_OWNER_CHANGED")

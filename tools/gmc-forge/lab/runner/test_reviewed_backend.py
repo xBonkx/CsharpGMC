@@ -343,6 +343,44 @@ class PrivateDesktopWitnessTest(unittest.TestCase):
                             ([],lambda _:True),([f"GmcIsolatedQa_{i:032x}" for i in range(17)],lambda _:True)):
             with self.subTest(names=names),self.assertRaises(m.Refused):b._unique_private_window(names,probe)
 
+    def test_native_membership_does_not_require_foreign_desktop_handle(self):
+        # Actual system evidence: cross-process GetThreadDesktop(TID) returns
+        # NULL/ACCESS_DENIED, while attached worker + native enumeration prove
+        # exact desktop membership. This mock is only an offline regression.
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        a="GmcIsolatedQa_"+"a"*32;bname="GmcIsolatedQa_"+"b"*32
+        def run(*,pid=200,visible=True,interactive=False,member=True,wrong_name=False):
+            names={11:"Default",12:bname if interactive else "Default",21:a,22:bname};current=[11]
+            def thread_desktop(tid):return current[0] if tid==44 else 0  # foreign denied
+            def name_info(handle,_,buffer,capacity,needed):
+                buffer.value=names[handle];needed._obj.value=(len(buffer.value)+1)*2;return 1
+            def enum_desktops(station,callback,data):
+                return int(all(callback(n,0) for n in ("Default",a,bname)))
+            def attach(handle):current[0]=handle;return 1
+            def enum_windows(handle,callback,data):
+                return int(callback(100 if handle==22 and member else 999,0))
+            def window_pid(hwnd,out):out._obj.value=pid;return 77
+            def window_class(hwnd,buf,capacity):buf.value="HwndWrapper[Forge]";return len(buf.value)
+            user=SimpleNamespace(**{k:Mock(side_effect=v) for k,v in {
+                "GetProcessWindowStation":lambda:1,"EnumDesktopsW":enum_desktops,
+                "OpenDesktopW":lambda n,*_:21 if n==a else (21 if wrong_name else 22),
+                "OpenInputDesktop":lambda *_:12,"CloseDesktop":lambda h:int(h!=current[0]),
+                "SetThreadDesktop":attach,"EnumDesktopWindows":enum_windows,
+                "GetWindowThreadProcessId":window_pid,"GetThreadDesktop":thread_desktop,
+                "GetUserObjectInformationW":name_info,"GetClassNameW":window_class,
+                "IsWindowVisible":lambda _:int(visible)}.items()})
+            kernel=SimpleNamespace(GetCurrentThreadId=Mock(return_value=44))
+            with patch.object(b.ctypes,"WinDLL",side_effect=lambda n,**_:user if n=="user32" else kernel,create=True), \
+                 patch.object(b.ctypes,"WINFUNCTYPE",b.ctypes.CFUNCTYPE,create=True):
+                try:return b._private_window_worker(100,200)
+                finally:
+                    self.assertTrue(all(c.args==(44,) for c in user.GetThreadDesktop.call_args_list))
+                    self.assertEqual(current[0],11)
+        self.assertEqual(run(),bname)
+        for change in (dict(pid=201),dict(visible=False),dict(interactive=True),dict(member=False),dict(wrong_name=True)):
+            with self.subTest(change=change),self.assertRaises(m.Refused):run(**change)
+
     def test_worker_is_fresh_and_propagates_refusal(self):
         import threading
         caller=threading.get_ident();observed=[];name="GmcIsolatedQa_"+"a"*32
