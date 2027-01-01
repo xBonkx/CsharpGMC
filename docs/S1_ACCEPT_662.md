@@ -588,10 +588,6 @@
 
 Общая проверка прохода: Windows Release `dotnet build GmcSmeta.slnx` 452 предупреждения / 0 ошибок; адресные xUnit 194/198 PASS, 0 пропусков. Четыре прежних source-сбоя класса EstimateMutationGateCompletionSourceTests на тех же assertions воспроизведены после восстановления исходных src от `d78d05a93` тем же тестовым бинарником. `SummaryFoldedFilterOwnerChecks.Run` PASS в собранном App.Checks, без SQL. Живой отклик №785, двухклиентская приёмка, полный прогон и релиз не выполнялись.
 
-<a id="s01-accept-822"></a>
-
-- [ ] **№822 · Независимая отпускная цена после групповой цены КП (№18) — CODE READY, live acceptance NOT RUN.** В режиме «Одинаковые» после продажи группы 2–8 один отдельный видимый обычный лист принимает `price` без ожидания SQL; суммы строк, группы и документа через `TrackGroupMoneyEdit`/`TrackCellMoneyEdit`, `BeginScopedPricePreview` и общий worker. Разные нормализованные селекторы и ID, отсутствие формул/детей/этапов, та же сессия/эпоха/документ и независимость read/write-полей в обе стороны. `ScopedCellBurst`, `WritesDependency`, `MatchesOwnedReadback`, `MatchesSaleGroupQuantities` проверяют нативные SQL FLOAT/формулы и исходные qty обоих наборов, раздельные receipt и Undo. Приёмка: группа, цена другой строки, конфликт и отказ; qty/work_price, третья денежная правка, СМР и >8 отдельно.
-
 <a id="s01-accept-823"></a>
 
 - [ ] **№823 · Первое назначение введённого имени поставщика Сводной (№19) — CODE READY, live acceptance NOT RUN.** В режиме «по поставщику» одна подтверждённая обычная позиция без закупки: введённое имя сразу, после допуска — новая группа, фильтр, состав и суммы до SQL. `SubmitScopedSummarySupplierAsync`, `CreateSummary`, `WithSummaryDraft`, `OverlaySummaryMoney`, `PreviewOrder`; `ReuseOrCreateScoped` под уникальным name-lock проверяет ordinal spelling до DML и защищённый readback. Иное родное написание — rollback; ID не прогнозируется, Undo привязан к своей закупке. Приёмка: новое имя, коллация, конкурирующий справочник, отмена; существующая закупка, группы и смена вида с комплектующей отдельно.
@@ -610,10 +606,6 @@
 - [ ] **№827 · Три независимых qty комплектующих разных родителей Материалов (№23) — CODE READY, live acceptance NOT RUN.** Третий независимый qty прямого ребёнка третьего обычного родителя допускается штатным FIFO до первой квитанции только после проверки двух реальных неотозванных UI-постобразов, их идентичности принятой команде/снимку и всех трёх пар физических SQL scopes. В фоне полные семьи и скрытые строки, подлинные native qty/owner; договор через `EstimateEditPreview`, плитки через `MaterialsTileTotals`. Полный readback проверяет каждую отдельную квитанцию именно этой тройки, при частичном отказе — индивидуальная сверка и отдельный Undo. Unknown COMMIT не повторяется. Приёмка: три семьи, отказ/конфликт и Undo; м² требует зависимый writer, смешанные qty/price, вложенные и этапы отдельно.
 
 Windows Release: итоговая сборка 125 предупреждений / 0 ошибок; первоначальная остановлена на двух CS0126 в новом Undo/Redo, исправлен защитный отказ без legacy fallback. Адресные xUnit 192/192 PASS, 0 пропусков после синхронизации трёх точных source-assertions с изменёнными вызовами и пересборки только тестового проекта; `SummaryTypedSupplierPreviewChecks.Run` и `SummaryFirstSupplierPreviewChecks.Run` PASS в собранном App.Checks. Полный прогон, живая SQL/WPF, 2500+ строк на двух клиентах и №785 не выполнялись.
-
-<a id="s01-accept-828"></a>
-
-- [ ] **№828 · Независимые qty и цена СМР после групповой отпускной (№18) — CODE READY, live acceptance NOT RUN.** После группы 2–8 «Одинаковые» принимает price/qty/work_price самостоятельных разных листьев до предыдущих SQL ACK через existing `ScopedCellBurst`, `WritesDependency`, `TrackGroupMoneyEdit`/`TrackCellMoneyEdit`, `BeginScopedPricePreview`. Лимит «одна следующая» заменён действующим бюджетом FIFO, повтор корня запрещён. Qty — точные нативные собственная/рабочая цены и отсутствие ручной/автоматической м²; work_price — СМР по позициям с точным qty. Суммы строки/работ сразу, секции/документ одним worker; `ReadScopedCellsForIds`, `MatchesOwnedReadback` сверяют квитанции и неизменные ценовые/qty/площадные зависимости одним sparse/full Snapshot, раздельный Undo. Приёмка: независимый ввод, отказ, конфликт. Связанные, этапные, формульные строки, м² и >8 отдельно.
 
 <a id="s01-accept-829"></a>
 
