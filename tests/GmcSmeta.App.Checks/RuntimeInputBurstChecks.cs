@@ -26,6 +26,9 @@ internal static class RuntimeInputBurstChecks
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
+            // Separate managed stand discovery never weakens the old disposable-copy admission.
+            if (RuntimePhysicalInputChecks.SharedStandGroupRequested)
+                return RuntimePhysicalInputChecks.DescribeSharedStandGroupRequest(sectionScenario);
             if (sectionScenario is not null) RuntimeSectionStepsChecks.RequireTarget();
             RuntimePaletteOwnerTailDifferentialChecks.ValidateSelector();
             RuntimePaletteWorktablePlanChecks.ValidateSelector();
