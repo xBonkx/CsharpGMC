@@ -1,6 +1,7 @@
 # Dot-source only. Reuse reviewed Launch-S01ManagedWarm.ps1 profile/build/native
 # guards. No app, SQL mutation, or acceptance authority. Call only under a live
-# exclusive managed runtime claim. The typed case oracle checks actual scope.
+# exclusive managed runtime claim or reviewed shared read-only cohort. The
+# typed case oracle and authenticated registry checks remain separate.
 function Refuse-ManagedJournal([string]$Reason) {
     throw [InvalidOperationException]::new("ManagedJournal:$Reason")
 }
@@ -62,12 +63,92 @@ function Confirm-ManagedJournalWindow($Start,$End,$Native,$Rows,
         JournalObject=[int]$Native.JournalObject;MinValidCT=[long]$Native.MinValidCT;BaseCT=[long]$Native.BaseCT
         PrefixCount=[long]$Native.PrefixCount;PriorJournalPrefixSha256=$prefix;Operations=@($Rows)}
 }
+function ConvertTo-ManagedLoginUtcTicks([datetime]$NativeLocal,[TimeZoneInfo]$Zone=[TimeZoneInfo]::Local) {
+    # sys.dm_exec_sessions.login_time is the local server datetime. This route
+    # is restricted to that same machine; never guess across a DST fold/gap.
+    $local=[DateTime]::SpecifyKind($NativeLocal,[DateTimeKind]::Unspecified)
+    if($Zone.IsAmbiguousTime($local) -or $Zone.IsInvalidTime($local)){Refuse-ManagedJournal 'AMBIGUOUS_LOCAL_SQL_LOGIN_TIME'}
+    $ticks=[TimeZoneInfo]::ConvertTimeToUtc($local,$Zone).Ticks
+    if($ticks -le 0){Refuse-ManagedJournal 'SQL_LOGIN_TIME_REQUIRED'}
+    [long]$ticks
+}
+function Get-ManagedReadOnlyProcessStarts([int]$ExpectedPid,[int]$PeerPid) {
+    if([Environment]::MachineName -ine 'WIN-PJILKU9M5U1' -or
+       $ExpectedPid -le 0 -or $PeerPid -le 0 -or $ExpectedPid -eq $PeerPid){
+        Refuse-ManagedJournal 'EXACT_LOCAL_READONLY_PAIR_REQUIRED'
+    }
+    $processes=@(Get-ManagedLocalApps)
+    Assert-ManagedProcessSet $processes @($ExpectedPid,$PeerPid)
+    $starts=@{}
+    foreach($process in $processes){
+        $w=Read-ManagedProcessWitness $process
+        if(-not $w.WindowReady -or $w.StartUtcTicks -le 0 -or $starts.ContainsKey([int]$w.Pid)){
+            Refuse-ManagedJournal 'READONLY_PROCESS_WITNESS_REFUSED'
+        }
+        $starts[[int]$w.Pid]=[long]$w.StartUtcTicks
+    }
+    $starts
+}
+function Confirm-ManagedReadOnlyRoster($Start,$End,$Journal,$Rows,[int]$ExpectedPid,[int]$PeerPid,
+    [hashtable]$ProcessStarts,[hashtable]$FinalProcessStarts) {
+    Assert-ManagedUnchanged $Start $End
+    if($ExpectedPid -le 0 -or $PeerPid -le 0 -or $ExpectedPid -eq $PeerPid -or
+       $Journal.Status -cne 'NATIVE_JOURNAL_OBSERVED' -or $Journal.Operations.Count -ne 0 -or
+       $Journal.Journal -ne $Start.Journal -or $Journal.CT -ne $Start.CT -or
+       $Journal.BaseCT -ne $Journal.CT -or $Journal.PrefixCount -ne $Journal.Journal -or
+       $Start.OtherSessions -ne 0 -or $End.OtherSessions -ne 0 -or
+       $Start.OwnSessions -lt 1 -or $Start.OwnSessions -gt 32 -or
+       $Start.PeerSessions -lt 1 -or $Start.PeerSessions -gt 32 -or
+       $Start.OwnSessions -ne $End.OwnSessions -or $Start.PeerSessions -ne $End.PeerSessions -or
+       $Rows.Count -ne ($Start.OwnSessions+$Start.PeerSessions) -or
+       $ProcessStarts.Count -ne 2 -or $FinalProcessStarts.Count -ne 2){
+        Refuse-ManagedJournal 'READONLY_ROSTER_CHECKPOINT_OR_COUNT_REFUSED'
+    }
+    foreach($clientPid in @($ExpectedPid,$PeerPid)){
+        if(-not $ProcessStarts.ContainsKey($clientPid) -or -not $FinalProcessStarts.ContainsKey($clientPid) -or
+           $ProcessStarts[$clientPid] -le 0 -or $ProcessStarts[$clientPid] -ne $FinalProcessStarts[$clientPid]){
+            Refuse-ManagedJournal 'READONLY_PROCESS_START_CHANGED'
+        }
+    }
+    $seen=[Collections.Generic.HashSet[int]]::new()
+    $principal=$null
+    foreach($row in $Rows){
+        if(($row.ProcessId -isnot [int] -and $row.ProcessId -isnot [long]) -or
+           ($row.SessionId -isnot [int] -and $row.SessionId -isnot [long]) -or
+           $row.LoginUtcTicks -isnot [long] -or $row.HostExact -isnot [bool] -or
+           $row.ProcessId -notin @($ExpectedPid,$PeerPid) -or $row.SessionId -le 0 -or
+           $row.SessionId -gt 32767 -or -not $seen.Add([int]$row.SessionId) -or
+           -not $row.HostExact -or $row.LoginUtcTicks -lt $ProcessStarts[[int]$row.ProcessId]){
+            Refuse-ManagedJournal 'READONLY_NATIVE_SESSION_IDENTITY_REFUSED'
+        }
+        $login=ConvertTo-ManagedJournalHash $row.PrincipalSha256
+        $expected=ConvertTo-ManagedJournalHash $row.OriginalPrincipalSha256
+        if($login -cne $expected -or ($null -ne $principal -and $login -cne $principal)){
+            Refuse-ManagedJournal 'READONLY_NATIVE_PRINCIPAL_MISMATCH'
+        }
+        $principal=$login
+    }
+    $participants=@(foreach($clientPid in @($ExpectedPid,$PeerPid)|Sort-Object){
+        $sessions=@($Rows|Where-Object {$_.ProcessId -eq $clientPid}|Sort-Object SessionId)
+        $expectedCount=if($clientPid -eq $ExpectedPid){$Start.OwnSessions}else{$Start.PeerSessions}
+        if($sessions.Count -ne $expectedCount){Refuse-ManagedJournal 'READONLY_PID_SESSION_COUNT_MISMATCH'}
+        [pscustomobject]@{processId=[int]$clientPid;processStartUtcTicks=[long]$ProcessStarts[$clientPid];principalSha256=$principal
+            nativeSessions=@($sessions|ForEach-Object {[pscustomobject]@{sessionId=[int]$_.SessionId;loginUtcTicks=[long]$_.LoginUtcTicks}})}
+    })
+    # DMV rows are a bounded observation, not a continuous lease or native PASS.
+    [pscustomobject]@{Status='NATIVE_READONLY_SESSION_ROSTER_OBSERVED';ExecutionAllowed=$false;CurrentPass=$false
+        Journal=[long]$Journal.Journal;CT=[long]$Journal.CT;TrackingBegin=[long]$Journal.TrackingBegin
+        JournalObject=[int]$Journal.JournalObject;Participants=$participants}
+}
 function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
     [Nullable[long]]$BaselineCT=$null,[Nullable[long]]$BaselineJournal=$null,
-    [string]$BaselinePrefixSha256='', [int]$PeerPid=0) {
+    [string]$BaselinePrefixSha256='', [int]$PeerPid=0, [switch]$IncludeReadOnlyRoster) {
     # Caller supplies artifacts already verified by reviewed warm admission.
     if($ExpectedPid -le 0 -or $PeerPid -lt 0 -or $PeerPid -eq $ExpectedPid -or -not (Get-Command Read-ManagedNative -ErrorAction SilentlyContinue) -or
-       -not (Get-Command Assert-ManagedConnection -ErrorAction SilentlyContinue)){Refuse-ManagedJournal 'REVIEWED_WARM_API_REQUIRED'}
+       -not (Get-Command Assert-ManagedConnection -ErrorAction SilentlyContinue) -or
+       -not (Get-Command Set-ManagedGuardTransport -ErrorAction SilentlyContinue)){Refuse-ManagedJournal 'REVIEWED_WARM_API_REQUIRED'}
+    $processStarts=$null
+    if($IncludeReadOnlyRoster){$processStarts=Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid}
     if($null -ne $BaselineCT -and ($BaselineCT -lt 0 -or $null -eq $BaselineJournal -or $BaselineJournal -lt 0)){
         Refuse-ManagedJournal 'BASELINE_REQUIRED'
     }
@@ -78,7 +159,7 @@ function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
     $before=Read-ManagedNative $Profile $Core $ExpectedPid $PeerPid
     $builder=[Microsoft.Data.SqlClient.SqlConnectionStringBuilder]::new($Profile.ConnectionString)
     Assert-ManagedConnection $builder ([Environment]::MachineName)
-    $builder.Pooling=$false;$builder.ConnectRetryCount=0;$builder.ConnectTimeout=10
+    Set-ManagedGuardTransport $builder
     $conn=[Microsoft.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
     $tx=$null;$cmd=$null;$reader=$null
     try {
@@ -127,8 +208,19 @@ SELECT TOP(101) d.operation_id,o.client_session_id,d.SYS_CHANGE_VERSION,d.SYS_CH
 FROM CHANGETABLE(CHANGES dbo.gmc_write_operations,@base) d
 LEFT JOIN dbo.gmc_write_operations o ON o.operation_id=d.operation_id
 ORDER BY d.SYS_CHANGE_VERSION,d.operation_id;
+-- Optional local shared-reader roster in this same bounded observation.
+-- Never return raw login_name or ORIGINAL_LOGIN() to the process/log.
+IF @includeRoster=1
+ SELECT TOP(65) session_id,host_process_id,login_time,
+  CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),login_name)),2),
+  CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),ORIGINAL_LOGIN())),2),
+  CASE WHEN ISNULL(host_name,N'') COLLATE Latin1_General_100_BIN2=@clientHost COLLATE Latin1_General_100_BIN2 THEN 1 ELSE 0 END
+ FROM sys.dm_exec_sessions WHERE is_user_process=1 AND database_id=DB_ID() AND session_id<>@@SPID
+ ORDER BY host_process_id,session_id;
 '@
         $cmd.Parameters.Add('@baseline',[Data.SqlDbType]::BigInt).Value=if($null -eq $BaselineCT){[DBNull]::Value}else{[long]$BaselineCT}
+        $cmd.Parameters.Add('@includeRoster',[Data.SqlDbType]::Bit).Value=[bool]$IncludeReadOnlyRoster
+        $cmd.Parameters.Add('@clientHost',[Data.SqlDbType]::NVarChar,128).Value=[Environment]::MachineName
         $reader=$cmd.ExecuteReader()
         if(-not $reader.Read() -or $reader.FieldCount -ne 17){Refuse-ManagedJournal 'NATIVE_SHAPE_REFUSED'}
         $epoch=[Guid]::ParseExact($Profile.Epoch,'N')
@@ -158,6 +250,18 @@ ORDER BY d.SYS_CHANGE_VERSION,d.operation_id;
                 GeneratedBytes=if($reader.IsDBNull(11)){$null}else{[long]$reader.GetValue(11)}
                 GeneratedSha256=if($reader.IsDBNull(12)){$null}else{$reader.GetString(12).ToLowerInvariant()}})
         }
+        $sessionRows=[Collections.Generic.List[object]]::new()
+        if($IncludeReadOnlyRoster){
+            if(-not $reader.NextResult() -or $reader.FieldCount -ne 6){Refuse-ManagedJournal 'READONLY_NATIVE_ROSTER_MISSING'}
+            while($reader.Read()){
+                if($sessionRows.Count -ge 64 -or @(0..5|Where-Object {$reader.IsDBNull($_)}).Count -gt 0){
+                    Refuse-ManagedJournal 'READONLY_NATIVE_ROSTER_BOUNDED_OR_NULL'}
+                $sessionRows.Add([pscustomobject]@{SessionId=[int]$reader.GetValue(0);ProcessId=[int]$reader.GetValue(1)
+                    LoginUtcTicks=ConvertTo-ManagedLoginUtcTicks ($reader.GetDateTime(2))
+                    PrincipalSha256=$reader.GetString(3);OriginalPrincipalSha256=$reader.GetString(4)
+                    HostExact=($reader.GetInt32(5) -eq 1)})
+            }
+        }
         if($reader.NextResult()){Refuse-ManagedJournal 'UNEXPECTED_NATIVE_RESULT'}
         $reader.Dispose();$reader=$null;$tx.Commit()
     } catch {
@@ -167,5 +271,11 @@ ORDER BY d.SYS_CHANGE_VERSION,d.operation_id;
         if($reader){$reader.Dispose()};if($cmd){$cmd.Dispose()};if($tx){$tx.Dispose()};$conn.Dispose()
     }
     $after=Read-ManagedNative $Profile $Core $ExpectedPid $PeerPid
-    Confirm-ManagedJournalWindow $before $after $native ($rows.ToArray()) $BaselineCT $BaselineJournal $BaselinePrefixSha256
+    $journal=Confirm-ManagedJournalWindow $before $after $native ($rows.ToArray()) $BaselineCT $BaselineJournal $BaselinePrefixSha256
+    if($IncludeReadOnlyRoster){
+        $finalStarts=Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid
+        $roster=Confirm-ManagedReadOnlyRoster $before $after $journal ($sessionRows.ToArray()) $ExpectedPid $PeerPid $processStarts $finalStarts
+        $journal|Add-Member -NotePropertyName ReadOnlyRoster -NotePropertyValue $roster
+    }
+    $journal
 }

@@ -49,4 +49,37 @@ foreach($case in @('same-operation','same-ct','delete','unknown','missing-receip
 }
 Must-Hold {Read-ManagedJournalWindow $null $null 1 -PeerPid 1} 'duplicate peer PID'
 Must-Hold {Read-ManagedJournalWindow $null $null 1 -PeerPid -1} 'invalid peer PID'
+# Synthetic local roster proof only; no DMV or product SQL execution.
+$ro=Clone-Record $proof;$ro|Add-Member -NotePropertyName OwnSessions -NotePropertyValue 1L
+$ro|Add-Member -NotePropertyName PeerSessions -NotePropertyValue 1L
+$ro|Add-Member -NotePropertyName OtherSessions -NotePropertyValue 0L
+$starts=@{12345=100L;12346=200L}
+$row1=[pscustomobject]@{SessionId=91;ProcessId=12345;LoginUtcTicks=110L;HostExact=$true;PrincipalSha256=$h;OriginalPrincipalSha256=$h}
+$row2=[pscustomobject]@{SessionId=92;ProcessId=12346;LoginUtcTicks=210L;HostExact=$true;PrincipalSha256=$h;OriginalPrincipalSha256=$h}
+$roster=Confirm-ManagedReadOnlyRoster $ro $ro $start @($row1,$row2) 12345 12346 $starts $starts
+Need-Test ($roster.Status -ceq 'NATIVE_READONLY_SESSION_ROSTER_OBSERVED' -and -not $roster.ExecutionAllowed -and -not $roster.CurrentPass -and $roster.Participants.Count -eq 2 -and $roster.Participants[0].nativeSessions[0].sessionId -eq 91 -and $roster.Participants[1].nativeSessions[0].loginUtcTicks -eq 210 -and $roster.Participants[1].principalSha256 -ceq $h) 'exact read-only session roster'
+foreach($case in @('duplicate-session','unknown-pid','wrong-login','other-host','login-before-start')){
+    $bad=Clone-Record $row2;$bad.ProcessId=[int]$bad.ProcessId;$bad.SessionId=[int]$bad.SessionId;$bad.LoginUtcTicks=[long]$bad.LoginUtcTicks
+    switch($case){
+        'duplicate-session'{$bad.SessionId=91}
+        'unknown-pid'{$bad.ProcessId=12347}
+        'wrong-login'{$bad.PrincipalSha256='b'*64}
+        'other-host'{$bad.HostExact=$false}
+        'login-before-start'{$bad.LoginUtcTicks=199L}
+    }
+    Must-Hold {Confirm-ManagedReadOnlyRoster $ro $ro $start @($row1,$bad) 12345 12346 $starts $starts} $case
+}
+$changedStarts=@{12345=100L;12346=201L}
+Must-Hold {Confirm-ManagedReadOnlyRoster $ro $ro $start @($row1,$row2) 12345 12346 $starts $changedStarts} 'PID start changed'
+$badCounts=Clone-Record $ro;$badCounts.OtherSessions=1
+Must-Hold {Confirm-ManagedReadOnlyRoster $ro $badCounts $start @($row1,$row2) 12345 12346 $starts $starts} 'other native session'
+$badCounts=Clone-Record $ro;$badCounts.PeerSessions=2
+Must-Hold {Confirm-ManagedReadOnlyRoster $ro $badCounts $start @($row1,$row2) 12345 12346 $starts $starts} 'roster count drift'
+Must-Hold {Confirm-ManagedReadOnlyRoster $ro $ro $observed @($row1,$row2) 12345 12346 $starts $starts} 'nonzero journal delta'
+$utc=[TimeZoneInfo]::Utc;$known=[datetime]'2026-01-01T12:00:00'
+Need-Test ((ConvertTo-ManagedLoginUtcTicks $known $utc) -eq [datetime]::SpecifyKind($known,[DateTimeKind]::Utc).Ticks) 'exact UTC ticks'
+$dst=[TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
+Must-Hold {ConvertTo-ManagedLoginUtcTicks ([datetime]'2026-11-01T01:30:00') $dst} 'ambiguous DST'
+Must-Hold {ConvertTo-ManagedLoginUtcTicks ([datetime]'2026-03-08T02:30:00') $dst} 'invalid DST'
+Must-Hold {Read-ManagedJournalWindow $null $null 1 -PeerPid 1 -IncludeReadOnlyRoster} 'invalid roster pair'
 'MANAGED_NATIVE_OBSERVATION_OFFLINE_PASS (metadata comparison only; no SQL/WPF)'
