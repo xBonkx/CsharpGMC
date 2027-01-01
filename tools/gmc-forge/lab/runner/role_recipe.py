@@ -1,4 +1,4 @@
-"""Read-only Natural Twin role recipe. Deliberately cannot launch or consume a fixture.
+"""Read-only reviewed role recipes. Deliberately cannot launch or consume a fixture.
 
 The existing planner owns exact fixture admission. The historical B role wrapper
 proved WinPS-compatible .NET hashing and fixed role invocation, but B is consumed
@@ -20,7 +20,8 @@ LAB=HERE.parent
 sys.path.insert(0,str(LAB))
 sys.dont_write_bytecode=True
 import lab_plan as lab
-from case_policy import PAIR, THREE, FIVE, case_policy
+import managed_target_policy as managed
+from case_policy import OPENING, PAIR, THREE, FIVE, case_policy
 
 ATTEMPT_NAME="forge-lab-attempt.json"
 MUST_FLAGS={"isolatedDesktopEcho":True,"processGmcEnvironmentCleared":True,
@@ -102,6 +103,84 @@ def preflight_proof(root,manifest,preflight,meta,exe,now):
     return bound,extra,proof_hash
 
 
+def managed_pair(meta):
+    """Review static identity before processes exist. Never invent warm PIDs."""
+    p=managed
+    p.fields(meta,"case target productSha toolingSha executableSha256 assemblySha256 roles","PAIR_SCHEMA")
+    p.need(meta["case"]==OPENING.case,"PAIR_CASE")
+    p.target(meta["target"])
+    p.need(meta["target"]["clientMachine"]==p.SERVER,"LOCAL_PAIR_REQUIRED")
+    for k in ("productSha","toolingSha","executableSha256","assemblySha256"):
+        p.pin(meta[k],40 if k.endswith("Sha") else 64,"PAIR_BUILD_PIN")
+    rows=p.fields(meta["roles"],"a b","EXACT_PAIR_REQUIRED")
+    for role,task in zip(OPENING.roles,OPENING.tasks):
+        row=p.fields(rows[role],"taskId runId baseline casePayload","PAIR_ROLE_SCHEMA")
+        p.need(row["taskId"]==task,"EXACT_OPENING_TASK_REQUIRED")
+        p.pin(row["runId"],32,"EXACT_CLAIM_REQUIRED")
+        p.baseline(row["baseline"],"read_only")
+        owner=row["baseline"]["owner"]
+        p.need(owner["kind"]=="kp" and not owner["synthetic"] and len(owner["documentIds"])==1,"EXISTING_KP_REQUIRED")
+        payload=p.fields(row["casePayload"],"schema basename sha256","OWNER_PAYLOAD")
+        p.need(payload["schema"]=="gmc-forge.managed-readonly-owner.v1" and
+               payload["basename"]==f"owner-{role}.json","EXACT_OWNER_PAYLOAD")
+        p.pin(payload["sha256"],64,"OWNER_SHA_REQUIRED")
+    a,b=rows.values()
+    p.need(a["runId"]!=b["runId"] and a["casePayload"]["sha256"]!=b["casePayload"]["sha256"],
+           "DISTINCT_CLAIMS_AND_PAYLOADS_REQUIRED")
+    for key in ("journalCount","ctVersion","trackingBegin","journalTableObjectId","priorJournalPrefixSha256"):
+        p.need(a["baseline"][key]==b["baseline"][key],"PAIR_CHECKPOINT_MISMATCH")
+    return meta
+
+
+def owner_payload(meta,role):
+    row=meta["roles"][role]
+    t,b,run=meta["target"],row["baseline"],row["runId"]
+    owner=dict(b["owner"])
+    owner.update({k:b[k] for k in ("ownerFingerprintSha256","targetRowsSha256","collateralSha256")})
+    target={k:t[k] for k in ("databaseId","databaseGuid","deployment","epoch","profileSha256","principalSha256")}
+    target.update(server=t["serverMachine"],catalog=t["database"],runtimeContractVersion=t["contractVersion"])
+    checkpoint={k:b[k] for k in ("journalCount","ctVersion","trackingBegin","journalTableObjectId",
+                                 "priorJournalPrefixSha256","complete")}
+    return dict(schema=row["casePayload"]["schema"],taskId=row["taskId"],runId=run,role=role,
+                forgeClaimId=run,standLeaseId=run,repoSha=meta["toolingSha"],
+                target=target,owner=owner,checkpoint=checkpoint)
+
+
+def managed_environment(manifest,role,meta):
+    payload=meta["roles"][role]["casePayload"]
+    return ((OPENING.selector,"1"),
+            ("GMC_INPUT_MANAGED_READONLY_OWNER_MANIFEST",str(manifest.parent/payload["basename"])),
+            ("GMC_INPUT_MANAGED_READONLY_OWNER_SHA256",payload["sha256"]))
+
+
+def managed_recipe(repo,manifest,preflight,role):
+    lab.need(manifest.name==lab.MANIFEST and preflight.parent==manifest.parent and
+             not manifest.is_relative_to(repo),"MANAGED_PRIVATE_PATH_REQUIRED")
+    meta=managed_pair(lab._json_evidence(manifest))
+    lab._repo_pin(repo,meta["productSha"])
+    exe=repo/lab.EXECUTABLE
+    pins={"executableSha256":digest(exe),"assemblySha256":digest(exe.with_suffix(".dll"))}
+    lab.need(all(meta[k]==v for k,v in pins.items()),"MANAGED_BUILD_MISMATCH")
+    for key,row in meta["roles"].items():
+        payload=row["casePayload"]
+        pins[key]=digest(manifest.parent/payload["basename"],lab.MAX_METADATA)
+        lab.need(managed.same(lab._json_evidence(manifest.parent/payload["basename"]),owner_payload(meta,key)),
+                 "MANAGED_OWNER_SCOPE_MISMATCH")
+        lab.need(pins[key]==payload["sha256"],"MANAGED_OWNER_BYTES_CHANGED")
+    bound,extra,proof=preflight_proof(repo,manifest,preflight,{"build":{
+        "apphostSha256":meta["executableSha256"],"managedSha256":meta["assemblySha256"]}},
+        exe,datetime.now(timezone.utc))
+    return dict(status="RECIPE_FOR_REVIEW_ONLY",case=OPENING.case,role=role,executionAllowed=False,
+                accepted=False,repoSha=meta["productSha"],manifestSha256=digest(manifest,lab.MAX_METADATA),
+                preflightResultSha256=proof,preflightBoundHashes={**bound,**pins},
+                additionalObservedHashes=dict(extra,toolingSha=meta["toolingSha"]),
+                reviewedEvidenceSha256={"approvedTarget":meta["target"]["approvedTargetSha256"]},
+                fixedMode=OPENING.mode,variantSelector=OPENING.selector,requiredRoles=list(OPENING.roles),
+                expectedJournal=meta["roles"][role]["baseline"]["journalCount"],expectedPositionAudit=0,
+                roleTargets=OPENING.targets(),roleLog=f"role-{role}.log",roleTrace=f"trace-{role}",
+                nativeRoleClaim=f"{role}-claimed",nativeProfile=f"profile-{role}")
+
+
 def recipe(repo,manifest,run_dir,preflight,role,*,case=PAIR.case,now=None):
     """Reuse exact existing admission; no attempt marker creation or role launch."""
     base={"status":"BLOCKED","executionAllowed":False,"accepted":False,"attemptConsumed":False,"nativeFreshnessLiveVerified":False,
@@ -115,6 +194,10 @@ def recipe(repo,manifest,run_dir,preflight,role,*,case=PAIR.case,now=None):
         repo=lab._no_reparse(Path(repo))
         manifest=lab._no_reparse(Path(manifest))
         run_dir=lab._no_reparse(Path(run_dir),missing_leaf=True)
+        if policy==OPENING:
+            lab.need(not (manifest.parent/ATTEMPT_NAME).exists() and not run_dir.exists() and
+                     run_dir.parent==manifest.parent and lab.RUN_NAME.fullmatch(run_dir.name),"MANAGED_FRESH_ATTEMPT_REQUIRED")
+            return managed_recipe(repo,manifest,lab._no_reparse(Path(preflight)),role)
         executable=repo/lab.EXECUTABLE
         # The existing exact planner rejects consumed B/A, arbitrary targets,
         # missing native J0/build evidence and any unreviewed admission changes.

@@ -50,7 +50,25 @@ FIVE=CasePolicy(
     re.compile(r"FORGE_NATURAL_FIVE role=([abcde]) session=([0-9a-f]{32}) exact_native_roots=True both_owners=True own2_each=True J10=True independent_full_native_postflight_required=True\Z"))
 
 
+@dataclass(frozen=True)
+class ManagedOpening:
+    """One existing KP per role. No implicit owner, position or J0."""
+    case: str = "managed-materials-readonly"
+    selector: str = "GMC_INPUT_MANAGED_COST_OPENING_READONLY"
+    roles: tuple = ("a","b")
+    tasks: tuple = ("974","980")
+    mode: str = "--runtime-input-burst-check"
+
+    def targets(self):
+        return [dict(role=r,taskId=t) for r,t in zip(self.roles,self.tasks)]
+
+
+OPENING=ManagedOpening()
+
+
 def case_policy(case):
+    if case==OPENING.case:
+        return OPENING
     if case==PAIR.case:
         return PAIR
     if case==THREE.case:

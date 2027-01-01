@@ -1,9 +1,7 @@
-"""Reviewed Natural Twin orchestration state machine; NO installed live admission/backend.
+"""One-shot reviewed orchestration for pinned fixtures and managed openings.
 
-Current B is spent. A future fresh fixture requires a separately reviewed, immutable
-admission and native/process adapters. The public CLI fails closed until those
-exist. Test adapters can exercise the one-shot state machine only on synthetic
-temporary folders; they cannot establish real acceptance.
+The installed admission owns the exact case, paths and SHA. A role exit or
+synthetic proof alone never establishes a product acceptance.
 """
 from __future__ import annotations
 
@@ -20,7 +18,7 @@ import time
 import uuid
 
 import role_recipe as rr
-from case_policy import PAIR, THREE, FIVE, case_policy
+from case_policy import OPENING, PAIR, THREE, FIVE, case_policy
 
 CASE=PAIR.case
 ROLES=PAIR.roles
@@ -79,7 +77,7 @@ class Admission:
     recipe_pin_sha: str
     manifest_sha: str
     preflight_sha: str
-    native_j0_sha: str
+    native_j0_sha: str | None
     approved_target_sha: str
     exact_wrapper_sha: str
     native_oracle_sha: str
@@ -91,7 +89,7 @@ class Admission:
     backend_pin_sha: str | None=None
 
 
-# No reviewed fresh C admission or actual native/process backend is installed.
+# Admissions are registered only by separately reviewed installed code.
 # Never populate these from a sidecar, environment, CLI, or historical marker.
 LIVE_ADMISSIONS: tuple[Admission,...]=()
 LIVE_ADAPTER_FACTORIES={}
@@ -111,7 +109,7 @@ class RoleSpec:
     native_claim: str
     native_profile: str
     document_id: int
-    position_id: int
+    position_id: int | None
     owner_id: int
 
 
@@ -136,11 +134,12 @@ def validate_admission(admission, adapter):
     need(identity_valid(a.identity),"INVALID_REVIEWED_IDENTITY")
     need(a.identity[0] not in {rr.lab.CONSUMED_TWIN_A_GUID,CONSUMED_B_GUID,rr.lab.OLD_GUID},
          "HISTORICAL_FIXTURE_CONSUMED")
+    need(a.native_j0_sha is None if a.case==OPENING.case else sha(a.native_j0_sha),"UNEXPECTED_J0_PIN")
     need(COMMIT.fullmatch(a.repo_sha) is not None and all(sha(x) for x in
-        (a.recipe_pin_sha,a.manifest_sha,a.preflight_sha,a.native_j0_sha,a.approved_target_sha,a.exact_wrapper_sha,
+        (a.recipe_pin_sha,a.manifest_sha,a.preflight_sha,a.approved_target_sha,a.exact_wrapper_sha,
          a.native_oracle_sha,a.terminal_oracle_sha,a.original_native_sha,a.approval_sha)),"INVALID_REVIEWED_HASH_PIN")
     if a.simulated:
-        # Internal synthetic adapter path only; no real backend in the current source.
+        # Internal synthetic adapter path only.
         temp=Path(tempfile.gettempdir()).resolve()
         need(getattr(adapter,"simulated",False) is True and all(p.resolve().is_relative_to(temp)
              for p in (a.repo,a.manifest,a.run_dir,a.preflight_dir)),"SYNTHETIC_SCOPE_REQUIRED")
@@ -164,6 +163,17 @@ def role_specs(admission):
     a=admission
     gid,deploy,epoch=a.identity
     policy=case_policy(a.case)
+    if policy==OPENING:
+        meta=managed_metadata(a)
+        specs=[]
+        for role in policy.roles:
+            owner=meta["roles"][role]["baseline"]["owner"]
+            specs.append(RoleSpec(role,a.repo/rr.lab.EXECUTABLE,a.repo/"tools/local-qa/Invoke-IsolatedWpf.ps1",
+                a.repo/"tools/local-qa/Clear-ReleaseAcceptanceEnvironment.ps1",Path(__file__).with_name("portable_digest.ps1"),
+                policy.mode,rr.managed_environment(a.manifest,role,meta),a.run_dir/f"trace-{role}",
+                a.run_dir/f"role-{role}.log",f"{role}-claimed",f"profile-{role}",
+                owner["documentIds"][0],None,owner["objectId"]))
+        return tuple(specs)
     fixed=(("GMC_INPUT_DISPOSABLE_COPY","YES"),("GMC_INPUT_DATABASE_GUID",gid),("GMC_COST_DEPLOYMENT",deploy),
            ("GMC_COST_EPOCH",epoch),
            ("GMC_FINANCIAL_ROOT_CONCURRENT_WPF","1"),(policy.selector,"1"),
@@ -179,11 +189,31 @@ def role_specs(admission):
                    policy.target(role)["documentId"],policy.target(role)["positionId"],policy.target(role)["ownerId"]) for role in policy.roles)
 
 
+def managed_metadata(a):
+    meta=rr.managed_pair(rr.lab._json_evidence(a.manifest))
+    target=meta["target"]
+    need(rr.digest(a.manifest,rr.lab.MAX_METADATA)==a.manifest_sha and
+         a.repo_sha==meta["productSha"] and target["approvedTargetSha256"]==a.approved_target_sha and
+         a.identity==(target["databaseGuid"],target["deployment"],target["epoch"]),
+         "MANAGED_REVIEWED_BINDING_MISMATCH")
+    return meta
+
+
 def verify_recipes(a,provider):
     policy=case_policy(a.case)
     items=[]
     for role in policy.roles:
         r=provider(a.repo,a.manifest,a.run_dir,a.preflight_dir,role,case=policy.case)
+        if policy==OPENING:
+            meta=managed_metadata(a)
+            need(r.get("executionAllowed") is False and r.get("status")=="RECIPE_FOR_REVIEW_ONLY" and
+                 r["case"]==a.case and r["role"]==role and r["fixedMode"]==policy.mode and
+                 r["variantSelector"]==policy.selector and r["roleTargets"]==policy.targets() and
+                 r["repoSha"]==a.repo_sha and r["manifestSha256"]==a.manifest_sha and
+                 r["preflightResultSha256"]==a.preflight_sha and recipe_pin(r)==a.recipe_pin_sha and
+                 r["expectedJournal"]==meta["roles"][role]["baseline"]["journalCount"],"MANAGED_RECIPE_MISMATCH")
+            items.append(r)
+            continue
         need(r.get("status")=="RECIPE_FOR_REVIEW_ONLY" and r.get("case")==policy.case and r.get("role")==role and
              r.get("repoSha")==a.repo_sha and r.get("manifestSha256")==a.manifest_sha and
              r.get("preflightResultSha256")==a.preflight_sha and r.get("fixedMode")==rr.lab.MODE and
@@ -225,8 +255,8 @@ def verify_native_j0(a,p):
 
 def immutable_marker(a,live_j0,role_preflights):
     policy=case_policy(a.case)
-    return {"case":policy.case,"repoSha":a.repo_sha,"manifestSha256":a.manifest_sha,"preflightResultSha256":a.preflight_sha,
-            "nativeJ0Sha256":a.native_j0_sha,"liveNativeJ0Sha256":live_j0,"approvedTargetSha256":a.approved_target_sha,
+    marker={"case":policy.case,"repoSha":a.repo_sha,"manifestSha256":a.manifest_sha,"preflightResultSha256":a.preflight_sha,
+            "approvedTargetSha256":a.approved_target_sha,
             "identityGuidDeploymentEpoch":list(a.identity),"recipePinSha256":a.recipe_pin_sha,
             "exactWrapperSha256":a.exact_wrapper_sha,"nativeOracleSha256":a.native_oracle_sha,
             "terminalOracleSha256":a.terminal_oracle_sha,"reviewedApprovalSha256":a.approval_sha,
@@ -234,8 +264,20 @@ def immutable_marker(a,live_j0,role_preflights):
             "runDirectoryName":a.run_dir.name,"consumedAtUtc":time_utc().isoformat(),"once":True,"synthetic":a.simulated}
 
 
+    if policy==OPENING:
+        marker["liveCheckpointSha256"]=live_j0
+        marker["claims"]=[managed_metadata(a)["roles"][r]["runId"] for r in policy.roles]
+    else:
+        marker.update(nativeJ0Sha256=a.native_j0_sha,liveNativeJ0Sha256=live_j0)
+    return marker
+
+
+def record_bytes(value):
+    return (json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(",",":"))+"\n").encode()
+
+
 def write_new(path,value):
-    raw=(json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(",",":"))+"\n").encode()
+    raw=record_bytes(value)
     need(len(raw)<65536,"MARKER_TOO_LARGE")
     # O_EXCL/CreateNew semantics. Never overwrite, remove or release after refusal.
     with path.open("xb") as file:
@@ -301,8 +343,7 @@ def verify_postflight(a,p,sessions):
 def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
     """Internal reviewed orchestration. Tests inject only synthetic temporary adapters.
 
-    Future live adapters must remain installed reviewed code, not user/plugin-supplied
-    executables or SQL. No actual backend exists in this source.
+    Live adapters must remain installed reviewed code with fixed commands.
     """
     base={"status":"BLOCKED","accepted":False,"attemptConsumed":False,"wpfProcessesStarted":0,
           "executionAllowed":False,"synthetic":bool(a.simulated),"retryAllowed":False,"attemptConsumedByThisRun":False,
@@ -320,7 +361,12 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
         specs=role_specs(a)
         proofs=[verify_harmless(a,adapter.harmless_role_preflight(a,spec),spec.role) for spec in specs]
         need(len(set(proofs))==len(policy.roles),"ROLE_HARMLESS_PREFLIGHT_PROOFS_NOT_DISTINCT")
-        live=verify_native_j0(a,adapter.native_preflight(a))
+        managed=policy==OPENING
+        if managed:
+            live=adapter.managed_checkpoint(a)
+            need(sha(live),"MANAGED_CHECKPOINT_REQUIRED")
+        else:
+            live=verify_native_j0(a,adapter.native_preflight(a))
         # Last exact recipe check before irreversible attempt consumption.
         verify_recipes(a,recipe_provider)
         marker_sha=write_new(marker,immutable_marker(a,live,proofs))
@@ -347,7 +393,10 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
             own.append(handle)
             started+=1
             log_event(log,"ROLE_STARTED",spec.role)
-        deadline=time.monotonic()+TIMEOUT_SECONDS
+        deadline=time.monotonic()+(600 if managed else TIMEOUT_SECONDS)
+        if managed:
+            adapter.observe_pair(a,tuple(own),marker_sha,deadline)
+            log_event(log,"BOTH_OWNED_WPF_CLIENTS_OBSERVED")
         sessions=[]
         for handle in own:
             remaining=deadline-time.monotonic()
@@ -355,16 +404,41 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
             result=adapter.wait_role(handle,remaining)
             if isinstance(result,dict) and result.get("completed") is True:
                 finished.add(handle.token)
-            sessions.append(terminal_session(handle.role,result,policy))
+            if managed:
+                need(result.get("role")==handle.role and result.get("completed") is True and
+                     rr.managed.same(result.get("exitCode"),0) and
+                     result.get("runId")==managed_metadata(a)["roles"][handle.role]["runId"],
+                     "MANAGED_ROLE_EXIT_UNPROVEN")
+                sessions.append(result["runId"])
+            else:
+                sessions.append(terminal_session(handle.role,result,policy))
             log_event(log,"ROLE_EXIT_AND_MARKERS_MATCHED",handle.role)
         need(len(sessions)==len(policy.roles) and len(set(sessions))==len(policy.roles),"ROLE_SESSIONS_NOT_DISTINCT")
-        terminal=verify_postflight(a,adapter.native_postflight(a,tuple(sessions)),tuple(sessions))
+        if managed:
+            terminal=adapter.managed_postflight(a,marker_sha)
+            need(sha(terminal),"MANAGED_TERMINAL_REQUIRED")
+            baseline=managed_metadata(a)["roles"]["a"]["baseline"]
+            counts={"journalCount":baseline["journalCount"],"ctVersion":baseline["ctVersion"],"writes":0}
+        else:
+            terminal=verify_postflight(a,adapter.native_postflight(a,tuple(sessions)),tuple(sessions))
+            counts={"journalCount":policy.journal_count}
+        accepted=not a.simulated
+        status="SYNTHETIC_TERMINAL_MATCH" if a.simulated else "VERIFIED_PASS"
+        if managed:
+            # Successful orchestration is never a full product acceptance.
+            accepted=False
+            counts.update(roles=adapter.role_results,taskAcceptanceVerified=False,
+                          nativeProofs=adapter.native_hashes,productSha=a.repo_sha,
+                          toolingSha=managed_metadata(a)["toolingSha"])
+            if not a.simulated:
+                status=("NOT_WITNESSED_TIMING" if "NOT_WITNESSED_TIMING" in adapter.timing.values()
+                        else "MANAGED_OPENING_OBSERVED")
         log_event(log,"INDEPENDENT_NATIVE_TERMINAL_PROOF_MATCHED")
-        write_new(a.run_dir/"terminal-evidence-summary.json",{"case":policy.case,"attemptSha256":marker_sha,
-                  "independentNativeProofSha256":terminal,"sessions":sessions,"journalCount":policy.journal_count,
-                  "synthetic":a.simulated,"accepted":not a.simulated})
-        return {**base,"status":"SYNTHETIC_TERMINAL_MATCH" if a.simulated else "VERIFIED_PASS",
-                "accepted":not a.simulated,"attemptConsumed":True,"attemptConsumedByThisRun":True,"wpfProcessesStarted":0 if a.simulated else started,
+        write_new(a.run_dir/"terminal-evidence-summary.json",{"case":policy.case,"attemptSha256":marker_sha,"status":status,
+                  "independentNativeProofSha256":terminal,"sessions":sessions,**counts,
+                  "synthetic":a.simulated,"accepted":accepted})
+        return {**base,"status":status,
+                "accepted":accepted,"attemptConsumed":True,"attemptConsumedByThisRun":True,"wpfProcessesStarted":0 if a.simulated else started,
                 "simulatedRoleStarts":started if a.simulated else 0,
                 "independentNativeProofSha256":terminal,"attemptSha256":marker_sha}
     except (Exception,KeyboardInterrupt) as exc:
@@ -399,16 +473,21 @@ def run_reviewed(repo,manifest,run_dir,preflight_dir,case,confirmation):
         policy=case_policy(case)
     except ValueError:
         return dict(result,reason="UNSUPPORTED_REVIEWED_CASE")
-    # Do not read an unreviewed manifest or start a process. Current live registry is empty.
+    # Never read an unreviewed manifest or start an unregistered process.
     candidates=[a for a in LIVE_ADMISSIONS if not a.simulated and a.case==policy.case and a.repo==repo and a.manifest==manifest and
                 a.run_dir==run_dir and a.preflight_dir==preflight_dir and a.approval_sha==confirmation]
     if len(candidates)!=1:
-        return dict(result,reason="NO_ACTIVE_REVIEWED_FRESH_FIXTURE")
+        return dict(result,reason="NO_REVIEWED_MANAGED_OPENING_ADMISSION" if policy==OPENING
+                    else "NO_ACTIVE_REVIEWED_FRESH_FIXTURE")
     a=candidates[0]
     factory=LIVE_ADAPTER_FACTORIES.get(a.approval_sha)
     if factory is None:
         return dict(result,reason="NO_REVIEWED_NATIVE_PROCESS_ADAPTER")
-    return execute_reviewed(a,factory())
+    try:
+        adapter=factory()
+    except (OSError,ValueError,TypeError):
+        return dict(result,reason="REVIEWED_BACKEND_INITIALIZATION_REFUSED")
+    return execute_reviewed(a,adapter)
 
 
 class SafeParser(argparse.ArgumentParser):
@@ -431,7 +510,7 @@ def main(argv=None):
         result={"status":"BLOCKED","reason":"INVALID_CLI_ARGUMENTS","accepted":False,"executionAllowed":False,
                 "attemptConsumed":False,"wpfProcessesStarted":0,"retryAllowed":False}
     print(json.dumps(result,ensure_ascii=True,separators=(",",":")))
-    return 0 if result["status"]=="VERIFIED_PASS" else 2
+    return 0 if result["status"] in ("VERIFIED_PASS","MANAGED_OPENING_OBSERVED") else 2
 
 
 if __name__=="__main__":
