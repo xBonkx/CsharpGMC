@@ -352,6 +352,158 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(v.query_context(root,"explicit-cache.json","R25.21",15)["resolution"],"blocked")
 
 
+
+class GapReuseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import reference_catalog as refs
+        import sys
+        sys.path.insert(0,str(refs.MCP.parent/"routes"))
+        import context_pack as cp
+        cls.cp=cp;cls.ref=refs;cls.tmp=tempfile.TemporaryDirectory();cls.repo=r=Path(cls.tmp.name)
+        for path in [*cp.TODOS,*cp.ACCEPT_SOURCES]:
+            (r/path).parent.mkdir(parents=True,exist_ok=True);(r/path).write_text("# Fixture\n",encoding="utf-8")
+        (r/"docs/DEVTOOLS_TODO.md").write_text("| ID | P | Task | Status |\n|--|--|--|--|\n| DEV-SCENARIO-03 | P0 | scenario gaps | IN PROGRESS |\n| DEV-TEST-STAND-02 | P0 | reviewed backend | IN PROGRESS |\n",encoding="utf-8")
+        ids=("A1000","A1001","A1002","A1003","A1004")
+        (r/cp.ACCEPT_INDEX).write_text("\n".join(f'- <a id="s01-accept-{i.lower()}"></a>[\u2116{i}](S1_ACCEPT_A1000.md#s01-accept-{i.lower()})' for i in ids)+"\n",encoding="utf-8")
+        def assertion(i):
+            literal=f'<a id="s01-accept-{i.lower()}"></a>\n- [{"x" if i=="A1003" else " "}] **\u2116{i} - CODE READY** exact assertion {i}'
+            return literal+(" detail"*130 if i=="A1002" else " long continuation"*130 if i=="A1004" else "")
+        (r/cp.ACCEPT_DOCS[2]).write_text("\n".join(assertion(i) for i in ids)+"\n",encoding="utf-8")
+        for path,text in {
+            "src/GmcSmeta.App/Entry.cs":"private void Handler()\n",
+            "tests/GmcSmeta.App.Checks/Test.cs":"internal static int Run(string manifest)\nprivate void AssertSecond()\n",
+            "tests/GmcSmeta.App.Checks/Program.cs":'if (args is ["--verify-example",var manifest]) return Example.Run(manifest);\n'}.items():
+            (r/path).parent.mkdir(parents=True,exist_ok=True);(r/path).write_text(text,encoding="utf-8")
+        def git(*args):return subprocess.check_output(["git","-C",str(r),*args],stderr=subprocess.DEVNULL).decode().strip()
+        cls.git=staticmethod(git);git("init","-q");git("add","docs","src","tests");git("-c","user.name=fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","gap fixture")
+        cls.sha=git("rev-parse","HEAD")
+        root=refs.Pinned(r);cls.criteria={i:refs.criterion_pointer(root,i,cp.todo_card(r,i)) for i in ids}
+        cls.row={"variantId":"A1000.opening","aliases":["A1000"],"contextId":"A1000","feature":"Fixture only",
+                 "fixturePolicy":"fresh-approved-isolated-native-fixture","backendReviewRequired":True,
+                 "taskReference":{"path":cp.ACCEPT_DOCS[2],"locator":'<a id="s01-accept-a1000"></a>'},
+                 "entryReferences":[{"path":"src/GmcSmeta.App/Entry.cs","signature":"private void Handler()"}],
+                 "testReference":{"path":"tests/GmcSmeta.App.Checks/Test.cs","signature":"internal static int Run(string manifest)"},
+                 "runner":{"path":"tests/GmcSmeta.App.Checks/Program.cs","signature":'if (args is ["--verify-example",var manifest]) return Example.Run(manifest);',"flag":"--verify-example"},
+                 "historicalReference":{"commit":cls.sha,"path":cp.ACCEPT_DOCS[2],"anchor":'<a id="s01-accept-a1000"></a>',"kind":"residual-record"}}
+        cls.second=dict(cls.row,variantId="A1001.second",aliases=["A1001"],contextId="A1001",taskReference={"path":cp.ACCEPT_DOCS[2],"locator":'<a id="s01-accept-a1001"></a>'},
+                        acceptanceAssertions=[{"taskId":"A1001","criterionSha256":cls.criteria["A1001"]["criterionSha256"],"assertionReference":{"path":"tests/GmcSmeta.App.Checks/Test.cs","signature":"private void AssertSecond()"}}]);del cls.second["backendReviewRequired"]
+        cls.catalog=refs.validate_catalog({"schemaVersion":1,"scenarios":[cls.row,cls.second]})
+
+    @classmethod
+    def tearDownClass(cls):cls.tmp.cleanup()
+
+    def route(self,task,catalog=None):
+        with patch.object(self.ref,"load_catalog",return_value=catalog or self.catalog):
+            return self.ref.lookup_references(self.repo,task)["scenarioReferences"]
+
+    def test_exact_unknown_gap_mcp_cli_and_card_parity(self):
+        task="A1002";refs=self.route(task);gap=refs["gapCard"]
+        self.assertEqual(gap["gapKind"],"SCENARIO_MAPPING_MISSING")
+        self.assertEqual(gap["criterion"],self.criteria[task])
+        self.assertGreater(len(gap["criterion"]["requiredAssertion"]),650)
+        self.assertTrue(self.cp.todo_card(self.repo,task)["records"][0]["criterion"]["partial"])
+        self.assertNotIn("requiresFullCriterionReview",gap["criterion"])
+        self.assertEqual(gap["forgeTask"]["registration"],"EXISTING_CANONICAL_TODO")
+        self.assertEqual(gap["forgeTask"]["id"],"DEV-SCENARIO-03")
+        self.assertFalse(gap["executionAllowed"] or gap["autoClose"] or gap["currentPass"])
+        self.assertEqual(gap["runs"],0)
+        plan=v._plan(self.repo,None,task,8,self.catalog)
+        self.assertEqual(plan["planStatus"],"UNKNOWN_SCENARIO")
+        self.assertEqual(plan["gapCard"],gap)
+        module=self.cp.installed_reference_catalog()
+        with patch.object(module,"load_catalog",return_value=self.catalog):
+            self.assertEqual(self.cp.todo_card(self.repo,task,scenarios=True)["scenarioReferences"],refs)
+        for absent in ("A9999","A1003"):
+            self.assertNotIn("gapCard",self.route(absent))
+
+    def test_full_literal_tamper_and_bounded_continuation(self):
+        import copy
+        root=self.ref.Pinned(self.repo); card=self.cp.todo_card(self.repo,"A1002")
+        self.assertIsNotNone(self.ref.criterion_pointer(root,"A1002",card))
+        for field in ("prefix","digest","anchor","line","checkbox","checklistCount"):
+            bad=copy.deepcopy(card);rec=bad["records"][0];loc=rec["acceptanceLocator"]
+            if field=="prefix":rec["criterion"]["text"]="different prefix"
+            elif field=="digest":loc["criterionBlockSha256"]="0"*64
+            elif field=="anchor":loc["anchor"]="s01-accept-a1001"
+            elif field=="line":rec["line"]+=1
+            elif field=="checkbox":rec["checkbox"]="checked"
+            else:loc["checklistCount"]+=1
+            self.assertIsNone(self.ref.criterion_pointer(root,"A1002",bad),field)
+        big=self.route("A1004");c=big["gapCard"]["criterion"]
+        self.assertEqual(big["gapStatus"],"EXACT_GAP_REQUIRES_FULL_CRITERION_REVIEW")
+        self.assertEqual(len(c["requiredAssertion"]),2000)
+        self.assertTrue(c["requiresFullCriterionReview"])
+        self.assertGreater(c["criterionContinuation"]["literalChars"],2000)
+        self.assertEqual(c["criterionContinuation"]["criterionSha256"],c["criterionSha256"])
+        self.assertFalse(big["gapCard"]["executionAllowed"] or big["gapCard"]["currentPass"])
+
+    def test_backend_same_gap_key_and_designated_fixture_no_replay(self):
+        r=self.route("A1000");gap=r["gapCard"]
+        self.assertEqual(gap["gapKind"],"BACKEND_REVIEW_REQUIRED")
+        self.assertEqual(gap["backendTask"]["id"],"DEV-TEST-STAND-02")
+        self.assertIn("wait for live claim",gap["backendTask"]["coordination"])
+        self.assertIn("sole coordinator-designated existing QA DB (Test_Home",gap["fixtureRequirement"])
+        self.assertIn("native Jbase/CT",gap["fixtureRequirement"])
+        self.assertIn("Legacy fresh-J0-only runners stay BLOCKED",gap["fixtureRequirement"])
+        self.assertIn("never create, restore, reset to J0, or replay",gap["fixtureRequirement"])
+        self.assertEqual(r["fixturePolicy"],"fresh-approved-isolated-native-fixture")
+        self.assertEqual(r["fixturePolicyBoundary"],gap["fixtureRequirement"])
+        cli=v._plan(self.repo,None,"A1000",8,self.catalog)
+        self.assertEqual(cli["fixturePolicyBoundary"],gap["fixtureRequirement"])
+        self.assertEqual(cli["fixturePolicy"],r["fixturePolicy"])
+        self.assertIn("native Jbase/CT"," ".join(cli["executionPrerequisites"]))
+        self.assertNotIn("authorization for a fresh isolated fixture"," ".join(cli["executionPrerequisites"]))
+        self.assertFalse(cli["executionAllowed"] or cli["currentPass"])
+        unknown=self.ref.enrich_refs(self.ref.Pinned(self.repo),self.catalog,"A1000","A1000",{"status":"UNKNOWN_SCENARIO"},self.cp.todo_card(self.repo,"A1000"))
+        self.assertEqual(unknown["gapCard"]["gapKey"],gap["gapKey"])
+        # Unrelated pin changes do not alter this criterion-bound identity.
+        from types import SimpleNamespace
+        other=self.ref.scenario_gap(SimpleNamespace(sha="a"*40,blob=lambda *args:()),"A1000",self.criteria["A1000"],r)
+        self.assertEqual(other["gapKey"],gap["gapKey"])
+        changed=dict(self.criteria["A1000"],criterionSha256="0"*64)
+        self.assertNotEqual(self.ref.scenario_gap(SimpleNamespace(sha="a"*40,blob=lambda *args:()),"A1000",changed,r)["gapKey"],gap["gapKey"])
+
+    def test_same_script_distinct_assertions_and_group_is_not_acceptance(self):
+        left=self.route("A1000")["reusePlan"];right=self.route("A1001")["reusePlan"]
+        self.assertEqual(left["scriptRouteKey"],right["scriptRouteKey"])
+        self.assertNotEqual(left["variantRouteKey"],right["variantRouteKey"])
+        self.assertEqual(left["candidateCount"],2)
+        self.assertNotEqual(left["currentTask"]["criterionSha256"],right["currentTask"]["criterionSha256"])
+        self.assertEqual(right["assertionMappingStatus"],"EXACT_DECLARED_ASSERTION_POINTER")
+        self.assertEqual(right["declaredAssertionReference"]["line"],2)
+        self.assertRegex(right["sourceWitnessSha256"],r"^[0-9a-f]{64}$")
+        self.assertFalse(right["evidenceReuseAllowed"] or right["groupedRunAllowed"] or right["currentPass"])
+        module=self.cp.installed_reference_catalog()
+        with patch.object(module,"load_catalog",return_value=self.catalog):
+            batch=self.cp.todo_cards(self.repo,["A1000","A1001"],scenarios=True)
+        group,=batch["scenarioReuseGroups"]
+        self.assertEqual([x["taskId"] for x in group["tasks"]],["A1000","A1001"])
+        self.assertFalse(group["groupedRunAllowed"] or group["evidenceReuseAllowed"] or group["currentPass"])
+
+    def test_stale_assertion_and_dirty_card_fail_closed(self):
+        mapping=dict(self.second["acceptanceAssertions"][0],criterionSha256="0"*64)
+        stale=dict(self.second,acceptanceAssertions=[mapping]);catalog=self.ref.validate_catalog({"schemaVersion":1,"scenarios":[self.row,stale]})
+        r=self.route("A1001",catalog)
+        self.assertEqual(r["executionStatus"],self.ref.ASSERTION_REVIEW_BLOCKED)
+        self.assertEqual(r["gapCard"]["gapKind"],"ASSERTION_MAPPING_REVIEW_REQUIRED")
+        self.assertFalse(r["reusePlan"]["evidenceReuseAllowed"])
+        with patch.object(v,"query_context",return_value={"resolution":"resolved","records":[{}]}):
+            plan=v._plan(self.repo,"existing","A1001",8,catalog)
+        self.assertEqual(plan["planStatus"],self.ref.ASSERTION_REVIEW_BLOCKED)
+        card=self.cp.todo_card(self.repo,"A1002");card["dirtyDocs"]=[card["records"][0]["file"]]
+        refs=self.ref.enrich_refs(self.ref.Pinned(self.repo),self.catalog,"A1002","A1002",{"status":"UNKNOWN_SCENARIO"},card)
+        self.assertNotIn("gapCard",refs)
+
+    def test_duplicate_script_definition_visible_no_runner_selection(self):
+        duplicate=dict(self.row,variantId="A1000.duplicate")
+        catalog=self.ref.validate_catalog({"schemaVersion":1,"scenarios":[self.row,duplicate]})
+        self.assertEqual(self.route("A1000",catalog)["status"],"AMBIGUOUS_VARIANT")
+        plan=self.route(self.row["variantId"],catalog)["reusePlan"]
+        self.assertEqual(plan["duplicateDefinitionCount"],1)
+        self.assertFalse(plan["groupedRunAllowed"] or plan["evidenceReuseAllowed"])
+
+
 class JournaledSupplierPinTests(unittest.TestCase):
     def test_r25_catalog_pins_journaled_supplier_dispatch_not_apply_guard(self):
         from reference_catalog import load_catalog, select, Pinned

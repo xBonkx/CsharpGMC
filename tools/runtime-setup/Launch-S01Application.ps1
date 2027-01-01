@@ -1,9 +1,19 @@
 ﻿[CmdletBinding(DefaultParameterSetName='Launch')]
 param(
     [Parameter(ParameterSetName='Launch')][switch]$RecordStartupEvidence,
-    [Parameter(Mandatory=$true, ParameterSetName='Checklist')][switch]$AcceptanceChecklist)
+    [Parameter(Mandatory=$true, ParameterSetName='Checklist')][switch]$AcceptanceChecklist,
+    [Parameter(Mandatory=$true, ParameterSetName='ManagedWarm')][switch]$ManagedWarm,
+    [Parameter(Mandatory=$true, ParameterSetName='ManagedWarm')][string]$ManagedManifestPath,
+    [Parameter(Mandatory=$true, ParameterSetName='ManagedWarm')][string]$ManagedManifestSha256,
+    [Parameter(Mandatory=$true, ParameterSetName='ManagedWarm')][string]$ManagedProfilePath,
+    [Parameter(Mandatory=$true, ParameterSetName='ManagedWarm')][string]$ManagedTraceDirectory)
 $ErrorActionPreference='Stop'
 $base=$PSScriptRoot
+if ($PSCmdlet.ParameterSetName -eq 'ManagedWarm') {
+    # Explicit existing-build qualification, never an install/publication path.
+    & (Join-Path $base 'Launch-S01ManagedWarm.ps1') -ManifestPath $ManagedManifestPath -ManifestSha256 $ManagedManifestSha256 -ProfilePath $ManagedProfilePath -TraceDirectory $ManagedTraceDirectory
+    exit $LASTEXITCODE
+}
 if ($PSCmdlet.ParameterSetName -eq 'Checklist') {
     # Offline only: use the same published pointer/integrity checks as the
     # home launcher. Never read credentials/config contents or start the EXE.
