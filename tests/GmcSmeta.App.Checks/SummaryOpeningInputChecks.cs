@@ -128,6 +128,7 @@ internal static class SummaryOpeningInputChecks
             scroll.ScrollToVerticalOffset(2); Layout();
             // A pixel offset alone does not ensure the selected row is physically mounted.
             if (reentrant) { grid.ScrollIntoView(held, cell.Column); Layout(); }
+            var pixel=reentrant ? A1359ViewportWitness.Arm(grid,held,cell.Column,"Summary","confirmed-filter-sort",false) : null;
             var offset = scroll.VerticalOffset;
             var changes = new List<object?>();
             void Changed(object? _, EventArgs __) => changes.Add(grid.ItemsSource);
@@ -211,6 +212,8 @@ internal static class SummaryOpeningInputChecks
                         $"The sorted/filter-matching row lost its selection: expected={held.PositionId}, selected={grid.SelectedCells.Count}.");
                     Check(GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, current)),
                         $"The sorted/filter-matching row lost its viewport anchor: expected={held.PositionId}, before={offset}, after={scroll.VerticalOffset}.");
+                    pixel?.Verify(current!,"confirmed-filter-sort",sameSource:false,item=>item is Row row ?
+                        SummarySystemSelection.RowKey(row.Kind,row.SystemId,row.SupplierGroupKey,row.MemberIds) : null);
                 }
             }
             finally { descriptor.RemoveValueChanged(grid, Changed); }

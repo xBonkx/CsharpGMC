@@ -139,6 +139,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     DataGridColumn FocusNameColumn()=>grid.Columns.Single(c=>c.ClipboardContentBinding is System.Windows.Data.Binding { Path: { Path: "Name" } });
                     var stableFocus = !fail && !changeFilter && grouping=="kp" && query=="" &&
                         A1358FocusWitness.Enabled ? A1358FocusWitness.Capture(grid, first,FocusNameColumn(), "Materials") : null;
+                    stableFocus?.ArmA1359("checked-opening",true);
                     A1358FocusWitness? filterFocus = null;
                     DataGridCellInfo held = default;
                     var retainedCount = source.Count;
@@ -153,6 +154,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                         retainedCount = source.Count;
                         if (grid.BeginEdit()) throw new Exception("Read-only first frame admitted an edit.");
                         if (!fail) filterFocus = A1358FocusWitness.Capture(grid, row, held.Column, "Materials");
+                        filterFocus?.ArmA1359(changeSort ? "confirmed-sort" : "confirmed-filter",false);
                         view.MaterialsSearch.Text = row.Name;
                         view.MaterialsSearch.Text = "нет такой детали";
                         view.MaterialsSearch.Text = row.Name;

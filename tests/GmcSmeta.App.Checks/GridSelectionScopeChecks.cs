@@ -438,6 +438,7 @@ internal sealed class A1358FocusWitness
     private readonly System.Windows.IInputElement focused;
     private readonly string panel;
     private readonly int mountedCount;
+    private A1359ViewportWitness? pixel;
     private A1358FocusWitness(DataGrid grid, object source, object row, DataGridColumn column,
         System.Windows.IInputElement focused, string panel)
     {
@@ -529,6 +530,10 @@ internal sealed class A1358FocusWitness
              panel + " keyboard focus NOT_EXERCISED");
         return new(grid, source!, row, column, focus!, panel);
     }
+    internal void ArmA1359(string scenario,bool expectTail,ScrollViewer? outer=null)
+    {
+        pixel=A1359ViewportWitness.Arm(grid,row,column,panel,scenario,expectTail,outer);
+    }
     internal void Retained(string phase)
     {
         Need(ReferenceEquals(grid.ItemsSource, source) && Selected(grid,row,column) &&
@@ -537,6 +542,7 @@ internal sealed class A1358FocusWitness
              panel + " " + phase + " lost actual source/cell/focus");
         Need(!phase.Contains("opening-tail",StringComparison.Ordinal) || grid.Items.Count>mountedCount,
             $"{panel} tail not observed after actual focus {mountedCount}->{grid.Items.Count}");
+        pixel?.Verify(row,phase,sameSource:true);
         Console.WriteLine($"A1358_FOCUS_PASS panel={panel} phase={phase} current=true selection=true focus=OBSERVED same_source=true mounted={mountedCount}->{grid.Items.Count}");
     }
     internal void Rebuilt(Func<object,long> identity, string phase)
@@ -546,6 +552,7 @@ internal sealed class A1358FocusWitness
             grid.IsKeyboardFocusWithin && Cells(grid).Any(c=>ReferenceEquals(c.Column,column) &&
                 ReferenceEquals(c.DataContext,current) && c.IsKeyboardFocusWithin),
             panel + " " + phase + " lost rebuilt logical cell/keyboard focus");
+        pixel?.Verify(current!,phase,sameSource:false,item=>identity(item).ToString(System.Globalization.CultureInfo.InvariantCulture));
         Console.WriteLine($"A1358_FOCUS_PASS panel={panel} phase={phase} current=true selection=true focus=OBSERVED logical_key=true");
     }
     private sealed record Keyed(long Key, string Name);
@@ -579,5 +586,370 @@ internal sealed class A1358FocusWitness
         Need(GridSelectionScope.RestoreKeyedCellsAndCurrent(grid,new[]{b2},selected,x=>x.Key,current,
             isCurrent:()=>false) is null && Selected(grid,fresh,first),"common retired callback displaced new source");
         Console.WriteLine("A1358_KEY_GUARDS_PASS unique=true ambiguous_refused=true retired_source_preserved=true");
+        A1359ViewportWitness.CheckDeferredGuards();
+    }
+}
+
+// The same real pixel oracle on every mounted acceptance grid. A staged
+// prefix may be measured and scrolled before its held read is released;
+// verification only lays out the actual resulting grid, never repairs it.
+internal sealed class A1359ViewportWitness
+{
+    internal static bool Enabled => Environment.GetEnvironmentVariable("GMC_A1359_PIXELS") == "1";
+
+    private readonly DataGrid grid;
+    private readonly object source, row;
+    private readonly ControlTemplate? template;
+    private readonly DataGridColumn column;
+    private readonly ScrollViewer vertical, horizontal;
+    private readonly ScrollContentPresenter viewport;
+    private readonly string panel, scenario;
+    private readonly bool expectTail;
+    private readonly int prefix;
+    private readonly double y, v, h;
+
+    private static void Need(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException("A1359 " + message);
+    }
+
+    private static void Layout(DataGrid grid)
+    {
+        Window.GetWindow(grid)?.UpdateLayout();
+        grid.UpdateLayout();
+        grid.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+        Window.GetWindow(grid)?.UpdateLayout();
+    }
+
+    private static double Measure(DataGrid grid, object item, ScrollContentPresenter viewport)
+    {
+        var container = grid.ItemContainerGenerator.ContainerFromItem(item) as DataGridRow;
+        if (container is null || !ReferenceEquals(container.Item,item) ||
+            GridViewportOffsets.RowY(container,viewport,requireIntersection:true) is not double y)
+            throw new InvalidOperationException("A1359 actual selected row is not realized in the measured viewport");
+        return y;
+    }
+
+    private A1359ViewportWitness(DataGrid grid, object row, DataGridColumn column, string panel,
+        string scenario, bool expectTail, ScrollViewer? outer)
+    {
+        A1358FocusWitness.VerifyAdmission();
+        Need(A1358FocusWitness.Enabled && Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")),
+            "strict isolated desktop and no SQL target required");
+        this.grid=grid; this.row=row; this.column=column; this.panel=panel; this.scenario=scenario;
+        this.expectTail=expectTail;
+        source=grid.ItemsSource ?? throw new InvalidOperationException("A1359 mounted source absent");
+        template=grid.Template;
+        prefix=grid.Items.Count;
+        Need(grid.IsLoaded && grid.IsVisible && ReferenceEquals(grid.CurrentCell.Item,row) &&
+            ReferenceEquals(grid.CurrentCell.Column,column) && GridSelectionScope.IsCurrentVisibleCell(grid,grid.CurrentCell),
+            panel+" "+scenario+" real current cell not mounted");
+        Layout(grid);
+        horizontal=GridViewportOffsets.FindScrollViewer(grid) ??
+            throw new InvalidOperationException("A1359 actual inner ScrollViewer unavailable");
+        vertical=outer ?? horizontal;
+        viewport=GridViewportOffsets.FindViewport(vertical) ??
+            throw new InvalidOperationException("A1359 actual viewport unavailable");
+        Need(!vertical.CanContentScroll || VirtualizingPanel.GetScrollUnit(grid)==ScrollUnit.Pixel,
+            panel+" "+scenario+" actual vertical scroll is not pixel-based");
+        // Exercise both scroll dimensions when that actual viewer can scroll.
+        // Small offsets keep the current row in the existing prefix. Never
+        // change table geometry or await/allow the old tail to provide rows.
+        if (vertical.ScrollableHeight > 1 && vertical.VerticalOffset <= .5)
+            vertical.ScrollToVerticalOffset(Math.Min(8,vertical.ScrollableHeight));
+        if (horizontal.ScrollableWidth > 1 && horizontal.HorizontalOffset <= .5)
+            horizontal.ScrollToHorizontalOffset(Math.Min(8,horizontal.ScrollableWidth));
+        Layout(grid);
+        Need(ReferenceEquals(grid.ItemsSource,source) && grid.Items.Count==prefix &&
+            ReferenceEquals(grid.Template,template) && ReferenceEquals(grid.CurrentCell.Item,row) &&
+            ReferenceEquals(grid.CurrentCell.Column,column) &&
+            ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid),horizontal) &&
+            ReferenceEquals(GridViewportOffsets.FindViewport(vertical),viewport),
+            panel+" "+scenario+" prefix changed before measured scroll");
+        y=Measure(grid,row,viewport);
+        v=vertical.VerticalOffset;
+        h=horizontal.HorizontalOffset;
+        Need((!expectTail && vertical.ScrollableHeight <= 1) || v > .5,panel+" "+scenario+" vertical scroll NOT_EXERCISED");
+        Need(horizontal.ScrollableWidth <= 1 || h > .5,panel+" "+scenario+" horizontal scroll NOT_EXERCISED");
+        Console.WriteLine(FormattableString.Invariant(
+            $"A1359_PIXEL_ARM panel={panel} phase={scenario} prefix={prefix} y_dip={y:F2} v={v:F2}/{vertical.ScrollableHeight:F2} h={h:F2}/{horizontal.ScrollableWidth:F2} outer={outer is not null} viewport={viewport.ActualWidth:F2}x{viewport.ActualHeight:F2}"));
+    }
+
+    internal static A1359ViewportWitness? Arm(DataGrid grid, object row, DataGridColumn column, string panel,
+        string scenario, bool expectTail, ScrollViewer? outer = null) =>
+        Enabled ? new(grid,row,column,panel,scenario,expectTail,outer) : null;
+
+    private sealed class ScrollProbe(int id)
+    {
+        public int Id { get; }=id;
+        public string Name { get; set; }="Scroll "+id;
+    }
+
+    internal static void CheckDeferredGuards()
+    {
+        if (!Enabled) return;
+        A1358FocusWitness.VerifyAdmission();
+        using var host = new GmcSmeta.App.Checks.ViewportColumnFitChecks.Host();
+        var rows=Enumerable.Range(1,180).Select(i=>new ScrollProbe(i)).ToArray();
+        var fresh=Enumerable.Range(1001,180).Select(i=>new ScrollProbe(i)).ToArray();
+        var grid=new DataGrid { AutoGenerateColumns=false,CanUserAddRows=false,SelectionUnit=DataGridSelectionUnit.Cell,
+            RowHeight=28,EnableRowVirtualization=true,ItemsSource=rows };
+        VirtualizingPanel.SetScrollUnit(grid,ScrollUnit.Pixel);
+        var column=new DataGridTextColumn { Header="Name",Width=1100,Binding=new Binding(nameof(ScrollProbe.Name)) };
+        grid.Columns.Add(column);
+        host.Layout(grid);
+        ScrollViewer Viewer()=>GridViewportOffsets.FindScrollViewer(grid) ??
+            throw new InvalidOperationException("A1359 actual guard viewport missing");
+        void Move(ScrollProbe target)
+        {
+            grid.CurrentCell=new DataGridCellInfo(target,column);
+            grid.SelectedCells.Clear();
+            grid.SelectedCells.Add(grid.CurrentCell);
+            grid.ScrollIntoView(target,column);
+            grid.UpdateLayout();
+            Viewer().ScrollToHorizontalOffset(Math.Min(12,Viewer().ScrollableWidth));
+            grid.UpdateLayout();
+        }
+        GridViewportOffsets Offsets()=>GridViewportOffsets.Capture(grid)!;
+        (GridViewportOffsets Offset,double Y) Frame(ScrollProbe current,string phase)
+        {
+            Need(ReferenceEquals(grid.CurrentCell.Item,current) &&
+                ReferenceEquals(grid.CurrentCell.Column,column) &&
+                GridSelectionScope.IsCurrentVisibleCell(grid,grid.CurrentCell),phase+" actual current missing");
+            var viewport=GridViewportOffsets.FindViewport(Viewer())!;
+            return (Offsets(),Measure(grid,current,viewport));
+        }
+        void Same(GridViewportOffsets expected,string phase)
+        {
+            var actual=Offsets();
+            Need(Math.Abs(actual.Vertical-expected.Vertical)<=1 && Math.Abs(actual.Horizontal-expected.Horizontal)<=1,
+                $"deferred {phase} overwrote actual scroll {expected}->{actual}");
+        }
+        void SameFrame((GridViewportOffsets Offset,double Y) expected,ScrollProbe row,string phase)
+        {
+            var actual=Frame(row,phase);
+            Need(Math.Abs(actual.Offset.Vertical-expected.Offset.Vertical)<=1 &&
+                Math.Abs(actual.Offset.Horizontal-expected.Offset.Horizontal)<=1 && Math.Abs(actual.Y-expected.Y)<=1,
+                $"deferred {phase} overwrote settled scroll/row anchor {expected}->{actual}");
+        }
+        void Different(GridViewportOffsets old,GridViewportOffsets next,string phase)=>
+            Need(Math.Abs(old.Vertical-next.Vertical)>8 || Math.Abs(old.Horizontal-next.Horizontal)>8,
+                $"deferred {phase} NOT_EXERCISED: two distinct real scroll states required");
+
+        // BringIntoView can enqueue its own horizontal correction after the
+        // immediate measured layout. Obtain an independent, fully settled
+        // control frame for the *same* transition, with no deferred restore.
+        // Then repeat from the exact initial frame and compare both settled
+        // dimensions and the actual row Y. Never repair the scroll after the
+        // stale callback has been queued.
+        (GridViewportOffsets Offset,double Y) Start(ScrollProbe[] set)
+        {
+            if (!ReferenceEquals(grid.ItemsSource,set))
+            {
+                grid.ItemsSource=set;
+                grid.UpdateLayout();
+            }
+            Move(set[5]);
+            host.Layout(grid);
+            Viewer().ScrollToVerticalOffset(0);
+            Viewer().ScrollToHorizontalOffset(0);
+            host.Layout(grid);
+            return Frame(set[5],"initial guard frame");
+        }
+        var initial=Start(rows);
+        Move(rows[95]); host.Layout(grid);
+        var control=Frame(rows[95],"current control");
+        Different(initial.Offset,control.Offset,"current");
+        Start(rows); SameFrame(initial,rows[5],"paired current initial");
+        var old=Offsets();
+        var anchors=GridViewportOffsets.CaptureReferenceAnchors(grid,rows[5]);
+        Need(anchors is not null,"deferred real original row anchor missing");
+        var observedCurrent=new List<object>();
+        old.RestoreReferenceAnchorDeferred(grid,anchors!,()=>
+        {
+            observedCurrent.Add(grid.CurrentCell.Item);
+            return true;
+        });
+        Need(observedCurrent.Count==0,"current guard callback was not deferred");
+        Move(rows[95]);
+        host.Layout(grid);
+        SameFrame(control,rows[95],"current");
+        Need(observedCurrent.Count>0 && observedCurrent.All(item=>ReferenceEquals(item,rows[95])),
+            "stale current callback not exercised against the genuine newer current");
+        Console.WriteLine($"A1359_DEFERRED_GUARD_PASS case=current calls={observedCurrent.Count} control={control.Offset} y={control.Y:F2} no_stale_scroll=true");
+
+        initial=Start(rows);
+        void ReplaceSource()
+        {
+            grid.ItemsSource=fresh;
+            grid.UpdateLayout();
+            Move(fresh[95]);
+        }
+        ReplaceSource(); host.Layout(grid);
+        control=Frame(fresh[95],"source control");
+        Different(initial.Offset,control.Offset,"source");
+        Start(rows); SameFrame(initial,rows[5],"paired source initial");
+        old=Offsets();
+        var observedSource=new List<object?>();
+        old.RestoreDeferred(grid,()=>
+        {
+            observedSource.Add(grid.ItemsSource);
+            return true;
+        });
+        Need(observedSource.Count==0,"source guard callback was not deferred");
+        ReplaceSource(); host.Layout(grid);
+        SameFrame(control,fresh[95],"source");
+        Need(ReferenceEquals(grid.ItemsSource,fresh)&&observedSource.Count>0 &&
+            observedSource.All(item=>ReferenceEquals(item,fresh)),
+            "stale old-source callback did not observe the real replacement");
+        Console.WriteLine($"A1359_DEFERRED_GUARD_PASS case=source calls={observedSource.Count} control={control.Offset} y={control.Y:F2} no_stale_scroll=true");
+
+        // Owner cancellation must also hold when the current/source/template
+        // otherwise still agree. This callback is actually queued and denied.
+        initial=Start(fresh);
+        Move(fresh[95]); host.Layout(grid);
+        control=Frame(fresh[95],"owner control");
+        Different(initial.Offset,control.Offset,"owner");
+        int ownerCalls=0;
+        initial.Offset.RestoreDeferred(grid,()=>{ownerCalls++;return false;});
+        Need(ownerCalls==0,"owner guard callback was not deferred");
+        host.Layout(grid);
+        SameFrame(control,fresh[95],"owner");
+        Need(ownerCalls>0&&ReferenceEquals(grid.ItemsSource,fresh),"retired owner callback not exercised");
+        Console.WriteLine($"A1359_DEFERRED_GUARD_PASS case=owner calls={ownerCalls} control={control.Offset} y={control.Y:F2} no_stale_scroll=true");
+
+        old=Start(fresh).Offset;
+        Move(fresh[95]); host.Layout(grid);
+        var editor=GmcSmeta.App.Checks.ScopedEnterHarness.Begin(grid,fresh[95],column);
+        Need(editor is not null && GridEditInteraction.HasLayoutBlockingEdit(grid),"deferred editor NOT_EXERCISED");
+        try
+        {
+            editor!.Text="private test draft";
+            // Settle the real editor before scheduling the stale restore, so
+            // this baseline includes any natural editor bring-into-view.
+            host.Layout(grid);
+            control=Frame(fresh[95],"editor control");
+            Different(old,control.Offset,"editor");
+            int editorCalls=0;
+            bool blockedAtCallback=true;
+            old.RestoreDeferred(grid,()=>
+            {
+                editorCalls++;
+                blockedAtCallback&=GridEditInteraction.HasLayoutBlockingEdit(grid);
+                return true;
+            });
+            Need(editorCalls==0,"editor guard callback was not deferred");
+            host.Layout(grid);
+            SameFrame(control,fresh[95],"editor");
+            Need(editorCalls>0 && blockedAtCallback && GridEditInteraction.HasLayoutBlockingEdit(grid) &&
+                editor.Text=="private test draft" &&
+                ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)),editor),
+                "deferred scroll changed the live editor or draft");
+        }
+        finally
+        {
+            grid.CancelEdit(DataGridEditingUnit.Cell);
+            grid.CancelEdit(DataGridEditingUnit.Row);
+        }
+        Console.WriteLine("A1359_DEFERRED_GUARD_PASS case=editor no_stale_scroll=true");
+
+        // Install a different real template with its own viewer. The paired
+        // control uses the identical replacement, including any WPF template
+        // layout corrections, instead of assuming its immediate offset.
+        void PrepareTemplateOld()
+        {
+            grid.SelectedCells.Clear();
+            grid.CurrentCell=default;
+            host.Layout(grid);
+            var viewer=Viewer();
+            viewer.ScrollToVerticalOffset(Math.Min(420,viewer.ScrollableHeight));
+            viewer.ScrollToHorizontalOffset(Math.Min(12,viewer.ScrollableWidth));
+            host.Layout(grid);
+        }
+        PrepareTemplateOld();
+        var originalTemplate=grid.Template;
+        var scroll=new FrameworkElementFactory(typeof(ScrollViewer),"DG_ScrollViewer");
+        scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty,ScrollBarVisibility.Auto);
+        scroll.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty,ScrollBarVisibility.Auto);
+        scroll.AppendChild(new FrameworkElementFactory(typeof(ItemsPresenter)));
+        var replacement=new ControlTemplate(typeof(DataGrid)) { VisualTree=scroll };
+        ScrollViewer ReplaceTemplate(ScrollViewer original)
+        {
+            grid.Template=replacement;
+            grid.ApplyTemplate();
+            grid.UpdateLayout();
+            var viewer=Viewer();
+            Need(!ReferenceEquals(viewer,original) && !ReferenceEquals(originalTemplate,replacement) &&
+                viewer.ScrollableHeight>20,"deferred template real replacement viewport NOT_EXERCISED");
+            viewer.ScrollToVerticalOffset(Math.Min(16,viewer.ScrollableHeight));
+            grid.UpdateLayout();
+            return viewer;
+        }
+        var controlOriginal=Offsets();
+        ReplaceTemplate(Viewer()); host.Layout(grid);
+        var templateControl=Offsets();
+        Different(controlOriginal,templateControl,"template");
+        grid.Template=originalTemplate;
+        grid.ApplyTemplate(); host.Layout(grid);
+        PrepareTemplateOld();
+        Same(controlOriginal,"paired template initial");
+        old=Offsets();
+        int templateCalls=0;
+        bool replacedAtCallback=true;
+        var original=Viewer();
+        old.RestoreDeferred(grid,()=>
+        {
+            templateCalls++;
+            var currentViewer=GridViewportOffsets.FindScrollViewer(grid);
+            replacedAtCallback&=ReferenceEquals(grid.Template,replacement) && currentViewer is not null && !ReferenceEquals(currentViewer,original);
+            return true;
+        });
+        Need(templateCalls==0,"template guard callback was not deferred");
+        var viewerAfter=ReplaceTemplate(original);
+        host.Layout(grid);
+        Same(templateControl,"template");
+        Need(templateCalls>0 && replacedAtCallback &&
+            ReferenceEquals(grid.Template,replacement)&&ReferenceEquals(Viewer(),viewerAfter),
+            "deferred retired template did not exercise the genuine new viewport");
+        Console.WriteLine($"A1359_DEFERRED_GUARD_PASS case=template calls={templateCalls} control={templateControl} no_stale_scroll=true");
+    }
+
+    internal void Verify(object current, string phase, bool sameSource, Func<object,string?>? identity = null)
+    {
+        Layout(grid);
+        Need(grid.IsLoaded && grid.IsVisible && ReferenceEquals(grid.Template,template) &&
+            ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid),horizontal) &&
+            ReferenceEquals(GridViewportOffsets.FindViewport(vertical),viewport) &&
+            ReferenceEquals(grid.CurrentCell.Item,current) && ReferenceEquals(grid.CurrentCell.Column,column) &&
+            GridSelectionScope.IsCurrentVisibleCell(grid,grid.CurrentCell),
+            panel+" "+phase+" actual retained/rebuilt viewport owner changed");
+        Need(!sameSource || ReferenceEquals(grid.ItemsSource,source),panel+" "+phase+" source replaced");
+        if (identity is null) Need(ReferenceEquals(current,row),panel+" "+phase+" original anchor replaced");
+        else
+        {
+            var key=identity(row);
+            Need(key is not null && identity(current)==key &&
+                grid.Items.Cast<object>().Count(item=>identity(item)==key)==1,
+                panel+" "+phase+" actual unique semantic anchor missing");
+        }
+        Need(!expectTail || ReferenceEquals(grid.ItemsSource,source) && grid.Items.Count>prefix,
+            panel+" "+phase+" actual staged tail NOT_EXERCISED");
+        double afterY=Measure(grid,current,viewport);
+        double afterV=vertical.VerticalOffset, afterH=horizontal.HorizontalOffset;
+        // A structural move may require a different absolute offset to keep
+        // this exact row at its prior pixel position. At a real scroll end
+        // only the mathematically necessary clamp is permitted.
+        double requiredV=afterV+afterY-y;
+        double clampedV=Math.Clamp(requiredV,0,vertical.ScrollableHeight);
+        bool boundary=requiredV < -1 || requiredV > vertical.ScrollableHeight+1;
+        double expectedH=Math.Clamp(h,0,horizontal.ScrollableWidth);
+        bool anchorOk=Math.Abs(afterY-y)<=1 ||
+            (boundary && Math.Abs(afterV-clampedV)<=1 && !expectTail);
+        bool offsetsOk=Math.Abs(afterH-expectedH)<=1 && (!expectTail || Math.Abs(afterV-v)<=1);
+        Need(anchorOk && offsetsOk,
+            FormattableString.Invariant($"{panel} {phase} lost pixel anchor y={y:F2}->{afterY:F2} v={v:F2}->{afterV:F2} h={h:F2}->{afterH:F2} requiredV={requiredV:F2} maxV={vertical.ScrollableHeight:F2} expectedH={expectedH:F2}"));
+        Console.WriteLine(FormattableString.Invariant(
+            $"A1359_PIXEL_PASS panel={panel} phase={phase} armed={scenario} rows={prefix}->{grid.Items.Count} same_source={ReferenceEquals(grid.ItemsSource,source)} y_dip={y:F2}->{afterY:F2} vertical={v:F2}->{afterV:F2} horizontal={h:F2}->{afterH:F2} h_exercised={h>.5} v_exercised={v>.5} clamped={boundary} no_sql=true"));
     }
 }

@@ -782,6 +782,7 @@ internal static class TotalsOpeningChecks
                 if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
                 Need(!grid.BeginEdit(), "pending native read allowed cell editing");
                 focus = A1358FocusWitness.Capture(grid, row, column, "Totals");
+                focus?.ArmA1359("tiny-clipped-opening",true,view.TotalsScroll);
                 Need(focus is not null && source!.Count == firstRows.Length && beforeFirstAdd < 0,
                     "NOT_EXERCISED: tail ran before genuine focus");
                 focusedRow = row;
@@ -1046,7 +1047,9 @@ internal static class TotalsOpeningChecks
         A1358FocusWitness FocusKey(string key)
         {
             var row=Rows().Single(r=>r.Key==key);
-            return A1358FocusWitness.Capture(grid,row,column,"Totals")!;
+            var witness=A1358FocusWitness.Capture(grid,row,column,"Totals")!;
+            witness.ArmA1359("canonical-shape",false,view.TotalsScroll);
+            return witness;
         }
         void ExactCanonical(CostTotalsData figure)
         {
@@ -1057,6 +1060,13 @@ internal static class TotalsOpeningChecks
             Need(h.Submitted.Length==0,"read-only selection test unexpectedly submitted write");
         }
         // Genuine same-owner 10->8 and 8->10 changed physical Key list.
+        if (A1359ViewportWitness.Enabled)
+        {
+            // A smaller real host creates outer scrolling without altering
+            // the Totals grid/template or manufacturing article rows.
+            h.Window.Height=420;
+            Layout();
+        }
         var old=Rows(); var prior=old.Single(r=>r.Key=="pnr"); var witness=FocusKey("pnr");
         var nextFigure=Shape(false); var read1=Publish(nextFigure);
         Need(!ReferenceEquals(Rows(),old)&&Rows().Count==8&&

@@ -111,6 +111,7 @@ internal static class LinkedKpMoneyOpeningChecks
                     "foreign image, request, visit or cursor reused cached labels");
                 var focus = scenario=="sum" ? A1358FocusWitness.Capture(grid, source![4],
                     grid.Columns.Single(c=>c.SortMemberPath=="name"), "KP") : null;
+                focus?.ArmA1359("checked-opening",true);
                 int initialCount=source!.Count, resets=0;
                 source.CollectionChanged+=(_,e)=>{if(e.Action==NotifyCollectionChangedAction.Reset)resets++;};
                 if(scenario=="stale")current=false;
@@ -137,6 +138,30 @@ internal static class LinkedKpMoneyOpeningChecks
                     }
                     page.CompleteInitialEstimateViewport(7,doc,actualCursor);
                     focus?.Retained("opening-tail");
+                    if (A1359ViewportWitness.Enabled && scenario=="sum")
+                    {
+                        // Exercise the real KP publication helpers on the now
+                        // complete, actual grid. No native original/SQL is changed.
+                        var heldRow=(EditableEstimateRow)grid.CurrentCell.Item;
+                        var nameColumn=grid.CurrentCell.Column;
+                        string? Key(object item)=>(item as EditableEstimateRow)?.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        var sparse=A1359ViewportWitness.Arm(grid,heldRow,nameColumn,"KP","sparse-identity",false)!;
+                        var next=source.ToArray();
+                        var index=Array.FindIndex(next,r=>ReferenceEquals(r,heldRow));
+                        Need(index>0,"A1359 KP actual selected root missing");
+                        var rebuilt=new EditableEstimateRow(heldRow.Source with {});
+                        next[index]=rebuilt;
+                        Need(EstimateGridRowUpdates.TryReplace(grid,next,out var attempted) && attempted,
+                            "A1359 KP sparse native-row projection refused");
+                        sparse.Verify(rebuilt,"sparse-identity",sameSource:true,identity:Key);
+                        var structural=A1359ViewportWitness.Arm(grid,rebuilt,nameColumn,"KP","structural-identity",false)!;
+                        var reduced=next.Where((r,i)=>i!=index-1).ToArray();
+                        Need(EstimateGridRowUpdates.TryRemove(grid,reduced,out attempted) && attempted,
+                            "A1359 KP structural projection refused");
+                        structural.Verify(rebuilt,"structural-identity",sameSource:true,identity:Key);
+                        Need(source.SequenceEqual(reduced,ReferenceEqualityComparer.Instance),
+                            "A1359 KP structural path fabricated or duplicated a row");
+                    }
                     grid.ItemsSource=null;
                 }
                 else Need(grid.ItemsSource is null && before.SequenceEqual(Labels()) && source.Count==initialCount,

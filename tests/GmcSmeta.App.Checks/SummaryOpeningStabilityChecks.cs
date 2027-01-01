@@ -228,6 +228,8 @@ internal static class SummaryOpeningStabilityChecks
             // from selection or from a failed focus attempt on this desktop.
             var focused = target.IsKeyboardFocusWithin && grid.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
             string focusResult = focused is null ? "NOT_EXERCISED" : "OBSERVED";
+            var pixel=A1359ViewportWitness.Arm(grid,selected,name,"Summary","checked-opening",true);
+            if (pixel is not null) Settled();
             var firstWidths = Widths();
             var firstVersion = Version();
             var measured = Minima();
@@ -274,6 +276,7 @@ internal static class SummaryOpeningStabilityChecks
                     "A1358 Summary keyboard focus NOT_EXERCISED");
                 Console.WriteLine("A1358_FOCUS_PASS panel=Summary phase=opening-tail current=true selection=true focus=OBSERVED same_source=true");
             }
+            pixel?.Verify(selected,"opening-tail",sameSource:true);
             Console.WriteLine($"A1012 ACTUAL_CASCADE rows={source.Count} first_visible={visible.Length} first_mounted={prefix} adds={adds} same_viewport_frames={frames} drift={drift} invalidations={Version()-firstVersion} selection_exact=true keyboard_focus={focusResult}");
 
             // A confirmed change to the presentation is allowed to widen a

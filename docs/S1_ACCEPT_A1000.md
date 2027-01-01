@@ -1346,10 +1346,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1357 · №13 · Внешние ссылки перед удалением физических строк КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 13.7.1 safety for all admitted structural physical position/section delete and own inverse: root/clipboard/first section, copy section/KP, specification append, position→section, expand area. Shared one exact native batch check before DML and after receipt reuses incoming @ formula reader and m2_sys parser, including foreign/orphan owner, actual deleted ID set not retained existing sections. Existing FK/owner/signed/native shape checks unchanged, no UI scan or per-row SQL. Unadmitted deletion functionality 13.7.2/stage lifecycle 06 remains.
 
-<a id="s01-accept-a1359"></a>
-
-- [ ] **№A1359 · №11 · Сохранение прокрутки при догрузке основных таблиц · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 11.4.2 current five main grid staged routes. Shared GridViewportOffsets keyed pixel anchor for Summary/Materials/Totals loan/shape, KP existing unique identity pass (no second search), KS actual input on new prefix retains precedence. Warm append exact source, duplicate keys fail, deferred scroll guard exact source/template/current cell, no stale overwrite or fabricated row. Future auxiliary windows remain 11.3.3, live WPF separate.
-
 <a id="s01-accept-a1360"></a>
 
 - [ ] **№A1360 · №09 · Возврат КП ↔ Материалы с независимыми принятыми правками · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Partial 09.7.1. Common AcceptedCostVisits retains KP qty→Materials independent sales B…K and reverse Material sale→KP qty/price another root, exact native fields/token/receipt/owner and canonical row/section/header before/after worker; repeated return reuses Material aggregate and exact old-visit settlement only same native snapshot/token. Single sale/plan display loan after revisits no new admission. Remaining actually admitted Materials purchase_price A→KP independent price/work_price B needs reverse combined owner and exact plan token witness; not claimed full.

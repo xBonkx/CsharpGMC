@@ -69,8 +69,11 @@ internal static class KsActGridOpeningChecks
                     var strictFocus = mode=="accept" ? A1358FocusWitness.Capture(grid,source[4],cell.Column,"KS") : null;
                     if (strictFocus is null) grid.Focus();
                     var focus = grid.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
-                    if (mode == "accept") grid.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 0)
-                        { RoutedEvent = Mouse.PreviewMouseWheelEvent });
+                    if (mode == "accept") grid.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount,
+                        A1359ViewportWitness.Enabled ? -120 : 0) { RoutedEvent = Mouse.PreviewMouseWheelEvent });
+                    // The existing prefix input witness must precede the
+                    // actual measured nonzero scroll, not overwrite it later.
+                    strictFocus?.ArmA1359("checked-opening-user-prefix",true);
                     var firstCount = source.Count;
                     var fresh = mode == "newSource" ? new ObservableCollection<KsRowVm>(
                         ActsEditorView.PrepareActGridRows(sheet, null, false, default).Take(2)) : new();
@@ -792,6 +795,7 @@ internal static class KsActGridOpeningChecks
             if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
             grid.ScrollIntoView(held);
             window.UpdateLayout();
+            var pixel=A1359ViewportWitness.Arm(grid,held,cell.Column,"KS","remembered-cold-return",false);
             Call("RememberActViewport");
             var saved = (IDictionary)Field("_actViewports").GetValue(owner)!;
             var key = saved.Keys.Cast<object>().Single();
@@ -835,6 +839,8 @@ internal static class KsActGridOpeningChecks
                 !grid.SelectedCells.Any(selected => ReferenceEquals(selected.Item, restored) && selected.Column == cell.Column) ||
                 !GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, restored)))
                 throw new Exception("КС: returning lost the cold prefix's selected cell or row anchor.");
+            pixel?.Verify(restored,"remembered-cold-return",sameSource:false,item=>item is KsRowVm row ?
+                $"{row.IsSection}:{row.PositionId}" : null);
         }
         finally { window.Close(); }
     }
