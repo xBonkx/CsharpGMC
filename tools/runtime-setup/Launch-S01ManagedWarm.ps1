@@ -269,6 +269,26 @@ function Open-ManagedDriverContext([string]$Directory,$Manifest) {
             }
         } finally { $current.Dispose() }
         $client=[Reflection.Assembly]::LoadFrom($clientPath)
+        if ($client.Location -ine $clientPath) { Refuse-ManagedWarm 'LOADED_NATIVE_ASSEMBLY_MISMATCH' }
+        # The Windows provider's actual parameter/reader path needs its direct
+        # Microsoft.SqlServer.Server reference even for integrated SELECT-only.
+        # PowerShell does not inherit the ordinary application's deps load context.
+        $references=@($client.GetReferencedAssemblies() | Where-Object {$_.Name -ceq 'Microsoft.SqlServer.Server'})
+        if ($references.Count -ne 1) { Refuse-ManagedWarm 'RUNTIME_PARAMETER_REFERENCE_REFUSED' }
+        $parameterPath=$resolver.ResolveAssemblyToPath($references[0])
+        if ((Get-ManagedResolvedRelative $Directory $Manifest $parameterPath) -cne 'Microsoft.SqlServer.Server.dll' -or
+            [Reflection.AssemblyName]::GetAssemblyName($parameterPath).FullName -cne $references[0].FullName) {
+            Refuse-ManagedWarm 'RUNTIME_PARAMETER_ASSEMBLY_REFUSED'
+        }
+        $already=@([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object {$_.GetName().Name -ceq 'Microsoft.SqlServer.Server'})
+        if ($already.Count -gt 1 -or ($already.Count -eq 1 -and $already[0].Location -ine $parameterPath)) {
+            Refuse-ManagedWarm 'RUNTIME_FOREIGN_PARAMETER_ASSEMBLY'
+        }
+        $parameterAssembly=[Reflection.Assembly]::LoadFrom($parameterPath)
+        if ($parameterAssembly.Location -ine $parameterPath -or
+            $parameterAssembly.GetName().FullName -cne $references[0].FullName) {
+            Refuse-ManagedWarm 'RUNTIME_PARAMETER_ASSEMBLY_MISMATCH'
+        }
         $core=[Reflection.Assembly]::LoadFrom($corePath)
         if ($client.Location -ine $clientPath -or $core.Location -ine $corePath) {
             Refuse-ManagedWarm 'LOADED_NATIVE_ASSEMBLY_MISMATCH'
@@ -286,6 +306,14 @@ function Read-ManagedCoreLiteral($Core,[string]$Type,[string]$Name) {
     if ([string]::IsNullOrWhiteSpace($value)) { Refuse-ManagedWarm 'NATIVE_GUARD_CONSTANT_EMPTY' }
     return $value
 }
+function Set-ManagedGuardTransport($Builder) {
+    # Microsoft.Data.SqlClient's PowerShell dictionary adapter requires the
+    # canonical connection-string keywords, not CLR property spellings.
+    # This is the independent guard's builder only, never the child profile.
+    $Builder['Pooling']=$false
+    $Builder['Connect Retry Count']=0
+    $Builder['Connect Timeout']=10
+}
 function Read-ManagedNative($Profile,$Core,[int]$ExpectedPid,[int]$PeerPid=0) {
     if ($ExpectedPid -lt 0 -or $PeerPid -lt 0 -or ($PeerPid -gt 0 -and $PeerPid -eq $ExpectedPid)) {
         Refuse-ManagedWarm 'PAIR_DUPLICATE_OR_INVALID_PID'
@@ -302,9 +330,7 @@ function Read-ManagedNative($Profile,$Core,[int]$ExpectedPid,[int]$PeerPid=0) {
     $builder=[Microsoft.Data.SqlClient.SqlConnectionStringBuilder]::new($Profile.ConnectionString)
     Assert-ManagedConnection $builder ([Environment]::MachineName)
     # Guard connection never leaves an idle SQL pool that could masquerade as a peer.
-    $builder.Pooling=$false
-    $builder.ConnectRetryCount=0
-    $builder.ConnectTimeout=10
+    Set-ManagedGuardTransport $builder
     $connection=[Microsoft.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
     $tx=$null; $command=$null; $reader=$null
     try {

@@ -70,7 +70,7 @@ def validate_catalog(catalog):
     if (not isinstance(catalog,dict) or catalog.get("schemaVersion")!=1 or
         not isinstance(catalog.get("scenarios"),list) or not 1<=len(catalog["scenarios"])<=64):
         raise ValueError("invalid scenario reference registry")
-    seen=set()
+    seen=set(); planned_tasks=set()
     for row in catalog["scenarios"]:
         if not isinstance(row,dict):
             raise ValueError("invalid scenario row")
@@ -130,7 +130,30 @@ def validate_catalog(catalog):
                 raise ValueError("distinct numbered acceptance ID and exact criterion digest required")
             mapped.add(task)
             check_reference(assertion["assertionReference"],"signature",True)
-        if row.get("fixturePolicy")!="fresh-approved-isolated-native-fixture":
+        planned=row.get("plannedCases",[])
+        if not isinstance(planned,list) or len(planned)>8 or ("plannedCases" in row and not planned):
+            raise ValueError("invalid planned case mappings")
+        if planned and (row.get("backendReviewRequired") is not True or assertions or
+                        historical["kind"]!="residual-record" or row.get("fixturePolicy")!="managed-existing-native-owner-one-attempt"):
+            raise ValueError("planned cases are deny-only managed source scaffolds, not asserted acceptance")
+        case_ids=set()
+        for case in planned:
+            if not isinstance(case,dict) or set(case)!={"taskId","criterionSha256","caseIds","caseReference","residuals"}:
+                raise ValueError("invalid exact planned case mapping")
+            task=exact_task_id(case["taskId"])
+            if not task or not ACCEPT_ID.fullmatch(task) or task in planned_tasks or not HEX64.fullmatch(str(case["criterionSha256"])):
+                raise ValueError("distinct planned task and exact criterion digest required")
+            planned_tasks.add(task)
+            ids=case["caseIds"]; residuals=case["residuals"]
+            if (not isinstance(ids,list) or not 1<=len(ids)<=20 or
+                any(not isinstance(i,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,80}",i) or i in case_ids for i in ids) or len(set(ids))!=len(ids)):
+                raise ValueError("distinct exact planned case IDs required")
+            case_ids.update(ids)
+            if (not isinstance(residuals,list) or not 1<=len(residuals)<=8 or
+                any(not isinstance(x,str) or not x.strip() or len(x)>240 or any(ord(c)<32 for c in x) for x in residuals)):
+                raise ValueError("explicit bounded outstanding criteria required")
+            check_reference(case["caseReference"],"signature",True)
+        if row.get("fixturePolicy")!="fresh-approved-isolated-native-fixture" and not planned:
             raise ValueError("fixture isolation policy required")
     return catalog
 
@@ -147,7 +170,7 @@ def select(catalog, value):
     query=key(value)
     task=exact_task_id(value)
     return [r for r in catalog["scenarios"] if query in {key(r["variantId"]),*(key(a) for a in r["aliases"])}
-            or (task and task in {exact_task_id(a["taskId"]) for a in r.get("acceptanceAssertions",())})]
+            or (task and task in {exact_task_id(a["taskId"]) for a in [*r.get("acceptanceAssertions",()),*r.get("plannedCases",())]})]
 
 
 def for_context(catalog, value):
@@ -278,14 +301,16 @@ def resolve_references(root, ref, *, compact=False, limit=8):
     A returned pointer never claims a semantic call, successful current test or
     permission to run an isolated fixture. The catalog is trusted installed metadata.
     """
-    sources=ref["entryReferences"]+[ref["testReference"],ref["runner"]]
+    planned=ref.get("plannedCases",())
+    sources=ref["entryReferences"]+[ref["testReference"],ref["runner"]]+[a["caseReference"] for a in planned]
     all_entries=[root.locate(x,"signature",True) for x in ref["entryReferences"]]
     task=root.locate(ref["taskReference"],"locator")
     test=root.locate(ref["testReference"],"signature",True)
     runner=root.locate(ref["runner"],"signature",True)
     history=root.historical(ref["historicalReference"])
     dirty=sorted(root.dirty([x["path"] for x in sources]+[ref["taskReference"]["path"]]))
-    checks=all_entries+[task,test,runner]
+    case_pointers=[root.locate(a["caseReference"],"signature",True) for a in planned]
+    checks=all_entries+[task,test,runner]+case_pointers
     state=("BLOCKED_SOURCE_REFERENCE" if dirty or any(x["resolution"]!="resolved" for x in checks)
            else "BLOCKED_HISTORICAL_REFERENCE" if history["resolution"]!="resolved" else "POINTERS_RESOLVED")
     if compact:
@@ -425,7 +450,7 @@ def variant_key(ref):
 
 
 def mapped_tasks(ref):
-    return sorted({task for value in [*ref["aliases"],*(a["taskId"] for a in ref.get("acceptanceAssertions",()))]
+    return sorted({task for value in [*ref["aliases"],*(a["taskId"] for a in [*ref.get("acceptanceAssertions",()),*ref.get("plannedCases",())])]
                    if (task:=exact_task_id(value)) and ACCEPT_ID.fullmatch(task)})
 
 
@@ -466,7 +491,7 @@ def scenario_gap(root, task, criterion, refs):
 def source_witness(root, ref, refs):
     if refs.get("status")!="POINTERS_RESOLVED":return None
     paths=sorted({x["path"] for x in [*ref["entryReferences"],ref["testReference"],ref["runner"],
-                                      *(a["assertionReference"] for a in ref.get("acceptanceAssertions",()))]})
+                                      *(a["assertionReference"] for a in ref.get("acceptanceAssertions",())),*(a["caseReference"] for a in ref.get("plannedCases",()))]})
     if root.dirty(paths):return None
     raw=root.git(root.root,"ls-tree","-z",root.sha,"--",*paths)
     rows={}
@@ -496,6 +521,16 @@ def reuse_plan(root,catalog,ref,refs,criterion,task):
             "requiredForEvidenceReuse":["exact current product SHA, route and source witness", "each exact criterion digest and separately asserted native result", "same verified runner/build, managed target native Jbase/CT, current owner/deployment/epoch and run/target proof", "independent WPF/SQL terminal evidence and full per-ID coverage; missing or changed evidence needs run"],
             "nextAction":"Reuse one script where route keys match; review each assertion and fixture before grouping. Same runner name is not acceptance coverage."}
     if assertion is not None:result["declaredAssertionReference"]=assertion
+    planned=next((x for x in ref.get("plannedCases",()) if exact_task_id(x["taskId"])==task),None)
+    if planned is not None:
+        link=planned["caseReference"]; pointer=root.locate(link,"signature",True)
+        exact=bool(criterion and criterion["criterionSha256"]==planned["criterionSha256"] and
+                   refs.get("status")=="POINTERS_RESOLVED" and pointer["resolution"]=="resolved" and not root.dirty([link["path"]]))
+        result["plannedCases"]={"status":"EXACT_DECLARED_CASE_POINTER_ONLY" if exact else "STALE_OR_UNVERIFIED_CASE_MAPPING",
+                                "sourceCoverageStatus":"PARTIAL_SCAFFOLD_ONLY","criterionSha256":planned["criterionSha256"],
+                                "caseIds":planned["caseIds"],"caseReference":pointer,"residuals":planned["residuals"],
+                                "requiresFullCriterionReview":bool(criterion and criterion.get("requiresFullCriterionReview")),
+                                "nativeRuns":0,"currentPass":False,"executionAllowed":False}
     return result
 
 
@@ -564,6 +599,7 @@ def audit_references(repo, limit=12, *, catalog=None):
         pairs=[("task",resolved["taskReference"]),("test",resolved["testReference"]),
                ("runner",resolved["runnerReference"])]
         pairs.extend(("entry",p) for p in resolved["entryReferences"])
+        pairs.extend(("planned-case",root.locate(a["caseReference"],"signature",True)) for a in ref.get("plannedCases",()))
         for role,pointer in pairs:
             if pointer["resolution"]=="resolved":
                 counts["resolvedCurrentPointers"]+=1

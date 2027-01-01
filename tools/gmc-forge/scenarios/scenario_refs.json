@@ -616,6 +616,207 @@
       },
       "fixturePolicy": "fresh-approved-isolated-native-fixture",
       "backendReviewRequired": true
+    },
+    {
+      "variantId": "managed.group-fifo",
+      "aliases": [],
+      "contextId": "804",
+      "feature": "Managed group and independent scalar FIFO: phased same-owner case scaffold; backend review pending",
+      "taskReference": {
+        "path": "docs/S1_ACCEPT_662.md",
+        "locator": "<a id=\"s01-accept-804\"></a>"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/EstimateView.FinancialGraph.cs",
+          "signature": "private async Task SubmitFinancialInputAsync(EditableEstimateRow row, string field, string input,"
+        },
+        {
+          "path": "src/GmcSmeta.App/EstimateView.ScopedCells.cs",
+          "signature": "private static SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,"
+        },
+        {
+          "path": "src/GmcSmeta.App/EstimateView.CellMoneyPreview.cs",
+          "signature": "private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false, SqlPurchasePriceKeyCommand? command=null,bool strictPrepared=false,"
+        },
+        {
+          "path": "tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.SharedStandGroupFifo.cs",
+          "signature": "internal static SharedGroupCase[] SharedStandGroupCases()"
+        },
+        {
+          "path": "tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.SharedStandGroupFifo.cs",
+          "signature": "internal static int DescribeSharedStandGroupRequest(string? sectionScenario)"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.SharedStandGroupFifo.cs",
+        "signature": "internal static int RunSharedStandGroupCase(EstimateView page,string connection,string nonce,SharedStandGroupOwner owner,"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--runtime-input-burst-check\"]) return RuntimeInputBurstChecks.Run();",
+        "flag": "--runtime-input-burst-check"
+      },
+      "historicalReference": {
+        "commit": "eccb48e3b191b7f2530d2d992cf640c03bc207da",
+        "path": "docs/S1_ACCEPT_662.md",
+        "anchor": "<a id=\"s01-accept-804\"></a>",
+        "kind": "residual-record"
+      },
+      "fixturePolicy": "managed-existing-native-owner-one-attempt",
+      "backendReviewRequired": true,
+      "plannedCases": [
+        {
+          "taskId": "804",
+          "criterionSha256": "4367d2a5e91a9b9f15a6f7def06e955cb94237daa6e57dc0e9e7bc97ee91d6d9",
+          "caseIds": [
+            "804-buy2-qty",
+            "804-buy2-price",
+            "804-buy2-work_price"
+          ],
+          "caseReference": {
+            "path": "tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.SharedStandGroupFifo.cs",
+            "signature": "cases.Add(new($\"804-buy2-{f}\",804,2,\"purchase_price\",[f],false));"
+          },
+          "residuals": [
+            "Exact scoped managed admission and all per-field native receipts/Undo",
+            "Peer composition conflict and refusal remain independently required"
+          ]
+        },
+        {
+          "taskId": "828",
+          "criterionSha256": "af36bd1008fe7d7ca5a8b9caa849e70b9d45257b5255b633b0b77f8b608dc5b9",
+          "caseIds": [
+            "828-sale2",
+            "828-sale8"
+          ],
+          "caseReference": {
+            "path": "tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.SharedStandGroupFifo.cs",
+            "signature": "cases.Add(new($\"828-sale{size}\",828,size,\"price\",[\"price\",\"qty\",\"work_price\"],false));"
+          },
+          "residuals": [
+            "Exact pre-ACK sale→independent scalar FIFO, qty/prices and sparse/full readback",
+            "Repeated-root refusal, conflict and separate Undo proofs remain independently required"
+          ]
+        },
+        {
+          "taskId": "834",
+          "criterionSha256": "9d748d9919ad71d2ba85c86841f0963624ceef42ba77b61191eccaa935899090",
+          "caseIds": [
+            "834-buy9",
+            "834-buy17",
+            "834-buy32"
+          ],
+          "caseReference": {
+            "path": "tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.SharedStandGroupFifo.cs",
+            "signature": "cases.Add(new($\"834-buy{size}\",834,size,\"purchase_price\",[\"note\",\"qty\",\"price\",\"work_price\"],true));"
+          },
+          "residuals": [
+            "Hidden exact owner cohort, expansion/recycling and unchanged sale totals",
+            "Native collateral readback/Undo, refusal and unknown COMMIT no-replay proof remain independently required"
+          ]
+        },
+        {
+          "taskId": "852",
+          "criterionSha256": "fb46ac2c339cc82b0d45eccd9f496d5edf6a5f1d89cf1335cb0a1c1cecf5f083",
+          "caseIds": [
+            "852-33-price",
+            "852-33-purchase_price",
+            "852-33-work_price",
+            "852-127-price",
+            "852-127-purchase_price",
+            "852-127-work_price",
+            "852-257-price",
+            "852-257-purchase_price",
+            "852-257-work_price"
+          ],
+          "caseReference": {
+            "path": "tests/GmcSmeta.App.Checks/RuntimePhysicalInputChecks.SharedStandGroupFifo.cs",
+            "signature": "cases.Add(new($\"852-{size}-{field}\",852,size,field,[\"note\",\"qty\",\"price\",\"work_price\"],false));"
+          },
+          "residuals": [
+            "Exact full owner cohort and independent pre-ACK scalar edits, full readback and separate Undo",
+            "Actual SqlBulkCopy single transaction/no chunk trace, refusal and unknown COMMIT no-replay proof remain independently required"
+          ]
+        }
+      ]
+    },
+    {
+      "variantId": "managed.supplier-owner",
+      "aliases": [],
+      "contextId": "589",
+      "feature": "Managed supplier mixed and selected-system owner case scaffold; backend review pending",
+      "taskReference": {
+        "path": "docs/S1_ACCEPT_500.md",
+        "locator": "<a id=\"s01-accept-589\"></a>"
+      },
+      "entryReferences": [
+        {
+          "path": "src/GmcSmeta.App/EstimateView.Materials.cs",
+          "signature": "private async void MaterialsSupplier_Click(object sender, RoutedEventArgs e)"
+        },
+        {
+          "path": "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs",
+          "signature": "private async Task AssignScopedMaterialsSupplierAsync()"
+        },
+        {
+          "path": "src/GmcSmeta.App/EstimateView.Materials.PricePreview.cs",
+          "signature": "private async Task SubmitMaterialsMenuEditAsync(SqlWritePreparedCommand prepared, long[] ids, string caption, string field,"
+        },
+        {
+          "path": "src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs",
+          "signature": "internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)"
+        }
+      ],
+      "testReference": {
+        "path": "tests/GmcSmeta.App.Checks/RuntimeFinalQaOrdinaryFirstSupplierChecks.cs",
+        "signature": "internal static int RunManagedSupplierOwner(ManagedSupplierInvocation accepted)"
+      },
+      "runner": {
+        "path": "tests/GmcSmeta.App.Checks/Program.cs",
+        "signature": "if (args is [\"--final-qa-ordinary-first-supplier-check\", var ordinaryFirstSupplierManifest]) return RuntimeFinalQaOrdinaryFirstSupplierChecks.Run(ordinaryFirstSupplierManifest);",
+        "flag": "--final-qa-ordinary-first-supplier-check"
+      },
+      "historicalReference": {
+        "commit": "eccb48e3b191b7f2530d2d992cf640c03bc207da",
+        "path": "docs/S1_ACCEPT_500.md",
+        "anchor": "<a id=\"s01-accept-589\"></a>",
+        "kind": "residual-record"
+      },
+      "fixturePolicy": "managed-existing-native-owner-one-attempt",
+      "backendReviewRequired": true,
+      "plannedCases": [
+        {
+          "taskId": "589",
+          "criterionSha256": "49c8ad8a6e04ffc7a14850a94fb28e421119db123f23f562893857fb58ace7be",
+          "caseIds": [
+            "SUP-MIXED"
+          ],
+          "caseReference": {
+            "path": "tests/GmcSmeta.App.Checks/RuntimeFinalQaOrdinaryFirstSupplierChecks.cs",
+            "signature": "Console.WriteLine(\"MANAGED_SUPPLIER #589 covered mixed selection, peer refusal and exact native restoration (actual count=\"+targets.Length+\").\");"
+          },
+          "residuals": [
+            "Actual managed owner mixed existing oldA/oldB/NULL, 2–32 roots, one atomic command",
+            "Native peer refusal, exact own inverse and unchanged directory/source need live proof"
+          ]
+        },
+        {
+          "taskId": "634",
+          "criterionSha256": "e699d1b55e50c2802aa68ec9ef4dea3541fee90953b9dd787d4f162d5805faf0",
+          "caseIds": [
+            "SUP-SAME"
+          ],
+          "caseReference": {
+            "path": "tests/GmcSmeta.App.Checks/RuntimeFinalQaOrdinaryFirstSupplierChecks.cs",
+            "signature": "Console.WriteLine(\"MANAGED_SUPPLIER #634 covered hidden same-key absence, true peer creation/replacement and own inverse restoration.\");"
+          },
+          "residuals": [
+            "Actual selected known-supplier assignment with hidden same-name absent neighbor excluded",
+            "Native peer creation/replacement, own Undo/Redo and atomic refusal/restoration need live proof"
+          ]
+        }
+      ]
     }
   ]
 }

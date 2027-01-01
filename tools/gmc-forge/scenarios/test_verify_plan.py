@@ -495,6 +495,57 @@ class GapReuseTests(unittest.TestCase):
         refs=self.ref.enrich_refs(self.ref.Pinned(self.repo),self.catalog,"A1002","A1002",{"status":"UNKNOWN_SCENARIO"},card)
         self.assertNotIn("gapCard",refs)
 
+    def test_planned_case_scaffolds_share_route_but_never_assert_or_run(self):
+        def mapped(task,case_id):
+            return {"taskId":task,"criterionSha256":self.criteria[task]["criterionSha256"],
+                    "caseIds":[case_id],"caseReference":{"path":"tests/GmcSmeta.App.Checks/Test.cs","signature":"private void AssertSecond()"},
+                    "residuals":["reviewed native admission and independent per-ID run"]}
+        row=dict(self.row,aliases=[],fixturePolicy="managed-existing-native-owner-one-attempt",
+                 plannedCases=[mapped("A1000","case-a"),mapped("A1001","case_b")])
+        catalog=self.ref.validate_catalog({"schemaVersion":1,"scenarios":[row]})
+        left,right=(self.route(i,catalog) for i in ("A1000","A1001"))
+        for refs,task,case_id in ((left,"A1000","case-a"),(right,"A1001","case_b")):
+            plan=refs["reusePlan"]; cases=plan["plannedCases"]
+            self.assertEqual(refs["executionStatus"],self.ref.BACKEND_REVIEW_BLOCKED)
+            self.assertEqual(plan["currentTask"]["taskId"],task)
+            self.assertEqual(plan["assertionMappingStatus"],"NO_EXPLICIT_ASSERTION_MAPPING")
+            self.assertEqual(cases["status"],"EXACT_DECLARED_CASE_POINTER_ONLY")
+            self.assertEqual(cases["caseIds"],[case_id])
+            self.assertEqual(cases["nativeRuns"],0)
+            self.assertFalse(cases["executionAllowed"] or cases["currentPass"] or plan["groupedRunAllowed"] or plan["evidenceReuseAllowed"])
+            self.assertEqual(refs["gapCard"]["gapKind"],"BACKEND_REVIEW_REQUIRED")
+            self.assertEqual(v._plan(self.repo,None,task,8,catalog)["reusePlan"]["plannedCases"],cases)
+        self.assertEqual(left["reusePlan"]["scriptRouteKey"],right["reusePlan"]["scriptRouteKey"])
+        self.assertEqual(left["reusePlan"]["candidateVariants"][0]["candidateAcceptanceIds"],["A1000","A1001"])
+        unknown=self.ref.enrich_refs(self.ref.Pinned(self.repo),catalog,"A1001","A1001",{"status":"UNKNOWN_SCENARIO"},self.cp.todo_card(self.repo,"A1001"))
+        self.assertEqual(unknown["gapCard"]["gapKey"],right["gapCard"]["gapKey"])
+        stale=dict(row,plannedCases=[dict(mapped("A1001","case_b"),criterionSha256="0"*64)])
+        refs=self.route("A1001",self.ref.validate_catalog({"schemaVersion":1,"scenarios":[stale]}))
+        self.assertEqual(refs["reusePlan"]["plannedCases"]["status"],"STALE_OR_UNVERIFIED_CASE_MAPPING")
+        self.assertFalse(refs["currentPass"] or refs["executionAllowed"])
+        bad_pointer=dict(mapped("A1001","case_b"),caseReference={"path":"tests/GmcSmeta.App.Checks/Test.cs","signature":"private void Missing()"})
+        refs=self.route("A1001",self.ref.validate_catalog({"schemaVersion":1,"scenarios":[dict(row,plannedCases=[bad_pointer])]}))
+        self.assertEqual(refs["status"],"BLOCKED_SOURCE_REFERENCE")
+        self.assertEqual(refs["reusePlan"]["plannedCases"]["status"],"STALE_OR_UNVERIFIED_CASE_MAPPING")
+        for bad in (dict(row,backendReviewRequired=False),dict(row,fixturePolicy="fresh-approved-isolated-native-fixture"),
+                    dict(row,plannedCases=[mapped("A1000","case-a"),mapped("A1000","case-b")]),
+                    dict(row,plannedCases=[mapped("A1000","case-a"),mapped("A1001","case-a")]),
+                    dict(row,plannedCases=[dict(mapped("A1000","case-a"),residuals=[]) ])):
+            with self.assertRaises(ValueError):self.ref.validate_catalog({"schemaVersion":1,"scenarios":[bad]})
+
+    def test_installed_managed_catalog_exact_case_counts_remain_deny_only(self):
+        catalog=self.ref.load_catalog()
+        expected={"804":3,"828":2,"834":3,"852":9,"589":1,"634":1}
+        for task,count in expected.items():
+            row,=self.ref.select(catalog,task)
+            mapping,=[x for x in row["plannedCases"] if x["taskId"]==task]
+            self.assertEqual(len(mapping["caseIds"]),count)
+            self.assertIs(row["backendReviewRequired"],True)
+            self.assertNotIn("acceptanceAssertions",row)
+        self.assertEqual(self.ref.select(catalog,"559"),[])
+        self.assertEqual(self.ref.select(catalog,"583"),[])
+        self.assertNotIn("plannedCases",self.ref.select(catalog,"R25.21.ordinary2")[0])
+
     def test_duplicate_script_definition_visible_no_runner_selection(self):
         duplicate=dict(self.row,variantId="A1000.duplicate")
         catalog=self.ref.validate_catalog({"schemaVersion":1,"scenarios":[self.row,duplicate]})
