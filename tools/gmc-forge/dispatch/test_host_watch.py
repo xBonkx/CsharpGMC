@@ -1,5 +1,12 @@
 """Synthetic local Git/SQLite watcher; never touches real hosts or remote main."""
 from contextlib import contextmanager, closing
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import os
+import shutil
+import stat
+import threading
+import time
 import json
 from pathlib import Path
 import secrets
@@ -18,6 +25,7 @@ from route_bridge import _load,ROUTES,CONTEXT
 
 class CompatibleWatchTests(unittest.TestCase):
     def setUp(self):
+        env=patch.dict(os.environ,{"GIT_NO_REPLACE_OBJECTS":"1"});env.start();self.addCleanup(env.stop)
         self.temp=tempfile.TemporaryDirectory(prefix="forge-watch-test-"); self.addCleanup(self.temp.cleanup)
         self.home=Path(self.temp.name).resolve(); self.repo=self.home/"base"; self.repo.mkdir()
         for args in (("init","-q"),("config","user.name","QA"),("config","user.email","qa@example.invalid"),
@@ -28,16 +36,21 @@ class CompatibleWatchTests(unittest.TestCase):
         for rel,text in (("src/A.cs","class A {}"),("src/B.cs","class B {}"),("src/Shared.cs","class Shared {}"),
                          ("tools/Forge.py","# fixture"),("README.md","base")):
             (self.repo/rel).write_text(text,encoding="utf-8")
+        for rel in w.POLICY_PATHS:
+            path=self.repo/rel
+            if rel=="tools/dev-index/engine":path=path/"Program.cs"
+            path.parent.mkdir(parents=True,exist_ok=True);path.write_text("policy "+rel,encoding="utf-8")
         _load("routes",ROUTES); cp=_load("_gmc_context_pack",CONTEXT)
         for path in cp.TODOS: (self.repo/path).write_text("# fixture\n",encoding="utf-8")
         (self.repo/"docs/MASTER_TODO.md").write_text("| ID | P | Task | Status |\n|--|--|--|--|\n| CTX-002 | P1 | exact menu | CODE READY |\n",encoding="utf-8")
-        (self.repo/"docs/DEVTOOLS_TODO.md").write_text("| ID | P | Task | Status |\n|--|--|--|--|\n| DEV-TEST-STAND-02 | P0 | exact stand | IN PROGRESS |\n",encoding="utf-8")
+        (self.repo/"docs/DEVTOOLS_TODO.md").write_text("| ID | P | Task | Status |\n|--|--|--|--|\n| DEV-TEST-STAND-02 | P0 | exact stand "+"x"*1600+" tail alpha | IN PROGRESS |\n",encoding="utf-8")
         (self.repo/cp.ACCEPT_INDEX).write_text('- <a id="s01-accept-541"></a>[№541](S1_ACCEPT_500.md#s01-accept-541)\n'
              '- <a id="s01-accept-a1004"></a>[№A1004](S1_ACCEPT_A1000.md#s01-accept-a1004)\n',encoding="utf-8")
         (self.repo/cp.ACCEPT_DOCS[0]).write_text('<a id="s01-accept-541"></a>\n- [ ] **№541 CODE READY** exact catalog\n',encoding="utf-8")
         (self.repo/cp.ACCEPT_DOCS[1]).write_text("# none\n",encoding="utf-8")
         (self.repo/cp.ACCEPT_DOCS[2]).write_text('<a id="s01-accept-a1004"></a>\n- [ ] **№A1004 CODE READY** exact Excel\n',encoding="utf-8")
         self.commit(self.repo,"base"); self.sha=self.git(self.repo,"rev-parse","HEAD")
+        self.git(self.repo,"checkout","--detach",self.sha)
         self.targets=self.home/"targets"; self.targets.mkdir()
         self.newroot=self.targets/"temporary-target"
         self.git(self.repo,"worktree","add","--detach",str(self.newroot),self.sha)
@@ -49,6 +62,8 @@ class CompatibleWatchTests(unittest.TestCase):
         self.git(self.repo,"worktree","move",str(self.newroot),str(self.finalroot));self.newroot=self.finalroot
         self.cache=self.home/"cache";self.cache.mkdir()
         self.index=self.cache/"index.json";self.index.write_text("{}",encoding="utf-8")
+        self.proof_file=Path(str(self.index)+".proof.json");self.proof_file.write_text("proof",encoding="utf-8")
+        self.graph_sha=hashlib.sha256(self.index.read_bytes()).hexdigest()
         self.db=self.home/"claims.sqlite";self.tokens={x:secrets.token_urlsafe(32) for x in ("pc1","pc2")}
         self.auth=c.grants({"owners":{k:{"token":v,"domains":["acceptance","forge"]} for k,v in self.tokens.items()}})
         self.old=c.Claims(self.repo,self.sha,self.db,self.index,self.auth,verify=lambda *_:True)
@@ -69,8 +84,10 @@ class CompatibleWatchTests(unittest.TestCase):
              "-c","commit.gpgsign=false","commit","--no-verify","-qm",message)
 
     def registry(self,**changes):
-        return c.Claims(changes.get("root",self.newroot),changes.get("sha",self.nextsha),self.db,self.index,
-                        changes.get("auth",self.auth),verify=lambda *_:True)
+        registry=c.Claims(changes.get("root",self.newroot),changes.get("sha",self.nextsha),self.db,self.index,
+                          changes.get("auth",self.auth),verify=lambda *_:True)
+        registry.watch_graph_sha=self.graph_sha
+        return registry
 
     def candidate(self,ident,domain,path,priority="P1"):
         return {"id":ident,"owner":"pc2","domain":domain,"scopeConfirmed":True,"priority":priority,
@@ -87,9 +104,11 @@ class CompatibleWatchTests(unittest.TestCase):
         self.assertEqual(active,[dict(row,repoSha=w.durable_pin(self.db)) for row in self.active])
         return True
 
+    def policy(self,target):return w.runtime_policy_matches(target,installed_root=self.repo)
+
     def roll(self,*,graph_check=None,published=None):
         return w.compatible_rollover(self.old,self.new,published or (lambda:self.new.sha),
-                                      graph_check=graph_check or self.proof)
+                                      graph_check=graph_check or self.proof,policy_check=self.policy)
 
     def assert_old(self,before=None):
         self.assertEqual(w.durable_pin(self.db),self.sha)
@@ -185,22 +204,22 @@ class CompatibleWatchTests(unittest.TestCase):
             self.assertEqual(w.durable_pin(self.db),self.sha)
         finally:
             with closing(sqlite3.connect(self.db)) as db, db:db.execute("DELETE FROM claims WHERE claim_id=?",("f"*32,))
-        original=w.snapshot
-        def fail_after_update(registry,db):
-            if registry is self.new:raise RuntimeError("synthetic interruption before commit")
-            return original(registry,db)
-        with patch.object(w,"snapshot",side_effect=fail_after_update),self.assertRaisesRegex(RuntimeError,"before commit"):
+        original=w.raw_rows
+        def fail_after_update(db):
+            if db.execute("SELECT sha FROM registry").fetchone()==(self.new.sha,):raise RuntimeError("synthetic interruption before commit")
+            return original(db)
+        with patch.object(w,"raw_rows",side_effect=fail_after_update),self.assertRaisesRegex(RuntimeError,"before commit"):
             self.roll()
         self.assert_old()
 
     def test_automatic_watch_and_durable_restart_no_replay(self):
         server=SimpleNamespace(claims=self.old)
-        watcher=w.HostWatch(self.repo,self.targets,self.cache,15,probe=lambda _:self.nextsha,graph_check=self.proof)
-        with patch.object(c,"resolve_rollover_index",return_value=(self.index,"a"*64)):
+        watcher=w.HostWatch(self.repo,self.targets,self.cache,15,probe=lambda _:self.nextsha,graph_check=self.proof,policy_check=self.policy)
+        with patch.object(c,"resolve_rollover_index",return_value=(self.index,self.graph_sha)):
             result=watcher.tick(server)
         self.assertEqual(result["status"],"COMPATIBLE_ROLLED_OVER")
         self.assertEqual(server.claims.sha,self.nextsha);self.assertEqual(w.read_snapshot(server.claims)[0],self.before)
-        with patch.object(c,"resolve_rollover_index",return_value=(self.index,"a"*64)):
+        with patch.object(c,"resolve_rollover_index",return_value=(self.index,self.graph_sha)):
             self.assertEqual(watcher.tick(server)["status"],"WATCH_CURRENT")
             # Simulate lost in-memory pointer after durable commit, then restart.
             stale=SimpleNamespace(claims=self.old)
@@ -210,7 +229,7 @@ class CompatibleWatchTests(unittest.TestCase):
             self.assertEqual(w.read_snapshot(stale.claims)[0],self.before)
 
     def test_unprepared_or_unpublished_target_does_not_change_live_pin(self):
-        watcher=w.HostWatch(self.repo,self.targets,self.cache,15,probe=lambda _:"e"*40,graph_check=self.proof)
+        watcher=w.HostWatch(self.repo,self.targets,self.cache,15,probe=lambda _:"e"*40,graph_check=self.proof,policy_check=self.policy)
         server=SimpleNamespace(claims=self.old)
         with self.assertRaisesRegex(plan.Refusal,"WATCH_PHYSICAL_LOCAL_DIRECTORY_REQUIRED"):watcher.tick(server)
         self.assertIs(server.claims,self.old);self.assert_old()
@@ -223,7 +242,94 @@ class CompatibleWatchTests(unittest.TestCase):
         self.assertEqual(sum(value is None for value in entries.values()),64)
         self.assertEqual(entries["src/Shared.cs"][0:2],("100644","blob"))
         self.assertEqual(reader.call_count,6)  # 3 bounded batches, two literal queries each
-        self.assertTrue(all(len(call.args)<=37 for call in reader.call_args_list))
+        self.assertTrue(all(len(call.args)<=38 for call in reader.call_args_list))
+
+    def test_replacement_commit_and_graft_or_environment_override_hold(self):
+        compatible=self.nextsha;self.update_target("src/A.cs","incompatible real blob")
+        self.git(self.newroot,"replace",self.nextsha,compatible)
+        try:
+            enabled=dict(os.environ);enabled.pop("GIT_NO_REPLACE_OBJECTS",None)
+            shown=subprocess.check_output(["git","-C",str(self.newroot),"show",self.nextsha+":src/A.cs"],env=enabled)
+            raw=subprocess.check_output(["git","--no-replace-objects","-C",str(self.newroot),"show",self.nextsha+":src/A.cs"])
+            self.assertNotEqual(shown,raw);self.assertEqual(shown,b"class A {}")
+            with self.assertRaisesRegex(plan.Refusal,"WATCH_GIT_REPLACE_REFS_DENIED"):self.roll()
+        finally:self.git(self.newroot,"replace","-d",self.nextsha)
+        graft=self.repo/".git/info/grafts";graft.write_text("# synthetic graft\n",encoding="utf-8")
+        try:
+            with self.assertRaisesRegex(plan.Refusal,"WATCH_GIT_GRAFTS_DENIED"):self.roll()
+        finally:graft.unlink()
+        with patch.dict(os.environ,{"GIT_REPLACE_REF_BASE":"refs/other-replacements/"}), self.assertRaisesRegex(plan.Refusal,"WATCH_GIT_ENV_OVERRIDE_DENIED"):self.roll()
+        self.assert_old()
+
+    def test_generic_change_after_card_projection_cap_is_detected(self):
+        path="docs/DEVTOOLS_TODO.md";text=(self.newroot/path).read_text(encoding="utf-8")
+        self.update_target(path,text.replace("tail alpha","tail bravo"))
+        old=plan.read_task_cards(self.repo,self.sha,self.active)["DEV-TEST-STAND-02"]
+        new=plan.read_task_cards(self.newroot,self.nextsha,self.active)["DEV-TEST-STAND-02"]
+        self.assertEqual(w.card_identity(old),w.card_identity(new))
+        self.assertNotEqual(w.full_card_digest(self.old,"DEV-TEST-STAND-02",old,{}),
+                            w.full_card_digest(self.new,"DEV-TEST-STAND-02",new,{}))
+        with self.assertRaisesRegex(plan.Refusal,"WATCH_TASK_CARD_CHANGED"):self.roll()
+        self.assert_old()
+
+    def test_runtime_policy_change_blocks_even_when_no_claim_scope_changes(self):
+        self.update_target("tools/gmc-forge/dispatch/plan.py","modified gate policy")
+        with self.assertRaisesRegex(plan.Refusal,"WATCH_RUNTIME_POLICY_CHANGED_RESTART_REQUIRED"):self.roll()
+        self.assert_old()
+
+    def test_slow_graph_proof_does_not_lock_concurrent_acquire_release(self):
+        entered=threading.Event();proceed=threading.Event()
+        def slow(target,active):
+            entered.set();self.assertTrue(proceed.wait(6));return self.proof(target,active)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rolling=pool.submit(self.roll,graph_check=slow)
+            try:
+                self.assertTrue(entered.wait(20))
+                start=time.monotonic()
+                receipt=self.request(self.old,"pc2","acquire",candidate=self.candidate("CTX-009","acceptance","tests/Race2.cs"))
+                self.assertEqual(receipt["status"],"ACQUIRED")
+                prior=self.receipts[0]
+                self.assertEqual(self.request(self.old,"pc2","release",id=prior["id"],claimId=prior["claimId"])["status"],"RELEASED")
+                self.assertLess(time.monotonic()-start,2.0) # far below the deliberately blocked proof
+            finally:proceed.set()
+            with self.assertRaisesRegex(plan.Refusal,"WATCH_CLAIMS_CHANGED_RETRY_LATER"):rolling.result(timeout=20)
+        self.assertEqual(w.durable_pin(self.db),self.sha)
+        _,active=w.read_snapshot(self.old);self.assertIn(receipt["claimId"],[r["claimId"] for r in active]);self.assertEqual(len(active),4)
+
+    def test_graph_proof_artifact_race_refuses_cas(self):
+        original=w.prove_compatibility
+        def changed(*args,**kw):
+            result=original(*args,**kw);self.proof_file.write_text("changed proof",encoding="utf-8");return result
+        with patch.object(w,"prove_compatibility",side_effect=changed), self.assertRaisesRegex(plan.Refusal,"WATCH_PROOF_ARTIFACT_CHANGED"):self.roll()
+        self.assert_old()
+
+    def test_actual_serve_bootstrap_with_retired_old_checkout_and_index(self):
+        self.roll()
+        # Independent miniature synthetic target/source objects, not a real host.
+        independent=self.home/"independent";source=self.home/"source"
+        for path,origin in ((independent,self.newroot),(source,self.newroot)):
+            self.git(self.home,"clone","--quiet","--no-hardlinks","--no-checkout",str(origin),str(path))
+            self.git(path,"remote","set-url","origin","https://github.com/xBonkx/CSharpGMC.git")
+            self.git(path,"checkout","--detach",self.nextsha)
+        self.git(self.repo,"worktree","remove","--force",str(self.newroot));independent.rename(self.newroot)
+        def clear_readonly(fn,path,error):
+            if not isinstance(error,PermissionError):raise error
+            os.chmod(path,stat.S_IWRITE|stat.S_IREAD);fn(path)
+        shutil.rmtree(self.repo,onexc=clear_readonly);self.assertFalse(self.repo.exists())
+        missing_index=self.home/"retired-index.json";self.assertFalse(missing_index.exists())
+        grants=self.home/"grants.json";grants.write_text(json.dumps({"owners":{k:{"token":v,"domains":["acceptance","forge"]} for k,v in self.tokens.items()}}),encoding="utf-8")
+        watcher=w.HostWatch(source,self.targets,self.cache,15,graph_check=self.proof,
+                            policy_check=lambda target:w.runtime_policy_matches(target,installed_root=target.root))
+        observed=[]
+        @contextmanager
+        def server(registry,*_):
+            observed.append(registry)
+            yield SimpleNamespace(serve_forever=lambda:None)
+        with patch.object(w,"HostWatch",return_value=watcher),patch.object(watcher,"start"),patch.object(watcher,"stop"), patch.object(c,"resolve_rollover_index",return_value=(self.index,self.graph_sha)),patch.object(c,"make_server",side_effect=server):
+            rc=c.main(["serve","--repo",str(self.repo),"--sha",self.sha,"--db",str(self.db),"--index",str(missing_index),
+                       "--grants",str(grants),"--watch-source",str(source),"--watch-targets",str(self.targets),"--watch-cache-home",str(self.cache)])
+        self.assertEqual(rc,0);self.assertEqual(len(observed),1);self.assertEqual(observed[0].sha,self.nextsha)
+        self.assertEqual(w.read_snapshot(observed[0])[0],self.before)
 
     def test_exact_graph_proof_and_new_direct_overlap_fail_closed(self):
         target=self.new;target.watch_graph_sha="a"*64
@@ -249,10 +355,10 @@ class CompatibleWatchTests(unittest.TestCase):
 class PublishedProbeTests(unittest.TestCase):
     def test_exact_remote_response_only_and_no_untrusted_url_rewrite(self):
         origin="https://github.com/xBonkx/CsharpGMC.git";sha="a"*40
-        with patch.object(plan,"git",side_effect=["b"*40,origin,origin]),patch.object(c,"identity"),              patch.object(w.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=(sha+"\trefs/heads/main\n").encode("ascii"))) as run:
+        with patch.dict(os.environ,{"GIT_NO_REPLACE_OBJECTS":"1"}),patch.object(w,"reject_rewrites"),patch.object(plan,"git",side_effect=["b"*40,origin,origin]),patch.object(c,"identity"),              patch.object(w.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=(sha+"\trefs/heads/main\n").encode("ascii"))) as run:
             self.assertEqual(w.published_main(Path(".")),sha)
             self.assertEqual(run.call_args.args[0][-5:],["ls-remote","--exit-code","--refs","origin","refs/heads/main"])
             self.assertEqual(run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"],"0")
-        with patch.object(plan,"git",side_effect=["b"*40,origin,"https://example.invalid/rewrite"]),patch.object(c,"identity"),patch.object(w.subprocess,"run") as run:
+        with patch.dict(os.environ,{"GIT_NO_REPLACE_OBJECTS":"1"}),patch.object(w,"reject_rewrites"),patch.object(plan,"git",side_effect=["b"*40,origin,"https://example.invalid/rewrite"]),patch.object(c,"identity"),patch.object(w.subprocess,"run") as run:
             with self.assertRaisesRegex(plan.Refusal,"WATCH_REMOTE_URL_REWRITE_DENIED"):w.published_main(Path("."))
             run.assert_not_called()

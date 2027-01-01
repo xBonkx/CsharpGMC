@@ -613,12 +613,21 @@ def main(argv=None):
         if args.action=="pair-status" and set(options)-{"--repo","--sha","--db","--index","--grants","--owner"}: p.error("unexpected pair status option")
     if args.action in ("status","check"): args.action="list"
     try:
-        root=identity(args.repo,args.sha)
+        watcher=None; watch_registry=None
         watch_flags=[v.split("=",1)[0] for v in raw if v.startswith("--watch-")]
         refuse_unless(len(watch_flags)==len(set(watch_flags)),"DUPLICATE_WATCH_OPTION")
         watch_requested=bool(watch_flags)
         refuse_unless(not watch_requested or (args.action=="serve" and args.watch_source and args.watch_targets
                       and args.watch_cache_home and 15<=args.watch_seconds<=300),"WATCH_EXPLICIT_HOST_SERVE_ONLY")
+        if watch_requested:
+            refuse_unless(args.db and args.index and args.grants and not (args.cache_home or args.old_sha or args.auth_file or args.ca or args.endpoint),
+                          "WATCH_HOST_ARGUMENTS_REQUIRED")
+            from host_watch import HostWatch, enable_safe_git_environment
+            enable_safe_git_environment()
+            watcher=HostWatch(args.watch_source,args.watch_targets,args.watch_cache_home,args.watch_seconds)
+            watch_registry=watcher.bootstrap(args.repo,args.sha,args.db,args.index,args.grants)
+            root=watch_registry.root
+        else: root=identity(args.repo,args.sha)
         refuse_unless(args.action=="dashboard" or not (args.output or args.once or args.open or args.refresh!=15),"DASHBOARD_OPTIONS_ONLY")
         refuse_unless(args.action in ("pair-code","pair-status") or not (args.owner or args.ttl!=180),"PAIR_CODE_OPTIONS_ONLY")
         refuse_unless(args.action!="pair-status" or (args.owner and args.ttl==180 and not (args.endpoint or args.auth_file or args.ca or args.cert or args.key or args.enrollment_ca or args.old_sha or args.claims_config or args.enroll_dir or args.leaf_sha256 or args.bind!="127.0.0.1" or args.port!=8765)),"PAIR_STATUS_HOST_ARGUMENTS_ONLY")
@@ -649,7 +658,7 @@ def main(argv=None):
             graph_sha=None
             if args.cache_home: args.index,graph_sha=resolve_rollover_index(root,args.sha,args.cache_home)
             index_verify=verified_index_pin if graph_sha is None else lambda r,i,s: verified_index_pin(r,i,s,expected_graph=graph_sha)
-            registry=Claims(root,args.sha,args.db,args.index,grants(file_json(args.grants,root)),index_verify=index_verify)
+            registry=watch_registry if watch_registry is not None else Claims(root,args.sha,args.db,args.index,grants(file_json(args.grants,root)),index_verify=index_verify)
             if args.action=="init":
                 registry.initialize(); result={"status":"INITIALIZED","repoSha":args.sha}
             elif args.action in ("preflight","rollover"):
@@ -667,13 +676,8 @@ def main(argv=None):
                 print(code,flush=True)  # local interactive display only; never redirected logs/API
                 return 0
             else:
-                # Opt-in watcher uses the same durable DB and configured TLS/owner grants.
-                # Restart reconciles exact durable pin rather than replaying a transition.
-                watcher=None
-                if watch_requested:
-                    from host_watch import HostWatch
-                    watcher=HostWatch(args.watch_source,args.watch_targets,args.watch_cache_home,args.watch_seconds)
-                    registry=watcher.recover(registry)
+                # Opt-in watcher was bootstrapped from the durable registry pin
+                # before requiring a potentially retired old checkout/index.
                 # Validate existing registry before accepting any network request.
                 db=registry.connect()
                 try: registry._active(db)
