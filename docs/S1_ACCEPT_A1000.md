@@ -143,10 +143,6 @@ Windows Release общая сборка: ошибка проверки nullable 
 
 Windows-проверка общего пакета A1037–A1041 на изолированной копии базового main `c976e030eeee093d2ee8279ef8a122b17842b725`: Release 0 ошибок / 485 предупреждений (53.06 с), адресный xUnit 124/124 PASS (0 пропусков), WPF `--ks-opening-grid-check` PASS (2601 строка, viewport+4, выбор, cursor, отмена), `--scoped-enter-check totals` PASS (accept/reject/unknown/locked/linked с тестовым writer). Без тестов/документации +118/−48 строк; git diff --check PASS. Живой SQL, два клиента и релиз отдельно, версия не менялась.
 
-<a id="s01-accept-a1042"></a>
-
-- [ ] **№A1042 Единый выбор ячейки и открытие редактора (№11-UI) - CODE READY, live two-client acceptance NOT RUN.** GridEditInteraction оставляет WPF одно нажатие мыши для выделения; повторный single mouse BeginEditCommand не открывает editor. Двойной click и первый символ используют штатный BeginningEdit и сохранение первого символа. Удалены особые маршруты singleClickPrice/supplier и дублирующий Summary guard. CheckBox/ComboBox и interactive child controls не перехвачены.
-
 <a id="s01-accept-a1043"></a>
 
 - [ ] **№A1043 Материалы: один editor guard при хвостовом добавлении (№13/11) - CODE READY, live two-client acceptance NOT RUN.** Три источника opening передают ownerAndEditorIdle; в scoped хвосте HasGridEdit 2→1 на каждый вызов owner. Любая смена owner/editor/visit отменяет прежнюю порцию, раннее редактирование не разрешено, отдельная native publication/readback сохранена.

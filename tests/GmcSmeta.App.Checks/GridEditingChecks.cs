@@ -3,6 +3,8 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.ComponentModel;
 using System.Windows.Controls.Primitives;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -522,6 +524,7 @@ internal static class GridEditingChecks
         GridEditInteraction.Install();
         RunRetargetAfterCommit();
         RunPassiveCellEntry();
+        RunInteractiveChildEntry();
         RunSupplierCompletion();
         RunMaterialUnitPrices();
         RunSummaryKeyboardEditing();
@@ -828,6 +831,158 @@ internal static class GridEditingChecks
                 Require(cells[1].IsEditing, name + ": double click starts editing");
                 grid.CancelEdit(DataGridEditingUnit.Row);
             }
+        }
+        finally { host.Close(); }
+    }
+
+    public sealed class InteractiveEntryRow
+    {
+        public bool Checked { get; set; }
+        public string Choice { get; set; } = "Choice A";
+    }
+
+    private static void RunInteractiveChildEntry()
+    {
+        var row = new InteractiveEntryRow();
+        var choices = new[] { "Choice A", "Choice B" };
+        var grid = new DataGrid { Name = "EstimateGrid", AutoGenerateColumns = false, CanUserAddRows = false,
+            SelectionUnit = DataGridSelectionUnit.Cell, ItemsSource = new[] { row } };
+        var checkColumn = new DataGridCheckBoxColumn { Header = "Native check", Width = 100,
+            Binding = new Binding(nameof(InteractiveEntryRow.Checked)) { Mode = BindingMode.TwoWay } };
+        var choiceColumn = new DataGridComboBoxColumn { Header = "Native choice", Width = 150,
+            ItemsSource = choices, SelectedItemBinding = new Binding(nameof(InteractiveEntryRow.Choice)) { Mode = BindingMode.TwoWay } };
+        var content = new FrameworkElementFactory(typeof(StackPanel));
+        content.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        var buttonTemplate = new FrameworkElementFactory(typeof(Button));
+        buttonTemplate.SetValue(ContentControl.ContentProperty, "Embedded button");
+        content.AppendChild(buttonTemplate);
+        var checkTemplate = new FrameworkElementFactory(typeof(CheckBox));
+        checkTemplate.SetValue(ContentControl.ContentProperty, "Embedded check");
+        content.AppendChild(checkTemplate);
+        var choiceTemplate = new FrameworkElementFactory(typeof(ComboBox));
+        choiceTemplate.SetValue(ItemsControl.ItemsSourceProperty, choices);
+        choiceTemplate.SetValue(Selector.SelectedIndexProperty, 0);
+        content.AppendChild(choiceTemplate);
+        var childColumn = new DataGridTemplateColumn { Header = "Interactive children", Width = 420,
+            CellTemplate = new DataTemplate { VisualTree = content } };
+        grid.Columns.Add(checkColumn); grid.Columns.Add(choiceColumn); grid.Columns.Add(childColumn);
+        int beginnings = 0;
+        grid.BeginningEdit += (_, _) => beginnings++;
+        var host = new Window { Content = grid, Width = 800, Height = 200, ShowInTaskbar = false };
+        host.Show(); host.Activate();
+        try
+        {
+            host.UpdateLayout(); Pump();
+            DataGridCell Cell(DataGridColumn column) => Descendants<DataGridCell>(grid)
+                .Single(c => c.Column == column && ReferenceEquals(c.DataContext, row));
+
+            // The common PreviewCanExecute guard must not veto native choice columns.
+            foreach (var column in new DataGridColumn[] { checkColumn, choiceColumn })
+            {
+                var cell = Cell(column);
+                grid.CurrentCell = new DataGridCellInfo(row, column);
+                Require(cell.Focus() && !cell.IsEditing, "Native choice cell was not ready");
+                var before = beginnings;
+                Require(grid.BeginEdit(MouseClickArgs(1)) && beginnings == before + 1 && cell.IsEditing,
+                    column.Header + ": native single-click edit was intercepted");
+                cell.UpdateLayout(); Pump();
+                Require(column == checkColumn ? Descendants<CheckBox>(cell).Any() : Descendants<ComboBox>(cell).Any(),
+                    column.Header + ": actual native choice editor was not mounted");
+                grid.CancelEdit(DataGridEditingUnit.Cell);
+                grid.CancelEdit(DataGridEditingUnit.Row); Pump();
+                Require(!cell.IsEditing, "Native choice editor did not retire");
+            }
+
+            var target = Cell(childColumn);
+            var button = Descendants<Button>(target).Single();
+            var check = Descendants<CheckBox>(target).Single();
+            var combo = Descendants<ComboBox>(target).Single();
+            var start = beginnings;
+            var source = grid.ItemsSource;
+            int invoked = 0, toggled = 0, selected = 0;
+            button.Click += (_, _) => invoked++;
+            check.Checked += (_, _) => toggled++;
+            combo.SelectionChanged += (_, _) => selected++;
+
+            foreach (var child in new Control[] { button, check, combo })
+            {
+                grid.CurrentCell = new DataGridCellInfo(row, childColumn);
+                Require(child.Focus() && grid.IsKeyboardFocusWithin &&
+                    ReferenceEquals(grid.CurrentCell.Item, row) && grid.CurrentCell.Column == childColumn,
+                    "Actual embedded control must own focus in the current cell");
+                int mouseObserved = 0, textObserved = 0;
+                bool intercepted = false;
+                MouseButtonEventHandler mouseWitness = (_, e) =>
+                {
+                    if (!ReferenceEquals(e.OriginalSource, child)) return;
+                    mouseObserved++;
+                    intercepted |= e.Handled;
+                };
+                TextCompositionEventHandler textWitness = (_, e) =>
+                {
+                    if (!ReferenceEquals(e.OriginalSource, child)) return;
+                    textObserved++;
+                    intercepted |= e.Handled;
+                };
+                grid.AddHandler(Mouse.PreviewMouseDownEvent, mouseWitness, handledEventsToo: true);
+                grid.AddHandler(TextCompositionManager.PreviewTextInputEvent, textWitness, handledEventsToo: true);
+                try
+                {
+                    // Observe the actual tunnel at the parent grid after its class handlers,
+                    // before the child's own handlers. No physical input or direct private call.
+                    child.RaiseEvent(MouseClickArgs(1));
+                    child.RaiseEvent(MouseClickArgs(2));
+                    child.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+                        new TextComposition(InputManager.Current, child, "7"))
+                        { RoutedEvent = TextCompositionManager.PreviewTextInputEvent });
+                    Require(mouseObserved == 2 && textObserved == 1 && !intercepted,
+                        child.GetType().Name + ": parent grid intercepted the interactive child's routed gesture");
+                }
+                finally
+                {
+                    grid.RemoveHandler(Mouse.PreviewMouseDownEvent, mouseWitness);
+                    grid.RemoveHandler(TextCompositionManager.PreviewTextInputEvent, textWitness);
+                }
+                Require(beginnings == start && !target.IsEditing && ReferenceEquals(grid.ItemsSource, source) &&
+                    ReferenceEquals(grid.CurrentCell.Item, row) && grid.CurrentCell.Column == childColumn,
+                    child.GetType().Name + ": child gesture opened or retargeted the parent cell editor");
+            }
+
+            Require(invoked == 0 && toggled == 0 && selected == 0 && check.IsChecked == false &&
+                Equals(combo.SelectedItem, choices[0]), "Preview-only child gestures unexpectedly changed control values");
+            var buttonPeer = UIElementAutomationPeer.CreatePeerForElement(button);
+            var invoke = buttonPeer?.GetPattern(PatternInterface.Invoke) as IInvokeProvider;
+            Require(invoke is not null, "Embedded button has no native invoke provider");
+            invoke!.Invoke(); Pump();
+            Require(invoked == 1, "Embedded button action must fire exactly once");
+            var checkPeer = UIElementAutomationPeer.CreatePeerForElement(check);
+            var toggle = checkPeer?.GetPattern(PatternInterface.Toggle) as IToggleProvider;
+            Require(toggle is not null, "Embedded check has no native toggle provider");
+            toggle!.Toggle(); Pump();
+            Require(check.IsChecked == true && toggled == 1, "Embedded check action must toggle exactly once");
+
+            var comboPeer = UIElementAutomationPeer.CreatePeerForElement(combo);
+            var expand = comboPeer?.GetPattern(PatternInterface.ExpandCollapse) as IExpandCollapseProvider;
+            Require(expand is not null, "Embedded choice has no native expand provider");
+            expand!.Expand(); Pump(); host.UpdateLayout(); Pump();
+            try
+            {
+                Require(combo.IsDropDownOpen, "Embedded choice did not open its native popup");
+                var option = comboPeer!.GetChildren()?.SingleOrDefault(p => p.GetName() == choices[1] &&
+                    p.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider);
+                var select = option?.GetPattern(PatternInterface.SelectionItem) as ISelectionItemProvider;
+                Require(select is not null && !select.IsSelected, "Embedded choice option has no actual selection provider");
+                select!.Select(); Pump();
+                Require(Equals(combo.SelectedItem, choices[1]) && selected == 1, "Embedded choice must select exactly once");
+            }
+            finally
+            {
+                if (combo.IsDropDownOpen) expand.Collapse();
+                Pump();
+            }
+            Require(beginnings == start && !target.IsEditing && !GridEditInteraction.HasPendingEdit(grid),
+                "Interactive child actions must not create a parent edit");
+            Console.WriteLine("PASS A1042 native choice columns and interactive Button/CheckBox/ComboBox routed gestures and actions (no SQL).");
         }
         finally { host.Close(); }
     }

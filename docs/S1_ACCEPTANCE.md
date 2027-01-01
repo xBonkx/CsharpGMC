@@ -357,7 +357,6 @@
 - <a id="s01-accept-a1036"></a>[№A1036 КС-2: независимый Enter и проверка серии количеств/сумм](S1_ACCEPT_A1000.md#s01-accept-a1036)
 - <a id="s01-accept-a1038"></a>[№A1038 Pos-СМР без изменения цены: общий принятый снимок (№17.3)](S1_ACCEPT_A1000.md#s01-accept-a1038)
 - <a id="s01-accept-a1041"></a>[№A1041 Итоги: собственная инверсия процентной СМР (№14)](S1_ACCEPT_A1000.md#s01-accept-a1041)
-- <a id="s01-accept-a1042"></a>[№A1042 Единый выбор ячейки и открытие редактора (№11-UI)](S1_ACCEPT_A1000.md#s01-accept-a1042)
 - <a id="s01-accept-a1043"></a>[№A1043 Материалы: один editor guard при хвостовом добавлении (№13/11)](S1_ACCEPT_A1000.md#s01-accept-a1043)
 - <a id="s01-accept-a1044"></a>[№A1044 КС-2: независимый ПНР после подготовленного quantity-prefix (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1044)
 - <a id="s01-accept-a1047"></a>[№A1047 КП qty A → тёплые Материалы price B до ACK (№11/16)](S1_ACCEPT_A1000.md#s01-accept-a1047)
