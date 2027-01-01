@@ -92,7 +92,13 @@ ROLE_PS=GATE_PS+r"""
     $env:ComSpec=$p.cmd
     if ($p.preflight) {[Console]::WriteLine($p.harmless);exit 0}
     if ([IO.File]::Exists($p.log)) {throw 'log'}
-    $child=@{GMC_INPUT_MANAGED_COST_OPENING_READONLY='1'
+    $profileStream=[IO.File]::Open($p.profile,'Open','Read','Read')
+    try {
+        CheckFile $p.profile $p.profileHash
+        $target=[IO.File]::ReadAllText($p.profile)|ConvertFrom-Json
+    } finally {$profileStream.Dispose()}
+    $child=@{GMC_SMETA_SQL_CONNECTION=$target.ConnectionString
+        GMC_INPUT_MANAGED_COST_OPENING_READONLY='1'
         GMC_INPUT_MANAGED_READONLY_OWNER_MANIFEST=$p.owner
         GMC_INPUT_MANAGED_READONLY_OWNER_SHA256=$p.ownerHash}
     & $p.launcher -Mode '--runtime-input-burst-check' -Log $p.relative -ExecutablePath $p.exe -ChildEnvironment $child -TimeoutSeconds 630 | Out-Null
@@ -284,12 +290,12 @@ def isolated_window(hwnd,expected_pid):
     return name.value
 
 
-def host_start_ticks():
+def host_start_ticks(process):
     k=ctypes.WinDLL("kernel32",use_last_error=True)
-    k.GetCurrentProcess.restype=wintypes.HANDLE
+    machine.need(process.poll() is None,"ROLE_HOST_EXITED")
     k.GetProcessTimes.argtypes=[wintypes.HANDLE]+[ctypes.POINTER(wintypes.FILETIME)]*4
     times=[wintypes.FILETIME() for _ in range(4)]
-    machine.need(k.GetProcessTimes(k.GetCurrentProcess(),*(ctypes.byref(t) for t in times)),"HOST_PID_UNAVAILABLE")
+    machine.need(k.GetProcessTimes(int(process._handle),*(ctypes.byref(t) for t in times)),"HOST_PID_UNAVAILABLE")
     return (times[0].dwHighDateTime<<32)+times[0].dwLowDateTime+504911232000000000
 
 
@@ -401,6 +407,8 @@ class ReviewedBackend:
         params=dict(gate=str(gate),gateHash=hashlib.sha256(machine.record_bytes(record)).hexdigest(),
                     manifest=str(a.manifest),manifestHash=a.manifest_sha,marker=str(self.fixture/rr.ATTEMPT_NAME),
                     attemptHash=record["attemptSha256"],exe=str(exe),exeHash=meta["executableSha256"])
+        params.update(profile=str(Path("C:/ProgramData/GmcSmetaS01Home/runtime-launch.json")),
+                      profileHash=meta["target"]["profileSha256"])
         if script==ROLE_PS:
             machine.need(phase in ("harmless","role") and role in OPENING.roles,"INVALID_ROLE_PHASE")
             spec=machine.role_specs(a)[OPENING.roles.index(role)]
@@ -426,8 +434,7 @@ class ReviewedBackend:
         params.update(phase=phase,repo=str(a.repo),warm=str(rr.LAB.parents[1]/"runtime-setup/Launch-S01ManagedWarm.ps1"),
             warmHash=self.pins.warm_sha,observer=str(rr.LAB/"managed_native_observation.ps1"),
             observerHash=self.pins.observer_sha,runtime=str(self.fixture/"managed-runtime.json"),
-            runtimeHash=self.pins.runtime_sha,profile="C:/ProgramData/GmcSmetaS01Home/runtime-launch.json",
-            profileHash=target["profileSha256"],deployment=target["deployment"],epoch=target["epoch"],
+            runtimeHash=self.pins.runtime_sha,deployment=target["deployment"],epoch=target["epoch"],
             journal=b["journalCount"],ct=b["ctVersion"],prefix=b["priorJournalPrefixSha256"],
             output=str(self.fixture/f"native-{phase}.json"))
         if phase in ("mounted","observed"):
@@ -445,6 +452,7 @@ class ReviewedBackend:
                 "role":role,"repoSha":self.a.repo_sha,"manifestSha256":self.a.manifest_sha,
                 "attemptSha256":attempt_sha}
         if self.policy==OPENING:
+            record["repoSha"]=machine.managed_metadata(self.a)["toolingSha"]
             argv=self._managed_argv(script,gate,record)
         else:
             argv=[str(self.shell),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
@@ -562,6 +570,8 @@ class ReviewedBackend:
                     "DatabaseGuid":a.identity[0],"DeploymentId":a.identity[1],"Epoch":a.identity[2],
                     "PreflightSha256":a.preflight_sha,"Roles":list(self.policy.roles),"Case":a.case,
                     "RoleTargets":self.policy.targets()}
+        if self.policy==OPENING:
+            projection["RepoSha"]=meta["toolingSha"]
         machine.write_new(self._projection(),projection)
         self.marker_sha=marker_sha
         return {"recipePinSha256":pin,"wrapperSha256":a.exact_wrapper_sha,"attemptSha256":marker_sha}
@@ -770,7 +780,8 @@ class ReviewedBackend:
             machine.need(name==self.desktops.setdefault(spec.role,name),"WPF_DESKTOP_CHANGED")
 
     def _publish(self,handles,phase):
-        lease=self._snapshot()
+        self._snapshot()
+        lease=self.lease_pin
         machine.need(rr.digest(self.fixture/rr.ATTEMPT_NAME,65536)==self.marker_sha,"ATTEMPT_SHA_CHANGED")
         for h in handles:
             self._verify_process(h)
@@ -784,10 +795,11 @@ class ReviewedBackend:
             if phase=="admit":
                 machine.need(now<self.expires[role],"READY_EXPIRED")
                 token=rr.lab._json_evidence(gate)["gateToken"]
+                host=self._owned(h)[1].process
                 fields=dict(status="ADMITTED",readySha256=self.hashes[role,"ready"],manifestSha256=self.a.manifest_sha,
                     attemptSha256=self.marker_sha,gateSha256=self.gate_hashes[role],
                     gateTokenSha256=hashlib.sha256(token.encode("ascii")).hexdigest(),
-                    hostPid=os.getpid(),hostStartUtcTicks=host_start_ticks(),leaseProofSha256=lease,
+                    hostPid=host.pid,hostStartUtcTicks=host_start_ticks(host),leaseProofSha256=lease,
                     nativeBeforeSha256=self.native_hashes["checkpoint"])
             elif phase=="observe":
                 fields=dict(status="OBSERVE",mountedSha256=self.hashes[role,"mounted"],
