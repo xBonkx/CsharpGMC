@@ -24,6 +24,16 @@ Check (-not (Test-ManagedEndpoint '(localdb)\GmcSqlConcur_test' 'WIN-PJILKU9M5U1
 $profileJson=([ordered]@{ConnectionString='SYNTHETIC NEVER CONNECT';Deployment=('d'*32);Epoch=('e'*32);ContractVersion=1}|ConvertTo-Json -Compress)
 $profile=Read-ManagedProfile (Parse-TestJson $profileJson)
 Check ($profile.Deployment -ceq ('d'*32) -and $profile.Epoch -ceq ('e'*32) -and $profile.ContractVersion -eq 1) 'exact stock v1 profile parsed'
+# Actual legacy Home profile shape: historical WindowsIdentity is metadata only.
+$legacyJson=([ordered]@{WindowsIdentity='OLD-PC\HistoricalAccount';Deployment=('d'*32);Epoch=('e'*32)
+    ConnectionString='SYNTHETIC NEVER CONNECT'}|ConvertTo-Json -Compress)
+$legacy=Read-ManagedProfile (Parse-TestJson $legacyJson)
+Check ($legacy.ContractVersion -eq 1 -and $legacy.Deployment -ceq $profile.Deployment -and
+    $legacy.Epoch -ceq $profile.Epoch -and $legacy.ConnectionString -ceq $profile.ConnectionString -and
+    -not $legacy.PSObject.Properties['WindowsIdentity']) 'legacy historical identity not authority'
+MustHold {Read-ManagedProfile (Parse-TestJson ($legacyJson.Replace('"WindowsIdentity":"OLD-PC\\HistoricalAccount"','"WindowsIdentity":1')))} 'legacy identity must be string'
+MustHold {Read-ManagedProfile (Parse-TestJson ($legacyJson.Replace('"WindowsIdentity":"OLD-PC\\HistoricalAccount"','"WindowsIdentity":""')))} 'empty legacy identity refused'
+MustHold {Read-ManagedProfile (Parse-TestJson ($legacyJson.Replace('"WindowsIdentity":"OLD-PC\\HistoricalAccount"','"WindowsIdentity":"A","WindowsIdentity":"B"')))} 'duplicate legacy identity refused'
 MustHold {Read-ManagedProfile (Parse-TestJson ($profileJson.Replace('"ContractVersion":1','"ContractVersion":2')))} 'unreviewed runtime v2 refused'
 MustHold {Read-ManagedProfile (Parse-TestJson ($profileJson.Replace('"ContractVersion":1','"ContractVersion":1,"ContractVersion":1')))} 'duplicate JSON property refused'
 MustHold {Read-ManagedProfile (Parse-TestJson ($profileJson.Replace('"ContractVersion":1','"ContractVersion":1,"Unknown":1')))} 'unknown JSON property refused'
@@ -65,6 +75,24 @@ MustHold {Read-TestManifest} 'moving branch instead of exact SHA refused'
 $payload.RepoSha=('a'*40);$payload.ProfileSha256='C'
 MustHold {Read-TestManifest} 'unbound profile refused'
 $payload.ProfileSha256=('C'*64)
+# Runtime path decisions must use the exact approved closure and actual Windows RID.
+$assetRoot='C:\synthetic\release'
+$paths=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach($rel in @('runtimes/win/lib/net9.0/Microsoft.Data.SqlClient.dll','runtimes/win-x64/native/Microsoft.Data.SqlClient.SNI.dll',
+    'runtimes/win-x86/native/Microsoft.Data.SqlClient.SNI.dll','runtimes/unix/lib/net9.0/Microsoft.Data.SqlClient.dll',
+    'Microsoft.Data.SqlClient.dll','GmcSmeta.Core.dll')) {$paths.Add($rel,('A'*64))}
+$assetManifest=[pscustomobject]@{Files=$paths}
+$winClient=Join-Path $assetRoot 'runtimes/win/lib/net9.0/Microsoft.Data.SqlClient.dll'
+$coreAsset=Join-Path $assetRoot 'GmcSmeta.Core.dll'
+$winSni=Join-Path $assetRoot 'runtimes/win-x64/native/Microsoft.Data.SqlClient.SNI.dll'
+Assert-ManagedDriverAssets $assetRoot $assetManifest $winClient $coreAsset $winSni 'X64'
+Check $true 'exact Windows implementation and x64 native SNI in pinned closure'
+MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest (Join-Path $assetRoot 'Microsoft.Data.SqlClient.dll') $coreAsset $winSni 'X64'} 'generic SqlClient facade refused'
+MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest (Join-Path $assetRoot 'runtimes/unix/lib/net9.0/Microsoft.Data.SqlClient.dll') $coreAsset $winSni 'X64'} 'Unix provider refused on Windows'
+MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest $winClient $coreAsset (Join-Path $assetRoot 'runtimes/win-x86/native/Microsoft.Data.SqlClient.SNI.dll') 'X64'} 'wrong RID SNI refused'
+MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest 'C:\foreign\Microsoft.Data.SqlClient.dll' $coreAsset $winSni 'X64'} 'provider outside full artifact closure refused'
+$paths.Remove('runtimes/win-x64/native/Microsoft.Data.SqlClient.SNI.dll')|Out-Null
+MustHold {Assert-ManagedDriverAssets $assetRoot $assetManifest $winClient $coreAsset $winSni 'X64'} 'unpinned native asset refused'
 $proof=[pscustomobject]@{ServerExact=$true;CatalogExact=$true;DatabaseId=193;DatabaseGuid=$script:ManagedDatabaseGuid
     DeploymentExact=$true;EpochExact=$true;ContractVersionExact=$true;GuardExact=$true;ServerSessionVisibility=$true
     Journal=293;CT=293;TrackingBegin=0;JournalObject=123;MissingPermissions=0;OwnSessions=0;PeerSessions=0;OtherSessions=0;RepairPathAvailable=$false}
