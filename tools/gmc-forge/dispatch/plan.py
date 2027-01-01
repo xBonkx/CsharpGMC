@@ -348,6 +348,35 @@ def direct_impact(store,sid):
     return sorted(seen.values(),key=str.casefold)
 
 
+def forge_git_paths(store,candidate):
+    """Prove bounded, existing Forge files against the same verified commit."""
+    writes=candidate.get("writePaths",[])
+    files=writes+candidate.get("readPaths",[])
+    if (candidate.get("domain")!="forge" or not 0<len(writes)<=MAX_WRITE_PATHS
+            or len(files)>MAX_WRITE_PATHS+MAX_READ_PATHS):
+        return None
+    def tooling(path):
+        return path.startswith("tools/gmc-forge/") and path.endswith((".py",".md"))
+    if not any(tooling(p) and p.endswith(".py") for p in writes) or not all(
+            tooling(p) or p in ("CURRENT_TASK.md","docs/DEVTOOLS_TODO.md") for p in files):
+        return None
+    sha=store.provenance_result().get("verifiedRepoSha")
+    root=store.repo
+    if not SHA.fullmatch(str(sha)) or git(root,"rev-parse","HEAD").strip()!=sha:
+        return None
+    rows=git(root,"--no-replace-objects","--literal-pathspecs","ls-tree","-z",sha,"--",*files)
+    blobs={}
+    for entry in rows.rstrip("\0").split("\0"):
+        meta,_,path=entry.partition("\t")
+        if not re.fullmatch(r"100(?:644|755) blob [0-9a-f]{40}",meta): return None
+        blobs[path]=meta.split()[-1]
+    if set(blobs)!=set(files) or any(not (root/p).is_file() for p in files): return None
+    if git(root,"--literal-pathspecs","diff","--no-ext-diff","--no-textconv","--name-only",sha,"--",*files):
+        return None
+    return {"ok":True,"basis":"forge_git_paths","repoSha":sha,"blobs":blobs,
+            "exactSymbols":0,"knownDirectConsumerFiles":0}
+
+
 def semantic_scope(store,candidate):
     """Positive definition evidence + declared read coverage for known direct incoming writes."""
     paths={p.casefold() for p in candidate["writePaths"]+candidate["readPaths"]}
@@ -356,7 +385,7 @@ def semantic_scope(store,candidate):
     rs=set(candidate["readSymbols"])
     symbols=sorted(ws|rs)
     if not symbols:
-        return {"ok":False,"reason":"NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE"}
+        return forge_git_paths(store,candidate) or {"ok":False,"reason":"NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE"}
     direct=set()
     write_declarations=set()
     for sid in symbols:

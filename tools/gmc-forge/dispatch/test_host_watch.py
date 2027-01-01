@@ -357,6 +357,106 @@ class CompatibleWatchTests(unittest.TestCase):
         self.assert_old()
 
 
+class PreparationTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name).resolve()
+        env=patch.dict(os.environ,{"GIT_NO_REPLACE_OBJECTS":"1"})
+        env.start(); self.addCleanup(env.stop)
+        self.git("init","-b","main")
+        self.git("remote","add","origin","https://github.com/xBonkx/CsharpGMC.git")
+        self.path="tools/gmc-forge/dispatch/plan.py"
+        file=self.root/self.path
+        file.parent.mkdir(parents=True)
+        file.write_text("# fixture")
+        self.old=self.commit()
+        (self.root/"note").write_text("update")
+        self.new=self.commit()
+        self.git("switch","-c","saved")
+        self.git("branch","-f","main",self.old)
+        self.git("switch","main")
+
+    def git(self,*args):
+        return subprocess.check_output(["git","-C",str(self.root),"-c","user.name=Test",
+            "-c","user.email=test@example.invalid","-c","core.hooksPath="+os.devnull,*args],
+            stderr=subprocess.PIPE,text=True).strip()
+
+    def commit(self):
+        self.git("add","."); self.git("commit","-m","fixture")
+        return self.git("rev-parse","HEAD")
+
+    def test_git_paths(self):
+        store=SimpleNamespace(repo=self.root,provenance_result=lambda:{"verifiedRepoSha":self.old})
+        row=dict(domain="forge",writePaths=[self.path],readPaths=[],writeSymbols=[],readSymbols=[])
+        self.assertEqual(plan.semantic_scope(store,row)["basis"],"forge_git_paths")
+        for bad in (dict(domain="functional"),dict(readPaths=["src/Anything.cs"]),dict(writePaths=[self.path+"x.py"])):
+            self.assertFalse(plan.semantic_scope(store,dict(row,**bad))["ok"])
+        (self.root/self.path).write_text("dirty")
+        self.assertFalse(plan.semantic_scope(store,row)["ok"])
+
+    def follow(self,*,missing=False,server=True):
+        def request(action,sha,pin):
+            if action=="dashboard": return "dashboard"
+            return dict(status="CLAIMS_COMPLETE",repoSha=sha,claimsComplete=server,repository=c.REPO_ID)
+        with patch("claims_client.verify_private",return_value=({"repoSha":self.old},None,None)), \
+             patch("claims_client.rebind",return_value={"status":"REBOUND"}) as bind, \
+             patch.object(w,"published_main",return_value=self.new),patch.object(w,"fetch_main"), \
+             patch.object(w,"ensure_exact",side_effect=plan.Refusal("INDEX_MISSING") if missing else None):
+            try: return w.follow_client(self.root,"config","cache",request)
+            finally: self.bound=bind.called
+
+    def test_client_fast_forward(self):
+        self.assertEqual(self.follow(),"dashboard")
+        self.assertTrue(self.bound)
+        self.assertEqual(self.git("rev-parse","HEAD"),self.new)
+
+    def test_dirty_and_server_hold(self):
+        with self.assertRaisesRegex(plan.Refusal,"WAITING_FOR_SERVER"): self.follow(server=False)
+        (self.root/"local").write_text("mine")
+        with self.assertRaisesRegex(plan.Refusal,"DIRTY"): self.follow()
+        self.assertFalse(self.bound)
+        self.assertEqual(self.git("rev-parse","HEAD"),self.old)
+
+    def test_missing_index_then_retry(self):
+        with self.assertRaisesRegex(plan.Refusal,"INDEX_MISSING"): self.follow(missing=True)
+        self.assertFalse(self.bound)
+        self.assertEqual(self.follow(),"dashboard")
+
+    def test_rollover_preserves_claims_and_rolls_back_on_race(self):
+        from unittest.mock import MagicMock
+        old=SimpleNamespace(root=self.root,sha=self.old,db="registry",authorized={},connect=MagicMock())
+        new=SimpleNamespace(root=self.root,sha=self.new,db=old.db,authorized={})
+        db=old.connect.return_value
+        rows=[("974","unchanged"),("980","unchanged")]
+        db.execute.return_value.rowcount=1
+        db.execute.return_value.fetchall.side_effect=[[(1,c.REPO_ID,x,1)] for x in (self.old,self.new,self.old)]
+        with patch.object(w,"clean"),patch.object(w,"fast_forward"),patch.object(w,"final_clean"), \
+             patch.object(w,"read_snapshot",return_value=(rows,[])),patch.object(w,"proof_stamps",return_value=1), \
+             patch.object(w,"prove_compatibility",return_value=(1,("a","b"),time.monotonic())), \
+             patch.object(w,"raw_rows",side_effect=[rows,rows,rows[:1]]):
+            result=w.compatible_rollover(old,new,lambda:self.new)
+            self.assertTrue(result["claimRowsPreserved"])
+            self.assertEqual(result["claimCount"],2)
+            with self.assertRaisesRegex(plan.Refusal,"CLAIMS_CHANGED"):
+                w.compatible_rollover(old,new,lambda:self.new)
+            db.commit.assert_called_once()
+            db.rollback.assert_called_once()
+
+    def test_prepare_and_policy_conflict(self):
+        watch=SimpleNamespace(source=self.root,targets=self.root/"targets",policy_check=lambda _:True,
+                              cache_home=self.root)
+        watch.targets.mkdir()
+        with patch.object(w,"fetch_main"),patch.object(w,"ensure_exact") as ensure:
+            current=SimpleNamespace(sha=self.old)
+            w.prepare_host(watch,current,self.new)
+            ensure.assert_called_once()
+            watch.policy_check=lambda _:False
+            with self.assertRaisesRegex(plan.Refusal,"POLICY"): w.prepare_host(watch,current,self.new)
+            ensure.assert_called_once()
+            self.assertEqual(current.sha,self.old)
+
+
 class PublishedProbeTests(unittest.TestCase):
     def test_exact_remote_response_only_and_no_untrusted_url_rewrite(self):
         origin="https://github.com/xBonkx/CsharpGMC.git";sha="a"*40

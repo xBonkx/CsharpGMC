@@ -247,7 +247,8 @@ def resolve_rollover_index(root,sha,cache_home,*,manage=None):
     # Use the same deterministic verified cache as `gmc index status`; never
     # build or scan for an alternative graph during a server transition.
     if manage is None:
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"index_manager"))
+        directory=str(Path(__file__).resolve().parents[1]/"index_manager")
+        if directory not in sys.path: sys.path.insert(0,directory)
         from manager import manage
     result=manage(root,cache_home,ensure=False)
     refuse_unless(result.get("status")=="READY" and result.get("currentHead")==sha and
@@ -683,15 +684,16 @@ def main(argv=None):
     p.add_argument("--db"); p.add_argument("--index"); p.add_argument("--grants"); p.add_argument("--old-sha")
     p.add_argument("--approval-file",help="private host-local exact owner-approved invalidation record; host-release-approved only")
     p.add_argument("--cache-home",help="existing deterministic Forge cache, preflight or rollover only")
+    p.add_argument("--auto-update",action="store_true",help="prepare host targets or follow main on enrolled dashboard")
     p.add_argument("--watch-source",help="opt-in host-only trusted checkout for published main polling")
     p.add_argument("--watch-targets",help="existing physical directory of detached exact-sha prepared host checkouts")
-    p.add_argument("--watch-cache-home",help="existing deterministic verified cache; watch never builds an index")
+    p.add_argument("--watch-cache-home",help="existing deterministic verified cache; --auto-update enables preparation")
     p.add_argument("--watch-seconds",type=int,default=60)
     p.add_argument("--bind",default="127.0.0.1"); p.add_argument("--port",type=int,default=8765)
     p.add_argument("--cert"); p.add_argument("--key"); p.add_argument("--enrollment-ca",help="explicit public CA enables TLS one-time enrollment on host")
     p.add_argument("--owner"); p.add_argument("--ttl",type=int,default=180); p.add_argument("--enroll-dir")
     p.add_argument("--endpoint"); p.add_argument("--auth-file"); p.add_argument("--ca")
-    p.add_argument("--claims-config",help="existing ACL-private client-pin.json, only for explicit rebind")
+    p.add_argument("--claims-config",help="existing ACL-private client-pin.json, for rebind or automatic dashboard")
     p.add_argument("--leaf-sha256",help="optional public exact TLS certificate SHA-256 pin; requires explicit CA")
     p.add_argument("--output",help="dashboard HTML in private auth-file directory"); p.add_argument("--refresh",type=int,default=15); p.add_argument("--once",action="store_true"); p.add_argument("--open",action="store_true")
     raw=list(sys.argv[1:] if argv is None else argv)
@@ -709,12 +711,15 @@ def main(argv=None):
         watch_requested=bool(watch_flags)
         refuse_unless(not watch_requested or (args.action=="serve" and args.watch_source and args.watch_targets
                       and args.watch_cache_home and 15<=args.watch_seconds<=300),"WATCH_EXPLICIT_HOST_SERVE_ONLY")
+        auto_client=args.auto_update and args.action=="dashboard"
+        refuse_unless(not args.auto_update or watch_requested or (auto_client and args.claims_config and args.cache_home),
+                       "AUTO_UPDATE_REQUIRES_WATCH_OR_ENROLLED_DASHBOARD")
         if watch_requested:
             refuse_unless(args.db and args.index and args.grants and not (args.cache_home or args.old_sha or args.auth_file or args.ca or args.endpoint),
                           "WATCH_HOST_ARGUMENTS_REQUIRED")
             from host_watch import HostWatch, enable_safe_git_environment
             enable_safe_git_environment()
-            watcher=HostWatch(args.watch_source,args.watch_targets,args.watch_cache_home,args.watch_seconds)
+            watcher=HostWatch(args.watch_source,args.watch_targets,args.watch_cache_home,args.watch_seconds,prepare=args.auto_update)
             watch_registry=watcher.bootstrap(args.repo,args.sha,args.db,args.index,args.grants)
             root=watch_registry.root
         else: root=identity(args.repo,args.sha)
@@ -724,9 +729,9 @@ def main(argv=None):
         refuse_unless(args.action in ("pair-code","serve") or not args.enrollment_ca,"ENROLLMENT_CA_ONLY_FOR_HOST")
         refuse_unless(args.action=="enroll" or not args.enroll_dir,"ENROLL_DIRECTORY_ONLY_FOR_CLIENT")
         refuse_unless(not args.leaf_sha256 or (args.action in ("list","acquire","release","dashboard") and args.ca),"CLAIMS_TLS_PIN_CLIENT_CA_REQUIRED")
-        refuse_unless(args.action=="rebind" or not args.claims_config,"CLAIMS_CONFIG_ONLY_FOR_REBIND")
+        refuse_unless(auto_client or args.action=="rebind" or not args.claims_config,"CLAIMS_CONFIG_ONLY_FOR_REBIND")
         refuse_unless(bool(args.approval_file)==(args.action=="host-release-approved"),"HOST_RELEASE_APPROVAL_FILE_ONLY")
-        refuse_unless(args.cache_home is None or (bool(args.cache_home) and args.action in ("preflight","rollover") and args.index is None),"CACHE_HOME_ONLY_FOR_ROLLOVER_WITHOUT_INDEX")
+        refuse_unless(auto_client or args.cache_home is None or (bool(args.cache_home) and args.action in ("preflight","rollover") and args.index is None),"CACHE_HOME_ONLY_FOR_ROLLOVER_WITHOUT_INDEX")
         if args.action=="rebind":
             refuse_unless(args.claims_config and args.old_sha and not (args.endpoint or args.auth_file or args.ca or args.db or args.index or args.grants or args.cert or args.key or args.bind!="127.0.0.1" or args.port!=8765),"REBIND_CONFIG_AND_EXACT_SHAS_ONLY")
             from claims_client import rebind
@@ -790,6 +795,13 @@ def main(argv=None):
                         if watcher is not None: watcher.stop()
                 return 0
         else:
+            if auto_client:
+                from claims_client import verify_private
+                import pairing
+                pin,auth_file,ca_file=verify_private(args.claims_config,root,sys.modules[__name__],pairing)
+                args.endpoint=args.endpoint or pin["endpoint"]
+                args.auth_file=args.auth_file or str(auth_file)
+                args.ca=args.ca or str(ca_file)
             refuse_unless(args.endpoint and args.auth_file and not (args.db or args.index or args.grants or args.cert or args.key or args.old_sha),"CLIENT_ARGUMENTS_REQUIRED")
             auth=file_json(args.auth_file,root); refuse_unless(set(auth)=={"owner","token"},"INVALID_CLIENT_AUTH_FILE")
             request={"schemaVersion":1,"repository":REPO_ID,"repoSha":args.sha,"action":args.action}
@@ -804,7 +816,24 @@ def main(argv=None):
                 auth_path=outside_repo(args.auth_file,root,secret=True)
                 output=outside_repo(args.output or str(auth_path.parent/"forge-dashboard.html"),root)
                 refuse_unless(output.parent==auth_path.parent,"DASHBOARD_OUTPUT_REQUIRES_PRIVATE_AUTH_DIRECTORY")
-                result=dashboard.view_loop(lambda:remote(args.endpoint,owner,secret,request,ca,leaf_sha256=args.leaf_sha256),output,refresh=args.refresh,once=args.once,open_browser=args.open)
+                def fetch():
+                    return remote(args.endpoint,owner,secret,request,ca,leaf_sha256=args.leaf_sha256)
+                if auto_client:
+                    from host_watch import enable_safe_git_environment,follow_client
+                    enable_safe_git_environment()
+                    def enrolled(action,sha,pin):
+                        refuse_unless(pin["owner"]==owner and pin["endpoint"].rstrip("/")==args.endpoint.rstrip("/")
+                                      and ca==Path(args.claims_config).parent/"ca.pem"
+                                      and auth_path==Path(args.claims_config).parent/pin["authFile"]
+                                      and (not args.leaf_sha256 or args.leaf_sha256==pin["leafSha256"]),
+                                      "CLIENT_ENROLLMENT_MISMATCH")
+                        return remote(args.endpoint,owner,secret,dict(request,action=action,repoSha=sha),ca,
+                                      leaf_sha256=pin["leafSha256"])
+                    def fetch():
+                        try: return follow_client(root,args.claims_config,args.cache_home,enrolled)
+                        except plan.Refusal as exc: return hold(str(exc))
+                        except (ValueError,OSError,subprocess.SubprocessError): return hold("CLIENT_UPDATE_UNVERIFIED")
+                result=dashboard.view_loop(fetch,output,refresh=args.refresh,once=args.once,open_browser=args.open)
             else: result=remote(args.endpoint,owner,secret,request,ca,leaf_sha256=args.leaf_sha256)
     except plan.Refusal as exc:
         result=hold(str(exc))

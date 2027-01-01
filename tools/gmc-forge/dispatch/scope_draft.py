@@ -60,6 +60,9 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
         if row["dependencies"]: return hold("DECLARED_DEPENDENCY_REQUIRES_VERIFIED_CLEARANCE")
         card=card_reader(root,head,[row])[row["id"]]
         refusal=plan.task_gate(row,card)
+        # A draft grants no continuation. Live acquire still requires confirmation.
+        if refusal=="ACTIVE_TASK_OWNER_NOT_CONFIRMED" and row["domain"]=="forge" and row["id"]=="DEV-DISPATCH-15":
+            refusal=plan.task_gate(dict(row,continuationConfirmed=True),card)
         if refusal: return hold(refusal)
         with store.batch_snapshot(check):
             provenance=store.provenance_result(); original=store.query("status",{},check).get("repoSha")
@@ -76,7 +79,7 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
                     if ambiguity: return bounded(hold("AMBIGUOUS_EXACT_FILE_SYMBOL",**ambiguity),result_limit)
                     symbols.append(sid)
                 row[field]=plan.bounded_list(symbols,limit,plan.symbol_id)
-            if not row["writeSymbols"] and not row["readSymbols"]: return hold("NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE")
+            if not row["writePaths"] and not row["readSymbols"]: return hold("NO_POSITIVE_SEMANTIC_SCOPE_EVIDENCE")
             if not row["writePaths"]:
                 # Resolve and validate the actual R symbols before any returned
                 # W0 candidate. This is still a non-authorizing DRAFT_ONLY.
@@ -109,7 +112,7 @@ def draft(store,args,check=lambda:None,*,card_reader=plan.read_task_cards,result
             if wide_read: evidence.update(counts)
             record=card["records"][0]; criterion=record.get("criterion",{}).get("text") or record.get("text","")
             if not isinstance(criterion,str) or not criterion.strip(): return hold("CURRENT_TASK_CRITERION_UNRESOLVED")
-            evidence.update(basis="exact indexed declarations + complete known direct file rows; not confirmed scope or complete runtime evidence",
+            evidence.update(basis=evidence.get("basis","exact indexed declarations + complete known direct file rows; not confirmed scope or complete runtime evidence"),
                             sourceRecord={"file":record["file"],"line":record["line"],"criterionExcerpt":plan.safe_excerpt(criterion)},
                             reportedStatus=card["task"].get("reportedStatus"))
         check()

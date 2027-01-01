@@ -1,8 +1,7 @@
 """Opt-in host-only compatible pin advance; no claim revocation or task execution.
 
-Only published, already prepared exact checkouts and deterministic existing
-verified indexes are eligible. No checkout, fetch, index build or remote
-mutation is performed here. The durable registry pin is the restart authority.
+Automatic preparation is explicit. Only the installed engine may run.
+The durable registry pin is the restart authority.
 """
 from __future__ import annotations
 
@@ -472,9 +471,91 @@ def published_main(source):
     return parts[0]
 
 
+def update_git(root,*args):
+    env=dict(os.environ,GIT_TERMINAL_PROMPT="0",GCM_INTERACTIVE="Never",GIT_NO_LAZY_FETCH="1")
+    try:
+        result=subprocess.run(["git","--no-replace-objects","-C",str(root),"-c","core.hooksPath="+os.devnull,
+                               "-c","submodule.recurse=false",*args],env=env,stdin=subprocess.DEVNULL,
+                              capture_output=True,timeout=180)
+    except (OSError,subprocess.TimeoutExpired):
+        plan.fail("WATCH_GIT_OPERATION_INTERRUPTED")
+    need(result.returncode==0,"WATCH_GIT_"+args[0].upper()+"_FAILED")
+
+
+def fetch_main(source,old,sha):
+    need(plan.SHA.fullmatch(sha),"WATCH_EXACT_PUBLISHED_PIN_REQUIRED")
+    update_git(source,"fetch","--no-tags","--no-recurse-submodules","origin","refs/heads/main")
+    need(git_read(source,"rev-parse","FETCH_HEAD").strip()==sha,"WATCH_MAIN_MOVED")
+    need(git_read(source,"merge-base",old,sha).strip()==old,"WATCH_NOT_FAST_FORWARD")
+
+
+def ensure_exact(root,sha,cache):
+    # Manager uses its installed trusted engine. Reread the deterministic proof
+    # after ensure, including on a cache hit.
+    import sys
+    directory=str(Path(__file__).resolve().parents[1]/"index_manager")
+    if directory not in sys.path: sys.path.insert(0,directory)
+    from manager import manage
+    result=manage(root,cache,ensure=True)
+    need(result.get("status")=="READY","WATCH_INDEX_"+str(result.get("reason") or result.get("status")))
+    return protocol.resolve_rollover_index(root,sha,cache)
+
+
+def prepare_host(watch,current,sha):
+    from types import SimpleNamespace
+    target=watch.targets/("GMCForgeClaimsHost-"+sha)
+    if not os.path.lexists(target):
+        fetch_main(watch.source,current.sha,sha)
+        update_git(watch.source,"worktree","add","--detach",str(target),sha)
+    target=physical_directory(target)
+    need(target.parent==watch.targets and target!=watch.source,"WATCH_EXACT_STAGED_CHECKOUT_REQUIRED")
+    clean(target,sha)
+    need(git_read(target,"rev-parse","--abbrev-ref","HEAD").strip()=="HEAD",
+         "WATCH_STAGED_CHECKOUT_MUST_BE_DETACHED")
+    need(watch.policy_check(SimpleNamespace(root=target,sha=sha)) is True,"WATCH_RUNTIME_POLICY_UNVERIFIED")
+    ensure_exact(target,sha,watch.cache_home)
+
+
+def follow_client(root,config,cache,request):
+    """Retry a pending rebind after interruption without resetting any files."""
+    from claims_client import rebind,verify_private
+    import pairing
+    head=git_read(root,"rev-parse","HEAD").strip()
+    clean(root,head)
+    need(git_read(root,"rev-parse","--abbrev-ref","HEAD").strip()=="main","CLIENT_MAIN_REQUIRED")
+    pin,_,_=verify_private(config,root,protocol,pairing)
+    old=pin["repoSha"]
+    need(plan.SHA.fullmatch(old) and git_read(root,"merge-base",old,head).strip()==old,
+         "CLIENT_PIN_NOT_ANCESTOR")
+    sha=published_main(root)
+    def complete():
+        data=request("list",sha,pin)
+        need(data.get("status")=="CLAIMS_COMPLETE" and data.get("repoSha")==sha
+             and data.get("claimsComplete") is True and data.get("repository")==protocol.REPO_ID,
+             "CLIENT_WAITING_FOR_SERVER_PIN")
+    complete()
+    if sha!=head:
+        fetch_main(root,head,sha)
+        # No lazy imports from changed tooling after updating the working tree.
+        need(not git_read(root,"diff","--name-only",head,sha,"--","tools"),
+             "CLIENT_TOOLING_CHANGED_REVIEW_REQUIRED")
+        clean(root,head)
+        need(git_read(root,"rev-parse","--abbrev-ref","HEAD").strip()=="main","CLIENT_MAIN_REQUIRED")
+        update_git(root,"merge","--ff-only","--no-edit",sha)
+    clean(root,sha)
+    ensure_exact(root,sha,cache)
+    clean(root,sha)
+    if old!=sha:
+        result=rebind(root,old,sha,config)
+        need(result.get("status")=="REBOUND",result.get("reason","CLIENT_REBIND_FAILED"))
+    complete()
+    return request("dashboard",sha,pin)
+
+
 class HostWatch:
-    def __init__(self,source,targets,cache_home,seconds=60,*,probe=published_main,
+    def __init__(self,source,targets,cache_home,seconds=60,*,prepare=False,probe=published_main,
                  read_cards=plan.read_task_cards,graph_check=verify_graph,policy_check=runtime_policy_matches):
+        self.prepare=prepare
         self.source=physical_directory(source); self.targets=physical_directory(targets)
         self.cache_home=physical_directory(cache_home)
         need(type(seconds) is int and 15<=seconds<=300,"WATCH_INTERVAL_BOUND")
@@ -549,6 +630,7 @@ class HostWatch:
         published=lambda:self.probe(self.source)
         sha=published()
         if sha==current.sha: return {"status":"WATCH_CURRENT","repoSha":sha}
+        if self.prepare: prepare_host(self,current,sha)
         new=self.target(current,sha)
         result=compatible_rollover(current,new,published,read_cards=self.read_cards,graph_check=self.graph_check,
                                    policy_check=self.policy_check)

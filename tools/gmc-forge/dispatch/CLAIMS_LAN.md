@@ -133,7 +133,31 @@ push и prompt). Локальные неподтверждённые или не
 python -B $forge claims serve --repo $repo --sha $sha --db $db --index $index --grants $grants --bind $bind --port $port --cert $cert --key $key --enrollment-ca $ca --watch-source $publishedRepo --watch-targets $stagingHome --watch-cache-home $cacheHome --watch-seconds 60
 ```
 
-Интервал 15–300 с. Watcher **не строит индекс, не скачивает и не создаёт checkout,
+### DEV-DISPATCH-15 · Автоматическое обновление
+
+На PC1 добавьте `--auto-update` к команде serve выше. Проверенный установленный
+Forge получает опубликованный main, создаёт отдельный detached worktree,
+проверяет код координации и готовит точный индекс установленным движком.
+Смена pin проходит через compatible_rollover. Изменение кода координации
+требует проверки и перезапуска из проверенной версии. Брони не сбрасываются.
+
+На PC2 из чистого main с проверенной версией Forge, установленным Release
+движком индекса и действующим подключением запустите панель один раз
+(укажите свой каталог подключения и существующий каталог кэша).
+
+```powershell
+$homeForge = Join-Path $env:LOCALAPPDATA 'GMCForgeClaims'
+python -B tools/gmc-forge/gmc.py claims dashboard --repo (git rev-parse --show-toplevel) --sha (git rev-parse HEAD) --claims-config "$homeForge/client-pin.json" --cache-home "$homeForge/cache" --auto-update --open
+```
+
+Пока панель работает, она проверяет готовность сервера, обновляет чистую
+ветку main только вперёд, проверяет индекс, выполняет rebind и снова запрашивает
+CLAIMS_COMPLETE. При сбое после перехода Git повторяет проверку с прежним
+клиентским pin. При изменении tools требуется ручная проверка новой версии.
+Для Python-файлов Forge используется forge_git_paths с точными Git-объектами.
+Черновик не разрешает работу. Для активного ID требуется подтверждение продолжения.
+
+Без `--auto-update` действует прежний режим. Интервал 15–300 с. Watcher **не строит индекс, не скачивает и не создаёт checkout,
 не изменяет рабочие ветки и не удаляет старые ресурсы**. Если свежий published
 SHA ещё не подготовлен, выводится HOLD и старый listener остаётся действующим;
 как только точный checkout/cache готовы, следующий опрос сам выполнит переход.
