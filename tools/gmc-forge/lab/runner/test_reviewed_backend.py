@@ -515,6 +515,10 @@ class ReconciliationTest(unittest.TestCase):
         approval=self.fixture/b.RECONCILIATION_APPROVAL
         new=dict(self.approval,schemaVersion=3,historicalEvidenceKind=b.RECONCILIATION_MOUNTED_KIND,
                  retainedAdmitSha256={},retainedMountedSha256={})
+        observed="2027-01-01T05:48:10.4367932Z"  # filename recorded one ms later
+        closed=dict(self.closed,observedAtUtc=observed)
+        proof=self.fixture/self.closed_name;proof.write_bytes(m.record_bytes(closed))
+        new["closedProofSha256"]=rr.digest(proof)
         roles={}
         for i,role in enumerate(m.OPENING.roles):
             base=self.fixture/self.meta["roles"][role]["casePayload"]["basename"]
@@ -533,7 +537,8 @@ class ReconciliationTest(unittest.TestCase):
         # Generic mounted unknown remains unreconciled; no caller opt-in.
         with self.assertRaises(m.Refused):self.history()
         fixture_pin={k:new[k] for k in b.RECONCILIATION_MOUNTED_EXACT}
-        with patch.object(b,"RECONCILIATION_MOUNTED_EXACT",fixture_pin):
+        with patch.object(b,"RECONCILIATION_MOUNTED_EXACT",fixture_pin), \
+             patch.object(b,"RECONCILIATION_MOUNTED_CLOSED_OBSERVED",observed):
             run,_,bindings,_,_=self.history()
             self.assertEqual(bindings["historicalEvidenceKind"],"mounted_before_observe")
             self.assertEqual(bindings["retainedMountedSha256"],new["retainedMountedSha256"])
@@ -553,12 +558,20 @@ class ReconciliationTest(unittest.TestCase):
             path.write_bytes(m.record_bytes(mounted));(self.run/"role-b.log").write_bytes(b"unexpected")
             with self.assertRaises(m.Refused):self.history()
             (self.run/"role-b.log").write_bytes(b"")
+            # Even exact pinned proof/approval must be temporally consistent.
+            for bad in ("2027-01-01T05:44:59Z","2027-01-01T05:48:12Z","2027-01-01T05:49:46Z"):
+                proof.write_bytes(m.record_bytes(dict(closed,observedAtUtc=bad)))
+                digest=rr.digest(proof);approval.write_bytes(m.record_bytes(dict(new,closedProofSha256=digest)))
+                with patch.object(b,"RECONCILIATION_MOUNTED_EXACT",dict(fixture_pin,closedProofSha256=digest)), \
+                     patch.object(b,"RECONCILIATION_MOUNTED_CLOSED_OBSERVED",bad):
+                    with self.subTest(observedAtUtc=bad),self.assertRaises(m.Refused):self.history()
+            proof.write_bytes(m.record_bytes(closed));approval.write_bytes(m.record_bytes(new))
             for k in ("historicalRegistrySnapshotSha256","historicalLeaseScopeSha256","closedProofSha256"):
                 approval.write_bytes(m.record_bytes(dict(new,**{k:H("0")})))
                 with self.subTest(key=k),self.assertRaises(m.Refused):self.history()
         # Existing v1 refusal cannot reconcile a mounted child, regardless of log.
         approval.write_bytes(m.record_bytes(self.approval))
-        with self.assertRaises(m.Refused):self.history()
+        with self.assertRaises((m.Refused,rr.managed.Refused)):self.history()
 
     def test_current_authenticated_scope_refuses_foreign_target(self):
         current="9"*40

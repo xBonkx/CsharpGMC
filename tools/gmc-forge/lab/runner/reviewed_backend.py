@@ -280,6 +280,7 @@ RECONCILIATION_RETAINED_CAST=dict(
 # failed before accepting either native mounted/OBSERVE signal. It is not a
 # pre-SQL refusal and is not acceptance. Independent closed proof is mandatory.
 RECONCILIATION_MOUNTED_KIND="mounted_before_observe"
+RECONCILIATION_MOUNTED_CLOSED_OBSERVED="2027-01-01T14:13:24.5747932Z"
 RECONCILIATION_MOUNTED_EXACT=dict(
     attemptSha256="26eebbaad0b35a91b76bc23caba0310e78a9049007de3e115d0edf73f58e96c1",
     manifestSha256="5e7e8cdf1caf212988a4a1d53ed9fc3ff6dceb75d92ee657154b513f98b78435",
@@ -418,8 +419,14 @@ def _reconciliation_history(fixture,private):
     machine.need(before_sha==record["liveCheckpointSha256"],"RECONCILIATION_BEFORE_CHANGED")
     _closed_window(meta,before,"checkpoint")
     closed,closed_sha=_reconciliation_json(fixture/approval["closedProofFile"],private)
-    p.fields(closed,"schema purpose attemptSha256 fixtureManifestSha256 claims oldOwningProcessesExited "
-        "writes exactClosed nativeWindow","RECONCILIATION_CLOSED_SCHEMA")
+    closed_fields="schema purpose attemptSha256 fixtureManifestSha256 claims oldOwningProcessesExited writes exactClosed nativeWindow"
+    # The exact third independent closed proof carries its real capture time.
+    # Legacy v1/v2 proofs keep their original, strictly smaller schema.
+    p.fields(closed,closed_fields+(" observedAtUtc" if mounted_case else ""),"RECONCILIATION_CLOSED_SCHEMA")
+    if mounted_case:
+        machine.need(closed["observedAtUtc"]==RECONCILIATION_MOUNTED_CLOSED_OBSERVED,
+                     "RECONCILIATION_MOUNTED_CLOSED_OBSERVED_MISMATCH")
+        native_observed=_reconciliation_utc(closed["observedAtUtc"])
     machine.need(closed_sha==approval["closedProofSha256"] and
         closed["schema"]=="gmc-forge.managed-readonly-reconciliation.v1" and
         closed["purpose"]=="independent closed after consumed unknown; not runner terminal or acceptance" and
@@ -438,6 +445,9 @@ def _reconciliation_history(fixture,private):
     times=[_reconciliation_utc(e["utc"]) for e in events]
     machine.need(_reconciliation_utc(record["consumedAtUtc"])<=times[0] and times==sorted(times)
         and times[-1]<=stamp<=observed_at,"RECONCILIATION_CLOSED_TIME_MISMATCH")
+    if mounted_case:
+        machine.need(times[-1]<=native_observed<=observed_at and abs(stamp-native_observed)<timedelta(seconds=1),
+                     "RECONCILIATION_MOUNTED_CLOSED_TIME_MISMATCH")
     projection,projection_sha=_reconciliation_json(fixture/"run-attempt.json",private)
     machine.need(projection["OuterAttemptSha256"]==attempt_sha and projection["ManifestSha256"]==manifest_sha
         and projection["RepoSha"]==meta["toolingSha"] and projection["Roles"]==list(OPENING.roles)
