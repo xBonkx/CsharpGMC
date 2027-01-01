@@ -35,9 +35,10 @@ internal static class SummaryRetailMenuChecks
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         bool a1258 = Environment.GetEnvironmentVariable("GMC_A1258_MOUNTED") == "1";
-        if (a1258 && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
+        bool a1262 = Environment.GetEnvironmentVariable("GMC_A1262_MOUNTED") == "1";
+        if ((a1258 || a1262) && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION"))))
-            throw new InvalidOperationException("A1258 requires isolated test desktop and no configured SQL connection.");
+            throw new InvalidOperationException("Staged Summary acceptance requires isolated test desktop and no configured SQL connection.");
         var previous = EstimateUiSettings.CheckProfileDirectory;
         var profile = Path.Combine(Path.GetTempPath(), "summary-retail-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
@@ -98,15 +99,19 @@ internal static class SummaryRetailMenuChecks
                     throw new Exception("Changed retail order, group targets, money, selected header or viewport anchor.");
             }
             finally { systems.Enumerating = null; descriptor.RemoveValueChanged(grid, Changed); }
-            if (a1258)
+            if (a1258 || a1262)
             {
                 // The old warm-menu regression is done. It must not lend a
                 // writable or current data owner to any cold opening below.
                 Field("_costSummaryData").SetValue(page, null);
                 Field("_summaryRevision").SetValue(page, null);
                 Field("_summaryLoading").SetValue(page, true);
-                foreach (var scenario in SummaryWideProjectionChecks.A1258Cases())
-                    RunA1258Mounted(page, panel, window, scenario);
+                if (a1258)
+                    foreach (var scenario in SummaryWideProjectionChecks.A1258Cases())
+                        RunStagedMounted(page, panel, window, scenario);
+                if (a1262)
+                    foreach (var scenario in SummaryWideProjectionChecks.A1262Cases())
+                        RunStagedMounted(page, panel, window, scenario);
             }
         }
         finally
@@ -121,14 +126,14 @@ internal static class SummaryRetailMenuChecks
     // The production formatter's offer is held, not a separately fabricated
     // prefix; first viewport and authoritative amount publication are observed
     // before allowing any tail append from that very worker's returned rows.
-    private static void RunA1258Mounted(EstimateView page, EstimateSummaryPanel panel, Window window,
-        SummaryWideProjectionChecks.A1258Case scenario)
+    private static void RunStagedMounted(EstimateView page, EstimateSummaryPanel panel, Window window,
+        SummaryWideProjectionChecks.StagedSummaryCase scenario)
     {
         var grid = panel.SummaryGrid;
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         bool NoEditableOwner() => typeof(EstimateView).GetField("_costSummaryData", flags)!.GetValue(page) is null &&
             !(bool)typeof(EstimateView).GetProperty("SummarySnapshotReady", flags)!.GetValue(page)!;
-        void Need(bool condition, string problem) { if (!condition) throw new Exception($"A1258 {scenario.Name}: {problem}"); }
+        void Need(bool condition, string problem) { if (!condition) throw new Exception($"{scenario.Id} {scenario.Name}: {problem}"); }
         void Layout() { window.UpdateLayout(); grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle); window.UpdateLayout(); }
         grid.SelectedCells.Clear();
         grid.ItemsSource = null;
@@ -145,7 +150,7 @@ internal static class SummaryRetailMenuChecks
         var worker = Task.Run(() => EstimateView.BuildSummaryProjection(scenario.Input, CancellationToken.None, rows =>
         {
             Need(offered.TrySetResult(rows), "duplicate projection offer");
-            if (!formatterRelease.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException("A1258 held formatter");
+            if (!formatterRelease.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException(scenario.Id + " held formatter");
         }, budget));
         var undo = new Stack<Action>();
         ObservableCollection<Row>? source = null;
@@ -155,12 +160,12 @@ internal static class SummaryRetailMenuChecks
         bool stale = scenario.Name.EndsWith("stale-source", StringComparison.Ordinal);
         try
         {
-            Program.PumpUntil(() => offered.Task.IsCompleted || worker.IsCompleted, "A1258 native formatter first offer");
+            Program.PumpUntil(() => offered.Task.IsCompleted || worker.IsCompleted, scenario.Id + " native formatter first offer");
             Need(offered.Task.IsCompletedSuccessfully && !worker.IsCompleted, "full projection returned before prefix");
             var prefix = offered.Task.GetAwaiter().GetResult();
             Need(prefix.Length == budget && SummaryRowSequence.Same(prefix, scenario.Expected.Rows.Take(budget).ToArray()),
                 "offered prefix was provisional, incomplete or in wrong order");
-            SummaryWideProjectionChecks.CheckA1258RowMoney(scenario, prefix);
+            SummaryWideProjectionChecks.CheckStagedRowMoney(scenario, prefix);
             async Task<IReadOnlyList<Row>> Complete()
             {
                 Need(source is not null && OpeningGridRows.TryTrimToViewport(grid, source, Owns), "real viewport trim failed");
@@ -169,7 +174,7 @@ internal static class SummaryRetailMenuChecks
                 {
                     var fill = typeof(EstimateView).GetMethod("SummaryFillTiles", BindingFlags.Instance | BindingFlags.NonPublic)!;
                     Need((bool)fill.Invoke(page, [projected.MCost, projected.MSell, projected.WCost, projected.WSell,
-                        scenario.Input.Data, projected.Amounts, false, scenario.Input.Data.Rows.Count(r => r.NoCost),
+                        scenario.Input.Data, projected.Amounts, projected.Filtered, scenario.Input.Data.Rows.Count(r => r.NoCost),
                         projected.FoldedVisible ?? projected.Shown, scenario.Input.Data.Rows.Count,
                         projected.FoldedVisible.HasValue ? projected.Shown : null, (Func<bool>)Owns, null])!, "tile owner refused");
                     if (Owns()) panel.SummaryOpeningTiles.Visibility = Visibility.Visible;
@@ -206,23 +211,37 @@ internal static class SummaryRetailMenuChecks
             var fresh = new EstimateGridRowUpdates.BatchRows<Row>([new Row { PositionId = 9999, Name = "Новый источник", MemberIds = [9999] }]);
             if (stale) grid.ItemsSource = fresh;
             formatterRelease.Set();
-            Program.PumpUntil(() => tilesReady.Task.IsCompleted || binding.IsCompleted || worker.IsFaulted, "A1258 exact amount publication");
+            Program.PumpUntil(() => tilesReady.Task.IsCompleted || binding.IsCompleted || worker.IsFaulted, scenario.Id + " exact amount publication");
             Need(worker.IsCompletedSuccessfully && tilesReady.Task.IsCompletedSuccessfully, "formatter/amount publication refused");
             var result = worker.GetAwaiter().GetResult();
-            SummaryWideProjectionChecks.CheckA1258Result(scenario, result);
+            SummaryWideProjectionChecks.CheckStagedResult(scenario, result);
             Need(prefix.Select((r, i) => ReferenceEquals(r, result.Rows[i])).All(x => x) && actualSource.Count == first && changes == 0,
                 "full projection changed the offer or appended before release");
             if (stale)
                 Need(!tilesReady.Task.Result && ReferenceEquals(grid.ItemsSource, fresh) && panel.SummaryOpeningTiles.Visibility == Visibility.Hidden,
                     "obsolete projection repainted another source");
             else
+            {
+                bool filtered = result.Filtered;
                 Need(tilesReady.Task.Result && Owns() && NoEditableOwner() && panel.SummaryOpeningTiles.Visibility == Visibility.Visible &&
-                    panel.SummaryTileMatValue.Text == Money.Format(result.Amounts.DocumentMaterialSell) &&
+                    panel.SummaryTileMatValue.Text == Money.Format(filtered ? result.MSell : result.Amounts.DocumentMaterialSell) &&
                     panel.SummaryTileWorkValue.Text == Money.Format(result.WSell) &&
-                    panel.SummaryTileCostValue.Text == Money.Format(result.Amounts.TotalCost) &&
-                    panel.SummaryTileSellValue.Text == Money.Format(result.Amounts.DocumentSell), "actual tiles are not the complete authoritative amounts");
+                    panel.SummaryTileCostValue.Text == Money.Format(filtered ? result.MCost + result.WCost : result.Amounts.TotalCost) &&
+                    panel.SummaryTileSellValue.Text == Money.Format(filtered ? result.MSell + result.WSell : result.Amounts.DocumentSell),
+                    "actual tiles are not the complete authoritative amounts");
+                if (filtered)
+                {
+                    var matchCount = scenario.NativeMatches.Count;
+                    var totalCount = scenario.Input.Data.Rows.Count;
+                    var note = result.FoldedVisible is int visibleCount
+                        ? $"Под фильтр подходит: {matchCount} поз. из {totalCount}; сейчас в таблице: {visibleCount}."
+                        : $"Показано по фильтру: {matchCount} поз. из {totalCount}; транспорт и прочие затраты не входят.";
+                    Need(panel.SummaryNote.Text == note && panel.SummaryTileCostDetail.Text == "По фильтру, без общих расходов" &&
+                        panel.SummaryTileSellDetail.Text == "По позициям фильтра", "filtered tiles leaked document extras or lost exact match count");
+                }
+            }
             tailRelease.TrySetResult(true);
-            Program.PumpUntil(() => binding.IsCompleted, "A1258 actual staged tail");
+            Program.PumpUntil(() => binding.IsCompleted, scenario.Id + " actual staged tail");
             retained = binding.GetAwaiter().GetResult();
             while (undo.TryPop(out var release)) release();
             Layout();
@@ -232,14 +251,14 @@ internal static class SummaryRetailMenuChecks
             else
                 Need(retained && Owns() && actualSource.Count == result.Rows.Count && changes == result.Rows.Count - first &&
                     actualSource.Select((r, i) => ReferenceEquals(r, result.Rows[i])).All(x => x), "confirmed tail replaced/reordered same source");
-            Console.WriteLine($"A1258_MOUNTED_PASS case={scenario.Name} mode={scenario.Input.Mode} sort={scenario.Input.Sort} " +
-                $"visible={visible} prefix={first} rows={result.Rows.Count} adds={changes} refs=exact full_amounts=true edit_refused=true member_count={leaf!.MemberIds.Length} stale_refused={stale} sql=NONE");
+            Console.WriteLine($"{scenario.Id}_MOUNTED_PASS case={scenario.Name} mode={scenario.Input.Mode} sort={scenario.Input.Sort} " +
+                $"visible={visible} prefix={first} rows={result.Rows.Count} adds={changes} refs=exact full_amounts=true edit_refused=true member_count={leaf!.MemberIds.Length} stale_refused={stale} matches={scenario.NativeMatches.Count} filtered={result.Filtered} sql=NONE");
         }
         finally
         {
             active = false;
             formatterRelease.Set(); tailRelease.TrySetResult(true);
-            Program.PumpUntil(() => worker.IsCompleted && (binding?.IsCompleted ?? true), "A1258 settle fixture");
+            Program.PumpUntil(() => worker.IsCompleted && (binding?.IsCompleted ?? true), scenario.Id + " settle fixture");
             while (undo.TryPop(out var release)) release();
             grid.ItemsSource = null;
             panel.SummaryOpeningTiles.Visibility = Visibility.Visible;

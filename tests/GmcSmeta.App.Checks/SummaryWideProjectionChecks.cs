@@ -119,33 +119,44 @@ internal static class SummaryWideProjectionChecks
             all.MCost != data.Amounts.MaterialCost || all.MSell != data.Amounts.MaterialSell)
             throw new Exception("All-matching text filter dropped the complete financial basis.");
     }
-    internal sealed record A1258Case(string Name, EstimateView.SummaryProjectionInput Input, EstimateView.SummaryProjection Expected);
+    internal sealed record StagedSummaryCase(string Id, string Name, EstimateView.SummaryProjectionInput Input,
+        EstimateView.SummaryProjection Expected, IReadOnlyList<CostSummaryRow> NativeMatches);
 
-    // Unlike the older broad projection fixture, these native-shaped rows
-    // include actual cross-system/supplier identity merges and nonzero money.
-    // The detached comparator has the identical native row references but not
-    // permission to borrow range ownership or the cached system templates.
-    internal static IEnumerable<A1258Case> A1258Cases()
+    // Both acceptance modes use the same staged native-shaped source; the
+    // filtered fixture additionally has genuine different missing operands
+    // and a label-only match. The detached comparator cannot lend ownership.
+    private static CostSummaryData StagedSummaryData(bool filtered)
     {
         var members = Enumerable.Range(1, 3300).Select(i =>
         {
-            int system = (i - 1) / 1100 + 1;
-            var name = "Позиция " + ((i - 1) % 1100 + 1);
+            int system = (i - 1) / 1100 + 1, position = (i - 1) % 1100 + 1;
+            var name = (filtered ? position % 3 == 0 ? "Прочая " : "Искомая " : "Позиция ") + position;
             var unit = system == 3 && i % 5 == 0 ? "м" : "шт";
             var supplier = ((i + 2 * system) % 3) switch { 0 => "Снаб", 1 => "Альфа", _ => "" };
+            decimal? cost = filtered && i % 5 == 0 ? null : 2m + i % 17;
+            decimal sell = filtered && i % 3 == 0 ? 0m : 7m + i % 13;
+            decimal? wcost = filtered && i % 11 == 0 ? null : 1m + i % 4;
+            decimal? wsell = filtered && i % 7 == 0 ? null : 3m + i % 7;
             return new CostSummaryRow(i, system, name, unit, 1 + i % 7, supplier,
                 0m, 0m, 0m, 0m, false, false, false, false,
-                2m + i % 17, 7m + i % 13, 1m + i % 4, 3m + i % 7, false, 2m + i % 17, false, false);
+                cost, sell, wcost, wsell, false, cost, false, false);
         }).ToList();
-        var raw = new CostSummaryData([(2, "Дочерний", true), (3, "Другой", false), (1, "Родитель", false)],
+        var raw = new CostSummaryData([(2, "Дочерний", true), (3, filtered ? "Искомая ветвь" : "Другой", false), (1, "Родитель", false)],
             members, [("Доставка", 123m, 257m, "trans")], [], 777m)
             { SystemParents = new Dictionary<long, long> { [2] = 1 } };
         var data = SqlServerCostSummary.FinalizePrivateSummaryRows(members, default, openingBounds: true)!.Attach(raw);
-        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
         var detached = data with { Rows = data.Rows };
         if (data.Rows is not SqlServerCostSummary.OpeningRows native || !native.IsOwner(data) || native.IsOwner(detached) ||
             data.Systems.Any(s => native.For(s.Id).Count != data.Rows.Count(r => r.SystemId == s.Id)))
-            throw new Exception("A1258 native range owner not exercised.");
+            throw new Exception("Staged Summary native range owner not exercised.");
+        return data;
+    }
+
+    internal static IEnumerable<StagedSummaryCase> A1258Cases()
+    {
+        var data = StagedSummaryData(filtered: false);
+        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        var detached = data with { Rows = data.Rows };
         var index = new CostSummarySearchIndex(detached.Rows, labels);
         var plain = new EstimateView.SummaryProjectionInput(data, null, labels, null, "", "kp", "kp", false,
             CostMissingPrice.None, new(), new(), new());
@@ -168,59 +179,131 @@ internal static class SummaryWideProjectionChecks
         {
             var expected = EstimateView.BuildSummaryProjection(route with
             { Data = detached, SearchIndex = index, CachedKpGroups = null, CachedKpMembership = null }, default);
-            yield return new(name, route, expected);
+            yield return new("A1258", name, route, expected, data.Rows);
         }
     }
 
-    internal static void CheckA1258RowMoney(A1258Case scenario, IEnumerable<EstimateView.SummaryRow> rows)
+    internal static IEnumerable<StagedSummaryCase> A1262Cases()
+    {
+        var data = StagedSummaryData(filtered: true);
+        var detached = data with { Rows = data.Rows };
+        // The real cold preparer builds its search index + missing histogram
+        // together from the exact native owner and the captured labels.
+        var indices = EstimateView.RefreshSummaryIndices(data, null, default);
+        var labels = indices.Labels;
+        if (!ReferenceEquals(indices.Data, data) || !indices.Search.OwnsOpening(data, labels, default) ||
+            indices.Search.OwnsOpening(detached, labels, default) ||
+            !labels[3].Contains("Искомая", StringComparison.OrdinalIgnoreCase) ||
+            labels[1].Contains("Искомая", StringComparison.OrdinalIgnoreCase) ||
+            labels[2].Contains("Искомая", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("A1262 cold native/label index not exercised.");
+        // Independent expected flags from the finalized row's literal native
+        // operands, not the production index or its FlagsOf implementation.
+        static CostMissingPrice Flags(CostSummaryRow r) =>
+            (r.UPrice == 0m ? CostMissingPrice.MaterialPrice : CostMissingPrice.None) |
+            (r.UCost is null && r.Qty * r.UPrice != 0m ? CostMissingPrice.MaterialCost : CostMissingPrice.None) |
+            (r.UWsell is null ? CostMissingPrice.WorkSell : CostMissingPrice.None) |
+            (r.UWcost is null ? CostMissingPrice.WorkCost : CostMissingPrice.None);
+        if (!data.Rows.All(r => CostMissingPriceIndex.FlagsOf(r) == Flags(r)))
+            throw new Exception("A1262 finalized missing flags differ from the literal native operands.");
+        static bool TextMatch(CostSummaryRow row) => row.Name.StartsWith("Искомая ", StringComparison.Ordinal) || row.SystemId == 3;
+        var plain = new EstimateView.SummaryProjectionInput(data, indices.Search, labels, null, "", "kp", "name", false,
+            CostMissingPrice.None, new(), new(), new(), CheckedOpeningPicker: true, OpeningSource: indices);
+        foreach (var (name, query, mask) in new (string, string, CostMissingPrice)[]
+        {
+            ("text", "  ИСКОМАЯ  ", CostMissingPrice.None),
+            ("missing", "", CostMissingPrice.MaterialPrice | CostMissingPrice.WorkCost),
+            ("combined", "Искомая", CostMissingPrice.MaterialCost | CostMissingPrice.WorkSell)
+        })
+        {
+            bool missing = mask != CostMissingPrice.None;
+            var matches = data.Rows.Where(r => (query.Length == 0 || TextMatch(r)) && (!missing || (Flags(r) & mask) != 0)).ToArray();
+            if (matches.Length <= 200 || matches.Length >= data.Rows.Count ||
+                !indices.Search.Filter(query, null, missing, mask, default, data).SequenceEqual(matches, ReferenceEqualityComparer.Instance) ||
+                missing && indices.Missing.CountAny(mask) != data.Rows.Count(r => (Flags(r) & mask) != 0) ||
+                query.Length > 0 && !matches.Any(r => r.SystemId == 3 && r.Name.StartsWith("Прочая ", StringComparison.Ordinal)))
+                throw new Exception($"A1262 {name}: independent raw filter/index/label witness missing.");
+            foreach (var mode in new[] { "kp", "sup", "same" })
+            {
+                var route = plain with { Mode = mode, Search = query, MissingOnly = missing, MissingMask = mask,
+                    Sort = mode == "sup" ? "cost" : mode == "same" ? "margin" : "name",
+                    CollapsedSystems = mode == "kp" ? new() { 1 } : new(),
+                    CollapsedSuppliers = mode == "sup" ? new() { "Снаб" } : new() };
+                var expected = EstimateView.BuildSummaryProjection(route with { Data = detached, OpeningSource = null }, default);
+                // A stale label, separately copied index or detached owner
+                // must never borrow a certified native opening prefix.
+                foreach (var stale in new[]
+                {
+                    route with { Labels = new Dictionary<long, string>(labels) { [3] = "Чужая метка" } },
+                    route with { SearchIndex = new CostSummarySearchIndex(data.Rows.ToArray(), labels) },
+                    route with { Data = detached },
+                })
+                    EstimateView.BuildSummaryProjection(stale, default,
+                        _ => throw new Exception($"A1262 {name}/{mode}: stale labels/index/native owner offered a prefix."), 24);
+                var scenario = new StagedSummaryCase("A1262", name + "-" + mode, route, expected, matches);
+                yield return scenario;
+                if (name == "combined" && mode == "sup")
+                    yield return scenario with { Name = scenario.Name + "-stale-source" };
+            }
+        }
+    }
+
+    internal static void CheckStagedRowMoney(StagedSummaryCase scenario, IEnumerable<EstimateView.SummaryRow> rows)
     {
         var data = scenario.Input.Data;
-        var native = data.Rows.ToDictionary(r => r.Id);
+        var native = scenario.NativeMatches.ToDictionary(r => r.Id);
+        bool filtered = scenario.NativeMatches.Count != data.Rows.Count;
+        static string SumText(decimal value) => Math.Abs(value) >= 0.005m ? Money.Format(value) : "";
         foreach (var row in rows)
         {
-            void Need(bool condition, string problem) { if (!condition) throw new Exception($"A1258 {scenario.Name}/{row.Kind}/{row.Name}: {problem}"); }
+            void Need(bool condition, string problem) { if (!condition) throw new Exception($"{scenario.Id} {scenario.Name}/{row.Kind}/{row.Name}: {problem}"); }
             if (row.IsExtraRow)
             {
+                Need(!filtered, "filtered frame included a document extra");
                 var extra = data.Extra.Single(e => e.Name == row.Name);
-                Need(row.TotalCostText == Money.Format(extra.Cost) && row.TotalSellText == Money.Format(extra.Sell), "extra amount changed");
+                Need(row.TotalCostText == SumText(extra.Cost) && row.TotalSellText == SumText(extra.Sell), "extra amount changed");
                 continue;
             }
             Need(row.IsTotalRow || (row.IsPositionRow || row.IsSystemHeader) && row.MemberIds.Length > 0, "missing native money membership");
-            var members = row.IsTotalRow ? data.Rows : row.MemberIds.Select(id => native[id]).ToArray();
+            var members = row.IsTotalRow ? scenario.NativeMatches : row.MemberIds.Select(id => native[id]).ToArray();
             var mc = members.Sum(r => r.MCost); var ms = members.Sum(r => r.MSell);
             var wc = members.Sum(r => r.WCost); var ws = members.Sum(r => r.WSell);
-            var oc = row.IsTotalRow ? data.Extra.Sum(e => e.Cost) : 0m;
-            var os = row.IsTotalRow ? data.Extra.Sum(e => e.Sell) : 0m;
-            Need(row.MCostText == Money.Format(mc) && row.MSellText == Money.Format(ms) &&
-                row.WCostText == Money.Format(wc) && row.WSellText == Money.Format(ws) &&
-                row.TotalCostText == Money.Format(mc + wc + oc) && row.TotalSellText == Money.Format(ms + ws + os) &&
+            var oc = row.IsTotalRow && !filtered ? data.Extra.Sum(e => e.Cost) : 0m;
+            var os = row.IsTotalRow && !filtered ? data.Extra.Sum(e => e.Sell) : 0m;
+            Need(row.MCostText == SumText(mc) && row.MSellText == SumText(ms) &&
+                row.WCostText == SumText(wc) && row.WSellText == SumText(ws) &&
+                row.TotalCostText == SumText(mc + wc + oc) && row.TotalSellText == SumText(ms + ws + os) &&
                 row.MatLegacyMargin == ms - mc && row.WorkLegacyMargin == ws - wc, "native member money/margin changed");
         }
     }
 
-    internal static void CheckA1258Result(A1258Case scenario, EstimateView.SummaryProjection actual)
+    internal static void CheckStagedResult(StagedSummaryCase scenario, EstimateView.SummaryProjection actual)
     {
         var input = scenario.Input;
         var data = input.Data;
         var expected = scenario.Expected;
-        void Need(bool condition, string problem) { if (!condition) throw new Exception($"A1258 {scenario.Name}: {problem}"); }
-        var sums = (MC: data.Rows.Sum(r => r.MCost), MS: data.Rows.Sum(r => r.MSell),
+        var matched = scenario.NativeMatches;
+        bool filtered = matched.Count != data.Rows.Count;
+        void Need(bool condition, string problem) { if (!condition) throw new Exception($"{scenario.Id} {scenario.Name}: {problem}"); }
+        var full = (MC: data.Rows.Sum(r => r.MCost), MS: data.Rows.Sum(r => r.MSell),
             WC: data.Rows.Sum(r => r.WCost), WS: data.Rows.Sum(r => r.WSell));
-        var money = new CostSummaryAmounts(sums.MC, sums.MS, sums.WC, sums.WS,
-            data.Extra.Sum(e => e.Cost), data.Extra.Sum(e => e.Sell), sums.MS, data.SmrContract);
-        Need(sums.MC > 0 && sums.MS > 0 && sums.WC > 0 && sums.WS > 0, "nonzero native money not exercised");
+        var sums = (MC: matched.Sum(r => r.MCost), MS: matched.Sum(r => r.MSell),
+            WC: matched.Sum(r => r.WCost), WS: matched.Sum(r => r.WSell));
+        var money = new CostSummaryAmounts(full.MC, full.MS, full.WC, full.WS,
+            data.Extra.Sum(e => e.Cost), data.Extra.Sum(e => e.Sell), full.MS, data.SmrContract);
+        Need(sums.MC > 0 && sums.MS > 0 && sums.WC > 0 && sums.WS > 0, "nonzero matched native money not exercised");
         Need(ReferenceEquals(actual.AmountSnapshot.Data, data) && actual.Amounts == money &&
             (actual.MCost, actual.MSell, actual.WCost, actual.WSell) == (sums.MC, sums.MS, sums.WC, sums.WS) &&
-            !actual.Filtered && actual.Shown == data.Rows.Count && actual.FoldedVisible == expected.FoldedVisible &&
-            SummaryRowSequence.Same(actual.Rows, expected.Rows) && actual.Rows.Count(r => r.IsExtraRow) == data.Extra.Count &&
+            actual.Filtered == filtered && actual.Shown == matched.Count && actual.FoldedVisible == expected.FoldedVisible &&
+            SummaryRowSequence.Same(actual.Rows, expected.Rows) && actual.Rows.Count(r => r.IsExtraRow) == (filtered ? 0 : data.Extra.Count) &&
             actual.Rows[^1].IsTotalRow, "authoritative money/order/stripes/complete group membership changed");
-        CheckA1258RowMoney(scenario, actual.Rows);
-        var native = data.Rows.ToDictionary(r => r.Id);
+        CheckStagedRowMoney(scenario, actual.Rows);
+        var native = matched.ToDictionary(r => r.Id);
         var headers = actual.Rows.Where(r => r.IsSystemHeader).ToArray();
         var positions = actual.Rows.Where(r => r.IsPositionRow).ToArray();
         if (input.Mode == "same")
         {
-            var groups = data.Rows.GroupBy(r => (r.Name, r.Unit)).ToDictionary(g => g.Key, g => g.Select(r => r.Id).Order().ToArray());
+            var groups = matched.GroupBy(r => (r.Name, r.Unit)).ToDictionary(g => g.Key, g => g.Select(r => r.Id).Order().ToArray());
             Need(headers.Length == 0 && positions.Length == groups.Count &&
                 positions.Any(r => r.IsMerged && r.MemberIds.Select(id => native[id].SystemId).Distinct().Count() > 1 &&
                     r.MemberIds.Select(id => native[id].Supplier).Distinct().Count() > 1), "cross-system/supplier merge not exercised");
@@ -234,7 +317,7 @@ internal static class SummaryWideProjectionChecks
         else
         {
             string Key(CostSummaryRow r) => input.Mode == "sup" ? r.Supplier : r.SystemId.ToString();
-            var groups = data.Rows.GroupBy(Key).ToDictionary(g => g.Key, g => g.Select(r => r.Id).Order().ToArray());
+            var groups = matched.GroupBy(Key).ToDictionary(g => g.Key, g => g.Select(r => r.Id).Order().ToArray());
             Need(headers.Length == groups.Count && headers.SelectMany(r => r.MemberIds).Order().SequenceEqual(native.Keys.Order()),
                 "group headers lost or duplicated native IDs");
             var visible = new List<long>();
