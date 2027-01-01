@@ -1354,10 +1354,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1357 · №13 · Внешние ссылки перед удалением физических строк КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 13.7.1 safety for all admitted structural physical position/section delete and own inverse: root/clipboard/first section, copy section/KP, specification append, position→section, expand area. Shared one exact native batch check before DML and after receipt reuses incoming @ formula reader and m2_sys parser, including foreign/orphan owner, actual deleted ID set not retained existing sections. Existing FK/owner/signed/native shape checks unchanged, no UI scan or per-row SQL. Unadmitted deletion functionality 13.7.2/stage lifecycle 06 remains.
 
-<a id="s01-accept-a1358"></a>
-
-- [ ] **№A1358 · №11 · Сохранение выделения и фокуса при добавлении порции в основных таблицах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 11.4.1 current five actual staged main grid routes. KP sparse/structural refresh resolves selected unique identity in existing selection pass; Materials exact same-index refs and rebuilt rows/loans use common keyed state, Summary and Totals same shared, KS real prefix input wins over stale cache. Temporary actual mount callback, ambiguous keys reject, exact source/current cell/template guard. No new editor lock/SQL. Future auxiliary window integration remains 11.3.3, P2 separate.
-
 <a id="s01-accept-a1359"></a>
 
 - [ ] **№A1359 · №11 · Сохранение прокрутки при догрузке основных таблиц · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 11.4.2 current five main grid staged routes. Shared GridViewportOffsets keyed pixel anchor for Summary/Materials/Totals loan/shape, KP existing unique identity pass (no second search), KS actual input on new prefix retains precedence. Warm append exact source, duplicate keys fail, deferred scroll guard exact source/template/current cell, no stale overwrite or fabricated row. Future auxiliary windows remain 11.3.3, live WPF separate.

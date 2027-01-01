@@ -1,4 +1,8 @@
 using System.Reflection;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Media;
 using System.Windows.Controls;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -13,6 +17,8 @@ internal static class ScopedEstimateEnterChecks
 
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_CTX021_VIEW")=="1")
+        {CheckTemporaryView();return;}
         if(Environment.GetEnvironmentVariable("GMC_KP_SAME_GROUP_READ") is "1" or "company-procurement")
         {SameGroupReadback(company:Environment.GetEnvironmentVariable("GMC_KP_SAME_GROUP_READ")=="company-procurement");return;}
         if(Environment.GetEnvironmentVariable("GMC_KP_RETURN_SCALAR") is {} returned && returned is
@@ -39,6 +45,311 @@ internal static class ScopedEstimateEnterChecks
         Scenario(holdRead:true,nextField:"qty",expiryPending:true);
     }
 
+
+    // CTX-021: synthetic read-only native-shaped rows on the actual КП view.
+    // The existing private WPF harness supplies no real SQL connection.
+    private static void CheckTemporaryView()
+    {
+        if (!A1358FocusWitness.Enabled ||
+            Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+            throw new InvalidOperationException("CTX-021 requires the private Windows desktop/settings profile, no SQL target.");
+        A1358FocusWitness.VerifyAdmission();
+        using var profile = A1358FocusWitness.EnterPrivateProfile();
+        const int contract=12, obj=14, system1=8, system2=9;
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        int sort=0;
+        EstimateRow Section(int system,string name) =>
+            new EstimateRow(RowKind.System,0,sort++,0,false,"",name,"",0,0,0,null,false,""){SystemId=system};
+        EstimateRow Pos(int id,int system,string name,decimal price,int? parent=null,bool area=false) =>
+            new EstimateRow(RowKind.Position,parent is null ? 1:2,sort++,id,parent is not null,
+                id.ToString(),name,area?"м²":"шт",2,price,2*price,5,false,"")
+                {SystemId=system,ParentPositionId=parent,IsAreaSummary=area};
+        string longName="Клапан CTX021-long "+new string('Ж',120);
+        var fixture=new List<EstimateRow>{Section(system1,"П1"),
+            Pos(101,system1,"Вентилятор Ø200",30),Pos(111,system1,"Комплектующая CTX021",0,101),
+            Pos(102,system1,longName,91),Pos(120,system1,"Площадь воздуховодов",0,area:true),
+            Pos(121,system1,"Воздуховод CTX021 площадь",0,120),Section(system2,"В1"),
+            Pos(201,system2,"Вентилятор Ø200",30),Pos(202,system2,"Решётка CTX021",17)};
+        for(int i=0;i<2500;i++) fixture.Add(Pos(1000+i,system2,"Воздуховод лист "+i,1+i%3));
+        var positions=fixture.Where(row=>row.Id>0).ToArray();
+        var sum=positions.Sum(row=>row.Amount);
+        var doc=new EstimateDocument(contract,"CTX-021","КП","","","",0,true,false,"",2,positions.Length,fixture,positions,
+            new(contract,"kp","",0,sum,0,sum,sum,0,positions.Length))
+        {
+            RoundRows=true,SmrMode="pos",Statistics=new(sum,0,0),
+            NativeSectionOrders=new Dictionary<int,int?>{[system1]=0,[system2]=1},
+            NativeSectionSources=new Dictionary<int,long?>{[system1]=null,[system2]=null},
+            NativePositionOrders=positions.ToDictionary(r=>r.Id,r=>(r.SystemId,r.ParentPositionId,(int?)r.SortKey,(long?)null,(bool?)false))
+        };
+        using var h=new ScopedEnterHarness(doc);
+        var page=h.Page;
+        var grid=(DataGrid)page.FindName("EstimateGrid");
+        var group=(Button)page.FindName("GroupButton");
+        var sorting=(Button)page.FindName("SortButton");
+        var search=(TextBox)page.FindName("EstimateSearch");
+        object? Call(string name,params object?[] args)=>typeof(EstimateView).GetMethod(name,members)!.Invoke(page,args);
+        void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("CTX-021 "+why);}
+        void Apply()=>Need(Call("ApplyFilter",false,false,false,false,null,false) is true,"actual projection did not bind");
+        EditableEstimateRow[] Shown()=>grid.Items.OfType<EditableEstimateRow>().ToArray();
+        int[] Physical()=>Shown().Where(r=>!r.IsSystem&&!r.IsVirtual).Select(r=>r.Id).ToArray();
+        var physical=(List<EditableEstimateRow>)h.Get("_rows")!;
+        var stable=physical.ToArray();
+        var stored=stable.Select(r=>(r.Id,r.Num,r.Name,r.Unit,r.QtyText,r.PriceText,r.Source)).ToArray();
+        var rev=h.Get("_serverRevision"); var estimateIdentity=h.Get("_estimate");
+        void Unchanged(string phase)=>Need(ReferenceEquals(h.Get("_rows"),physical)&&physical.SequenceEqual(stable)&&
+            stable.Select(r=>(r.Id,r.Num,r.Name,r.Unit,r.QtyText,r.PriceText,r.Source)).SequenceEqual(stored)&&
+            ReferenceEquals(h.Get("_estimate"),estimateIdentity)&&Equals(h.Get("_serverRevision"),rev)&&
+            ReferenceEquals(h.Get("_scopedCursor"),h.Cursor)&&h.Submitted.Length==0,phase+" changed physical rows or submitted a write");
+        ContextMenu Open(Button owner)=>CostTabToolbarChecks.OpenMenu(owner,()=>CostTabToolbarChecks.Click(owner));
+        MenuItem Command(ContextMenu menu,string prefix)=>
+            menu.Items.OfType<MenuItem>().Single(i=>i.Header is string title&&title.StartsWith(prefix,StringComparison.Ordinal));
+        void Click(ContextMenu menu,MenuItem item)
+        {
+            Need(menu.IsOpen&&item.IsEnabled,"actual enabled menu item "+item.Header);
+            menu.IsOpen=false; item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        void Choose(Button owner,string prefix)
+        {
+            var menu=Open(owner); Click(menu,Command(menu,prefix));
+        }
+        void CurrentGroup(string key,string label)
+        {
+            var menu=Open(group);
+            try
+            {
+                var choices=menu.Items.OfType<MenuItem>().Take(5).ToArray();
+                Need(choices.Length==5&&Equals(choices[0].Header,"Как группировать")&&!choices[0].IsEnabled&&
+                    choices.Skip(1).All(i=>i.IsCheckable)&&choices.Skip(1).Count(i=>i.IsChecked)==1&&Command(menu,label).IsChecked,
+                    "exclusive actual grouping menu selection "+key);
+            }
+            finally{menu.IsOpen=false;}
+            Need(Equals(h.Get("_temporaryGroupMode"),key)&&Equals(h.Get("_flatTemporaryView"),key=="list"),"exclusive group mode "+key);
+        }
+        h.Window.Left=20;h.Window.Top=20;h.Window.Activate();h.Window.UpdateLayout();
+        Need(grid.IsLoaded&&grid.IsVisible&&group.IsLoaded&&group.IsVisible&&sorting.IsLoaded&&sorting.IsVisible&&
+            ReferenceEquals(Window.GetWindow(grid),h.Window),"real visible КП window required");
+        Apply(); Choose(group,"Развернуть всё"); CurrentGroup("kp","По системам");
+        Need(Physical().ToHashSet().SetEquals(positions.Select(r=>r.Id)),"expanded document must show every physical row");
+        Choose(group,"Свернуть все вложенные");
+        Need(Physical().Contains(101)&&Physical().Contains(120)&&!Physical().Contains(111)&&!Physical().Contains(121)&&
+            Shown().Count(r=>r.IsSystem&&!r.IsVirtual)==2&&h.Get("_ordinaryComponentsCollapsed") is true,
+            "collapse must keep systems/area roots and hide both component kinds");
+        Choose(group,"Развернуть всё");
+        Need(Physical().Contains(111)&&Physical().Contains(121)&&h.Get("_ordinaryComponentsCollapsed") is false,
+            "expand did not restore ordinary and area descendants");
+        Choose(group,"Одинаковые позиции"); CurrentGroup(EstimateGroups.Same,"Одинаковые позиции");
+        var duplicate=Shown().SingleOrDefault(r=>r.IsGroup&&r.GroupMemberIds.ToHashSet().SetEquals(new long[]{101,201}));
+        Need(duplicate is not null&&duplicate.IsCollapsed,"actual equal-position virtual group missing");
+        Choose(group,"Развернуть всё");
+        Need(Physical().Contains(101)&&Physical().Contains(201)&&Physical().Contains(111)&&Physical().Contains(121),
+            "Expand all lost equal-position or nested descendants");
+        Choose(group,"Свернуть все вложенные");
+        Need(!Physical().Contains(111)&&!Physical().Contains(121)&&Shown().Any(r=>r.IsGroup&&r.IsCollapsed),
+            "Collapse nested did not fold grouped descendants");
+        Choose(group,"По типу изделия"); CurrentGroup(EstimateGroups.Type,"По типу изделия");
+        Need(Shown().Count(r=>r.IsTypeHeader)>=2&&Shown().Where(r=>r.IsTypeHeader).All(r=>!string.IsNullOrWhiteSpace(r.Name)),
+            "type grouping headers absent");
+        Choose(group,"Одним списком"); CurrentGroup("list","Одним списком");
+        Need(!Shown().Any(r=>r.IsSystem||r.IsTypeHeader||r.IsGroup),"flat mode displays structural or synthetic headings");
+        Choose(group,"Развернуть всё");
+        var unsorted=Physical();
+        var sortMenu=Open(sorting);
+        Need(sortMenu.Items.OfType<MenuItem>().Any(item=>item.Header is string title&&title.Contains("Сортировка — один раз",StringComparison.Ordinal)&&
+            title.Contains("Пересортировать",StringComparison.Ordinal)&&!item.IsEnabled),"missing frozen-sort explanation");
+        Click(sortMenu,Command(sortMenu,"По цене"));
+        var sorted=Physical();
+        Need(Equals(h.Get("_temporarySort"),EstimateViewProjection.ByPrice)&&!sorted.SequenceEqual(unsorted)&&sorted.ToHashSet().SetEquals(unsorted),
+            "temporary price sort did not reorder the same physical set");
+        Apply(); Need(Physical().SequenceEqual(sorted),"frozen temporary order drifted on reapply");
+        Choose(group,"Одинаковые позиции"); CurrentGroup(EstimateGroups.Same,"Одинаковые позиции");
+        Need(Equals(h.Get("_temporarySort"),EstimateViewProjection.ByPrice),"group mode unexpectedly reset sort");
+        Choose(group,"Вернуть как в КП");
+        CurrentGroup("kp","По системам");
+        Need(Equals(h.Get("_temporarySort"),EstimateViewProjection.DocumentOrder),"reset did not clear sort and grouping together");
+        Choose(group,"Развернуть всё");
+        Need(Physical().SequenceEqual(positions.Select(r=>r.Id)),"reset did not restore document order");
+        Unchanged("group, sort and disclosure");
+        Console.WriteLine("CTX021_GROUP_SORT_DISCLOSURE_PASS modes=kp/same/type/flat reset=true area=true components=true");
+
+        // A genuine ordinary КП text editor. Reuse the same prepared identity
+        // and numeric baseline pattern as ordinary ScopedEstimateEnterChecks;
+        // never press Enter and never submit the synthetic draft.
+        var editRow=positions.Single(r=>r.Id==102);
+        var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+        var nums=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",91),("purchase_price",5),("work_price",null),("area_manual",null)})
+            nums[(editRow.Id,f)]=ScopedEnterHarness.Number(h.Cursor,contract,obj,editRow,f,v);
+        var scopedType=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!;
+        h.Set("_scopedCells",Activator.CreateInstance(scopedType,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public,
+            null,[new Dictionary<long,SqlNoteWriteBaseline>(),nums,new Dictionary<(long,string),SqlNoteWriteBaseline>()],null));
+        static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        h.Set("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,owner,
+            [new SqlEstimateIdentityOriginal.Row(editRow.Id,system1,null,null,false,V(editRow.Name),V(editRow.Unit),V((long)editRow.Id+100),V(2d),V(null),V(null),V(null))])
+            {EstimateCells=true});
+        h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",owner);
+        // Produce the real current menu item before showing the editor. Its
+        // retained routed action must still revalidate CanChangeEstimateView.
+        var retainedMenu=Open(group);var retained=Command(retainedMenu,"Одним списком");
+        Need(retained.IsEnabled,"actual grouping action unavailable");retainedMenu.IsOpen=false;
+        var bound=Shown().Single(r=>r.Id==102); var oldSource=grid.ItemsSource;
+        var editor=ScopedEnterHarness.Begin(grid,bound,grid.Columns.Single(c=>c.SortMemberPath=="qty"));
+        Need(editor is not null,"actual ordinary qty editor unavailable"); editor!.Text="777";
+        try
+        {
+            retained.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Need(Equals(h.Get("_temporaryGroupMode"),"kp")&&ReferenceEquals(oldSource,grid.ItemsSource)&&
+                GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))==editor&&editor.Text=="777"&&
+                h.Submitted.Length==0,"view change lost draft or changed actual active editor");
+        }
+        finally{grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
+        Need(GridEditInteraction.EditingCellContent(grid) is null,"draft editor was not cancelled");
+        Unchanged("active editor");
+        Console.WriteLine("CTX021_ACTIVE_EDITOR_PASS draft_retained=true submissions=0");
+
+        // Actual text wrapping preference from the same real grouping menu,
+        // restricted to the private profile; observe its mounted name cell.
+        var nameCol=grid.Columns.Single(c=>c.SortMemberPath=="name");
+        var oldWrap=NameWrapPreference.Current.IsEnabled;
+        TextBlock NameCell()
+        {
+            var row=Shown().Single(r=>r.Id==102);
+            grid.ScrollIntoView(row,nameCol);grid.UpdateLayout();h.Window.UpdateLayout();
+            var content=nameCol.GetCellContent(row);
+            Need(content is not null,"long name cell not mounted");
+            return CostTabToolbarChecks.Walk<TextBlock>(content!).Single(t=>t.Text==longName);
+        }
+        void ToggleWrap()
+        {
+            var menu=Open(group); var item=Command(menu,"В несколько строк");
+            var previous=NameWrapPreference.Current.IsEnabled;
+            try
+            {
+                Need(item.IsEnabled&&item.IsCheckable&&item.IsChecked==previous,"actual checked wrap command");
+                var peer=new MenuItemAutomationPeer(item);
+                if(peer.GetPattern(PatternInterface.Invoke) is IInvokeProvider invoke) invoke.Invoke();
+                else if(peer.GetPattern(PatternInterface.Toggle) is IToggleProvider toggle) toggle.Toggle();
+                else throw new InvalidOperationException("CTX-021 actual wrap menu has no Invoke/Toggle provider");
+                ScopedEnterHarness.Wait(()=>item.IsChecked!=previous&&NameWrapPreference.Current.IsEnabled==item.IsChecked,
+                    "CTX-021 native wrap menu toggle and preference");
+            }
+            finally{menu.IsOpen=false;}
+        }
+        try
+        {
+            Need(NameCell().TextWrapping==(oldWrap?TextWrapping.Wrap:TextWrapping.NoWrap),"initial actual wrap display");
+            ToggleWrap();
+            Need(NameWrapPreference.Current.IsEnabled!=oldWrap&&NameCell().TextWrapping==(!oldWrap?TextWrapping.Wrap:TextWrapping.NoWrap),
+                "mounted name wrapping did not change");
+        }
+        finally{if(NameWrapPreference.Current.IsEnabled!=oldWrap)ToggleWrap();}
+        Need(NameCell().TextWrapping==(oldWrap?TextWrapping.Wrap:TextWrapping.NoWrap),"name wrap preference was not restored");
+        Unchanged("name wrap");
+        Console.WriteLine("CTX021_WRAP_PASS real_name_cell=true private_preference_restored=true");
+
+        search.Text="Решётка CTX021";
+        ScopedEnterHarness.Wait(()=>Physical().SequenceEqual(new[]{202}),"CTX-021 real search debounce");
+        Need(Shown().Any(r=>r.IsSystem&&r.Source.SystemId==system2),"search lost physical system heading");
+        search.Text="";
+        ScopedEnterHarness.Wait(()=>Physical().Length==positions.Length,"CTX-021 search clear");
+        Unchanged("search");
+        Console.WriteLine("CTX021_SEARCH_PASS real_text_changed=true");
+
+        // Native-shaped synthetic allocation snapshot, read-only by design.
+        // No real stage loader is invoked; actual WPF stage columns/filter use
+        // this exact snapshot and their production projection route.
+        var stage=new SqlServerStages.StageInfo(7001,1,false,"Этап 1","Этап 1",null);
+        var stageRows=new[]{
+            new SqlServerStages.StageTableRow(system1,"П1",101,"Вентилятор Ø200","шт",2,30,[2m],0m),
+            new SqlServerStages.StageTableRow(system1,"П1",102,longName,"шт",2,91,[0m],2m),
+            new SqlServerStages.StageTableRow(system2,"В1",201,"Вентилятор Ø200","шт",2,30,[3m],-1m)
+        };
+        var metrics=StageAllocationPresentation.Summarize(1,stageRows.Select(row=>(row.Price,row.Rest,(IReadOnlyList<decimal>)row.PerStage)),
+            out var allocation);
+        var snapshotType=typeof(EstimateView).GetNestedType("InlineStagesSnapshot",BindingFlags.NonPublic)!;
+        var snapshot=snapshotType.GetConstructors(members|BindingFlags.Public).Single(c=>c.GetParameters().Length==12).Invoke(
+            [new List<SqlServerStages.StageInfo>{stage},stageRows.ToDictionary(row=>(int)row.SrcId),null,
+                new Dictionary<long,decimal>{[stage.Id]=150m},(string)rev!,
+                StageAllocationPresentation.IndexSourcesBySystem(stageRows.Select(row=>(row.SystemId,row.SrcId))),metrics,
+                "CTX-021 read-only allocation fixture",allocation,null,h.Cursor,false]);
+        h.Set("_inlineStagesOn",true);h.Set("_inlineStagesData",snapshot);
+        h.Set("_blankStageLabels",Array.AsReadOnly(new[]{"",""}));
+        ((FrameworkElement)page.FindName("InlineStagesBar")).Visibility=Visibility.Visible;
+        Call("RebuildInlineStageColumns");Call("DrawInlineStageCards");Apply();
+        var filter=(ComboBox)page.FindName("InlineStagesFilter");
+        h.Window.UpdateLayout();
+        Need(filter.IsLoaded&&filter.IsVisible&&ReferenceEquals(Window.GetWindow(filter),h.Window),"actual stage filter not mounted");
+        void SelectFilter(string key,params int[] expected)
+        {
+            filter.SelectedItem=filter.Items.OfType<ComboBoxItem>().Single(item=>Equals(item.Tag,key));
+            if(key==StageAllocationPresentation.All)Choose(group,"Развернуть всё");
+            Need(Equals(h.Get("_inlineStagesFilter"),key)&&
+                Physical().OrderBy(id=>id).SequenceEqual(expected.OrderBy(id=>id)),
+                "stage filter "+key+" leaked/missed physical allocation identities");
+        }
+        SelectFilter(StageAllocationPresentation.Assigned,101,201);
+        SelectFilter(StageAllocationPresentation.Undistributed,102,201);
+        SelectFilter(StageAllocationPresentation.Overrun,201);
+        Choose(group,"Одинаковые позиции");
+        bool ExactOverrunGroup()=>Shown().Where(row=>row.IsGroup).ToArray() is [var match]&&
+            match.GroupMemberIds.OrderBy(id=>id).SequenceEqual(new long[]{101,201});
+        Choose(group,"Свернуть все вложенные");
+        Need(ExactOverrunGroup()&&Physical().Length==0,"stage-filtered collapsed same group leaked unrelated rows");
+        Choose(group,"Развернуть всё");
+        Need(ExactOverrunGroup()&&Physical().SequenceEqual(new[]{201}),"stage-filtered expanded same group lost exact overrun member");
+        Choose(group,"Вернуть как в КП");
+        SelectFilter(StageAllocationPresentation.All,positions.Select(row=>row.Id).ToArray());
+        Need(Physical().SequenceEqual(positions.Select(row=>row.Id)),"all stage rows did not restore document order");
+        Unchanged("stage filter");
+        Console.WriteLine("CTX021_STAGE_FILTER_PASS assigned/undistributed/overrun/all real_combo=true synthetic_read_only=true");
+
+        // Width/layout evidence at the desktop's actual current DPI only.
+        // This is not a physical monitor-scaling change.
+        foreach(var (width,height) in new[]{(1250d,820d),(900d,620d)})
+        {
+            h.Window.Width=width;h.Window.Height=height;h.Window.UpdateLayout();grid.UpdateLayout();
+            string SizeOf(string name)=>page.FindName(name) is FrameworkElement element
+                ? $"{name}={element.ActualWidth:F1}x{element.ActualHeight:F1}/{element.Visibility}"
+                : name+"=missing";
+            var ids=Physical();
+            var exact=ids.SequenceEqual(positions.Select(row=>row.Id));
+            var bodyRows=page.Content is Grid rootGrid
+                ? string.Join(",",rootGrid.RowDefinitions.Select(row=>row.ActualHeight.ToString("F1",System.Globalization.CultureInfo.InvariantCulture)))
+                : "unavailable";
+            var chrome=string.Join(" ",new[]{"DocumentHeaderLayout","EstimateToolsBar","TotalsFooterPanel","EstimateTablePanel",
+                "InlineStagesBar","InlineStagesPanelBody"}.Select(SizeOf));
+            Console.WriteLine($"CTX021_LAYOUT_DIAG requested={width}x{height} window={h.Window.ActualWidth:F1}x{h.Window.ActualHeight:F1} page={page.ActualWidth:F1}x{page.ActualHeight:F1} grid={grid.ActualWidth:F1}x{grid.ActualHeight:F1} desired={grid.DesiredSize.Width:F1}x{grid.DesiredSize.Height:F1} render={grid.RenderSize.Width:F1}x{grid.RenderSize.Height:F1} loaded={grid.IsLoaded} visible={grid.IsVisible} items={grid.Items.Count} physical={ids.Length} exact_order={exact} root_rows={bodyRows} stage_on={h.Get("_inlineStagesOn")} stage_filter={h.Get("_inlineStagesFilter")} {chrome}");
+            Need(exact&&grid.Items.Count>2500,"large projection lost physical IDs/order after resize");
+            Need(grid.IsLoaded&&grid.IsVisible&&grid.ActualWidth>0&&grid.ActualHeight>=85,
+                $"large real grid must retain a usable viewport after {width}x{height} resize; see CTX021_LAYOUT_DIAG");
+            var stageBar=(Border)page.FindName("InlineStagesBar");
+            var stageBody=(FrameworkElement)page.FindName("InlineStagesPanelBody");
+            var stageBodyTop=stageBody.TranslatePoint(new Point(),stageBar).Y;
+            var filterTop=filter.TranslatePoint(new Point(),stageBar).Y;
+            Need(stageBar.IsVisible&&stageBody.IsVisible&&stageBody.ActualHeight>0&&
+                stageBodyTop>=0&&stageBodyTop+stageBody.ActualHeight<=stageBar.ActualHeight+1&&
+                filter.IsVisible&&filter.ActualHeight>0&&filterTop>=0&&
+                filterTop+filter.ActualHeight<=stageBar.ActualHeight+1&&
+                h.Get("_inlineStagesOn") is true&&Equals(h.Get("_inlineStagesFilter"),StageAllocationPresentation.All),
+                "expanded stage controls were clipped or hidden to make room for the table");
+            var footerViewport=(ScrollViewer)page.FindName("TotalsCardsViewport");
+            Need(footerViewport.IsVisible&&footerViewport.ActualHeight>0&&footerViewport.ViewportHeight>0&&
+                footerViewport.ExtentHeight>0&&footerViewport.ActualHeight<=footerViewport.MaxHeight+1&&
+                footerViewport.MaxHeight<=Math.Clamp(page.ActualHeight*.42,100,360)+1&&
+                footerViewport.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,
+                "footer cards lost accessible viewport or existing internal scroll");
+            if(footerViewport.ExtentHeight>footerViewport.ViewportHeight+1)
+                Need(footerViewport.ScrollableHeight>0,"overflowing footer cards lost scroll access");
+            Console.WriteLine($"CTX021_LAYOUT_CHROME_PASS stage_body={stageBody.ActualHeight:F1} stage_bar={stageBar.ActualHeight:F1} grid={grid.ActualHeight:F1} footer={footerViewport.ActualHeight:F1} footer_scroll={footerViewport.ScrollableHeight:F1}");
+            var last=Shown().Single(row=>row.Id==3499);
+            grid.ScrollIntoView(last,nameCol);grid.UpdateLayout();
+            Need(nameCol.GetCellContent(last) is not null,"last physical row inaccessible on large sheet");
+            var dpi=VisualTreeHelper.GetDpi(grid);
+            Console.WriteLine($"CTX021_LAYOUT_PASS width={width} height={height} rows={grid.Items.Count} dpi={dpi.PixelsPerInchX:F0} physical_dpi_change=false");
+        }
+        Unchanged("large sheet layout");
+        Console.WriteLine("CTX021_RESULT grouped_sort_reset_collapse_expand_active_edit_wrap_search_stage_large=PASS submissions=0 physical_dpi_change=NOT_RUN");
+    }
 
     private static void SameGroupReadback(bool company=false)
     {

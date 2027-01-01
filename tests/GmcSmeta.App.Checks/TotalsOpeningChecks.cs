@@ -15,6 +15,17 @@ internal static class TotalsOpeningChecks
 {
     internal static void Run()
     {
+        var diagnostic = Environment.GetEnvironmentVariable("GMC_A1358_TOTALS_DIAGNOSTIC");
+        if (!string.IsNullOrEmpty(diagnostic))
+        {
+            A1358FocusWitness.VerifyAdmission();
+            if (!A1358FocusWitness.Enabled || diagnostic is not ("small-tail" or "ambiguous") ||
+                Environment.GetEnvironmentVariable("GMC_A1358_TOTALS_KEYED")=="1" ||
+                Environment.GetEnvironmentVariable("GMC_R5926_OWNERSHIP")=="1")
+                throw new InvalidOperationException("A1358 Totals diagnostic requires one private strict diagnostic selector.");
+            CheckOpening(diagnostic=="small-tail" ? "strict-small-tail" : "keyed-shape", "sum", 2601);
+            return;
+        }
         if(Environment.GetEnvironmentVariable("GMC_A1358_TOTALS_KEYED")=="1")
         {
             if(!A1358FocusWitness.Enabled)
@@ -234,6 +245,8 @@ internal static class TotalsOpeningChecks
         var read = new TaskCompletionSource<SqlServerCostTotals.OwnedTotals>(TaskCreationOptions.RunContinuationsAsynchronously);
         var tiles = view.TotalsTileCostValue.Text;
         var active = true;
+        using var small = scenario=="strict-small-tail" ? new SmallTotalsTailWitness(h,view,
+            data.Lines.Count+(data.VatTop ? 3 : 1),read.Task) : null;
         offer.SetResult((data, cursor)); // SQL has prepared the amounts; hold the writer proof and COMMIT.
         var openingTask = (Task<SqlServerCostTotals.OwnedTotals>)Call("ReadTotalsWithOpeningAsync", read.Task, offer.Task,
             view, (Func<bool>)(() => active), h.Cursor, version, CancellationToken.None)!;
@@ -270,10 +283,15 @@ internal static class TotalsOpeningChecks
             }
             var held = source[0];
             var cell = new DataGridCellInfo(held, grid.Columns[1]);
-            grid.CurrentCell = cell;
-            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
-            Require(!grid.BeginEdit(), "pending native read allowed cell editing");
-            var focus = scenario is "confirm" or "keyed-shape" ? A1358FocusWitness.Capture(grid,held,cell.Column,"Totals") : null;
+            A1358FocusWitness? focus;
+            if (small is not null) focus = small.ObserveTail(source);
+            else
+            {
+                grid.CurrentCell = cell;
+                if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+                Require(!grid.BeginEdit(), "pending native read allowed cell editing");
+                focus = scenario is "confirm" or "keyed-shape" ? A1358FocusWitness.Capture(grid,held,cell.Column,"Totals") : null;
+            }
             var replacement = new ObservableCollection<EstimateView.TotalsRow>([new() { Key = "new" }]);
             if (scenario == "replace") { active = false; grid.ItemsSource = replacement; }
             if (scenario == "failure") read.SetException(new InvalidOperationException("Held SQL failure"));
@@ -309,6 +327,7 @@ internal static class TotalsOpeningChecks
                 (locked || source.Any(row => row.SellEditable)),
                 "confirmed writer or selection did not join the actual rows");
             focus?.Retained(scenario=="keyed-shape"?"confirmation-small-panel":"opening-tail-and-confirmation");
+            small?.ReportAfterConfirmation();
             int passes = counted.Traversals - readsAtConfirmation;
             Require(scenario=="changed-tile" ? passes>=2 : passes==0,
                 $"confirmation traversals {passes}; changed figures must rebind, exact figures must not");
@@ -653,6 +672,354 @@ internal static class TotalsOpeningChecks
         Console.WriteLine("R5926_RESULT callbacks=7/7 ordinary=PASS native_sql=false submissions=0");
     }
 
+
+    // Observe the actual clipped Totals panel, not a fabricated large grid.
+    // The production producer and Background append remain unmodified.
+    private sealed class SmallTotalsTailWitness : IDisposable
+    {
+        private readonly ScopedEnterHarness h;
+        private readonly EstimateTotalsPanel view;
+        private readonly DataGrid grid;
+        private readonly int total;
+        private readonly Task heldRead;
+        private readonly System.ComponentModel.DependencyPropertyDescriptor descriptor;
+        private ObservableCollection<EstimateView.TotalsRow>? source;
+        private EstimateView.TotalsRow[]? firstRows;
+        private EstimateView.TotalsRow? focusedRow;
+        private A1358FocusWitness? focus;
+        private System.Windows.Threading.DispatcherOperation? capture;
+        private Exception? failure;
+        private bool captured, disposed;
+        private int beforeFirstAdd = -1, added;
+        private double startY, startOffset;
+
+        internal int Budget { get; }
+
+        private static void Need(bool condition, string why)
+        {
+            if (!condition) throw new InvalidOperationException("A1358 small Totals: " + why);
+        }
+
+        internal SmallTotalsTailWitness(ScopedEnterHarness h, EstimateTotalsPanel view, int total, Task heldRead)
+        {
+            this.h = h;
+            this.view = view;
+            this.grid = view.TotalsGrid;
+            this.total = total;
+            this.heldRead = heldRead;
+            A1358FocusWitness.VerifyAdmission();
+            Need(A1358FocusWitness.Enabled && grid.ItemsSource is null, "strict private empty mount required");
+            var budget = typeof(EstimateView).GetMethod("TotalsOpeningBudget",
+                BindingFlags.Static | BindingFlags.NonPublic)!;
+            int chosen = 0;
+            // Keep the real scroll layout and row sizes. Only resize the private
+            // host until the product's own clipped viewport budget is smaller
+            // than its actual, bounded canonical set of article rows.
+            foreach (double height in new[] { 640d, 560d, 480d, 420d, 360d, 320d })
+            {
+                h.Window.Height = height;
+                Layout();
+                var outer = GridViewportOffsets.FindViewport(view.TotalsScroll);
+                var inner = GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid));
+                int measured = (int)budget.Invoke(null, [view])!;
+                if (measured >= 4 && measured < total && outer is { ActualHeight: > 0 } &&
+                    inner is not null && outer.IsAncestorOf(inner) &&
+                    inner.TranslatePoint(new Point(), outer).Y < outer.ActualHeight)
+                {
+                    chosen = measured;
+                    break;
+                }
+            }
+            Need(chosen > 0, "NOT_EXERCISED: real host never exposed a smaller nonzero clipped viewport");
+            Budget = chosen;
+            descriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
+            descriptor.AddValueChanged(grid, Mounted);
+        }
+
+        private void Layout()
+        {
+            h.Window.UpdateLayout();
+            grid.UpdateLayout();
+            grid.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+            h.Window.UpdateLayout();
+        }
+
+        private void Mounted(object? sender, EventArgs e)
+        {
+            if (disposed || source is not null ||
+                grid.ItemsSource is not ObservableCollection<EstimateView.TotalsRow> mounted) return;
+            source = mounted;
+            firstRows = mounted.ToArray();
+            mounted.CollectionChanged += RowsChanged;
+            // Loaded is above the producer's Background append. No hold or
+            // pause is inserted into the product; a raced tail is a failed
+            // witness, not something to manufacture by trimming/rebinding.
+            capture = grid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,
+                new Action(CaptureBeforeTail));
+        }
+
+        private void RowsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        {
+            if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Add) return;
+            int count = e.NewItems?.Count ?? 0;
+            if (beforeFirstAdd < 0) beforeFirstAdd = source!.Count - count;
+            added += count;
+        }
+
+        private void CaptureBeforeTail()
+        {
+            try
+            {
+                Need(!disposed && !heldRead.IsCompleted && source is not null && firstRows is not null &&
+                    ReferenceEquals(grid.ItemsSource, source) && firstRows.Length == Budget &&
+                    firstRows.Length < total && source.Count == firstRows.Length && beforeFirstAdd < 0,
+                    "NOT_EXERCISED: no exact real prefix before first append");
+                var row = firstRows![0];
+                var column = grid.Columns[1];
+                var cell = new DataGridCellInfo(row, column);
+                grid.CurrentCell = cell;
+                if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+                Need(!grid.BeginEdit(), "pending native read allowed cell editing");
+                focus = A1358FocusWitness.Capture(grid, row, column, "Totals");
+                Need(focus is not null && source!.Count == firstRows.Length && beforeFirstAdd < 0,
+                    "NOT_EXERCISED: tail ran before genuine focus");
+                focusedRow = row;
+                var outer = GridViewportOffsets.FindViewport(view.TotalsScroll)!;
+                int visible = GridViewportOffsets.RealizedRows(grid)
+                    .Count(r => GridViewportOffsets.RowY(r, outer, requireIntersection: true) is not null);
+                Need(visible > 0 && visible <= firstRows.Length && firstRows.Length <= visible + 4,
+                    $"real clipped viewport+4 mismatch {visible}/{firstRows.Length}");
+                startY = MeasureAnchor();
+                startOffset = view.TotalsScroll.VerticalOffset;
+                Console.WriteLine($"A1358_TOTALS_TINY_MOUNT prefix={firstRows.Length} budget={Budget} visible={visible} full={total} focus=OBSERVED read_pending=true");
+            }
+            catch (Exception ex) { failure = ex; }
+            finally { captured = true; }
+        }
+
+        private double MeasureAnchor()
+        {
+            var outer = GridViewportOffsets.FindViewport(view.TotalsScroll);
+            var row = focusedRow is null ? null : grid.ItemContainerGenerator.ContainerFromItem(focusedRow) as DataGridRow;
+            if (outer is null || row is null || !ReferenceEquals(row.Item, focusedRow) ||
+                GridViewportOffsets.RowY(row, outer, requireIntersection: true) is not double y)
+                throw new InvalidOperationException("actual focused Totals row no longer intersects the outer viewport");
+            return y;
+        }
+
+        internal A1358FocusWitness ObserveTail(ObservableCollection<EstimateView.TotalsRow> mounted)
+        {
+            ScopedEnterHarness.Wait(() => captured, "A1358 actual tiny viewport focus");
+            if (failure is not null) throw new InvalidOperationException("A1358 tiny viewport focus failed", failure);
+            Need(ReferenceEquals(mounted, source) && focus is not null && firstRows is not null && !heldRead.IsCompleted,
+                "focus witness lost its held native read/source");
+            ScopedEnterHarness.Wait(() => !ReferenceEquals(grid.ItemsSource, mounted) ||
+                mounted.Count >= total, "A1358 actual tiny viewport tail");
+            Need(ReferenceEquals(grid.ItemsSource, mounted) && mounted.Count == total &&
+                beforeFirstAdd == firstRows!.Length && added == total - firstRows.Length &&
+                firstRows.SequenceEqual(mounted.Take(firstRows.Length), ReferenceEqualityComparer.Instance) &&
+                !heldRead.IsCompleted && h.Submitted.Length == 0,
+                "tail did not append every remaining row to the genuine focused prefix");
+            focus!.Retained("opening-tail-before-confirmation");
+            Layout();
+            focus.Retained("opening-tail-before-confirmation-layout");
+            Console.WriteLine($"A1358_TOTALS_TAIL_PASS prefix={firstRows.Length} full={mounted.Count} added={added} focus=OBSERVED read_pending=true no_sql=true");
+            ReportPixel("after-tail");
+            return focus;
+        }
+
+        internal void ReportAfterConfirmation()
+        {
+            Layout();
+            Need(h.Submitted.Length==0 && focus is not null, "confirmation attempted a write or lost its focus witness");
+            focus!.Retained("opening-tail-and-confirmation-layout");
+            ReportPixel("after-confirmation");
+        }
+
+        private void ReportPixel(string phase)
+        {
+            // A1359 is independent of the focus criterion. This narrow
+            // Totals-only measurement must not falsely close its five grids.
+            try
+            {
+                double y = MeasureAnchor(), offset = view.TotalsScroll.VerticalOffset;
+                bool pass = ReferenceEquals(grid.ItemsSource, source) && Math.Abs(y - startY) <= 1d;
+                Console.WriteLine(FormattableString.Invariant(
+                    $"A1359_TOTALS_PIXEL_{(pass ? "PASS" : "FAIL")} phase={phase} key={focusedRow!.Key} y_dip={startY:F2}->{y:F2} outer_offset={startOffset:F2}->{offset:F2} same_source={ReferenceEquals(grid.ItemsSource, source)}"));
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.WriteLine($"A1359_TOTALS_PIXEL_NOT_EXERCISED phase={phase} why={ex.Message}");
+            }
+        }
+
+        public void Dispose()
+        {
+            disposed = true;
+            if (capture?.Status == System.Windows.Threading.DispatcherOperationStatus.Pending) capture.Abort();
+            descriptor.RemoveValueChanged(grid, Mounted);
+            if (source is not null) source.CollectionChanged -= RowsChanged;
+        }
+    }
+
+
+    // Negative controls for the same shared key adapter. A mounted synthetic
+    // table is sufficient here; the preceding real Totals publication proves
+    // the actual WPF stale-nonmember failure and repair.
+    private sealed class RejectedAnchorProbe(string key, string name)
+    {
+        public string Key { get; } = key;
+        public string Name { get; set; } = name;
+    }
+
+    private static void CheckRejectedCurrentGuards()
+    {
+        using var host = new ViewportColumnFitChecks.Host();
+        var grid = new DataGrid { AutoGenerateColumns=false, CanUserAddRows=false, SelectionUnit=DataGridSelectionUnit.Cell };
+        var column = new DataGridTextColumn
+        {
+            Header="Name",
+            Binding=new System.Windows.Data.Binding(nameof(RejectedAnchorProbe.Name))
+        };
+        grid.Columns.Add(column);
+        string? Key(object item)=>(item as RejectedAnchorProbe)?.Key;
+        void Need(bool condition,string phase)
+        {
+            if (!condition) throw new InvalidOperationException("A1358 rejected-anchor guard: "+phase);
+        }
+        void Select(RejectedAnchorProbe row)
+        {
+            grid.CurrentCell=new DataGridCellInfo(row,column);
+            grid.SelectedCells.Clear();
+            grid.SelectedCells.Add(grid.CurrentCell);
+            host.Layout(grid);
+            Need(GridSelectionScope.IsCurrentVisibleCell(grid,grid.CurrentCell) &&
+                ReferenceEquals(grid.CurrentCell.Item,row) && grid.SelectedCells.Contains(grid.CurrentCell),"real target not selected");
+        }
+        GridViewportOffsets.KeyedView Capture(out RejectedAnchorProbe old)
+        {
+            old=new RejectedAnchorProbe("duplicate","old");
+            var dup=new RejectedAnchorProbe("duplicate","second");
+            grid.ItemsSource=new ObservableCollection<RejectedAnchorProbe>([old,dup]);
+            host.Layout(grid);
+            Select(old);
+            var view=GridViewportOffsets.KeyedView.Capture(grid,Key);
+            Need(view.CurrentKey is null && view.Cells.Length==0 && view.RejectedCurrent is { } rejected &&
+                ReferenceEquals(rejected.Item,old) && ReferenceEquals(rejected.Column,column),"exact rejected old identity missing");
+            return view;
+        }
+        void Unchanged(ObservableCollection<RejectedAnchorProbe> current,RejectedAnchorProbe target,string phase)
+        {
+            Need(ReferenceEquals(grid.ItemsSource,current) && grid.CurrentCell.IsValid &&
+                ReferenceEquals(grid.CurrentCell.Item,target) && ReferenceEquals(grid.CurrentCell.Column,column) &&
+                grid.SelectedCells.Contains(grid.CurrentCell),phase);
+        }
+
+        // Even the same rejected object can still be a legitimate member of
+        // the new view (for example after a filter). Do not clear it.
+        var view=Capture(out var retained);
+        var next=new ObservableCollection<RejectedAnchorProbe>([retained,new("new","other")]);
+        grid.ItemsSource=next; host.Layout(grid); Select(retained);
+        Need(!view.Restore(grid,Key,()=>ReferenceEquals(grid.ItemsSource,next)),"retained member must retire stale restore");
+        Unchanged(next,retained,"retained current/selection changed");
+
+        // The rejected old key cannot displace a different valid cell chosen
+        // after mounting its replacement.
+        view=Capture(out _);
+        var newer=new RejectedAnchorProbe("new","new valid selection");
+        next=new ObservableCollection<RejectedAnchorProbe>([new("duplicate","new canonical"),newer]);
+        grid.ItemsSource=next; host.Layout(grid); Select(newer);
+        Need(!view.Restore(grid,Key,()=>ReferenceEquals(grid.ItemsSource,next)),"newer current must retire stale restore");
+        Unchanged(next,newer,"new valid current/selection changed");
+        Need(!view.Restore(grid,Key,()=>false),"retired owner accepted");
+        Unchanged(next,newer,"retired owner changed current");
+
+        // An open real editor is a layout fence, not authority to clear the
+        // rejected anchor. Leave its draft unsubmitted and cancel locally.
+        var editor=ScopedEnterHarness.Begin(grid,newer,column);
+        Need(editor is not null && GridEditInteraction.HasLayoutBlockingEdit(grid),"real active editor not exercised");
+        try
+        {
+            editor!.Text="private test draft";
+            Need(!view.Restore(grid,Key,()=>ReferenceEquals(grid.ItemsSource,next)) &&
+                ReferenceEquals(grid.ItemsSource,next) && ReferenceEquals(grid.CurrentCell.Item,newer) &&
+                GridEditInteraction.HasLayoutBlockingEdit(grid) &&
+                ReferenceEquals(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)),editor) &&
+                editor.Text=="private test draft","active editor or its draft was disturbed");
+        }
+        finally
+        {
+            grid.CancelEdit(DataGridEditingUnit.Cell);
+            grid.CancelEdit(DataGridEditingUnit.Row);
+        }
+
+        // WPF's SelectedCellsChanged is synchronous even on the same source.
+        // Start with two real selected cells and no current, so the rejected
+        // old view may start removing them. The first removal installs the
+        // surviving new current; the second removal must never take place.
+        var callbackView=Capture(out _);
+        var a=new RejectedAnchorProbe("a","first new cell");
+        var b=new RejectedAnchorProbe("b","second new cell");
+        var callbackSource=new ObservableCollection<RejectedAnchorProbe>([a,b]);
+        grid.ItemsSource=callbackSource; host.Layout(grid);
+        var aCell=new DataGridCellInfo(a,column);
+        var bCell=new DataGridCellInfo(b,column);
+        grid.SelectedCells.Clear();
+        grid.CurrentCell=default;
+        grid.SelectedCells.Add(aCell);
+        grid.SelectedCells.Add(bCell);
+        grid.CurrentCell=default;
+        Need(!grid.CurrentCell.IsValid && grid.SelectedCells.Count==2 &&
+            grid.SelectedCells.Contains(aCell) && grid.SelectedCells.Contains(bCell),
+            "same-source callback NOT_EXERCISED: two selected cells and invalid current required");
+        DataGridCellInfo? survivor=null;
+        int callbacks=0, laterMutations=0;
+        bool installing=false;
+        SelectedCellsChangedEventHandler change=(_,args)=>
+        {
+            if (installing) return;
+            if (callbacks!=0) { laterMutations++; return; }
+            if (args.RemovedCells.Count==0) return;
+            callbacks++;
+            if (grid.SelectedCells.Count!=1) return;
+            var remaining=grid.SelectedCells[0];
+            survivor=remaining;
+            installing=true;
+            try
+            {
+                grid.CurrentCell=remaining;
+                if (!grid.SelectedCells.Contains(remaining)) grid.SelectedCells.Add(remaining);
+            }
+            finally { installing=false; }
+        };
+        bool restored;
+        grid.SelectedCellsChanged+=change;
+        try { restored=callbackView.Restore(grid,Key,()=>ReferenceEquals(grid.ItemsSource,callbackSource)); }
+        finally { grid.SelectedCellsChanged-=change; }
+        Need(!restored && callbacks==1 && laterMutations==0 && survivor is { } kept &&
+            ReferenceEquals(grid.ItemsSource,callbackSource) && GridSelectionScope.IsCurrentVisibleCell(grid,grid.CurrentCell) &&
+            ReferenceEquals(grid.CurrentCell.Item,kept.Item) && ReferenceEquals(grid.CurrentCell.Column,kept.Column) &&
+            grid.SelectedCells.Count==1 && ReferenceEquals(grid.SelectedCells[0].Item,kept.Item) &&
+            ReferenceEquals(grid.SelectedCells[0].Column,kept.Column),
+            $"same-source callback displaced new current/selection: callbacks={callbacks} later_mutations={laterMutations}");
+        Console.WriteLine("A1358_REJECTED_CURRENT_SAME_SOURCE_PASS callback=1 later_mutations=0 survivor_current=true survivor_selected=true no_sql=true");
+
+        // A reentrant owner may replace both source and current while the
+        // authorization callback is evaluated. Never apply the old selection.
+        var fresh=new RejectedAnchorProbe("fresh","new source");
+        var replacement=new ObservableCollection<RejectedAnchorProbe>([fresh]);
+        Need(!view.Restore(grid,Key,()=>
+        {
+            grid.ItemsSource=replacement;
+            host.Layout(grid);
+            Select(fresh);
+            return false;
+        }),"reentrant owner unexpectedly accepted");
+        Unchanged(replacement,fresh,"reentrant replacement lost its current/selection");
+        Console.WriteLine("A1358_REJECTED_CURRENT_GUARDS_PASS retained_member=true independent_current=true retired_owner=true real_editor=true reentrant_source=true no_sql=true");
+    }
+
     private static void CheckActualKeyedTotals(ScopedEnterHarness h, EstimateTotalsPanel view,
         SqlServerCostTotals.OwnedTotals initial, ContractTotals header, int count, bool locked, string mode)
     {
@@ -704,9 +1071,68 @@ internal static class TotalsOpeningChecks
         // Controlled malformed old visual cache: do not promote the duplicate old anchor.
         var dup=new EstimateView.TotalsRow{Key="pnr",Kind="line",Name="deliberate ambiguous visual row"};
         Rows().Add(dup); Layout();
-        var ambiguous=Rows().First(r=>r.Key=="pnr");
+        var ambiguousSource=Rows();
+        var ambiguous=ambiguousSource.First(r=>r.Key=="pnr");
         _=A1358FocusWitness.Capture(grid,ambiguous,column,"Totals-ambiguous-old");
-        Publish(Shape(false));
+        bool diagnostic = Environment.GetEnvironmentVariable("GMC_A1358_TOTALS_DIAGNOSTIC")=="ambiguous";
+        if (!diagnostic) Publish(Shape(false));
+        else
+        {
+            Need(ambiguousSource.Count(r=>r.Key=="pnr")==2 && !ReferenceEquals(ambiguous,dup),
+                "diagnostic old duplicate fixture is not exact");
+            var saved = GridViewportOffsets.KeyedView.Capture(grid,item=>(item as EstimateView.TotalsRow)?.Key);
+            Need(saved.CurrentKey!="pnr" && saved.Cells.All(c=>c.Key!="pnr") &&
+                saved.CurrentAnchor?.Key!="pnr" && saved.TopAnchor?.Key!="pnr",
+                "diagnostic capture itself accepted ambiguous old key");
+            Console.WriteLine("A1358_TOTALS_AMBIGUITY_CAPTURE old_count=2 current_rejected=true selected_rejected=true anchor_rejected=true");
+            string Describe(object? item)
+            {
+                if (item is not EstimateView.TotalsRow row) return "none";
+                var live = (grid.ItemsSource as ObservableCollection<EstimateView.TotalsRow>)?.Any(r=>ReferenceEquals(r,row))==true;
+                string relation = ReferenceEquals(row,ambiguous) ? "old-pnr" : ReferenceEquals(row,dup) ? "old-duplicate" :
+                    live ? "live-other-instance" : "other-nonmember";
+                return $"{row.Key}:{relation}:member={live}";
+            }
+            void Trace(string phase)
+            {
+                var cell = grid.CurrentCell;
+                string selected = string.Join(",",grid.SelectedCells.Select(c=>Describe(c.Item)));
+                Console.WriteLine($"A1358_TOTALS_AMBIGUITY_TRACE phase={phase} source={(ReferenceEquals(grid.ItemsSource,ambiguousSource)?"old":"new")} rows={grid.Items.Count} current_valid={cell.IsValid} current={Describe(cell.Item)} current_live={GridSelectionScope.IsCurrentVisibleCell(grid,cell)} selected=[{selected}]");
+            }
+            var dp=System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty,typeof(DataGrid))!;
+            EventHandler sourceChanged=(_,_)=>Trace("actual-source-change");
+            EventHandler<EventArgs> currentChanged=(_,_)=>Trace("actual-current-change");
+            SelectedCellsChangedEventHandler selectionChanged=(_,_)=>Trace("actual-selection-change");
+            SqlServerCostTotals.OwnedTotals? read3=null;
+            var ambiguousFigure=Shape(false);
+            dp.AddValueChanged(grid,sourceChanged);
+            grid.CurrentCellChanged+=currentChanged;
+            grid.SelectedCellsChanged+=selectionChanged;
+            try
+            {
+                Trace("before");
+                read3=Publish(ambiguousFigure);
+                Trace("after-layout");
+            }
+            finally
+            {
+                dp.RemoveValueChanged(grid,sourceChanged);
+                grid.CurrentCellChanged-=currentChanged;
+                grid.SelectedCellsChanged-=selectionChanged;
+            }
+            Need(read3 is not null && !ReferenceEquals(Rows(),ambiguousSource) && Rows().Count==8 &&
+                Rows().Count(r=>r.Key=="pnr")==1 && ReferenceEquals(h.Get("_totalsPublishedRead"),read3),
+                "actual ambiguous-shape publication missing (not evidence of promoted current)");
+            ExactCanonical(ambiguousFigure);
+            var newPnr=Rows().Single(r=>r.Key=="pnr");
+            var current=grid.CurrentCell;
+            bool liveNew=ReferenceEquals(current.Item,newPnr) && GridSelectionScope.IsCurrentVisibleCell(grid,current);
+            bool staleOld=ReferenceEquals(current.Item,ambiguous)||ReferenceEquals(current.Item,dup);
+            bool selectedNew=grid.SelectedCells.Any(c=>ReferenceEquals(c.Item,newPnr));
+            string result=liveNew?"CURRENT_LIVE_NEW_PNR":staleOld?"CURRENT_STALE_OLD_NONMEMBER":
+                selectedNew?"SELECTED_LIVE_PNR":current.Item is EstimateView.TotalsRow {Key:"pnr"}?"CURRENT_OTHER_PNR":"CLEAN";
+            Console.WriteLine($"A1358_TOTALS_AMBIGUITY_DIAG result={result} current_valid={current.IsValid} live_new={liveNew} stale_old={staleOld} selected_new={selectedNew} rows={Rows().Count} no_sql=true");
+        }
         Need(Rows().Count(r=>r.Key=="pnr")==1 && !grid.SelectedCells.Any(c=>c.Item is EstimateView.TotalsRow {Key:"pnr"}) &&
             grid.CurrentCell.Item is not EstimateView.TotalsRow {Key:"pnr"},"ambiguous old key promoted");
         Console.WriteLine("A1358_TOTALS_AMBIGUOUS_OLD_PASS");
@@ -730,6 +1156,7 @@ internal static class TotalsOpeningChecks
             grid.SelectedCells.Any(c=>ReferenceEquals(c.Item,chosen)&&ReferenceEquals(c.Column,column))&&
             ReferenceEquals(h.Get("_totalsPublishedRead"),oldRead)&&h.Submitted.Length==0,"retired mount overwrote new source/selection");
         Console.WriteLine("A1358_TOTALS_REENTRANT_MOUNT_PASS exact_new_source=true current=true selection=true no_sql=true");
+        if (diagnostic) CheckRejectedCurrentGuards();
     }
 
 }

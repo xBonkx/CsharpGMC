@@ -253,12 +253,41 @@ internal static class GridSelectionScope
     // selection and viewport. Preserve the same exact selection replacement
     // as RestoreKeyedCore, without resolving those keys a second time.
     internal static bool TryReplaceResolvedCellsAndCurrent(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
-        DataGridCellInfo? current, Func<bool> isCurrent)
+        DataGridCellInfo? current, Func<bool> isCurrent, DataGridCellInfo? rejectedCurrent = null)
     {
         using var fence = new CellRestoreFence(grid, isCurrent);
         if (!fence.IsCurrent) return false;
         if (current is { } anchor && !RestoreCurrentCell(grid, anchor.Item, anchor.Column)) return false;
-        return ReplaceCells(grid, cells, fence);
+        if (current is not null || rejectedCurrent is not { } rejected) return ReplaceCells(grid, cells, fence);
+
+        // WPF can retain a valid-looking CurrentCell pointing at a retired
+        // nonmember after replacing ItemsSource. Only the exact rejected old
+        // cell is eligible for retirement. A newer current or a retained row
+        // must keep its selection and viewport, even if its key was ambiguous.
+        bool IsRejected(DataGridCellInfo cell) => cell.IsValid &&
+            ReferenceEquals(cell.Item, rejected.Item) && ReferenceEquals(cell.Column, rejected.Column);
+        bool RetainedItem() => grid.Items.Cast<object>().Any(item => ReferenceEquals(item, rejected.Item));
+        bool rejectedAbsent = !RetainedItem();
+        bool MutationCurrent() => !grid.CurrentCell.IsValid || rejectedAbsent && IsRejected(grid.CurrentCell);
+        var before = grid.CurrentCell;
+        if (before.IsValid && (!IsRejected(before) || !rejectedAbsent)) return false;
+        if (!fence.IsCurrent) return false;
+        if (before.IsValid != grid.CurrentCell.IsValid || before.IsValid && !IsRejected(grid.CurrentCell)) return false;
+        // A same-source selection callback can choose a newer current after
+        // the first removal. The source fence is still valid, but the next
+        // removal would overwrite that new selection. Check the rare old
+        // anchor permission at each mutation, after the owner callback.
+        if (!ReplaceCells(grid, cells, fence, mutationCurrent: MutationCurrent) || !fence.IsCurrent || !MutationCurrent()) return false;
+
+        // Selection callbacks can establish a different current cell. Do not
+        // clear it or resume the retired viewport. Scan by reference (not
+        // IndexOf/equality, or column visibility) only on this rare path.
+        if (!grid.CurrentCell.IsValid) return true;
+        if (!IsRejected(grid.CurrentCell) || RetainedItem() || !fence.IsCurrent) return false;
+        if (!grid.CurrentCell.IsValid) return true;
+        if (!IsRejected(grid.CurrentCell)) return false;
+        grid.CurrentCell = default;
+        return fence.IsCurrent && !grid.CurrentCell.IsValid;
     }
 
     private sealed class CellReferenceComparer : IEqualityComparer<DataGridCellInfo>
@@ -306,9 +335,10 @@ internal static class GridSelectionScope
     }
 
     private static bool ReplaceCells(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
-        CellRestoreFence fence, bool targetsValidated = false)
+        CellRestoreFence fence, bool targetsValidated = false, Func<bool>? mutationCurrent = null)
     {
         if (!fence.IsCurrent) return false;
+        if (mutationCurrent?.Invoke() == false) return false;
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToHashSet();
         var desired = cells.Where(cell => cell.IsValid && columns.Contains(cell.Column))
             .ToHashSet(CellReferenceComparer.Instance);
@@ -320,19 +350,22 @@ internal static class GridSelectionScope
                 desired.RemoveWhere(cell => missing.Contains(cell.Item));
         }
         if (!fence.IsCurrent) return false;
+        if (mutationCurrent?.Invoke() == false) return false;
         var before = grid.SelectedCells.ToHashSet(CellReferenceComparer.Instance);
         foreach (var cell in before)
         {
             if (!fence.IsCurrent) return false;
+            if (mutationCurrent?.Invoke() == false) return false;
             if (!desired.Contains(cell)) grid.SelectedCells.Remove(cell);
         }
         foreach (var cell in desired)
         {
             if (!fence.IsCurrent) return false;
+            if (mutationCurrent?.Invoke() == false) return false;
             if (cell.Column.Visibility == Visibility.Visible && !before.Contains(cell))
                 grid.SelectedCells.Add(cell);
         }
-        return fence.IsCurrent;
+        return fence.IsCurrent && mutationCurrent?.Invoke() != false;
     }
 
     // CurrentCellChanged and SelectionChanged are synchronous. Keep both

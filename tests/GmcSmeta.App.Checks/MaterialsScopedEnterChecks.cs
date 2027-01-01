@@ -377,6 +377,11 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_CTX026_MENU_MATRIX") == "1")
+        {
+            MaterialsViewMenuChecks.Run();
+            return;
+        }
         if(Environment.GetEnvironmentVariable("GMC_MATERIALS_INLINE_FIRST_SUPPLIER") is { } supplierMode &&
             supplierMode is ("1" or "before" or "after" or "escape" or "reject" or "unknown" or "missing" or "by-name" or "ambiguous"))
         {

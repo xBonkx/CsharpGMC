@@ -109,6 +109,10 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
         DataGridColumn? Column, GridViewportOffsets? Offsets,
         SummaryViewportAnchor.Row? CurrentAnchor, SummaryViewportAnchor.Row? TopAnchor)
     {
+        // Unlike a reusable key, this is only proof of the exact old cell
+        // that was rejected. It must never authorize a selection or scroll.
+        internal DataGridCellInfo? RejectedCurrent { get; init; }
+
         internal static KeyedView Capture(DataGrid grid, Func<object, string?> identity)
         {
             var selected = GridSelectionScope.CaptureVisibleCells<object>(grid)
@@ -132,7 +136,10 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
                 currentKey is not null && unique.ContainsKey(currentKey) ? currentKey : null,
                 current.Column, GridViewportOffsets.Capture(grid),
                 active is { } a && unique.ContainsKey(a.Key) ? active : null,
-                top is { } t && unique.ContainsKey(t.Key) ? top : null);
+                top is { } t && unique.ContainsKey(t.Key) ? top : null)
+            {
+                RejectedCurrent = currentKey is not null && !unique.ContainsKey(currentKey) ? current : null
+            };
         }
 
         internal bool Restore(DataGrid grid, Func<object, string?> identity, Func<bool> current)
@@ -147,8 +154,13 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
             var byKey = GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted, item => identity(item)!);
             DataGridCellInfo? currentCell = CurrentKey is { } currentKey && Column is { } column &&
                 byKey.TryGetValue(currentKey, out var restoredCurrent) ? new(restoredCurrent, column) : null;
-            if (!GridSelectionScope.TryReplaceResolvedCellsAndCurrent(grid, Cells.Where(cell => byKey.ContainsKey(cell.Key))
-                .Select(cell => new DataGridCellInfo(byKey[cell.Key], cell.Column)), currentCell, Owns)) return false;
+            var resolvedCells = Cells.Where(cell => byKey.ContainsKey(cell.Key))
+                .Select(cell => new DataGridCellInfo(byKey[cell.Key], cell.Column));
+            if (currentCell is null && RejectedCurrent is { } rejected)
+            {
+                if (!GridSelectionScope.TryReplaceResolvedCellsAndCurrent(grid, resolvedCells, currentCell, Owns, rejected)) return false;
+            }
+            else if (!GridSelectionScope.TryReplaceResolvedCellsAndCurrent(grid, resolvedCells, currentCell, Owns)) return false;
             var anchor = SummaryViewportAnchor.Choose(CurrentAnchor, TopAnchor, byKey.Keys.ToHashSet(StringComparer.Ordinal));
             var resolved = anchor is { } target ? new ReferenceAnchor(byKey[target.Key], target.Y) : (ReferenceAnchor?)null;
             if (Owns()) Offsets?.RestoreResolvedAnchor(grid, resolved, Owns);
