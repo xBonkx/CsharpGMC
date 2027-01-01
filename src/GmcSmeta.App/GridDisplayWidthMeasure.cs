@@ -20,6 +20,11 @@ internal sealed class GridDisplayWidthMeasure(DataGrid grid, double? pixelsPerDi
     private readonly Dictionary<char, double> _digits = new();
     private readonly Dictionary<string, double> _texts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double> _headerWords = new(StringComparer.Ordinal);
+    // Retained fitters revisit identical complete headers in later passes.
+    // Store their raw longest-word shape, not an inset-specific width, and
+    // retain only a bounded number/length of exact strings.
+    private const int MaxCachedHeaders = 128;
+    private readonly Dictionary<string, double?> _headers = new(StringComparer.Ordinal);
 
     private double Shape(string text) => new FormattedText(text, DisplayCulture,
         FlowDirection.LeftToRight, _typeface, _size, Brushes.Black, _dpi).WidthIncludingTrailingWhitespace;
@@ -45,21 +50,34 @@ internal sealed class GridDisplayWidthMeasure(DataGrid grid, double? pixelsPerDi
         return width;
     }
 
+    private static double HeaderWidth(double shaped, double inset) => Math.Max(0, Math.Ceiling(shaped + inset));
+
     internal double Header(string text, double inset = 18)
     {
-        double width = 0;
-        foreach (var word in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        var length = text.Length;
+        if (!_headers.TryGetValue(text, out var longest))
         {
-            // Headers must retain full shaping, even for numeric words.
-            // Cache raw widths, not padded/rounded values, per measurement pass.
-            if (!_headerWords.TryGetValue(word, out var shaped))
+            // A null maximum distinguishes an empty/whitespace header from
+            // a real zero-width word, preserving the original zero result
+            // independently of the caller's inset.
+            longest = null;
+            foreach (var word in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
             {
-                shaped = Shape(word);
-                if (_headerWords.Count < 256 && word.Length <= MaxCachedTextLength) _headerWords.Add(word, shaped);
+                // Headers must retain full shaping, even for numeric words.
+                // Cache raw widths, not padded/rounded values.
+                if (!_headerWords.TryGetValue(word, out var shaped))
+                {
+                    shaped = Shape(word);
+                    if (_headerWords.Count < 256 && word.Length <= MaxCachedTextLength) _headerWords.Add(word, shaped);
+                }
+                longest = longest is double previous ? Math.Max(previous, shaped) : shaped;
             }
-            width = Math.Max(width, Math.Ceiling(shaped + inset));
+            if (_headers.Count < MaxCachedHeaders && length <= MaxCachedTextLength)
+                _headers.Add(text, longest);
         }
-        return width;
+        // Ceiling and the common inset are monotone in the raw shape: the
+        // longest shaped word yields the same maximum as rounding each word.
+        return longest is double width ? HeaderWidth(width, inset) : 0;
     }
 
     // Match the estimate cell's horizontal inset and the optional 22-DIP

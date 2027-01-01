@@ -170,6 +170,42 @@ internal static class SummaryColumnFitChecks
         Require(display.Header("", 10) == 0 && display.Header("Сумма 123", 10) ==
             new GridDisplayWidthMeasure(formatGrid).Header("Сумма 123", 10),
             "Cached and uncached header measurements must agree.");
+        // Full-header hits must agree with the prior longest-word shaping,
+        // including different insets and headers without words.
+        double OriginalHeader(string text, double inset)
+        {
+            var font = new System.Windows.Media.Typeface(formatGrid.FontFamily, formatGrid.FontStyle,
+                FontWeights.Bold, formatGrid.FontStretch);
+            var dip = System.Windows.Media.VisualTreeHelper.GetDpi(formatGrid).PixelsPerDip;
+            double width = 0;
+            foreach (var word in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var shaped = new System.Windows.Media.FormattedText(word, System.Globalization.CultureInfo.GetCultureInfo("ru-RU"),
+                    FlowDirection.LeftToRight, font, formatGrid.FontSize, System.Windows.Media.Brushes.Black, dip).WidthIncludingTrailingWhitespace;
+                width = Math.Max(width, Math.Ceiling(shaped + inset));
+            }
+            return width;
+        }
+        var headerCache = new GridDisplayWidthMeasure(formatGrid);
+        const string repeatedHeader = "Сумма 123";
+        foreach (double inset in new[] {18d, 10d, 0d, -10000d, double.NaN, double.PositiveInfinity, double.NegativeInfinity})
+        {
+            Require(headerCache.Header(repeatedHeader, inset).Equals(OriginalHeader(repeatedHeader, inset)),
+                "Repeated complete header must preserve its caller's exact inset and prior rounding.");
+            Require(headerCache.Header(" \t\r\n", inset).Equals(0d), "Empty header must ignore its inset.");
+        }
+        var fullHeaders = (System.Collections.IDictionary)(typeof(GridDisplayWidthMeasure).GetField("_headers",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(headerCache)
+            ?? throw new InvalidOperationException("Expected full header cache."));
+        Require(fullHeaders.Count == 2 && fullHeaders.Contains(repeatedHeader),
+            "Repeated insets must reuse a single exact full-header entry.");
+        string oversizedHeader = new('Ж', 257);
+        Require(headerCache.Header(oversizedHeader, 18).Equals(OriginalHeader(oversizedHeader, 18)) &&
+            !fullHeaders.Contains(oversizedHeader), "Oversized header must be measured exactly without retention.");
+        for (int i = 0; i < 140; i++) _ = headerCache.Header("Header " + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Require(fullHeaders.Count == 128 && fullHeaders.Contains(repeatedHeader) &&
+            headerCache.Header(repeatedHeader, 10).Equals(OriginalHeader(repeatedHeader, 10)),
+            "Full-header cache must remain bounded and retain exact first entries.");
         var smallFontWidth = display.Cell("−123 456 789,00");
         formatGrid.FontSize = 22;
         Require(new GridDisplayWidthMeasure(formatGrid).Cell("−123 456 789,00") > smallFontWidth,
