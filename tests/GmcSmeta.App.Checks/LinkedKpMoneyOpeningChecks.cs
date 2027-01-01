@@ -19,6 +19,7 @@ internal static class LinkedKpMoneyOpeningChecks
     // prewarm fixture's footer geometry, viewport anchor or dispatcher timing.
     internal static void Run()
     {
+        A1358FocusWitness.VerifyAdmission();
         var profile=Path.Combine(Path.GetTempPath(),"gmc-linked-kp-opening-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
@@ -30,7 +31,7 @@ internal static class LinkedKpMoneyOpeningChecks
         };
         try
         {
-            const string connection="Data Source=.;Initial Catalog=GmcSmeta_LinkedKpOpening;Integrated Security=true;TrustServerCertificate=true;Connect Timeout=1";
+            var connection = A1358FocusWitness.OfflineConnection();
             var page=new EstimateView(new SqlConnection(connection),
                 new DocRow(1,1,"kp","KP","","","","",false,0,0,0,0),connection);
             window.Content=page;
@@ -98,6 +99,8 @@ internal static class LinkedKpMoneyOpeningChecks
                     page.OpeningMoneyForPublication(7,visit+1,doc,actualCursor) is null &&
                     page.OpeningMoneyForPublication(7,visit,doc,new SqlWriteFeedCursor(cursor.ProtocolEpoch,12,1,8)) is null,
                     "foreign image, request, visit or cursor reused cached labels");
+                var focus = scenario=="sum" ? A1358FocusWitness.Capture(grid, source![4],
+                    grid.Columns.First(c=>c.Visibility==Visibility.Visible), "KP") : null;
                 int initialCount=source!.Count, resets=0;
                 source.CollectionChanged+=(_,e)=>{if(e.Action==NotifyCollectionChangedAction.Reset)resets++;};
                 if(scenario=="stale")current=false;
@@ -123,6 +126,7 @@ internal static class LinkedKpMoneyOpeningChecks
                             "terminal amounts differ or left loading status");
                     }
                     page.CompleteInitialEstimateViewport(7,doc,actualCursor);
+                    focus?.Retained("opening-tail");
                     grid.ItemsSource=null;
                 }
                 else Need(grid.ItemsSource is null && before.SequenceEqual(Labels()) && source.Count==initialCount,

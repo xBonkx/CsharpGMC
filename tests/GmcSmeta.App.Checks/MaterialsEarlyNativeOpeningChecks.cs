@@ -136,6 +136,9 @@ internal static class MaterialsEarlyNativeOpeningChecks
                             throw new Exception($"Automatic-height Materials must use real visible rows + 4: {mounted}/{shown}.");
                     }
                     var first = source[1];
+                    var stableFocus = !fail && !changeFilter ? A1358FocusWitness.Capture(grid, first,
+                        grid.Columns.First(c=>c.Visibility==Visibility.Visible), "Materials") : null;
+                    A1358FocusWitness? filterFocus = null;
                     DataGridCellInfo held = default;
                     var retainedCount = source.Count;
                     if (changeFilter)
@@ -148,6 +151,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                         page.UpdateLayout();
                         retainedCount = source.Count;
                         if (grid.BeginEdit()) throw new Exception("Read-only first frame admitted an edit.");
+                        if (!fail) filterFocus = A1358FocusWitness.Capture(grid, row, held.Column, "Materials");
                         view.MaterialsSearch.Text = row.Name;
                         view.MaterialsSearch.Text = "нет такой детали";
                         view.MaterialsSearch.Text = row.Name;
@@ -205,6 +209,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                             current.PositionId != ((Row)held.Item).PositionId || !grid.SelectedCells.Contains(grid.CurrentCell) ||
                             (!changeSort && !GridViewportOffsets.VisibleItems(grid).Any(row => ReferenceEquals(row, held.Item))))
                             throw new Exception("Confirmed filter lost the surviving cell or viewport anchor.");
+                        filterFocus?.Rebuilt(item=>((Row)item).PositionId, "confirmed-filter-or-sort");
                     }
                     else
                     {
@@ -212,6 +217,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                         if (!ReferenceEquals(grid.ItemsSource, source) || source.Count != expected.Count || !ReferenceEquals(first, source[1]) ||
                             !source.Select(r => r.PositionId).SequenceEqual(expected.Select(r => r.PositionId)))
                             throw new Exception("The completed read replaced the first rows or their collection");
+                        stableFocus?.Retained("opening-tail");
                     }
                 }
                 finally

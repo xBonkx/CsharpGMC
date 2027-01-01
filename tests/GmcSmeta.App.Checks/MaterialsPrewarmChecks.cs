@@ -22,6 +22,7 @@ internal static class MaterialsPrewarmChecks
 
     internal static void Run()
     {
+        A1358FocusWitness.VerifyAdmission();
         MaterialsCollapsedOpeningChecks.Run();
         Require(EstimateView.MaterialsLoadVisitMatches(7, 7, false, false), "The original visit remains valid");
         Require(EstimateView.MaterialsLoadVisitMatches(7, 8, true, true), "The first visible visit can take over its preparation");
@@ -42,7 +43,7 @@ internal static class MaterialsPrewarmChecks
         };
         try
         {
-            var connection = "Data Source=.;Initial Catalog=GmcSmeta_MaterialsPrewarm;Integrated Security=true;TrustServerCertificate=true";
+            var connection = A1358FocusWitness.OfflineConnection();
             var page = new EstimateView(new SqlConnection(connection),
                 new DocRow(1, 1, "kp", "КП", "", "", "", "", false, 0, 0, 0, 0), connection);
             MaterialsCheckedOpeningChecks.Run(page);

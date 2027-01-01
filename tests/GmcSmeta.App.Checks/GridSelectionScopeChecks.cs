@@ -423,3 +423,119 @@ internal static class GridSelectionScopeChecks
         if (!condition) throw new InvalidOperationException(message);
     }
 }
+
+// The existing five stock checks opt in to one strict, no-SQL focus witness.
+// A positive selection never substitutes for an unobserved keyboard focus.
+internal sealed class A1358FocusWitness
+{
+    internal static bool Enabled => Environment.GetEnvironmentVariable("GMC_A1358_STRICT_FOCUS") == "1";
+    internal static string OfflineConnection() =>
+        @"Data Source=np:\\.\pipe\gmc-no-db-" + Guid.NewGuid().ToString("N") +
+        ";Initial Catalog=master;Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0";
+    private readonly DataGrid grid;
+    private readonly object source, row;
+    private readonly DataGridColumn column;
+    private readonly System.Windows.IInputElement focused;
+    private readonly string panel;
+    private A1358FocusWitness(DataGrid grid, object source, object row, DataGridColumn column,
+        System.Windows.IInputElement focused, string panel)
+        => (this.grid, this.source, this.row, this.column, this.focused, this.panel) =
+           (grid, source, row, column, focused, panel);
+    private static void Need(bool condition, string message)
+    { if (!condition) throw new InvalidOperationException("A1358 " + message); }
+    internal static void VerifyAdmission() { if (Enabled) RequireIsolation(); }
+    private static void RequireIsolation()
+    {
+        Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" &&
+             string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")),
+             "strict focus requires private desktop and no SQL target");
+    }
+    private static IEnumerable<DataGridCell> Cells(DependencyObject root)
+    {
+        for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is DataGridCell cell) yield return cell;
+            foreach (var nested in Cells(child)) yield return nested;
+        }
+    }
+    private static bool Selected(DataGrid grid, object row, DataGridColumn column) =>
+        ReferenceEquals(grid.CurrentCell.Item, row) && ReferenceEquals(grid.CurrentCell.Column, column) &&
+        (grid.SelectionUnit == DataGridSelectionUnit.FullRow
+            ? ReferenceEquals(grid.SelectedItem, row)
+            : grid.SelectedCells.Any(c => ReferenceEquals(c.Item, row) && ReferenceEquals(c.Column, column)));
+    internal static A1358FocusWitness? Capture(DataGrid grid, object row, DataGridColumn column, string panel)
+    {
+        if (!Enabled) return null;
+        RequireIsolation();
+        var source = grid.ItemsSource;
+        Need(source is not null && grid.IsLoaded && grid.IsEnabled && grid.IsVisible && grid.Items.Contains(row) &&
+             column.Visibility == Visibility.Visible, panel + " must have an actual mounted selectable cell");
+        grid.CurrentCell = new DataGridCellInfo(row, column);
+        if (grid.SelectionUnit == DataGridSelectionUnit.FullRow) grid.SelectedItem = row;
+        else if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
+        grid.ScrollIntoView(row, column);
+        grid.UpdateLayout();
+        var cell = Cells(grid).SingleOrDefault(c => ReferenceEquals(c.Column, column) && ReferenceEquals(c.DataContext, row));
+        Need(cell is not null && cell.IsLoaded && cell.IsVisible && cell.IsEnabled, panel + " real cell not realized");
+        var window = Window.GetWindow(grid);
+        Need(window is not null && window.IsVisible, panel + " no mounted window");
+        window!.Activate();
+        cell!.Focus();
+        grid.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+        var focus = System.Windows.Input.Keyboard.FocusedElement;
+        Need(ReferenceEquals(grid.ItemsSource, source) && Selected(grid,row,column) &&
+             focus is not null && cell.IsKeyboardFocusWithin && grid.IsKeyboardFocusWithin,
+             panel + " keyboard focus NOT_EXERCISED");
+        return new(grid, source!, row, column, focus!, panel);
+    }
+    internal void Retained(string phase)
+    {
+        Need(ReferenceEquals(grid.ItemsSource, source) && Selected(grid,row,column) &&
+             ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, focused) && grid.IsKeyboardFocusWithin &&
+             Cells(grid).Any(c => ReferenceEquals(c.Column,column) && ReferenceEquals(c.DataContext,row) && c.IsKeyboardFocusWithin),
+             panel + " " + phase + " lost actual source/cell/focus");
+        Console.WriteLine($"A1358_FOCUS_PASS panel={panel} phase={phase} current=true selection=true focus=OBSERVED same_source=true");
+    }
+    internal void Rebuilt(Func<object,long> identity, string phase)
+    {
+        var current = grid.CurrentCell.Item;
+        Need(current is not null && identity(current)==identity(row) && Selected(grid,current,column) &&
+            grid.IsKeyboardFocusWithin && Cells(grid).Any(c=>ReferenceEquals(c.Column,column) &&
+                ReferenceEquals(c.DataContext,current) && c.IsKeyboardFocusWithin),
+            panel + " " + phase + " lost rebuilt logical cell/keyboard focus");
+        Console.WriteLine($"A1358_FOCUS_PASS panel={panel} phase={phase} current=true selection=true focus=OBSERVED logical_key=true");
+    }
+    private sealed record Keyed(long Key, string Name);
+    internal static void CheckCommonGuards()
+    {
+        if (!Enabled) return;
+        RequireIsolation();
+        var a = new Keyed(1,"a");
+        var b = new Keyed(2,"b");
+        var grid = new DataGrid { AutoGenerateColumns=false, SelectionUnit=DataGridSelectionUnit.Cell,
+            CanUserAddRows=false, ItemsSource=new[] {a,b} };
+        var first = new DataGridTextColumn { Header="first" };
+        var second = new DataGridTextColumn { Header="second" };
+        grid.Columns.Add(first); grid.Columns.Add(second);
+        using var host = new GmcSmeta.App.Checks.ViewportColumnFitChecks.Host();
+        host.Layout(grid);
+        var b2=new Keyed(2,"rebuilt"); grid.ItemsSource=new[] {a,b2}; host.Layout(grid);
+        var selected=new[]{(2L,(DataGridColumn)first)};
+        var current=(2L,(DataGridColumn)second);
+        var resolved=GridSelectionScope.RestoreKeyedCellsAndCurrent(grid, new[]{a,b2}, selected, x=>x.Key,current);
+        Need(ReferenceEquals(resolved,b2) && ReferenceEquals(grid.CurrentCell.Item,b2) &&
+            ReferenceEquals(grid.CurrentCell.Column,second) && grid.SelectedCells.Count==1 &&
+            ReferenceEquals(grid.SelectedCells[0].Item,b2) && ReferenceEquals(grid.SelectedCells[0].Column,first),
+            "common unique key/current/selection did not resolve");
+        var dup=new Keyed(2,"ambiguous"); grid.ItemsSource=new[]{b2,dup}; host.Layout(grid);
+        Need(GridSelectionScope.RestoreKeyedCellsAndCurrent(grid,new[]{b2,dup},selected,x=>x.Key,current) is null &&
+            grid.SelectedCells.Count==0,"common ambiguous key was restored");
+        var fresh=new Keyed(3,"fresh"); grid.ItemsSource=new[]{fresh}; host.Layout(grid);
+        grid.CurrentCell=new DataGridCellInfo(fresh,first);
+        if(!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
+        Need(GridSelectionScope.RestoreKeyedCellsAndCurrent(grid,new[]{b2},selected,x=>x.Key,current,
+            isCurrent:()=>false) is null && Selected(grid,fresh,first),"common retired callback displaced new source");
+        Console.WriteLine("A1358_KEY_GUARDS_PASS unique=true ambiguous_refused=true retired_source_preserved=true");
+    }
+}

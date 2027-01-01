@@ -16,7 +16,8 @@ internal static class TotalsRowsCurrentChecks
 
     internal static void Run()
     {
-        var connection = "Data Source=.;Initial Catalog=GmcSmeta_TotalsRows;Integrated Security=true;TrustServerCertificate=true";
+        A1358FocusWitness.VerifyAdmission();
+        var connection = A1358FocusWitness.OfflineConnection();
         var page = new EstimateView(new SqlConnection(connection),
             new DocRow(1, 1, "kp", "КП", "", "", "", "", false, 0, 0, 0, 0), connection);
         var type = typeof(EstimateView);

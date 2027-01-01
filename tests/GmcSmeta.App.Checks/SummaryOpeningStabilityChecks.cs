@@ -16,6 +16,7 @@ internal static class SummaryOpeningStabilityChecks
 {
     internal static void Run()
     {
+        A1358FocusWitness.VerifyAdmission();
         using var host = new GmcSmeta.App.Checks.ViewportColumnFitChecks.Host();
         var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, MinRowHeight = 24,
             EnableRowVirtualization = true, SelectionUnit = DataGridSelectionUnit.Cell };
@@ -267,6 +268,12 @@ internal static class SummaryOpeningStabilityChecks
             Need(SelectionExact(), "tail displaced the selected real cell");
             if (focused is not null)
                 Need(target.IsKeyboardFocusWithin && ReferenceEquals(Keyboard.FocusedElement, focused), "tail displaced observed real keyboard focus");
+            if (A1358FocusWitness.Enabled)
+            {
+                Need(focused is not null && target.IsKeyboardFocusWithin && grid.IsKeyboardFocusWithin,
+                    "A1358 Summary keyboard focus NOT_EXERCISED");
+                Console.WriteLine("A1358_FOCUS_PASS panel=Summary phase=opening-tail current=true selection=true focus=OBSERVED same_source=true");
+            }
             Console.WriteLine($"A1012 ACTUAL_CASCADE rows={source.Count} first_visible={visible.Length} first_mounted={prefix} adds={adds} same_viewport_frames={frames} drift={drift} invalidations={Version()-firstVersion} selection_exact=true keyboard_focus={focusResult}");
 
             // A confirmed change to the presentation is allowed to widen a
@@ -343,6 +350,7 @@ internal static class SummaryOpeningStabilityChecks
                 columns.All(c => c.ActualWidth >= c.MinWidth - 1) && fit!.Suspended == false,
                 "new source retained a stale readable minimum or fit remained suspended");
             Console.WriteLine($"A1012 ACTUAL_SUMMARY PASS lower_edge_min={wide:F1} new_source_min={money.MinWidth:F1} gripper={beforeDrag:F1}->{dragged:F1} resize=true font=true scroll=true manual_profile=true no_sql=true");
+            A1358FocusWitness.CheckCommonGuards();
         }
         finally
         {

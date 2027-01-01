@@ -17,6 +17,7 @@ internal static class KsActGridOpeningChecks
 {
     internal static void Run()
     {
+        A1358FocusWitness.VerifyAdmission();
         // No connection or document binding: exercise the native row formatter, actual WPF
         // grid, measured first frame and normal UI handoff on a synthetic 2601-row act.
         var positions = Enumerable.Range(1, 2600).Select(i => new SqlServerActs.ActSheetRow(
@@ -64,7 +65,8 @@ internal static class KsActGridOpeningChecks
                     var cell = new DataGridCellInfo(source[4], grid.Columns[2]);
                     grid.CurrentCell = cell;
                     if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
-                    grid.Focus();
+                    var strictFocus = mode=="accept" ? A1358FocusWitness.Capture(grid,source[4],cell.Column,"KS") : null;
+                    if (strictFocus is null) grid.Focus();
                     var focus = grid.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
                     if (mode == "accept") grid.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 0)
                         { RoutedEvent = Mouse.PreviewMouseWheelEvent });
@@ -91,6 +93,7 @@ internal static class KsActGridOpeningChecks
                         !ReferenceEquals(grid.CurrentCell.Item, all[4]) || focus is not null && !ReferenceEquals(focus, Keyboard.FocusedElement) :
                         grid.ItemsSource is not null || mode == "cancel" && (mounted is not null || source.Count != firstCount + 1))
                         throw new Exception("КС: owner, focused cell or collection was not preserved.");
+                    strictFocus?.Retained("opening-tail-and-prefix-input");
                 }
                 finally { window.Close(); }
             }

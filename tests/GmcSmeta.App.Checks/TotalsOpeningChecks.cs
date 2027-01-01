@@ -251,6 +251,7 @@ internal static class TotalsOpeningChecks
             grid.CurrentCell = cell;
             if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
             Require(!grid.BeginEdit(), "pending native read allowed cell editing");
+            var focus = scenario=="confirm" ? A1358FocusWitness.Capture(grid,held,cell.Column,"Totals") : null;
             var replacement = new ObservableCollection<EstimateView.TotalsRow>([new() { Key = "new" }]);
             if (scenario == "replace") { active = false; grid.ItemsSource = replacement; }
             if (scenario == "failure") read.SetException(new InvalidOperationException("Held SQL failure"));
@@ -285,6 +286,7 @@ internal static class TotalsOpeningChecks
                 ReferenceEquals(h.Get("_totalsPublishedRead"), financial) &&
                 (locked || source.Any(row => row.SellEditable)),
                 "confirmed writer or selection did not join the actual rows");
+            focus?.Retained("opening-tail-and-confirmation");
             int passes = counted.Traversals - readsAtConfirmation;
             Require(scenario=="changed-tile" ? passes>=2 : passes==0,
                 $"confirmation traversals {passes}; changed figures must rebind, exact figures must not");
