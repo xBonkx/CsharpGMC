@@ -20,6 +20,7 @@ import ctypes
 from ctypes import wintypes
 import sys
 import time
+import threading
 
 import role_recipe as rr
 import run_reviewed as machine
@@ -275,6 +276,23 @@ RECONCILIATION_RETAINED_CAST=dict(
     retainedAdmitSha256=dict(a="fb736fc6f650f29099d64055198cda5a74bbc89ec9f3b5c2eea2c21f4d41deca",
                              b="03f74a1cd211147970239ee9f4cf3aac5988f10104bb7aef56586c1cdb22119f"),
     roleLogSha256="e4ab92409acd077efbb4494693472f2423d87390e6e37c38d6d8e232dff657b0")
+# This separate historical case reached both child MOUNTED reports; the host
+# failed before accepting either native mounted/OBSERVE signal. It is not a
+# pre-SQL refusal and is not acceptance. Independent closed proof is mandatory.
+RECONCILIATION_MOUNTED_KIND="mounted_before_observe"
+RECONCILIATION_MOUNTED_EXACT=dict(
+    attemptSha256="26eebbaad0b35a91b76bc23caba0310e78a9049007de3e115d0edf73f58e96c1",
+    manifestSha256="5e7e8cdf1caf212988a4a1d53ed9fc3ff6dceb75d92ee657154b513f98b78435",
+    productSha="e94101a3fbaeb1452de0533d66695de6cd1031d4",
+    toolingSha="e94101a3fbaeb1452de0533d66695de6cd1031d4",
+    closedProofSha256="08f3b2c357845aa8fb54f625559e0cd8370f94a1fefa8dcbfbc8d92b04735e5e",
+    historicalRegistrySnapshotSha256="6aa7913cada730a7e947241b61f008866157f81ffc70722bb048a63f94209f84",
+    historicalRegistryObservedUtc="2027-01-01T14:14:41.936863Z",
+    historicalLeaseScopeSha256="071dcb59c7dcf66294725580e6cb5674668972034464df58f2b11426f35e4865",
+    retainedAdmitSha256=dict(a="188eb936462691f681d776607754e7b06eeb86ab088ffdcb69b7c4b9580f265f",
+                             b="e972fd426de0f25e5ec8aa4177006fc8ee2bf146e2575f6d0b2aca60a41eace7"),
+    retainedMountedSha256=dict(a="e437abfb3c33c3f6fc5230fb4277d9373b489a03decc782a669ab5c663c0889e",
+                               b="474edf869e65450d57a80195a7b672cb24486f1c1cb1c3124254941a274439f3"))
 
 
 def _reconciliation_private(fixture,repo,client,pairing):
@@ -363,7 +381,17 @@ def _reconciliation_history(fixture,private):
     approval,approval_sha=_reconciliation_json(fixture/RECONCILIATION_APPROVAL,private)
     common="schemaVersion authorizationKind reviewId attemptSha256 manifestSha256 closedProofFile closedProofSha256 historicalLeaseScopeSha256 productSha toolingSha claims"
     retained=p.same(approval.get("schemaVersion"),2)
-    if retained:
+    mounted_case=p.same(approval.get("schemaVersion"),3)
+    if mounted_case:
+        p.fields(approval,common+" historicalEvidenceKind historicalRegistrySnapshotSha256 historicalRegistryObservedUtc retainedAdmitSha256 retainedMountedSha256","RECONCILIATION_APPROVAL_SCHEMA")
+        machine.need(approval["historicalEvidenceKind"]==RECONCILIATION_MOUNTED_KIND and
+            all(p.same(approval[k],v) for k,v in RECONCILIATION_MOUNTED_EXACT.items()),
+            "RECONCILIATION_UNREVIEWED_MOUNTED_CASE")
+        historical={k:approval[k] for k in ("historicalEvidenceKind","historicalRegistrySnapshotSha256",
+                                            "retainedAdmitSha256","retainedMountedSha256")}
+        p.pin(approval["historicalRegistrySnapshotSha256"],64,"RECONCILIATION_APPROVAL_HASH")
+        observed_at=_reconciliation_utc(approval["historicalRegistryObservedUtc"])
+    elif retained:
         p.fields(approval,common+" historicalEvidenceKind retainedAdmitSha256 reviewedUtc","RECONCILIATION_APPROVAL_SCHEMA")
         machine.need(approval["historicalEvidenceKind"]==RECONCILIATION_RETAINED_KIND and
             all(p.same(approval[k],v) for k,v in RECONCILIATION_RETAINED_CAST.items() if k!="roleLogSha256"),
@@ -376,7 +404,7 @@ def _reconciliation_history(fixture,private):
         p.pin(approval["historicalRegistrySnapshotSha256"],64,"RECONCILIATION_APPROVAL_HASH")
         historical=dict(historicalRegistrySnapshotSha256=approval["historicalRegistrySnapshotSha256"])
         observed_at=_reconciliation_utc(approval["historicalRegistryObservedUtc"])
-    machine.need((retained or p.same(approval["schemaVersion"],1)) and approval["authorizationKind"]==RECONCILIATION_KIND
+    machine.need((mounted_case or retained or p.same(approval["schemaVersion"],1)) and approval["authorizationKind"]==RECONCILIATION_KIND
         and isinstance(approval["reviewId"],str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,120}",approval["reviewId"])
         and approval["attemptSha256"]==attempt_sha and approval["manifestSha256"]==manifest_sha
         and approval["productSha"]==meta["productSha"] and approval["toolingSha"]==meta["toolingSha"]
@@ -417,17 +445,22 @@ def _reconciliation_history(fixture,private):
         "RECONCILIATION_PROJECTION_MISMATCH")
     roles={}
     processes=[]
+    mounted_windows=[]
     for role in OPENING.roles:
         row=meta["roles"][role]
         owner,owner_sha=_reconciliation_json(fixture/row["casePayload"]["basename"],private)
         machine.need(owner_sha==row["casePayload"]["sha256"] and p.same(owner,rr.owner_payload(meta,role)),
                      "RECONCILIATION_OWNER_PAYLOAD_CHANGED")
         base=fixture/row["casePayload"]["basename"]
-        for phase in ("mounted","observe","observed","close"):
+        for phase in (("observe","observed","close") if mounted_case else ("mounted","observe","observed","close")):
             absent=base.with_name(base.name+"."+phase+".json")
             machine.need(not absent.exists() and not absent.is_symlink(),"RECONCILIATION_LATE_ROLE_SIGNAL")
-        for absent in (fixture/f"profile-{role}",fixture/"native-mounted.json",
-                       fixture/"native-observed.json",fixture/"native-closed.json"):
+        profile=fixture/f"profile-{role}"
+        if mounted_case:
+            machine.need(rr.lab._no_reparse(profile).is_dir(),"RECONCILIATION_MOUNTED_PROFILE_MISSING")
+        else:
+            machine.need(not profile.exists() and not profile.is_symlink(),"RECONCILIATION_LATE_ROLE_EVIDENCE")
+        for absent in (fixture/"native-mounted.json",fixture/"native-observed.json",fixture/"native-closed.json"):
             machine.need(not absent.exists() and not absent.is_symlink(),"RECONCILIATION_LATE_ROLE_EVIDENCE")
         ready,ready_sha=_reconciliation_json(base.with_name(base.name+".ready.json"),private)
         admit,admit_sha=_reconciliation_json(base.with_name(base.name+".admit.json"),private)
@@ -456,10 +489,35 @@ def _reconciliation_history(fixture,private):
             and gate["manifestSha256"]==manifest_sha and gate["attemptSha256"]==attempt_sha
             and admit["gateTokenSha256"]==hashlib.sha256(gate["gateToken"].encode("ascii")).hexdigest(),
             "RECONCILIATION_ROLE_BINDING_MISMATCH")
-        log,log_sha=_reconciliation_file(run/f"role-{role}.log",private,1024)
+        log_path=run/f"role-{role}.log"
+        if mounted_case:
+            # The exact third run's owned logs are present but zero bytes. The
+            # generic metadata reader intentionally refuses empty artifacts.
+            rr.lab._no_reparse(log_path);private(log_path)
+            with log_path.open("rb") as handle:log=handle.read(1)
+            machine.need(log_path.is_file() and log_path.stat().st_size==0 and not log,
+                         "RECONCILIATION_MOUNTED_LOG_NOT_EMPTY")
+            log_sha=hashlib.sha256(log).hexdigest()
+        else:log,log_sha=_reconciliation_file(log_path,private,1024)
+        if mounted_case:
+            mounted,mounted_sha=_reconciliation_json(base.with_name(base.name+".mounted.json"),private)
+            p.fields(mounted,env_keys+" status admitSha256 checkpoint runtimeSessionId windowHandle createdAtUtc",
+                     "RECONCILIATION_MOUNTED_SCHEMA")
+            p.pin(mounted["runtimeSessionId"],32,"RECONCILIATION_MOUNTED_SESSION")
+            p.number(mounted["windowHandle"],1,"RECONCILIATION_MOUNTED_WINDOW")
+            checkpoint={k:row["baseline"][k] for k in ("ctVersion","trackingBegin","journalTableObjectId","complete")}
+            machine.need(admit_sha==approval["retainedAdmitSha256"][role] and
+                mounted_sha==approval["retainedMountedSha256"][role] and not log and
+                mounted["schema"]=="gmc-forge.managed-readonly-mounted.v1" and mounted["status"]=="MOUNTED" and
+                all(p.same(mounted[k],v) for k,v in witness.items()) and mounted["admitSha256"]==admit_sha and
+                p.same(mounted["checkpoint"],dict(checkpoint,epoch=target["epoch"])) and
+                0<mounted["windowHandle"]<2**64 and
+                _reconciliation_utc(ready["createdAtUtc"])<=_reconciliation_utc(mounted["createdAtUtc"])<=times[-1],
+                "RECONCILIATION_MOUNTED_WITNESS_MISMATCH")
+            mounted_windows.append((mounted["windowHandle"],mounted["runtimeSessionId"]))
         # Do not generalize InvalidCastException to any other attempt, later
         # phase, or altered role log. v1 retains its original literal rule.
-        if retained:
+        elif retained:
             machine.need(admit_sha==approval["retainedAdmitSha256"][role] and
                 log_sha==RECONCILIATION_RETAINED_CAST["roleLogSha256"] and
                 log.decode("utf-8-sig").strip()=="MANAGED_READONLY_HOLD InvalidCastException",
@@ -471,6 +529,9 @@ def _reconciliation_history(fixture,private):
             readySha256=ready_sha,admitSha256=admit_sha,gateSha256=gate_sha,roleLogSha256=log_sha,
             childPid=ready["childPid"],childStartUtcTicks=ready["childStartUtcTicks"],
             hostPid=admit["hostPid"],hostStartUtcTicks=admit["hostStartUtcTicks"])
+    if mounted_case:
+        machine.need(len(mounted_windows)==2 and all(len(set(values))==2 for values in zip(*mounted_windows)),
+                     "RECONCILIATION_MOUNTED_DISTINCT_WINDOWS")
     machine.need(len({pid for pid,_ in processes})==4 and all(pid<2**32 for pid,_ in processes),
                  "RECONCILIATION_DISTINCT_OWNED_PROCESSES")
     bindings=dict(attemptSha256=attempt_sha,manifestSha256=manifest_sha,productSha=meta["productSha"],
@@ -589,27 +650,111 @@ def opening_report(text):
     return hashlib.sha256(("\n".join(body)+"\n").encode()).hexdigest()
 
 
-def isolated_window(hwnd,expected_pid):
+PRIVATE_DESKTOP_NAME=re.compile(r"GmcIsolatedQa_[0-9a-f]{32}\Z")
+
+
+def _unique_private_window(names,probe):
+    machine.need(0<len(names)<=16 and len(set(names))==len(names) and
+                 all(PRIVATE_DESKTOP_NAME.fullmatch(name) for name in names),"PRIVATE_DESKTOP_ENUM_BOUND")
+    matches=[name for name in names if probe(name)]
+    machine.need(len(matches)==1,"FOREIGN_WINDOW_HANDLE")
+    return matches[0]
+
+
+def _private_window_worker(hwnd,expected_pid):
+    # HWND lookup is desktop-relative. Attach only this newly created, windowless
+    # worker to each bounded private desktop; never switch the input desktop or
+    # accept the child's HWND without independent native membership and PID proof.
     user=ctypes.WinDLL("user32",use_last_error=True)
-    user.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
-    user.GetThreadDesktop.argtypes=[wintypes.DWORD]
-    user.GetThreadDesktop.restype=wintypes.HANDLE
-    user.GetUserObjectInformationW.argtypes=[wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD,
-                                             ctypes.POINTER(wintypes.DWORD)]
-    user.GetClassNameW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
-    user.IsWindowVisible.argtypes=[wintypes.HWND]
-    pid=wintypes.DWORD()
-    thread=user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
-    machine.need(thread and pid.value==expected_pid,"FOREIGN_WINDOW_HANDLE")
-    desk=user.GetThreadDesktop(thread)
-    size=wintypes.DWORD()
-    name=ctypes.create_unicode_buffer(256)
-    cls=ctypes.create_unicode_buffer(512)
-    machine.need(desk and user.GetUserObjectInformationW(desk,2,name,ctypes.sizeof(name),ctypes.byref(size)) and
-        re.fullmatch(r"GmcIsolatedQa_[0-9a-f]{32}",name.value) and user.IsWindowVisible(hwnd) and
-        user.GetClassNameW(hwnd,cls,len(cls)) and cls.value.startswith("HwndWrapper["),
-        "ISOLATED_WPF_DESKTOP_REQUIRED")
-    return name.value
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    desktop_cb=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.LPWSTR,wintypes.LPARAM)
+    window_cb=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+    signatures={"GetProcessWindowStation":([],wintypes.HANDLE),
+        "EnumDesktopsW":([wintypes.HANDLE,desktop_cb,wintypes.LPARAM],wintypes.BOOL),
+        "OpenDesktopW":([wintypes.LPCWSTR,wintypes.DWORD,wintypes.BOOL,wintypes.DWORD],wintypes.HANDLE),
+        "OpenInputDesktop":([wintypes.DWORD,wintypes.BOOL,wintypes.DWORD],wintypes.HANDLE),
+        "CloseDesktop":([wintypes.HANDLE],wintypes.BOOL),
+        "SetThreadDesktop":([wintypes.HANDLE],wintypes.BOOL),
+        "EnumDesktopWindows":([wintypes.HANDLE,window_cb,wintypes.LPARAM],wintypes.BOOL),
+        "GetWindowThreadProcessId":([wintypes.HWND,ctypes.POINTER(wintypes.DWORD)],wintypes.DWORD),
+        "GetThreadDesktop":([wintypes.DWORD],wintypes.HANDLE),
+        "GetUserObjectInformationW":([wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD,
+                                       ctypes.POINTER(wintypes.DWORD)],wintypes.BOOL),
+        "GetClassNameW":([wintypes.HWND,wintypes.LPWSTR,ctypes.c_int],ctypes.c_int),
+        "IsWindowVisible":([wintypes.HWND],wintypes.BOOL)}
+    for name,(args,result) in signatures.items():
+        method=getattr(user,name);method.argtypes=args;method.restype=result
+    kernel.GetCurrentThreadId.argtypes=[];kernel.GetCurrentThreadId.restype=wintypes.DWORD
+    tid=kernel.GetCurrentThreadId();original=user.GetThreadDesktop(tid)
+    def desktop_name(handle):
+        size=wintypes.DWORD();name=ctypes.create_unicode_buffer(256)
+        machine.need(handle and user.GetUserObjectInformationW(handle,2,name,ctypes.sizeof(name),ctypes.byref(size))
+                     and name.value,"PRIVATE_DESKTOP_NAME_UNAVAILABLE")
+        return name.value
+    original_name=desktop_name(original)
+    input_desk=user.OpenInputDesktop(0,False,1)  # DESKTOP_READOBJECTS only.
+    machine.need(input_desk,"INPUT_DESKTOP_NAME_UNAVAILABLE")
+    try:input_name=desktop_name(input_desk)
+    finally:machine.need(user.CloseDesktop(input_desk),"INPUT_DESKTOP_HANDLE_CLOSE_FAILED")
+    names=[];total=0
+    @desktop_cb
+    def list_desktop(name,_):
+        nonlocal total
+        total+=1
+        if PRIVATE_DESKTOP_NAME.fullmatch(name or ""):names.append(name)
+        return total<=128 and len(names)<=16
+    station=user.GetProcessWindowStation()
+    machine.need(station and user.EnumDesktopsW(station,list_desktop,0),"PRIVATE_DESKTOP_ENUM_FAILED")
+    def probe(name):
+        # Read/enum only, no input, message, window creation, or switch rights.
+        desk=user.OpenDesktopW(name,0,False,0x41)
+        machine.need(desk,"PRIVATE_DESKTOP_OPEN_FAILED")
+        attached=False
+        try:
+            machine.need(user.SetThreadDesktop(desk),"PRIVATE_DESKTOP_ATTACH_FAILED");attached=True
+            machine.need(desktop_name(user.GetThreadDesktop(tid))==name,"PRIVATE_DESKTOP_ATTACH_MISMATCH")
+            found=0;count=0
+            @window_cb
+            def list_window(value,_):
+                nonlocal found,count
+                count+=1
+                if value==hwnd:found+=1
+                return count<=4096
+            machine.need(user.EnumDesktopWindows(desk,list_window,0),"PRIVATE_DESKTOP_WINDOW_ENUM_FAILED")
+            if not found:return False
+            machine.need(found==1 and name!=input_name,"ISOLATED_WPF_DESKTOP_REQUIRED")
+            pid=wintypes.DWORD();thread=user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+            if not thread or pid.value!=expected_pid:return False
+            cls=ctypes.create_unicode_buffer(512)
+            machine.need(desktop_name(user.GetThreadDesktop(thread))==name and user.IsWindowVisible(hwnd) and
+                         user.GetClassNameW(hwnd,cls,len(cls)) and cls.value.startswith("HwndWrapper["),
+                         "ISOLATED_WPF_DESKTOP_REQUIRED")
+            final_pid=wintypes.DWORD()
+            machine.need(user.GetWindowThreadProcessId(hwnd,ctypes.byref(final_pid))==thread and
+                         final_pid.value==expected_pid,"WINDOW_OWNER_CHANGED")
+            return True
+        finally:
+            if attached:
+                # Never close a desktop handle while the worker is assigned to it.
+                machine.need(user.SetThreadDesktop(original) and desktop_name(user.GetThreadDesktop(tid))==original_name,
+                             "PRIVATE_DESKTOP_RESTORE_FAILED")
+            machine.need(user.CloseDesktop(desk),"PRIVATE_DESKTOP_HANDLE_CLOSE_FAILED")
+    return _unique_private_window(names,probe)
+
+
+def isolated_window(hwnd,expected_pid):
+    machine.need(type(hwnd) is int and 0<hwnd<2**64 and type(expected_pid) is int and
+                 0<expected_pid<2**32,"FOREIGN_WINDOW_HANDLE")
+    result=[]
+    def work():
+        try:result.append((True,_private_window_worker(hwnd,expected_pid)))
+        except Exception as exc:result.append((False,exc))
+    worker=threading.Thread(target=work,daemon=True,name="forge-private-window-check")
+    worker.start();worker.join(10)
+    machine.need(not worker.is_alive() and len(result)==1,"PRIVATE_DESKTOP_WITNESS_TIMEOUT")
+    ok,value=result[0]
+    if not ok:raise value
+    return value
 
 
 def host_start_ticks(process):

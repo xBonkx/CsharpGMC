@@ -334,6 +334,31 @@ class ManagedBackendTest(unittest.TestCase):
                     backend._receive(h,"ready",b.time.monotonic()+1)
 
 
+class PrivateDesktopWitnessTest(unittest.TestCase):
+    def test_unique_exact_private_desktop_only(self):
+        a="GmcIsolatedQa_"+"a"*32;bname="GmcIsolatedQa_"+"b"*32
+        self.assertEqual(b._unique_private_window([a,bname],lambda x:x==bname),bname)
+        for names,probe in (([a,bname],lambda _:False),([a,bname],lambda _:True),
+                            ([a,a],lambda _:True),(["Default"],lambda _:True),
+                            ([],lambda _:True),([f"GmcIsolatedQa_{i:032x}" for i in range(17)],lambda _:True)):
+            with self.subTest(names=names),self.assertRaises(m.Refused):b._unique_private_window(names,probe)
+
+    def test_worker_is_fresh_and_propagates_refusal(self):
+        import threading
+        caller=threading.get_ident();observed=[];name="GmcIsolatedQa_"+"a"*32
+        def probe(hwnd,pid):
+            observed.append((threading.get_ident(),hwnd,pid));return name
+        with patch.object(b,"_private_window_worker",side_effect=probe):
+            self.assertEqual(b.isolated_window(100,200),name)
+        self.assertEqual(observed[0][1:],(100,200));self.assertNotEqual(observed[0][0],caller)
+        with patch.object(b,"_private_window_worker",side_effect=m.Refused("FOREIGN_WINDOW_HANDLE")):
+            with self.assertRaises(m.Refused):b.isolated_window(100,200)
+        with patch.object(b,"_private_window_worker") as probe:
+            for hwnd,pid in ((0,200),(100,0),(True,200),(100,2**32)):
+                with self.assertRaises(m.Refused):b.isolated_window(hwnd,pid)
+            probe.assert_not_called()
+
+
 class ReconciliationTest(unittest.TestCase):
     def setUp(self):
         from test_role_recipe import managed_fixture
@@ -484,6 +509,55 @@ class ReconciliationTest(unittest.TestCase):
             with self.assertRaises(m.Refused):self.history()
         # The old v1 approval must not become an alternative broad cast path.
         approval.write_bytes(m.record_bytes(old))
+        with self.assertRaises(m.Refused):self.history()
+
+    def test_exact_mounted_before_observe_reconciliation_is_distinct(self):
+        approval=self.fixture/b.RECONCILIATION_APPROVAL
+        new=dict(self.approval,schemaVersion=3,historicalEvidenceKind=b.RECONCILIATION_MOUNTED_KIND,
+                 retainedAdmitSha256={},retainedMountedSha256={})
+        roles={}
+        for i,role in enumerate(m.OPENING.roles):
+            base=self.fixture/self.meta["roles"][role]["casePayload"]["basename"]
+            ready=json.loads(base.with_name(base.name+".ready.json").read_bytes())
+            admit_sha=rr.digest(base.with_name(base.name+".admit.json"));new["retainedAdmitSha256"][role]=admit_sha
+            baseline=self.meta["roles"][role]["baseline"]
+            checkpoint={k:baseline[k] for k in ("ctVersion","trackingBegin","journalTableObjectId","complete")}
+            mounted=dict({k:ready[k] for k in ("runId","role","casePayloadSha256","childPid","childStartUtcTicks","childNonce")},
+                schema="gmc-forge.managed-readonly-mounted.v1",status="MOUNTED",admitSha256=admit_sha,
+                checkpoint=dict(checkpoint,epoch=self.meta["target"]["epoch"]),runtimeSessionId=str(i+4)*32,
+                windowHandle=800+i,createdAtUtc="2027-01-01T05:45:03+00:00")
+            mounted_path=base.with_name(base.name+".mounted.json");roles[role]=(mounted_path,mounted)
+            new["retainedMountedSha256"][role]=m.write_new(mounted_path,mounted)
+            (self.fixture/f"profile-{role}").mkdir();(self.run/f"role-{role}.log").write_bytes(b"")
+        approval.write_bytes(m.record_bytes(new))
+        # Generic mounted unknown remains unreconciled; no caller opt-in.
+        with self.assertRaises(m.Refused):self.history()
+        fixture_pin={k:new[k] for k in b.RECONCILIATION_MOUNTED_EXACT}
+        with patch.object(b,"RECONCILIATION_MOUNTED_EXACT",fixture_pin):
+            run,_,bindings,_,_=self.history()
+            self.assertEqual(bindings["historicalEvidenceKind"],"mounted_before_observe")
+            self.assertEqual(bindings["retainedMountedSha256"],new["retainedMountedSha256"])
+            self.assertEqual(bindings["historicalRegistrySnapshotSha256"],new["historicalRegistrySnapshotSha256"])
+            receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
+                case=m.OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+                bindings=bindings,reviewRegistryRepoSha="9"*40,reviewRegistrySnapshotSha256=H("e"),
+                recordedUtc="2027-01-01T05:50:00+00:00")
+            m.write_new(run/b.RECONCILIATION_NAME,receipt)
+            self.assertEqual(b._read_reconciliation_receipt(self.fixture,self.private),receipt)
+            for k in ("native-mounted.json","owner-a.json.observe.json","owner-b.json.observed.json","owner-b.json.close.json"):
+                late=self.fixture/k;late.write_bytes(b"{}")
+                with self.subTest(late=k),self.assertRaises(m.Refused):self.history()
+                late.unlink()
+            path,mounted=roles["a"];path.write_bytes(m.record_bytes(dict(mounted,windowHandle=999)))
+            with self.assertRaises(m.Refused):self.history()
+            path.write_bytes(m.record_bytes(mounted));(self.run/"role-b.log").write_bytes(b"unexpected")
+            with self.assertRaises(m.Refused):self.history()
+            (self.run/"role-b.log").write_bytes(b"")
+            for k in ("historicalRegistrySnapshotSha256","historicalLeaseScopeSha256","closedProofSha256"):
+                approval.write_bytes(m.record_bytes(dict(new,**{k:H("0")})))
+                with self.subTest(key=k),self.assertRaises(m.Refused):self.history()
+        # Existing v1 refusal cannot reconcile a mounted child, regardless of log.
+        approval.write_bytes(m.record_bytes(self.approval))
         with self.assertRaises(m.Refused):self.history()
 
     def test_current_authenticated_scope_refuses_foreign_target(self):
