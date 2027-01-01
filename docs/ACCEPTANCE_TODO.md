@@ -27,11 +27,11 @@
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Дизайн | 13 | 11 | 0 | 0 | 0 | 0 | 2 |
 | Производительность | 22 | 21 | 0 | 0 | 1 | 0 | 0 |
-| Контекстные меню | 29 | 28 | 0 | 0 | 1 | 0 | 0 |
+| Контекстные меню | 28 | 27 | 0 | 0 | 1 | 0 | 0 |
 | Функциональные дефекты | 8 | 8 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 72 | 68 | 0 | 0 | 2 | 0 | 2 |
+| **Всего** | 71 | 67 | 0 | 0 | 2 | 0 | 2 |
 
-Открытая приёмка: 70 строк. Не складывать с MASTER/EXECUTION.
+Открытая приёмка: 69 строк. Не складывать с MASTER/EXECUTION.
 
 Контроль из PowerShell (из корня репозитория; считает реальные строки, не заголовок):
 ```powershell
@@ -118,7 +118,6 @@ $parsed | Group-Object ID | Where-Object Count -gt 1
 | [CTX-032](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L410) | P1 | : ActsEditorView.xaml:106–147 vs ks_view.py:505–534. | Windows/SQL Pilot: все акты, ДС, Р4, НДС, совпадение итогов, отмена, проверить обе команды и меню | CODE READY | приёмка 29.11 zcode-acc-ctx, два прохода: (1) статика — код по критерию, 123 контракт-теста, App.Checks demo exit 0, E2E 48/48, Golden 36/36; (2) живой интерактив на инстансе 90c915c4 — [ACCEPTANCE_CTX_20261129.md](ACCEPTANCE_CTX_20261129.md): ПКМ-дампы меню дерева/документа/строк/закупок/«Действия»/«Ещё», 6/8 экспортов файлами (деньги Транспорт 2500 и СМР 15000 = SQL), F2/Shift+F10, окно допуска; дефектов нет; r2: меню «Ещё» тулбара живьём — все 6 команд enabled (Проверить КС-2…, ВОР…, Сохранить все акты…, Общая КС-3…, Добавить позицию вне сметы…, Удалить акт…); сами команды живьём не запускались — остаток |
 | [CTX-033](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L411) | P1 | подтверждено: StagesDialog.xaml.cs:221–268 vs stages_dialog.py:474–490 — вместо отдельного меню выделенных строк C# строит меню колонки этапа. | Windows build/xUnit, selected rows across systems, keyboard/selection, SQL Pilot rollback | CODE READY | приёмка 29.11 zcode-acc-ctx, два прохода: (1) статика — код по критерию, 123 контракт-теста, App.Checks demo exit 0, E2E 48/48, Golden 36/36; (2) живой интерактив на инстансе 90c915c4 — [ACCEPTANCE_CTX_20261129.md](ACCEPTANCE_CTX_20261129.md): ПКМ-дампы меню дерева/документа/строк/закупок/«Действия»/«Ещё», 6/8 экспортов файлами (деньги Транспорт 2500 и СМР 15000 = SQL), F2/Shift+F10, окно допуска; дефектов нет; r2: живой интерактив третьего прохода (lock+confirm, гварды locked, дампы меню) — [детали](ACCEPTANCE_CTX_20261129.md) |
 | [CTX-035](https://github.com/xBonkx/CsharpGMC/blob/508b323c6a8cfa73d0da9017bb7e43314d59534f/docs/MASTER_TODO.md#L413) | P1 | Остаток ПКМ справочника: реальная смешанная операция изменения активности/восстановления и независимый stale-конфликт; физическое групповое и связанное удаление не включать. | WPF mixed-active/restore, peer selection/change, точный SQL Pilot. | CODE READY | Приёмка остаточного сценария отдельно. |
-| [CTX-014](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L107) | P2 | : глобальный SidebarMenuHeader шаблон MainWindow.xaml:63+ — проверить направление первого popup (вниз), подменю вправо, Esc, фокус, привязку PlacementTarget, эксклюзивный выбор размера шрифта, иконки каждого пункта. | CTX-014.01/.02 CODE READY: [main popup/icon evidence](CONTEXT_MENU_TODO_20261124.md#ctx-01402--main-popup-and-python-icon-parity-20261129); CTX-049.02/.03 Windows/DPI/Pilot acceptance pending | CODE READY | [последняя запись по ID](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L47) |
 | [CTX-037](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L138) | P2 | подтверждено: большинство динамических MenuItem (MainWindow, EstimateView, ProcurementPane, StagesDialog, ActsEditorView) не назначают Icon, Python icon(name) есть. | CTX-037.01/.02 CODE READY: [remaining menu icon evidence](CTX_03702_OTHER_MENU_ICONS_20261129.md); paired Windows/DPI rendering and acceptance pending | CODE READY | 27.11.2026: PriceLikeBatchPlan.Preview, EstimateView.TemporaryView/Cells, MainWindow.xaml.cs, ToolbarIcons; [чекпоинт](../CURRENT_TASK.md); 11 test cases (не запущены) |
 
 ## Функциональные дефекты
