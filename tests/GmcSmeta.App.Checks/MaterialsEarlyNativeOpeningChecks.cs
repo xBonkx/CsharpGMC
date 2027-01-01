@@ -256,6 +256,223 @@ internal static class MaterialsEarlyNativeOpeningChecks
         }
     }
 
+    // #794: real MaterialsBuildKp + the real mounted opening collection. Hold
+    // the existing producer callback before deferred formatting, not the native
+    // readback task (which does not prove that the formatting is still pending).
+    internal static void RunCollapsedFamily794(EstimateView page, Border panel)
+    {
+        if (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+            throw new InvalidOperationException("#794 requires an isolated desktop without a SQL target.");
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(EstimateView);
+        object? State(string field) => type.GetField(field, flags)!.GetValue(page);
+        void Set(string field, object? value) => type.GetField(field, flags)!.SetValue(page, value);
+        object? Call(string name, params object?[] args) => type.GetMethod(name, flags)!.Invoke(page, args);
+        void Need(bool condition, string reason)
+        {
+            if (!condition) throw new InvalidOperationException("#794 " + reason);
+        }
+        var window = Window.GetWindow(page);
+        Need(window is { IsVisible: true } && State("_estimate") is null, "offline mounted window required");
+        var priorContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(page.Dispatcher));
+        var oldPanel = panel.Child;
+        var oldFields = new[] { "_materialsLoading", "_materialsMode", "_materialsSort", "_materialsData",
+            "_materialsBuilt", "_materialsVisibleRows", "_materialsSearchDirty" }.ToDictionary(f => f, State);
+        try
+        {
+            panel.Child = null;
+            Set("_materialsLoading", false); Set("_materialsMode", "kp"); Set("_materialsSort", "kp");
+            Set("_materialsData", null); Set("_materialsBuilt", new List<Row>());
+            Set("_materialsVisibleRows", new MaterialsVisibleRows(Array.Empty<Row>()));
+            Call("EnsureMaterialsView");
+            var view = (EstimateMaterialsPanel)panel.Child;
+            var grid = view.MaterialsGrid;
+            page.RetentionCostMode("materials");
+            void Layout()
+            {
+                window!.UpdateLayout(); grid.UpdateLayout();
+                page.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                window.UpdateLayout();
+            }
+            Layout();
+            Need(grid.IsVisible && grid.IsLoaded && ReferenceEquals(Window.GetWindow(grid), window) &&
+                grid.ItemsSource is null, "actual empty Materials grid required");
+            long areaId = 500;
+            var childIds = Enumerable.Range(10000, 3000).Select(id => (long)id).ToArray();
+            var tailIds = Enumerable.Range(1000, 100).Select(id => (long)id).ToArray();
+            var collapsedIds = new[] { areaId }.Concat(tailIds).ToArray();
+            var fullIds = new[] { areaId }.Concat(childIds).Concat(tailIds).ToArray();
+            CostMaterialsPosition Position(long id, long? parent = null, decimal price = 7m) =>
+                new(id, 1, parent, $"Row {id}", "m", 2m, price, 3m, null, "", "", "", false)
+                { IsAreaSummary = id == areaId };
+            // A hidden child does not contribute its selling amount to header
+            // totals, but its own MaterialsPositionRow formats Qty * Price.
+            // This legal decimal DTO intentionally overflows only at that
+            // deferred formatting step. If an eager regression processes the
+            // child before the offered frame, the poison run never mounts.
+            CostMaterialsData Data(bool poison) => new([(1L, "Section", false, null)],
+                new[] { Position(areaId) }.Concat(childIds.Select((id,i) =>
+                    Position(id, areaId, poison && i == 0 ? decimal.MaxValue : 7m)))
+                    .Concat(tailIds.Select(id => Position(id))).ToArray(), 0m, null, false);
+            static IEnumerable<Button> Buttons(DependencyObject root)
+            {
+                if (root is Button b) yield return b;
+                for (int i=0; i<System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+                    foreach (var child in Buttons(System.Windows.Media.VisualTreeHelper.GetChild(root,i))) yield return child;
+            }
+            void Exercise(string outcome)
+            {
+                var data = Data(outcome == "poison");
+                var labels = MaterialsProjection.SystemLabels(data.Systems);
+                // The independent exact header computation must succeed even
+                // for the poison test; otherwise it is not a tail-only witness.
+                var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
+                var expectedRev = (tailIds.Length + 1) * 2m * 7m;
+                var expectedCost = (childIds.Length + tailIds.Length + 1) * 2m * 3m;
+                Need(grouped.Total.Rev == expectedRev && grouped.Total.Cost == expectedCost,
+                    outcome + " incorrect independently checked header sums");
+                Set("_materialsLoading", true); grid.ItemsSource = null; Layout();
+                var budget = OpeningGridRows.MeasuredViewportBudget(grid);
+                Need(budget > 4 && budget < collapsedIds.Length, outcome + " unusable viewport budget");
+                using var cancel = new CancellationTokenSource();
+                using var release = new ManualResetEventSlim();
+                var offered = new TaskCompletionSource<Row[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int callbacks = 0;
+                var worker = Task.Run(() =>
+                {
+                    var rows = EstimateView.MaterialsBuildKp(data, labels, () => grouped, cancel.Token,
+                        openingRows: budget, gridOpening: prefix =>
+                        {
+                            Interlocked.Increment(ref callbacks);
+                            offered.TrySetResult(prefix);
+                            // Same synchronous callback used by the product's
+                            // checked opening. Test barrier blocks the producer
+                            // BEFORE returning to populate the deferred slots.
+                            release.Wait(cancel.Token);
+                        });
+                    return (Rows: rows, Index: MaterialsVisibleRows.PrepareDetached(rows, "", false, false, null,
+                        cancel.Token, linked:true));
+                }, cancel.Token);
+                var undo = new Stack<Action>();
+                bool retained = false;
+                ObservableCollection<Row>? source = null;
+                Task<bool>? paint = null;
+                try
+                {
+                    Program.PumpUntil(() => offered.Task.IsCompleted || worker.IsCompleted, outcome + " offered prefix");
+                    Need(offered.Task.IsCompletedSuccessfully && !worker.IsCompleted && Volatile.Read(ref callbacks) == 1,
+                        outcome + " formatter completed/failed before offering collapsed prefix");
+                    var prefix = offered.Task.Result;
+                    Need(prefix.Length == budget && prefix[0].IsSystemHeader && prefix[1].PositionId == areaId &&
+                        prefix[1].HasChildren && !prefix[1].IsExpanded &&
+                        prefix.Skip(1).Select(r=>r.PositionId).SequenceEqual(collapsedIds.Take(budget-1)),
+                        outcome + " prefix exposes hidden children or changes canonical visible order");
+                    paint = page.BindOpeningRows(grid, prefix, () => !cancel.IsCancellationRequested && grid.IsVisible &&
+                        State("_materialsLoading") is true, undo,
+                        completed: async () => (await worker).Index.PreparedVisibleRows,
+                        retained: () => retained,
+                        collection: rows => new EstimateGridRowUpdates.BatchRows<Row>(rows),
+                        measuredPrefix: budget, mounted: value => source = value);
+                    Layout();
+                    var shown=GridViewportOffsets.VisibleItems(grid).OfType<Row>().ToArray();
+                    Need(source is not null && ReferenceEquals(grid.ItemsSource,source) && source.Count==prefix.Length &&
+                        source.SequenceEqual(prefix,ReferenceEqualityComparer.Instance) &&
+                        shown.Any(r=>ReferenceEquals(r,prefix[1])) &&
+                        shown.All(r=>prefix.Contains(r,ReferenceEqualityComparer.Instance)) &&
+                        !worker.IsCompleted && !release.IsSet && !paint.IsCompleted,
+                        outcome + " prefix was not realized in the actual grid while hidden formatting was blocked");
+                    Need(State("_materialsData") is null && State("_estimate") is null,
+                        outcome + " prefix acquired a writable original");
+                    Console.WriteLine($"794_FIRST outcome={outcome} children={childIds.Length} prefix={prefix.Length} realized={shown.Length} worker_blocked=true exact_ids=true sql=NONE");
+                    if (outcome == "cancel") cancel.Cancel(); else release.Set();
+                    Program.PumpUntil(() => paint.IsCompleted && worker.IsCompleted, outcome + " tail terminal");
+                    if (outcome != "valid")
+                    {
+                        bool refused = false;
+                        try { _ = paint.GetAwaiter().GetResult(); }
+                        catch (OverflowException) when (outcome == "poison") { refused=true; }
+                        catch (OperationCanceledException) when (outcome == "cancel") { refused=true; }
+                        Need(refused && (outcome == "cancel" ? worker.IsCanceled : worker.IsFaulted) &&
+                            ReferenceEquals(grid.ItemsSource,source) && source!.SequenceEqual(prefix,ReferenceEqualityComparer.Instance),
+                            outcome + " hidden tail fault/cancel was not the actual terminal or appended rows");
+                        // The same opening undo used by an abandoned visit must
+                        // remove its own prefix; nothing is published or edited.
+                        while (undo.TryPop(out var close)) close();
+                        Need(grid.ItemsSource is null && State("_materialsData") is null,
+                            outcome + " abandoned prefix retained an editable source");
+                        Console.WriteLine($"794_{outcome.ToUpperInvariant()}_PASS prefix_before_deferred=true discarded=true sql=NONE");
+                        return;
+                    }
+                    Need(paint.GetAwaiter().GetResult(), "valid tail denied");
+                    var completed = worker.GetAwaiter().GetResult();
+                    Need(ReferenceEquals(grid.ItemsSource, source) && source!.Skip(1).Select(r=>r.PositionId).SequenceEqual(collapsedIds) &&
+                        prefix.SequenceEqual(source.Take(prefix.Length),ReferenceEqualityComparer.Instance) &&
+                        completed.Rows.Skip(1).Select(r=>r.PositionId).SequenceEqual(fullIds),
+                        "valid tail lost prefix identity or canonical full order");
+                    var area=prefix[1];
+                    var nativeById=data.Positions.ToDictionary(p=>p.Id);
+                    Need(completed.Rows.Where(r=>!r.IsSystemHeader).All(r=>ReferenceEquals(r.Source,nativeById[r.PositionId])) &&
+                        completed.Rows.Where(r=>childIds.Contains(r.PositionId)).All(r=>ReferenceEquals(r.Parent,area)),
+                        "full tail changed source IDs or collapsed parent references");
+                    retained=true;
+                    while(undo.TryPop(out var close)) close();
+                    // Offer the exact completed native-shaped read-only fixture
+                    // to the normal disclosure route, without a SQL connection.
+                    Set("_materialsData", data); Set("_materialsBuilt", completed.Rows);
+                    Set("_materialsVisibleRows", completed.Index); Set("_materialsLoading", false);
+                    grid.ScrollIntoView(area); Layout();
+                    var container=grid.ItemContainerGenerator.ContainerFromItem(area) as DataGridRow;
+                    Need(container is { IsLoaded:true }, "area row not realized for real disclosure");
+                    var disclosure=Buttons(container!).Single(b=>ReferenceEquals(b.DataContext,area) &&
+                        System.Windows.Automation.AutomationProperties.GetName(b)=="Свернуть или развернуть строки");
+                    Need(disclosure.IsVisible && disclosure.IsEnabled, "actual area disclosure button unavailable");
+                    disclosure.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,disclosure));
+                    Layout();
+                    var expanded=grid.Items.OfType<Row>().ToArray();
+                    Need(area.IsExpanded && expanded.Length==fullIds.Length+1 &&
+                        expanded.Skip(1).Select(r=>r.PositionId).SequenceEqual(fullIds) &&
+                        expanded.SequenceEqual(completed.Rows,ReferenceEqualityComparer.Instance) &&
+                        expanded.Where(r=>childIds.Contains(r.PositionId)).All(r=>ReferenceEquals(r.Parent,area)),
+                        "actual disclosure changed child count, IDs/order, or parent identity");
+                    var expandedSource=grid.ItemsSource;
+                    page.RetentionCostMode("estimate"); Layout();
+                    Need(!panel.IsVisible && ReferenceEquals(grid.ItemsSource,expandedSource), "tab away discarded expanded rows");
+                    page.RetentionCostMode("materials"); Layout();
+                    Need(panel.IsVisible && grid.IsVisible && ReferenceEquals(grid.ItemsSource,expandedSource) &&
+                        grid.Items.OfType<Row>().SequenceEqual(expanded,ReferenceEqualityComparer.Instance) && area.IsExpanded &&
+                        State("_estimate") is null && !page.HasUnsettledCacheWrites,
+                        "tab return lost disclosed rows/identity or admitted a write");
+                    Console.WriteLine($"794_VALID_PASS hidden={childIds.Length} collapsed={collapsedIds.Length} expanded={fullIds.Length} same_prefix=true exact_parent=true actual_disclosure=true actual_tab_switch=true sql=NONE");
+                }
+                finally
+                {
+                    cancel.Cancel(); release.Set();
+                    Program.PumpUntil(()=>worker.IsCompleted && (paint is null || paint.IsCompleted),outcome + " cleanup");
+                    // Observe the worker exception even if a prior assertion
+                    // failed, and release only this test's binding ownership.
+                    _=worker.Exception;
+                    if(paint is not null)_=paint.Exception;
+                    while(undo.TryPop(out var close)) close();
+                    grid.ItemsSource=null;
+                    Set("_materialsLoading",false); Set("_materialsData",null);
+                    Set("_materialsBuilt",new List<Row>());
+                    Set("_materialsVisibleRows",new MaterialsVisibleRows(Array.Empty<Row>()));
+                }
+            }
+            Exercise("poison"); Exercise("cancel"); Exercise("valid");
+            Console.WriteLine("PASS #794 actual measured collapsed prefix before deferred hidden formatting, disclosure and tab switch, cancellation/fault; no SQL");
+        }
+        finally
+        {
+            page.RetentionCostMode("estimate");
+            foreach(var pair in oldFields)Set(pair.Key,pair.Value);
+            panel.Child=oldPanel;
+            SynchronizationContext.SetSynchronizationContext(priorContext);
+        }
+    }
+
     // Acceptance of the presentation-only path: mount the real product grid
     // with an immutable heterogeneous input and a deliberately pending read.
     // The test has no SQL connection or writable original.

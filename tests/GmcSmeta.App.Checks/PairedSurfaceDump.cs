@@ -34,6 +34,11 @@ internal static class PairedSurfaceDump
 
     internal static void Run(string output, string database, int[] documents)
     {
+        if (Environment.GetEnvironmentVariable("GMC_A1348_RELEVANCE") == "1")
+        {
+            NavigationRelevanceMountedChecks.Run(database);
+            return; // Local navigation acceptance must never enter Revision/SQL below.
+        }
         if (!database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase) || !DemoMode.Active)
             throw new InvalidOperationException("Paired dump runs only in the --demo mode of a GmcSmetaPilot_* database.");
         Directory.CreateDirectory(output);
