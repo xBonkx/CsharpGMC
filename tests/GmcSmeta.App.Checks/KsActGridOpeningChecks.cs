@@ -18,6 +18,7 @@ internal static class KsActGridOpeningChecks
     internal static void Run()
     {
         A1358FocusWitness.VerifyAdmission();
+        using var strictProfile=A1358FocusWitness.EnterPrivateProfile();
         // No connection or document binding: exercise the native row formatter, actual WPF
         // grid, measured first frame and normal UI handoff on a synthetic 2601-row act.
         var positions = Enumerable.Range(1, 2600).Select(i => new SqlServerActs.ActSheetRow(
@@ -62,7 +63,7 @@ internal static class KsActGridOpeningChecks
                     if (shown <= 0 || source.Count != shown + 4 || !ReferenceEquals(source[4], all[4]) ||
                         source[4].DisplayAmount != all[4].Amount || source[4].DisplayNow != all[4].Now)
                         throw new Exception("КС: first live viewport differs from native rows.");
-                    var cell = new DataGridCellInfo(source[4], grid.Columns[2]);
+                    var cell = new DataGridCellInfo(source[4], A1358FocusWitness.Enabled && mode=="accept" ? grid.Columns.Single(c=>c.SortMemberPath=="Name") : grid.Columns[2]);
                     grid.CurrentCell = cell;
                     if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
                     var strictFocus = mode=="accept" ? A1358FocusWitness.Capture(grid,source[4],cell.Column,"KS") : null;

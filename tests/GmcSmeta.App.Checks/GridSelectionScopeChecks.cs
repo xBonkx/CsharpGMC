@@ -437,13 +437,33 @@ internal sealed class A1358FocusWitness
     private readonly DataGridColumn column;
     private readonly System.Windows.IInputElement focused;
     private readonly string panel;
+    private readonly int mountedCount;
     private A1358FocusWitness(DataGrid grid, object source, object row, DataGridColumn column,
         System.Windows.IInputElement focused, string panel)
-        => (this.grid, this.source, this.row, this.column, this.focused, this.panel) =
-           (grid, source, row, column, focused, panel);
+    {
+        (this.grid, this.source, this.row, this.column, this.focused, this.panel) =
+            (grid, source, row, column, focused, panel);
+        mountedCount=grid.Items.Count;
+    }
     private static void Need(bool condition, string message)
     { if (!condition) throw new InvalidOperationException("A1358 " + message); }
     internal static void VerifyAdmission() { if (Enabled) RequireIsolation(); }
+    internal static IDisposable? EnterPrivateProfile() => Enabled ? new PrivateProfile() : null;
+    private sealed class PrivateProfile : IDisposable
+    {
+        private readonly string? estimate=EstimateUiSettings.CheckProfileDirectory, table=TableColumnMenu.TestProfileDirectory;
+        private readonly string path=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"gmc-a1358-"+Guid.NewGuid().ToString("N"));
+        internal PrivateProfile()
+        {
+            RequireIsolation(); System.IO.Directory.CreateDirectory(path);
+            EstimateUiSettings.CheckProfileDirectory=path; TableColumnMenu.TestProfileDirectory=path;
+        }
+        public void Dispose()
+        {
+            EstimateUiSettings.CheckProfileDirectory=estimate; TableColumnMenu.TestProfileDirectory=table;
+            System.IO.Directory.Delete(path,true);
+        }
+    }
     private static void RequireIsolation()
     {
         Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" &&
@@ -469,17 +489,37 @@ internal sealed class A1358FocusWitness
         if (!Enabled) return null;
         RequireIsolation();
         var source = grid.ItemsSource;
-        Need(source is not null && grid.IsLoaded && grid.IsEnabled && grid.IsVisible && grid.Items.Contains(row) &&
-             column.Visibility == Visibility.Visible, panel + " must have an actual mounted selectable cell");
+        grid.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.Loaded);
+        var window = Window.GetWindow(grid);
+        window?.UpdateLayout();
+        Need(source is not null && ReferenceEquals(source,grid.ItemsSource) && grid.IsLoaded && grid.IsEnabled && grid.IsVisible &&
+            grid.Items.Cast<object>().Any(item=>ReferenceEquals(item,row)) && column.Visibility==Visibility.Visible &&
+            window is not null && window.IsVisible,
+            $"{panel} mounted selectable guard source={source is not null} loaded={grid.IsLoaded} enabled={grid.IsEnabled} visible={grid.IsVisible} column={column.Visibility} window={window?.IsVisible}");
         grid.CurrentCell = new DataGridCellInfo(row, column);
         if (grid.SelectionUnit == DataGridSelectionUnit.FullRow) grid.SelectedItem = row;
         else if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
         grid.ScrollIntoView(row, column);
-        grid.UpdateLayout();
-        var cell = Cells(grid).SingleOrDefault(c => ReferenceEquals(c.Column, column) && ReferenceEquals(c.DataContext, row));
-        Need(cell is not null && cell.IsLoaded && cell.IsVisible && cell.IsEnabled, panel + " real cell not realized");
-        var window = Window.GetWindow(grid);
-        Need(window is not null && window.IsVisible, panel + " no mounted window");
+        DataGridCell? cell=null;
+        // Realize the existing product cell before one focus attempt, never
+        // force another read/hold the tail/restart editor or re-focus after it.
+        for(int i=0;i<6 && cell is null;i++)
+        {
+            window!.UpdateLayout(); grid.UpdateLayout();
+            grid.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.Loaded);
+            if(!ReferenceEquals(source,grid.ItemsSource)) break;
+            var mounted=grid.ItemContainerGenerator.ContainerFromItem(row) as DataGridRow;
+            if(mounted is null || !ReferenceEquals(mounted.Item,row)) continue;
+            for(DependencyObject? node=column.GetCellContent(mounted);node is not null;node=System.Windows.Media.VisualTreeHelper.GetParent(node))
+                if(node is DataGridCell found)
+                {
+                    if(found.IsLoaded && found.IsVisible && found.IsEnabled && found.Focusable &&
+                        ReferenceEquals(found.Column,column) && ReferenceEquals(found.DataContext,row) &&
+                        mounted.IsAncestorOf(found)) cell=found;
+                    break;
+                }
+        }
+        Need(cell is not null,$"{panel} real cell NOT_REALIZED row={grid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow} content={column.GetCellContent(row) is not null} column={column.DisplayIndex} source_exact={ReferenceEquals(source,grid.ItemsSource)}");
         window!.Activate();
         cell!.Focus();
         grid.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
@@ -495,7 +535,9 @@ internal sealed class A1358FocusWitness
              ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, focused) && grid.IsKeyboardFocusWithin &&
              Cells(grid).Any(c => ReferenceEquals(c.Column,column) && ReferenceEquals(c.DataContext,row) && c.IsKeyboardFocusWithin),
              panel + " " + phase + " lost actual source/cell/focus");
-        Console.WriteLine($"A1358_FOCUS_PASS panel={panel} phase={phase} current=true selection=true focus=OBSERVED same_source=true");
+        Need(!phase.Contains("opening-tail",StringComparison.Ordinal) || grid.Items.Count>mountedCount,
+            $"{panel} tail not observed after actual focus {mountedCount}->{grid.Items.Count}");
+        Console.WriteLine($"A1358_FOCUS_PASS panel={panel} phase={phase} current=true selection=true focus=OBSERVED same_source=true mounted={mountedCount}->{grid.Items.Count}");
     }
     internal void Rebuilt(Func<object,long> identity, string phase)
     {

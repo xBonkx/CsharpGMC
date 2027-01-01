@@ -20,6 +20,7 @@ internal static class LinkedKpMoneyOpeningChecks
     internal static void Run()
     {
         A1358FocusWitness.VerifyAdmission();
+        using var strictProfile=A1358FocusWitness.EnterPrivateProfile();
         var profile=Path.Combine(Path.GetTempPath(),"gmc-linked-kp-opening-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         var previousProfile=EstimateUiSettings.CheckProfileDirectory;
@@ -100,7 +101,7 @@ internal static class LinkedKpMoneyOpeningChecks
                     page.OpeningMoneyForPublication(7,visit,doc,new SqlWriteFeedCursor(cursor.ProtocolEpoch,12,1,8)) is null,
                     "foreign image, request, visit or cursor reused cached labels");
                 var focus = scenario=="sum" ? A1358FocusWitness.Capture(grid, source![4],
-                    grid.Columns.First(c=>c.Visibility==Visibility.Visible), "KP") : null;
+                    grid.Columns.Single(c=>c.SortMemberPath=="name"), "KP") : null;
                 int initialCount=source!.Count, resets=0;
                 source.CollectionChanged+=(_,e)=>{if(e.Action==NotifyCollectionChangedAction.Reset)resets++;};
                 if(scenario=="stale")current=false;

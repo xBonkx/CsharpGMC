@@ -23,6 +23,7 @@ internal static class MaterialsPrewarmChecks
     internal static void Run()
     {
         A1358FocusWitness.VerifyAdmission();
+        using var strictProfile=A1358FocusWitness.EnterPrivateProfile();
         MaterialsCollapsedOpeningChecks.Run();
         Require(EstimateView.MaterialsLoadVisitMatches(7, 7, false, false), "The original visit remains valid");
         Require(EstimateView.MaterialsLoadVisitMatches(7, 8, true, true), "The first visible visit can take over its preparation");

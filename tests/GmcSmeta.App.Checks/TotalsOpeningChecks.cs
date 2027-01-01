@@ -119,6 +119,9 @@ internal static class TotalsOpeningChecks
         var view = (EstimateTotalsPanel)Call("EnsureTotalsView")!;
         var grid = view.TotalsGrid;
         (Window.GetWindow(page)??h.Window).UpdateLayout();
+        if(A1358FocusWitness.Enabled)
+            ScopedEnterHarness.Wait(()=>view.IsLoaded && view.IsVisible && grid.IsLoaded && grid.IsVisible &&
+                ReferenceEquals(Window.GetWindow(grid),Window.GetWindow(page)), "A1358 actual Totals mounted host");
         void Paint(string phase, bool ready, bool masked)
         {
             if (!badgeAcceptance) return;

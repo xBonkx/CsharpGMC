@@ -136,15 +136,16 @@ internal static class MaterialsEarlyNativeOpeningChecks
                             throw new Exception($"Automatic-height Materials must use real visible rows + 4: {mounted}/{shown}.");
                     }
                     var first = source[1];
-                    var stableFocus = !fail && !changeFilter ? A1358FocusWitness.Capture(grid, first,
-                        grid.Columns.First(c=>c.Visibility==Visibility.Visible), "Materials") : null;
+                    DataGridColumn FocusNameColumn()=>grid.Columns.Single(c=>c.ClipboardContentBinding is System.Windows.Data.Binding { Path: { Path: "Name" } });
+                    var stableFocus = !fail && !changeFilter && grouping=="kp" && query=="" &&
+                        A1358FocusWitness.Enabled ? A1358FocusWitness.Capture(grid, first,FocusNameColumn(), "Materials") : null;
                     A1358FocusWitness? filterFocus = null;
                     DataGridCellInfo held = default;
                     var retainedCount = source.Count;
                     if (changeFilter)
                     {
                         var row = source[Math.Min(6, source.Count - 1)];
-                        held = new DataGridCellInfo(row, grid.Columns.First(c => c.Visibility == Visibility.Visible));
+                        held = new DataGridCellInfo(row, A1358FocusWitness.Enabled ? FocusNameColumn() : grid.Columns.First(c => c.Visibility == Visibility.Visible));
                         grid.CurrentCell = held;
                         if (!grid.SelectedCells.Contains(held)) grid.SelectedCells.Add(held);
                         grid.ScrollIntoView(row);

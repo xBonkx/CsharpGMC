@@ -17,6 +17,7 @@ internal static class TotalsRowsCurrentChecks
     internal static void Run()
     {
         A1358FocusWitness.VerifyAdmission();
+        using var strictProfile=A1358FocusWitness.EnterPrivateProfile();
         var connection = A1358FocusWitness.OfflineConnection();
         var page = new EstimateView(new SqlConnection(connection),
             new DocRow(1, 1, "kp", "КП", "", "", "", "", false, 0, 0, 0, 0), connection);
