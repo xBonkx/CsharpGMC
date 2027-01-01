@@ -295,6 +295,7 @@ def request(store, tool, args, check, *, result_limit):
             payload["candidates"]=args["candidates"]
         elif action == "close-reserve":
             payload["members"] = protocol.close_members(args["members"])
+            payload["recoveryProtocol"] = protocol.CLOSE_RECOVERY_PROTOCOL
         elif action in ("close-unreserve", "close-release"):
             payload["receipt"] = protocol.verify_close_receipt(args["receipt"],owner)
         auth = protocol.file_json(auth_file, root)

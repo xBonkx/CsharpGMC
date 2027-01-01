@@ -136,7 +136,9 @@ def tool_spec(name):
                         "repository":{"type":"string","maxLength":128},"owner":{"type":"string","maxLength":96},"members":members,
                         "writePaths":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":220}},
                         "receiptDigest":{"type":"string","minLength":64,"maxLength":64},"accepted":{"type":"boolean"},"executionAllowed":{"type":"boolean"}}
-                props["receipt"]={"type":"object","properties":fields,"required":list(fields),"additionalProperties":False};req.append("receipt")
+                required=list(fields)
+                fields["recoveryNonce"]={"type":"string","minLength":32,"maxLength":32}
+                props["receipt"]={"type":"object","properties":fields,"required":required,"additionalProperties":False};req.append("receipt")
         elif name == "claims_release":
             props.update(id={"type":"string","minLength":1,"maxLength":96},
                          claim_id={"type":"string","minLength":32,"maxLength":32})

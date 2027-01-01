@@ -120,6 +120,49 @@ class CompatibleWatchTests(unittest.TestCase):
         path.write_text(text,encoding="utf-8");self.commit(self.newroot,"changed")
         self.nextsha=self.git(self.newroot,"rev-parse","HEAD");self.new=self.registry()
 
+    def stale_close_fixture(self,*,safe=True):
+        # Replace fixture 541's legacy source writer with an independent W0
+        # evidence lease, retaining every other owner row of the old registry.
+        first=self.receipts[0]
+        self.assertEqual(self.request(self.old,"pc2","release",id="541",claimId=first["claimId"])["status"],"RELEASED")
+        candidate=dict(self.candidate("541","acceptance","src/A.cs"),owner="pc1",writePaths=[],
+                       readMechanisms=[plan.EVIDENCE_ONLY],writeMechanisms=["fixture-native-541"])
+        owned=self.request(self.old,"pc1","acquire",candidate=candidate);self.assertEqual(owned["status"],"ACQUIRED",owned)
+        texts={path:w.publication_lines(w.publication_blob(self.old,path)[1])[2] for path in plan.ACCEPTANCE_DOCS}
+        loc,_,_=w.publication_locators(texts);item=loc["541"]
+        member={"id":"541","claimId":owned["claimId"],"criterionBlockSha256":w.publication_block_digest(item,texts[item["file"]]),
+                "testedRepoSha":self.sha,"evidenceSha256":"a"*64}
+        raw,active=w.read_snapshot(self.old);self.before,self.active=raw,active
+        fields={"members":[member]}
+        if safe:fields["recoveryProtocol"]=c.CLOSE_RECOVERY_PROTOCOL
+        with patch.object(w,"published_main",return_value=self.sha):receipt=self.request(self.old,"pc1","close-reserve",**fields)
+        self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
+        index="docs/S1_ACCEPTANCE.md";self.update_target(index,"# unrelated published index text\n"+(self.newroot/index).read_text(encoding="utf-8"))
+        return owned,receipt
+
+    def test_stale_opt_in_no_attempt_restores_exact_evidence_and_rolls(self):
+        owned,receipt=self.stale_close_fixture()
+        promoted,_=w.read_snapshot(self.old);self.assertNotEqual(promoted,self.before)
+        result=self.roll();self.assertEqual(result["status"],"COMPATIBLE_ROLLED_OVER",result)
+        recovered=result["recoveredClose"]
+        self.assertEqual((recovered["status"],recovered["claimId"],recovered["attemptRecorded"],recovered["evidenceRetained"]),
+                         ("ACCEPTANCE_CLOSE_RECOVERED_NO_ATTEMPT",owned["claimId"],False,True))
+        self.assertEqual(w.read_snapshot(self.new)[0],self.before)
+        with closing(sqlite3.connect(self.db)) as db:self.assertEqual(c.close_event(db,receipt["receiptDigest"],"terminal"),recovered)
+
+    def test_stale_recorded_attempt_and_legacy_do_not_automatically_demote(self):
+        owned,receipt=self.stale_close_fixture();promoted,_=w.read_snapshot(self.old)
+        with patch.object(w,"published_main",return_value=self.sha):attempt=self.request(self.old,"pc1","close-attempt",receipt=receipt,candidateSha="a"*40)
+        self.assertEqual(attempt["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempt)
+        with self.assertRaisesRegex(plan.Refusal,"WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED"):self.roll()
+        self.assert_old(promoted)
+        with closing(sqlite3.connect(self.db)) as db:self.assertIsNone(c.close_event(db,receipt["receiptDigest"],"terminal"))
+
+    def test_stale_legacy_promotion_has_no_recovery_record_and_stays_held(self):
+        owned,receipt=self.stale_close_fixture(safe=False);promoted,_=w.read_snapshot(self.old)
+        with self.assertRaisesRegex(plan.Refusal,"WATCH_CLAIMED_BLOB_OR_MODE_CHANGED"):self.roll()
+        self.assert_old(promoted)
+
     def test_reviewed_registry_adoption_live_witness_rollback_and_compatible_rollover(self):
         import pairing
         from claims_client import ClientRefusal

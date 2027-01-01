@@ -416,6 +416,65 @@ def prove_compatibility(old,new,active,published,*,read_cards=plan.read_task_car
     return stamp,origins,time.monotonic()
 
 
+def recover_stale_close_unattempted(old,new,published,before,active,*,policy_check=runtime_policy_matches):
+    """Restore only a proven abandoned, opt-in short publication lock.
+
+    Legacy reservations and recorded attempts never become 'no push' by elapsed
+    time. Only the new stock protocol can produce an immutable no-attempt record.
+    Existing native evidence leases and every unrelated row survive byte-for-byte.
+    """
+    promoted=[row for row in active if plan.CLOSE_PUBLICATION in row["writeMechanisms"]]
+    if not promoted:return None
+    need(len(promoted)==1,"WATCH_CLOSE_RECOVERY_PROMOTION_AMBIGUOUS")
+    lead=promoted[0];cid=lead["claimId"]
+    markers=[x[len(plan.CLOSE_BATCH_PREFIX):] for x in lead["readMechanisms"] if x.startswith(plan.CLOSE_BATCH_PREFIX)]
+    need(len(markers)==1,"WATCH_CLOSE_RECOVERY_MARKER_INVALID");digest=markers[0]
+    db=old.connect()
+    try:
+        db.execute("BEGIN")
+        need(raw_rows(db)==before,"WATCH_CLAIMS_CHANGED_RETRY_LATER")
+        record=protocol.close_event(db,digest,"reserve")
+        if record is None:return None  # legacy: never infer a recovery protocol
+        receipt=protocol.verify_close_receipt(record["receipt"],lead["owner"])
+        need(receipt["receiptDigest"]==digest and receipt["repoSha"]==old.sha,"WATCH_CLOSE_RECOVERY_PIN_CHANGED")
+        rows=protocol.close_evidence_rows(active,lead["owner"],receipt["members"],receipt=receipt)
+        need(rows[0]["claimId"]==cid,"WATCH_CLOSE_RECOVERY_LEAD_CHANGED")
+        original,attempt=protocol.close_recovery_record(old.root,db,receipt,rows,before)
+        # Attempt unknown stays blocked; a subsequent reviewed ancestry proof may
+        # distinguish an absent candidate from a published one, not this route.
+        need(attempt is None,"WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+    finally:db.close()
+    clean(old.root,old.sha);clean(new.root,new.sha);fast_forward(old,new)
+    need(old.sha!=new.sha and policy_check(new) is True and published()==new.sha,"WATCH_CLOSE_RECOVERY_BASE_NOT_ADVANCED")
+    # Verify all exact canonical members still exist and their evidence source is
+    # unchanged. Do not recover a vanished/modified/possibly accepted criterion.
+    protocol.close_document_plan(new.root,new.sha,receipt["members"])
+    for member,row in zip(receipt["members"],rows):protocol.close_source_parity(new.root,new.sha,member,row)
+    need(published()==new.sha,"WATCH_PUBLISHED_MAIN_CHANGED")
+    db=old.connect()
+    try:
+        db.execute("PRAGMA busy_timeout=250")
+        try:db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:plan.fail("WATCH_REGISTRY_BUSY_RETRY_LATER")
+        current_raw,current_active=snapshot(old,db)
+        need(current_raw==before and current_active==active,"WATCH_CLAIMS_CHANGED_RETRY_LATER")
+        current,attempt=protocol.close_recovery_record(old.root,db,receipt,rows,before)
+        need(current==original and attempt is None,"WATCH_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+        need(db.execute("UPDATE claims SET payload=? WHERE claim_id=? AND payload=?",(original,cid,dict(before)[cid])).rowcount==1,"WATCH_CLOSE_RECOVERY_SCOPE_CHANGED")
+        expected=tuple((key,original if key==cid else payload) for key,payload in before)
+        need(raw_rows(db)==expected,"WATCH_CLOSE_RECOVERY_UNRELATED_SCOPE_CHANGED")
+        old._active(db)
+        result={"status":"ACCEPTANCE_CLOSE_RECOVERED_NO_ATTEMPT","repoSha":old.sha,"publishedRepoSha":new.sha,
+                "owner":lead["owner"],"id":lead["id"],"claimId":cid,"receiptDigest":digest,
+                "previousRowsSha256":protocol.raw_scope_digest(before),"restoredRowsSha256":protocol.raw_scope_digest(expected),
+                "attemptRecorded":False,"evidenceRetained":True,"accepted":False,"executionAllowed":False}
+        protocol.append_close_event(db,digest,"terminal",result)
+        db.commit();return result
+    except BaseException:
+        db.rollback();raise
+    finally:db.close()
+
+
 def compatible_rollover(old,new,published,*,read_cards=plan.read_task_cards,graph_check=verify_graph,
                         policy_check=runtime_policy_matches):
     """Immutable proof outside lock, short exact CAS, byte-identical scope rows."""
@@ -423,6 +482,8 @@ def compatible_rollover(old,new,published,*,read_cards=plan.read_task_cards,grap
     clean(old.root,old.sha); clean(new.root,new.sha); fast_forward(old,new)
     need(published()==new.sha,"WATCH_PUBLISHED_MAIN_CHANGED")
     before,active=read_snapshot(old)
+    recovered_close=recover_stale_close_unattempted(old,new,published,before,active,policy_check=policy_check)
+    if recovered_close is not None:before,active=read_snapshot(old)
     stamp,origins,observed=prove_compatibility(old,new,active,published,read_cards=read_cards,
                                               graph_check=graph_check,policy_check=policy_check)
     # Strictly bounded lock acquisition and final checks. New acquire/release
@@ -448,8 +509,10 @@ def compatible_rollover(old,new,published,*,read_cards=plan.read_task_cards,grap
         need(time.monotonic()<=deadline,"WATCH_FINAL_PROOF_BUSY")
         db.commit()
         digest=hashlib.sha256(json.dumps(before,ensure_ascii=True,separators=(",",":")).encode("ascii")).hexdigest()
-        return {"status":"COMPATIBLE_ROLLED_OVER","previousRepoSha":old.sha,"repoSha":new.sha,
+        result={"status":"COMPATIBLE_ROLLED_OVER","previousRepoSha":old.sha,"repoSha":new.sha,
                 "claimCount":len(before),"scopeRowsSha256":digest,"claimRowsPreserved":True}
+        if recovered_close is not None:result["recoveredClose"]=recovered_close
+        return result
     except BaseException:
         db.rollback(); raise
     finally: db.close()

@@ -618,6 +618,37 @@ def value_digest(value):
 
 CLOSE_MEMBER_FIELDS={"id","claimId","criterionBlockSha256","testedRepoSha","evidenceSha256"}
 CLOSE_RECEIPT_FIELDS={"status","repoSha","repository","owner","members","writePaths","receiptDigest","accepted","executionAllowed"}
+CLOSE_RECOVERY_PROTOCOL="durable-attempt-v1"
+CLOSE_RECOVERY_NONCE="recoveryNonce"
+CLOSE_RECOVERY_SCHEMA={
+    "acceptance_close_events":("table","CREATE TABLE acceptance_close_events (receipt_digest TEXT NOT NULL, phase TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(receipt_digest,phase))"),
+    "acceptance_close_no_update":("trigger","CREATE TRIGGER acceptance_close_no_update BEFORE UPDATE ON acceptance_close_events BEGIN SELECT RAISE(ABORT,'immutable acceptance close event'); END"),
+    "acceptance_close_no_delete":("trigger","CREATE TRIGGER acceptance_close_no_delete BEFORE DELETE ON acceptance_close_events BEGIN SELECT RAISE(ABORT,'immutable acceptance close event'); END"),
+    "acceptance_close_no_replace":("trigger","CREATE TRIGGER acceptance_close_no_replace BEFORE INSERT ON acceptance_close_events WHEN EXISTS (SELECT 1 FROM acceptance_close_events WHERE receipt_digest=NEW.receipt_digest AND phase=NEW.phase) BEGIN SELECT RAISE(ABORT,'consumed acceptance close event'); END")}
+
+
+def close_recovery_schema(db,*,create=False):
+    found={name:(kind,sql) for kind,name,sql in db.execute("SELECT type,name,sql FROM sqlite_master WHERE name IN (?,?,?,?)",tuple(CLOSE_RECOVERY_SCHEMA))}
+    if found:refuse_unless(found==CLOSE_RECOVERY_SCHEMA,"ACCEPTANCE_CLOSE_RECOVERY_SCHEMA_MISMATCH")
+    elif create:
+        for _,sql in CLOSE_RECOVERY_SCHEMA.values():db.execute(sql)
+    return bool(found or create)
+
+
+def close_event(db,digest,phase):
+    if not close_recovery_schema(db):return None
+    row=db.execute("SELECT event FROM acceptance_close_events WHERE receipt_digest=? AND phase=?",(digest,phase)).fetchone()
+    if row is None:return None
+    value=json.loads(row[0]);refuse_unless(exact_json(value)==row[0],"ACCEPTANCE_CLOSE_RECOVERY_EVENT_CHANGED")
+    return value
+
+
+def append_close_event(db,digest,phase,value):
+    close_recovery_schema(db,create=True)
+    refuse_unless(phase in ("reserve","attempt","terminal") and close_event(db,digest,phase) is None,"ACCEPTANCE_CLOSE_RECOVERY_EVENT_ALREADY_RECORDED")
+    record=exact_json(value)
+    db.execute("INSERT INTO acceptance_close_events VALUES (?,?,?)",(digest,phase,record))
+    refuse_unless(close_event(db,digest,phase)==value,"ACCEPTANCE_CLOSE_RECOVERY_EVENT_UNVERIFIED")
 
 
 def close_members(rows):
@@ -682,21 +713,23 @@ def close_evidence_rows(active,owner,members,*,receipt=None):
     return selected
 
 
-def close_receipt(sha,owner,members,paths):
+def close_receipt(sha,owner,members,paths,nonce=None):
     value={"status":"ACCEPTANCE_CLOSE_RESERVED","repoSha":sha,"repository":REPO_ID,"owner":owner,
            "members":members,"writePaths":sorted(paths),"accepted":False,"executionAllowed":False}
+    if nonce is not None:value[CLOSE_RECOVERY_NONCE]=nonce
     value["receiptDigest"]=value_digest(value)
     return value
 
 
 def verify_close_receipt(value,owner):
-    refuse_unless(isinstance(value,dict) and set(value)==CLOSE_RECEIPT_FIELDS and value.get("owner")==owner
+    refuse_unless(isinstance(value,dict) and set(value) in (CLOSE_RECEIPT_FIELDS,CLOSE_RECEIPT_FIELDS|{CLOSE_RECOVERY_NONCE}) and value.get("owner")==owner
+                  and (CLOSE_RECOVERY_NONCE not in value or (isinstance(value[CLOSE_RECOVERY_NONCE],str) and CLAIM_ID.fullmatch(value[CLOSE_RECOVERY_NONCE])))
                   and isinstance(value.get("repoSha"),str) and plan.SHA.fullmatch(value["repoSha"])
                   and isinstance(value.get("writePaths"),list) and all(isinstance(p,str) for p in value["writePaths"])
                   and {"docs/S1_ACCEPTANCE.md"}<set(value["writePaths"])<=plan.ACCEPTANCE_DOCS,
                   "ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
     members=close_members(value["members"])
-    refuse_unless(value==close_receipt(value["repoSha"],owner,members,value["writePaths"]),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
+    refuse_unless(value==close_receipt(value["repoSha"],owner,members,value["writePaths"],value.get(CLOSE_RECOVERY_NONCE)),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
     return value
 
 
@@ -734,6 +767,36 @@ def close_unpromotion(root,row,receipt):
     stored["writeMechanisms"]=[k for k in stored["writeMechanisms"] if k!=plan.CLOSE_PUBLICATION]
     stored["readMechanisms"]=[k for k in stored["readMechanisms"] if k!=plan.CLOSE_BATCH_PREFIX+receipt["receiptDigest"]]
     return dict(plan.scope(root,stored,claim=True),scopeConfirmed=True)
+
+
+def close_recovery_record(root,db,receipt,rows,before):
+    """Strictly bind the durable receipt and complete prior/active member bytes."""
+    digest=receipt["receiptDigest"]
+    refuse_unless(CLOSE_RECOVERY_NONCE in receipt and rows,"ACCEPTANCE_CLOSE_RECOVERY_RECEIPT_REQUIRED")
+    record=close_event(db,digest,"reserve")
+    refuse_unless(isinstance(record,dict) and set(record)=={"receipt","previousRows","promotedLeadPayload"}
+                  and record["receipt"]==receipt and close_event(db,digest,"terminal") is None,
+                  "ACCEPTANCE_CLOSE_RECOVERY_RECORD_CHANGED")
+    previous=record["previousRows"]
+    ids=[row["claimId"] for row in rows];cid=ids[0]
+    refuse_unless(isinstance(previous,list) and len(previous)==len(ids)
+                  and all(isinstance(item,list) and len(item)==2 and all(isinstance(v,str) for v in item) for item in previous)
+                  and [item[0] for item in previous]==ids,"ACCEPTANCE_CLOSE_RECOVERY_MEMBER_CHANGED")
+    raw=dict(before);old=dict(previous)
+    refuse_unless(raw[cid]==record["promotedLeadPayload"] and all(raw[k]==old[k] for k in ids[1:])
+                  and json.loads(old[cid])==close_unpromotion(root,rows[0],receipt),"ACCEPTANCE_CLOSE_RECOVERY_SCOPE_CHANGED")
+    attempt=close_event(db,digest,"attempt")
+    if attempt is not None:
+        refuse_unless(isinstance(attempt,dict) and set(attempt)=={"receiptDigest","candidateSha","repoSha"}
+                      and attempt["receiptDigest"]==digest and attempt["repoSha"]==receipt["repoSha"]
+                      and isinstance(attempt["candidateSha"],str) and plan.SHA.fullmatch(attempt["candidateSha"])
+                      and attempt["candidateSha"]!=receipt["repoSha"],"ACCEPTANCE_CLOSE_RECOVERY_ATTEMPT_CHANGED")
+    return old[cid],attempt
+
+
+def close_attempt_receipt(sha,owner,receipt,candidate):
+    return {"status":"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED","repoSha":sha,"owner":owner,
+            "receiptDigest":receipt["receiptDigest"],"candidateSha":candidate,"accepted":False,"executionAllowed":False}
 
 
 def evidence_batch_candidates(root,owner,rows):
@@ -1412,7 +1475,9 @@ class Claims:
             for member,row in zip(members,selected): close_source_parity(self.root,self.sha,member,row)
             close_tested_card_parity(self.root,self.sha,members)
             patch=close_document_plan(self.root,self.sha,members)
-            receipt=close_receipt(self.sha,owner,members,patch)
+            recovery=raw.get("recoveryProtocol")
+            refuse_unless(recovery is None or recovery==CLOSE_RECOVERY_PROTOCOL,"ACCEPTANCE_CLOSE_RECOVERY_PROTOCOL_REQUIRED")
+            receipt=close_receipt(self.sha,owner,members,patch,uuid.uuid4().hex if recovery is not None else None)
             # A preceding publication may have advanced remote main before the
             # watcher changes this durable pin. Do not strand a new common-doc
             # lock on that stale base. Observe the complete registry immediately
@@ -1429,6 +1494,23 @@ class Claims:
             refuse_unless(published_main(self.root)==self.sha,"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED")
         else:
             receipt=verify_close_receipt(raw["receipt"],owner);members=receipt["members"]
+            if action=="close-attempt" or (action=="close-release" and CLOSE_RECOVERY_NONCE in receipt):
+                db=self.connect()
+                try:
+                    db.execute("BEGIN");selected=close_evidence_rows(self._active(db),owner,members,receipt=receipt)
+                    promotion_registry=self._registry_rows(db)
+                    _,attempt=close_recovery_record(self.root,db,receipt,selected,promotion_registry)
+                    if action=="close-attempt":
+                        candidate=raw["candidateSha"]
+                        refuse_unless(attempt is None and receipt["repoSha"]==self.sha and isinstance(candidate,str)
+                                      and plan.SHA.fullmatch(candidate) and candidate!=self.sha,"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+                        expected_published=self.sha
+                    else:
+                        refuse_unless(attempt is not None,"ACCEPTANCE_CLOSE_ATTEMPT_REQUIRED")
+                        expected_published=attempt["candidateSha"]
+                finally:db.close()
+                from host_watch import published_main
+                refuse_unless(published_main(self.root)==expected_published,"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED" if action=="close-attempt" else "ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
         db=self.connect()
         try:
             db.execute("BEGIN IMMEDIATE");identity(self.root,self.sha);active=self._active(db)
@@ -1446,13 +1528,32 @@ class Claims:
                 previous=dict(before)[cid]
                 refuse_unless(db.execute("UPDATE claims SET payload=? WHERE claim_id=? AND payload=?",(replacement,cid,previous)).rowcount==1,"ACCEPTANCE_CLOSE_SCOPE_CHANGED")
                 expected=sorted((key,replacement if key==cid else payload) for key,payload in before)
+                if CLOSE_RECOVERY_NONCE in receipt:
+                    previous_rows=[[row["claimId"],dict(before)[row["claimId"]]] for row in rows]
+                    append_close_event(db,receipt["receiptDigest"],"reserve",{"receipt":receipt,"previousRows":previous_rows,"promotedLeadPayload":replacement})
                 result=receipt
+            elif action=="close-attempt":
+                refuse_unless(before==promotion_registry and rows==selected,"ACCEPTANCE_CLOSE_REGISTRY_CHANGED_BEFORE_ATTEMPT")
+                _,attempt=close_recovery_record(self.root,db,receipt,rows,before)
+                refuse_unless(attempt is None,"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+                append_close_event(db,receipt["receiptDigest"],"attempt",{"receiptDigest":receipt["receiptDigest"],"candidateSha":candidate,"repoSha":self.sha})
+                expected=before;result=close_attempt_receipt(self.sha,owner,receipt,candidate)
             elif action=="close-unreserve":
-                replacement=exact_json(close_unpromotion(self.root,first,receipt));previous=dict(before)[cid]
+                if CLOSE_RECOVERY_NONCE in receipt:
+                    replacement,attempt=close_recovery_record(self.root,db,receipt,rows,before)
+                    refuse_unless(attempt is None,"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+                    append_close_event(db,receipt["receiptDigest"],"terminal",{"status":"ACCEPTANCE_CLOSE_UNRESERVED","repoSha":self.sha,"receiptDigest":receipt["receiptDigest"]})
+                else:replacement=exact_json(close_unpromotion(self.root,first,receipt))
+                previous=dict(before)[cid]
                 refuse_unless(db.execute("UPDATE claims SET payload=? WHERE claim_id=? AND payload=?",(replacement,cid,previous)).rowcount==1,"ACCEPTANCE_CLOSE_SCOPE_CHANGED")
                 expected=sorted((key,replacement if key==cid else payload) for key,payload in before)
                 result={"status":"ACCEPTANCE_CLOSE_UNRESERVED","repoSha":self.sha,"owner":owner,"receiptDigest":receipt["receiptDigest"],"accepted":False,"executionAllowed":False}
             else:
+                if CLOSE_RECOVERY_NONCE in receipt:
+                    refuse_unless(before==promotion_registry and rows==selected,"ACCEPTANCE_CLOSE_REGISTRY_CHANGED_BEFORE_RELEASE")
+                    _,attempt=close_recovery_record(self.root,db,receipt,rows,before)
+                    refuse_unless(attempt is not None and attempt["candidateSha"]==expected_published,"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+                    append_close_event(db,receipt["receiptDigest"],"terminal",{"status":"ACCEPTANCE_CLOSE_RELEASED","repoSha":self.sha,"receiptDigest":receipt["receiptDigest"],"candidateSha":expected_published})
                 keys={row["claimId"] for row in rows}
                 for key in keys:
                     refuse_unless(db.execute("DELETE FROM claims WHERE claim_id=? AND payload=?",(key,dict(before)[key])).rowcount==1,"ACCEPTANCE_CLOSE_SCOPE_CHANGED")
@@ -1477,10 +1578,10 @@ class Claims:
             common={"schemaVersion","repository","repoSha","action"}
             fields={"acquire":{"candidate"},"list":set(),"dashboard":set(),"release":{"claimId","id"},
                     "snapshot":set(),"snapshot-page":{"snapshotDigest","pageIndex"},
-                    "close-reserve":{"members"},"close-unreserve":{"receipt"},"close-release":{"receipt"},"evidence-acquire-batch":{"candidates"}}
-            refuse_unless(isinstance(action,str) and action in fields and set(raw)==common|fields[action],"INVALID_CLAIMS_REQUEST")
+                    "close-reserve":{"members"},"close-unreserve":{"receipt"},"close-release":{"receipt"},"close-attempt":{"receipt","candidateSha"},"evidence-acquire-batch":{"candidates"}}
+            refuse_unless(isinstance(action,str) and action in fields and (set(raw)==common|fields[action] or (action=="close-reserve" and set(raw)==common|fields[action]|{"recoveryProtocol"} and raw["recoveryProtocol"]==CLOSE_RECOVERY_PROTOCOL)),"INVALID_CLAIMS_REQUEST")
             identity(self.root,self.sha)
-            if action in ("close-reserve","close-unreserve","close-release"):
+            if action in ("close-reserve","close-unreserve","close-release","close-attempt"):
                 return self._acceptance_close(owner,domains,raw)
             if action=="evidence-acquire-batch":return self._acquire_evidence_batch(owner,domains,raw)
             candidate=None
@@ -1537,6 +1638,17 @@ class Claims:
                 elif action=="release":
                     matches=[c for c in active if c["claimId"]==raw["claimId"] and c["id"]==task_id and c["owner"]==owner]
                     refuse_unless(len(matches)==1,"EXACT_OWNER_CLAIM_NOT_FOUND")
+                    # A safe close's members must retain exact evidence until
+                    # its own terminal action. Ordinary release cannot silently
+                    # orphan an immutable in-flight candidate/receipt.
+                    for lead in active:
+                        if lead["owner"]!=owner or plan.CLOSE_PUBLICATION not in lead["writeMechanisms"]:continue
+                        markers=[key[len(plan.CLOSE_BATCH_PREFIX):] for key in lead["readMechanisms"] if key.startswith(plan.CLOSE_BATCH_PREFIX)]
+                        refuse_unless(len(markers)==1,"ACCEPTANCE_CLOSE_RECOVERY_MARKER_INVALID")
+                        record=close_event(db,markers[0],"reserve")
+                        if record is not None:
+                            receipt=verify_close_receipt(record["receipt"],owner)
+                            refuse_unless(raw["claimId"] not in {member["claimId"] for member in receipt["members"]},"ACCEPTANCE_CLOSE_USE_EXACT_TERMINAL")
                     db.execute("DELETE FROM claims WHERE claim_id=?",(raw["claimId"],))
                     result={"status":"RELEASED","claimId":raw["claimId"],"id":task_id,"repoSha":self.sha}
                 else:
@@ -1745,7 +1857,7 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                 if result.get("status")!="HOLD": refuse_unless(response.status==200,"INVALID_GROUP_RESPONSE")
                 return verify_group_response(result,request,owner)
             refuse_unless(result.get("status") in ("HOLD","ACQUIRED","RELEASED","CLAIMS_COMPLETE","DASHBOARD_COMPLETE","CLAIMS_SNAPSHOT","CLAIMS_SNAPSHOT_PAGE",
-                    "ACCEPTANCE_CLOSE_RESERVED","ACCEPTANCE_CLOSE_UNRESERVED","ACCEPTANCE_CLOSE_RELEASED","EVIDENCE_BATCH_ACQUIRED"),"INVALID_CLAIMS_RESPONSE")
+                    "ACCEPTANCE_CLOSE_RESERVED","ACCEPTANCE_CLOSE_UNRESERVED","ACCEPTANCE_CLOSE_RELEASED","ACCEPTANCE_CLOSE_ATTEMPT_RECORDED","EVIDENCE_BATCH_ACQUIRED"),"INVALID_CLAIMS_RESPONSE")
             if result["status"]!="HOLD":
                 refuse_unless(result.get("repoSha")==request.get("repoSha"),"SERVER_BASE_SHA_MISMATCH")
                 action=request.get("action")
@@ -1762,7 +1874,10 @@ def remote(url,owner,secret,request,ca=None,*,leaf_sha256=None,timeout=60):
                     verify_evidence_batch_receipt(result,request,owner)
                 elif action=="close-reserve":
                     verify_close_receipt(result,owner)
-                    refuse_unless(result["members"]==close_members(request["members"]),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
+                    refuse_unless(result["members"]==close_members(request["members"]) and (CLOSE_RECOVERY_NONCE in result)==(request.get("recoveryProtocol")==CLOSE_RECOVERY_PROTOCOL),"ACCEPTANCE_CLOSE_EXACT_RECEIPT_REQUIRED")
+                elif action=="close-attempt":
+                    receipt=verify_close_receipt(request["receipt"],owner)
+                    refuse_unless(CLOSE_RECOVERY_NONCE in receipt and result==close_attempt_receipt(request["repoSha"],owner,receipt,request["candidateSha"]),"ACCEPTANCE_CLOSE_ATTEMPT_RECEIPT_UNVERIFIED")
                 elif action in ("close-unreserve","close-release"):
                     receipt=verify_close_receipt(request["receipt"],owner)
                     expected={"status":"ACCEPTANCE_CLOSE_UNRESERVED" if action=="close-unreserve" else "ACCEPTANCE_CLOSE_RELEASED", "repoSha":request["repoSha"],"owner":owner,"receiptDigest":receipt["receiptDigest"],"accepted":False,"executionAllowed":False}
@@ -1810,6 +1925,13 @@ def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
         refuse_unless(path.is_file() and 0<path.stat().st_size<=16*1024*1024,"ACCEPTANCE_CLOSE_EVIDENCE_FILE_BOUND")
         refuse_unless(hashlib.sha256(path.read_bytes()).hexdigest()==member["evidenceSha256"],"ACCEPTANCE_CLOSE_EVIDENCE_FILE_CHANGED")
     clean(root,sha);remote_head=published or (lambda:published_main(root))
+    def verify_push_destination():
+        configured=git_read(root,"config","--get","remote.origin.url").strip()
+        effective=git_read(root,"remote","get-url","origin").strip()
+        pushes=git_read(root,"remote","get-url","--push","--all","origin").splitlines()
+        refuse_unless(configured and effective.casefold()==configured.casefold() and len(pushes)==1
+                      and pushes[0].strip().casefold()==effective.casefold(),"ACCEPTANCE_CLOSE_PUSH_DESTINATION_UNVERIFIED")
+    verify_push_destination()
     def stale_base_before_push(local_commit=None):
         # Called only by definite remote-SHA mismatch branches BEFORE this
         # invocation attempts any push. Keep evidence leases and any exact
@@ -1864,8 +1986,18 @@ def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
         refuse_unless(close_evidence_rows(last,owner,members,receipt=receipt)==selected,"ACCEPTANCE_CLOSE_EVIDENCE_CHANGED")
     except (OSError,ValueError,subprocess.SubprocessError):
         return hold("ACCEPTANCE_CLOSE_RESERVATION_CHANGED_BEFORE_PUSH",localCommit=target,receiptDigest=receipt["receiptDigest"])
+    verify_push_destination()
+    if CLOSE_RECOVERY_NONCE in receipt:
+        # Never push without a durable exact candidate attempt. A lost response
+        # does not authorize either a retry or an unreserve after a recorded attempt.
+        try:attempt=fetch(snapshot_request(sha,"close-attempt",receipt=receipt,candidateSha=target),60.0)
+        except (OSError,ValueError,subprocess.SubprocessError):attempt=None
+        if attempt!=close_attempt_receipt(sha,owner,receipt,target):
+            if isinstance(attempt,dict) and attempt.get("reason")=="ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED":return stale_base_before_push(target)
+            return hold("ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED",localCommit=target,receiptDigest=receipt["receiptDigest"])
     try:
-        if push is None:git_action("push","origin",target+":refs/heads/main")
+        verify_push_destination()
+        if push is None:git_action("push","--no-follow-tags","origin",target+":refs/heads/main")
         else:push(target)
         if remote_head()!=target:return hold("ACCEPTANCE_CLOSE_PUSH_OUTCOME_UNKNOWN_RECONCILE",localCommit=target,receiptDigest=receipt["receiptDigest"])
     except (OSError,ValueError,subprocess.SubprocessError):
@@ -2064,6 +2196,7 @@ def main(argv=None):
                         "close-unreserve":{"receipt"},"close-release":{"receipt"},"close-publish":{"receipt","evidenceFiles","confirmed"},"evidence-acquire-batch":{"candidates"}}
                 refuse_unless(set(raw)==fields.get(args.action),"INVALID_CLIENT_REQUEST")
                 if args.action!="close-publish":request.update(raw)
+                if args.action=="close-reserve":request["recoveryProtocol"]=CLOSE_RECOVERY_PROTOCOL
             owner=owner_key(auth["owner"]); secret=token(auth["token"])
             ca=outside_repo(args.ca,root,secret=True) if args.ca else None
             if args.action=="close-publish":

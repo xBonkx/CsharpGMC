@@ -580,6 +580,81 @@ class ClaimsTests(unittest.TestCase):
         self.assertEqual(next(row for row in after if row["claimId"]==peer["claimId"]),next(row for row in before if row["claimId"]==peer["claimId"]))
         self.assertEqual(next(row for row in after if row["claimId"]==own["claimId"])["writePaths"],receipt["writePaths"])
 
+    def test_durable_close_attempt_required_and_exact_stock_publish(self):
+        import hashlib,sqlite3
+        from contextlib import closing
+        ids,candidate,member=self.close_fixture(); shared=self.home/"review-safe.json";shared.write_text("exact synthetic evidence",encoding="utf-8")
+        evidence=hashlib.sha256(shared.read_bytes()).hexdigest()
+        own=self.request("alice","acquire",candidate=candidate(ids[0],"alice"))
+        peer=self.request("bob","acquire",candidate=candidate(ids[1],"bob"))
+        initial=self.request("alice","list")["claims"];members=[member(own,evidence)]
+        def reserve():return self.request("alice","close-reserve",members=members,recoveryProtocol=c.CLOSE_RECOVERY_PROTOCOL)
+        receipt=reserve();self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt);self.assertIn(c.CLOSE_RECOVERY_NONCE,receipt)
+        digest=receipt["receiptDigest"]
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(c.close_event(db,digest,"reserve")["receipt"],receipt)
+            self.assertIsNone(c.close_event(db,digest,"attempt"))
+            with self.assertRaises(sqlite3.IntegrityError):db.execute("UPDATE acceptance_close_events SET event='{}' WHERE receipt_digest=?",(digest,))
+        self.assertEqual(self.request("alice","close-release",receipt=receipt)["reason"],"ACCEPTANCE_CLOSE_ATTEMPT_REQUIRED")
+        self.assertEqual(self.release(own)["reason"],"ACCEPTANCE_CLOSE_USE_EXACT_TERMINAL")
+        self.assertEqual(self.request("alice","close-unreserve",receipt=receipt)["status"],"ACCEPTANCE_CLOSE_UNRESERVED")
+        self.assertEqual(self.request("alice","list")["claims"],initial)
+        receipt=reserve();self.assertNotEqual(receipt["receiptDigest"],digest)
+        client=self.home/"safe-client";self.git("worktree","add","--detach",str(client),self.sha);published=[self.sha]
+        def fetch(req,timeout):return c.remote(self.endpoint,"alice",self.tokens["alice"],req,timeout=timeout)
+        raw={"receipt":receipt,"evidenceFiles":{own["id"]:str(shared)},"confirmed":True}
+        def push(target):
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(c.close_event(db,receipt["receiptDigest"],"attempt"),{"candidateSha":target,"receiptDigest":receipt["receiptDigest"],"repoSha":self.sha})
+            published[0]=target;self.remote_main.return_value=target
+        result=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:published[0],push=push)
+        self.assertEqual(result["status"],"ACCEPTANCE_CLOSE_PUBLISHED",result)
+        self.assertEqual(self.request("bob","list")["claims"],[row for row in initial if row["claimId"]==peer["claimId"]])
+        with closing(sqlite3.connect(self.db)) as db:self.assertEqual(c.close_event(db,receipt["receiptDigest"],"terminal")["status"],"ACCEPTANCE_CLOSE_RELEASED")
+
+    def test_close_push_url_mismatch_or_multiple_refuses_before_write_or_attempt(self):
+        import hashlib,sqlite3
+        from contextlib import closing
+        ids,candidate,member=self.close_fixture(); shared=self.home/"review-destination.json";shared.write_text("exact synthetic evidence",encoding="utf-8")
+        own=self.request("alice","acquire",candidate=candidate(ids[0],"alice"))
+        receipt=self.request("alice","close-reserve",members=[member(own,hashlib.sha256(shared.read_bytes()).hexdigest())],recoveryProtocol=c.CLOSE_RECOVERY_PROTOCOL)
+        self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
+        client=self.home/"url-client";self.git("worktree","add","--detach",str(client),self.sha)
+        def fetch(req,timeout):return c.remote(self.endpoint,"alice",self.tokens["alice"],req,timeout=timeout)
+        raw={"receipt":receipt,"evidenceFiles":{own["id"]:str(shared)},"confirmed":True}
+        for urls in (("https://example.invalid/wrong.git",),("https://github.com/xBonkx/CsharpGMC.git","https://github.com/xBonkx/CsharpGMC.git")):
+            for url in urls:self.git("config","--add","remote.origin.pushurl",url)
+            with self.assertRaisesRegex(c.plan.Refusal,"ACCEPTANCE_CLOSE_PUSH_DESTINATION_UNVERIFIED"):
+                c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:self.sha,push=lambda _:self.fail("unexpected push"))
+            self.assertEqual(subprocess.check_output(["git","-C",str(client),"rev-parse","HEAD"],text=True).strip(),self.sha)
+            self.assertEqual(subprocess.check_output(["git","-C",str(client),"status","--porcelain"],text=True),"")
+            with closing(sqlite3.connect(self.db)) as db:self.assertIsNone(c.close_event(db,receipt["receiptDigest"],"attempt"))
+            self.git("config","--unset-all","remote.origin.pushurl")
+        self.assertEqual(self.request("alice","close-unreserve",receipt=receipt)["status"],"ACCEPTANCE_CLOSE_UNRESERVED")
+
+    def test_durable_close_unknown_attempt_cannot_unreserve_or_replay(self):
+        import hashlib,sqlite3
+        from contextlib import closing
+        ids,candidate,member=self.close_fixture(); shared=self.home/"review-unknown-safe.json";shared.write_text("exact synthetic evidence",encoding="utf-8")
+        evidence=hashlib.sha256(shared.read_bytes()).hexdigest()
+        own=self.request("alice","acquire",candidate=candidate(ids[0],"alice"));peer=self.request("bob","acquire",candidate=candidate(ids[1],"bob"))
+        receipt=self.request("alice","close-reserve",members=[member(own,evidence)],recoveryProtocol=c.CLOSE_RECOVERY_PROTOCOL)
+        self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
+        client=self.home/"unknown-safe-client";self.git("worktree","add","--detach",str(client),self.sha)
+        def fetch(req,timeout):return c.remote(self.endpoint,"alice",self.tokens["alice"],req,timeout=timeout)
+        def unknown(_):raise OSError("synthetic unknown push")
+        raw={"receipt":receipt,"evidenceFiles":{own["id"]:str(shared)},"confirmed":True}
+        result=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:self.sha,push=unknown)
+        self.assertEqual(result["reason"],"ACCEPTANCE_CLOSE_PUSH_OUTCOME_UNKNOWN_RECONCILE",result)
+        with closing(sqlite3.connect(self.db)) as db:
+            attempt=c.close_event(db,receipt["receiptDigest"],"attempt");self.assertEqual(attempt["candidateSha"],result["localCommit"])
+            self.assertIsNone(c.close_event(db,receipt["receiptDigest"],"terminal"))
+        self.assertEqual(self.request("alice","close-unreserve",receipt=receipt)["reason"],"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+        self.assertEqual(self.release(own)["reason"],"ACCEPTANCE_CLOSE_USE_EXACT_TERMINAL")
+        self.assertEqual(self.request("alice","close-attempt",receipt=receipt,candidateSha=attempt["candidateSha"])["reason"],"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+        self.assertEqual(self.request("alice","close-release",receipt=receipt)["reason"],"ACCEPTANCE_CLOSE_ATTEMPT_RECONCILE_REQUIRED")
+        self.assertEqual(len(self.request("bob","list")["claims"]),2)
+
     def test_managed_read_only_two_actual_claims_and_writer_conflict(self):
         self.registry.authorized=c.grants({"owners":{k:{"token":v,"domains":["functional","acceptance"]}
                                                   for k,v in self.tokens.items()}})
