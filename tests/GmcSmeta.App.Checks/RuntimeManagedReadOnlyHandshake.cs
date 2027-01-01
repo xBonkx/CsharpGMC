@@ -100,13 +100,16 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             Need(rule.AccessControlType!=AccessControlType.Allow || allowed.Contains(rule.IdentityReference.Value),
                 "PRIVATE_DIRECTORY_DACL_REQUIRED");
     }
-    private static (JsonElement Json,string Sha) Read(string file)
+    private static (JsonElement Json,string Sha) Read(string file,bool approvedProfile=false)
     {
         SafePath(file,true);
         using var s=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);
         Need(s.Length is >0 and <=MaxBytes,"FILE_BOUND");
         byte[] bytes=new byte[checked((int)s.Length)];s.ReadExactly(bytes);
-        using var doc=JsonDocument.Parse(bytes,new JsonDocumentOptions{MaxDepth=12});
+        // The stock Home profile can have a UTF-8 BOM. Hash the original bytes;
+        // only its JSON parser skips that prefix. Handshake files remain strict.
+        int offset=approvedProfile&&bytes.Length>=3&&bytes[0]==0xef&&bytes[1]==0xbb&&bytes[2]==0xbf?3:0;
+        using var doc=JsonDocument.Parse(bytes.AsMemory(offset),new JsonDocumentOptions{MaxDepth=12});
         return(doc.RootElement.Clone(),Hash(bytes));
     }
     private string FileName(string suffix)=>path+"."+suffix+".json";
@@ -299,7 +302,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
         var t=payload.GetProperty("target");
         string profilePath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "GmcSmetaS01Home","runtime-launch.json");
-        var approved=Read(profilePath);
+        var approved=Read(profilePath,approvedProfile:true);
         var profileFields=approved.Json.EnumerateObject().Select(x=>x.Name).ToArray();
         Need(Same(approved.Sha,H(t,"profileSha256"))&&profileFields.Distinct(StringComparer.Ordinal).Count()==profileFields.Length&&
             new[]{"ConnectionString","Deployment","Epoch"}.All(profileFields.Contains)&&
@@ -325,7 +328,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             using var reader=cmd.ExecuteReader();
             Need(reader.Read()&&Same(reader.GetString(0),"WIN-PJILKU9M5U1")&&reader.GetString(1)==Catalog&&reader.GetInt32(2)==193&&
                 reader.GetGuid(3)==DatabaseGuid&&reader.GetString(4)==S(t,"deployment")&&reader.GetGuid(5)==owner.Cursor.ProtocolEpoch&&
-                reader.GetInt32(6)==1&&reader.GetInt64(7)==owner.Cursor.Version&&reader.GetInt64(8)==L(c,"trackingBegin")&&
+                Convert.ToInt32(reader.GetValue(6),System.Globalization.CultureInfo.InvariantCulture)==1&&reader.GetInt64(7)==owner.Cursor.Version&&reader.GetInt64(8)==L(c,"trackingBegin")&&
                 reader.GetInt32(9)==L(c,"journalTableObjectId")&&reader.GetInt64(10)==L(c,"journalCount")&&
                 Same(reader.GetString(11),H(t,"principalSha256"))&&!reader.Read(),"NATIVE_IDENTITY_CHECKPOINT_REQUIRED");
         }
