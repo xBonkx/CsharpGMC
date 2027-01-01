@@ -1109,10 +1109,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1292 · №13 · Первая внутренняя вставка обычных строк и семейств без формул · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact native leaf or complete direct family proof retained independently of formula candidates in the source КП; one existing native bitset, no new SQL/query or parallel map. Same publication/nonce/epoch/ordered native family, explicit review of new catalog keys, existing first-section receipt and Undo. Shared ComponentFormulaMap for empty child source comparison, exact terminal bytes unaffected. Nested, unsupported references, foreign or unproved sources remain blocked.
 
-<a id="s01-accept-a1293"></a>
-
-- [ ] **№A1293 · №11 · Материалы: холодный экран при иерархической фильтрации КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact native section eligibility requires allowed system and any matching root/direct child; self or child match retains parent including collapsed; child only expanded and own match. Shared SystemMatches/PositionMatches, KpBands, original ordering, header totals and factory. Unmatched private slots deferred, real viewport+4 then background. Borrowed/non-native sources remain; live speed not measured.
-
 <a id="s01-accept-a1294"></a>
 
 - [ ] **№A1294 · №04 · XLSX обмен на 2500 исходных строк · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing SqlFeedSnapshot.MaxLargeRows replaces 2048 source-row cap: up to 2500 original rows, >2048 max 256 changed fields, prior full 2048 plan batch retained. Same complete native guard, range/byte/scope budgets, one receipt and Undo; 2501 original or 257 wide edits rejected. No new SQL. >2500 and combined supplier/price composition remain.
