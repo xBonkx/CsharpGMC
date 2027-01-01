@@ -277,7 +277,7 @@ GRID-UNIFY-01 — PARTIAL, дочерний UNIFY-01; 12 PARTIAL / 0 DONE, не 
 
 - DEMO-05.02 CODE READY: seed совместим с установщиком двух TEST-ярлыков. DEMO-01.01/05.01/08.01 PARTIAL: guard обоих Open, изоляция профиля/наследуемых путей, проверка metadata до smoke, fallback; прямой EXE, полный инвентарь и исходный сбой v1.11.0 открыты. [Профильный TODO](DEMO_MODE_TODO_20261128.md). DEMO-05.01: Windows, общие рабочие пути, прямые записи/архивы/вложения и инвентарь путей; [PR #55](https://github.com/xBonkx/CsharpGMC/pull/55).
 - DEMO-06.01–03 PARTIAL: historical CRUD and direct provider reference isolated in tests; full tracked scan/build and test fixture replacement pending. [Профильный TODO](DEMO_MODE_TODO_20261128.md#demo-06-provider-boundary-20261129).
-- Изолированный старт DEMO-01.01 CODE READY не заменяет полную приёмку. DEMO-02.01 (фикстуры/генератор), DEMO-08.01 / OFFICE-UPDATE-01.01 (восстановление лаунчера и проверка каталогов/целостности) — PARTIAL в контуре DEMO.
+- Изолированный старт DEMO-01.01 CODE READY не заменяет полную приёмку. DEMO-02.01 (фикстуры/генератор) — PARTIAL. [DEMO-08](DEMO_MODE_TODO_20261128.md#demo-08-code-ready-0106) — PARTIAL. DEMO-08.01 / OFFICE-UPDATE-01.01 — CODE READY, приёмка DEMO-08.02 — UNVERIFIED.
 
 ## Активный перенос и миграция (отдельно от исторических 400 ID)
 
