@@ -20,6 +20,12 @@ internal static class ScopedEstimateEnterChecks
 
     internal static void Run()
     {
+        if(Environment.GetEnvironmentVariable("GMC_KP_REPEAT_INDEPENDENT_CHECK")=="1")
+        {
+            Scenario(false,"price",repeatAfterIndependent:true);
+            Scenario(false,"price",unknownB:true,repeatAfterIndependent:true);
+            return;
+        }
         if(Environment.GetEnvironmentVariable("GMC_A1347_KP_DRAFT")=="1")
         {RunA1347Isolated(CheckA1347EstimateDrafts);return;}
         if(Environment.GetEnvironmentVariable("GMC_CTX021_VIEW")=="1")
@@ -42,6 +48,8 @@ internal static class ScopedEstimateEnterChecks
             return;
         }
         Scenario(holdRead:false,nextField:"price"); // Enter A while SQL cannot complete; then admit B.
+        Scenario(false,"price",repeatAfterIndependent:true);
+        Scenario(false,"price",unknownB:true,repeatAfterIndependent:true);
         Scenario(holdRead:true,nextField:"qty");
         Scenario(holdRead:true,nextField:"price");
         Scenario(holdRead:false,nextField:"price",unknownB:true);
@@ -646,7 +654,7 @@ internal static class ScopedEstimateEnterChecks
         Console.WriteLine("PASS KP Same group A own ACK/read -> disjoint group B: exact members, groups and contract total, both native receipts/Undo; missing receipt refused");
     }
 
-    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false,bool waitingText=false,string? returnedScalar=null)
+    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false,bool waitingText=false,string? returnedScalar=null,bool repeatAfterIndependent=false)
     {
         var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,40,null,false,""){SystemId=8};
         EstimateRow Root(int id,int sort) => new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),
@@ -676,6 +684,26 @@ internal static class ScopedEstimateEnterChecks
         TextBox? Begin(int i,string f)=>ScopedEnterHarness.Begin(grid,rows[i],Col(f));
         h.Window.Activate();
         if(waitingText) { h.CheckWaitingInput(grid,rows[1],Col("price")); return; }
+        var undoButton=(Button)h.Page.FindName("UndoButton");
+        var redoButton=(Button)h.Page.FindName("RedoButton");
+        List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>? repeatHistory=null;
+        if(repeatAfterIndependent)
+        {
+            // The mounted fixture begins with a real same-session confirmed
+            // history receipt for the already published B price. Its transport
+            // is synthetic, just like the held FIFO below; no SQL is opened.
+            var prior=SqlPurchasePriceKeyCommand.CreateOwnedLogical(h.Nonce,
+                ScopedEnterHarness.Number(h.Cursor,12,14,b,"price",9),Guid.NewGuid(),h.Session,"10",
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+            var priorPrepared=SqlWriteExecutor.Prepare(prior.Intent,prior);
+            var receipt=new SqlWriteReceipt(prior.Intent,prior.Intent.Changes.Select(d=>
+                new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+            repeatHistory=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+            repeatHistory.Add((priorPrepared,new(SqlWriteExecutionState.ConfirmedApplied,receipt)));
+            typeof(EstimateView).GetMethod("UpdateUndoButtons",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,null);
+            if(!undoButton.IsEnabled || redoButton.IsEnabled)
+                throw new InvalidOperationException("The repeat fixture needs actual enabled own history before the first input.");
+        }
         void Expire(SqlWriteFeedCursor floor,SqlWriteFeedCursor current,long minimum) => typeof(EstimateView)
             .GetMethod("RequestExpiredParentReadback",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,[floor,current,minimum]);
         SqlWriteFeedCursor Current() => new(h.Cursor.ProtocolEpoch,h.Cursor.Version+3,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId);
@@ -713,6 +741,8 @@ internal static class ScopedEstimateEnterChecks
         input.Text=firstField=="qty"?"3":"11";
         ScopedEnterHarness.Enter(grid);
         ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Enter A accepted by held ordinary queue");
+        if(repeatAfterIndependent && (undoButton.IsEnabled || redoButton.IsEnabled))
+            throw new InvalidOperationException("Actual first FIFO admission left own history visually enabled.");
         if(rows[0].DisplayAmount!=amountA) throw new Exception("A line price should already show 3 × 10");
         ScopedEnterHarness.Wait(()=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(20m+amountA),
             "КП visible materials total before SQL ACK");
@@ -936,6 +966,66 @@ internal static class ScopedEstimateEnterChecks
         }
         next.Text=nextField=="qty"?"4":nextField=="price"?"11":"Затвор";
         ScopedEnterHarness.Enter(grid);
+        if(repeatAfterIndependent)
+        {
+            void Require(bool ok,string detail){if(!ok)throw new InvalidOperationException(detail);}
+            bool HistoryDisabled()=>!undoButton.IsEnabled && !redoButton.IsEnabled;
+            bool Footer(decimal amount)=>((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(amount);
+            Require(!holdRead && nextField=="price" && repeatHistory is not null &&
+                h.Submitted.Length==1 && rows[0].DisplayAmount==30m && rows[1].DisplayAmount==22m && HistoryDisabled(),
+                "A/B must both display before A's held ACK; history is unavailable.");
+            ScopedEnterHarness.Wait(()=>Footer(52m),"actual A/B footer before ACK");
+            var repeated=Begin(0,"qty")??throw new InvalidOperationException("Independent B blocked a repeated A quantity.");
+            Require(NumberText.Parse(repeated.Text)==3m,"Repeated A editor must show its own latest projected native value, not 2.");
+            repeated.Text="4";ScopedEnterHarness.Enter(grid);
+            ScopedEnterHarness.Wait(()=>rows[0].DisplayAmount==40m && rows[1].DisplayAmount==22m && Footer(62m),
+                "A/B/A row and canonical footer before first ACK");
+            Require(h.Submitted.Length==1 && HistoryDisabled(),"Repeated input waited for ACK or advertised unusable Undo.");
+            void Target(int index,int id,string field,double before,double after)
+            {
+                var value=h.Submitted[index].Intent.Changes.Single(d=>d.Target.Field==field);
+                Require(value.Target.Entity==SqlWriteEntity.Position && value.Target.Id==id &&
+                    value.Expected.MatchesNative(before) && value.Desired.MatchesNative(after),
+                    "Exact FIFO cell/native original at index "+index);
+            }
+            Target(0,a.Id,"qty",2,3);
+            h.AckNext();
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"A acknowledged, independent B dispatched");
+            Target(1,b.Id,"price",10,11);
+            Require(HistoryDisabled(),"Own A ACK must not enable history over the active FIFO.");
+            if(unknownB)
+            {
+                h.RejectNext(unknown:true);
+                ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"uncertain B terminal collection");
+                Require(h.Submitted.Length==2 && h.Get("_serverConflict") is true && HistoryDisabled() &&
+                    !repeatHistory!.Any(step=>step.Command.Intent.OperationId==h.Submitted[1].Intent.OperationId),
+                    "Unknown intervening B dispatched A2, retried or gained history.");
+                return;
+            }
+            h.AckNext();
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"B acknowledged, own repeated A dispatched");
+            Target(2,a.Id,"qty",3,4);
+            Require(h.Submitted.Select(x=>x.Intent.OperationId).Distinct().Count()==3 && HistoryDisabled(),
+                "Repeated A must be another owned FIFO operation.");
+            h.AckNext();
+            _=h.HoldConfirmedReadback();
+            Require(HistoryDisabled() && h.Get("_saveAwaitingReadback") is true &&
+                h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==2 &&
+                repeatHistory!.Count==4 && repeatHistory.Skip(1).Select(x=>x.Command.Intent.OperationId)
+                    .SequenceEqual(h.Submitted.Select(x=>x.Intent.OperationId)),
+                "All three own receipts retain ordered Undo, but only two native terminal cells and no history before publication.");
+            h.CheckOpposingPairTailReadback();
+            foreach(var step in repeatHistory!.Skip(1))
+            {
+                var cmd=(SqlPurchasePriceKeyCommand)step.Command.Adapter;
+                Require(cmd.CreateInverse(h.Session,step.Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+                    step.Result.Receipt!.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
+                    "Every own receipt retains its separate exact inverse.");
+            }
+            Require(h.Submitted.Length==3 && HistoryDisabled(),"Held readback must not replay or auto-dispatch history.");
+            Console.WriteLine("PASS KP direct A/B/A: three actual editors and local sums before held ACK; complete FIFO and separate inverses; history remains disabled through mandatory readback (synthetic transport).");
+            return;
+        }
         if(!holdRead)
         {
             if(h.Submitted.Length!=1 || rows[1].DisplayAmount!=22m)

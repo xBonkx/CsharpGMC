@@ -22,6 +22,19 @@ public partial class EstimateView
     private bool OwnsProcurementHistoryToolbar =>
         _scopedReadNonce is not null && _isContract && _activeContractWorkspace == "procurement";
 
+    // Presentation only, at an actual owned FIFO/mandatory-readback fence.
+    // ScopedHistoryReady remains authoritative for both keyboard and toolbar.
+    // Do not touch the separate procurement/local-section history routes or
+    // perform the full toolbar requery in the fast Enter path.
+    private void DisableOrdinaryEstimateHistoryWhileBusy()
+    {
+        if (_scopedReadNonce is null || _visibleEstimateMode != "estimate" ||
+            !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+            OwnsProcurementHistoryToolbar || _blankBurst is { StartsWithSection:true }) return;
+        if (UndoButton.IsEnabled) UndoButton.IsEnabled = false;
+        if (RedoButton.IsEnabled) RedoButton.IsEnabled = false;
+    }
+
     private void UpdateUndoButtons()
     {
         TryResumeDeferredMaterialsView();

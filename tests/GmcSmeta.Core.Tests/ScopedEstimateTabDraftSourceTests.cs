@@ -272,26 +272,66 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
-    public void RepeatedNumberEditorUsesOnlyIndependentPrefixOrItsContiguousTailWithinTheFifoBudget()
+    public void RepeatedNumberEditorUsesExactLatestCellAndIndependentInterveningPrefixWithinTheFifoBudget()
     {
         var src = Read("EstimateView.ScopedCells.cs");
-        var gate = src.Split("private ScopedCellInput? RepeatEstimateNumber(")[1].Split("private bool ScopedCellInputReady(")[0];
+        var gate = src.Split("private ScopedCellInput? RepeatEstimateNumber(")[1].Split("private ScopedCellInput? FollowingEstimateNumber(")[0];
         Assert.Contains("field is not (\"price\" or \"qty\")",gate);
+        Assert.Contains("!ScopedCellBurstCurrent(burst)",gate);
         Assert.Contains("CanProjectIndependentLeaf(row.Source,entry.Field,basis)",gate);
-        Assert.Contains("!prefix.AllowsIndependentRepeatOf(number)",gate);
-        Assert.Contains("for (var i = 0; i < burst.Accepted.Count - 1; ++i)",gate);
         Assert.Contains("HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce)",gate);
+        Assert.Contains("var priorIndex = burst.Accepted.Count - 1;",gate);
+        Assert.Contains("!burst.Pending.Contains((id,field)) && !burst.Numbers.ContainsKey((id,field))",gate);
+        Assert.Contains("while (priorIndex >= 0 && (burst.Accepted[priorIndex].Id != id || burst.Accepted[priorIndex].Field != field))",gate);
+        Assert.Contains("prior.NumericSuccessor is not null || !PendingOrConfirmedPrice(prior)",gate);
+        Assert.Contains("!atTail || prior.ProjectedNumber is null",gate);
+        Assert.Contains("!ReferenceEquals(burst.Accepted[priorIndex-1].NumericSuccessor,prior)",gate);
+        Assert.Contains("!ReferenceEquals(previous.NumericSuccessor,entry)",gate);
+        Assert.Contains("!command.FollowsProjectedEstimateNumber(previousNumber!)",gate);
+        Assert.Contains("!command.AllowsIndependentRepeatOf(number)",gate);
+        Assert.Contains("entry.Command.DomainScope.ConflictsWith(prior.Command.DomainScope)",gate);
+        Assert.Contains("!PendingOrConfirmedPrice(entry)",gate);
+        Assert.Contains("!ReferenceEquals(previous,prior)",gate);
         var leaf = src.Split("private bool CanProjectIndependentLeaf(")[1].Split("private bool HasPublishedIndependentLeaf(")[0];
         Assert.Contains("row.Amount != GmcSmeta.Core.Money.Amount(row.Qty,row.Price)",leaf);
         Assert.Contains("n.FormulaEvidence.Value is null",leaf);
         Assert.Contains("field == \"qty\" && Published(\"work_price\",row.WorkPrice)",leaf);
         Assert.Contains("Published(\"area_manual\",null)",leaf);
         Assert.Contains("Area.AutoArea(row.Name,row.Unit).Value is null",leaf);
-        Assert.Contains("!ScopedCellBurstCurrent(burst)",gate);
-        Assert.Contains("!ReferenceEquals(burst.Accepted[^2].NumericSuccessor,prior)",gate);
-        Assert.Contains("prior.Id != id || prior.Field != field",gate);
         Assert.Contains("burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands",src);
         Assert.Contains("if (predecessor is not null) predecessor.NumericSuccessor = accepted;",src.Split("predecessor?.Command.Adapter is SqlPurchasePriceKeyCommand prior")[1]);
+    }
+
+    [Fact]
+    public void OwnOrdinaryHistoryPresentationDisablesOnlyAtActualFifoOrMandatoryReadbackFence()
+    {
+        var src=Read("EstimateView.ScopedCells.cs");
+        var start=src.Split("private void StartCellBurst(")[1].Split("private async Task CollectScopedCellReceiptsAsync(")[0];
+        var busy=start.IndexOf("Interlocked.Increment(ref _pendingWrites);",StringComparison.Ordinal);
+        var disable=start.IndexOf("if (burst.Accepted.Count != 0) DisableOrdinaryEstimateHistoryWhileBusy();",StringComparison.Ordinal);
+        Assert.True(busy>=0 && disable>busy);
+        var collector=src.Split("private async Task CollectScopedCellReceiptsAsync(")[1].Split("private bool ScopedEstimateEditorReadbackPending")[0];
+        var awaiting=collector.IndexOf("_saveAwaitingReadback = true;",StringComparison.Ordinal);
+        var pending=collector.IndexOf("DisableOrdinaryEstimateHistoryWhileBusy();",StringComparison.Ordinal);
+        Assert.True(awaiting>=0 && pending>awaiting);
+        var undo=Read("EstimateView.Undo.cs");
+        var visual=undo.Split("private void DisableOrdinaryEstimateHistoryWhileBusy()")[1].Split("private void UpdateUndoButtons()")[0];
+        Assert.Contains("!OrdinaryEstimateMoneyOwner",visual);
+        Assert.Contains("OwnsProcurementHistoryToolbar || _blankBurst is { StartsWithSection:true }",visual);
+        Assert.Contains("UndoButton.IsEnabled = false;",visual);
+        Assert.Contains("RedoButton.IsEnabled = false;",visual);
+        Assert.DoesNotContain("IsEnabled = true",visual);
+        Assert.DoesNotContain("UpdateUndoButtons",visual);
+        Assert.DoesNotContain("UndoRedoAsync",visual);
+        Assert.Contains("UndoButton.IsEnabled = ScopedHistoryReady(true);",undo);
+        Assert.Contains("RedoButton.IsEnabled = ScopedHistoryReady(false);",undo);
+        var reload=Read("EstimateView.xaml.cs").Split("private async Task ReloadDocumentAsync(")[1];
+        var finish=reload.IndexOf("if (ReferenceEquals(_reloadCancellation, cancellation))",StringComparison.Ordinal);
+        Assert.True(finish>=0);
+        var tail=reload[finish..];
+        Assert.True(tail.IndexOf("_reloadCancellation = null;",StringComparison.Ordinal)>=0 &&
+            tail.IndexOf("_reloadCancellation = null;",StringComparison.Ordinal) <
+            tail.IndexOf("UpdateUndoButtons();",StringComparison.Ordinal));
     }
 
     [Fact]

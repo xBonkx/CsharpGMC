@@ -1398,19 +1398,49 @@ public partial class EstimateView
         (p.Value.Value is double native ? double.IsFinite(native) && native>=0 && native<=(double)GmcSmeta.Core.NumberText.MaxNumber &&
             GmcSmeta.Core.Money.FromDouble(native)==row.PurchasePrice : p.Value.Value is null && row.PurchasePrice is null);
 
-    // A repeat may start after independent, already accepted КП roots. Once linked,
-    // a contiguous same-cell tail needs only its predecessor, not another prefix walk.
+    // The same literal cell may be visited again after disjoint direct roots.
+    // The latest exact own cell is its predecessor, not the last FIFO ticket.
+    // Retain the old fast contiguous chain, but always check an intervening
+    // suffix (even if a previous editor already cached its local projection).
     private ScopedCellInput? RepeatEstimateNumber(ScopedCellBurst burst, long id, string? field)
     {
         if (field is not ("price" or "qty") || !OrdinaryEstimateMoneyOwner || !ScopedCellBurstCurrent(burst) ||
             burst.PurchasePair is not null || !burst.CanProjectEstimateMoney || _cellMoneyUnknown ||
-            burst.Accepted is not [..,var prior] || prior.Id != id || prior.Field != field ||
-            _scopedCells is not { } cells || ExactLeaf(prior,cells) is not { } number) return null;
-        if (prior.ProjectedNumber is null && burst.Accepted.Count > 1 &&
-            !ReferenceEquals(burst.Accepted[^2].NumericSuccessor,prior))
-            for (var i = 0; i < burst.Accepted.Count - 1; ++i)
-                if (ExactLeaf(burst.Accepted[i],cells) is not { } prefix || !prefix.AllowsIndependentRepeatOf(number))
+            _scopedCells is not { } cells) return null;
+        var priorIndex = burst.Accepted.Count - 1;
+        // A new physical key has no pending/confirmed own literal to revisit.
+        // Keep ordinary distinct input O(1); scan only a known earlier cell.
+        if (priorIndex >= 0 && (burst.Accepted[priorIndex].Id != id || burst.Accepted[priorIndex].Field != field) &&
+            !burst.Pending.Contains((id,field)) && !burst.Numbers.ContainsKey((id,field))) return null;
+        while (priorIndex >= 0 && (burst.Accepted[priorIndex].Id != id || burst.Accepted[priorIndex].Field != field))
+            --priorIndex;
+        if (priorIndex < 0) return null;
+        var prior = burst.Accepted[priorIndex];
+        if (prior.NumericSuccessor is not null || !PendingOrConfirmedPrice(prior) ||
+            ExactLeaf(prior,cells) is not { } number) return null;
+        bool atTail = priorIndex == burst.Accepted.Count - 1;
+        if (!atTail || prior.ProjectedNumber is null && priorIndex > 0 &&
+            !ReferenceEquals(burst.Accepted[priorIndex-1].NumericSuccessor,prior))
+        {
+            ScopedCellInput? previous = null;
+            SqlPurchasePriceKeyCommand? previousNumber = null;
+            foreach (var entry in burst.Accepted)
+            {
+                if (ExactLeaf(entry,cells) is not { } command || !PendingOrConfirmedPrice(entry))
                     return null;
+                if (entry.Id == id && entry.Field == field)
+                {
+                    if (previous is not null && (!ReferenceEquals(previous.NumericSuccessor,entry) ||
+                        !command.FollowsProjectedEstimateNumber(previousNumber!))) return null;
+                    previous = entry;
+                    previousNumber = command;
+                }
+                else if (!command.AllowsIndependentRepeatOf(number) ||
+                         entry.Command.DomainScope.ConflictsWith(prior.Command.DomainScope))
+                    return null;
+            }
+            if (!ReferenceEquals(previous,prior)) return null;
+        }
         prior.ProjectedNumber ??= number.ProjectLiteralEstimateNumber();
         return prior.ProjectedNumber is not null ? prior : null;
 
@@ -2158,6 +2188,7 @@ public partial class EstimateView
         burst.Running = true;
         _scopedWritePending = true;
         Interlocked.Increment(ref _pendingWrites);
+        if (burst.Accepted.Count != 0) DisableOrdinaryEstimateHistoryWhileBusy();
         InvalidateSparseReadback();
         // Keep all ownership/close/pending fences above synchronous. The
         // company's queued preparation and collector start only after Enter;
@@ -2324,6 +2355,7 @@ public partial class EstimateView
             else
             {
                 _saveAwaitingReadback = true;
+                DisableOrdinaryEstimateHistoryWhileBusy();
                 TraceRequiredReadback("collector_terminal");
                 if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();
                 else SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
