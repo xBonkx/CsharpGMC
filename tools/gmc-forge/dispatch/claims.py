@@ -1465,6 +1465,9 @@ class Claims:
         refuse_unless("acceptance" in domains,"OWNER_SCOPE_NOT_AUTHORIZED")
         action=raw["action"];receipt=None; selected=None
         if action=="close-reserve":
+            # Old clients may reconcile already-held legacy receipts, but no
+            # new short lock may bypass the stock durable attempt protocol.
+            refuse_unless(raw.get("recoveryProtocol")==CLOSE_RECOVERY_PROTOCOL,"ACCEPTANCE_CLOSE_RECOVERY_PROTOCOL_UPGRADE_REQUIRED")
             members=close_members(raw["members"])
             # Read proof and Git bytes outside the SQLite write lock. The old
             # pin is immutable; only exact selected rows must remain identical.
@@ -1475,9 +1478,7 @@ class Claims:
             for member,row in zip(members,selected): close_source_parity(self.root,self.sha,member,row)
             close_tested_card_parity(self.root,self.sha,members)
             patch=close_document_plan(self.root,self.sha,members)
-            recovery=raw.get("recoveryProtocol")
-            refuse_unless(recovery is None or recovery==CLOSE_RECOVERY_PROTOCOL,"ACCEPTANCE_CLOSE_RECOVERY_PROTOCOL_REQUIRED")
-            receipt=close_receipt(self.sha,owner,members,patch,uuid.uuid4().hex if recovery is not None else None)
+            receipt=close_receipt(self.sha,owner,members,patch,uuid.uuid4().hex)
             # A preceding publication may have advanced remote main before the
             # watcher changes this durable pin. Do not strand a new common-doc
             # lock on that stale base. Observe the complete registry immediately
@@ -1917,6 +1918,9 @@ def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
     enable_safe_git_environment()
     refuse_unless(set(raw)=={"receipt","evidenceFiles","confirmed"} and raw["confirmed"] is True,"ACCEPTANCE_CLOSE_EXPLICIT_PUBLICATION_REQUIRED")
     receipt=verify_close_receipt(raw["receipt"],owner);members=receipt["members"]
+    # A legacy receipt carries no durable proof of previous push attempts.
+    # Never auto-unreserve or publish it from a new checkout; reconcile first.
+    refuse_unless(CLOSE_RECOVERY_NONCE in receipt,"ACCEPTANCE_CLOSE_LEGACY_RECEIPT_RECONCILE_REQUIRED")
     refuse_unless(receipt["repoSha"]==sha,"ACCEPTANCE_CLOSE_REPLAN_ON_CURRENT_PIN")
     files=raw["evidenceFiles"]
     refuse_unless(isinstance(files,dict) and set(files)=={r["id"] for r in members},"ACCEPTANCE_CLOSE_EXACT_REVIEW_REQUIRED")

@@ -134,8 +134,17 @@ class CompatibleWatchTests(unittest.TestCase):
                 "testedRepoSha":self.sha,"evidenceSha256":"a"*64}
         raw,active=w.read_snapshot(self.old);self.before,self.active=raw,active
         fields={"members":[member]}
-        if safe:fields["recoveryProtocol"]=c.CLOSE_RECOVERY_PROTOCOL
-        with patch.object(w,"published_main",return_value=self.sha):receipt=self.request(self.old,"pc1","close-reserve",**fields)
+        if safe:
+            fields["recoveryProtocol"]=c.CLOSE_RECOVERY_PROTOCOL
+            with patch.object(w,"published_main",return_value=self.sha):receipt=self.request(self.old,"pc1","close-reserve",**fields)
+        else:
+            # Genuine pre-upgrade state in the isolated fixture, not a new
+            # legacy reserve supported by the upgraded stock server.
+            with closing(self.old.connect()) as db:
+                db.execute("BEGIN IMMEDIATE");rows=c.close_evidence_rows(self.old._active(db),"pc1",[member])
+                receipt=c.close_receipt(self.sha,"pc1",[member],c.close_document_plan(self.repo,self.sha,[member]))
+                payload=c.exact_json(c.close_promotion(self.repo,rows[0],receipt))
+                self.assertEqual(db.execute("UPDATE claims SET payload=? WHERE claim_id=?",(payload,owned["claimId"])).rowcount,1);db.commit()
         self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
         index="docs/S1_ACCEPTANCE.md";self.update_target(index,"# unrelated published index text\n"+(self.newroot/index).read_text(encoding="utf-8"))
         return owned,receipt

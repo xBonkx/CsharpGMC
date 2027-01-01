@@ -57,6 +57,7 @@ class ClaimsTests(unittest.TestCase):
                "priority":"P1","authorization":"confirmed","continuationConfirmed":False,"dependencies":[]}
         return dict(value,**changes)
     def request(self,owner,action,**payload):
+        if action=="close-reserve":payload.setdefault("recoveryProtocol",c.CLOSE_RECOVERY_PROTOCOL)
         return c.remote(self.endpoint,owner,self.tokens[owner],{"schemaVersion":1,"repository":c.REPO_ID,"repoSha":self.sha,"action":action,**payload})
     def race(self,a,b):
         # Both server threads reach the same semantic proof barrier before
@@ -459,6 +460,8 @@ class ClaimsTests(unittest.TestCase):
         undone=self.request("alice","close-unreserve",receipt=reserved);self.assertEqual(undone["status"],"ACCEPTANCE_CLOSE_UNRESERVED",undone)
         self.assertTrue(all(not row["writePaths"] for row in self.request("bob","list")["claims"]))
         reserved=self.request("alice","close-reserve",members=members);self.assertEqual(reserved["status"],"ACCEPTANCE_CLOSE_RESERVED",reserved)
+        attempted=self.request("alice","close-attempt",receipt=reserved,candidateSha="a"*40);self.assertEqual(attempted["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempted)
+        self.remote_main.return_value="a"*40
         released=self.request("alice","close-release",receipt=reserved);self.assertEqual((released["status"],released["releasedCount"]),("ACCEPTANCE_CLOSE_RELEASED",6))
         self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{b["claimId"],peer["claimId"]})
 
@@ -501,6 +504,8 @@ class ClaimsTests(unittest.TestCase):
         reviewed=[dict(m,testedRepoSha=self.sha,evidenceSha256="d"*64) for m in acquired["members"][:2]]
         reserved=self.request("alice","close-reserve",members=reviewed);self.assertEqual(reserved["status"],"ACCEPTANCE_CLOSE_RESERVED",reserved)
         self.assertEqual(self.request("bob","list")["status"],"CLAIMS_COMPLETE")
+        attempted=self.request("alice","close-attempt",receipt=reserved,candidateSha="a"*40);self.assertEqual(attempted["status"],"ACCEPTANCE_CLOSE_ATTEMPT_RECORDED",attempted)
+        self.remote_main.return_value="a"*40
         released=self.request("alice","close-release",receipt=reserved);self.assertEqual((released["status"],released["releasedCount"]),("ACCEPTANCE_CLOSE_RELEASED",2))
         self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{disjoint["claimId"],acquired["members"][2]["claimId"]})
         self.assertEqual(self.request("bob","acquire",candidate=dict(candidate(ids[7],"bob"),writeMechanisms=[key]))["reason"],"SHARED_MECHANISM_OVERLAP")
@@ -524,7 +529,9 @@ class ClaimsTests(unittest.TestCase):
         self.assertTrue(all(not row["writePaths"] for row in self.request("bob","list")["claims"]))
         receipt=self.request("alice","close-reserve",members=members);self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
         raw["receipt"]=receipt
-        result=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:published[0],push=lambda new:published.__setitem__(0,new))
+        def push(new):
+            published[0]=new;self.remote_main.return_value=new
+        result=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:published[0],push=push)
         self.assertEqual(result["status"],"ACCEPTANCE_CLOSE_PUBLISHED",result)
         self.assertEqual(result["closedIds"],ids[:6]);self.assertEqual(result["releasedCount"],6)
         self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{peer["claimId"]})
@@ -579,6 +586,28 @@ class ClaimsTests(unittest.TestCase):
         after=self.request("alice","list")["claims"]
         self.assertEqual(next(row for row in after if row["claimId"]==peer["claimId"]),next(row for row in before if row["claimId"]==peer["claimId"]))
         self.assertEqual(next(row for row in after if row["claimId"]==own["claimId"])["writePaths"],receipt["writePaths"])
+
+    def test_legacy_new_reserve_and_stock_publish_refuse_without_demotion(self):
+        from contextlib import closing
+        ids,candidate,member=self.close_fixture();own=self.request("alice","acquire",candidate=candidate(ids[0],"alice"))
+        members=[member(own)]
+        # Old client's exact request receives a clear upgrade HOLD, no new lock.
+        request=c.snapshot_request(self.sha,"close-reserve",members=members)
+        denied=c.remote(self.endpoint,"alice",self.tokens["alice"],request)
+        self.assertEqual(denied["reason"],"ACCEPTANCE_CLOSE_RECOVERY_PROTOCOL_UPGRADE_REQUIRED",denied)
+        # Model a genuine already-held pre-upgrade receipt only in this temp DB.
+        with closing(self.registry.connect()) as db:
+            db.execute("BEGIN IMMEDIATE");active=self.registry._active(db);rows=c.close_evidence_rows(active,"alice",members)
+            receipt=c.close_receipt(self.sha,"alice",members,c.close_document_plan(self.repo,self.sha,members))
+            payload=c.exact_json(c.close_promotion(self.repo,rows[0],receipt))
+            self.assertEqual(db.execute("UPDATE claims SET payload=? WHERE claim_id=?",(payload,own["claimId"])).rowcount,1);db.commit()
+        before=self.request("alice","list")["claims"]
+        raw={"receipt":receipt,"evidenceFiles":{own["id"]:str(self.home/"nonexistent-legacy-proof")},"confirmed":True}
+        with self.assertRaisesRegex(c.plan.Refusal,"ACCEPTANCE_CLOSE_LEGACY_RECEIPT_RECONCILE_REQUIRED"):
+            c.close_publish(self.repo,self.sha,"alice",raw,lambda *_:self.fail("unexpected legacy mutation"),published=lambda:"a"*40,push=lambda _:self.fail("legacy push"))
+        self.assertEqual(self.request("alice","list")["claims"],before)
+        # Explicit owner-known cancellation is still supported for old receipts.
+        self.assertEqual(self.request("alice","close-unreserve",receipt=receipt)["status"],"ACCEPTANCE_CLOSE_UNRESERVED")
 
     def test_durable_close_attempt_required_and_exact_stock_publish(self):
         import hashlib,sqlite3
