@@ -377,6 +377,11 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_A1301_COLD_FILTER") == "1")
+        {
+            MaterialsColdFilterAcceptanceChecks.Run();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_CTX026_MENU_MATRIX") == "1")
         {
             MaterialsViewMenuChecks.Run();

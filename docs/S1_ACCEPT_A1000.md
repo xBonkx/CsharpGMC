@@ -1139,10 +1139,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1300 · №09 · Возврат Сводная → КП → Сводная до ответа SQL · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Both qty→sale and sale→qty exact ordinary root, local combined image prepared. One common CaptureReverseCost/CaptureReverseCostReturn/AcceptedCostVisits now serves Materials and Summary, respective real tokens and prepared projection, same canonical money/aggregate renderer, no SQL or new writer/third admission. Retain original slot/Undo and recover on refusal. Pre-image-ready, other tabs and cold/linked series remain.
 
-<a id="s01-accept-a1301"></a>
-
-- [ ] **№A1301 · №11 · Смена фильтра во время открытия Материалов без потери выделения · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Stop old tail but keep latest exact read-only collection/selection and edit fence even synchronous ItemsSource events. Same immutable complete MaterialsVisibleRows refilter off Dispatcher with latest request and native identity; no repeated formatting/index/SQL. Final surviving row references, selected/current cell and pixel anchor via shared GridViewportOffsets+SummaryViewportAnchor.Offset; removed anchor falls back. Navigation/failure cancels lease. Changed filter awaits completed local index, other windows/borrowed source/live remain.
-
 <a id="s01-accept-a1302"></a>
 
 - [ ] **№A1302 · №12 · Точечная сверка одиночного начисления особой формы КС-2 · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Already admitted single special financial ПНР/transport/SMR MAIN/DS reuses exact complete native graph captured by current ReadEditable. Existing MatchLinkedChargeReadback verifies form tag, owner/quantity graph/agreement aggregate and exact receipt; removes five repeat SQL commands fallback, no write admission change. Same own Undo/Redo, changed/unknown/initial/gross-adjusted/plain special without graph and grouped fallback remain.
