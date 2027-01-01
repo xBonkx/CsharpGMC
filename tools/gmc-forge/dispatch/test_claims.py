@@ -419,6 +419,9 @@ class ClaimsTests(unittest.TestCase):
         # Fixture only: initialize a fresh temporary registry at the new exact commit.
         self.db=self.home/"acceptance-claims.sqlite";self.registry=c.Claims(self.repo,self.sha,self.db,self.index,self.registry.authorized,verify=lambda *_:True);self.registry.initialize()
         self.server=c.make_server(self.registry,port=0);self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start();self.endpoint=f"http://127.0.0.1:{self.server.server_port}"
+        # Exact synthetic published pin; these tests never contact GitHub.
+        self.published_main=patch("host_watch.published_main",return_value=self.sha)
+        self.remote_main=self.published_main.start();self.addCleanup(self.published_main.stop)
         text={f"docs/{p.name}":p.read_text(encoding="utf-8").splitlines() for p in docs.iterdir()};loc,_,_=publication_locators(text)
         def candidate(ident,owner):return self.candidate(ident,owner,"src/A.cs",domain="acceptance",writePaths=[],readPaths=["src/A.cs"],readSymbols=["Demo:M:Demo.A.Run"],readMechanisms=[c.plan.EVIDENCE_ONLY],writeMechanisms=["qa-route-"+ident])
         def member(receipt,evidence="a"*64):
@@ -515,14 +518,67 @@ class ClaimsTests(unittest.TestCase):
         client=self.home/"client";self.git("worktree","add","--detach",str(client),self.sha);published=[self.sha]
         def fetch(req,timeout):return c.remote(self.endpoint,"alice",self.tokens["alice"],req,timeout=timeout)
         raw={"receipt":receipt,"evidenceFiles":{m["id"]:str(shared) for m in members},"confirmed":True}
-        with self.assertRaisesRegex(c.plan.Refusal,"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED"):
-            c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:"a"*40,push=lambda _:self.fail("stale push"))
+        stale=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:"a"*40,push=lambda _:self.fail("stale push"))
+        self.assertEqual((stale["reason"],stale["reservationDemoted"],stale["evidenceRetained"]),("ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED",True,True))
+        self.assertEqual(self.git("rev-parse","HEAD"),self.sha)
+        self.assertTrue(all(not row["writePaths"] for row in self.request("bob","list")["claims"]))
+        receipt=self.request("alice","close-reserve",members=members);self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
+        raw["receipt"]=receipt
         result=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:published[0],push=lambda new:published.__setitem__(0,new))
         self.assertEqual(result["status"],"ACCEPTANCE_CLOSE_PUBLISHED",result)
         self.assertEqual(result["closedIds"],ids[:6]);self.assertEqual(result["releasedCount"],6)
         self.assertEqual({row["claimId"] for row in self.request("bob","list")["claims"]},{peer["claimId"]})
         for i in ids[:6]:self.assertNotIn("s01-accept-"+i,(client/"docs/S1_ACCEPTANCE.md").read_text(encoding="utf-8"))
         for i in ids[6:]:self.assertIn("s01-accept-"+i,(client/"docs/S1_ACCEPTANCE.md").read_text(encoding="utf-8"))
+
+    def test_acceptance_close_stale_reserve_and_registry_race_keep_foreign_evidence(self):
+        ids,candidate,member=self.close_fixture()
+        own=self.request("alice","acquire",candidate=candidate(ids[0],"alice"))
+        peer=self.request("bob","acquire",candidate=candidate(ids[1],"bob"))
+        self.assertEqual((own["status"],peer["status"]),("ACQUIRED","ACQUIRED"))
+        before=self.request("alice","list")["claims"]
+        self.remote_main.return_value="a"*40
+        stale=self.request("bob","close-reserve",members=[member(peer)])
+        self.assertEqual(stale["reason"],"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED",stale)
+        self.assertEqual(self.request("alice","list")["claims"],before)
+        # Simulate another coordinator completing its publication/release during
+        # the unlocked remote proof; even a stale observed SHA cannot promote.
+        def race(_root):
+            self.assertEqual(self.release(own)["status"],"RELEASED")
+            return self.sha
+        self.remote_main.side_effect=race
+        refused=self.request("bob","close-reserve",members=[member(peer)])
+        self.assertEqual(refused["reason"],"ACCEPTANCE_CLOSE_REGISTRY_CHANGED_BEFORE_PROMOTION",refused)
+        self.assertEqual(self.request("alice","list")["claims"],[row for row in before if row["claimId"]==peer["claimId"]])
+        self.remote_main.side_effect=None;self.remote_main.return_value=self.sha
+        receipt=self.request("bob","close-reserve",members=[member(peer)])
+        self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
+
+    def test_acceptance_close_postcommit_stale_demotes_but_unknown_push_stays_reserved(self):
+        import hashlib
+        ids,candidate,member=self.close_fixture(); shared=self.home/"review.json";shared.write_text("reviewed exact synthetic evidence",encoding="utf-8")
+        evidence=hashlib.sha256(shared.read_bytes()).hexdigest()
+        own=self.request("alice","acquire",candidate=candidate(ids[0],"alice"))
+        peer=self.request("bob","acquire",candidate=candidate(ids[1],"bob"))
+        before=self.request("alice","list")["claims"];members=[member(own,evidence)]
+        receipt=self.request("alice","close-reserve",members=members);self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt)
+        client=self.home/"client";self.git("worktree","add","--detach",str(client),self.sha)
+        def fetch(req,timeout):return c.remote(self.endpoint,"alice",self.tokens["alice"],req,timeout=timeout)
+        raw={"receipt":receipt,"evidenceFiles":{own["id"]:str(shared)},"confirmed":True};heads=iter((self.sha,"a"*40))
+        stale=c.close_publish(client,self.sha,"alice",raw,fetch,published=lambda:next(heads),push=lambda _:self.fail("stale push"))
+        self.assertEqual((stale["reason"],stale["reservationDemoted"],stale["evidenceRetained"]),("ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED",True,True))
+        self.assertEqual(subprocess.check_output(["git","-C",str(client),"rev-parse","HEAD"],text=True).strip(),stale["localCommit"])
+        self.assertEqual(self.request("alice","list")["claims"],before)
+        # New temp fixture operation only. No replay of the known stale local
+        # commit; keep it intact and use another test checkout for unknown push.
+        other=self.home/"unknown";self.git("worktree","add","--detach",str(other),self.sha)
+        receipt=self.request("alice","close-reserve",members=members);self.assertEqual(receipt["status"],"ACCEPTANCE_CLOSE_RESERVED",receipt);raw["receipt"]=receipt
+        def unknown(_):raise OSError("synthetic unknown push")
+        result=c.close_publish(other,self.sha,"alice",raw,fetch,published=lambda:self.sha,push=unknown)
+        self.assertEqual(result["reason"],"ACCEPTANCE_CLOSE_PUSH_OUTCOME_UNKNOWN_RECONCILE",result)
+        after=self.request("alice","list")["claims"]
+        self.assertEqual(next(row for row in after if row["claimId"]==peer["claimId"]),next(row for row in before if row["claimId"]==peer["claimId"]))
+        self.assertEqual(next(row for row in after if row["claimId"]==own["claimId"])["writePaths"],receipt["writePaths"])
 
     def test_managed_read_only_two_actual_claims_and_writer_conflict(self):
         self.registry.authorized=c.grants({"owners":{k:{"token":v,"domains":["functional","acceptance"]}

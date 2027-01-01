@@ -1413,6 +1413,20 @@ class Claims:
             close_tested_card_parity(self.root,self.sha,members)
             patch=close_document_plan(self.root,self.sha,members)
             receipt=close_receipt(self.sha,owner,members,patch)
+            # A preceding publication may have advanced remote main before the
+            # watcher changes this durable pin. Do not strand a new common-doc
+            # lock on that stale base. Observe the complete registry immediately
+            # before the remote proof; CAS it below without a network call under
+            # the SQLite write lock (a preceding coordinated publish/release
+            # changes those rows). External Git races still fail in the client.
+            db=self.connect()
+            try:
+                db.execute("BEGIN")
+                refuse_unless(close_evidence_rows(self._active(db),owner,members)==selected,"ACCEPTANCE_CLOSE_EVIDENCE_CHANGED")
+                promotion_registry=self._registry_rows(db)
+            finally:db.close()
+            from host_watch import published_main
+            refuse_unless(published_main(self.root)==self.sha,"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED")
         else:
             receipt=verify_close_receipt(raw["receipt"],owner);members=receipt["members"]
         db=self.connect()
@@ -1422,6 +1436,7 @@ class Claims:
             before=self._registry_rows(db);first=rows[0];cid=first["claimId"]
             if action=="close-reserve":
                 refuse_unless(rows==selected,"ACCEPTANCE_CLOSE_EVIDENCE_CHANGED")
+                refuse_unless(before==promotion_registry,"ACCEPTANCE_CLOSE_REGISTRY_CHANGED_BEFORE_PROMOTION")
                 promoted=close_promotion(self.root,first,receipt)
                 for other in active:
                     if other["claimId"]==cid:continue
@@ -1795,7 +1810,20 @@ def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
         refuse_unless(path.is_file() and 0<path.stat().st_size<=16*1024*1024,"ACCEPTANCE_CLOSE_EVIDENCE_FILE_BOUND")
         refuse_unless(hashlib.sha256(path.read_bytes()).hexdigest()==member["evidenceSha256"],"ACCEPTANCE_CLOSE_EVIDENCE_FILE_CHANGED")
     clean(root,sha);remote_head=published or (lambda:published_main(root))
-    refuse_unless(remote_head()==sha,"ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED")
+    def stale_base_before_push(local_commit=None):
+        # Called only by definite remote-SHA mismatch branches BEFORE this
+        # invocation attempts any push. Keep evidence leases and any exact
+        # local commit. Never retry a mutation or demote after an unknown push.
+        details={"receiptDigest":receipt["receiptDigest"]}
+        if local_commit is not None:details["localCommit"]=local_commit
+        expected={"status":"ACCEPTANCE_CLOSE_UNRESERVED","repoSha":sha,"owner":owner,
+                  "receiptDigest":receipt["receiptDigest"],"accepted":False,"executionAllowed":False}
+        try:demoted=fetch(snapshot_request(sha,"close-unreserve",receipt=receipt),10.0)
+        except (OSError,ValueError,subprocess.SubprocessError):demoted=None
+        if demoted==expected:
+            return hold("ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED",reservationDemoted=True,evidenceRetained=True,**details)
+        return hold("ACCEPTANCE_CLOSE_UNRESERVE_RECONCILE_REQUIRED",publishedBaseChanged=True,reservationDemoted=False,**details)
+    if remote_head()!=sha:return stale_base_before_push()
     _,active=complete_snapshot(root,sha,owner,fetch)
     selected=close_evidence_rows(active,owner,members,receipt=receipt)
     for member,row in zip(members,selected):close_source_parity(root,sha,member,row)
@@ -1828,9 +1856,9 @@ def close_publish(root,sha,owner,raw,fetch,*,published=None,push=None):
         mode,actual=publication_blob(view,path)
         refuse_unless(mode==publication_blob(base,path)[0] and actual==blob,"ACCEPTANCE_CLOSE_COMMITTED_BYTES_CHANGED")
     # Never force, never silently rebase, never lose a competing main update.
-    # A refused/unknown push leaves the exact new local commit and reservations
-    # for explicit reconciliation; no automatic retry or rollback.
-    if remote_head()!=sha:return hold("ACCEPTANCE_CLOSE_PUBLISHED_BASE_CHANGED",localCommit=target,receiptDigest=receipt["receiptDigest"])
+    # A definite stale base before any push can return only the own short
+    # publication lock to evidence. An unknown push leaves everything intact.
+    if remote_head()!=sha:return stale_base_before_push(target)
     try:
         _,last=complete_snapshot(root,sha,owner,fetch)
         refuse_unless(close_evidence_rows(last,owner,members,receipt=receipt)==selected,"ACCEPTANCE_CLOSE_EVIDENCE_CHANGED")
