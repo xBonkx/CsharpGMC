@@ -24,6 +24,11 @@ internal static class LinkedKpMoneyOpeningChecks
     // prewarm fixture's footer geometry, viewport anchor or dispatcher timing.
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_883_OPENING_COLUMNS") == "1")
+        {
+            Check883OpeningColumns();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_R59_545_FOCUS") == "1")
         {
             ScopedEstimateEnterChecks.RunA1347Isolated(Check545ReloadFocus);
@@ -66,6 +71,312 @@ internal static class LinkedKpMoneyOpeningChecks
             if (a1318) TableColumnMenu.TestProfileDirectory=previousTableProfile;
             Directory.Delete(profile,recursive:true);
         }
+    }
+
+    // №883: actual cold ordinary KP columns, before and after the authoritative
+    // local handoff. No SQL, native input injection or user preference files.
+    private sealed record Opening883(ScopedEnterHarness Harness, EstimateDocument Document, DataGrid Grid,
+        DataGridColumn[] Columns, (DataGridTemplateColumn Column, DataTemplate? Display, DataTemplate? Edit)[] Templates,
+        EstimateRowViewIndex.OpeningPrefix Prefix, EstimateGridRowUpdates.BatchRows<EditableEstimateRow> Source,
+        EditableEstimateRow[] First, EditableEstimateRow Selected, DataGridColumn SelectedColumn, A1358FocusWitness Focus,
+        long Request, long Visit, bool Area, bool Manual, bool OriginalSort, bool OriginalReadOnly,
+        TaskCompletionSource<IReadOnlyList<EditableEstimateRow>> Held, Task Paint);
+
+    private static void Check883OpeningColumns()
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        const int rowCount=2601, system=8, obj=14;
+        static void Need(bool condition,string reason)
+        { if(!condition)throw new InvalidOperationException("№883 "+reason); }
+        Need(A1358FocusWitness.Enabled && Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1" &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")),
+            "private desktop, strict actual focus and no SQL target required");
+        using var profile=A1358FocusWitness.EnterPrivateProfile();
+        Need(profile is not null,"private profile missing");
+        var publish=typeof(EstimateView).GetMethod("SetDocument",members)!;
+        Need(publish.GetParameters().Length==10,"actual SetDocument signature changed");
+        static DataGrid Grid(ScopedEnterHarness h)=>(DataGrid)h.Page.FindName("EstimateGrid");
+        static DataGridColumn Column(DataGrid grid,string key)=>grid.Columns.Single(c=>c.SortMemberPath==key);
+        static void Layout(ScopedEnterHarness h,DataGrid grid)
+        {
+            h.Window.UpdateLayout();grid.UpdateLayout();
+            grid.Dispatcher.Invoke(()=>{},DispatcherPriority.Loaded);
+            h.Window.UpdateLayout();grid.UpdateLayout();
+        }
+        static IEnumerable<T> Descendants<T>(DependencyObject root) where T:DependencyObject
+        {
+            if(root is T match)yield return match;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                foreach(var child in Descendants<T>(VisualTreeHelper.GetChild(root,i)))yield return child;
+        }
+        EstimateDocument Document(int id,bool area)
+        {
+            var positions=Enumerable.Range(1,rowCount).Select(i=>new EstimateRow(RowKind.Position,1,i,id*10000+i,false,
+                i.ToString(),$"КП {id}: воздуховод прямоугольный с длинным именем, размер 400×300, позиция {i}",
+                "шт",2m,12.5m,25m,7.25m,false,"Примечание "+i)
+                {SystemId=system,WorkPrice=3.5m,AreaManual=.125d}).ToArray();
+            var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел КП "+id,"",0,0,rowCount*25m,null,false,"")
+                {SystemId=system};
+            var raw=new[]{heading}.Concat(positions).ToArray();
+            var mode=area?"pos":"sum";
+            var totals=Totals.CalculateOne(new TagRules(),new TotalsContract(id,"kp","",0m,mode,19m,0m,0m,0m,0m),
+                [new TotalsSystem(system,0m)],positions.Select(r=>new TotalsPosition(system,r.Qty,r.Price,r.WorkPrice!.Value,false,false)).ToArray(),rowCount);
+            return new EstimateDocument(id,"КП "+id,"КП","","","",0m,false,false,"",1,rowCount,raw,positions,totals)
+            {
+                SmrMode=mode,RoundRows=true,Statistics=new(totals.Materials,totals.Smr,0m),
+                NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
+                NativeSectionSources=new Dictionary<int,long?>{[system]=null},
+                NativePositionOrders=positions.Select((r,i)=>(r,i)).ToDictionary(x=>x.r.Id,
+                    x=>(system,(int?)null,(int?)x.i,(long?)null,(bool?)false))
+            };
+        }
+        void SeedNative(Opening883 opening)
+        {
+            // Same exact scoped owner shape as the established editor harness;
+            // only the native read image is synthetic, never a successful SQL ACK.
+            var h=opening.Harness;var doc=opening.Document;
+            var owner=new SqlSectionIdentity(doc.ContractId,obj,h.Cursor.ProtocolEpoch,"","kp",
+                null,null,null,"",null,null,null,false,true);
+            var positions=doc.PositionsInOrder;
+            var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+            foreach(var r in positions)
+                foreach(var (field,value) in new (string,double?)[]{("qty",(double)r.Qty),("price",(double)r.Price),
+                    ("purchase_price",(double?)r.PurchasePrice),("work_price",(double?)r.WorkPrice),("area_manual",r.AreaManual)})
+                    numbers[(r.Id,field)]=ScopedEnterHarness.Number(h.Cursor,doc.ContractId,obj,r,field,value);
+            var native=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!;
+            h.Set("_scopedCells",Activator.CreateInstance(native,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public,
+                null,[new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()],null));
+            static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+            h.Set("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,owner,positions.Select(r=>
+                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V((long)r.Id+100),
+                    V((double)r.Qty),V(null),V(null),V(null)))){EstimateCells=true});
+            h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",owner);
+            Need(h.Submitted.Length==0 && ReferenceEquals(h.Get("_scopedCursor"),h.Cursor),"synthetic current owner missing");
+        }
+        void CheckColumns(Opening883 opening)
+        {
+            var h=opening.Harness;var grid=opening.Grid;
+            Need(ReferenceEquals(Grid(h),grid)&&grid.Columns.Cast<DataGridColumn>().SequenceEqual(opening.Columns,ReferenceEqualityComparer.Instance)&&
+                opening.Templates.All(t=>ReferenceEquals(t.Column.CellTemplate,t.Display)&&ReferenceEquals(t.Column.CellEditingTemplate,t.Edit)),
+                "actual working columns/templates were replaced");
+            var table=(DependencyObject)h.Page.FindName("EstimateTablePanel");
+            Need(Descendants<DataGrid>(table).Where(g=>g.IsLoaded&&g.IsVisible).SequenceEqual(new[]{grid},ReferenceEqualityComparer.Instance),
+                "a second visible estimate grid or overlay was used");
+            void Visible(string key,bool expected)
+            {
+                var c=Column(grid,key);
+                Need(c.Visibility==(expected?Visibility.Visible:Visibility.Collapsed),"wrong visibility "+key);
+                if(!expected)Need(!Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid)
+                    .Any(header=>header.IsVisible&&ReferenceEquals(header.Column,c)),"hidden column has a visible header "+key);
+            }
+            Visible("name",true);Visible("qty",true);Visible("purchase",opening.Area);
+            Visible("work",opening.Area);Visible("workTotal",opening.Area);
+            Visible("areaUnit",opening.Area);Visible("areaTotal",opening.Area);
+            Visible("note",opening.Manual);Visible("unit",!opening.Manual);
+            var working=grid.Columns.Where(c=>c.Visibility==Visibility.Visible).ToArray();
+            Need(working.Length>4 && working.All(c=>c.Width.IsAbsolute&&double.IsFinite(c.Width.Value)&&
+                 c.Width.Value>=Math.Max(36,c.MinWidth)-.1&&c.ActualWidth>0),"working column widths were not actually calculated");
+            var settings=(EstimateUiSettings)h.Get("_uiSettings")!;
+            if(opening.Manual)
+                Need(settings.ColumnWidths.Count==2&&Math.Abs(Column(grid,"name").Width.Value-347)<.1&&
+                    Math.Abs(Column(grid,"qty").Width.Value-97)<.1,"manual name/quantity widths changed");
+            else
+            {
+                var defaults=(Dictionary<DataGridColumn,DataGridLength>)h.Get("_defaultEstimateWidths")!;
+                Need(settings.ColumnWidths.Count==0&&Column(grid,"name").Width.Value>=190&&
+                    working.Any(c=>Math.Abs(c.Width.Value-defaults[c].Value)>.1),"auto widths remained raw XAML defaults");
+            }
+        }
+        void CheckText(ScopedEnterHarness h,DataGrid grid,EditableEstimateRow row,string key,string text,bool template)
+        {
+            var c=Column(grid,key);
+            Need(c.Visibility==Visibility.Visible&&(!template||c is DataGridTemplateColumn {CellTemplate:not null,CellEditingTemplate:not null}),
+                "working template missing "+key);
+            grid.ScrollIntoView(row,c);Layout(h,grid);
+            var realized=grid.ItemContainerGenerator.ContainerFromItem(row) as DataGridRow;
+            Need(realized is not null&&ReferenceEquals(realized.Item,row),"cell row not realized "+key);
+            var content=c.GetCellContent(realized!);
+            Need(content is not null&&Descendants<TextBlock>(content).Any(t=>t.IsVisible&&t.Text==text),
+                $"actual {key} cell did not display {text}");
+        }
+        Opening883 Start(ScopedEnterHarness h,EstimateDocument doc,bool area,bool manual)
+        {
+            var grid=Grid(h);var page=h.Page;
+            var columns=grid.Columns.Cast<DataGridColumn>().ToArray();
+            var templates=columns.OfType<DataGridTemplateColumn>().Select(c=>(c,c.CellTemplate,c.CellEditingTemplate)).ToArray();
+            bool originalSort=grid.CanUserSortColumns,originalReadOnly=grid.IsReadOnly;
+            // Retire the constructor's inert fixture document: the native read
+            // is not published to this mounted page until Finish calls SetDocument.
+            h.Set("_estimate",null);h.Set("_rows",new List<EditableEstimateRow>());h.Set("_rowViewIndex",null);grid.ItemsSource=null;
+            var settings=(EstimateUiSettings)h.Get("_uiSettings")!;
+            settings.ColumnWidths.Clear();settings.HiddenColumns.Clear();
+            settings.HiddenColumns.Add(Column(grid,manual?"unit":"note").Header.ToString()!);
+            if(manual)
+            {
+                settings.ChoosePurchaseVisibility(false);
+                settings.ColumnWidths[Column(grid,"name").Header.ToString()!]=347;
+                settings.ColumnWidths[Column(grid,"qty").Header.ToString()!]=97;
+            }
+            else settings.ResetPurchaseVisibility();
+            settings.AreaUnitVisible=settings.AreaTotalVisible=area;
+            typeof(EstimateView).GetMethod("RestoreEstimateColumnPreferences",members)!.Invoke(page,null);
+            var work=SystemParameters.WorkArea;
+            h.Window.Left=work.Left+20;h.Window.Top=work.Top+20;
+            h.Window.Width=Math.Min(1250,work.Width-40);h.Window.Height=Math.Min(820,work.Height-40);
+            h.Window.Activate();Layout(h,grid);
+            Need(h.Window.IsVisible&&grid.IsLoaded&&grid.IsVisible&&grid.ItemsSource is null&&h.Get("_estimate") is null&&
+                h.Get("_scopedCells") is null&&h.Get("_initialEstimateOpening") is null&&h.Get("_visibleEstimateMode") as string=="estimate", "cold real KP mount missing");
+            var gate=(EstimateReloadGate)h.Get("_reloadGate")!;var request=gate.NextRequest();var visit=(long)h.Get("_scopedEstimateVisit")!;
+            bool Current()=>h.Get("_detached") is false&&grid.IsVisible&&gate.IsLatest(request)&&
+                Equals(h.Get("_scopedEstimateVisit"),visit)&&h.Get("_estimate") is null&&ReferenceEquals(h.Get("_scopedCursor"),h.Cursor);
+            var budget=OpeningGridRows.MeasuredViewportBudget(grid);
+            Need(budget>4&&budget<100,"no measured first viewport");
+            var prefix=new EstimateRowViewIndex.OpeningPrefix(doc.Rows,
+                EstimateRowViewIndex.PrepareInitialViewport(doc.Rows,new HashSet<int>(),new HashSet<int>(),true,budget,default),area);
+            var held=new TaskCompletionSource<IReadOnlyList<EditableEstimateRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var paint=page.ShowInitialEstimateViewportAsync(request,doc,h.Cursor,prefix.Rows,Current,Current,()=>held.Task,
+                retainedCurrent:Current,measuredPrefix:budget);
+            try
+            {
+                Layout(h,grid);
+                Need(grid.ItemsSource is EstimateGridRowUpdates.BatchRows<EditableEstimateRow>&&grid.IsReadOnly&&!grid.CanUserSortColumns&&
+                    !paint.IsCompleted&&!held.Task.IsCompleted,"real read-only held prefix missing");
+                var source=(EstimateGridRowUpdates.BatchRows<EditableEstimateRow>)grid.ItemsSource;
+                var visible=GridViewportOffsets.VisibleItems(grid).OfType<EditableEstimateRow>().Count();
+                Need(visible>0&&source.Count>=visible&&source.Count<=visible+4&&source.Count<=budget&&source.Count<rowCount&&
+                    source.SequenceEqual(prefix.Rows.Take(source.Count),ReferenceEqualityComparer.Instance),
+                    $"measured+4 exceeded: visible={visible} prefix={source.Count} budget={budget}");
+                var selected=source.First(r=>!r.IsSystem&&r.Id>0);var qty=Column(grid,"qty");
+                // Actual content is observed through each realized working cell,
+                // not through the source DTO or a detached four-field table.
+                if(area)
+                {
+                    CheckText(h,grid,selected,"purchase",GmcSmeta.Core.Money.Format(7.25m),true);
+                    CheckText(h,grid,selected,"work",GmcSmeta.Core.Money.Format(3.5m),true);
+                    CheckText(h,grid,selected,"workTotal",EstimateVisualPolicy.AmountText(7m),false);
+                    CheckText(h,grid,selected,"areaUnit","0,125",true);
+                    CheckText(h,grid,selected,"areaTotal","0,25",false);
+                }
+                CheckText(h,grid,selected,"qty",EstimateVisualPolicy.Quantity(2m),true);
+                var focus=A1358FocusWitness.Capture(grid,selected,qty,"883-KP")!;
+                Need(focus is not null&&!grid.BeginEdit()&&h.Submitted.Length==0&&ReferenceEquals(grid.ItemsSource,source),
+                    "incomplete KP admitted an editor");
+                var opening=new Opening883(h,doc,grid,columns,templates,prefix,source,source.ToArray(),selected,qty,focus,
+                    request,visit,area,manual,originalSort,originalReadOnly,held,paint);
+                CheckColumns(opening);
+                Console.WriteLine($"883_KP_PREFIX doc={doc.ContractId} mode={(manual?"manual":"auto")} raw={doc.Positions} visible={visible} prefix={source.Count} held=true columns={columns.Length} area={area} template_cells=actual editor_refused=true");
+                return opening;
+            }
+            catch
+            {
+                held.TrySetResult(prefix.Rows);
+                ScopedEnterHarness.Wait(()=>paint.IsCompleted,"failed 883 cleanup");
+                throw;
+            }
+        }
+        void Finish(Opening883 opening)
+        {
+            var h=opening.Harness;var grid=opening.Grid;var doc=opening.Document;
+            var worker=Task.Run(()=>{
+                var all=EstimateRowViewIndex.PrepareUnpublished(doc.Rows,opening.Area,default,opening.Prefix);
+                var plan=EstimateRowViewIndex.PrepareInitialProjection(all,doc.Rows,[],[],true,default,opening.Prefix);
+                return (Rows:all,Plan:plan);
+            });
+            ScopedEnterHarness.Wait(()=>worker.IsCompleted,"883 canonical full worker");
+            var (rows,plan)=worker.GetAwaiter().GetResult();
+            Need(!opening.Held.Task.IsCompleted&&plan.Visible.Count==doc.Rows.Count&&
+                plan.Visible.Take(opening.First.Length).SequenceEqual(opening.First,ReferenceEqualityComparer.Instance),"canonical rows lost exact prefix");
+            opening.Held.SetResult(plan.Visible);
+            ScopedEnterHarness.Wait(()=>opening.Paint.IsCompleted,"883 real complete tail");opening.Paint.GetAwaiter().GetResult();Layout(h,grid);
+            Need(ReferenceEquals(grid.ItemsSource,opening.Source)&&opening.Source.SequenceEqual(plan.Visible,ReferenceEqualityComparer.Instance)&&
+                grid.IsReadOnly&&!grid.BeginEdit()&&h.Get("_estimate") is null,"unconfirmed full tail changed source/admitted editor");
+            opening.Focus.Retained("opening-tail");
+            SeedNative(opening);
+            var metadata=(DocRow)h.Get("_doc")!;
+            Need(metadata.Id==doc.ContractId&&publish.Invoke(h.Page,[doc,metadata,null,opening.Request,opening.Visit,CancellationToken.None,
+                rows,null,plan,false]) is true,"actual canonical SetDocument rejected latest owner");
+            Need(grid.IsReadOnly&&!grid.BeginEdit(),"editor admitted before normal opening cleanup");
+            h.Page.CompleteInitialEstimateViewport(opening.Request,doc,h.Cursor);Layout(h,grid);
+            Need(h.Get("_initialEstimateOpening") is null&&ReferenceEquals(h.Get("_estimate"),doc)&&
+                ReferenceEquals(grid.ItemsSource,opening.Source)&&opening.Source.SequenceEqual(plan.Visible,ReferenceEqualityComparer.Instance)&&
+                grid.IsReadOnly==opening.OriginalReadOnly&&grid.CanUserSortColumns==opening.OriginalSort&&
+                ReferenceEquals(grid.CurrentCell.Item,opening.Selected)&&ReferenceEquals(grid.CurrentCell.Column,opening.SelectedColumn)&&
+                grid.IsKeyboardFocusWithin&&h.Submitted.Length==0,"confirmed handoff changed grid/current cell/owner");
+            CheckColumns(opening);
+            Need(grid.BeginEdit(),"current selected cell did not acquire the real editor after confirmation");
+            Layout(h,grid);
+            ScopedEnterHarness.Wait(()=>GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)) is
+                {IsLoaded:true,IsVisible:true,IsKeyboardFocusWithin:true},"883 actual editor focus");
+            var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+            Need(editor is {IsLoaded:true,IsVisible:true,IsKeyboardFocusWithin:true}&&editor.Text==EstimateVisualPolicy.Quantity(2m)&&
+                ReferenceEquals(grid.CurrentCell.Item,opening.Selected)&&h.Submitted.Length==0,"real quantity editor/focus not acquired");
+            grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);Layout(h,grid);
+            Need(GridEditInteraction.EditingCellContent(grid) is null&&!GridEditInteraction.HasPendingEdit(grid)&&h.Submitted.Length==0,
+                "cancelled untouched editor submitted or leaked a draft");
+            Console.WriteLine($"883_KP_HANDOFF doc={doc.ContractId} mode={(opening.Manual?"manual":"auto")} full={opening.Source.Count} exact_source=true exact_columns=true actual_editor=true cancelled=true writes=0 no_sql=true");
+        }
+        static void Release(Opening883? o)
+        {
+            if(o is null||o.Paint.IsCompleted)return;
+            o.Held.TrySetResult(o.Prefix.Rows);
+            ScopedEnterHarness.Wait(()=>o.Paint.IsCompleted,"883 out-of-scope fixture cleanup");
+        }
+        var autoDoc=Document(12,true);
+        using(var auto=new ScopedEnterHarness(autoDoc))
+        {
+            Opening883? opening=null;
+            try{opening=Start(auto,autoDoc,true,false);Finish(opening);}
+            finally{Release(opening);}
+        }
+        var oldDoc=Document(13,true);
+        using(var old=new ScopedEnterHarness(oldDoc))
+        {
+            Opening883? retired=null;
+            try
+            {
+                retired=Start(old,oldDoc,true,false);
+                // Real WPF page departure, not a reflected _detached assignment.
+                // Leave the native-shaped tail unresolved until another КП is mounted.
+                old.Window.Content=null;old.Window.Dispatcher.Invoke(()=>{},DispatcherPriority.Loaded);
+                Need(old.Get("_detached") is true&&!retired.Grid.IsLoaded&&old.Get("_initialEstimateOpening") is null&&
+                    retired.Grid.ItemsSource is null&&!retired.Held.Task.IsCompleted,"old page did not actually Unload with pending tail");
+                var nextDoc=Document(14,false);
+                using var next=new ScopedEnterHarness(nextDoc);
+                Opening883? fresh=null;
+                try
+                {
+                    fresh=Start(next,nextDoc,false,true);
+                    Need(!retired.Held.Task.IsCompleted&&!fresh.Held.Task.IsCompleted&&retired.Document.ContractId!=fresh.Document.ContractId,
+                        "distinct rapid KP transition was not exercised");
+                    var oldSource=retired.Source.ToArray();int oldChanges=0,newChanges=0;
+                    NotifyCollectionChangedEventHandler oldChange=(_,_)=>oldChanges++,newChange=(_,_)=>newChanges++;
+                    retired.Source.CollectionChanged+=oldChange;fresh.Source.CollectionChanged+=newChange;
+                    try
+                    {
+                        var lateWorker=Task.Run(()=>{
+                            var lateRows=EstimateRowViewIndex.PrepareUnpublished(oldDoc.Rows,true,default,retired.Prefix);
+                            return EstimateRowViewIndex.PrepareInitialProjection(lateRows,oldDoc.Rows,[],[],true,default,retired.Prefix);
+                        });
+                        ScopedEnterHarness.Wait(()=>lateWorker.IsCompleted,"883 obsolete native-shaped worker");
+                        retired.Held.SetResult(lateWorker.GetAwaiter().GetResult().Visible);ScopedEnterHarness.Wait(()=>retired.Paint.IsCompleted,"883 obsolete old KP tail");
+                        retired.Paint.GetAwaiter().GetResult();Layout(next,fresh.Grid);
+                        Need(oldChanges==0&&newChanges==0&&retired.Source.SequenceEqual(oldSource,ReferenceEqualityComparer.Instance)&&
+                            retired.Grid.ItemsSource is null&&ReferenceEquals(fresh.Grid.ItemsSource,fresh.Source)&&
+                            fresh.Source.SequenceEqual(fresh.First,ReferenceEqualityComparer.Instance)&&
+                            ReferenceEquals(fresh.Grid.CurrentCell.Item,fresh.Selected)&&fresh.Grid.IsReadOnly&&
+                            !fresh.Held.Task.IsCompleted&&old.Submitted.Length==0&&next.Submitted.Length==0,
+                            "obsolete KP completion changed old/new visible source or input");
+                        CheckColumns(fresh);
+                        Console.WriteLine($"883_KP_SWITCH before={oldDoc.ContractId} after={nextDoc.ContractId} actual_unloaded=true old_changes={oldChanges} new_changes={newChanges} latest_held=true wrong_tail_refused=true writes=0");
+                    }
+                    finally{retired.Source.CollectionChanged-=oldChange;fresh.Source.CollectionChanged-=newChange;}
+                    Finish(fresh);
+                }
+                finally{Release(fresh);}
+            }
+            finally{Release(retired);}
+        }
+        Console.WriteLine("883_KP_OPENING_COLUMNS_PASS auto=true manual=true hidden=true purchase_work_area=actual measured_plus4=true rapid_switch=true actual_editor_after_confirm=true writes=0 no_sql=true timing_not_claimed=true");
     }
 
     // #545 / R59.07: ordinary owned KP, real mounted WPF reload and real
