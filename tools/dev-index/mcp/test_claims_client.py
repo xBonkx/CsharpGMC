@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import claims_client as bridge
 from index_store import IndexStore
-from server import execute, tools, BATCH_TOOLS
+from server import execute, tools, BATCH_TOOLS, RpcError
 
 
 class ClaimsMcp(unittest.TestCase):
@@ -82,6 +82,56 @@ class ClaimsMcp(unittest.TestCase):
         self.assertEqual(self.call("claims_release",id="BUG-1",claim_id="0"*32,confirmed=True)["status"],"HOLD")
         self.assertEqual(self.call("claims_release",id="BUG-1",claim_id=first["claimId"],confirmed=True)["status"],"RELEASED")
         self.assertEqual(self.call("claims_status")["claims"],[])
+
+    def test_internal_snapshot_handoff_real_tls_complete_current_and_not_public(self):
+        own=self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,
+            "repoSha":self.sha,"action":"acquire","candidate":self.candidate()})
+        peer=dict(self.candidate("bob"),id="BUG-2",writePaths=["src/B.cs"])
+        second=self.registry.request("bob",self.other,{"schemaVersion":1,"repository":self.protocol.REPO_ID,
+            "repoSha":self.sha,"action":"acquire","candidate":peer})
+        self.assertEqual((own["status"],second["status"]),("ACQUIRED","ACQUIRED"))
+        checks=[]
+        result=bridge.read_verified_snapshot(self.store,self.sha,lambda:checks.append(True))
+        self.assertEqual(result["status"],"VERIFIED_INTERNAL_SNAPSHOT")
+        self.assertEqual(result["configuredOwner"],"alice")
+        self.assertEqual(result["repoSha"],self.sha)
+        self.assertTrue(result["claimsComplete"] and result["snapshotVerified"])
+        self.assertEqual(result["snapshotClaimCount"],2)
+        self.assertEqual({r["claimId"] for r in result["claims"]},{own["claimId"],second["claimId"]})
+        self.assertEqual(result["snapshotDigest"],self.protocol.snapshot_digest(self.sha,"alice",result["claims"]))
+        self.assertGreaterEqual(len(checks),4)  # header + two pages + final header
+        self.assertFalse(result["executionAllowed"] or result["currentPass"])
+        self.assertNotIn(self.token,json.dumps(result));self.assertNotIn(self.other,json.dumps(result))
+        self.assertNotIn(bridge._INTERNAL_SNAPSHOT,bridge.TOOLS)
+        self.assertNotIn(bridge._INTERNAL_SNAPSHOT,BATCH_TOOLS)
+        self.assertNotIn(bridge._INTERNAL_SNAPSHOT,{s["name"] for s in tools(self.store)})
+        with self.assertRaisesRegex(RpcError,"Unknown tool"):self.call(bridge._INTERNAL_SNAPSHOT)
+        self.assertEqual(len(self.call("claims_status")["claims"]),2)
+
+    def test_internal_snapshot_handoff_refuses_stale_or_changed_without_rows(self):
+        self.config_change(repoSha="0"*40)
+        with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):
+            stale=bridge.read_verified_snapshot(self.store,self.sha)
+        self.assertEqual(stale["status"],"HOLD");self.assertFalse(stale["claimsComplete"] or stale["snapshotVerified"])
+        self.assertNotIn("claims",stale);self.assertFalse(stale["executionAllowed"])
+        self.config_change(repoSha=self.sha)
+        receipt=self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,
+            "repoSha":self.sha,"action":"acquire","candidate":self.candidate()})
+        self.assertEqual(receipt["status"],"ACQUIRED")
+        remote=self.protocol.remote;changed=[]
+        def race(endpoint,owner,secret,request,ca,**kwargs):
+            result=remote(endpoint,owner,secret,request,ca,**kwargs)
+            if request["action"]=="snapshot-page" and not changed:
+                changed.append(True)
+                self.assertEqual(self.registry.request("alice",self.token,{"schemaVersion":1,"repository":self.protocol.REPO_ID,
+                    "repoSha":self.sha,"action":"release","id":receipt["id"],"claimId":receipt["claimId"]})["status"],"RELEASED")
+            return result
+        with patch.object(self.protocol,"remote",side_effect=race):
+            result=bridge.read_verified_snapshot(self.store,self.sha)
+        self.assertEqual(result["status"],"HOLD")
+        self.assertEqual(result["reason"],"CLAIMS_SNAPSHOT_INCOMPLETE_OR_STALE")
+        self.assertFalse(result["claimsComplete"] or result["snapshotVerified"] or result["executionAllowed"])
+        self.assertNotIn("claims",result)
 
     def test_stale_owner_confirmation_and_bad_identity_do_not_send(self):
         with patch.object(self.protocol,"remote",side_effect=AssertionError("network forbidden")):

@@ -15,6 +15,9 @@ import route_bridge
 
 DISPATCH = Path(__file__).resolve().parents[2] / "gmc-forge" / "dispatch"
 TOOLS = ("claims_status", "claims_acquire", "claims_release", "claims_plan")
+# Trusted installed Python callers only. Not a tool, CLI action, or public
+# interface for caller-supplied callbacks/credentials.
+_INTERNAL_SNAPSHOT = "_internal_verified_snapshot"
 MAX_PLAN_CANDIDATES = 6
 CONFIG_FIELDS = {"endpoint", "repoSha", "owner", "leafSha256", "authFile", "caFile"}
 
@@ -224,12 +227,23 @@ def rebind(repo, old_sha, new_sha, config):
                     pass
 
 
+def read_verified_snapshot(store, repo_sha, check=lambda:None):
+    """Internal handoff of the existing authenticated complete paged snapshot.
+
+    Read-only, no execution or lease grant. The caller must bind the exact
+    relevant owner/claim scope to its native observation and recheck when
+    required; this instantaneous proof is not a continuous lease.
+    """
+    return request(store,_INTERNAL_SNAPSHOT,{"repo_sha":repo_sha},check,result_limit=0)
+
+
 def request(store, tool, args, check, *, result_limit):
     """Read-only advisory planning and explicit mutations; HOLD is never authority."""
     def failure(reason):
         result={"status":"HOLD","reason":reason}
         if tool=="claims_plan":result.update(planOnly=True,dispatchCount=0,proposed=[],claimsComplete=False)
         elif tool=="claims_status":result["claimsComplete"]=False
+        elif tool==_INTERNAL_SNAPSHOT:result.update(claimsComplete=False,snapshotVerified=False,executionAllowed=False,currentPass=False)
         return result
     if store.claims_config is None:
         return failure("CLAIMS_CLIENT_NOT_CONFIGURED")
@@ -244,7 +258,8 @@ def request(store, tool, args, check, *, result_limit):
                 "CLAIMS_TLS_PIN_REQUIRED")
         owner = protocol.owner_key(pin["owner"])
         pairing.public_ca(ca)
-        action = {"claims_status":"list", "claims_acquire":"acquire", "claims_release":"release", "claims_plan":"snapshot"}[tool]
+        action = {"claims_status":"list", "claims_acquire":"acquire", "claims_release":"release", "claims_plan":"snapshot",
+                  _INTERNAL_SNAPSHOT:"snapshot"}[tool]
         payload = {"schemaVersion": 1, "repository": protocol.REPO_ID, "repoSha": sha, "action": action}
         candidates = None
         optimization_coordination_confirmed = False
@@ -299,6 +314,19 @@ def request(store, tool, args, check, *, result_limit):
         # token to a caller-supplied target, never retry unknown mutation outcome.
         protocol.identity(root, sha)
         check()
+        if tool == _INTERNAL_SNAPSHOT:
+            header,rows=verified_snapshot()
+            check(); protocol.identity(root,sha)
+            result={"status":"VERIFIED_INTERNAL_SNAPSHOT","repoSha":sha,"configuredOwner":owner,
+                    "snapshotDigest":header["snapshotDigest"],"snapshotClaimCount":header["totalClaims"],
+                    "claimsComplete":True,"snapshotVerified":True,"claims":rows,
+                    "executionAllowed":False,"currentPass":False}
+            require(secret not in json.dumps(result,ensure_ascii=True),"CLAIMS_RESPONSE_REDACTED_RECONCILE_LIST")
+            # Internal consumers receive the already bounded protocol snapshot,
+            # never an MCP result or a partial list induced by MCP byte limits.
+            require(len(json.dumps(result,ensure_ascii=True).encode("utf-8"))<=protocol.RESPONSE_LIMIT+2048,
+                    "CLAIMS_SNAPSHOT_OUTPUT_BOUND")
+            return result
         if tool == "claims_plan":
             header,rows=verified_snapshot()
             protocol.identity(root,sha)
