@@ -254,6 +254,296 @@ def check_window(meta,window,participants=None):
             p.same(roster["Participants"],wanted),"NATIVE_ROSTER_CHANGED")
 
 
+# A consumed read-only attempt is never replayed. A separately reviewed,
+# independently observed no-write closure may unblock a *different* attempt.
+RECONCILIATION_NAME="managed-readonly-reconciliation.json"
+RECONCILIATION_APPROVAL="reconciliation-approval.json"
+RECONCILIATION_PROOF=re.compile(r"reconcile-closed-(\d{8}-\d{9})\.json\Z")
+RECONCILIATION_KIND="host_reviewed_readonly_reconciliation"
+RECONCILIATION_LOG="MANAGED_READONLY_HOLD JsonReaderException"
+
+
+def _reconciliation_private(fixture,repo,client,pairing):
+    base=client.private_verifier(fixture,Path(repo),pairing)
+    base(fixture,directory=True)
+    sid=pairing.current_user_sid()
+    machine.need(sid is not None,"RECONCILIATION_LOCAL_OWNER_UNKNOWN")
+    def verify(path,directory=False):
+        if directory and path.parent==fixture and rr.lab.RUN_NAME.fullmatch(path.name):
+            # The existing runner creates this nested directory by mkdir. Its
+            # inherited DACL has precisely the fixture's two user/SYSTEM ACEs.
+            # Do NOT modify historical ACLs or accept a foreign inherited ACE.
+            rr.lab._no_reparse(path)
+            machine.need(path.is_dir() and not path.is_relative_to(Path(repo)),"RECONCILIATION_RUN_PATH")
+            owner,sep,dacl=client.windows_sddl(path).partition("D:")
+            machine.need(sep and owner=="O:"+sid,"RECONCILIATION_RUN_OWNER")
+            if pairing.private_sddl("D:"+dacl,sid):return
+            match=re.fullmatch(r"AI(\([^()]+\)\([^()]+\))",dacl)
+            machine.need(match,"RECONCILIATION_RUN_ACL")
+            principals=set()
+            for ace in re.findall(r"\(([^()]+)\)",match.group(1)):
+                fields=ace.split(";")
+                machine.need(len(fields)==6 and fields[0]=="A" and fields[1] in ("OICIID","CIOIID")
+                    and fields[2].casefold() in ("fa","0x1f01ff") and not fields[3] and not fields[4],
+                    "RECONCILIATION_RUN_ACL")
+                principals.add("S-1-5-18" if fields[5]=="SY" else fields[5])
+            machine.need(principals=={sid,"S-1-5-18"},"RECONCILIATION_RUN_ACL")
+        else:base(path,directory)
+    return verify
+
+
+def _reconciliation_file(path,private,limit=rr.lab.MAX_METADATA):
+    rr.lab._no_reparse(path)
+    private(path)
+    raw=rr.lab._read_metadata(path,limit,"RECONCILIATION_ARTIFACT_MISSING")
+    return raw,hashlib.sha256(raw).hexdigest()
+
+
+def _reconciliation_json(path,private):
+    raw,digest=_reconciliation_file(path,private)
+    d=json.loads(raw.decode("utf-8-sig"),object_pairs_hook=rr.lab._unique_pairs)
+    machine.need(type(d) is dict,"RECONCILIATION_OBJECT_REQUIRED")
+    return d,digest
+
+
+def _reconciliation_utc(text):
+    machine.need(isinstance(text,str) and len(text)<=40,"RECONCILIATION_TIME")
+    value=datetime.fromisoformat(text.replace("Z","+00:00"))
+    machine.need(value.utcoffset()==timedelta(),"RECONCILIATION_TIME")
+    return value
+
+
+def _closed_window(meta,window,phase):
+    check_window(meta,window,[])
+    check_owner(meta,window,phase)
+    machine.need(window["ExecutionAllowed"] is False and window["CurrentPass"] is False and
+        window["ReadOnlyRoster"]["ExecutionAllowed"] is False and window["ReadOnlyRoster"]["CurrentPass"] is False,
+        "RECONCILIATION_NATIVE_AUTHORITY_REFUSED")
+
+
+def _reconciliation_history(fixture,private):
+    """Recheck immutable historical evidence; never infer missing facts or run SQL."""
+    p=rr.managed
+    marker=fixture/rr.ATTEMPT_NAME
+    record,attempt_sha=_reconciliation_json(marker,private)
+    meta,manifest_sha=_reconciliation_json(fixture/rr.lab.MANIFEST,private)
+    meta=rr.managed_pair(meta)
+    claims=[meta["roles"][role]["runId"] for role in OPENING.roles]
+    target=meta["target"]
+    ident=[target[k] for k in ("databaseGuid","deployment","epoch")]
+    machine.need(record["case"]==OPENING.case and record["once"] is True and record["synthetic"] is False
+        and record["roles"]==list(OPENING.roles) and record["roleTargets"]==OPENING.targets()
+        and record["repoSha"]==meta["productSha"] and record["manifestSha256"]==manifest_sha
+        and record["identityGuidDeploymentEpoch"]==ident and record["claims"]==claims
+        and record["approvedTargetSha256"]==target["approvedTargetSha256"]
+        and p.same(meta["roles"]["a"]["baseline"],meta["roles"]["b"]["baseline"]),
+        "RECONCILIATION_ATTEMPT_MISMATCH")
+    _,approved_sha=_reconciliation_file(fixture/"approved-target.json",private)
+    machine.need(approved_sha==record["approvedTargetSha256"],"RECONCILIATION_TARGET_CHANGED")
+    name=record["runDirectoryName"]
+    machine.need(isinstance(name,str) and rr.lab.RUN_NAME.fullmatch(name),"RECONCILIATION_RUN_PATH")
+    run=rr.lab._no_reparse(fixture/name)
+    private(run,directory=True)
+    machine.need(not (run/"terminal-evidence-summary.json").exists() and
+                 not (run/"terminal-evidence-summary.json").is_symlink(),"RECONCILIATION_TERMINAL_ALREADY_EXISTS")
+    approval,approval_sha=_reconciliation_json(fixture/RECONCILIATION_APPROVAL,private)
+    p.fields(approval,"schemaVersion authorizationKind reviewId attemptSha256 manifestSha256 closedProofFile "
+        "closedProofSha256 historicalRegistrySnapshotSha256 historicalLeaseScopeSha256 historicalRegistryObservedUtc "
+        "productSha toolingSha claims","RECONCILIATION_APPROVAL_SCHEMA")
+    machine.need(p.same(approval["schemaVersion"],1) and approval["authorizationKind"]==RECONCILIATION_KIND
+        and isinstance(approval["reviewId"],str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,120}",approval["reviewId"])
+        and approval["attemptSha256"]==attempt_sha and approval["manifestSha256"]==manifest_sha
+        and approval["productSha"]==meta["productSha"] and approval["toolingSha"]==meta["toolingSha"]
+        and approval["claims"]==claims,"RECONCILIATION_APPROVAL_MISMATCH")
+    for key in ("closedProofSha256","historicalRegistrySnapshotSha256","historicalLeaseScopeSha256"):
+        p.pin(approval[key],64,"RECONCILIATION_APPROVAL_HASH")
+    match=RECONCILIATION_PROOF.fullmatch(approval["closedProofFile"])
+    machine.need(match,"RECONCILIATION_CLOSED_PROOF_PATH")
+    stamp=datetime.strptime(match.group(1),"%Y%m%d-%H%M%S%f").replace(tzinfo=timezone.utc)
+    observed_at=_reconciliation_utc(approval["historicalRegistryObservedUtc"])
+    before,before_sha=_reconciliation_json(fixture/"native-checkpoint.json",private)
+    machine.need(before_sha==record["liveCheckpointSha256"],"RECONCILIATION_BEFORE_CHANGED")
+    _closed_window(meta,before,"checkpoint")
+    closed,closed_sha=_reconciliation_json(fixture/approval["closedProofFile"],private)
+    p.fields(closed,"schema purpose attemptSha256 fixtureManifestSha256 claims oldOwningProcessesExited "
+        "writes exactClosed nativeWindow","RECONCILIATION_CLOSED_SCHEMA")
+    machine.need(closed_sha==approval["closedProofSha256"] and
+        closed["schema"]=="gmc-forge.managed-readonly-reconciliation.v1" and
+        closed["purpose"]=="independent closed after consumed unknown; not runner terminal or acceptance" and
+        closed["attemptSha256"]==attempt_sha and closed["fixtureManifestSha256"]==manifest_sha
+        and closed["claims"]==claims and closed["oldOwningProcessesExited"] is True
+        and p.same(closed["writes"],0) and closed["exactClosed"] is True,"RECONCILIATION_CLOSED_PROOF_MISMATCH")
+    _closed_window(meta,closed["nativeWindow"],"closed")
+    state_raw,state_sha=_reconciliation_file(run/"state.jsonl",private,rr.lab.MAX_METADATA)
+    events=[json.loads(line,object_pairs_hook=rr.lab._unique_pairs) for line in state_raw.splitlines()]
+    expected=[("ATTEMPT_CONSUMED",None),("ROLE_START_REQUESTED","a"),("ROLE_STARTED","a"),
+        ("ROLE_START_REQUESTED","b"),("ROLE_STARTED","b"),("HOLD_CONSUMED_NO_RETRY",None)]
+    machine.need(len(events)==len(expected) and all(type(e) is dict and set(e)==
+        ({"state","utc"} if role is None else {"state","utc","role"}) and
+        (e["state"],e.get("role"))==(step,role) for e,(step,role) in zip(events,expected)),
+        "RECONCILIATION_NOT_EARLY_CONSUMED_HOLD")
+    times=[_reconciliation_utc(e["utc"]) for e in events]
+    machine.need(_reconciliation_utc(record["consumedAtUtc"])<=times[0] and times==sorted(times)
+        and times[-1]<=stamp<=observed_at,"RECONCILIATION_CLOSED_TIME_MISMATCH")
+    projection,projection_sha=_reconciliation_json(fixture/"run-attempt.json",private)
+    machine.need(projection["OuterAttemptSha256"]==attempt_sha and projection["ManifestSha256"]==manifest_sha
+        and projection["RepoSha"]==meta["toolingSha"] and projection["Roles"]==list(OPENING.roles)
+        and projection["Case"]==OPENING.case and projection["RoleTargets"]==OPENING.targets(),
+        "RECONCILIATION_PROJECTION_MISMATCH")
+    roles={}
+    processes=[]
+    for role in OPENING.roles:
+        row=meta["roles"][role]
+        owner,owner_sha=_reconciliation_json(fixture/row["casePayload"]["basename"],private)
+        machine.need(owner_sha==row["casePayload"]["sha256"] and p.same(owner,rr.owner_payload(meta,role)),
+                     "RECONCILIATION_OWNER_PAYLOAD_CHANGED")
+        base=fixture/row["casePayload"]["basename"]
+        for phase in ("mounted","observe","observed","close"):
+            absent=base.with_name(base.name+"."+phase+".json")
+            machine.need(not absent.exists() and not absent.is_symlink(),"RECONCILIATION_LATE_ROLE_SIGNAL")
+        for absent in (fixture/f"profile-{role}",fixture/"native-mounted.json",
+                       fixture/"native-observed.json",fixture/"native-closed.json"):
+            machine.need(not absent.exists() and not absent.is_symlink(),"RECONCILIATION_LATE_ROLE_EVIDENCE")
+        ready,ready_sha=_reconciliation_json(base.with_name(base.name+".ready.json"),private)
+        admit,admit_sha=_reconciliation_json(base.with_name(base.name+".admit.json"),private)
+        gate,gate_sha=_reconciliation_json(fixture/f"role-{role}-gate.json",private)
+        env_keys="schema runId role casePayloadSha256 childPid childStartUtcTicks childNonce"
+        p.fields(ready,env_keys+" status executableSha256 assemblySha256 createdAtUtc deadlineUtc","RECONCILIATION_READY_SCHEMA")
+        p.fields(admit,env_keys+" status readySha256 manifestSha256 attemptSha256 gateSha256 gateTokenSha256 "
+            "hostPid hostStartUtcTicks leaseProofSha256 nativeBeforeSha256 deadlineUtc","RECONCILIATION_ADMIT_SCHEMA")
+        p.fields(gate,"protocol purpose gateToken case role repoSha manifestSha256 attemptSha256","RECONCILIATION_GATE_SCHEMA")
+        witness={k:ready[k] for k in env_keys.split() if k!="schema"}
+        for k in ("childPid","childStartUtcTicks"): p.number(ready[k],1,"RECONCILIATION_PID")
+        for k in ("hostPid","hostStartUtcTicks"): p.number(admit[k],1,"RECONCILIATION_PID")
+        p.pin(ready["childNonce"],32,"RECONCILIATION_NONCE");p.pin(gate["gateToken"],32,"RECONCILIATION_GATE")
+        machine.need(ready["schema"]=="gmc-forge.managed-readonly-ready.v1" and ready["status"]=="READY_NO_SQL"
+            and ready["runId"]==row["runId"] and ready["role"]==role and ready["casePayloadSha256"]==owner_sha
+            and ready["executableSha256"]==meta["executableSha256"] and ready["assemblySha256"]==meta["assemblySha256"]
+            and times[0]<=_reconciliation_utc(ready["createdAtUtc"])<=times[-1]
+            and _reconciliation_utc(ready["createdAtUtc"])<_reconciliation_utc(ready["deadlineUtc"])
+            and admit["schema"]=="gmc-forge.managed-readonly-admit.v1" and admit["status"]=="ADMITTED"
+            and all(p.same(admit[k],v) for k,v in witness.items()) and admit["readySha256"]==ready_sha
+            and admit["manifestSha256"]==manifest_sha and admit["attemptSha256"]==attempt_sha
+            and admit["nativeBeforeSha256"]==before_sha and admit["gateSha256"]==gate_sha
+            and admit["leaseProofSha256"]==approval["historicalLeaseScopeSha256"]
+            and gate["protocol"]==PROTOCOL and gate["purpose"]=="role" and gate["case"]==OPENING.case
+            and gate["role"]==role and gate["repoSha"]==meta["toolingSha"]
+            and gate["manifestSha256"]==manifest_sha and gate["attemptSha256"]==attempt_sha
+            and admit["gateTokenSha256"]==hashlib.sha256(gate["gateToken"].encode("ascii")).hexdigest(),
+            "RECONCILIATION_ROLE_BINDING_MISMATCH")
+        log,log_sha=_reconciliation_file(run/f"role-{role}.log",private,1024)
+        machine.need(log.decode("utf-8-sig").strip()==RECONCILIATION_LOG,"RECONCILIATION_UNREVIEWED_ROLE_REFUSAL")
+        processes.extend([(ready["childPid"],ready["childStartUtcTicks"]),(admit["hostPid"],admit["hostStartUtcTicks"])])
+        roles[role]=dict(taskId=row["taskId"],claimId=row["runId"],ownerPayloadSha256=owner_sha,
+            readySha256=ready_sha,admitSha256=admit_sha,gateSha256=gate_sha,roleLogSha256=log_sha,
+            childPid=ready["childPid"],childStartUtcTicks=ready["childStartUtcTicks"],
+            hostPid=admit["hostPid"],hostStartUtcTicks=admit["hostStartUtcTicks"])
+    machine.need(len({pid for pid,_ in processes})==4 and all(pid<2**32 for pid,_ in processes),
+                 "RECONCILIATION_DISTINCT_OWNED_PROCESSES")
+    bindings=dict(attemptSha256=attempt_sha,manifestSha256=manifest_sha,productSha=meta["productSha"],
+        toolingSha=meta["toolingSha"],identityGuidDeploymentEpoch=ident,claims=claims,
+        ownerBaselineSha256=machine.canonical_digest(meta["roles"]["a"]["baseline"]),stateSha256=state_sha,
+        projectionSha256=projection_sha,nativeCheckpointSha256=before_sha,closedProofFile=approval["closedProofFile"],
+        independentNativeProofSha256=closed_sha,approvalSha256=approval_sha,reviewId=approval["reviewId"],
+        historicalRegistrySnapshotSha256=approval["historicalRegistrySnapshotSha256"],
+        historicalLeaseScopeSha256=approval["historicalLeaseScopeSha256"],roles=roles)
+    return run,meta,bindings,processes,observed_at
+
+
+def _process_exited_or_reused(pid,start):
+    """No termination, exact PID+creation time under a single Windows handle."""
+    machine.need(os.name=="nt","WINDOWS_RECONCILIATION_REQUIRED")
+    k=ctypes.WinDLL("kernel32",use_last_error=True)
+    k.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD];k.OpenProcess.restype=wintypes.HANDLE
+    k.GetProcessTimes.argtypes=[wintypes.HANDLE]+[ctypes.POINTER(wintypes.FILETIME)]*4
+    k.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD];k.WaitForSingleObject.restype=wintypes.DWORD
+    k.CloseHandle.argtypes=[wintypes.HANDLE]
+    proc=k.OpenProcess(0x101000,False,pid)
+    if not proc:
+        # INVALID_PARAMETER means absent, access denied is NOT absence.
+        return ctypes.get_last_error()==87
+    try:
+        times=[wintypes.FILETIME() for _ in range(4)]
+        machine.need(k.GetProcessTimes(proc,*(ctypes.byref(t) for t in times)),"RECONCILIATION_PROCESS_UNVERIFIED")
+        ticks=(times[0].dwHighDateTime<<32)+times[0].dwLowDateTime+504911232000000000
+        return ticks!=start or k.WaitForSingleObject(proc,0)==0
+    finally:
+        k.CloseHandle(proc)
+
+
+def _reconciliation_snapshot(meta,snapshot,current_sha):
+    rows=snapshot.get("claims")
+    machine.need(snapshot.get("status")=="VERIFIED_INTERNAL_SNAPSHOT" and snapshot.get("claimsComplete") is True
+        and snapshot.get("snapshotVerified") is True and snapshot.get("configuredOwner")=="pc1"
+        and snapshot.get("repoSha")==current_sha and type(rows) is list
+        and rr.managed.same(snapshot.get("snapshotClaimCount"),len(rows))
+        and machine.sha(snapshot.get("snapshotDigest")),"RECONCILIATION_SNAPSHOT_REQUIRED")
+    old={r["runId"] for r in meta["roles"].values()}
+    relevant=[r for r in rows if r["claimId"] in old or any(k==rr.managed.MECHANISM or
+        k.startswith("qa-testhome-193-") for k in r["readMechanisms"]+r["writeMechanisms"])]
+    if relevant:
+        # May reconcile while the original exact pair is still held; after its
+        # release no new/foreign target owner is permitted in this operation.
+        verified_pair(meta,snapshot)
+    return snapshot["snapshotDigest"]
+
+
+def _read_reconciliation_receipt(fixture,private):
+    run,meta,bindings,_,observed_at=_reconciliation_history(fixture,private)
+    receipt,_=_reconciliation_json(run/RECONCILIATION_NAME,private)
+    p=rr.managed
+    p.fields(receipt,"schema status case accepted taskAcceptanceVerified synthetic retryAllowed bindings "
+        "reviewRegistryRepoSha reviewRegistrySnapshotSha256 recordedUtc","RECONCILIATION_RECEIPT_SCHEMA")
+    machine.need(receipt["schema"]=="gmc-forge.managed-readonly-reconciliation-receipt.v1" and
+        receipt["status"]=="RECONCILED_NO_WRITE" and receipt["case"]==OPENING.case and
+        all(receipt[k] is False for k in ("accepted","taskAcceptanceVerified","synthetic","retryAllowed"))
+        and p.same(receipt["bindings"],bindings) and _reconciliation_utc(receipt["recordedUtc"])>=observed_at,
+        "RECONCILIATION_RECEIPT_MISMATCH")
+    p.pin(receipt["reviewRegistryRepoSha"],40,"RECONCILIATION_REGISTRY_PIN")
+    p.pin(receipt["reviewRegistrySnapshotSha256"],64,"RECONCILIATION_REGISTRY_DIGEST")
+    return receipt
+
+
+def reconcile_consumed_readonly(fixture,store,current_sha):
+    """Explicit local review only. No child launch, claim mutation or retry.
+
+    The host coordinator places a protected exact approval beside the original
+    consumed marker and independently observed closed proof; this function
+    revalidates the historical evidence and actual complete authenticated
+    snapshot. It writes one exclusive receipt, not a successful runner report.
+    """
+    client=forge_client()
+    _,pairing=client.installed()
+    from index_store import IndexStore
+    machine.need(os.name=="nt" and isinstance(store,IndexStore),"RECONCILIATION_HOST_ONLY")
+    fixture=rr.lab._no_reparse(Path(fixture))
+    machine.need(re.fullmatch(r"fixture-[a-f0-9]{32}",fixture.name) and not fixture.is_relative_to(Path(store.repo)),
+                 "RECONCILIATION_PRIVATE_FIXTURE")
+    private=_reconciliation_private(fixture,Path(store.repo),client,pairing)
+    run,meta,bindings,processes,observed_at=_reconciliation_history(fixture,private)
+    receipt_path=run/RECONCILIATION_NAME
+    machine.need(not receipt_path.exists() and not receipt_path.is_symlink(),"RECONCILIATION_ALREADY_RECORDED")
+    machine.need(observed_at<=machine.time_utc(),"RECONCILIATION_TIME")
+    snapshot=client.read_verified_snapshot(store,current_sha)
+    digest=_reconciliation_snapshot(meta,snapshot,current_sha)
+    machine.need(all(_process_exited_or_reused(pid,start) for pid,start in processes),
+                 "RECONCILIATION_OWNED_PROCESS_STILL_ACTIVE")
+    # Recheck the exact historical artifacts and complete scope immediately before
+    # recording the receipt; no process is ever killed and no claim is released.
+    machine.need(_reconciliation_history(fixture,private)[2]==bindings and
+        _reconciliation_snapshot(meta,client.read_verified_snapshot(store,current_sha),current_sha)==digest,
+        "RECONCILIATION_EVIDENCE_OR_SCOPE_CHANGED")
+    receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
+        case=OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+        bindings=bindings,reviewRegistryRepoSha=current_sha,reviewRegistrySnapshotSha256=digest,
+        recordedUtc=machine.time_utc().isoformat())
+    machine.write_new(receipt_path,receipt)
+    private(receipt_path)
+    machine.need(_read_reconciliation_receipt(fixture,private)==receipt,"RECONCILIATION_RECEIPT_UNVERIFIED")
+    return {"status":receipt["status"],"accepted":False,"retryAllowed":False,"executionAllowed":False,
+            "attemptSha256":bindings["attemptSha256"],"receiptSha256":rr.digest(receipt_path,rr.lab.MAX_METADATA)}
+
+
 def opening_report(text):
     lines=text.replace("\r\n","\n").replace("\r","\n").split("\n")
     begin,end="MANAGED_READONLY_REPORT_BEGIN","MANAGED_READONLY_REPORT_END"
@@ -697,9 +987,22 @@ class ReviewedBackend:
                 if record["identityGuidDeploymentEpoch"][0]==rr.managed.DB_GUID:
                     name=record["runDirectoryName"]
                     machine.need(rr.lab.RUN_NAME.fullmatch(name),"UNKNOWN_PREVIOUS_ATTEMPT")
-                    result=rr.lab._json_evidence(entry/name/"terminal-evidence-summary.json")
-                    machine.need(result["attemptSha256"]==rr.digest(marker,65536) and result["synthetic"] is False
-                        and machine.sha(result["independentNativeProofSha256"]),"PREVIOUS_ATTEMPT_UNRESOLVED")
+                    terminal=entry/name/"terminal-evidence-summary.json"
+                    reconciliation=entry/name/RECONCILIATION_NAME
+                    if terminal.exists() or terminal.is_symlink():
+                        machine.need(not reconciliation.exists() and not reconciliation.is_symlink(),
+                                     "AMBIGUOUS_PREVIOUS_TERMINAL")
+                        result=rr.lab._json_evidence(terminal)
+                        machine.need(result["attemptSha256"]==rr.digest(marker,65536) and result["synthetic"] is False
+                            and machine.sha(result["independentNativeProofSha256"]),"PREVIOUS_ATTEMPT_UNRESOLVED")
+                    else:
+                        machine.need(reconciliation.exists() and not reconciliation.is_symlink(),"PREVIOUS_ATTEMPT_UNRESOLVED")
+                        if self.simulated:
+                            private=lambda *_args,**_kw:None
+                        else:
+                            client=forge_client();_,pairing=client.installed()
+                            private=_reconciliation_private(entry,self.a.repo,client,pairing)
+                        _read_reconciliation_receipt(entry,private)
         _,digest=self._observe_native("checkpoint")
         machine.need(not (self.fixture/rr.ATTEMPT_NAME).exists(),"MARKER_ALREADY_EXISTS")
         self.registry_before=dict(complete=True,markerAbsent=True,thisRunRecorded=False,unresolvedOnTarget=False,

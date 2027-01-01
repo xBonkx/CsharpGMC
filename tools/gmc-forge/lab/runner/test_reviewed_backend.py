@@ -334,5 +334,131 @@ class ManagedBackendTest(unittest.TestCase):
                     backend._receive(h,"ready",b.time.monotonic()+1)
 
 
+class ReconciliationTest(unittest.TestCase):
+    def setUp(self):
+        from test_role_recipe import managed_fixture
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.fixture=Path(self.temp.name).resolve()/("fixture-"+"1"*32)
+        self.fixture.mkdir()
+        self.run=self.fixture/("forge-run-"+"2"*32);self.run.mkdir()
+        self.private=lambda *args,**kw:None
+        self.meta=managed_fixture();self.meta["roles"]["b"]["baseline"]=self.meta["roles"]["a"]["baseline"]
+        target=self.meta["target"]
+        target["approvedTargetSha256"]=m.write_new(self.fixture/"approved-target.json",{"test":True})
+        for role,row in self.meta["roles"].items():
+            row["casePayload"]["sha256"]=m.write_new(self.fixture/row["casePayload"]["basename"],
+                                                       rr.owner_payload(self.meta,role))
+        self.manifest=m.write_new(self.fixture/rr.lab.MANIFEST,self.meta)
+        baseline=self.meta["roles"]["a"]["baseline"]
+        cursor=dict(Journal=baseline["journalCount"],CT=baseline["ctVersion"],TrackingBegin=baseline["trackingBegin"],
+                    JournalObject=baseline["journalTableObjectId"])
+        owner=dict(Status="NATIVE_READONLY_OWNER_OBSERVED",Complete=True,BusinessTableCount=40,
+                   ExecutionAllowed=False,CurrentPass=False,
+                   **{k[0].upper()+k[1:]:baseline[k] for k in ("ownerNamespaceProofSha256","ownerFingerprintSha256",
+                       "targetRowsSha256","collateralSha256")})
+        self.window=dict(cursor,Phase="checkpoint",Status="NATIVE_JOURNAL_OBSERVED",OwnerObservation=owner,
+            ExecutionAllowed=False,CurrentPass=False,Operations=[],PrefixCount=cursor["Journal"],BaseCT=cursor["CT"],
+            PriorJournalPrefixSha256=baseline["priorJournalPrefixSha256"],ReadOnlyRoster=dict(cursor,
+                Status="NATIVE_READONLY_SESSION_ROSTER_OBSERVED",ExecutionAllowed=False,CurrentPass=False,Participants=[]))
+        self.before=m.write_new(self.fixture/"native-checkpoint.json",self.window)
+        now=datetime(2027,1,1,5,45,0,tzinfo=timezone.utc)
+        self.claims=[self.meta["roles"][role]["runId"] for role in m.OPENING.roles]
+        self.record=dict(case=m.OPENING.case,once=True,synthetic=False,roles=list(m.OPENING.roles),
+            roleTargets=m.OPENING.targets(),repoSha=self.meta["productSha"],manifestSha256=self.manifest,
+            identityGuidDeploymentEpoch=[target[k] for k in ("databaseGuid","deployment","epoch")],
+            claims=self.claims,approvedTargetSha256=target["approvedTargetSha256"],runDirectoryName=self.run.name,
+            liveCheckpointSha256=self.before,consumedAtUtc=now.isoformat())
+        self.attempt=m.write_new(self.fixture/rr.ATTEMPT_NAME,self.record)
+        self.leases=H("f")
+        for i,role in enumerate(m.OPENING.roles):
+            row=self.meta["roles"][role]
+            base=self.fixture/row["casePayload"]["basename"]
+            env=dict(runId=row["runId"],role=role,casePayloadSha256=row["casePayload"]["sha256"],
+                     childPid=100+i,childStartUtcTicks=1000+i,childNonce=str(i+4)*32)
+            ready=dict(env,schema="gmc-forge.managed-readonly-ready.v1",status="READY_NO_SQL",
+                executableSha256=self.meta["executableSha256"],assemblySha256=self.meta["assemblySha256"],
+                createdAtUtc=(now+m.timedelta(seconds=1)).isoformat(),deadlineUtc=(now+m.timedelta(seconds=90)).isoformat())
+            ready_sha=m.write_new(base.with_name(base.name+".ready.json"),ready)
+            token=str(i+6)*32
+            gate=dict(protocol=b.PROTOCOL,purpose="role",gateToken=token,case=m.OPENING.case,role=role,
+                repoSha=self.meta["toolingSha"],manifestSha256=self.manifest,attemptSha256=self.attempt)
+            gate_sha=m.write_new(self.fixture/f"role-{role}-gate.json",gate)
+            admit=dict(env,schema="gmc-forge.managed-readonly-admit.v1",status="ADMITTED",readySha256=ready_sha,
+                manifestSha256=self.manifest,attemptSha256=self.attempt,gateSha256=gate_sha,
+                gateTokenSha256=b.hashlib.sha256(token.encode("ascii")).hexdigest(),hostPid=102+i,
+                hostStartUtcTicks=1002+i,leaseProofSha256=self.leases,nativeBeforeSha256=self.before,
+                deadlineUtc=(now+m.timedelta(seconds=92)).isoformat())
+            m.write_new(base.with_name(base.name+".admit.json"),admit)
+            (self.run/f"role-{role}.log").write_text(b.RECONCILIATION_LOG+"\n",encoding="utf-8")
+        events=[("ATTEMPT_CONSUMED",None),("ROLE_START_REQUESTED","a"),("ROLE_STARTED","a"),
+                ("ROLE_START_REQUESTED","b"),("ROLE_STARTED","b"),("HOLD_CONSUMED_NO_RETRY",None)]
+        (self.run/"state.jsonl").write_text("".join(json.dumps(dict(state=event,utc=(now+m.timedelta(seconds=i)).isoformat(),
+            **({"role":role} if role else {})))+"\n" for i,(event,role) in enumerate(events)),encoding="utf-8")
+        m.write_new(self.fixture/"run-attempt.json",dict(OuterAttemptSha256=self.attempt,ManifestSha256=self.manifest,
+            RepoSha=self.meta["toolingSha"],Roles=list(m.OPENING.roles),Case=m.OPENING.case,RoleTargets=m.OPENING.targets()))
+        self.closed_name="reconcile-closed-20270101-054810437.json"
+        self.closed=dict(schema="gmc-forge.managed-readonly-reconciliation.v1",
+            purpose="independent closed after consumed unknown; not runner terminal or acceptance",
+            attemptSha256=self.attempt,fixtureManifestSha256=self.manifest,claims=self.claims,oldOwningProcessesExited=True,
+            writes=0,exactClosed=True,nativeWindow=dict(self.window,Phase="closed"))
+        closed_sha=m.write_new(self.fixture/self.closed_name,self.closed)
+        self.approval=dict(schemaVersion=1,authorizationKind=b.RECONCILIATION_KIND,reviewId="root-fixture-review",
+            attemptSha256=self.attempt,manifestSha256=self.manifest,closedProofFile=self.closed_name,
+            closedProofSha256=closed_sha,historicalRegistrySnapshotSha256=H("d"),historicalLeaseScopeSha256=self.leases,
+            historicalRegistryObservedUtc="2027-01-01T05:49:45+00:00",productSha=self.meta["productSha"],
+            toolingSha=self.meta["toolingSha"],claims=self.claims)
+        m.write_new(self.fixture/b.RECONCILIATION_APPROVAL,self.approval)
+
+    def history(self):
+        return b._reconciliation_history(self.fixture,self.private)
+
+    def test_exact_distinct_receipt_remains_historical_under_new_pin(self):
+        run,meta,bindings,processes,observed=self.history()
+        self.assertEqual((run,meta,processes),(self.run,self.meta,[(100,1000),(102,1002),(101,1001),(103,1003)]))
+        receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
+            case=m.OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+            bindings=bindings,reviewRegistryRepoSha="9"*40,reviewRegistrySnapshotSha256=H("e"),
+            recordedUtc="2027-01-01T05:50:00+00:00")
+        path=run/b.RECONCILIATION_NAME
+        m.write_new(path,receipt)
+        self.assertEqual(b._read_reconciliation_receipt(self.fixture,self.private),receipt)
+        self.assertFalse((run/"terminal-evidence-summary.json").exists())
+        self.assertEqual(rr.digest(self.fixture/rr.ATTEMPT_NAME),self.attempt)
+        with self.assertRaises(FileExistsError):m.write_new(path,receipt)
+        path.write_bytes(m.record_bytes(dict(receipt,accepted=True)))
+        with self.assertRaises(m.Refused):b._read_reconciliation_receipt(self.fixture,self.private)
+
+    def test_native_or_role_or_approval_drift_never_reconciles(self):
+        import copy
+        proof=self.fixture/self.closed_name;approval=self.fixture/b.RECONCILIATION_APPROVAL
+        for changes in (dict(writes=1),dict(oldOwningProcessesExited=False),dict(exactClosed=False),
+                        dict(attemptSha256=H("0")),dict(claims=self.claims[:1]),
+                        dict(nativeWindow=dict(self.closed["nativeWindow"],Operations=[{}])),
+                        dict(nativeWindow=dict(self.closed["nativeWindow"],OwnerObservation=dict(
+                            self.window["OwnerObservation"],CollateralSha256=H("9"))))):
+            bad=dict(self.closed,**changes);proof.write_bytes(m.record_bytes(bad))
+            approval.write_bytes(m.record_bytes(dict(self.approval,closedProofSha256=rr.digest(proof))))
+            with self.subTest(changes=changes),self.assertRaises((m.Refused,rr.managed.Refused)):
+                self.history()
+        proof.write_bytes(m.record_bytes(self.closed));approval.write_bytes(m.record_bytes(self.approval))
+        self.history()
+        late=self.fixture/"owner-a.json.mounted.json";late.write_text("{}")
+        with self.assertRaises(m.Refused):self.history()
+        late.unlink()
+        log=self.run/"role-a.log";log.write_text("OTHER_HOLD\n")
+        with self.assertRaises(m.Refused):self.history()
+
+    def test_current_authenticated_scope_refuses_foreign_target(self):
+        current="9"*40
+        snapshot=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,
+            configuredOwner="pc1",repoSha=current,snapshotClaimCount=0,claims=[],snapshotDigest=H("e"))
+        self.assertEqual(b._reconciliation_snapshot(self.meta,snapshot,current),H("e"))
+        for bad in (dict(snapshot,claimsComplete=False),dict(snapshot,configuredOwner="pc2"),
+                    dict(snapshot,snapshotClaimCount=1,claims=[dict(claimId="9"*32,readMechanisms=[],
+                        writeMechanisms=[rr.managed.MECHANISM])])):
+            with self.assertRaises(m.Refused):b._reconciliation_snapshot(self.meta,bad,current)
+
+
 if __name__=="__main__":
     unittest.main()
