@@ -212,6 +212,51 @@ public sealed class IndependentQuantityAndWorkAfterGroupTests
     }
 
     [Fact]
+    public void MixedGroupPriceQuantityAndSmrReadbackCompletesTheRequiredManualAreaMask()
+    {
+        var group = Group();
+        var cells = Inputs();
+        cells[(30,"qty")] = Cell(30,Qty,1);
+        cells[(30,"price")] = Cell(30,Sale,2);
+        var ordered = new[] { Edit(cells[(30,"price")],"12"), Edit(cells[(10,"qty")],"4"),
+            Edit(cells[(20,"work_price")],"4") };
+        var amounts = group.PositionIds.Select(id => cells[(id,"qty")]).ToArray();
+        foreach (var next in ordered)
+            Assert.True(group.TryComposeIndependentEstimateNumber(next,amounts,cells,out _,out _));
+        var receipts = new[] { group }.Concat(ordered).Select(x => Confirm(x.Intent).Receipt!).ToArray();
+        Assert.Equal(4,receipts.Select(r => r.OperationId).Distinct().Count());
+        var page = new SqlWriteFeedPage(new(epoch,24,1,7),receipts.Select((r,i) =>
+            SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(r,epoch),
+                r.OperationId,session,epoch,r.RequestFingerprint,21+i)));
+        Assert.True(page.ProvesCellWrites(new(epoch,20,1,7),receipts));
+        Assert.False(page.ProvesCellWrites(new(epoch,20,1,7),receipts[..^1]));
+        var mask = new[] {group}.Concat(ordered).Aggregate((SqlPositionFeedFields)0,
+            (fields,command) => fields | SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(command.Field)));
+        Assert.Equal((SqlPositionFeedFields)28,mask);
+        Assert.Equal((SqlPositionFeedFields)30,SqlPositionFeedFields.FormulaNumeric);
+        Assert.Equal((SqlPositionFeedFields)0,mask & ~SqlPositionFeedFields.FormulaNumeric);
+        Assert.NotEqual((SqlPositionFeedFields)0,(mask | SqlPositionFeedFields.Note) & ~SqlPositionFeedFields.FormulaNumeric);
+
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App"))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedCells.cs"));
+        var read = app.Split("private ScopedCells? ReadCellOriginals(")[1].Split("private static bool IsScopedBurstField")[0];
+        var aggregate = read.IndexOf("foreach (var (adapter, receipt) in basis.Writes)",StringComparison.Ordinal);
+        var normalize = read.IndexOf("if (fields == 0 || (fields & ~SqlPositionFeedFields.FormulaNumeric) != 0) return null;",StringComparison.Ordinal);
+        var full = read.IndexOf("fields = SqlPositionFeedFields.FormulaNumeric;",StringComparison.Ordinal);
+        var native = read.IndexOf("var fresh = ReadScopedCellsForIds(",StringComparison.Ordinal);
+        Assert.True(aggregate >= 0 && aggregate < normalize && normalize < full && full < native);
+        Assert.Contains("if (plainAreaIds is { Count: > 0 })",read);
+        Assert.Contains("manualAreaIds: plainAreaIds",read);
+        Assert.Contains("sale.Matches(fresh)",read);
+        Assert.Contains("basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))",read);
+        Assert.Contains("source.ContainsKey(key) || addVerifiedKeys?.Contains(key) == true",read);
+        var nativeSource = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlPlainPositionRead.cs"));
+        Assert.Contains("targets.Any(t => t.Fields != SqlPositionFeedFields.FormulaNumeric)",nativeSource);
+    }
+
+    [Fact]
     public void RejectsAutomaticManualOrMissingAreaFormulaAndStaleUnchangedWork()
     {
         var group = Group();

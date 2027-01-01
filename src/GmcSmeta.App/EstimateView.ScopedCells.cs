@@ -645,6 +645,15 @@ public partial class EstimateView
             }
         }
         if (ids.Count == 0 || ids.Count > SqlFeedSnapshot.MaxLargeRows) return null;
+        // Quantity after a group carries the native no-manual-area witness.
+        // The existing ordinary area reader requires all four formula fields,
+        // even when that FIFO did not change purchase_price. Never widen a
+        // mixed text/planning packet into this numeric-only reader.
+        if (plainAreaIds is { Count: > 0 })
+        {
+            if (fields == 0 || (fields & ~SqlPositionFeedFields.FormulaNumeric) != 0) return null;
+            fields = SqlPositionFeedFields.FormulaNumeric;
+        }
         // A company note was opened by the existing owner-aware scalar reader,
         // not the plain numeric-root admission. Read that exact note again.
         long[]? companyNotes = fields == SqlPositionFeedFields.Note && basis.Writes is [(SqlSchema32NoteCommand companyNote, var ownNote)] &&
