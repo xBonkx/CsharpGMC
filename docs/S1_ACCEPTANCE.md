@@ -193,7 +193,6 @@
 - <a id="s01-accept-683"></a>[№683 · R44](S1_ACCEPT_662.md#s01-accept-683)
 - <a id="s01-accept-684"></a>[№684 · R40](S1_ACCEPT_662.md#s01-accept-684)
 - <a id="s01-accept-685"></a>[№685 · R27](S1_ACCEPT_662.md#s01-accept-685)
-- <a id="s01-accept-686"></a>[№686 · R27](S1_ACCEPT_662.md#s01-accept-686)
 - <a id="s01-accept-687"></a>[№687 · КС‑3](S1_ACCEPT_662.md#s01-accept-687)
 - <a id="s01-accept-688"></a>[№688 · КС‑2](S1_ACCEPT_662.md#s01-accept-688)
 - <a id="s01-accept-689"></a>[№689 · R27](S1_ACCEPT_662.md#s01-accept-689)
