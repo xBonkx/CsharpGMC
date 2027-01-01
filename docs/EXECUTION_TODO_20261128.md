@@ -322,7 +322,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 
 Актуальная сводка без ручного пересчёта: `python tools/local-qa/todo_queue.py`. Для первого прогона: `python tools/local-qa/todo_queue.py --group 7 --family NAV`. Команда показывает до трёх связанных CODE READY из выбранной серии, приоритеты, остаток приёмки и новые ID без группы; ничего не записывает. Старые числа в заголовках групп — только срез.
 
-Из исходных [134 пакетов](https://github.com/xBonkx/CsharpGMC/blob/124db5806bfdd85efe0e8981e3d1a77a45189b67/docs/EXECUTION_TODO_20261128.md) ниже оставлены 54 пакета с открытыми ID (108 ссылок); завершённые ID исключены из рабочей очереди. [Доказательства прежних закрытых проверок](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) доступны в Git. Числа в заголовках — оставшиеся открытые ID в группах. Берите один пакет, пропуская уже закрытые ID; если по свежим критериям какой-то ID не подходит к фактическому прогону, оставьте его открытым. Одиночные пункты не объединялись искусственно. Приоритеты и статусы всегда брать из свежего MASTER. Пакеты дерева **07.01 и 07.04 приняты**. Не запускать повторно; физический DPI по QA-14 и недостающие доказательства QA-19 остаются отдельно.
+Из исходных [134 пакетов](https://github.com/xBonkx/CsharpGMC/blob/124db5806bfdd85efe0e8981e3d1a77a45189b67/docs/EXECUTION_TODO_20261128.md) ниже оставлены 54 пакета с открытыми ID (107 ссылок); завершённые ID исключены из рабочей очереди. [Доказательства прежних закрытых проверок](https://github.com/xBonkx/CsharpGMC/blob/5df964aeb0aa045f586e4d0d287548ac9fd4cb7c/docs/ACCEPTANCE_DONE.md) доступны в Git. Числа в заголовках — оставшиеся открытые ID в группах. Берите один пакет, пропуская уже закрытые ID; если по свежим критериям какой-то ID не подходит к фактическому прогону, оставьте его открытым. Одиночные пункты не объединялись искусственно. Приоритеты и статусы всегда брать из свежего MASTER. Пакеты дерева **07.01 и 07.04 приняты**. Не запускать повторно; физический DPI по QA-14 и недостающие доказательства QA-19 остаются отдельно.
 
 ### Короткий режим для рабочего чата
 
@@ -384,12 +384,12 @@ Pilot: ревизии, подписанная/чужая запись, удал�
 - Пакет 05.02: [PERF-053](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L683), [PERF-054](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L684), [PERF-058](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L688).
 - Пакет 05.03: [S-27](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L626).
 
-### 6. Объекты, карточки и открытие сметы (9)
+### 6. Объекты, карточки и открытие сметы (8)
 
 Дерево и карточки: cold/warm, архив, два клиента, A→B→A, выбор строки под ПКМ.
 
 - Пакет 06.01: [PERF-018](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L648).
-- Пакет 06.02: [CTX-002](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L702), [CTX-010](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L710), [CTX-011](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L711).
+- Пакет 06.02: [CTX-010](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L710), [CTX-011](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L711).
 - Пакет 06.03: [CTX-012](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L712), [CTX-013](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L713), [CTX-014](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L714).
 - Пакет 06.04: [BUG-F50](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L797).
 - Пакет 06.05: [PERF-007](https://github.com/xBonkx/CsharpGMC/blob/7d132cfcf679ef9f9971dcf59e26b4271fa72c7e/docs/MASTER_TODO.md#L637).

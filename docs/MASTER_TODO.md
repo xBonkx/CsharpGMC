@@ -77,19 +77,19 @@ GRID-UNIFY-01 — PARTIAL, дочерний UNIFY-01; 12 PARTIAL / 0 DONE, не 
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) | 15 | 0 | 2 | 11 | 0 | 0 | 2 | 0 | 0 | 0 |
 | [PERFORMANCE_TODO_20261124.md](PERFORMANCE_TODO_20261124.md) | 38 | 0 | 17 | 21 | 0 | 0 | 0 | 0 | 0 | 0 |
-| [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 48 | 0 | 19 | 29 | 0 | 0 | 0 | 0 | 0 | 0 |
+| [CONTEXT_MENU_TODO_20261124.md](CONTEXT_MENU_TODO_20261124.md) | 47 | 0 | 19 | 28 | 0 | 0 | 0 | 0 | 0 | 0 |
 | [FUNCTIONAL_BUG_TODO_20261124.md](FUNCTIONAL_BUG_TODO_20261124.md) | 8 | 0 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Всего** | 109 | 0 | 38 | 69 | 0 | 0 | 2 | 0 | 0 | 0 |
+| **Всего** | 108 | 0 | 38 | 68 | 0 | 0 | 2 | 0 | 0 | 0 |
 
-**Открыто 109, из них 69 CODE READY и 40 в других статусах.** Завершённые записи исключены из текущего реестра. N/A/DUPLICATE не входят в активный знаменатель. CODE READY не означает DONE. Семь ID отключённых модулей вынесены в [DEFERRED_PTO_METAL](DEFERRED_PTO_METAL_20261201.md); исключение не является закрытием.
+**Открыто 108, из них 68 CODE READY и 40 в других статусах.** Завершённые записи исключены из текущего реестра. N/A/DUPLICATE не входят в активный знаменатель. CODE READY не означает DONE. Семь ID отключённых модулей вынесены в [DEFERRED_PTO_METAL](DEFERRED_PTO_METAL_20261201.md); исключение не является закрытием.
 
 | Раздел | P0 открыто | P1 открыто | P2 открыто | Осталось |
 |---|---:|---:|---:|---:|
 | Визуальный паритет | 3 | 11 | 1 | 15 |
 | Быстродействие | 9 | 27 | 2 | 38 |
-| Контекстные меню | 8 | 30 | 10 | 48 |
+| Контекстные меню | 7 | 30 | 10 | 47 |
 | Функциональные дефекты | 3 | 5 | 0 | 8 |
-| **Всего** | 23 | 73 | 13 | 109 |
+| **Всего** | 22 | 73 | 13 | 108 |
 
 Сверять сводку по строкам после каждого изменения статусов; приёмка и рабочие пакеты имеют собственные таблицы и могут пересекаться. [Рабочая очередь](EXECUTION_TODO_20261128.md) · [Приёмка](ACCEPTANCE_TODO.md) · [Унификация](GRID_UNIFY_TODO_20261213.md).
 
@@ -170,7 +170,6 @@ GRID-UNIFY-01 — PARTIAL, дочерний UNIFY-01; 12 PARTIAL / 0 DONE, не 
 | ID | P | Задача | Статус | Доказательство | Остаток / приёмка |
 |---|---|---|---|---|---|---|
 | [CTX-001](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L92) | P0 | подтверждено: StagesDialog.xaml.cs:221–268 ColumnUnderMouse не выполняет hit-test, возвращает CurrentColumn либо первую подходящую колонку. | CODE READY | 28.11.2026 ChatGPT/main: Stage header hit-test, missing/Rest target and captured ID/revision guard; ContextTargetReadinessTests (source reviewed, tests added, not run) | Windows build/xUnit, mouse/keyboard/empty/locked and SQL Pilot |
-| [CTX-002](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L93) | P0 | риск: MainWindow.xaml.cs:918–1030 меню использует SelectedItem. | CODE READY | 28.11.2026 ChatGPT/main: HeaderBorder hit-test and captured object/document target guards; ContextNavigationAndClearSourceTests (source reviewed, tests added, not run) | Windows build/xUnit, mouse/keyboard/refresh/empty and SQL Pilot |
 | [CTX-003](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L94) | P0 | подтверждено на уровне обработчика: ActsEditorView.xaml.cs:884–907 не делает явный hit-test, Python ks_view.py:1579 выбирает строку под мышью, если не в выделении. | CODE READY | 28.11.2026 ChatGPT/main: ContextMenuTarget preserves selected set; act/contract/connection/sheet/revision guard; ContextTargetReadinessTests (source reviewed, tests added, not run) | Windows build/xUnit, mouse/keyboard/empty/locked and SQL Pilot |
 | [CTX-004](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L95) | P0 | риск: ProcurementPane.xaml.cs:870–905 и EstimateView.Materials.cs:1110–1158 берут SelectedItem/SelectedIds без hit-test в этих методах. | CODE READY | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L823) | Windows build/xUnit, mouse/keyboard/mixed/virtual/empty/history and SQL Pilot |
 | [CTX-005](https://github.com/xBonkx/CsharpGMC/blob/4ece8d0cc2b232d193c463ef17f075c2d3f0e42a/csharp/docs/CONTEXT_MENU_TODO_20261124.md#L96) | P0 | риск: EstimateView.TemporaryView.cs:21–115 реализует hit-test строки, но пустая область сохраняет старый выбор. | CODE READY | [История доказательств](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md#L824) | Windows build/xUnit, WPF mouse/keyboard/virtual/mixed/filtered/pending/large selection, SQL Pilot stale/ownership/archive/rest/locked acceptance |
