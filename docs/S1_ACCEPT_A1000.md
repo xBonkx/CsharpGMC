@@ -1083,10 +1083,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общие проверки A1280–A1285: Windows-target Release App.Checks 141 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests адресный фильтр 616/623 PASS, 0 skipped; 7 прежних source checks, новых нет. При общей сборке исправлено только пересечение имени локальной переменной и соответствующие текстовые assertions, semantic guard unchanged. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
 
-<a id="s01-accept-a1286"></a>
-
-- [ ] **№A1286 · №11 · Материалы: группировка одинаковых с активным фильтром · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Cold same/sup_same exact global prior MaterialsMerge.Groups/MaterialsSupplierGroups. Eligibility ANY native member, group Name equals first member so self name-match equivalent absent other restrictions. Single common MergedHeader/MergedPosition/AddMerged for both modes, collapsed children and nonmatches private slots, real visible matching rows and exact full headers/totals before rest. Owner/lease/editor/cursor and index unchanged. Active КП section/child hierarchy needs full materialization; live speed separately.
-
 <a id="s01-accept-a1287"></a>
 
 - [ ] **№A1287 · №13 · Первая внутренняя формульная вставка с новыми ключами · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Empty КП permits missing keys only exact frozen same-nonce/epoch native four-cell formula leaf or complete same-publication ordered family witness, explicit review lists missing keys and shared cards retained on Undo. Existing A1284 generated section/positions/catalog ordinal envelope and bulk writer, unique key gap/native OUTPUT, child-first own Undo/Redo. No flattened/altered/incomplete/foreign source or unreviewed keys. Known/external routes unchanged; plain-only no retained native witness, nested/unproved families and unsupported dynamic references remain.
