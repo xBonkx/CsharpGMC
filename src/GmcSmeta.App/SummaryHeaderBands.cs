@@ -115,10 +115,9 @@ public sealed class SummaryHeaderBands : FrameworkElement
         foreach (var column in grid.Columns)
             if (column.Visibility == Visibility.Visible) visible.Add(column);
         visible.Sort(static (left, right) => left.DisplayIndex.CompareTo(right.DisplayIndex));
-        if (_anchorHeader is null || !_anchorHeader.IsLoaded || _anchorHeader.Column is null ||
-            !visible.Contains(_anchorHeader.Column) || _anchorHeader.ActualWidth <= 0)
+        if (!IsUsableAnchor(_anchorHeader, visible))
             _anchorHeader = Descendants<DataGridColumnHeader>(presenter)
-                .FirstOrDefault(h => h.Column is not null && visible.Contains(h.Column) && h.ActualWidth > 0);
+                .FirstOrDefault(h => IsUsableAnchor(h, visible));
         var anchor = _anchorHeader;
         if (anchor is null)
         {
@@ -149,6 +148,10 @@ public sealed class SummaryHeaderBands : FrameworkElement
         _lastOrigin = origin;
         SetGeometry(viewport, SummaryHeaderLayout.Build(_lastColumns, origin).ToArray());
     }
+
+    private static bool IsUsableAnchor(DataGridColumnHeader? header, List<DataGridColumn> visible) =>
+        header is { IsLoaded: true, IsVisible: true, Column: { } column, ActualWidth: > 0 } &&
+        visible.Contains(column);
 
     private static SummaryHeaderLayout.Column ColumnGeometry(DataGridColumn column) =>
         new(column.SortMemberPath, column.ActualWidth);

@@ -8,6 +8,7 @@ internal static class SummaryColumnFitChecks
 {
     internal static void Run()
     {
+        SummaryHeaderPresenterLifecycle();
         RenderingResourceChecks();
         StableSummaryScroll();
         ManualSummaryProfileRoundTrip();
@@ -583,6 +584,283 @@ internal static class SummaryColumnFitChecks
             if (System.IO.Directory.Exists(directory)) System.IO.Directory.Delete(directory, recursive: true);
         }
     }
+    // Real mounted Summary and native header containers. This checks only UI
+    // ownership and geometry: no SQL, fake cache injection or product changes.
+    private static void SummaryHeaderPresenterLifecycle()
+    {
+        var oldProfile = TableColumnMenu.TestProfileDirectory;
+        var directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "summary-header-" + Guid.NewGuid().ToString("N"));
+        TableColumnMenu.TestProfileDirectory = directory;
+        var window = new Window
+        {
+            Width = 1800, Height = 750, ShowActivated = false, ShowInTaskbar = false,
+            Left = -10000, Top = -10000, WindowStartupLocation = WindowStartupLocation.Manual
+        };
+        try
+        {
+            var panel = new EstimateSummaryPanel();
+            var primary = panel.SummaryGrid;
+            var rows = Enumerable.Range(1, 200).Select(i => new EstimateView.SummaryRow
+                { PositionId = i, Name = "Material " + i, QtyText = "1" }).ToArray();
+            primary.ItemsSource = rows;
+            window.Content = panel;
+            window.Show();
+
+            void Layout()
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    window.UpdateLayout();
+                    window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                }
+                window.UpdateLayout();
+            }
+            Layout();
+            IEnumerable<T> Descendants<T>(DependencyObject source) where T : DependencyObject
+            {
+                for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(source); i++)
+                {
+                    var child = System.Windows.Media.VisualTreeHelper.GetChild(source, i);
+                    if (child is T match) yield return match;
+                    foreach (var nested in Descendants<T>(child)) yield return nested;
+                }
+            }
+
+            var bands = Descendants<SummaryHeaderBands>(panel).Single();
+            var headerHost = (Grid)System.Windows.Media.VisualTreeHelper.GetParent(bands);
+            object? Read(string key) => (typeof(SummaryHeaderBands).GetField(key,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Missing Summary header state " + key)).GetValue(bands);
+            bool Near(double a, double b) => Math.Abs(a - b) < 1.1;
+
+            (System.Windows.Controls.Primitives.DataGridColumnHeadersPresenter Presenter,
+             System.Windows.Controls.Primitives.DataGridColumnHeader Anchor,
+             SummaryHeaderLayout.Run[] Runs, SummaryHeaderLayout.Column[] Columns,
+             Rect Viewport, double Origin) Frame(DataGrid target, string phase)
+            {
+                Layout();
+                var presenter = Read("_presenter") as System.Windows.Controls.Primitives.DataGridColumnHeadersPresenter;
+                var anchor = Read("_anchorHeader") as System.Windows.Controls.Primitives.DataGridColumnHeader;
+                var visible = target.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex).ToArray();
+                Require(ReferenceEquals(bands.SourceGrid, target) && ReferenceEquals(Read("_subscribed"), target) &&
+                    presenter is { IsLoaded: true, IsVisible: true } &&
+                    Descendants<System.Windows.Controls.Primitives.DataGridColumnHeadersPresenter>(target).Contains(presenter) &&
+                    anchor is { IsLoaded: true, IsVisible: true, ActualWidth: > 0 } &&
+                    Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(presenter).Contains(anchor) &&
+                    anchor.Column is { } ac && visible.Contains(ac) && !bands.IsHitTestVisible,
+                    phase + ": native presenter/anchor ownership differs.");
+                var headers = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(presenter!)
+                    .Where(h => h.IsLoaded && h.IsVisible && h.ActualWidth > 0 && h.Column is { } col && visible.Contains(col))
+                    .OrderBy(h => h.Column.DisplayIndex).ToArray();
+                Require(headers.Length > 0, phase + ": missing realized native headers.");
+                double Before(System.Windows.Controls.Primitives.DataGridColumnHeader header) =>
+                    visible.TakeWhile(c => !ReferenceEquals(c, header.Column)).Sum(c => c.ActualWidth);
+                var origin = headers[0].TranslatePoint(new Point(), bands).X - Before(headers[0]);
+                Require(headers.All(h => Near(h.TranslatePoint(new Point(), bands).X, origin + Before(h)) &&
+                    Near(h.ActualWidth, h.Column.ActualWidth)), phase + ": physical header geometry differs.");
+                var expectedColumns = visible.Select(c => new SummaryHeaderLayout.Column(c.SortMemberPath, c.ActualWidth)).ToArray();
+                var columns = (SummaryHeaderLayout.Column[])Read("_lastColumns")!;
+                var runs = (SummaryHeaderLayout.Run[])Read("_runs")!;
+                var expectedRuns = SummaryHeaderLayout.Build(expectedColumns, origin);
+                var native = presenter!.TranslatePoint(new Point(), bands);
+                var expectedViewport = new Rect(native.X, native.Y, presenter.ActualWidth, 28);
+                expectedViewport.Intersect(new Rect(0, 0, bands.ActualWidth, bands.ActualHeight));
+                var viewport = (Rect)Read("_viewport")!;
+                Require(columns.SequenceEqual(expectedColumns) && Near((double)Read("_lastOrigin")!, origin) &&
+                    !viewport.IsEmpty && !expectedViewport.IsEmpty &&
+                    Near(viewport.X, expectedViewport.X) && Near(viewport.Y, expectedViewport.Y) &&
+                    Near(viewport.Width, expectedViewport.Width) && Near(viewport.Height, expectedViewport.Height) &&
+                    runs.Length == expectedRuns.Count && runs.Length > 0 &&
+                    runs.Zip(expectedRuns).All(p => p.First.Group == p.Second.Group &&
+                        Near(p.First.Left, p.Second.Left) && Near(p.First.Width, p.Second.Width)),
+                    phase + ": cached upper bands differ from physical columns and clip.");
+                Console.WriteLine(FormattableString.Invariant(
+                    $"SUMMARY_HEADER {phase}: presenter={System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(presenter!)} anchor={System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(anchor!)} col={anchor!.Column.SortMemberPath} origin={origin:F2} viewport={viewport.Width:F2} runs={runs.Length}"));
+                return (presenter!, anchor!, runs, columns, viewport, origin);
+            }
+
+            void Empty(string phase, bool detached)
+            {
+                Layout();
+                Require(((Rect)Read("_viewport")!).IsEmpty && ((SummaryHeaderLayout.Run[])Read("_runs")!).Length == 0,
+                    phase + ": stale header geometry still visible.");
+                if (detached)
+                    Require(Read("_subscribed") is null && Read("_presenter") is null && Read("_anchorHeader") is null &&
+                        ((SummaryHeaderLayout.Column[])Read("_lastColumns")!).Length == 0,
+                        phase + ": detached header kept old grid or cache.");
+            }
+
+            var opening = Frame(primary, "Summary opening");
+            int updates = 0;
+            primary.LayoutUpdated += (_, _) => ++updates;
+            foreach (var row in new[] { rows[14], rows[97], rows[^1] })
+            {
+                primary.ScrollIntoView(row);
+                primary.SelectedCells.Clear();
+                var cell = new DataGridCellInfo(row, primary.Columns.Single(c => c.SortMemberPath == "name"));
+                primary.CurrentCell = cell;
+                if (!primary.SelectedCells.Contains(cell)) primary.SelectedCells.Add(cell);
+                primary.InvalidateArrange();
+                var after = Frame(primary, "ordinary row scroll");
+                Require(GridViewportOffsets.VisibleItems(primary).Contains(row) &&
+                    ReferenceEquals(opening.Presenter, after.Presenter) && ReferenceEquals(opening.Anchor, after.Anchor) &&
+                    ReferenceEquals(opening.Runs, after.Runs) && ReferenceEquals(opening.Columns, after.Columns),
+                    "Ordinary row scroll must reuse the unchanged real header presenter, anchor and frame.");
+            }
+            Require(updates > 0, "The mounted Summary did not exercise LayoutUpdated.");
+            primary.ItemsSource = rows.Reverse().ToArray();
+            var rebound = Frame(primary, "same Summary grid new item source");
+            Require(ReferenceEquals(opening.Presenter, rebound.Presenter) && ReferenceEquals(opening.Anchor, rebound.Anchor),
+                "Item source refresh must retain the valid native header objects.");
+            window.Width -= 180;
+            var resized = Frame(primary, "Summary viewport resize");
+            Require(resized.Viewport.Width < rebound.Viewport.Width - 100, "The physical Summary viewport did not resize.");
+            primary.Visibility = Visibility.Collapsed;
+            Empty("hidden Summary grid", detached: false);
+            primary.Visibility = Visibility.Visible;
+            _ = Frame(primary, "visible Summary grid again");
+
+            // A second actual grid in the same WPF presentation source gives
+            // controlled column visibility/replacement and native overflow.
+            var controlled = new DataGrid
+            {
+                AutoGenerateColumns = false, CanUserAddRows = false, CanUserReorderColumns = true,
+                EnableColumnVirtualization = false, ColumnHeaderHeight = 78, RowHeaderWidth = 0,
+                HeadersVisibility = DataGridHeadersVisibility.Column
+            };
+            ScrollViewer.SetHorizontalScrollBarVisibility(controlled, ScrollBarVisibility.Auto);
+            VirtualizingPanel.SetScrollUnit(controlled, ScrollUnit.Pixel);
+            DataGridTextColumn Column(string key, double width = 240) => new()
+            { Header = key, SortMemberPath = key, Width = width, Binding = new System.Windows.Data.Binding("Name") };
+            foreach (var key in new[] { "name", "qty", "m_ucost", "w_ucost", "t_cost" })
+                controlled.Columns.Add(Column(key));
+            controlled.ItemsSource = rows;
+            headerHost.Children.Insert(0, controlled);
+            bands.SourceGrid = controlled;
+            primary.Visibility = Visibility.Collapsed;
+            window.Width = 850;
+            var switched = Frame(controlled, "new SourceGrid");
+            Require(!ReferenceEquals(switched.Presenter, opening.Presenter) && !ReferenceEquals(switched.Anchor, opening.Anchor),
+                "SourceGrid change must not borrow a previous grid's native header objects.");
+
+            var scroll = GridViewportOffsets.FindScrollViewer(controlled)
+                ?? throw new InvalidOperationException("Missing real horizontal ScrollViewer.");
+            Require(scroll.ScrollableWidth > 75, "The controlled fixture must have real horizontal overflow.");
+            scroll.ScrollToHorizontalOffset(65);
+            var shifted = Frame(controlled, "horizontal scroll");
+            Require(scroll.HorizontalOffset > 50 && shifted.Origin < switched.Origin - 50 &&
+                ReferenceEquals(switched.Presenter, shifted.Presenter) && ReferenceEquals(switched.Anchor, shifted.Anchor),
+                "Horizontal movement with a valid anchor must update origin without losing cached native objects.");
+            scroll.ScrollToHorizontalOffset(0);
+            var unscrolled = Frame(controlled, "horizontal return");
+            controlled.Columns[2].Width = 290;
+            var grown = Frame(controlled, "width change");
+            Require(!ReferenceEquals(unscrolled.Columns, grown.Columns) &&
+                ReferenceEquals(unscrolled.Presenter, grown.Presenter) && ReferenceEquals(unscrolled.Anchor, grown.Anchor),
+                "Width change must update geometry while retaining valid native header objects.");
+            var moved = controlled.Columns[^1];
+            moved.DisplayIndex = 0;
+            var reordered = Frame(controlled, "reorder");
+            Require(reordered.Columns[0].Key == moved.SortMemberPath &&
+                ReferenceEquals(grown.Presenter, reordered.Presenter) &&
+                (!(grown.Anchor is { IsLoaded: true, IsVisible: true, ActualWidth: > 0 } &&
+                    controlled.Columns.Contains(grown.Anchor.Column) && grown.Anchor.Column.Visibility == Visibility.Visible &&
+                    Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grown.Presenter).Contains(grown.Anchor)) ||
+                    ReferenceEquals(grown.Anchor, reordered.Anchor)),
+                "Native reorder must recompute grouping without discarding a still-realized anchor.");
+            var hidden = reordered.Anchor.Column;
+            hidden.Visibility = Visibility.Collapsed;
+            var reanchored = Frame(controlled, "hide cached anchor column");
+            Require(!ReferenceEquals(reanchored.Anchor.Column, hidden), "Hidden column still owns the cached anchor.");
+            hidden.Visibility = Visibility.Visible;
+            var restored = Frame(controlled, "show column");
+            var removed = restored.Anchor.Column;
+            var replacementKey = removed.SortMemberPath;
+            controlled.Columns.Remove(removed);
+            var afterRemoval = Frame(controlled, "remove cached anchor column");
+            Require(!ReferenceEquals(afterRemoval.Anchor.Column, removed), "Removed column still owns the cached anchor.");
+            var replacement = Column(replacementKey);
+            controlled.Columns.Add(replacement);
+            replacement.DisplayIndex = 0;
+            var afterReplacement = Frame(controlled, "replace column");
+            Require(afterReplacement.Columns[0].Key == replacementKey && !ReferenceEquals(afterReplacement.Anchor.Column, removed),
+                "Replacement column did not produce the current native frame.");
+
+            controlled.HeadersVisibility = DataGridHeadersVisibility.None;
+            Empty("unavailable presenter", detached: false);
+            controlled.HeadersVisibility = DataGridHeadersVisibility.Column;
+            var available = Frame(controlled, "presenter visible again");
+            var template = controlled.Template;
+            controlled.Template = null;
+            Empty("native template removed", detached: false);
+            controlled.Template = template;
+            var replacedPresenter = Frame(controlled, "native template restored");
+            Require(!ReferenceEquals(available.Presenter, replacedPresenter.Presenter),
+                "Replaced template must reacquire its actual presenter.");
+
+            bands.SourceGrid = null;
+            Empty("null SourceGrid", detached: true);
+            controlled.Columns[0].Width = 205;
+            Empty("former grid layout after detach", detached: true);
+            controlled.Visibility = Visibility.Collapsed;
+            primary.Visibility = Visibility.Visible;
+            bands.SourceGrid = primary;
+            _ = Frame(primary, "source return");
+            headerHost.Children.Remove(bands);
+            Empty("actual visual unload", detached: true);
+            headerHost.Children.Add(bands);
+            _ = Frame(primary, "actual visual reload");
+
+            // Hidden (unlike Collapsed) preserves layout. A native header can
+            // therefore remain loaded with positive width while its column is
+            // still Visible. The cache must not treat that as a usable anchor.
+            var live = Frame(primary, "literal native hidden-anchor baseline");
+            var independentlyHidden = live.Anchor;
+            var unchangedColumn = independentlyHidden.Column;
+            var priorVisibility = independentlyHidden.Visibility;
+            int independentLayouts = 0;
+            EventHandler countLayouts = (_, _) => ++independentLayouts;
+            primary.LayoutUpdated += countLayouts;
+            try
+            {
+                independentlyHidden.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Hidden);
+                primary.InvalidateArrange();
+                Layout();
+                var alternatives = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(live.Presenter)
+                    .Count(h => !ReferenceEquals(h, independentlyHidden) && h.IsLoaded && h.IsVisible &&
+                        h.ActualWidth > 0 && h.Column is { Visibility: Visibility.Visible } col && primary.Columns.Contains(col));
+                var cached = Read("_anchorHeader") as System.Windows.Controls.Primitives.DataGridColumnHeader;
+                Console.WriteLine(FormattableString.Invariant(
+                    $"SUMMARY_HEADER_INDEPENDENT_HIDE layouts={independentLayouts} loaded={independentlyHidden.IsLoaded} visible={independentlyHidden.IsVisible} width={independentlyHidden.ActualWidth:F2} column={unchangedColumn.SortMemberPath} column_visibility={unchangedColumn.Visibility} alternatives={alternatives} retained_hidden={ReferenceEquals(cached, independentlyHidden)}"));
+                Require(independentLayouts > 0 && independentlyHidden.IsLoaded && !independentlyHidden.IsVisible &&
+                    independentlyHidden.ActualWidth > 0 && ReferenceEquals(independentlyHidden.Column, unchangedColumn) &&
+                    unchangedColumn.Visibility == Visibility.Visible && primary.Columns.Contains(unchangedColumn) &&
+                    alternatives > 0, "Independent native header hide fixture did not exercise a loaded hidden header with visible column and another valid header.");
+                Require(cached is { IsLoaded: true, IsVisible: true, ActualWidth: > 0 } &&
+                    !ReferenceEquals(cached, independentlyHidden) && cached.Column is { Visibility: Visibility.Visible } replacementColumn &&
+                    primary.Columns.Contains(replacementColumn) &&
+                    Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(live.Presenter).Contains(cached),
+                    "#892 retained an independently hidden native anchor although another valid visible header was available.");
+                _ = Frame(primary, "independently hidden native anchor");
+            }
+            finally
+            {
+                primary.LayoutUpdated -= countLayouts;
+                independentlyHidden.SetCurrentValue(UIElement.VisibilityProperty, priorVisibility);
+                primary.InvalidateArrange();
+                Layout();
+            }
+
+            Console.WriteLine("PASS #892 SUMMARY_HEADER_PRESENTER: actual Summary layout, row/viewport/scroll, SourceGrid switch, native anchor hide/remove/replace, unavailable/replaced presenter and unload/reload (no SQL).");
+        }
+        finally
+        {
+            window.Close();
+            TableColumnMenu.TestProfileDirectory = oldProfile;
+            if (System.IO.Directory.Exists(directory)) System.IO.Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static void RenderingResourceChecks()
     {
         var signed = new Ks2RowVm(new GmcSmeta.Core.Db.SqlServerActs.ActInfo(1, "1", DateTime.Today, null, null, true, 0, 0m));
