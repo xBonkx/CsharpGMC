@@ -899,10 +899,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **№A1238 · №03 · Сохранение родительского количества при повторном импорте · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact receiving parent native qty retained if workbook matches prior marker or SQL still matches marker; both mismatched/duplicate provenance refused. Preview describes retained parent. Independent real qty edit of another row joins same-rank mixed append/non-tail shifts using typed CAS/rank proof, receipt/Undo. Disputed mappings/complex formulas/other commercial discrepancies remain.
 
-<a id="s01-accept-a1239"></a>
-
-- [ ] **№A1239 · №11 · Первый экран подписанной и связанной КС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing actual ActGrid staged OfferActGridAsync/OpeningGridRows viewport+4, rest background. NativeOwner and Details/List contract/act/signed equality; linked read-only first publish after member/group/report-lines/cursor validation. Preserves filter/sort, saved viewport, identities/generation/attachment/cursor, no edit permission or timers. Live Windows speed separately.
-
 <a id="s01-accept-a1240"></a>
 
 - [ ] **№A1240 · №09 · Длинная серия независимых правок КП и Итогов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing shared ExtendMixedHeaders/FitsMixedRootSeries proof extends to max2 independent literal rows + 8 direct ruble fields (sum 10, percent/pos/systems 9). Same visit exact already-painted immutable prefix, next PreviewLine only; distinct native intents, one bounded root read/header mask/receipt own Undo. >2 independent roots, dependent edits, linked/staged/cold still open.
@@ -1267,10 +1263,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1345 · №15 · Полная сверка при несовпадении версии или финансовых правил · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 15.4.5.2: full Estimate carries exact selected tag row/raw JSON, missing/NULL/duplicate distinguish, native VAT/discount. Canonical totals existing SELECT decoded terms callback, exact native header/rule gate for sparse/markup including owner/epoch/receipt/kinds, VAT bit/VatTop/mode/SMR%/fixed/discount/Pnr/transport; shared graph reuse gate remains even after full display fallback. Optional dependency/format/overflow/invalid-data proof refusal falls back to full native financial read, cancellation propagates. No extra SQL on authorized fast path; valid explicitly proved mixed article changes preserved.
 
 Общие проверки A1340–A1345: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 942/954 адресных проверок, 0 skipped; 12 прежних source assertions (8 ранее известны, 4 воспроизведены на базовом source). Первичная ошибка offline synthetic schema fixtures (discount column) и новый stale source assertion исправлены; повторный прогон без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.
-
-<a id="s01-accept-a1350"></a>
-
-- [ ] **№A1350 · №16 · Точечная публикация ввода КП и диагностика задержки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Partial 16.4. Ordinary native KP after worker no longer repeats enumeration of 10–25k mounted canonical/UI rows/positions; reuse current section map/verified native sort-key ordinals, exact old fallback for group/draft/deferred/foreign. Source audit ordinary S-01 direct handlers on each main grid do not await SQL or have 500/650ms timer. Opt-in existing GMC_SMETA_STARTUP_TRACE_DIR records enter/next_input/editor_ready, cell commit and KP preview publish durations; no payload/default log or new event. Windows external timings and other actual bottlenecks remain, trace itself perturbs.
 
 <a id="s01-accept-a1351"></a>
 
