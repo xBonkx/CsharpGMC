@@ -325,6 +325,17 @@ public partial class DirectorView : UserControl
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (!SameBoundProjection())
                 throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+            // WPF can retain CurrentCell across an ItemsSource reset. Keep a
+            // fresh cell chosen by a binding callback, never a retired row.
+            if (OwnedNonce is not null && DirectorGrid.CurrentCell is { IsValid: true } cell &&
+                (cell.Column.Visibility != Visibility.Visible || !DirectorGrid.Columns.Contains(cell.Column) ||
+                 !data.Rows.Any(row => ReferenceEquals(row, cell.Item))))
+            {
+                DirectorGrid.CurrentCell = default;
+                if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+                if (!SameBoundProjection())
+                    throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+            }
             if (IsVisible && data.Cursor?.IsCompletedContinuationOf(cached?.Cursor) == true)
             {
                 var selectedRow = selection.Selected is long selectedId

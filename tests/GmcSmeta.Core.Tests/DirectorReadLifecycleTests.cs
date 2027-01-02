@@ -272,6 +272,14 @@ public sealed class DirectorReadLifecycleTests
         var bound = code[predicate..rebind];
         Assert.Contains("ReferenceEquals(DirectorGrid.ItemsSource, data.Rows)", bound);
         Assert.Contains("OwnsProspectiveProjection(data.Cursor)", bound);
+        var clear = restore.IndexOf("DirectorGrid.CurrentCell = default;", StringComparison.Ordinal);
+        var select = restore.IndexOf("DirectorGrid.SelectedItem = selectedRow;", StringComparison.Ordinal);
+        Assert.True(clear > 0 && select > clear);
+        Assert.Contains("cell.Column.Visibility != Visibility.Visible", restore[..clear]);
+        Assert.Contains("!DirectorGrid.Columns.Contains(cell.Column)", restore[..clear]);
+        Assert.Contains("ReferenceEquals(row, cell.Item)", restore[..clear]);
+        Assert.Contains("generation != _loadGeneration", restore[clear..select]);
+        Assert.Contains("if (!SameBoundProjection())", restore[clear..select]);
         Assert.Contains("row.ObjectId == currentId", restore);
         Assert.Contains("DirectorGrid.Columns.Contains(column)", restore);
         Assert.Contains("DirectorGrid.CurrentCell = new DataGridCellInfo", restore);
