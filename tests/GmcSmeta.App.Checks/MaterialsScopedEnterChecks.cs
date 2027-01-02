@@ -379,9 +379,11 @@ internal static class MaterialsScopedEnterChecks
     // #809: one actual direct child editor and the same complete native family
     // retained in both read checkpoints. The real FIFO is held at its transport;
     // a forecast is never a successful SQL receipt, readback or Undo.
-    private static void RunComponentContractPreview(bool unknown)
+    private static void RunComponentContractPreview(bool unknown,bool siblings=false,bool secondSibling=false)
     {
-        const int contract=41,obj=14,system=7,parentId=1,childId=2;
+        const int contract=41,obj=14,system=7,parentId=1;
+        int childId=secondSibling?3:2,otherSibling=secondSibling?2:3;
+        string scenario=siblings?"#815":"#809";
         const decimal oldQty=2m,newQty=5.555m,childPlan=2.755m;
         bool vatTop=!unknown,roundRows=!unknown;
         string mode=unknown?"pos":"percent";
@@ -397,8 +399,11 @@ internal static class MaterialsScopedEnterChecks
                 Money.Round2(qty*price),plan,false,"") {SystemId=system,ParentPositionId=parent,WorkPrice=work}
             .CaptureNativeSaleInputs(Totals.NativeClientValues.Read((double)qty,(double)price,(double)work));
         EstimateRow[] rows=[Row(parentId,"Parent family",null,3m,27.015m,7.125m,1.375m),
-            Row(childId,"Component alpha",parentId,oldQty,77m,childPlan,40m),
+            Row(childId,secondSibling?"Component beta":"Component alpha",parentId,oldQty,77m,childPlan,40m),
             Row(3,"Other root",null,4m,11.015m,3.5m,.375m)];
+        if(siblings)rows=[rows[0],rows[1],Row(otherSibling,secondSibling?"Component alpha":"Component beta",parentId,4m,80.015m,9.5m,51m),
+            Row(4,"Hidden sibling",parentId,6m,70.015m,1.255m,50m),
+            Row(5,"Other root",null,4m,11.015m,3.5m,.375m)];
         ContractTotals Canonical(IEnumerable<EstimateRow> r)=>Totals.CalculateOne(rules,terms,systems,
             r.Select(p=>new TotalsPosition(p.SystemId,p.Qty,p.Price,p.WorkPrice!.Value,p.OutOfKp,p.IsSub)).ToArray(),rows.Length);
         var before=Canonical(rows);
@@ -411,7 +416,7 @@ internal static class MaterialsScopedEnterChecks
             Statistics=new(before.Materials,before.Smr,0m),
             NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
             NativeSectionSources=new Dictionary<int,long?>{[system]=null},
-            NativePositionOrders=rows.ToDictionary(r=>r.Id,r=>(system,r.ParentPositionId,(int?)(r.Id-1),(long?)null,(bool?)false))
+            NativePositionOrders=rows.Select((r,index)=>(r,index)).ToDictionary(x=>x.r.Id,x=>(system,x.r.ParentPositionId,(int?)x.index,(long?)null,(bool?)false))
         };
         // Decode exact FLOAT/NULL operands, including the child's real parent,
         // with the same mapper used by the native Materials reader.
@@ -438,7 +443,7 @@ internal static class MaterialsScopedEnterChecks
         string Margin((decimal Rev,decimal Cost,decimal Cov) t)=>
             $"{Money.Format(t.Cov-t.Cost)}  ·  {((t.Cov-t.Cost)/t.Cov*100m).ToString("0.0",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))}%";
         void Need(bool b,string why)
-        {if(!b)throw new InvalidOperationException("#809 "+mode+"/"+(unknown?"unknown":"reject")+": "+why);}
+        {if(!b)throw new InvalidOperationException(scenario+" "+mode+"/"+(unknown?"unknown":"reject")+": "+why);}
         Need(before==after&&afterTiles.Rev==beforeTiles.Rev&&afterTiles.Cov==beforeTiles.Cov&&
             afterTiles.Cost-beforeTiles.Cost==(newQty-oldQty)*childPlan&&afterTiles.Cost!=beforeTiles.Cost&&
             Margin(beforeTiles)!=Margin(afterTiles)&&after.Smr>0&&after.Vat>0&&after.DiscountAmount>0&&
@@ -447,7 +452,8 @@ internal static class MaterialsScopedEnterChecks
             totals.Lines.Single(l=>l.Key=="mat").Sell==before.Materials&&totals.Lines.Single(l=>l.Key=="trans").Sell==before.Transport,
             "nontrivial complete canonical contract/cost/margin fixture was not exact");
         var family=SqlServerCostSummary.ReadOrdinaryMaterialFamilies(doc,data,new HashSet<long>{parentId},default);
-        Need(family is {Count:2}&&family.Keys.Order().SequenceEqual([1L,2L])&&
+        Need(family is not null&&family.Keys.Order().SequenceEqual(siblings?[1L,2L,3L,4L]:[1L,2L])&&
+            (!siblings || ReferenceEquals(family[otherSibling],original[2])&&ReferenceEquals(family[4],original[3]))&&
             ReferenceEquals(family[parentId],original[0])&&ReferenceEquals(family[childId],original[1])&&data.MatchesRowRounding(doc),
             "complete ordinary singleton family/checkpoint does not match");
         using var h=new ScopedEnterHarness(doc);
@@ -504,6 +510,14 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_materialsMode","kp");h.Set("_materialsData",data);
         Call("MaterialsPrepareCache");Call("MaterialsRebuild",false,false);
         h.Window.Activate();h.Window.UpdateLayout();
+        if(siblings)
+        {
+            panel.MaterialsSearch.Text="Component";
+            ScopedEnterHarness.Wait(()=>!grid.Items.OfType<EstimateView.MaterialsRow>().Any(r=>r.PositionId==4)&&
+                grid.Items.OfType<EstimateView.MaterialsRow>().Any(r=>r.PositionId==2)&&
+                grid.Items.OfType<EstimateView.MaterialsRow>().Any(r=>r.PositionId==3)&&
+                h.Get("_materialsSearchDirty") is false,"#815 real search hid sibling #4 while keeping two editors");
+        }
         var parent=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==parentId&&!r.IsSystemHeader);
         var childRow=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==childId&&!r.IsSystemHeader);
         var header=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.IsSystemHeader&&r.SystemId==system);
@@ -559,6 +573,30 @@ internal static class MaterialsScopedEnterChecks
             parent.PendingMarginText==ownParentMargin&&Header(afterSystem)&&panel.MatTileRevValue.Text==Money.Format(afterTiles.Rev)&&
             panel.MatTileCostValue.Text==Money.Format(afterTiles.Cost)&&panel.MatTileMarginValue.Text==Margin(afterTiles);
         ScopedEnterHarness.Wait(Pending,"#809 actual worker child qty, purchase, margin and unchanged contractual payable");
+        if(siblings)
+        {
+            var sibling=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==otherSibling);
+            var priorSiblingCost=sibling.PendingPurchaseAmount;
+            Need(Call("MaterialsComponentBurstReady",sibling) is false&&
+                ScopedEnterHarness.Begin(grid,sibling,column) is null&&h.Submitted.Length==1,
+                "#815 existing guard must refuse another child of the same parent while its sibling is held");
+            Need(sibling.PreviewQtyText==NumberText.QtyText(4m)&&
+                !grid.Items.OfType<EstimateView.MaterialsRow>().Any(r=>r.PositionId==4)&&
+                ReferenceEquals(data.Positions,original)&&original[2].Qty==4m&&original[3].Qty==6m&&
+                original[3].Plan==1.255m&&Original()&&Pending(),
+                "#815 visible sibling refusal/hidden family or exact pending money changed");
+            Console.WriteLine($"PASS #815 SIBLINGS_PRE_ACK edited={childId} family=4 visible_children=2 hidden_id=4 held_other_guard=true payable={totals.Total:F2} cost={beforeTiles.Cost:F2}->{afterTiles.Cost:F2} hidden_plan=1.255 subtotal_exact=true raw_owner=true no_receipt=true");
+            h.RejectNext(false);
+            ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false&&Baseline()&&
+                sibling.PreviewQtyText==NumberText.QtyText(4m)&&sibling.PendingPurchaseAmount==priorSiblingCost,
+                "#815 refusal withdraws forecast and restores the complete family");
+            Need(Original()&&h.Submitted.Length==1&&h.Get("_serverConflict") is true&&
+                ((System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!).Count==0,
+                "#815 refusal invented or replayed a receipt");
+            Console.WriteLine($"PASS #815 SIBLINGS_TERMINAL edited={childId} restored=true hidden_retained=true no_receipt=true no_undo=true no_replay=true sql=NONE");
+            h.FinishLinkedQuantityFixture();
+            return;
+        }
         Need(Original()&&ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(h.Get("_scopedCursor"),h.Cursor)&&
             ReferenceEquals(h.Get("_scopedMaterialsCursor"),matCursor)&&ReferenceEquals(h.Get("_materialsFeedBasis"),matCursor)&&
             ReferenceEquals(h.Get("_materialsFeedObserved"),observed)&&h.Submitted.Length==1&&h.Get("_scopedWritePending") is true,
@@ -596,6 +634,12 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_MATERIALS_COMPONENT_CONTRACT") == "siblings")
+        {
+            RunComponentContractPreview(false,siblings:true);
+            RunComponentContractPreview(false,siblings:true,secondSibling:true);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_MATERIALS_COMPONENT_CONTRACT") == "single")
         {
             RunComponentContractPreview(false);
@@ -627,6 +671,12 @@ internal static class MaterialsScopedEnterChecks
             ("1" or "pair" or "reject-b" or "unknown-b" or "reject-c" or "series" or "series-reject-b" or "series-unknown-b" or "series-reject-d"))
         {
             Scenario(false,count:joinedNotes.StartsWith("series",StringComparison.Ordinal)?10:2,materialNoteKpSale:true,joinedReverseNotes:true);
+            return;
+        }
+        if(Environment.GetEnvironmentVariable("GMC_MATERIALS_GROUP_CONTRACT") is {} contractCase &&
+           contractCase is ("reject" or "unknown" or "leave"))
+        {
+            Scenario(null,sameGroupRead:true,planWork:true,groupContractCase:contractCase);
             return;
         }
         if(Environment.GetEnvironmentVariable("GMC_MATERIALS_SAME_GROUP_OWN_READ") is "1" or "company-suppliers")
@@ -970,7 +1020,14 @@ internal static class MaterialsScopedEnterChecks
         return SqlServerCostSummary.ReadMaterialsPosition(reader,ordinals,captureProcurementIdentity:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false,string? returnedScalar=null,bool sameGroupRead=false,bool sameGroupCompany=false,bool joinedReverseNotes=false)
+    private static void CheckGroupMoney(ContractTotals after,ContractTotals before)
+    {
+        if(after.Materials!=84m||before.Materials!=80m||after.Total==before.Total||after.Smr<=0||
+            after.Vat<=0||after.DiscountAmount<=0||after.Total==after.Materials)
+            throw new InvalidOperationException("#803 canonical fixture must exercise separate nonzero payable, VAT, discount and SMR");
+    }
+
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false,bool distinctQuantitySale=false,bool distinctSaleQuantity=false,bool materialNoteKpSale=false,bool waitingText=false,string? returnedScalar=null,bool sameGroupRead=false,bool sameGroupCompany=false,bool joinedReverseNotes=false,string? groupContractCase=null)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -983,6 +1040,21 @@ internal static class MaterialsScopedEnterChecks
         if(planWork)roots=roots.Select(r=>r with {WorkPrice=2m}).ToArray();
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
             new(contract,"kp","",0,start,smrStart,start+smrStart,start+smrStart,0,n)){RoundRows=!sameGroupCompany,RowRounding=sameGroupCompany?TagRules.ParseRoundRows(null):null,SmrMode=planWork?"pos":"sum",Statistics=new(start,smrStart,0)};
+        ContractTotals? groupAfter=null;
+        if(groupContractCase is not null)
+        {
+            using var setting=new DataTable();setting.Columns.Add("key");setting.Columns.Add("rules");
+            setting.Rows.Add("","""{"round_rows":true}""");
+            using var reader=setting.CreateDataReader();var groupRules=TagRules.Read(reader);
+            var terms=new TotalsContract(contract,"kp","",22m,"pos",0m,0m,0m,0m,5m);
+            ContractTotals Canonical(IEnumerable<EstimateRow> r)=>Totals.CalculateOne(groupRules,terms,[new(system,0m)],
+                r.Select(p=>new TotalsPosition(p.SystemId,p.Qty,p.Price,p.WorkPrice!.Value,p.OutOfKp,p.IsSub)).ToArray(),n);
+            var basis=Canonical(roots);
+            groupAfter=Canonical(roots.Select(r=>r.Id<=2?r with {Price=11}:r));
+            doc=doc with { VatRate=22m,VatTop=false,RoundRows=groupRules.RowRounding("").Effective,RowRounding=groupRules.RowRounding(""),
+                Totals=basis,Statistics=new(basis.Materials,basis.Smr,0m) };
+            CheckGroupMoney(groupAfter,basis);
+        }
         if(siblingUnknown.HasValue || returnedScalar is not null || sameGroupRead)
         {
             var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,start,null,false,""){SystemId=system};
@@ -1016,6 +1088,7 @@ internal static class MaterialsScopedEnterChecks
         if(sameGroupCompany)positions=roots.Select(r=>CompanySamePosition(r,Procurement(r.Id),Supplier(r.Id))).ToArray();
         var data=new CostMaterialsData([(system,"Раздел",false,null)],positions,0,null,false);
         if(sameGroupCompany)data=data with {NativeRowRounding=CostMaterialsData.MaterialRowRounding.Read("",null,null)};
+        if(groupAfter is not null)data=data with {NativeRowRounding=new("",doc.RowRounding!.Value)};
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
         var notes=new Dictionary<(long,string),SqlNoteWriteBaseline>();
         var kpNotes=new Dictionary<long,SqlNoteWriteBaseline>();
@@ -1139,7 +1212,7 @@ internal static class MaterialsScopedEnterChecks
             bool GroupAmount(EstimateView.MaterialsRow row,decimal expected)=>row.PendingAmountText==Money.Format(expected);
             bool GroupFrame(decimal first,decimal second)=>GroupAmount(groupA,first)&&GroupAmount(groupB,second)&&
                 panel.MatTileRevValue.Text==Money.Format(first+second)&&panel.MatContractPreview.Visibility==Visibility.Visible&&
-                panel.MatContractPreview.Text.Contains(Money.Format(first+second))&&SupplierFrame(second==40m?1:2);
+                panel.MatContractPreview.Text.Contains(Money.Format(groupAfter?.Total??(first+second)))&&SupplierFrame(second==40m?1:2);
             h.Window.Activate();
             Check(GroupAmount(groupA,40)&&GroupAmount(groupB,40)&&panel.MatTileRevValue.Text==Money.Format(80),"Materials Same: exact mounted two-group baseline absent");
             if(sameGroupCompany)
@@ -1152,6 +1225,47 @@ internal static class MaterialsScopedEnterChecks
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Materials Same A actual native group dispatched");
             ExactCommand(h.Submitted[0],[1L,2L],11d);
             ScopedEnterHarness.Wait(()=>GroupFrame(44,40),"Materials Same A canonical groups/tile/contract before ACK");
+            if(groupAfter is {} expected)
+            {
+                var preview=panel.MatContractPreview;
+                var projected=SqlServerCostTotals.ProjectTotals(new(0,0,0,0,0,0,expected.Materials,expected.Smr),
+                    expected,0,false,false,false,0,expected.Pnr,0,expected.Transport,0,0,0);
+                Check(projected.Total==expected.Total&&projected.Vat==SqlServerCostTotals.DisplayVat(expected,false)&&
+                      projected.DiscountPercent==expected.DiscountPercent&&
+                      projected.Lines.Single(l=>l.Key=="smr").Sell==expected.Smr&&
+                      projected.Lines.Single(l=>l.Key=="mat").Sell==expected.Materials&&
+                      preview.Visibility==Visibility.Visible&&preview.Text.Contains(Money.Format(projected.Total))&&
+                      preview.ToolTip is string tip&&tip.Contains(Money.Format(expected.Smr))&&
+                      tip.Contains(Money.Format(expected.Vat))&&tip.Contains(Money.Format(expected.DiscountAmount))&&
+                      panel.MatTileRevValue.Text==Money.Format(expected.Materials)&&
+                      panel.MatTileRevValue.Text!=Money.Format(expected.Total)&&
+                      ReferenceEquals(h.Get("_materialsData"),data)&&ReferenceEquals(h.Get("_estimate"),doc)&&
+                      doc.Totals!=expected&&h.Submitted.Length==1,
+                    "#803 full group canonical payable/SMR/VAT/discount vs actual Materials tile/tooltip");
+                Console.WriteLine($"PASS #803 GROUP_PRE_ACK members=2 payable={projected.Total:F2} materials={expected.Materials:F2} smr={expected.Smr:F2} vat={expected.Vat:F2} discount={expected.DiscountAmount:F2} canonical_matches=true raw_owner=true no_receipt=true");
+                if(groupContractCase=="leave")
+                {
+                    ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                    h.Window.UpdateLayout();
+                    ScopedEnterHarness.Wait(()=>h.Get("_visibleEstimateMode") is "estimate"&&!grid.IsVisible,
+                        "#803 actual tab switched with first group held");
+                    Check(!preview.IsVisible&&h.Submitted.Length==1,
+                        "#803 no stale forecast visible after tab switch");
+                }
+                h.RejectNext(groupContractCase=="unknown");
+                ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false&&preview.Visibility==Visibility.Collapsed&&
+                    string.IsNullOrEmpty(preview.Text)&&preview.ToolTip is null,"#803 forecast removed by terminal callback");
+                Check(h.Submitted.Length==1&&h.Get("_serverConflict") is true&&
+                      ((List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!).Count==0&&
+                      ((System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!).Count==0&&
+                      ReferenceEquals(h.Get("_estimate"),doc)&&doc.Totals!=expected,
+                    "#803 terminal created invented acceptance/readback/Undo");
+                if(groupContractCase!="leave")Check(GroupAmount(groupA,40)&&GroupAmount(groupB,40)&&
+                    panel.MatTileRevValue.Text==Money.Format(80),"#803 rejected money restored");
+                Console.WriteLine($"PASS #803 GROUP_TERMINAL case={groupContractCase} removed=true no_receipt=true no_undo=true no_replay=true sql=NONE");
+                h.FinishLinkedQuantityFixture();
+                return;
+            }
             h.AckNext();var groupRead=h.HoldConfirmedReadback();
             var groupReceipts=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
             var groupKey=groupReceipts.Keys.Cast<object>().Single();var groupReceipt=groupReceipts[groupKey];
