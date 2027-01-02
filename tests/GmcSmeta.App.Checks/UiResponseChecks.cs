@@ -12,6 +12,13 @@ internal static class UiResponseChecks
 {
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_A1343_EDITOR_FENCES") is { } editorFences)
+        {
+            if (editorFences != "1")
+                throw new InvalidOperationException("A1343 requires its exact private editor-fence selector.");
+            A1343EditorFenceChecks.Run();
+            return;
+        }
         SummaryFirstSupplierPreviewChecks.Run();
         SummaryTypedSupplierPreviewChecks.Run();
         SummarySelectedFirstSupplierChecks.Run();
