@@ -44,6 +44,7 @@ internal static class RuntimeCostOpeningReadOnlyChecks
 
     internal static void RecordControlledOwner(ControlledOwnerEvidence evidence)
     {
+        CheckNativeOwnerTerminalClassifier(); // Pure classifier values, never a native witness.
         Console.WriteLine("MATERIALS_CONTROLLED_OWNER_WITNESS " +
             System.Text.Json.JsonSerializer.Serialize(evidence));
         Need(evidence.Witnessed, "controlled WPF owner witness incomplete: " + evidence.Scenario);
@@ -109,6 +110,7 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         private bool missed,invalid,turnSeen,disposed;
         private bool firstFocusInGrid;
         private readonly bool managed;
+        private readonly Action? firstFrameObserved,beforeDispatch;
         private bool earlyEditFence,postEditOpen;
         private DataGridCellInfo gestureCell;
         internal CostMaterialsData? NativeAtFirstFrame { get; private set; }
@@ -117,9 +119,11 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         internal int VisibleAtFirstFrame=>firstVisible;
         internal int MountedAtFirstFrame=>firstMounted;
         internal object? FirstSource=>source;
-        internal MaterialsCascadeWitness(EstimateView page,Func<DataGrid?> findGrid,Func<bool> pending,bool managed=false)
+        internal MaterialsCascadeWitness(EstimateView page,Func<DataGrid?> findGrid,Func<bool> pending,bool managed=false,
+            Action? firstFrameObserved=null,Action? beforeDispatch=null)
         {
             this.page=page;this.findGrid=findGrid;this.pending=pending;this.managed=managed;
+            this.firstFrameObserved=firstFrameObserved;this.beforeDispatch=beforeDispatch;
             page.LayoutUpdated+=Discover;
             page.Dispatcher.Hooks.OperationStarted+=OperationStarted;
             CompositionTarget.Rendering+=Rendered;
@@ -127,7 +131,11 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         }
         private void OperationStarted(object? sender,DispatcherHookEventArgs args)
         {
-            if(page.Dispatcher.CheckAccess()){turn++;turnSeen=true;if(managed)Discover(null,EventArgs.Empty);}
+            if(page.Dispatcher.CheckAccess())
+            {
+                turn++;turnSeen=true;if(managed)Discover(null,EventArgs.Empty);
+                beforeDispatch?.Invoke();
+            }
         }
         private void Discover(object? sender,EventArgs args)
         {
@@ -178,6 +186,7 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             firstFocusInGrid=grid.IsKeyboardFocusWithin;firstFocus=Keyboard.FocusedElement;
             firstOffsets=GridViewportOffsets.Capture(grid);
             if(managed)page.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(ExerciseEarlyEditorFence));
+            firstFrameObserved?.Invoke();
         }
         private void ExerciseEarlyEditorFence()
         {
@@ -274,6 +283,359 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             if(notifications is not null)notifications.CollectionChanged-=CollectionChanged;
         }
     }
+    // Real WPF/native observation only. The classification is a diagnostic
+    // of the exact observed visit, not an acceptance result or an SQL receipt.
+    // Unknown/missing observations are never equivalent to false-success.
+    internal sealed record NativeOwnerTerminalEvidence(
+        string TaskId,string Trigger,int FirstRows,int SignalRows,int TerminalRows,int AddsAfterSignal,int OtherChangesAfterSignal,
+        bool OwnerCurrentAtFrame,bool OwnerCurrentAtSignal,bool OwnerCurrentAtTerminal,
+        bool SourceOwnedAtSignal,bool VisitOwnedAtSignal,bool GridVisibleAtSignal,bool PrefixRefsRetained,
+        bool ProjectionPendingAtSignal,bool TokenLiveAtSignal,bool TokenCanceledAtTerminal,
+        int FirstVersion,int VersionAtSignal,int TerminalVersion,int FirstVisit,int SignalVisit,int TerminalVisit,
+        int LoanVersion,int LoanVisit,bool ActualNavigation,
+        bool SourceDetached,bool VisitRetired,bool OldPrewarmRetired,bool OldDataNeverObservedPublished,
+        bool CleanAtSignal,bool CleanAtTerminal,bool EditorAbsentAtSignal,bool EditorAbsentAtTerminal,
+        bool UndoUnchanged,bool ExactNativeLoan,bool NativeLoanOwnedAtSignal,string NativeAtFrame,string NativeAtSignal,string NativeTerminal,
+        string NativeResultIdentity,string? NativeFaultType,bool ReplacementCurrent,bool SameLoadVersion,bool TimedOut)
+    {
+        public string Classification=>ClassifyNativeOwnerTerminal(this);
+    }
+
+    private static string ClassifyNativeOwnerTerminal(NativeOwnerTerminalEvidence e)
+    {
+        if(e.Trigger=="none")return "NOT_EXERCISED";
+        if(e.TimedOut||e.FirstRows<=0||e.SignalRows<e.FirstRows||e.TerminalRows!=e.SignalRows||
+            (e.AddsAfterSignal!=0||e.OtherChangesAfterSignal!=0)||!e.OwnerCurrentAtFrame||!e.OwnerCurrentAtSignal||!e.OwnerCurrentAtTerminal||
+            !e.SourceOwnedAtSignal||!e.VisitOwnedAtSignal||!e.GridVisibleAtSignal||!e.PrefixRefsRetained||
+            !e.ProjectionPendingAtSignal||!e.TokenLiveAtSignal||e.FirstVersion<0||e.VersionAtSignal!=e.FirstVersion||
+            e.TerminalVersion<0||e.FirstVisit<0||e.SignalVisit!=e.FirstVisit||e.TerminalVisit<0||
+            !e.SourceDetached||!e.VisitRetired||!e.OldPrewarmRetired||!e.OldDataNeverObservedPublished||
+            !e.CleanAtSignal||!e.CleanAtTerminal||!e.EditorAbsentAtSignal||!e.EditorAbsentAtTerminal||!e.UndoUnchanged)
+            return "UNPROVEN";
+        bool exactPending=e.ExactNativeLoan&&e.NativeLoanOwnedAtSignal&&e.NativeAtFrame=="PENDING"&&
+            e.LoanVersion==e.FirstVersion&&e.LoanVisit>=0&&
+            EstimateView.MaterialsLoadVisitMatches(e.LoanVisit,e.FirstVisit,true,true)&&
+            EstimateView.MaterialsLoadVisitMatches(e.LoanVisit,e.SignalVisit,true,true);
+        if(e.Trigger=="actual-navigation")
+        {
+            if(!e.ActualNavigation||!e.TokenCanceledAtTerminal||e.TerminalVersion==e.VersionAtSignal||
+                e.TerminalVisit==e.SignalVisit)
+                return "UNPROVEN";
+            if(exactPending&&e.NativeAtSignal=="PENDING")
+            {
+                if(e.NativeTerminal=="CANCELED")return "NATIVE_READ_CANCELED";
+                if(e.NativeTerminal=="FAULTED"&&!string.IsNullOrEmpty(e.NativeFaultType))return "RETIRED_NATIVE_FAULT";
+                if(e.NativeTerminal=="COMPLETED"&&e.NativeResultIdentity.StartsWith("COMPLETE_",StringComparison.Ordinal))
+                    return "RETIRED_NATIVE_COMPLETION";
+            }
+            // The common projection's cancellation is a different witness
+            // from completion/failure of a native task that was not observed.
+            return "PROJECTION_CANCELED";
+        }
+        if(!exactPending||e.ActualNavigation||!e.TokenCanceledAtTerminal)return "UNPROVEN";
+        if(e.Trigger=="native-task-fault"&&e.NativeAtSignal=="FAULTED"&&e.NativeTerminal=="FAULTED"&&
+            !string.IsNullOrEmpty(e.NativeFaultType))return "NATIVE_FAULT_CLEANUP";
+        if(e.Trigger=="native-task-cancel"&&e.NativeAtSignal=="CANCELED"&&e.NativeTerminal=="CANCELED")
+            return "NATIVE_CANCEL_CLEANUP";
+        if(e.Trigger=="native-task-replacement"&&e.NativeAtSignal=="COMPLETED"&&e.NativeTerminal=="COMPLETED"&&
+            e.NativeResultIdentity=="COMPLETE_DIFFERENT_DATA"&&e.ReplacementCurrent&&e.SameLoadVersion&&
+            e.TerminalVersion==e.FirstVersion&&e.TerminalVisit==e.FirstVisit)
+            return "NATIVE_REPLACEMENT_CLEANUP";
+        return "UNPROVEN";
+    }
+
+    private static bool terminalClassifierChecked;
+    private static void CheckNativeOwnerTerminalClassifier()
+    {
+        if(terminalClassifierChecked)return;
+        // Pure value fixtures for the classifier only. No Task, SQL, WPF owner,
+        // native signal or acceptance evidence is manufactured by these rows.
+        var e=new NativeOwnerTerminalEvidence("974","actual-navigation",20,23,23,0,0,
+            true,true,true,true,true,true,true,true,true,true,4,4,5,7,7,8,-1,-1,true,
+            true,true,true,true,true,true,true,true,true,false,false,"UNAVAILABLE","UNAVAILABLE","UNAVAILABLE",
+            "UNAVAILABLE",null,false,false,false);
+        void Is(NativeOwnerTerminalEvidence v,string expected)=>Need(v.Classification==expected,
+            "native terminal classifier self-check: "+expected);
+        Is(e,"PROJECTION_CANCELED");
+        Is(e with{Trigger="none"},"NOT_EXERCISED");
+        Is(e with{SignalRows=0},"UNPROVEN");
+        Is(e with{OwnerCurrentAtSignal=false},"UNPROVEN");
+        Is(e with{OwnerCurrentAtTerminal=false},"UNPROVEN");
+        Is(e with{AddsAfterSignal=1},"UNPROVEN");
+        Is(e with{OtherChangesAfterSignal=1},"UNPROVEN");
+        Is(e with{PrefixRefsRetained=false},"UNPROVEN");
+        Is(e with{TokenCanceledAtTerminal=false},"UNPROVEN");
+        Is(e with{ActualNavigation=false},"UNPROVEN");
+        Is(e with{TerminalVersion=4},"UNPROVEN");
+        Is(e with{TerminalVersion=-1},"UNPROVEN");
+        Is(e with{VersionAtSignal=3},"UNPROVEN");
+        Is(e with{SignalVisit=6},"UNPROVEN");
+        Is(e with{TerminalVisit=7},"UNPROVEN");
+        Is(e with{EditorAbsentAtSignal=false},"UNPROVEN");
+        Is(e with{UndoUnchanged=false},"UNPROVEN");
+        Is(e with{OldDataNeverObservedPublished=false},"UNPROVEN");
+        Is(e with{SourceDetached=false},"UNPROVEN");
+        Is(e with{OldPrewarmRetired=false},"UNPROVEN");
+        Is(e with{TimedOut=true},"UNPROVEN");
+        var loan=e with{ExactNativeLoan=true,NativeLoanOwnedAtSignal=true,LoanVersion=4,LoanVisit=6,
+            NativeAtFrame="PENDING",NativeAtSignal="PENDING"};
+        Is(loan with{NativeTerminal="CANCELED"},"NATIVE_READ_CANCELED");
+        Is(loan with{NativeTerminal="COMPLETED",NativeResultIdentity="COMPLETE_SAME_DATA"},"RETIRED_NATIVE_COMPLETION");
+        Is(loan with{NativeTerminal="FAULTED",NativeFaultType="ObservedException"},"RETIRED_NATIVE_FAULT");
+        Is(loan with{NativeTerminal="FAULTED"},"PROJECTION_CANCELED");
+        var fault=loan with{TaskId="980",Trigger="native-task-fault",ActualNavigation=false,
+            NativeAtSignal="FAULTED",NativeTerminal="FAULTED",NativeFaultType="ObservedException"};
+        Is(fault,"NATIVE_FAULT_CLEANUP");
+        Is(fault with{ExactNativeLoan=false},"UNPROVEN");
+        Is(fault with{NativeLoanOwnedAtSignal=false},"UNPROVEN");
+        Is(fault with{LoanVersion=3},"UNPROVEN");
+        Is(fault with{LoanVisit=5},"UNPROVEN");
+        Is(fault with{TokenCanceledAtTerminal=false},"UNPROVEN");
+        Is(fault with{NativeAtFrame="COMPLETED"},"UNPROVEN");
+        Is(fault with{NativeFaultType=null},"UNPROVEN");
+        Is(fault with{Trigger="native-task-cancel",NativeAtSignal="CANCELED",NativeTerminal="CANCELED",
+            NativeFaultType=null},"NATIVE_CANCEL_CLEANUP");
+        var replace=fault with{Trigger="native-task-replacement",NativeAtSignal="COMPLETED",
+            NativeTerminal="COMPLETED",NativeFaultType=null,NativeResultIdentity="COMPLETE_DIFFERENT_DATA",
+            ReplacementCurrent=true,SameLoadVersion=true,TerminalVersion=4,TerminalVisit=7};
+        Is(replace,"NATIVE_REPLACEMENT_CLEANUP");
+        Is(replace with{NativeResultIdentity="COMPLETE_SAME_DATA"},"UNPROVEN");
+        Is(replace with{SameLoadVersion=false},"UNPROVEN");
+        Is(replace with{ReplacementCurrent=false},"UNPROVEN");
+        Is(replace with{TerminalVersion=5},"UNPROVEN");
+        Is(replace with{TerminalVisit=8},"UNPROVEN");
+        terminalClassifierChecked=true;
+        Console.WriteLine("MATERIALS_NATIVE_OWNER_CLASSIFIER_SELFTEST cases=40 pure_values=true no_sql=true no_native_claim=true");
+    }
+
+    // The prewarm loan belongs to its original exact load generation and
+    // either its hidden visit or the one legitimate visible adoption.
+    private static bool ExactPrewarmVisit(EstimateView page,object? packet,Task? task)
+    {
+        bool visible=Member(page,"_visibleEstimateMode") is "materials"&&
+            page.FindName("MaterialsPanel") is Border panel&&panel.IsVisible;
+        return packet is not null&&task is not null&&ReferenceEquals(Member(page,"_materialsAcceptedPrewarm"),packet)&&
+            ReferenceEquals(Member(packet,"Read"),task)&&Member(packet,"Version") is int version&&
+            Member(page,"_materialsLoadVersion") is int liveVersion&&version==liveVersion&&
+            Member(packet,"Visit") is int visit&&Member(page,"_materialsFeedVisit") is int liveVisit&&
+            Member(page,"_materialsLoadingAsPrewarm") is true&&
+            EstimateView.MaterialsLoadVisitMatches(visit,liveVisit,true,visible);
+    }
+
+    // One observer of an actual rendered checked Materials prefix. It follows
+    // the original source even after navigation/cleanup. It never replaces a
+    // collection, writes a private field, completes a Task or cancels a token.
+    private sealed class NativeMaterialsOwnerWitness : IDisposable
+    {
+        private readonly string taskId;
+        private readonly EstimateView page;
+        private readonly DataGrid grid;
+        private readonly System.Collections.IList source;
+        private readonly INotifyCollectionChanged notifications;
+        private readonly Func<bool> current;
+        private readonly Func<string,object?> state;
+        private readonly object? visit,loanPacket;
+        private readonly CostMaterialsData? firstData;
+        private readonly SqlWriteFeedCursor? parentCursor;
+        private readonly CancellationToken? token;
+        private readonly Task? loan;
+        private readonly bool exactLoan,ownerAtFrame;
+        private readonly object[] firstRefs;
+        private readonly object? undo,redo;
+        private readonly int undoCount,redoCount;
+        private readonly string nativeAtFrame;
+        private readonly int firstVersion,firstVisit,loanVersion,loanVisit;
+        private readonly Guid firstSession;
+        private readonly string? firstNonce;
+        private string trigger="none",nativeAtSignal="UNAVAILABLE";
+        private object[] signalRefs=[];
+        private int signalVersion=-1,signalVisit=-1,addsAfterSignal,otherChangesAfterSignal;
+        private bool sourceOwned,visitOwned,visible,pending,tokenLive,ownerAtSignal,cleanAtSignal,editorAbsent;
+        private bool actualNavigation,oldDataPublished,disposed,nativeLoanOwnedAtSignal;
+        internal bool Signaled=>trigger!="none";
+        internal bool SignalEligible=>ownerAtFrame&&firstRefs.Length>0&&firstVersion>=0&&ownerAtSignal&&sourceOwned&&visitOwned&&visible&&pending&&tokenLive&&
+            cleanAtSignal&&editorAbsent&&signalRefs.Length>=firstRefs.Length&&PrefixIsSame(firstRefs,signalRefs);
+
+        internal NativeMaterialsOwnerWitness(string taskId,EstimateView page,DataGrid grid,System.Collections.IList source,
+            Func<bool> current,Func<string,object?> state,CostMaterialsData? firstData,SqlWriteFeedCursor? parentCursor,
+            object? loanPacket,Task? loan,bool exactLoan)
+        {
+            this.taskId=taskId;this.page=page;this.grid=grid;this.source=source;this.current=current;
+            this.state=state;this.firstData=firstData;this.parentCursor=parentCursor;this.loanPacket=loanPacket;this.loan=loan;
+            this.exactLoan=exactLoan&&ExactPrewarmVisit(page,loanPacket,loan);
+            visit=state("_checkedMaterialsOpening");
+            token=Member(visit,"Token") is CancellationToken ct?ct:null;
+            firstVersion=Version();firstVisit=Visit();
+            loanVersion=Member(loanPacket,"Version") is int lv?lv:-1;
+            loanVisit=Member(loanPacket,"Visit") is int lvisit?lvisit:-1;
+            firstSession=state("_scopedSession") is Guid session?session:Guid.Empty;
+            firstNonce=state("_scopedReadNonce") as string;
+            ownerAtFrame=OwnerContinuous()&&firstVisit>=0&&visit is not null&&firstData is not null&&
+                ReferenceEquals(Member(visit,"Data"),firstData)&&ReferenceEquals(Member(visit,"Source"),source)&&
+                Member(visit,"Version") is int v&&v==firstVersion&&
+                ReferenceEquals(grid.ItemsSource,source)&&grid.IsLoaded&&grid.IsVisible&&state("_materialsData") is null;
+            firstRefs=source.Cast<object>().ToArray();
+            undo=state("_scopedUndo");redo=state("_scopedRedo");undoCount=StackCount(undo);redoCount=StackCount(redo);
+            nativeAtFrame=NativeStatus();
+            notifications=source as INotifyCollectionChanged??throw new InvalidOperationException("Native Materials source lacks collection notifications.");
+            notifications.CollectionChanged+=RowsChanged;
+        }
+
+        private int Version()=>state("_materialsLoadVersion") is int v?v:-1;
+        private int Visit()=>state("_materialsFeedVisit") is int v?v:-1;
+        private bool OwnerContinuous()=>current()&&firstSession!=Guid.Empty&&firstNonce is not null&&
+            state("_scopedSession") is Guid session&&session==firstSession&&
+            Equals(state("_scopedReadNonce"),firstNonce);
+        private static int StackCount(object? stack)=>Member(stack,"Count") is int n?n:-1;
+        private bool Clean()=>OwnerContinuous()&&!page.HasUnsettledCacheWrites&&!page.HasCellRecovery&&
+            state("_scopedUnresolved") is null&&state("_saveError") is null&&state("_serverConflict") is not true;
+        private bool EditorAbsent()=>!GridEditInteraction.HasLayoutBlockingEdit(grid);
+        private static bool PrefixIsSame(IReadOnlyList<object> old,IReadOnlyList<object> next)=>
+            old.Count<=next.Count&&old.Select((r,i)=>ReferenceEquals(r,next[i])).All(x=>x);
+        private string NativeStatus()=>!exactLoan||loan is null?"UNAVAILABLE":loan.Status switch
+        {
+            TaskStatus.Canceled=>"CANCELED",TaskStatus.Faulted=>"FAULTED",
+            TaskStatus.RanToCompletion=>"COMPLETED",_=>"PENDING"
+        };
+
+        private (CostMaterialsData? Data,SqlWriteFeedCursor? Cursor,string Relation) Result()
+        {
+            if(NativeStatus()!="COMPLETED")return (null,null,"UNAVAILABLE");
+            object? result=Member(loan,"Result");
+            var data=Member(result,"Data") as CostMaterialsData;
+            var cursor=Member(result,"Cursor") as SqlWriteFeedCursor;
+            if(data is null||cursor is null||parentCursor is null||Member(result,"HistoryLost") is not false||
+                cursor.IsPartial||!cursor.IsSameCompletedCheckpoint(parentCursor))
+                return (data,cursor,"INCOMPLETE_OR_FOREIGN_CHECKPOINT");
+            return (data,cursor,ReferenceEquals(data,firstData)?"COMPLETE_SAME_DATA":"COMPLETE_DIFFERENT_DATA");
+        }
+
+        private void RowsChanged(object? sender,NotifyCollectionChangedEventArgs args)
+        {
+            if(Signaled)
+            {
+                if(args.Action==NotifyCollectionChangedAction.Add&&args.NewItems is {} added)addsAfterSignal+=added.Count;
+                else otherChangesAfterSignal++;
+            }
+            ObservePublication();
+        }
+
+        private void ObservePublication()
+        {
+            if(Signaled&&firstData is not null&&ReferenceEquals(state("_materialsData"),firstData))
+                oldDataPublished=true;
+        }
+
+        private void CaptureSignal(string kind)
+        {
+            if(disposed||Signaled)return;
+            trigger=kind;
+            signalVersion=Version();signalVisit=Visit();
+            signalRefs=source.Cast<object>().ToArray();
+            ownerAtSignal=OwnerContinuous();cleanAtSignal=Clean();editorAbsent=EditorAbsent();
+            sourceOwned=ReferenceEquals(grid.ItemsSource,source);
+            visitOwned=visit is not null&&ReferenceEquals(state("_checkedMaterialsOpening"),visit)&&
+                ReferenceEquals(Member(visit,"Source"),source)&&ReferenceEquals(Member(visit,"Data"),firstData)&&
+                Member(visit,"Version") is int v&&v==firstVersion&&v==signalVersion&&firstVisit==signalVisit;
+            visible=grid.IsLoaded&&grid.IsVisible&&state("_visibleEstimateMode") is "materials";
+            pending=state("_materialsLoading") is true&&state("_materialsData") is null&&Member(visit,"Complete") is false;
+            tokenLive=token is {CanBeCanceled:true,IsCancellationRequested:false};
+            nativeLoanOwnedAtSignal=exactLoan&&ExactPrewarmVisit(page,loanPacket,loan);
+            nativeAtSignal=NativeStatus();
+            ObservePublication();
+        }
+
+        internal void NavigateOnce()
+        {
+            if(disposed||Signaled)return;
+            CaptureSignal("actual-navigation");
+            if(!SignalEligible||page.FindName("EstimateModeTab") is not RadioButton tab||tab.IsChecked==true)return;
+            // A genuine ordinary user tab selection, not an invocation of
+            // CancelMaterialsRead or an injected cache/version mutation.
+            tab.IsChecked=true;
+            actualNavigation=tab.IsChecked==true&&state("_visibleEstimateMode") is "estimate";
+            ObservePublication();
+        }
+
+        internal void ObserveDispatcher()
+        {
+            if(disposed)return;
+            ObservePublication();
+            if(Signaled||nativeAtFrame!="PENDING")return;
+            string now=NativeStatus();
+            if(now=="FAULTED")CaptureSignal("native-task-fault");
+            else if(now=="CANCELED")CaptureSignal("native-task-cancel");
+            else if(now=="COMPLETED"&&Result().Relation!="COMPLETE_SAME_DATA")
+                CaptureSignal("native-task-replacement");
+        }
+
+        private bool OldPrewarmRetired()
+        {
+            var pending=state("_prewarmedMaterialsOpening");
+            var pendingVersion=Member(pending,"Version")??Member(pending,"Item1");
+            return (pending is null||pendingVersion is int v&&v!=firstVersion)&&
+                (loanPacket is null||!ReferenceEquals(state("_materialsAcceptedPrewarm"),loanPacket));
+        }
+
+        internal bool RetirementObserved()=>!ReferenceEquals(grid.ItemsSource,source)&&
+            !ReferenceEquals(state("_checkedMaterialsOpening"),visit)&&OldPrewarmRetired()&&
+            (!exactLoan||loan!.IsCompleted)&&
+            (trigger!="native-task-replacement"||state("_materialsLoading") is false);
+
+        internal NativeOwnerTerminalEvidence Report(bool timedOut)
+        {
+            ObservePublication();
+            object[] terminal=source.Cast<object>().ToArray();
+            bool refs=PrefixIsSame(firstRefs,signalRefs)&&signalRefs.Length==terminal.Length&&PrefixIsSame(signalRefs,terminal);
+            var (data,cursor,relation)=Result();
+            var activeCursor=state("_scopedMaterialsCursor") as SqlWriteFeedCursor;
+            bool replacementCurrent=data is not null&&!ReferenceEquals(data,firstData)&&
+                cursor is not null&&activeCursor is not null&&cursor.IsSameCompletedCheckpoint(activeCursor)&&
+                ReferenceEquals(state("_materialsData"),data)&&grid.ItemsSource is System.Collections.IList newer&&
+                newer.Count>0&&!ReferenceEquals(newer,source)&&state("_materialsLoading") is false&&
+                grid.IsLoaded&&grid.IsVisible&&OwnerContinuous()&&state("_visibleEstimateMode") is "materials";
+            if(replacementCurrent&&data is not null&&grid.ItemsSource is System.Collections.IList accepted)
+            {
+                var native=new HashSet<CostMaterialsPosition>(data.Positions,ReferenceEqualityComparer.Instance);
+                var leaves=accepted.Cast<object>().OfType<EstimateView.MaterialsRow>().Where(r=>r.Source is not null).ToArray();
+                var physical=accepted.Cast<object>().ToArray();
+                var prepared=Member(state("_materialsVisibleRows"),"PreparedVisibleRows") as System.Collections.IEnumerable;
+                var canonical=prepared?.Cast<object>().ToArray();
+                replacementCurrent=leaves.Length>0&&leaves.All(r=>native.Contains(r.Source!))&&
+                    canonical is not null&&canonical.Length==physical.Length&&PrefixIsSame(canonical,physical)&&
+                    physical.All(r=>r is EstimateView.MaterialsRow)&&GridViewportOffsets.VisibleItems(grid)
+                        .OfType<EstimateView.MaterialsRow>().Any(r=>r.Source is not null&&native.Contains(r.Source));
+            }
+            bool unchanged=undoCount==0&&redoCount==0&&ReferenceEquals(state("_scopedUndo"),undo)&&
+                ReferenceEquals(state("_scopedRedo"),redo)&&StackCount(undo)==undoCount&&StackCount(redo)==redoCount;
+            return new(taskId,trigger,firstRefs.Length,signalRefs.Length,terminal.Length,addsAfterSignal,otherChangesAfterSignal,
+                ownerAtFrame,ownerAtSignal,OwnerContinuous(),sourceOwned,visitOwned,visible,refs,pending,tokenLive,
+                token is {IsCancellationRequested:true},firstVersion,signalVersion,Version(),firstVisit,signalVisit,Visit(),
+                loanVersion,loanVisit,actualNavigation,
+                !ReferenceEquals(grid.ItemsSource,source),!ReferenceEquals(state("_checkedMaterialsOpening"),visit),
+                OldPrewarmRetired(),!oldDataPublished,cleanAtSignal,Clean(),editorAbsent,EditorAbsent(),unchanged,
+                exactLoan,nativeLoanOwnedAtSignal,nativeAtFrame,nativeAtSignal,NativeStatus(),relation,
+                NativeStatus()=="FAULTED"?loan!.Exception?.GetBaseException().GetType().FullName:null,
+                replacementCurrent,Version()==firstVersion,timedOut);
+        }
+
+        public void Dispose()
+        {
+            if(disposed)return;
+            disposed=true;
+            notifications.CollectionChanged-=RowsChanged;
+        }
+    }
+
+    private static NativeOwnerTerminalEvidence MissingNativeOwnerTerminal(string taskId,string trigger,bool timedOut)=>
+        new(taskId,trigger,0,0,0,0,0,false,false,false,false,false,false,false,false,false,false,-1,-1,-1,-1,-1,-1,-1,-1,
+            false,false,false,false,false,false,false,false,false,false,false,false,"UNAVAILABLE","UNAVAILABLE","UNAVAILABLE",
+            "UNAVAILABLE",null,false,false,timedOut);
+
+    private static void PrintNativeOwnerTerminal(NativeOwnerTerminalEvidence evidence)=>
+        Console.WriteLine("MANAGED_MATERIALS_NATIVE_OWNER_TERMINAL "+
+            System.Text.Json.JsonSerializer.Serialize(evidence));
+
     // The host has independently authorized OBSERVE_START before this object
     // is armed. It observes the actual first page/hidden prewarm; it neither
     // creates a page nor changes cache state or the native read's timing.
@@ -298,6 +660,11 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         internal bool Clicked { get; private set; }
         internal CostMaterialsData? Before { get; private set; }
         internal Task? Loan { get; private set; }
+        private object? loanPacket;
+        private bool loanExact;
+        private NativeMaterialsOwnerWitness? nativeTerminal;
+        internal bool TerminalSignaled=>nativeTerminal?.Signaled==true;
+        internal bool NativeLoanFailed=>loanExact&&(Loan is {IsFaulted:true} or {IsCanceled:true});
         internal bool PendingHidden { get; private set; }
         internal string Prewarm { get; private set; } = "unobserved";
         internal int VersionBefore { get; private set; }
@@ -351,7 +718,8 @@ internal static class RuntimeCostOpeningReadOnlyChecks
                     Need(actual.MatchesDocumentIdentity(document),"early observer foreign page");
                     Page=actual;
                     Cascade=new MaterialsCascadeWitness(actual,Grid,()=>Current()&&
-                        State("_checkedMaterialsOpening") is not null&&State("_materialsData") is null,true);
+                        State("_checkedMaterialsOpening") is not null&&State("_materialsData") is null,true,
+                        NativeFirstFrame,NativeBeforeDispatch);
                     Console.WriteLine("MANAGED_MATERIALS_EARLY_PAGE actual_page=true observer_attached=true");
                 }
                 var page=Page!;
@@ -407,9 +775,63 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             finally{advancing=false;}
         }
 
+        private void NativeFirstFrame()
+        {
+            if(disposed||Failure is not null||nativeTerminal is not null||!Clicked)return;
+            try
+            {
+                if(Page is not {} page||Grid() is not {} grid||Cascade is not {} cascade||
+                    cascade.FirstSource is not System.Collections.IList source)return;
+                nativeTerminal=new NativeMaterialsOwnerWitness(managed.TaskId,page,grid,source,Current,State,
+                    cascade.NativeAtFirstFrame,Cursor,loanPacket,Loan,loanExact);
+                // Only task 974 exercises one real navigation at the naturally
+                // observed first frame. Do not retry if the pending window closes.
+                if(managed.TaskId=="974")host.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>
+                {
+                    if(disposed||Failure is not null)return;
+                    try{nativeTerminal?.NavigateOnce();}
+                    catch(Exception ex){Failure=ex;}
+                }));
+            }
+            catch(Exception ex){Failure=ex;}
+        }
+
+        private void NativeBeforeDispatch()
+        {
+            if(disposed||Failure is not null)return;
+            try{nativeTerminal?.ObserveDispatcher();}
+            catch(Exception ex){Failure=ex;}
+        }
+
+        internal RuntimeManagedReadOnlyHandshake.Observation NativeTerminalReport(string reason,bool priorTimeout=false)
+        {
+            bool timedOut=priorTimeout;
+            if(nativeTerminal is {Signaled:true,SignalEligible:true} witness&&Current()&&!timedOut)
+            {
+                // A finite wait for already-retiring production work. Do not
+                // force a new native read, reset a cache or complete a Task.
+                try{Program.PumpUntil(()=>!Current()||witness.RetirementObserved(),"native Materials owner retirement");}
+                catch(TimeoutException){timedOut=true;}
+                if(Current()&&!timedOut)host.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+            }
+            var evidence=nativeTerminal?.Report(timedOut)??MissingNativeOwnerTerminal(managed.TaskId,reason,timedOut);
+            if(evidence.Trigger=="none")evidence=evidence with{Trigger=reason};
+            PrintNativeOwnerTerminal(evidence);
+            Console.WriteLine($"MANAGED_MATERIALS_EARLY_RESULT task={managed.TaskId} mounted_before_click={mountedPublished} "+
+                $"positive_cascade=NOT_EXERCISED native_terminal={evidence.Classification} reason={reason} controlled_other_run=false");
+            // The currently reviewed v2 protocol has no independent typed
+            // aggregation for these observations. It must not advertise PASS.
+            return new(new(false,false,false,false,false,false,false,false,false,false),false);
+        }
+
+        internal void PrintUnexercisedNativeTerminal()
+        {
+            PrintNativeOwnerTerminal(nativeTerminal?.Report(false)??MissingNativeOwnerTerminal(managed.TaskId,"none",false));
+        }
+
         private bool ExactLoan(object? packet,Task read)
         {
-            return packet is not null&&Parent is not null&&Cursor is not null&&
+            return Page is {} page&&ExactPrewarmVisit(page,packet,read)&&Parent is not null&&Cursor is not null&&
                 ReferenceEquals(Member(packet,"Read"),read)&&ReferenceEquals(Member(packet,"Document"),Parent)&&
                 ReferenceEquals(Member(packet,"Owner"),Cursor)&&
                 Member(packet,"Contract") is int contract&&contract==document.Id&&
@@ -430,8 +852,8 @@ internal static class RuntimeCostOpeningReadOnlyChecks
                 var packet=State("_materialsAcceptedPrewarm");
                 Before=State("_materialsData") as CostMaterialsData;
                 Loan=Member(packet,"Read") as Task;
-                bool pendingAtClick=Before is null&&Loan is {IsCompleted:false}&&Grid() is not {IsVisible:true}&&
-                    ExactLoan(packet,Loan);
+                loanPacket=packet;loanExact=Loan is not null&&ExactLoan(packet,Loan);
+                bool pendingAtClick=Before is null&&Loan is {IsCompleted:false}&&Grid() is not {IsVisible:true}&&loanExact;
                 Prewarm=Before is not null?"ready":Loan is not null||State("_materialsLoading") is true?"pending":"cold";
                 VersionBefore=(int)State("_materialsLoadVersion")!;
                 Need(State("_visibleEstimateMode") is "estimate"&&
@@ -439,12 +861,13 @@ internal static class RuntimeCostOpeningReadOnlyChecks
                 phase("materials");
                 ClickTimestamp=Stopwatch.GetTimestamp();
                 ClickTimer=Stopwatch.StartNew();
-                Clicked=true; // the only actual tab selection in this visit
+                Clicked=true; // the only actual Materials selection in this visit
                 ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
                 // The native Task cannot transition back from completed to
                 // pending. Require it pending on both sides of the actual
                 // event; completion during the click is not a timing proof.
-                PendingHidden=pendingAtClick&&Loan is {IsCompleted:false};
+                loanExact=loanExact&&Loan is not null&&ExactLoan(packet,Loan);
+                PendingHidden=pendingAtClick&&loanExact&&Loan is {IsCompleted:false};
                 Console.WriteLine($"MANAGED_MATERIALS_EARLY_CLICK task={managed.TaskId} prewarm={Prewarm} pending_hidden={PendingHidden} native_task_present={Loan is not null} version_before={VersionBefore}");
             }
             catch(Exception e){Failure=e;}
@@ -457,6 +880,7 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             hostContent.RemoveValueChanged(host,Changed);
             host.LayoutUpdated-=Changed;
             host.Dispatcher.Hooks.OperationCompleted-=OperationCompleted;
+            nativeTerminal?.Dispose();
             Cascade?.Dispose();
         }
     }
@@ -541,6 +965,23 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             ReferenceEquals(early.Cursor,owner)&&early.Revision==revision&&early.Current(),"early exact mounted parent changed");
         Console.WriteLine($"COST_OPENING_PARENT doc={document.Id} rows={parent.Positions} native_published_ms={(early?.ParentMountedMs??opening.Elapsed.TotalMilliseconds):F1}");
 
+        if(early is not null&&managed!.TaskId=="974")
+        {
+            // Cancellation and a fully retained positive source cannot both
+            // be witnessed by the same visit. This role does not print the
+            // positive cascade/SQL markers even when cancellation is missed.
+            bool timedOut=false;
+            try
+            {
+                Program.PumpUntil(()=>Unsafe()||early.Failure is not null||early.TerminalSignaled||
+                    early.NativeLoanFailed||State("_materialsLoading") is false,"actual Materials cancellation window");
+            }
+            catch(TimeoutException){timedOut=true;}
+            if(early.Failure is {} failure)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            return early.NativeTerminalReport(early.TerminalSignaled?"actual-terminal-signal":
+                early.NativeLoanFailed?"native-task-terminal-before-prefix":"navigation-window-not-witnessed",timedOut);
+        }
+
         // The normal KP prewarm may already have loaded Materials. Do not cancel
         // or force it just to manufacture a cold measurement.
         var matBefore=early is null?State("_materialsData") as CostMaterialsData:early.Before;
@@ -554,9 +995,13 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         Volatile.Write(ref phase,"materials");
         var timer=early?.ClickTimer??Stopwatch.StartNew();
         if(early is null)((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
-        Program.PumpUntil(()=>Unsafe() || Grid("MaterialsPanel","MaterialsGrid") is {IsVisible:true} g &&
-            GridViewportOffsets.VisibleItems(g).OfType<EstimateView.MaterialsRow>().Any(r=>r.Source is not null && !r.IsSub),
+        Program.PumpUntil(()=>Unsafe()||early?.Failure is not null||early?.TerminalSignaled==true||
+            early?.NativeLoanFailed==true||Grid("MaterialsPanel","MaterialsGrid") is {IsVisible:true} g&&
+            GridViewportOffsets.VisibleItems(g).OfType<EstimateView.MaterialsRow>().Any(r=>r.Source is not null&&!r.IsSub),
             "first actual Materials viewport");
+        if(early?.Failure is {} firstFailure)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
+        if(early is not null&&(early.TerminalSignaled||early.NativeLoanFailed))
+            return early.NativeTerminalReport(early.TerminalSignaled?"actual-terminal-signal":"native-task-terminal-before-prefix");
         Need(Current(),"Materials opening owner lost");
         bool renderedEarly=early is not null&&cascade.FirstRenderedAt>=early.ClickTimestamp&&cascade.FirstRenderedAt!=0;
         var matFirst=renderedEarly?Stopwatch.GetElapsedTime(early!.ClickTimestamp,cascade.FirstRenderedAt).TotalMilliseconds:
@@ -570,9 +1015,13 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         var matMounted=renderedEarly?cascade.MountedAtFirstFrame:mg.Items.Count;
         var matRows=renderedEarly?cascade.FirstLeaves!:CaptureMaterialLeaves(matVisible);
         Need(matRows.Length>0,"no visible native Materials leaf");
-        Program.PumpUntil(()=>Unsafe() || State("_materialsLoading") is false &&
-            State("_materialsData") is CostMaterialsData && State("_materialsRevision") is string r && r==revision,
+        Program.PumpUntil(()=>Unsafe()||early?.Failure is not null||early?.TerminalSignaled==true||
+            early?.NativeLoanFailed==true||State("_materialsLoading") is false&&
+            State("_materialsData") is CostMaterialsData&&State("_materialsRevision") is string r&&r==revision,
             "authoritative Materials packet");
+        if(early?.Failure is {} terminalFailure)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(terminalFailure).Throw();
+        if(early is not null&&(early.TerminalSignaled||early.NativeLoanFailed))
+            return early.NativeTerminalReport(early.TerminalSignaled?"actual-terminal-signal":"native-task-terminal-not-witnessed");
         var matReady=timer.Elapsed.TotalMilliseconds;
         Volatile.Write(ref phase,"between");
         var matEvidence=provider.CaptureEvidence();
@@ -617,12 +1066,12 @@ internal static class RuntimeCostOpeningReadOnlyChecks
             // Single positive owner does not exercise canceled/stale replacement.
             // Keep the exact missing criterion open; the host must independently
             // prove terminal J/CT/prefix/owner/collateral and receipt absence.
-            bool full=criteria.ViewportPlus4&&criteria.PortionsLe64&&criteria.SameCollection&&criteria.ExactHeaderSums&&
-                criteria.SelectionRetained&&criteria.FocusRetained&&criteria.ScrollRetained&&criteria.EarlyEditFenceWitnessed&&
-                (managed.TaskId!="980"||criteria.HiddenPrewarmWitnessed)&&criteria.StaleFailedOwnerWitnessed;
             if(early is not null)
+            {
+                early.PrintUnexercisedNativeTerminal();
                 Console.WriteLine($"MANAGED_MATERIALS_EARLY_RESULT task={managed.TaskId} mounted_before_click=true first_render_observed={renderedEarly} native_hidden_pending={pendingHidden} native_stale_failure=NOT_EXERCISED controlled_other_run=false");
-            return new(criteria,full);
+            }
+            return new(criteria,false);
         }
 
         var sv=Version("summary");
