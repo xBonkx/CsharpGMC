@@ -7,7 +7,7 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App.Checks;
@@ -47,14 +47,14 @@ internal static class RuntimeFinalQaOrdersHistoryChecks
         // Standard runtime must remain standard, not a Demo route. This
         // preflight guarantees app init only enumerates existing registered
         // defaults; no test-only path override and no template content read.
-        Need(!DemoMode.Active,"standard runtime profile required");
-        var appData=Path.GetFullPath(DemoMode.ApplicationData);
+        Need(!IsolatedProfile.Active,"standard runtime profile required");
+        var appData=Path.GetFullPath(IsolatedProfile.ApplicationData);
         var drive=Path.GetPathRoot(appData);
         Need(!string.IsNullOrEmpty(drive)&&!appData.StartsWith(@"\\",StringComparison.Ordinal)&&
             new DriveInfo(drive!).DriveType==DriveType.Fixed,"local application data required");
         var folder=Path.GetFullPath(PeopleDocuments.TemplatesFolder);
-        Need(DemoMode.IsUnredirectedProfilePath(drive!,appData)&&
-            DemoMode.IsUnredirectedProfilePath(appData,folder)&&Directory.Exists(folder),
+        Need(IsolatedProfile.IsUnredirectedProfilePath(drive!,appData)&&
+            IsolatedProfile.IsUnredirectedProfilePath(appData,folder)&&Directory.Exists(folder),
             "existing non-reparse order template directory required; no creation allowed");
         var required=typeof(PeopleDocuments).Assembly.GetManifestResourceNames()
             .Where(n=>n.StartsWith("GmcSmeta.App.OrderTemplates.",StringComparison.Ordinal)&&
@@ -63,13 +63,13 @@ internal static class RuntimeFinalQaOrdersHistoryChecks
         Need(required.Length>0&&required.All(n=>Path.GetFileName(n)==n),"embedded default template list unavailable");
         var files=Directory.EnumerateFiles(folder,"*.docx").Select(p=>
         {
-            Need(DemoMode.IsUnredirectedProfilePath(folder,p),"template entry redirected");
+            Need(IsolatedProfile.IsUnredirectedProfilePath(folder,p),"template entry redirected");
             return Meta(p);
         }).OrderBy(f=>f.Name,StringComparer.OrdinalIgnoreCase).ToArray();
         Need(required.All(n=>files.Count(f=>f.Name.Equals(n,StringComparison.OrdinalIgnoreCase))==1),
             "some embedded order defaults are absent: refuse before window to avoid file creation");
         var settings=Path.Combine(appData,"GMC-Smeta-Next","orders-off.json");
-        Need(DemoMode.IsUnredirectedProfilePath(appData,settings),"order preference path redirected");
+        Need(IsolatedProfile.IsUnredirectedProfilePath(appData,settings),"order preference path redirected");
         return new(Directory.GetLastWriteTimeUtc(folder).Ticks,files,File.Exists(settings)?Meta(settings):null);
     }
     private static bool SameTemplates(TemplateMeta a,TemplateMeta b)=>a.DirectoryWriteTicks==b.DirectoryWriteTicks&&

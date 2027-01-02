@@ -341,10 +341,10 @@ public static class SqlServerAttachments
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         var builder = new SqlConnectionStringBuilder(connectionString);
         var db = builder.InitialCatalog;
-        if (GmcSmeta.Core.Demo.DemoMode.Active)
+        if (GmcSmeta.Core.Isolation.IsolatedProfile.Active)
         {
-            GmcSmeta.Core.Demo.DemoMode.ValidateConnection(builder, Environment.GetCommandLineArgs().Skip(1));
-            return DemoStorageFolder(GmcSmeta.Core.Demo.DemoMode.ProfileRoot, contractId);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ValidateConnection(builder);
+            return IsolatedStorageFolder(GmcSmeta.Core.Isolation.IsolatedProfile.ProfileRoot, contractId);
         }
         if (contractId <= 0 || string.IsNullOrWhiteSpace(objectFolder) ||
             !Path.IsPathFullyQualified(objectFolder) ||
@@ -356,12 +356,12 @@ public static class SqlServerAttachments
         return Path.Combine(Path.GetFullPath(objectFolder), "Договоры", db, contractId.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    // The DEMO profile is already unique to the database. Do not use the
+    // The isolated profile is already unique to the database. Do not use the
     // object UNC folder (even when it happens to exist on the office network).
-    public static string DemoStorageFolder(string profileRoot, long contractId)
+    public static string IsolatedStorageFolder(string profileRoot, long contractId)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
-        return GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(profileRoot,
+        return GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(profileRoot,
             Path.Combine(profileRoot, "workspace", "attachments",
                 contractId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
@@ -441,7 +441,7 @@ public static class SqlServerAttachments
         var ids = new List<long>(files.Count);
         foreach (var file in files)
         {
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(file.Path);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(file.Path);
             if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(file.Path)), folder, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Папка объекта изменилась или файл находится вне тестового архива.");
             // Capture the values actually emitted by the INSERT in this same

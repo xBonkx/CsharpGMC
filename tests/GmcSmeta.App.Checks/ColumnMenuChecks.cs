@@ -12,10 +12,10 @@ internal static class ColumnMenuChecks
 {
     internal static void Run()
     {
-        // В демо-режиме (--demo) сохранения TableColumnMenu уводятся в профиль: каталог фикстуры
+        // В изолированном профиле сохранения TableColumnMenu уводятся в профиль: каталог фикстуры
         // тоже должен быть внутри профиля, иначе запись молча не выполняется.
-        var directory = Path.Combine(GmcSmeta.Core.Demo.DemoMode.Active
-                ? GmcSmeta.Core.Demo.DemoMode.ProfileRoot : Path.GetTempPath(),
+        var directory = Path.Combine(GmcSmeta.Core.Isolation.IsolatedProfile.Active
+                ? GmcSmeta.Core.Isolation.IsolatedProfile.ProfileRoot : Path.GetTempPath(),
             "temp", "GmcSmeta-column-check-" + Guid.NewGuid().ToString("N"));
         TableColumnMenu.TestProfileDirectory = directory;
         try

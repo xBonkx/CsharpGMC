@@ -12,13 +12,11 @@ internal sealed class AppPaths
     public string StateFile { get; }
     public string PreviousStateFile => Path.Combine(Root, "previous-installed.txt");
 
-    internal bool IsDemo { get; }
     internal bool IsOffice { get; }
 
-    private AppPaths(string root, bool isDemo = false, bool isOffice = false)
+    private AppPaths(string root, bool isOffice = false)
     {
         Root = root;
-        IsDemo = isDemo;
         IsOffice = isOffice;
         Apps = Path.Combine(root, "apps");
         Downloads = Path.Combine(root, "cache");
@@ -49,18 +47,6 @@ internal sealed class AppPaths
         if (office)
             throw new InvalidOperationException("Не найден локальный профиль Windows для рабочего лаунчера.");
         return Path.GetTempPath();
-    }
-
-    public static AppPaths CreateDemo(string database)
-    {
-        DemoReleasePolicy.ValidateDatabase(database);
-        var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(baseDir))
-            throw new InvalidOperationException("Не найден локальный профиль Windows.");
-        var paths = new AppPaths(Path.Combine(baseDir, "GMC-Smeta-Demo", "CSharp", database, "launcher"), isDemo: true);
-        EnsureUnredirectedDirectories(baseDir, "GMC-Smeta-Demo", "CSharp", database, "launcher", "apps");
-        EnsureUnredirectedDirectories(baseDir, "GMC-Smeta-Demo", "CSharp", database, "launcher", "cache");
-        return paths;
     }
 
     // Check each application-owned segment before creating any of its children.

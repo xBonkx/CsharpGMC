@@ -36,9 +36,9 @@ public static class OrderHistoryFileResolver
     private static bool Exists(string path, Func<string, bool> probe, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (GmcSmeta.Core.Demo.DemoMode.Active &&
-            !GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(
-                GmcSmeta.Core.Demo.DemoMode.ProfileRoot, path))
+        if (GmcSmeta.Core.Isolation.IsolatedProfile.Active &&
+            !GmcSmeta.Core.Isolation.IsolatedProfile.IsUnredirectedProfilePath(
+                GmcSmeta.Core.Isolation.IsolatedProfile.ProfileRoot, path))
             return false;
         var exists = probe(path);
         token.ThrowIfCancellationRequested();

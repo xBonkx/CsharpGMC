@@ -48,7 +48,7 @@ public static partial class SqlServerDatabase
             conn.Open();
             openTiming?.Dispose();
             using var validationTiming = StartupTrace.Measure("sql_guarded_open_validation");
-            GmcSmeta.Core.Demo.DemoMode.VerifyDatabase(conn);
+            RequireLegacySession();
             SqlSchemaCompatibility.RejectProduction(conn.Database, builder.DataSource);
             if (SqlSchemaCompatibility.IsLocalTestCutover(conn.Database, builder.DataSource))
             {
@@ -133,8 +133,8 @@ public static partial class SqlServerDatabase
             await conn.OpenAsync(token).ConfigureAwait(false);
             openTiming?.Dispose();
             using var validationTiming = StartupTrace.MeasureElapsed("sql_guarded_open_validation");
-            await GmcSmeta.Core.Demo.DemoMode.VerifyDatabaseAsync(conn, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
+            RequireLegacySession();
             SqlSchemaCompatibility.RejectProduction(conn.Database, builder.DataSource);
             if (SqlSchemaCompatibility.IsLocalTestCutover(conn.Database, builder.DataSource))
             {
@@ -185,16 +185,21 @@ public static partial class SqlServerDatabase
         }
     }
 
+    private static void RequireLegacySession()
+    {
+        if (GmcSmeta.Core.Isolation.IsolatedProfile.OwnedShellActive)
+            throw new InvalidOperationException("The legacy SQL opener is unavailable in the owned S-01 shell.");
+    }
+
     private static SqlConnectionStringBuilder BuildGuardedConnectionString(string connectionString)
     {
-        if (GmcSmeta.Core.Demo.DemoMode.OwnedShellActive)
-            throw new InvalidOperationException("The legacy SQL opener is unavailable in the owned S-01 shell.");
+        RequireLegacySession();
         var builder = new SqlConnectionStringBuilder(connectionString)
         {
             ApplicationName = "GMC-Smeta C# Pilot",
             ConnectTimeout = 5,
         };
-        GmcSmeta.Core.Demo.DemoMode.ValidateConnection(builder, Environment.GetCommandLineArgs().Skip(1));
+        GmcSmeta.Core.Isolation.IsolatedProfile.ValidateConnection(builder);
         if (string.IsNullOrWhiteSpace(builder.InitialCatalog) ||
             builder.InitialCatalog.Equals("master", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Выбери конкретную тестовую базу SQL Server, не master.");

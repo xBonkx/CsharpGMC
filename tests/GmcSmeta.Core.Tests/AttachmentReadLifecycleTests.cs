@@ -74,7 +74,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    var confirmed = SqlServerAttachments.Read", source.Replace("\r\n", "\n"));
-        Assert.Contains("if (_scopedNonce is null) await RequireLegacyAdmissionAsync();\n                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder)", source.Replace("\r\n", "\n"));
+        Assert.Contains("if (_scopedNonce is null) await RequireLegacyAdmissionAsync();\n                GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(folder)", source.Replace("\r\n", "\n"));
         Assert.Contains("floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly", source);
         Assert.Contains("if (!CanOpenExisting(out var floor)) { if (!_closed) UpdateCommands(); return; }", source);
         Assert.Contains("readAdmission: () => ReadOwnerCurrent", source);

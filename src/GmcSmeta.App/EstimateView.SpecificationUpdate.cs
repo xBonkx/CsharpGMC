@@ -85,7 +85,7 @@ public partial class EstimateView
                 Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
                 CheckFileExists = true
             };
-            DemoFileDialogPolicy.Apply(dialog);
+            IsolatedFileDialogPolicy.Apply(dialog);
             if (dialog.ShowDialog(owner) != true) return;
             if (!PreviewCurrent())
                 throw new InvalidOperationException("КП изменилось. Обновите его и повторите актуализацию.");
@@ -179,7 +179,7 @@ public partial class EstimateView
                 Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
                 CheckFileExists = true
             };
-            DemoFileDialogPolicy.Apply(picker);
+            IsolatedFileDialogPolicy.Apply(picker);
             if (picker.ShowDialog(owner) != true || !Current()) return;
             var path = picker.FileName;
             SetStatus("Чтение спецификации…", false);

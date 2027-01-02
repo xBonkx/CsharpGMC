@@ -355,15 +355,15 @@ public partial class PtoEditorWindow : Window
         var snapshot=await Task.Run(()=>_source.ReadKsVor(cid,chosen));
         var rows=snapshot.Rows;
         // Exact shared single-act KS export logic. No writes to acts, positions, contract or estimate.
-        var folder=GmcSmeta.Core.Demo.DemoArchivePaths.CreateTemporaryDirectory("gmc-pto-ks-");
-        var temp=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,"vor.xlsx"));
+        var folder=GmcSmeta.Core.Isolation.IsolatedArchivePaths.CreateTemporaryDirectory("gmc-pto-ks-");
+        var temp=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(folder,"vor.xlsx"));
         try
         {
             var committed=await Task.Run(()=>
             {
                 using(var book=KsVorForms.Create(snapshot.Print,chosen.Id))
                 {
-                    if(GmcSmeta.Core.Demo.DemoMode.Active)
+                    if(GmcSmeta.Core.Isolation.IsolatedProfile.Active)
                         GmcSmeta.Core.ExportFilePublication.Write(temp,stream=>book.SaveAs(stream));
                     else book.SaveAs(temp);
                 }
@@ -375,7 +375,7 @@ public partial class PtoEditorWindow : Window
         }
         finally
         {
-            try{GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(folder);}catch(IOException){}catch(UnauthorizedAccessException){}catch(InvalidOperationException) when(GmcSmeta.Core.Demo.DemoMode.Active){}
+            try{GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(folder);}catch(IOException){}catch(UnauthorizedAccessException){}catch(InvalidOperationException) when(GmcSmeta.Core.Isolation.IsolatedProfile.Active){}
         }
     });
     private async void ExternalVor_Click(object sender,RoutedEventArgs e)=>await RunAsync(async ()=>
@@ -387,13 +387,13 @@ public partial class PtoEditorWindow : Window
         // Preview and archive the same private workbook snapshot. The source
         // may be changed or replaced by another user while the dialog is open.
         var source=picker.FileName;
-        var folder=GmcSmeta.Core.Demo.DemoArchivePaths.CreateTemporaryDirectory("gmc-pto-vor-");
-        var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,Path.GetFileName(source)));
+        var folder=GmcSmeta.Core.Isolation.IsolatedArchivePaths.CreateTemporaryDirectory("gmc-pto-vor-");
+        var path=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(folder,Path.GetFileName(source)));
         try
         {
             await Task.Run(()=>
             {
-                GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+                GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path);
                 File.Copy(source,path,overwrite:false);
             });
             var dialog=new PtoVorWindow(path){Owner=this};
@@ -408,7 +408,7 @@ public partial class PtoEditorWindow : Window
         }
         finally
         {
-            try{GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(folder);}catch(IOException){}catch(UnauthorizedAccessException){}catch(InvalidOperationException) when(GmcSmeta.Core.Demo.DemoMode.Active){}
+            try{GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(folder);}catch(IOException){}catch(UnauthorizedAccessException){}catch(InvalidOperationException) when(GmcSmeta.Core.Isolation.IsolatedProfile.Active){}
         }
     });
 

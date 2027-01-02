@@ -32,7 +32,7 @@ public partial class OrdersWindow : Window
     private bool _issuing;
     private bool _folderActionBusy;
     private static readonly string TemplateSettings = Path.Combine(
-        GmcSmeta.Core.Demo.DemoMode.ApplicationData,
+        GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData,
         "GMC-Smeta-Next", "orders-off.json");
 
 
@@ -212,7 +212,7 @@ public partial class OrdersWindow : Window
     {
         try
         {
-            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(TemplateSettings);
+            var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(TemplateSettings);
             return File.Exists(path)
                 ? (JsonSerializer.Deserialize<string[]>(File.ReadAllText(path)) ??
                     Array.Empty<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase)
@@ -222,8 +222,8 @@ public partial class OrdersWindow : Window
     }
     private static void SaveTemplateSettings(string[] disabled)
     {
-        var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(TemplateSettings);
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+        var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(TemplateSettings);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, JsonSerializer.Serialize(disabled));
     }
 
@@ -313,7 +313,7 @@ public partial class OrdersWindow : Window
         await RunFolderActionAsync(async () =>
         {
             var folder = PeopleDocuments.TemplatesFolder;
-            await Task.Run(() => GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder));
+            await Task.Run(() => GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(folder));
             if (!_closed) Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
         });
 
@@ -321,24 +321,24 @@ public partial class OrdersWindow : Window
         await RunFolderActionAsync(async () =>
         {
             var folder = _folder;
-            var initial = await Task.Run(() => GmcSmeta.Core.Demo.DemoMode.Active
-                ? GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder)
+            var initial = await Task.Run(() => GmcSmeta.Core.Isolation.IsolatedProfile.Active
+                ? GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(folder)
                 : Directory.Exists(folder) ? folder :
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
             if (_closed) return;
             var choose = CreateOutputFolderPicker(initial);
             if (choose.ShowDialog(this) == true && !_closed)
             {
-                _folder = GmcSmeta.Core.Demo.DemoMode.ProfilePath(choose.FolderName);
+                _folder = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(choose.FolderName);
                 FolderInfo.Text = _folder;
             }
         });
     internal static OpenFolderDialog CreateOutputFolderPicker(string initial)
     {
-        var safeInitial = GmcSmeta.Core.Demo.DemoMode.ProfilePath(initial);
-        var choose = DemoFileDialogPolicy.Apply(new OpenFolderDialog { Title = "Папка для выданных приказов" });
+        var safeInitial = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(initial);
+        var choose = IsolatedFileDialogPolicy.Apply(new OpenFolderDialog { Title = "Папка для выданных приказов" });
         // Unlike a generic file chooser, this action starts in the existing
-        // order output folder; ProfilePath rechecks that it remains in our DEMO profile.
+        // order output folder; ProfilePath rechecks that it remains in our isolated profile.
         choose.InitialDirectory = safeInitial;
         return choose;
     }
@@ -366,7 +366,7 @@ public partial class OrdersWindow : Window
             if (_closed || token.IsCancellationRequested ||
                 !ReferenceEquals(OrderHistory.SelectedItem, selected) || !HistorySelectionBelongs(selected) ||
                 !HistoryReadOwnerCurrent) return;
-            Process.Start(new ProcessStartInfo(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path)) { UseShellExecute = true });
         }
         catch (Exception ex)
         {

@@ -4,14 +4,14 @@ using System.Security.Cryptography;
 using System.Xml.Linq;
 using ClosedXML.Excel;
 using GmcSmeta.App;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 
 internal static class PtoExcelPublicationChecks
 {
     internal static void Run()
     {
-        Require(!DemoMode.Active, "The OFFICE publication check must run without DEMO mode.");
+        Require(!IsolatedProfile.Active, "The OFFICE publication check must run without DEMO mode.");
         var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), $"gmc-pto-export-{Guid.NewGuid():N}"));
         Directory.CreateDirectory(root);
         try

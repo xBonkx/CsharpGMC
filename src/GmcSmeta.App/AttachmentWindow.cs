@@ -572,7 +572,7 @@ public sealed class AttachmentWindow : Window
     {
         if (!Path.IsPathFullyQualified(row.Path))
             throw new InvalidOperationException("Относительный путь требует настройки общей папки: " + row.Path);
-        GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path);
+        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(row.Path);
         if (!File.Exists(row.Path))
             throw new FileNotFoundException("Файл отсутствует или серверная папка недоступна.", row.Path);
         if (signedOnly && (row.Role != "signed_contract" ||
@@ -583,7 +583,7 @@ public sealed class AttachmentWindow : Window
     // ShellExecute stays on the STA dispatcher, only after the current target is checked.
     private static void LaunchFile(AttachmentRow row)
     {
-        using var process = Process.Start(new ProcessStartInfo(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path)) { UseShellExecute = true });
+        using var process = Process.Start(new ProcessStartInfo(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(row.Path)) { UseShellExecute = true });
     }
 
     private AttachmentSelectionStamp CaptureSelectionStamp() =>
@@ -688,7 +688,7 @@ public sealed class AttachmentWindow : Window
             await Task.Run(async () =>
             {
                 using var fileGuard = signed
-                    ? OpenAttachmentGuard(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path), pdf: true)
+                    ? OpenAttachmentGuard(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(row.Path), pdf: true)
                     : null;
                 if (_scopedNonce is null)
                 {
@@ -716,7 +716,7 @@ public sealed class AttachmentWindow : Window
         var objectFolder = _objectFolder;
         var dlg = new OpenFileDialog { Multiselect = true, Title = "Добавить вложения",
             Filter = _signedOnly ? "PDF (*.pdf)|*.pdf" : "Все файлы (*.*)|*.*" };
-        DemoFileDialogPolicy.Apply(dlg);
+        IsolatedFileDialogPolicy.Apply(dlg);
         if (dlg.ShowDialog(this) != true) return;
         if (!CanWrite || !ReferenceEquals(original, _scopedBasis) || revision != _revision) return;
         var selected = dlg.FileNames.ToArray();
@@ -743,11 +743,11 @@ public sealed class AttachmentWindow : Window
                         throw new InvalidOperationException("Карточка или вложения изменились. Обновите список.");
                 }
                 var folder = SqlServerAttachments.StorageFolder(_connectionString, _contractId, objectFolder);
-                if (!GmcSmeta.Core.Demo.DemoMode.Active && !Directory.Exists(objectFolder)) throw new DirectoryNotFoundException("Общая папка объекта недоступна.");
+                if (!GmcSmeta.Core.Isolation.IsolatedProfile.Active && !Directory.Exists(objectFolder)) throw new DirectoryNotFoundException("Общая папка объекта недоступна.");
                 // Validate all PDFs before copying anything.
                 if (_signedOnly) foreach (var file in selected) ValidatePdf(file);
                 if (_scopedNonce is null) await RequireLegacyAdmissionAsync();
-                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
+                GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(folder);
                 var files = new List<SqlServerAttachments.NewFile>();
                 var ownedPaths = new List<string>();
                 var publishedGuards = new List<(string Path, IDisposable Guard)>(selected.Length);
@@ -763,8 +763,8 @@ public sealed class AttachmentWindow : Window
                         if (stem.Length > 70) stem = stem[..70];
                         var dst = Path.Combine(folder, stem + "_" + Guid.NewGuid().ToString("N") + Path.GetExtension(name));
                         var temp = dst + ".copying";
-                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
-                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
+                        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(dst);
+                        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temp);
                         long copiedSize;
                         using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read))
                         {
@@ -778,8 +778,8 @@ public sealed class AttachmentWindow : Window
                             output.Flush(flushToDisk: true);
                             copiedSize = output.Length;
                         }
-                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
-                        GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
+                        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temp);
+                        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(dst);
                         // A failed remote rename is not proof that dst was not created.
                         // Never delete an unconfirmed destination (including a collision).
                         unconfirmedPath = dst;
@@ -812,7 +812,7 @@ public sealed class AttachmentWindow : Window
                 finally
                 {
                     failure = AttachmentFileRecovery.FinishCopies(publishedGuards, ownedPaths, retainCopies, failure,
-                        path => File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)));
+                        path => File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path)));
                 }
                 if (failure is not null)
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();

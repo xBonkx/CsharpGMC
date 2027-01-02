@@ -1,6 +1,6 @@
 using System.IO;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 
 namespace GmcSmeta.App;
 
@@ -28,7 +28,7 @@ internal static class OwnedWorkspaceStartupProbe
             // Exercise the real navigation projection rather than an admission-only
             // callback. The result is detached and no window or legacy connection opens.
             var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (DemoMode.IsOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory))
+            if (IsolatedProfile.IsOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory))
             {
                 // Exercise shell composition in a real isolated install without
                 // starting WPF. A mixed installation cannot fall back to probing.

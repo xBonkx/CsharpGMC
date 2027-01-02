@@ -83,9 +83,9 @@ internal static class ScopedLetterEditorChecks
         Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,basis,other),
             "A different GUID was opened.");
 
-        var parent=GmcSmeta.Core.Demo.DemoMode.LocalData;
-        var root=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(parent,"GmcScopedLetterOpen-"+Guid.NewGuid().ToString("N")));
-        Check(GmcSmeta.Core.Demo.DemoMode.IsWithin(parent,root)&&!Directory.Exists(root),
+        var parent=GmcSmeta.Core.Isolation.IsolatedProfile.LocalData;
+        var root=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(parent,"GmcScopedLetterOpen-"+Guid.NewGuid().ToString("N")));
+        Check(GmcSmeta.Core.Isolation.IsolatedProfile.IsWithin(parent,root)&&!Directory.Exists(root),
             "Scoped attachment fixture was not a new owned test directory.");
         Refuse<DirectoryNotFoundException>(()=>LettersArchive.RequireExistingOpenRoot(root),
             "Unknown archive root became usable.");
@@ -162,7 +162,7 @@ internal static class ScopedLetterEditorChecks
 
     private static void CheckScopedScanPreview(LetterDocument source)
     {
-        var root=GmcSmeta.Core.Demo.DemoArchivePaths.CreateTemporaryDirectory("gmc-scan-archive-check-");
+        var root=GmcSmeta.Core.Isolation.IsolatedArchivePaths.CreateTemporaryDirectory("gmc-scan-archive-check-");
         var originals=Path.Combine(root,"files");Directory.CreateDirectory(originals);
         var paths=new List<string>();var preview=new List<string>();var held=new Dictionary<Guid,LettersArchive.VerifiedAttachment>();
         var doc=JsonSerializer.Deserialize<LetterDocument>(JsonSerializer.Serialize(source,LettersRules.Json),LettersRules.Json)!;

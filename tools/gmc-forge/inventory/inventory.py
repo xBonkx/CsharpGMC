@@ -33,7 +33,7 @@ HEADINGS={"docs/AGREEMENT_ANNEX_TODO_20261127.md":"agreement","docs/ARCHITECTURE
           "docs/KS_WORKSPACE_V2_TODO.md":"ks-v2"}
 CHECKS={START:"s1",REMAIN:"s1","docs/S1_FUTURE_FEATURES.md":"future","docs/COST_SUMMARY_VISUAL_TODO_20261125.md":"sum-visual"}
 OTHER={SQL:"sql-index",S1_ACCEPT:"s1-acceptance-index",**{p:"s1-acceptance-detail" for p in ACCEPT_DOCS},
-       "docs/DEMO_MODE_TODO_20261128.md":"demo","docs/SQL_MIGRATION_RELEASE_TODO.md":"migration",
+       "docs/SQL_MIGRATION_RELEASE_TODO.md":"migration",
        "docs/GRAND_KS_IMPORT_TODO_20261202.md":"grand",MAP:"authority-map"}
 MIRRORS={"docs/UI_VISUAL_TODO_20261124.md","docs/PERFORMANCE_TODO_20261124.md","docs/CONTEXT_MENU_TODO_20261124.md","docs/FUNCTIONAL_BUG_TODO_20261124.md"}
 DEFERRED={"docs/COUNTERPARTIES_TODO_20261127.md","docs/UNIFICATION_TODO_20261207.md"}
@@ -161,19 +161,7 @@ def checklists(path,lines,role):
 
 def summary_other(path,lines,role):
     result=[];unresolved=[]
-    if role=="demo":
-        # Current summary only, never date-stamped implementation history.
-        end=next((i for i,l in enumerate(lines) if l=="## Установка двух ярлыков"),len(lines))
-        for i,line in enumerate(lines[:end],1):
-            m=re.match(r"^- DEMO-(\d+)(?:/(\d+))? ([A-Z ]+): (.*)$",line)
-            if m:
-                group=[m.group(1)]+([m.group(2)] if m.group(2) else [])
-                for number in group: result.append(record(path,i,role,"DEMO-"+number,raw_status=m.group(3),criterion=m.group(4),sharedSummaryIds=["DEMO-"+n for n in group]))
-        for i,line in enumerate(lines,1):
-            if line.startswith("## DEMO-08 —"):
-                result.append(record(path,i,role,"DEMO-08",criterion=line,queueDeclaredOpen=True))
-                break
-    elif role=="grand":
+    if role=="grand":
         task="GRAND-KS-01"; raw=next(((i,l.split("**Статус:**",1)[1].strip()) for i,l in enumerate(lines[:12],1) if "**Статус:**" in l),None)
         p=next((priority(l) for l in lines[:12] if l.startswith("**Приоритет:**")),None)
         if raw: result.append(record(path,raw[0],role,task,raw_status=raw[1],prio=p,criterion=next((l for l in lines[:12] if l.startswith("**Область:**")),None)))
@@ -218,7 +206,7 @@ def assemble(repo):
         if path in TABLES: parsed,unknown=tables(path,lines,role)
         elif path in HEADINGS: parsed,unknown=headings(path,lines,role)
         elif path in CHECKS: parsed,unknown=checklists(path,lines,role)
-        elif role in {"demo","migration","grand"}: parsed,unknown=summary_other(path,lines,role)
+        elif role in {"migration","grand"}: parsed,unknown=summary_other(path,lines,role)
         elif path==S1_ACCEPT: parsed,unknown=accept_index(path,lines,blobs)
         else: continue
         if path==MASTER: parsed.extend(master_initiatives(lines))

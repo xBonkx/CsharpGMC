@@ -18,7 +18,7 @@ internal sealed partial record InstalledApp
     public string? ManifestHash { get; init; }
     public string? SkipRelease { get; init; }
 
-    public static InstalledApp? Load(AppPaths paths) => Read(paths.Apps, paths.StateFile, allowDemoSeed: paths.IsDemo);
+    public static InstalledApp? Load(AppPaths paths) => Read(paths.Apps, paths.StateFile);
 
     // Same exact process contract for offline, fast/background and first-install paths.
     internal ProcessStartInfo CreateStartInfo(string? connectionString, bool autoRestart, OfficeRuntimeLaunch? runtime = null,
@@ -97,7 +97,7 @@ internal sealed partial record InstalledApp
         catch (InvalidOperationException) { return null; }
         return previous;
     }
-    internal static InstalledApp? Read(string apps, string stateFile, bool requireExe = true, bool allowDemoSeed = false)
+    internal static InstalledApp? Read(string apps, string stateFile, bool requireExe = true)
     {
         try
         {
@@ -126,10 +126,8 @@ internal sealed partial record InstalledApp
             var folder = Path.GetFileName(directory);
             var suffixed = folder.StartsWith(expected + "-", StringComparison.OrdinalIgnoreCase) &&
                 folder.Length == expected.Length + 7 && folder[(expected.Length + 1)..].All(char.IsAsciiDigit);
-            var demoSeed = allowDemoSeed && version == "0.0.0" && flavor == "sc" &&
-                DemoReleasePolicy.IsSeedFolder(folder);
             if (!Same(Path.GetDirectoryName(directory), root) ||
-                !(Same(folder, expected) || suffixed || demoSeed) ||
+                !(Same(folder, expected) || suffixed) ||
                 !Same(exe, Path.Combine(directory, "GMC-Smeta-Next.exe")) ||
                 (requireExe && !File.Exists(exe)) ||
                 (System.IO.Directory.Exists(directory) && IsReparse(directory)) ||
@@ -145,8 +143,6 @@ internal sealed partial record InstalledApp
                 if (!int.TryParse(schemaText, out var number) || number <= 0) return null;
                 schema = number;
             }
-            if (demoSeed && (!string.IsNullOrEmpty(sha) || !string.IsNullOrEmpty(manifest) ||
-                schema.HasValue || !string.IsNullOrEmpty(skip))) return null;
             if ((!string.IsNullOrEmpty(sha) && !PackageIntegrity.IsHash(sha)) ||
                 (!string.IsNullOrEmpty(manifest) && !PackageIntegrity.IsHash(manifest)) ||
                 (!string.IsNullOrEmpty(skip) && !AppVersion.CanOfferRelease(null, skip)) ||
@@ -165,33 +161,18 @@ internal sealed partial record InstalledApp
         }
     }
 
-    public void Save(AppPaths paths) => Publish(paths.Apps, paths.StateFile, paths.PreviousStateFile, paths.IsDemo);
+    public void Save(AppPaths paths) => Publish(paths.Apps, paths.StateFile, paths.PreviousStateFile);
 
-    internal void Publish(string apps, string stateFile, string previousStateFile, bool allowDemoSeed = false)
+    internal void Publish(string apps, string stateFile, string previousStateFile)
     {
         // Validate both destinations before changing either pointer. A known
         // invalid current/previous path must not destroy the rollback history.
         RequireDistinctStatePaths(stateFile, previousStateFile);
-        var old = Read(apps, stateFile, allowDemoSeed: allowDemoSeed);
+        var old = Read(apps, stateFile);
         // Keep the previous pointer before switching. If either write fails,
         // the old current pointer remains usable. Never remove its files.
         if (old is not null && !Same(old.Exe, Exe)) old.Write(previousStateFile);
         Write(stateFile);
-    }
-
-    // DEMO recovery is confined to the same apps root and schema. Never publish
-    // a damaged current pointer over the verified previous pointer.
-    internal static InstalledApp RecoverDemoPrevious(string apps, string stateFile, string previousStateFile,
-        string? failedExe = null)
-    {
-        RequireDistinctStatePaths(stateFile, previousStateFile);
-        var previous = Read(apps, previousStateFile, allowDemoSeed: true)
-            ?? throw new InvalidOperationException("Нет предыдущей тестовой сборки для восстановления.");
-        if (failedExe is not null && Same(previous.Exe, failedExe))
-            throw new InvalidOperationException("Предыдущий указатель ведёт к той же тестовой сборке, запуск которой не удался.");
-        DemoReleasePolicy.RequireInstalledIntegrity(previous, verifyFiles: true);
-        previous.Write(stateFile);
-        return previous;
     }
 
     internal static InstalledApp Rollback(string apps, string stateFile, string previousStateFile, OfficeRuntimeLaunch? runtime = null)

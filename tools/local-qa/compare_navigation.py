@@ -1,8 +1,7 @@
 """Paired navigation acceptance: measured Python (Qt) vs measured C# (WPF) for the sidebar.
 
-Reads the dumps of Invoke-PairedSurfaces.ps1 (both real applications on their demo databases: same
-window, same data and the same synthetic row matrix) and checks the original NAV criteria against
-numbers and pixels, not source reading. Exit code 1 when any check fails.
+Reads previously captured navigation dumps.
+Checks measured geometry and pixels. Exit code 1 when any check fails.
 
     python tools/local-qa/compare_navigation.py --qt outputs/paired/qt --wpf outputs/paired/wpf \\
         --icon src/GmcSmeta.App/Assets/app.ico --reference-icon <gmcsmeta>/smeta/assets/app.ico

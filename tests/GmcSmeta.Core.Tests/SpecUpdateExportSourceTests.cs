@@ -18,7 +18,7 @@ public sealed class SpecUpdateExportSourceTests
         Assert.Contains("if (!closed) export.IsEnabled = revisions.Count > 0;", source);
 
         var common = AppResourceSource.ReadSource("ContractDocumentSave.cs");
-        Assert.Contains("DemoFileDialogPolicy.Apply(new SaveFileDialog", common);
+        Assert.Contains("IsolatedFileDialogPolicy.Apply(new SaveFileDialog", common);
         Assert.Contains("OverwritePrompt = true", common);
         var report = AppResourceSource.ReadSource("SpecUpdateExcelReport.cs");
         Assert.Contains("!path.EndsWith(\".xlsx\", StringComparison.OrdinalIgnoreCase)", report);

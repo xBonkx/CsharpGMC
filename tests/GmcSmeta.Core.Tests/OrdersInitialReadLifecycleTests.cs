@@ -34,9 +34,9 @@ public sealed class OrdersInitialReadLifecycleTests
         Assert.Contains("_templates.AddRange(snapshot.Templates)", initial);
         // Выбор/создание папки приказов в worker: demo-профиль изолирует путь,
         // вне demo проверяется существование и откат в «Мои документы».
-        Assert.Contains("await Task.Run(() => GmcSmeta.Core.Demo.DemoMode.Active", source);
+        Assert.Contains("await Task.Run(() => GmcSmeta.Core.Isolation.IsolatedProfile.Active", source);
         Assert.Contains("Directory.Exists(folder) ? folder :", source);
-        Assert.Contains("await Task.Run(() => GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder))", source);
+        Assert.Contains("await Task.Run(() => GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(folder))", source);
         Assert.Contains("if (_folderActionBusy) return;", source);
         Assert.Contains("await Task.Run(() => SaveTemplateSettings(disabledTemplates))", source);
         Assert.Contains("ApplyHistory(snapshot.History);", initial);

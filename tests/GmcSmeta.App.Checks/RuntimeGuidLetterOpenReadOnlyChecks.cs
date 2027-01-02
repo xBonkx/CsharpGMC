@@ -92,8 +92,8 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
                 "synthetic canonical existing-only archive root required");
             string ExactPath(Guid id)=>Path.Combine(root,"files",id.ToString("N")+".pdf");
             var aPath=ExactPath(Files[0]);var bPath=ExactPath(Files[1]);var cPath=ExactPath(Files[2]);
-            Need(GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,aPath)==aPath&&
-                GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,bPath)==bPath&&
+            Need(GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(root,aPath)==aPath&&
+                GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(root,bPath)==bPath&&
                 File.ReadAllBytes(aPath).SequenceEqual(ABytes)&&File.ReadAllBytes(bPath).SequenceEqual(BChangedBytes)&&!File.Exists(cPath),
                 "exact synthetic A, deliberately modified B, and absent C required");
 
@@ -249,8 +249,8 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
             "exact canonical review archive required");
         string PathFor(Guid id)=>Path.Combine(root,"files",id.ToString("N")+".pdf");
         var a=PathFor(Files[0]);var b=PathFor(Files[1]);
-        Need(GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,a)==a&&
-            GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,b)==b&&
+        Need(GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(root,a)==a&&
+            GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(root,b)==b&&
             Hash(ABytes)==ExpectedHashes[0]&&Hash(BChangedBytes)!=ExpectedHashes[1]&&
             File.ReadAllBytes(a).SequenceEqual(ABytes)&&File.ReadAllBytes(b).SequenceEqual(BChangedBytes)&&!File.Exists(PathFor(Files[2])),
             "review synthetic A/B/C archive changed");

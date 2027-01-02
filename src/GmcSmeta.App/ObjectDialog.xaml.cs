@@ -60,6 +60,6 @@ public partial class ObjectDialog : Window
         // Merely editing properties must not probe a stored network path.
         if (System.IO.Path.IsPathFullyQualified(folder) && !folder.StartsWith(@"\\"))
             dialog.InitialDirectory = folder;
-        return DemoFileDialogPolicy.Apply(dialog);
+        return IsolatedFileDialogPolicy.Apply(dialog);
     }
 }

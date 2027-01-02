@@ -26,14 +26,14 @@ public static class AppConfig
 
     public static string SettingsPath()
     {
-        var root = GmcSmeta.Core.Demo.DemoMode.Active
-            ? GmcSmeta.Core.Demo.DemoMode.ApplicationData
+        var root = GmcSmeta.Core.Isolation.IsolatedProfile.Active
+            ? GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData
             : Environment.GetEnvironmentVariable("APPDATA");
         if (string.IsNullOrWhiteSpace(root))
-            root = GmcSmeta.Core.Demo.DemoMode.ApplicationData;
+            root = GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData;
         var dir = Path.Combine(root!, AppId);
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(dir);
-        return GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(dir, "settings.json"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(dir);
+        return GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(dir, "settings.json"));
     }
 
     /// <summary>
@@ -61,10 +61,10 @@ public static class AppConfig
         var docs = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents");
 
-        if (GmcSmeta.Core.Demo.DemoMode.Active)
+        if (GmcSmeta.Core.Isolation.IsolatedProfile.Active)
         {
-            var workspace = DemoWorkspaceDirectory();
-            data["db_path"] = ToElement(GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(workspace, "workspace.marker")));
+            var workspace = IsolatedWorkspaceDirectory();
+            data["db_path"] = ToElement(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(workspace, "workspace.marker")));
             docs = workspace;
         }
         // In office mode preserve any unknown setting from the Python profile,
@@ -72,13 +72,13 @@ public static class AppConfig
 
         foreach (var key in new[] { "last_import_dir", "last_export_dir", "last_attach_dir" })
         {
-            if (GmcSmeta.Core.Demo.DemoMode.Active)
+            if (GmcSmeta.Core.Isolation.IsolatedProfile.Active)
             {
-                // Stored office/UNC paths are not suggested automatically in DEMO.
+                // Stored office/UNC paths are not suggested automatically in an isolated profile.
                 // A user can still explicitly choose an export destination.
-                if (!data.TryGetValue(key, out var demoValue) || demoValue.ValueKind != JsonValueKind.String ||
-                    !GmcSmeta.Core.Demo.DemoMode.IsWithin(docs, demoValue.GetString()) ||
-                    !GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(docs, demoValue.GetString()!))
+                if (!data.TryGetValue(key, out var isolatedValue) || isolatedValue.ValueKind != JsonValueKind.String ||
+                    !GmcSmeta.Core.Isolation.IsolatedProfile.IsWithin(docs, isolatedValue.GetString()) ||
+                    !GmcSmeta.Core.Isolation.IsolatedProfile.IsUnredirectedProfilePath(docs, isolatedValue.GetString()!))
                     data[key] = ToElement(docs);
             }
             else if (data.TryGetValue(key, out var v) && v.ValueKind == JsonValueKind.String
@@ -90,19 +90,19 @@ public static class AppConfig
         return data;
     }
 
-    internal static string DemoWorkspaceDirectory() => Demo.DemoMode.EnsureProfileDirectory(
-        Path.Combine(Demo.DemoMode.ProfileRoot, "workspace"));
+    internal static string IsolatedWorkspaceDirectory() => Isolation.IsolatedProfile.EnsureProfileDirectory(
+        Path.Combine(Isolation.IsolatedProfile.ProfileRoot, "workspace"));
 
     // The directory suggested by the object is not an explicit user export choice.
     public static string InitialObjectExportDirectory(string? siteFolder) =>
-        InitialObjectExportDirectory(siteFolder, Demo.DemoMode.Active ? DemoWorkspaceDirectory() : null);
+        InitialObjectExportDirectory(siteFolder, Isolation.IsolatedProfile.Active ? IsolatedWorkspaceDirectory() : null);
 
-    internal static string InitialObjectExportDirectory(string? siteFolder, string? demoWorkspace)
+    internal static string InitialObjectExportDirectory(string? siteFolder, string? isolatedWorkspace)
     {
-        if (demoWorkspace is not null && (siteFolder is null ||
-            !Demo.DemoMode.IsUnredirectedProfilePath(demoWorkspace, siteFolder))) return demoWorkspace;
+        if (isolatedWorkspace is not null && (siteFolder is null ||
+            !Isolation.IsolatedProfile.IsUnredirectedProfilePath(isolatedWorkspace, siteFolder))) return isolatedWorkspace;
         return Directory.Exists(siteFolder) ? siteFolder! :
-            demoWorkspace ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            isolatedWorkspace ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
     }
 
     public static void SaveSettings(Dictionary<string, JsonElement> data)

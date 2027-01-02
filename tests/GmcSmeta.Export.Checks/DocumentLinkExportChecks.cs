@@ -6,14 +6,14 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 using GmcSmeta.App;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 
 internal static class DocumentLinkExportChecks
 {
     internal static void Run()
     {
-        Require(!DemoMode.Active, "Document link overwrite test must use OFFICE mode.");
+        Require(!IsolatedProfile.Active, "Document link overwrite test must use OFFICE mode.");
         var pickerFactory = typeof(ContractDocumentSave).GetMethod("CreateDestinationDialog",
             BindingFlags.Static | BindingFlags.NonPublic) ?? throw new InvalidOperationException("Shared save dialog factory missing.");
         var dialog = (SaveFileDialog)(pickerFactory.Invoke(null,

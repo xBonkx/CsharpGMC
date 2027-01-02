@@ -2,12 +2,12 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace GmcSmeta.Core.Demo;
+namespace GmcSmeta.Core.Isolation;
 
-/// <summary>Conservative Windows filename policy for the isolated DEMO profile.
+/// <summary>Conservative Windows filename policy for the isolated profile.
 /// This is not a security sandbox: path checks cannot lock ancestors against
 /// concurrent replacement by another process.</summary>
-internal static class DemoWindowsPaths
+internal static class IsolatedWindowsPaths
 {
     internal static void Validate(string path)
     {

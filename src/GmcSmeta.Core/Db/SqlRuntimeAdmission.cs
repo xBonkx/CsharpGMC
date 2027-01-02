@@ -1,5 +1,5 @@
 using System.Data;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -44,7 +44,7 @@ internal static class SqlRuntimeAdmission
         int contractVersion=SqlRuntimeSecurity.LegacyContractVersion)
     {
         var binding = new LaunchBinding(connectionString, deployment, epoch,contractVersion);
-        if (DemoMode.OwnedShellActive || Interlocked.CompareExchange(ref _launch, binding, null) is not null)
+        if (IsolatedProfile.OwnedShellActive || Interlocked.CompareExchange(ref _launch, binding, null) is not null)
             throw new InvalidOperationException("S-01 launch already selected.");
     }
 
@@ -157,7 +157,7 @@ internal static class SqlRuntimeAdmission
             Deployment = deployment;
             Epoch = epoch;
             ContractVersion=contractVersion;
-            _target = DemoMode.OwnedSessionBinding.ComparableTarget(builder);
+            _target = IsolatedProfile.OwnedSessionBinding.ComparableTarget(builder);
         }
 
         internal static void ValidateTransport(SqlConnectionStringBuilder builder)
@@ -179,7 +179,7 @@ internal static class SqlRuntimeAdmission
             if (System.Transactions.Transaction.Current is not null)
                 throw new InvalidOperationException("S-01 requires an explicit local transaction.");
             ValidateTransport(target);
-            DemoMode.OwnedSessionBinding.RequireTargetMatch(_target, target);
+            IsolatedProfile.OwnedSessionBinding.RequireTargetMatch(_target, target);
         }
 
         internal void RequireDeployment(string deployment)

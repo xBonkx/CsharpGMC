@@ -20,7 +20,6 @@
     <!-- Set before WPF initializes TextBox metadata; paint selected glyphs over the fill. -->
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.Controls.Text.UseAdornerForTextboxSelectionRendering" Value="false" />
     <Resource Include="Assets\app.ico" Link="Assets\app.ico" />
-    <None Update="demo-capability.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
     <None Update="s01-runtime-capability.txt" Condition="'$(S01StrictTest)' != 'true'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
     <InternalsVisibleTo Include="GmcSmeta.App.Checks" />
     <InternalsVisibleTo Include="GmcSmeta.Letters.Checks" />
@@ -42,7 +41,7 @@
   </ItemGroup>
 
   <!-- Only the explicitly built Office release embeds the administrator's
-       exported password-free binding; development/strict/demo builds do not. -->
+       exported password-free binding; development/strict builds do not. -->
   <ItemGroup Condition="'$(S01OfficeRelease)' == 'true' and '$(S01OfficeBindingResource)' != ''">
     <EmbeddedResource Include="$(S01OfficeBindingResource)" LogicalName="GmcSmeta.OfficeRuntimeBinding.json" />
   </ItemGroup>

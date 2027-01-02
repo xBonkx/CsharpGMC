@@ -1,5 +1,5 @@
 using System.Data;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -57,7 +57,7 @@ internal static class SqlWorkspaceStartupAdmission
             case SqlWorkspaceStartupProtocol.OwnedSchema32 when ownedNonce is not null &&
                 expectedEpoch is Guid epoch && epoch != Guid.Empty:
                 SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedNonce);
-                DemoMode.RequireOwnedProcessEpoch(epoch);
+                IsolatedProfile.RequireOwnedProcessEpoch(epoch);
                 return;
             default:
                 throw new InvalidOperationException("Explicit and consistent startup protocol evidence required.");
@@ -111,7 +111,7 @@ internal static class SqlWorkspaceStartupAdmission
             Guid expectedEpoch, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            var installDirectory = DemoMode.RequireOwnedShellInstallation(
+            var installDirectory = IsolatedProfile.RequireOwnedShellInstallation(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 Environment.ProcessPath, AppContext.BaseDirectory);
             RequireTarget(connectionString, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, expectedEpoch);
@@ -166,7 +166,7 @@ internal static class SqlWorkspaceStartupAdmission
             Guid expectedEpoch, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            var installDirectory = DemoMode.RequireOwnedShellInstallation(
+            var installDirectory = IsolatedProfile.RequireOwnedShellInstallation(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 Environment.ProcessPath, AppContext.BaseDirectory);
             var navigation = await ReadNavigationAsync(connectionString, nonce, expectedEpoch, token).ConfigureAwait(false);

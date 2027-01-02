@@ -13,7 +13,7 @@ using System.Windows.Media;
 using System.Xml.Linq;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -94,9 +94,9 @@ internal static class RuntimeOwnedOrderIssueChecks
         try
         {
             Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")=="1"&&
-                !DemoMode.Active&&DemoMode.IsUnredirectedProfilePath(@"D:\",FixtureRoot),"exact isolated disposable order fixture required");
+                !IsolatedProfile.Active&&IsolatedProfile.IsUnredirectedProfilePath(@"D:\",FixtureRoot),"exact isolated disposable order fixture required");
             var manifest=Path.Combine(FixtureRoot,"fixture.json");var seedMarker=Path.Combine(FixtureRoot,"seed-attempt.json");var attempt=Path.Combine(FixtureRoot,"wpf-attempt.json");
-            Need(File.Exists(manifest)&&File.Exists(seedMarker)&&!File.Exists(attempt)&&DemoMode.IsUnredirectedProfilePath(FixtureRoot,manifest)&&DemoMode.IsUnredirectedProfilePath(FixtureRoot,seedMarker),"new reviewed seed manifest required, never replay");
+            Need(File.Exists(manifest)&&File.Exists(seedMarker)&&!File.Exists(attempt)&&IsolatedProfile.IsUnredirectedProfilePath(FixtureRoot,manifest)&&IsolatedProfile.IsUnredirectedProfilePath(FixtureRoot,seedMarker),"new reviewed seed manifest required, never replay");
             var fixture=JsonSerializer.Deserialize<Fixture>(File.ReadAllText(manifest))??throw new InvalidDataException("Missing fixture");
             using var seed=JsonDocument.Parse(File.ReadAllText(seedMarker));
             Need(fixture.Status=="PASS"&&fixture.FixtureProfile=="owned-order-ui-v1"&&Regex.IsMatch(fixture.Instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z")&&
@@ -120,11 +120,11 @@ internal static class RuntimeOwnedOrderIssueChecks
             var xaml=Path.Combine(install,"src","GmcSmeta.App","App.xaml");
             var expectedXamlHash=Environment.GetEnvironmentVariable("GMC_INPUT_ORDER_APP_XAML_SHA256");
             Need(expectedXamlHash is {Length:64}&&expectedXamlHash.All(Uri.IsHexDigit)&&File.Exists(xaml)&&
-                DemoMode.IsUnredirectedProfilePath(install,xaml)&&FileHash(xaml).Equals(expectedXamlHash,StringComparison.OrdinalIgnoreCase),
+                IsolatedProfile.IsUnredirectedProfilePath(install,xaml)&&FileHash(xaml).Equals(expectedXamlHash,StringComparison.OrdinalIgnoreCase),
                 "exact current App.xaml source must be staged inside the canonical owned test install before the attempt");
             var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var expectedProfile=Path.Combine(local,"GMC-Smeta-Demo","CSharp","owned-s01-profiles",nonce);
-            Need(!Directory.Exists(expectedProfile)&&!File.Exists(expectedProfile)&&DemoMode.IsUnredirectedProfilePath(local,expectedProfile),"new private owned profile required; normal profile forbidden");
+            Need(!Directory.Exists(expectedProfile)&&!File.Exists(expectedProfile)&&IsolatedProfile.IsUnredirectedProfilePath(local,expectedProfile),"new private owned profile required; normal profile forbidden");
             int blocked=0;using var guard=SqlStrictMetaRevGuard.BeginOwned(cs,nonce,_=>Interlocked.Increment(ref blocked));
             var native=ReadNative(cs,nonce);Need(native.Journal==0&&native.History==0,"fresh exact J0 required");
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs,nonce,Guid.ParseExact(fixture.Epoch,"N"),default).GetAwaiter().GetResult();
@@ -136,9 +136,9 @@ internal static class RuntimeOwnedOrderIssueChecks
             {JsonSerializer.Serialize(marker,new{fixture.Database,fixture.DatabaseGuid,fixture.Nonce,fixture.Epoch,StartedUtc=DateTime.UtcNow});marker.Flush(true);}
             // Standard owned-process admission requires the canonical installed
             // test executable and configures a new nonce-specific profile BEFORE WPF.
-            DemoMode.ConfigureOwnedProcess(lease);
-            Need(DemoMode.Active&&DemoMode.ProfileRoot==expectedProfile&&DemoMode.ApplicationData==Path.Combine(expectedProfile,"profile")&&
-                DemoMode.IsUnredirectedProfilePath(expectedProfile,PeopleDocuments.TemplatesFolder),"private profile admission failed");
+            IsolatedProfile.ConfigureOwnedProcess(lease);
+            Need(IsolatedProfile.Active&&IsolatedProfile.ProfileRoot==expectedProfile&&IsolatedProfile.ApplicationData==Path.Combine(expectedProfile,"profile")&&
+                IsolatedProfile.IsUnredirectedProfilePath(expectedProfile,PeopleDocuments.TemplatesFolder),"private profile admission failed");
             app=Program.CreateApplication();
             var owned=new OrdersWindow(cs,1,1,nonce,lease.Cursor,()=>lease.Cursor,()=>lease.HasRetainedTransport){ShowInTaskbar=false};
             window=owned;owned.Show();
@@ -146,13 +146,13 @@ internal static class RuntimeOwnedOrderIssueChecks
             var personBox=Named<ComboBox>(owned,"PersonBox");var make=Named<Button>(owned,"MakeButton");var templateList=Named<ItemsControl>(owned,"TemplateList");
             var history=Named<ListBox>(owned,"OrderHistory");var folder=Named<TextBlock>(owned,"FolderInfo").Text;
             var expectedFolder=Path.Combine(expectedProfile,"workspace","orders",PeopleRules.SafeFileName(first.Site.Name),"допуск");
-            Need(folder==expectedFolder&&DemoMode.IsUnredirectedProfilePath(expectedProfile,folder)&&Equals(Member(owned,"_folder"),folder)&&
+            Need(folder==expectedFolder&&IsolatedProfile.IsUnredirectedProfilePath(expectedProfile,folder)&&Equals(Member(owned,"_folder"),folder)&&
                 (!Directory.Exists(folder)||!Directory.EnumerateFileSystemEntries(folder).Any()),"only empty private local output folder may be opened");
             var choices=templateList.Items.Cast<OrdersWindow.OrderTemplateChoice>().ToArray();
-            Need(choices.Length==3&&choices.All(c=>Path.GetDirectoryName(c.Path)==PeopleDocuments.TemplatesFolder&&File.Exists(c.Path)&&DemoMode.IsUnredirectedProfilePath(expectedProfile,c.Path)),"reviewed embedded templates only");
+            Need(choices.Length==3&&choices.All(c=>Path.GetDirectoryName(c.Path)==PeopleDocuments.TemplatesFolder&&File.Exists(c.Path)&&IsolatedProfile.IsUnredirectedProfilePath(expectedProfile,c.Path)),"reviewed embedded templates only");
             var templateHashes=choices.ToDictionary(c=>c.Path,c=>FileHash(c.Path));
-            var settings=Path.Combine(DemoMode.ApplicationData,"GMC-Smeta-Next","orders-off.json");
-            Need(!File.Exists(settings)&&DemoMode.IsUnredirectedProfilePath(expectedProfile,settings),"private fresh preferences required");
+            var settings=Path.Combine(IsolatedProfile.ApplicationData,"GMC-Smeta-Next","orders-off.json");
+            Need(!File.Exists(settings)&&IsolatedProfile.IsUnredirectedProfilePath(expectedProfile,settings),"private fresh preferences required");
             void SetChoices(params int[] selected)
             {
                 for(int i=0;i<choices.Length;i++)
@@ -186,7 +186,7 @@ internal static class RuntimeOwnedOrderIssueChecks
                 foreach(var i in selected)
                 {
                     var name=PeopleRules.SafeFileName("Приказ №"+nextNumber.Replace('/','-')+" "+choices[i].Title)+".docx";
-                    var path=Path.Combine(folder,name);Need(DemoMode.IsUnredirectedProfilePath(expectedProfile,path)&&!File.Exists(path),"expected fresh private file absent");expectedFiles.Add(path);nextNumber=PeopleRules.NextNumber(nextNumber);
+                    var path=Path.Combine(folder,name);Need(IsolatedProfile.IsUnredirectedProfilePath(expectedProfile,path)&&!File.Exists(path),"expected fresh private file absent");expectedFiles.Add(path);nextNumber=PeopleRules.NextNumber(nextNumber);
                 }
                 // A failed modal or unknown commit is never dismissed/replayed.
                 // Observe on the UI thread; watchdog reads only immutable strings.
@@ -231,7 +231,7 @@ internal static class RuntimeOwnedOrderIssueChecks
                 Mark("exact_word_check");nextNumber=number;
                 foreach(var path in expectedFiles)
                 {
-                    Need(File.Exists(path)&&DemoMode.IsUnredirectedProfilePath(expectedProfile,path),"private actual Word output missing");var text=WordText(path);
+                    Need(File.Exists(path)&&IsolatedProfile.IsUnredirectedProfilePath(expectedProfile,path),"private actual Word output missing");var text=WordText(path);
                     Need(!Regex.IsMatch(text,@"\{[А-Яа-я_]+\}")&&(text.Contains(person.DisplayGenitive,StringComparison.Ordinal)||text.Contains(person.Fio,StringComparison.Ordinal))&&
                         text.Contains(contract,StringComparison.Ordinal)&&text.Contains(siteName,StringComparison.Ordinal)&&text.Contains(nextNumber,StringComparison.Ordinal)&&
                         text.Contains(PeopleRules.DateLong(day),StringComparison.Ordinal)&&text.Contains(first.Companies.Single(c=>c.Id==1).SignerName,StringComparison.Ordinal),"actual Word current employee/date/requisites mismatch");

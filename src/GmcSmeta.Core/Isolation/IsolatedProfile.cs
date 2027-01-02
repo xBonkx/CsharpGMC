@@ -1,18 +1,11 @@
-using System.Data;
 using GmcSmeta.Core.Db;
-using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 
-namespace GmcSmeta.Core.Demo;
+namespace GmcSmeta.Core.Isolation;
 
-/// <summary>Temporary native SQL Server test mode, not a second storage backend.</summary>
-public static class DemoMode
+public static class IsolatedProfile
 {
     public const string Prefix = "GmcSmetaPilot_Test_Agreement_Demo_";
-    // Local default instance only. The demo build runs on the same PC as the
-    // generated test databases; SQL Server Express is not required.
-    public const string LocalServer = @"lpc:.";
-    public const string Marker = "gmc_demo_ready";
     private static string? _ownedProfileRoot;
     private static OwnedSessionBinding? _ownedBinding;
     internal static bool OwnedShellActive => _ownedProfileRoot is not null || SqlRuntimeAdmission.Active;
@@ -96,70 +89,22 @@ public static class DemoMode
             cursor.Version >= Cursor.Version;
     }
 
-    public static bool Active => _ownedProfileRoot is not null || IsRequested(Environment.GetCommandLineArgs().Skip(1));
-    public static bool SmokeTest => IsSmokeRequested(Environment.GetCommandLineArgs().Skip(1));
-    public static bool IsSmokeRequested(IEnumerable<string> args)
-    {
-        var items = args.ToArray();
-        return IsRequested(items) && items.Contains("--smoke-test");
-    }
-
-    // Best-effort diagnostics in the isolated local DEMO profile; never change
-    // the result of a database guard or try an office path if logging fails.
-    public static void ResetSmokeReport()
-    {
-        if (!SmokeTest) return;
-        try { File.Delete(ProfilePath(Path.Combine(ProfileRoot, "smoke-error.txt"))); }
-        catch { /* diagnostic only */ }
-    }
-
-    public static void ReportSmokeFailure(string phase, Exception? error = null)
-    {
-        if (!SmokeTest) return;
-        try
-        {
-            var root = ProfileRoot;
-            EnsureProfileDirectory(root);
-            File.AppendAllText(ProfilePath(Path.Combine(root, "smoke-error.txt")),
-                $"{DateTime.UtcNow:O} {phase}" +
-                (error is null ? "" : $" · {error.GetType().Name}: {error.Message}") +
-                Environment.NewLine);
-        }
-        catch { /* diagnostic only */ }
-    }
-    public static bool IsRequested(IEnumerable<string> args) =>
+    public static bool Active => _ownedProfileRoot is not null;
+    public static bool IsRetiredLaunch(IEnumerable<string> args) =>
         args.Any(arg => string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(arg, "--demo-launch", StringComparison.OrdinalIgnoreCase));
 
-    public static string DatabaseFromArgs(IEnumerable<string> args)
-    {
-        var items = args.ToArray();
-        if (items.Length is not (2 or 3) || items[0] != "--demo" ||
-            (items.Length == 3 && items[2] != "--smoke-test") ||
-            !Regex.IsMatch(items[1], @"\A" + Prefix + @"[0-9a-f]{12}\z", RegexOptions.CultureInvariant))
-            throw new InvalidOperationException("Запуск: --demo GmcSmetaPilot_Test_Agreement_Demo_<идентификатор>.");
-        return items[1];
-    }
-
-    // A versioned EXE in the dedicated test installation is never an office
-    // entry point, even when Explorer supplies inherited office SQL settings.
     public static void RequireExplicitLaunch(IEnumerable<string> args, string? localData, string? executable)
     {
-        var items = args.ToArray();
-        if (IsRequested(items))
-        {
-            DatabaseFromArgs(items);
-            return;
-        }
+        if (IsRetiredLaunch(args)) throw new InvalidOperationException("Старый тестовый запуск отключён.");
         if (string.IsNullOrWhiteSpace(localData) || string.IsNullOrWhiteSpace(executable) ||
             !Path.IsPathFullyQualified(localData) || !Path.IsPathFullyQualified(executable)) return;
         var root = Path.Combine(Path.GetFullPath(localData), "GMC-Smeta-Demo", "CSharp");
         if (IsWithin(root, executable))
-            throw new InvalidOperationException("Откройте тестовую программу отдельным ярлыком --demo.");
+            throw new InvalidOperationException("Запуск из прежнего тестового каталога запрещён.");
     }
 
-    // Keep owned S-01 clients under the installed test tree, never the
-    // normal DEMO database profile or a path inherited from the launcher.
+    // Preserve the installed S-01 directory contract independently of retired launch arguments.
     private static string OwnedShellRoot(string localData) =>
         Path.Combine(localData, "GMC-Smeta-Demo", "CSharp", "owned-s01");
 
@@ -213,8 +158,8 @@ public static class DemoMode
     // and its parents. Missing components may be created by the caller.
     public static string RequireUnredirectedProfilePath(string root, string candidate)
     {
-        DemoWindowsPaths.Validate(root);
-        DemoWindowsPaths.Validate(candidate);
+        IsolatedWindowsPaths.Validate(root);
+        IsolatedWindowsPaths.Validate(candidate);
         // Path.GetFullPath silently expands 8.3 short aliases component-wise, so
         // the canonical checks below never see them. Compare the raw form: any
         // difference means the OS resolved a short name — reject it outright.
@@ -224,8 +169,8 @@ public static class DemoMode
         if (!IsWithin(root, candidate))
             throw new InvalidOperationException("Путь находится вне тестового профиля.");
         var full = Path.GetFullPath(raw);
-        DemoWindowsPaths.RequireExactRootPrefix(root, full);
-        DemoWindowsPaths.RequireLocalDrive(full);
+        IsolatedWindowsPaths.RequireExactRootPrefix(root, full);
+        IsolatedWindowsPaths.RequireLocalDrive(full);
         for (string? part = full; part is not null; part = Path.GetDirectoryName(part))
         {
             FileAttributes attributes;
@@ -234,7 +179,7 @@ public static class DemoMode
             catch (DirectoryNotFoundException) { continue; }
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("Перенаправление файлов тестового профиля запрещено: " + part);
-            DemoWindowsPaths.RequireCanonicalComponent(part, (attributes & FileAttributes.Directory) != 0);
+            IsolatedWindowsPaths.RequireCanonicalComponent(part, (attributes & FileAttributes.Directory) != 0);
         }
         return full;
     }
@@ -258,17 +203,11 @@ public static class DemoMode
         return ProfilePath(safe);
     }
 
-    private static string CurrentDatabase => DatabaseFromArgs(Environment.GetCommandLineArgs().Skip(1));
-
-    // Capture the real Windows root once, before overriding process environment.
-    private static readonly Lazy<string> DemoProfileRoot = new(() => ResolveProfileRoot(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), CurrentDatabase));
-
-    public static string ProfileRoot => _ownedProfileRoot ?? DemoProfileRoot.Value;
+    public static string ProfileRoot => _ownedProfileRoot ?? throw new InvalidOperationException("No isolated profile.");
 
     // Snapshot the real data roots before ConfigureProcess redirects APPDATA and
-    // LOCALAPPDATA. Explicit exports may leave the current DEMO profile, but
-    // must not write into the original application data or another DEMO profile.
+    // LOCALAPPDATA. Explicit exports may leave the current isolated profile, but
+    // must not write into the original application data or another isolated profile.
     private static readonly Lazy<string[]> OriginalDataRoots = new(() => new[]
     {
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -282,15 +221,6 @@ public static class DemoMode
 
     internal static IReadOnlyList<string> ProtectedExportRoots => OriginalDataRoots.Value;
 
-    public static string ResolveProfileRoot(string localData, string database)
-    {
-        DatabaseFromArgs(["--demo", database]);
-        if (string.IsNullOrWhiteSpace(localData) || !Path.IsPathFullyQualified(localData) ||
-            localData.StartsWith(@"\\", StringComparison.Ordinal) || localData.StartsWith("//", StringComparison.Ordinal))
-            throw new InvalidOperationException("Не найден локальный профиль Windows для тестового режима.");
-        return Path.Combine(Path.GetFullPath(localData), "GMC-Smeta-Demo", "CSharp", database);
-    }
-
     public static string ApplicationData => Active
         ? ProfilePath(Path.Combine(ProfileRoot, "profile"))
         : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
@@ -298,27 +228,6 @@ public static class DemoMode
     public static string LocalData => Active
         ? ProfilePath(Path.Combine(ProfileRoot, "local"))
         : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-
-    public static string CreateConnectionString(string database)
-    {
-        DatabaseFromArgs(["--demo", database]);
-        return new SqlConnectionStringBuilder
-        {
-            DataSource = LocalServer,
-            InitialCatalog = database,
-            IntegratedSecurity = true,
-            Encrypt = SqlConnectionEncryptOption.Mandatory,
-            TrustServerCertificate = true, // local Shared Memory only, never the office TLS profile
-            ConnectTimeout = 5,
-            ApplicationName = "GMC-Smeta C# DEMO"
-        }.ConnectionString;
-    }
-
-    public static void ConfigureProcess(string[] args)
-    {
-        var database = DatabaseFromArgs(args);
-        ConfigureIsolatedProfile(CreateConnectionString(database));
-    }
 
     internal static void ConfigureOwnedProcess(SqlWorkspaceStartupAdmission.OwnedStartupLease lease)
     {
@@ -365,71 +274,14 @@ public static class DemoMode
         }
     }
 
-    public static void ValidateConnection(SqlConnectionStringBuilder builder,
-        IEnumerable<string> args)
+    public static void ValidateConnection(SqlConnectionStringBuilder builder)
     {
         if (OwnedShellActive)
         {
             RequireOwnedProcessTarget(builder);
             return;
         }
-        var items = args.ToArray();
-        if (!IsRequested(items))
-        {
-            if (builder.InitialCatalog.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Откройте тестовую базу отдельным ярлыком --demo.");
-            return;
-        }
-        var database = DatabaseFromArgs(items);
-        if (!string.Equals(builder.InitialCatalog, database, StringComparison.Ordinal) ||
-            !string.Equals(builder.DataSource, LocalServer, StringComparison.OrdinalIgnoreCase) ||
-            !builder.IntegratedSecurity || !string.IsNullOrEmpty(builder.AttachDBFilename) ||
-            !string.IsNullOrEmpty(builder.FailoverPartner))
-            throw new InvalidOperationException("Тестовый запуск привязан к своей локальной базе.");
-    }
-
-    private const string IdentitySql = """
-        SELECT DB_NAME(),
-          CONVERT(nvarchar(128),SERVERPROPERTY('ComputerNamePhysicalNetBIOS')),
-          CONVERT(nvarchar(128),SERVERPROPERTY('InstanceName')),
-          CONVERT(nvarchar(128),CONNECTIONPROPERTY('net_transport')),
-          (SELECT CONVERT(nvarchar(128),[value]) FROM dbo.meta WHERE [key]=N'gmc_demo_ready'),
-          (SELECT CONVERT(nvarchar(32),[value]) FROM dbo.meta WHERE [key]=N'schema_version')
-        """;
-
-    public static void ValidateIdentity(IDataRecord row, string database, string machine)
-    {
-        string Text(int index) => row.IsDBNull(index) ? "" : Convert.ToString(row.GetValue(index)) ?? "";
-        var instance = Text(2);
-        // The local default instance reports NULL/empty; named local installs
-        // report their instance name. The endpoint itself is pinned to lpc:.
-        var defaultInstance = string.IsNullOrWhiteSpace(instance) ||
-            instance.Equals("MSSQLSERVER", StringComparison.OrdinalIgnoreCase);
-        if (Text(0) != database || !Text(1).Equals(machine, StringComparison.OrdinalIgnoreCase) ||
-            !defaultInstance ||
-            !Text(3).Equals("Shared memory", StringComparison.OrdinalIgnoreCase) ||
-            Text(4) != database || Text(5) != "32")
-            throw new InvalidOperationException("Тестовая база, локальный сервер, метка готовности или схема 32 не подтверждены.");
-    }
-
-    public static void VerifyDatabase(SqlConnection connection)
-    {
-        if (OwnedShellActive) throw new InvalidOperationException("Legacy DEMO admission is not owned admission.");
-        if (!Active) return;
-        using var cmd = new SqlCommand(IdentitySql, connection);
-        using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) throw new InvalidOperationException("Не удалось проверить тестовую базу.");
-        ValidateIdentity(reader, CurrentDatabase, Environment.MachineName);
-    }
-
-    public static async Task VerifyDatabaseAsync(SqlConnection connection, CancellationToken token)
-    {
-        if (OwnedShellActive) throw new InvalidOperationException("Legacy DEMO admission is not owned admission.");
-        if (!Active) return;
-        using var cmd = new SqlCommand(IdentitySql, connection);
-        using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
-        if (!await reader.ReadAsync(token).ConfigureAwait(false))
-            throw new InvalidOperationException("Не удалось проверить тестовую базу.");
-        ValidateIdentity(reader, CurrentDatabase, Environment.MachineName);
+        if (builder.InitialCatalog.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Подключение к прежней тестовой базе запрещено.");
     }
 }

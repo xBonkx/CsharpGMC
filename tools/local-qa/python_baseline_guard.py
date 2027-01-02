@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 
-REFERENCE_FILES = ("smeta/__init__.py", "smeta/demo_sql.py", "smeta/builder.py",
+REFERENCE_FILES = ("smeta/__init__.py", "smeta/builder.py",
                    "smeta/db.py", "smeta/sql_server.py")
 
 

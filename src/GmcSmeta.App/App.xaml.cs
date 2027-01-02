@@ -4,7 +4,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Runtime.InteropServices;
 using GmcSmeta.Core;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Db;
 using GmcSmeta.RuntimeLaunch;
 
@@ -79,7 +79,7 @@ public partial class App : Application
                 (_officeInvocationArgs is not null &&
                     (!OfficeRuntimeLaunchProfile.IsOfficeTransitionArguments(e.Args) ||
                      !e.Args.SequenceEqual(_officeInvocationArgs, StringComparer.Ordinal))) ||
-                !DemoMode.OwnedShellActive || !lease.HasRetainedTransport ||
+                !IsolatedProfile.OwnedShellActive || !lease.HasRetainedTransport ||
                 !(SqlRuntimeAdmission.Active
                     ? SqlRuntimeAdmission.TryParseCurrent(_officeLaunchArgs ?? e.Args, out var nonce, out var epoch)
                     : SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(e.Args, out nonce, out epoch)) ||
@@ -90,21 +90,19 @@ public partial class App : Application
             }
         }
         // Direct Application.Run cannot bypass the explicit admission.
-        else if (DemoMode.OwnedShellActive ||
+        else if (IsolatedProfile.OwnedShellActive ||
             GmcSmeta.Core.Db.SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args) ||
-            DemoMode.IsOwnedShellInstallation(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            IsolatedProfile.IsOwnedShellInstallation(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 Environment.ProcessPath, AppContext.BaseDirectory))
         {
             Shutdown(2);
             return;
         }
-        var demo = !owned && GmcSmeta.Core.Demo.DemoMode.IsRequested(e.Args);
-        var demoSmoke = demo && e.Args.Contains("--smoke-test");
-        // DEMO process isolation is already established by StartupEntryPoint.
+        if (IsolatedProfile.IsRetiredLaunch(e.Args)) { Shutdown(2); return; }
         StartupTrace.Mark("app_startup_enter");
         StartupTrace.MarkBuild();
         StartupTrace.Mark("app_previous_process_wait_begin");
-        if (!demo && !owned && !UpdateRestartCoordinator.WaitForPreviousProcess(e.Args))
+        if (!owned && !UpdateRestartCoordinator.WaitForPreviousProcess(e.Args))
         {
             StartupTrace.Mark("app_previous_process_wait_failed");
             MessageBox.Show("Предыдущий процесс не завершился. Откройте программу с ярлыка после его закрытия.",
@@ -114,7 +112,7 @@ public partial class App : Application
         }
         StartupTrace.Mark("app_previous_process_wait_end");
         StartupTrace.Mark("app_branding_begin");
-        InstallWindowBranding(demo ? ShellAppId + ".Demo" : owned ? ShellAppId + ".OwnedS01" : ShellAppId);
+        InstallWindowBranding(owned ? ShellAppId + ".OwnedS01" : ShellAppId);
         StartupTrace.Mark("app_branding_end");
         StartupTrace.Mark("app_interaction_setup_begin");
         VisualRenderingPolicy.Install();
@@ -155,15 +153,12 @@ public partial class App : Application
             StartupTrace.Mark("app_sql_connection_missing");
             // A legacy taskbar pin may start a versioned office EXE directly.
             // Recover only the known installed office launcher, never guess SQL credentials.
-            if (!demo && OfficeTaskbarLaunch.TryRedirect())
+            if (OfficeTaskbarLaunch.TryRedirect())
             {
                 Shutdown(0);
                 return;
             }
-            if (demoSmoke)
-                GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("missing-sql-connection");
-            else
-                MessageBox.Show("Откройте ГМЦ-Смету с рабочего ярлыка.", "ГМЦ-Смета",
+            MessageBox.Show("Откройте ГМЦ-Смету с рабочего ярлыка.", "ГМЦ-Смета",
                     MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown(1);
             return;
@@ -179,51 +174,31 @@ public partial class App : Application
             window.InitializeWorkspaceNavigation();
             StartupTrace.Mark("app_workspace_navigation_attached");
         }
-        catch (Exception ex) when (demoSmoke || owned)
+        catch (Exception) when (owned)
         {
-            GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("main-window-construction", ex);
             Shutdown(1);
             return;
         }
         MainWindow = window;
-        if (!demo && !owned) OfficeTaskbarLaunch.Attach(window);
+        if (!owned) OfficeTaskbarLaunch.Attach(window);
         EventHandler? rendered = null;
         rendered = async (_, _) =>
         {
             window.ContentRendered -= rendered;
             StartupTrace.Mark("app_main_content_rendered");
             WpfStartupEvidence.Checkpoint("first_render");
-            if (!demoSmoke)
-            {
-                if (!await window.InitializeWorkspaceAsync(offerRetry: !owned) && owned)
-                    Shutdown(1);
-                return;
-            }
-
-            var ready = false;
-            try
-            {
-                if (await window.InitializeWorkspaceAsync(offerRetry: false))
-                    ready = await window.VerifyDemoEstimateAsync();
-                else
-                    GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("workspace-not-ready");
-            }
-            catch (Exception ex)
-            {
-                GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("workspace-or-estimate", ex);
-            }
-            Shutdown(ready ? 0 : 1);
+            if (!await window.InitializeWorkspaceAsync(offerRetry: !owned) && owned)
+                Shutdown(1);
         };
         window.ContentRendered += rendered;
         try { window.Show(); }
-        catch (Exception ex) when (demoSmoke || owned)
+        catch (Exception) when (owned)
         {
-            GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("main-window-show", ex);
             Shutdown(1);
             return;
         }
         StartupTrace.Mark("app_main_show_returned");
         ShutdownMode = ShutdownMode.OnMainWindowClose;
-        if (!demo && !owned) UpdateRestartCoordinator.Attach(window);
+        if (!owned) UpdateRestartCoordinator.Attach(window);
     }
 }

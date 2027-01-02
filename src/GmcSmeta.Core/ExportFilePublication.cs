@@ -7,25 +7,25 @@ public static class ExportFilePublication
     // Separate preparation from publication so UI callers can verify their
     // document context after rendering, without holding the output in memory.
     public static PreparedExport Stage(string path, Action<Stream> render) =>
-        StageCore(path, render, Demo.DemoMode.Active
-            ? new DemoExportScope(Demo.DemoMode.ProfileRoot, Demo.DemoMode.ProtectedExportRoots)
+        StageCore(path, render, Isolation.IsolatedProfile.Active
+            ? new IsolatedExportScope(Isolation.IsolatedProfile.ProfileRoot, Isolation.IsolatedProfile.ProtectedExportRoots)
             : null);
 
     // Explicit profile argument also supports filesystem-only regression tests.
-    public static PreparedExport StageForDemoProfile(string profileRoot, string path, Action<Stream> render,
+    public static PreparedExport StageForIsolatedProfile(string profileRoot, string path, Action<Stream> render,
         params string[] protectedDataRoots)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileRoot);
-        Demo.DemoWindowsPaths.Validate(profileRoot);
-        return StageCore(path, render, new DemoExportScope(Path.GetFullPath(profileRoot), protectedDataRoots));
+        Isolation.IsolatedWindowsPaths.Validate(profileRoot);
+        return StageCore(path, render, new IsolatedExportScope(Path.GetFullPath(profileRoot), protectedDataRoots));
     }
 
-    internal sealed class DemoExportScope
+    internal sealed class IsolatedExportScope
     {
         internal string ProfileRoot { get; }
         private readonly string[] _protectedRoots;
 
-        internal DemoExportScope(string profileRoot, IEnumerable<string> protectedRoots)
+        internal IsolatedExportScope(string profileRoot, IEnumerable<string> protectedRoots)
         {
             ProfileRoot = profileRoot;
             _protectedRoots = protectedRoots.Select(root =>
@@ -36,31 +36,31 @@ public static class ExportFilePublication
             }).ToArray();
         }
 
-        internal bool Owns(string path) => Demo.DemoMode.IsWithin(ProfileRoot, path);
+        internal bool Owns(string path) => Isolation.IsolatedProfile.IsWithin(ProfileRoot, path);
 
         internal void RejectProtectedExternalPath(string path)
         {
-            if (!Owns(path) && _protectedRoots.Any(root => Demo.DemoMode.IsWithin(root, path)))
+            if (!Owns(path) && _protectedRoots.Any(root => Isolation.IsolatedProfile.IsWithin(root, path)))
                 throw new InvalidOperationException("Тестовая выгрузка запрещена в рабочий профиль или другой тестовый профиль.");
         }
     }
 
-    private static PreparedExport StageCore(string path, Action<Stream> render, DemoExportScope? demoScope)
+    private static PreparedExport StageCore(string path, Action<Stream> render, IsolatedExportScope? scope)
     {
         ArgumentNullException.ThrowIfNull(render);
-        if (demoScope is not null) Demo.DemoWindowsPaths.Validate(path);
+        if (scope is not null) Isolation.IsolatedWindowsPaths.Validate(path);
         var destination = Path.GetFullPath(path);
-        if (demoScope is not null)
+        if (scope is not null)
         {
-            ValidateDemoPath(demoScope, destination);
-            if (!demoScope.Owns(destination) && File.Exists(destination))
+            ValidateIsolatedPath(scope, destination);
+            if (!scope.Owns(destination) && File.Exists(destination))
                 throw new IOException("Тестовая выгрузка не может заменять существующий файл вне тестового профиля.");
         }
         var directory = Path.GetDirectoryName(destination)
             ?? throw new ArgumentException("Не указана папка выгрузки.", nameof(path));
         var temporary = Path.Combine(directory, ".gmc-export-" + Guid.NewGuid().ToString("N") +
             Path.GetExtension(destination));
-        if (demoScope is not null) ValidateDemoPath(demoScope, temporary);
+        if (scope is not null) ValidateIsolatedPath(scope, temporary);
         bool owned = false;
         try
         {
@@ -73,11 +73,11 @@ public static class ExportFilePublication
                     throw new InvalidDataException("Сформирован пустой файл выгрузки.");
                 stream.Flush(flushToDisk: true);
             }
-            return new PreparedExport(temporary, destination, demoScope);
+            return new PreparedExport(temporary, destination, scope);
         }
         catch
         {
-            if (owned) DeleteOwned(temporary, demoScope);
+            if (owned) DeleteOwned(temporary, scope);
             throw;
         }
     }
@@ -94,16 +94,16 @@ public static class ExportFilePublication
         Write(path, stream => stream.Write(bytes));
     }
 
-    private static void ValidateDemoPath(DemoExportScope demoScope, string path)
+    private static void ValidateIsolatedPath(IsolatedExportScope scope, string path)
     {
         // No new file (including a temporary render) may be created in the
-        // original application data roots or in a different DEMO profile.
-        demoScope.RejectProtectedExternalPath(path);
+        // original application data roots or in a different isolated profile.
+        scope.RejectProtectedExternalPath(path);
         // Explicit outside destinations are allowed only on local, unredirected
         // paths. The immediate parent is a containment root for the same guard,
         // which also checks every existing ancestor.
-        if (demoScope.Owns(path))
-            Demo.DemoMode.RequireUnredirectedProfilePath(demoScope.ProfileRoot, path);
+        if (scope.Owns(path))
+            Isolation.IsolatedProfile.RequireUnredirectedProfilePath(scope.ProfileRoot, path);
         else
         {
             if (path.StartsWith(@"\\", StringComparison.Ordinal) ||
@@ -115,15 +115,15 @@ public static class ExportFilePublication
             // The profile guard uses a separator boundary, so normalize the
             // volume-root case separately by checking the candidate itself.
             var containmentRoot = Path.GetPathRoot(parent) == parent ? path : parent;
-            Demo.DemoMode.RequireUnredirectedProfilePath(containmentRoot, path);
+            Isolation.IsolatedProfile.RequireUnredirectedProfilePath(containmentRoot, path);
         }
     }
 
-    private static void DeleteOwned(string temporary, DemoExportScope? demoScope)
+    private static void DeleteOwned(string temporary, IsolatedExportScope? scope)
     {
         try
         {
-            if (demoScope is not null) ValidateDemoPath(demoScope, temporary);
+            if (scope is not null) ValidateIsolatedPath(scope, temporary);
             File.Delete(temporary);
         }
         catch { /* Preserve the original rendering or publication error. */ }
@@ -135,13 +135,13 @@ public static class ExportFilePublication
     {
         private string? _temporary;
         private readonly string _destination;
-        private readonly DemoExportScope? _demoScope;
+        private readonly IsolatedExportScope? _scope;
 
-        internal PreparedExport(string temporary, string destination, DemoExportScope? demoScope)
+        internal PreparedExport(string temporary, string destination, IsolatedExportScope? scope)
         {
             _temporary = temporary;
             _destination = destination;
-            _demoScope = demoScope;
+            _scope = scope;
         }
 
         public void Publish() => Publish(overwrite: true);
@@ -164,13 +164,13 @@ public static class ExportFilePublication
         public void Publish(bool overwrite)
         {
             var temporary = _temporary ?? throw new ObjectDisposedException(nameof(PreparedExport));
-            if (_demoScope is not null)
+            if (_scope is not null)
             {
-                ValidateDemoPath(_demoScope, temporary);
-                ValidateDemoPath(_demoScope, _destination);
+                ValidateIsolatedPath(_scope, temporary);
+                ValidateIsolatedPath(_scope, _destination);
                 // Even if a file appears after Stage, Move must not overwrite
                 // an external document. This is enforced by the filesystem.
-                overwrite = overwrite && _demoScope.Owns(_destination);
+                overwrite = overwrite && _scope.Owns(_destination);
             }
             File.Move(temporary, _destination, overwrite: overwrite);
             _temporary = null;
@@ -183,7 +183,7 @@ public static class ExportFilePublication
         {
             if (_temporary is not { } temporary) return;
             _temporary = null;
-            DeleteOwned(temporary, _demoScope);
+            DeleteOwned(temporary, _scope);
         }
     }
 }

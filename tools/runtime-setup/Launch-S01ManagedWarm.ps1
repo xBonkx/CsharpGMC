@@ -29,7 +29,7 @@ $script:ManagedDatabaseGuid = [Guid]'8e351f6a-2b90-4dc4-be79-558d3593a4b7'
 $script:ManagedBuildRelative = 'src/GmcSmeta.App/bin/Release/net10.0-windows'
 $script:ManagedRequiredFiles = @('GMC-Smeta-Next.exe','GMC-Smeta-Next.dll','GmcSmeta.Core.dll',
     'Microsoft.Data.SqlClient.dll','GMC-Smeta-Next.deps.json','GMC-Smeta-Next.runtimeconfig.json',
-    'demo-capability.txt','s01-runtime-capability.txt')
+    's01-runtime-capability.txt')
 
 function Refuse-ManagedWarm([string]$Reason) {
     throw [InvalidOperationException]::new("ManagedWarm:$Reason")

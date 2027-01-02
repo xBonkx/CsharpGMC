@@ -1,5 +1,5 @@
 using System.Data;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -16,7 +16,7 @@ internal static class SqlWriteProtocolAdmission
     internal static void AppendRequireEpoch(SqlCommand command, SqlWriteIntent intent)
     {
         if (intent.ProtocolEpoch is not Guid epoch) throw new InvalidOperationException("Epoch-bound write intent required.");
-        DemoMode.RequireOwnedProcessEpoch(epoch);
+        IsolatedProfile.RequireOwnedProcessEpoch(epoch);
         command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_protocol WHERE id=1 AND protocol_version=2 AND epoch=@epoch" +
             BindOwnedLaunchGeneration(command) + ") THROW 51006,'Write protocol epoch mismatch',1; ";
         command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
@@ -27,7 +27,7 @@ internal static class SqlWriteProtocolAdmission
     // no check of retention minimum: expired local history is recovered by
     // the existing full read, but a different journal generation is not.
     internal static string BindOwnedLaunchGeneration(SqlCommand command) =>
-        BindOwnedLaunchGeneration(command, DemoMode.OwnedLaunchCursor);
+        BindOwnedLaunchGeneration(command, IsolatedProfile.OwnedLaunchCursor);
 
     internal static string BindOwnedLaunchGeneration(SqlCommand command, SqlWriteFeedCursor? launch)
     {
@@ -99,7 +99,7 @@ internal static class SqlWriteProtocolAdmission
             SqlServerShipments.OwnedShipmentDraftQuantity.FixtureKind) intent.RequireDurableTargets();
         if(SqlShipmentFixAdmission.IsKind(intent.Kind)) intent.RequireDurableTargets();
         if (schema32FixtureNonce is null) SqlWriteClientAdmission.RequireLegacyProcess();
-        else DemoMode.RequireOwnedProcessNonce(schema32FixtureNonce);
+        else IsolatedProfile.RequireOwnedProcessNonce(schema32FixtureNonce);
         AppendRequireEpoch(command, intent);
         // Ordinary reviewed domain candidates target schema28. Only
         // explicitly reserved kinds with exact owned provenance use the

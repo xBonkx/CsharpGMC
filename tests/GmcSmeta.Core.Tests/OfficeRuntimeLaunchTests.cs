@@ -288,8 +288,9 @@ public sealed class OfficeRuntimeLaunchTests : IDisposable
         Assert.Contains("launcherReady && FrameworkReady(selectedReleaseSourceHash)",program);
         var packageCheckAt=program.IndexOf("OfficeRuntimePackageCheck.Run(packageDirectory,bindingSha256)",StringComparison.Ordinal);
         Assert.True(packageCheckAt>=0 && packageCheckAt<program.IndexOf("AppPaths.Create(office)",StringComparison.Ordinal));
-        Assert.True(program.IndexOf("DemoReleasePolicy.IsDemoEntry",StringComparison.Ordinal) <
-            program.IndexOf("OfficeRuntimeLaunch.Read",StringComparison.Ordinal));
+        var retired = program.IndexOf("GMC-Smeta-CSharp-Test.exe",StringComparison.Ordinal);
+        Assert.True(retired >= 0 && retired < program.IndexOf("OfficeRuntimeLaunch.Read",StringComparison.Ordinal));
+        Assert.Contains("Environment.ExitCode = 2;", program[retired..program.IndexOf("LaunchOptions.Parse",StringComparison.Ordinal)]);
     }
 
     [Theory]

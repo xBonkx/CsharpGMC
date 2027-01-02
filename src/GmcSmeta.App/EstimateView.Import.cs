@@ -223,7 +223,7 @@ public partial class EstimateView
         }
     }
     internal static Microsoft.Win32.OpenFileDialog CreateRowsImportDialog() =>
-        DemoFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog
+        IsolatedFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog
         {
             Title = "Загрузить строки КП из Excel",
             Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls"

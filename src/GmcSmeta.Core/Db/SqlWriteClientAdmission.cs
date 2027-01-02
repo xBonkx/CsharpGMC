@@ -1,5 +1,5 @@
 using System.Data;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -51,7 +51,7 @@ public static class SqlWriteClientAdmission
     // reconnect sees a missing protocol footprint or an older schema.
     internal static void RequireLegacyProcess()
     {
-        if (DemoMode.OwnedShellActive)
+        if (IsolatedProfile.OwnedShellActive)
             throw new InvalidOperationException("Legacy admission is unavailable in the owned S-01 shell.");
     }
 
@@ -152,7 +152,7 @@ public static class SqlWriteClientAdmission
             SqlRuntimeAdmission.RequireTarget(builder);
             return;
         }
-        DemoMode.RequireOwnedProcessTarget(builder);
+        IsolatedProfile.RequireOwnedProcessTarget(builder);
         if (builder.InitialCatalog.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase) ||
             !string.IsNullOrEmpty(builder.AttachDBFilename))
             throw new InvalidOperationException("S-1 is not admitted on Cutover or attached databases.");
@@ -175,7 +175,7 @@ public static class SqlWriteClientAdmission
         // The pre-open string may contain defaults which the owned opener
         // overrides, but an already-open shell transport must actually use
         // the pinned no-pooling/no-reconnect/no-enlist policy.
-        if (DemoMode.OwnedShellActive && (builder.Pooling || builder.ConnectRetryCount != 0 ||
+        if (IsolatedProfile.OwnedShellActive && (builder.Pooling || builder.ConnectRetryCount != 0 ||
             builder.Enlist || builder.MultipleActiveResultSets))
             throw new InvalidOperationException("Owned shell transport policy changed.");
         var configured = builder.InitialCatalog;
@@ -219,7 +219,7 @@ public static class SqlWriteClientAdmission
     {
         if (!IsCanonicalOwnedFixtureNonce(nonce))
             throw new InvalidOperationException("Canonical nonzero owned SQL fixture nonce required.");
-        DemoMode.RequireOwnedProcessNonce(nonce);
+        IsolatedProfile.RequireOwnedProcessNonce(nonce);
         if (SqlRuntimeAdmission.Active)
         {
             SqlRuntimeAdmission.RequireDeployment(nonce);

@@ -6,7 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 
 namespace GmcSmeta.App.Checks;
 
@@ -47,7 +47,7 @@ internal static class OwnedS01TabChecks
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(cs, nonce, epoch, timeout.Token)
                 .GetAwaiter().GetResult();
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app = Program.CreateApplication();
             Exception? uiError = null;

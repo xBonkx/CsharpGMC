@@ -119,8 +119,8 @@ public partial class OrdersWindow
         }
     }
 
-    private static string DefaultFolder(AccessSite site) => GmcSmeta.Core.Demo.DemoMode.Active
-        ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,
+    private static string DefaultFolder(AccessSite site) => GmcSmeta.Core.Isolation.IsolatedProfile.Active
+        ? GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(GmcSmeta.Core.Isolation.IsolatedProfile.ProfileRoot,
             "workspace", "orders", PeopleRules.SafeFileName(site.Name), "допуск"))
         : Directory.Exists(site.Folder) ? Path.Combine(site.Folder, "допуск") :
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),

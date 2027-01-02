@@ -178,8 +178,8 @@ public static class PtoExcel
     /// <summary>All extra indices retain the same Python registry.xlsx layout and print margins.</summary>
     private static void SaveWorkbook(XLWorkbook book,string path)
     {
-        var destination=GmcSmeta.Core.Demo.DemoMode.Active
-            ? GmcSmeta.Core.Demo.DemoMode.ProfilePath(path) : path;
+        var destination=GmcSmeta.Core.Isolation.IsolatedProfile.Active
+            ? GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path) : path;
         GmcSmeta.Core.ExportFilePublication.Write(destination,stream=>book.SaveAs(stream));
     }
 
@@ -207,7 +207,7 @@ public static class PtoExcel
         var quality=files.Where(f=>PtoRules.QualityKinds.Contains(f.Kind)).ToList();
         var label=Regex.Replace(PtoRules.Text(package,"number"),@"[^\w\.-]+","_").Trim('.');
         if(label.Length==0)label="draft";
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(target);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(target);
         var aosrPath=Path.Combine(target,"АОСР_"+label+".xlsx");
         var registryPath=Path.Combine(target,"Реестр_"+label+".xlsx");
         string? qualityPath=null;

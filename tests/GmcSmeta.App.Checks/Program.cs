@@ -17,6 +17,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (GmcSmeta.Core.Isolation.IsolatedProfile.IsRetiredLaunch(args)) return 2;
 #if S01_STRICT_TEST
         // The downloadable diagnostic harness must not expose unrelated Pilot modes.
         if (args is not ["--s01-owned-tab-check"])
@@ -468,11 +469,8 @@ internal static class Program
         }
         try
         {
-            if (args.Length == 1 && args[0] == "--financial-columns-check" ||
-                args.Length == 2 && args[0] == "--demo" &&
-                Environment.GetEnvironmentVariable("GMC_FINANCIAL_COLUMNS_CHECK") == "1")
+            if (args.Length == 1 && args[0] == "--financial-columns-check")
             {
-                if (args[0] == "--demo") GmcSmeta.Core.Demo.DemoMode.ConfigureProcess(args);
                 var financialApp = CreateApplication();
                 FinancialColumnsChecks.Run();
                 financialApp.Shutdown();
@@ -776,52 +774,6 @@ internal static class Program
                 var navigationApp = CreateApplication();
                 NavigationGlyphChecks.Run(args[1]);
                 navigationApp.Shutdown();
-                return 0;
-            }
-            // Paired design acceptance: the real workspace in its own --demo mode (the demo guard
-            // binds the process to exactly this command line), output chosen through the environment.
-            var gridChromeOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_CHROME_OUT");
-            var gridLayoutOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_LAYOUT_OUT");
-            var gridOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_GRID_OUT");
-            var kpTotalsOutput = Environment.GetEnvironmentVariable("GMC_KP_TOTALS_OUT");
-            var gridAuditOutput = Environment.GetEnvironmentVariable("GMC_GRID_AUDIT_OUT");
-            var headerOutput = Environment.GetEnvironmentVariable("GMC_ESTIMATE_HEADER_OUT");
-            if (args.Length == 2 && args[0] == "--demo" &&
-                (gridAuditOutput is { Length: > 0 } || kpTotalsOutput is { Length: > 0 } || headerOutput is { Length: > 0 } || gridChromeOutput is { Length: > 0 } || gridLayoutOutput is { Length: > 0 } || gridOutput is { Length: > 0 } ||
-                 Environment.GetEnvironmentVariable("GMC_ESTIMATE_FOOTER_OUT") is { Length: > 0 } ||
-                 Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT") is { Length: > 0 }))
-            {
-                GmcSmeta.Core.Demo.DemoMode.ConfigureProcess(args);
-                var pairedApp = CreateApplication();
-                VisualRenderingPolicy.Install();
-                WindowWorkArea.Install();
-                ContextMenuIcons.InstallSeparatorNormalization();
-                GridEditInteraction.Install();
-                GridSortInteraction.Install();
-                try
-                {
-                    if (gridAuditOutput is { Length: > 0 })
-                        EstimateFooterDesignChecks.Run(gridAuditOutput, args[1], GridAuditChecks.Run);
-                    else if (kpTotalsOutput is { Length: > 0 })
-                        EstimateFooterDesignChecks.Run(kpTotalsOutput, args[1], KpTotalsDesignChecks.Run);
-                    else if (headerOutput is { Length: > 0 })
-                        EstimateFooterDesignChecks.Run(headerOutput, args[1], EstimateHeaderDesignChecks.Run, [2, 3, 4]);
-                    else if (gridChromeOutput is { Length: > 0 })
-                        EstimateFooterDesignChecks.Run(gridChromeOutput, args[1], EstimateGridChromeDesignChecks.Run, [2, 5]);
-                    else if (gridLayoutOutput is { Length: > 0 })
-                        EstimateFooterDesignChecks.Run(gridLayoutOutput, args[1], EstimateGridLayoutDesignChecks.Run, [2, 5]);
-                    else if (gridOutput is { Length: > 0 })
-                        EstimateFooterDesignChecks.Run(gridOutput, args[1], EstimateGridDesignChecks.Run);
-                    else if (Environment.GetEnvironmentVariable("GMC_ESTIMATE_FOOTER_OUT") is { Length: > 0 } footerOutput)
-                        EstimateFooterDesignChecks.Run(footerOutput, args[1]);
-                    else
-                    {
-                        var documents = (Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_DOCUMENTS") ?? "3,2,4")
-                            .Split(',').Select(int.Parse).ToArray();
-                        PairedSurfaceDump.Run(Environment.GetEnvironmentVariable("GMC_PAIRED_DUMP_OUT")!, args[1], documents);
-                    }
-                }
-                finally { pairedApp.Shutdown(); }
                 return 0;
             }
             if (args.Length == 2 && args[0] == "--visual-audit")
@@ -1559,10 +1511,8 @@ internal static class Program
     /// <summary>S-20: invalid UI zoom and nullable lists must not break startup.</summary>
     private static void CheckEstimateUiSettingsRecovery()
     {
-        // В демо-режиме (--demo-launch) LoadFromPath читает настройки только из профиля:
-        // пишем фикстуру в temp профиля, иначе путь уводится в профиль и чек получает пустые настройки.
-        var root = Path.Combine(GmcSmeta.Core.Demo.DemoMode.Active
-                ? GmcSmeta.Core.Demo.DemoMode.ProfileRoot : Path.GetTempPath(),
+        var root = Path.Combine(GmcSmeta.Core.Isolation.IsolatedProfile.Active
+                ? GmcSmeta.Core.Isolation.IsolatedProfile.ProfileRoot : Path.GetTempPath(),
             "temp", "gmc-settings-check-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try

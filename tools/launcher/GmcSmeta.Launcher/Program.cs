@@ -2,7 +2,7 @@ using System.Diagnostics;
 using GmcSmeta.Launcher;
 using GmcSmeta.Core;
 
-// A reserved offline release check, before any standard or DEMO installation.
+// A reserved offline release check, before any installation.
 // Invalid or mixed arguments cannot fall through to a real application launch.
 if (args.Any(a => a.StartsWith(OfficeRuntimePackageCheck.Switch, StringComparison.OrdinalIgnoreCase)))
 {
@@ -15,9 +15,11 @@ if (args.Any(a => a.StartsWith(OfficeRuntimePackageCheck.Switch, StringCompariso
     return;
 }
 // The test executable must never fall through into the ordinary launcher.
-if (DemoReleasePolicy.IsDemoEntry(args, Path.GetFileName(Environment.ProcessPath)))
+if (string.Equals(Path.GetFileName(Environment.ProcessPath), "GMC-Smeta-CSharp-Test.exe", StringComparison.OrdinalIgnoreCase) ||
+    args.Any(a => a.Equals("--demo-launch", StringComparison.OrdinalIgnoreCase) ||
+                  a.Equals("--demo", StringComparison.OrdinalIgnoreCase)))
 {
-    Environment.ExitCode = DemoLauncher.Run(args);
+    Environment.ExitCode = 2;
     return;
 }
 

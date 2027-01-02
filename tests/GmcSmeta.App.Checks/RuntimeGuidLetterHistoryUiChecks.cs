@@ -443,7 +443,7 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                     Program.PumpUntil(()=>task.IsCompleted,"shared reader-only preview action");task.GetAwaiter().GetResult();
                     Need(entered,"reader-only preview skipped its action gate");
                     if(failure is not null)throw new InvalidOperationException("actual reader-only text preview failed",failure);
-                    Need(Path.GetFileName(paths[index])=="preview.pdf"&&GmcSmeta.Core.Demo.DemoMode.IsWithin(temp,paths[index]),"unexpected preview path");
+                    Need(Path.GetFileName(paths[index])=="preview.pdf"&&GmcSmeta.Core.Isolation.IsolatedProfile.IsWithin(temp,paths[index]),"unexpected preview path");
                     using(var pdf=PdfSharp.Pdf.IO.PdfReader.Open(paths[index],PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import))
                         Need(pdf.PageCount>0&&pdf.Info.Title==seed.Subject,"actual reader-only PDF title or pages mismatch");
                 }
@@ -488,7 +488,7 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                     Program.PumpUntil(()=>task.IsCompleted,"shared reader-only scan preview action");task.GetAwaiter().GetResult();
                     Need(entered,"reader-only scan preview skipped its action gate");
                     if(failure is not null)throw new InvalidOperationException("actual reader-only scan preview failed",failure);
-                    Need(Path.GetFileName(paths[index])=="preview.pdf"&&GmcSmeta.Core.Demo.DemoMode.IsWithin(temp,paths[index]),"unexpected scan preview path");
+                    Need(Path.GetFileName(paths[index])=="preview.pdf"&&GmcSmeta.Core.Isolation.IsolatedProfile.IsWithin(temp,paths[index]),"unexpected scan preview path");
                     using(var pdf=PdfSharp.Pdf.IO.PdfReader.Open(paths[index],PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import))
                         Need(pdf.PageCount==2&&pdf.Pages[0].Width.Point==420&&pdf.Pages[1].Width.Point==595,"actual scan PDF page count/physical order mismatch");
                     Need(Directory.GetFiles(Path.GetDirectoryName(paths[index])!).Length==1,"private staged original remained after render");

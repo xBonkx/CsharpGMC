@@ -60,7 +60,7 @@ internal sealed class EstimateUiSettings
     internal static string? CheckProfileDirectory { get; set; }
     private static string FilePath => CheckProfileDirectory is { } isolated
         ? Path.Combine(isolated, "estimate-ui.json") : Path.Combine(
-        GmcSmeta.Core.Demo.DemoMode.ApplicationData,
+        GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData,
         "GMC-Smeta-Next", "estimate-ui.json");
 
     /// <summary>Путь к настройкам — для «О программе» (config.settings_path() в Python).</summary>
@@ -70,9 +70,9 @@ internal sealed class EstimateUiSettings
 
     private static bool HasSettingsFile()
     {
-        try { return File.Exists(GmcSmeta.Core.Demo.DemoMode.ProfilePath(FilePath)); }
+        try { return File.Exists(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(FilePath)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-            (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
+            (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException))
         { return false; }
     }
 
@@ -81,7 +81,7 @@ internal sealed class EstimateUiSettings
     {
         try
         {
-            path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+            path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path);
             var settings = File.Exists(path)
                 ? Normalize(JsonSerializer.Deserialize<EstimateUiSettings>(File.ReadAllText(path))
                     ?? new EstimateUiSettings())
@@ -92,16 +92,16 @@ internal sealed class EstimateUiSettings
         catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
             // Do not silently overwrite the user's damaged preferences on the next Save().
-            try { File.Move(path, GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + ".corrupt-" + Guid.NewGuid().ToString("N"))); }
+            try { File.Move(path, GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path + ".corrupt-" + Guid.NewGuid().ToString("N"))); }
             catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException ||
-                (GmcSmeta.Core.Demo.DemoMode.Active && moveError is InvalidOperationException))
+                (GmcSmeta.Core.Isolation.IsolatedProfile.Active && moveError is InvalidOperationException))
             {
                 // Best-effort recovery; starting the app is more important than the backup.
             }
             return new EstimateUiSettings();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
+                (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException))
         {
             return new EstimateUiSettings();
         }
@@ -170,9 +170,9 @@ internal sealed class EstimateUiSettings
             try
             {
                 Normalize(this);
-                path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+                path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path);
                 var directory = Path.GetDirectoryName(path)!;
-                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(directory);
+                GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(directory);
                 var latest = File.Exists(path) ? LoadFromPath(path) : new EstimateUiSettings();
                 // Only fields explicitly changed by this instance since its
                 // last local snapshot may replace values from another page.
@@ -197,25 +197,25 @@ internal sealed class EstimateUiSettings
                         _localBaseline is null || !JsonNode.DeepEquals(_localBaseline[name], value))
                         merged[name] = value?.DeepClone();
                 }
-                temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + "." + Guid.NewGuid().ToString("N") + ".tmp");
+                temporary = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path + "." + Guid.NewGuid().ToString("N") + ".tmp");
                 File.WriteAllText(temporary, merged.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-                File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary), GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), overwrite: true);
+                File.Move(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temporary), GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path), overwrite: true);
                 // Keep the local baseline, not the merged snapshot: a hidden
                 // cached page still has its old controls until reattached.
                 _localBaseline = local;
                 _purchaseChoiceChanged = false;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
+                (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException))
             {
                 // Personal UI settings are best-effort; never fail editing or SQL saves.
             }
             finally
             {
                 if (temporary is not null)
-                    try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary)); }
+                    try { File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temporary)); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException)) { }
+                (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException)) { }
             }
         }
     }

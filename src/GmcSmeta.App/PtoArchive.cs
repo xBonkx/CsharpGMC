@@ -21,16 +21,16 @@ public sealed class PtoArchive
     {
         Sql=new SqlServerPto(connectionString);
         Root=Path.GetFullPath(root??Environment.GetEnvironmentVariable("GMC_SMETA_PTO_ROOT")??
-            Path.Combine(GmcSmeta.Core.Demo.DemoMode.LocalData,
+            Path.Combine(GmcSmeta.Core.Isolation.IsolatedProfile.LocalData,
             "GMC-Smeta-Next","PTO"));
         var app=Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
         if(Root.TrimEnd(Path.DirectorySeparatorChar).StartsWith(app+Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase) ||
            string.Equals(Root.TrimEnd(Path.DirectorySeparatorChar),app,StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Архив ПТО должен находиться вне папки приложения.");
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root,"files"));
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root,"templates"));
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root,"exports"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.Combine(Root,"files"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.Combine(Root,"templates"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.Combine(Root,"exports"));
     }
     public string FilePath(string relative)
     {
@@ -45,7 +45,7 @@ public sealed class PtoArchive
         var full=Path.GetFullPath(Path.Combine(baseDir,relative.Replace('/',Path.DirectorySeparatorChar)));
         if(!full.StartsWith(baseDir+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Файл находится за границей архива.");
-        return GmcSmeta.Core.Demo.DemoMode.ProfilePath(full);
+        return GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(full);
     }
     public static string Sha(string path)
     {
@@ -71,19 +71,19 @@ public sealed class PtoArchive
     }
     private static void SafeCopy(string source,string target)
     {
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
-        GmcSmeta.Core.Demo.DemoMode.ProfilePath(target);
-        var tmp=GmcSmeta.Core.Demo.DemoMode.ProfilePath(target+".tmp-"+Guid.NewGuid().ToString("N"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
+        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target);
+        var tmp=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target+".tmp-"+Guid.NewGuid().ToString("N"));
         try
         {
             using(var input=File.Open(source,FileMode.Open,FileAccess.Read,FileShare.Read))
             using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {input.CopyTo(output);output.Flush(true);}
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(tmp);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(target);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(tmp);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target);
             File.Move(tmp,target,overwrite:false);
         }
-        finally{if(File.Exists(tmp))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(tmp));}
+        finally{if(File.Exists(tmp))File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(tmp));}
     }
 
     public PtoAttachment AddAttachment(PtoPackage package,string source,
@@ -146,7 +146,7 @@ public sealed class PtoArchive
                 package.Status=previousStatus;
                 package.ManualReview=previousReview;
             }
-            if(File.Exists(target))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(target));
+            if(File.Exists(target))File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target));
             throw;
         }
     }
@@ -168,7 +168,7 @@ public sealed class PtoArchive
             return data;
         }
         catch(PtoCommitUncertainException){throw;} // SQL may already reference this PDF.
-        catch{File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path));throw;}
+        catch{File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path));throw;}
     }
 
     public PtoAttachment LinkCertificate(PtoPackage package,PtoCertificate certificate)
@@ -283,8 +283,8 @@ public sealed class PtoArchive
         var relative="exports/"+id+"/"+name;
         var published=FilePath(relative);
         var stage=FilePath("exports/"+id+"/.delivery-"+Guid.NewGuid().ToString("N"));
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(stage)!);
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(stage);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(stage)!);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(stage);
         var files=new List<object>();
         var names=new List<string>();
         void Note(string path,int? pages=null,string? role=null)
@@ -319,7 +319,7 @@ public sealed class PtoArchive
                 MergeQuality(p,qualityPath,a=>verifiedCopies[a.Id]);
                 Note(qualityPath,role:"Объединённый PDF (подписи оригиналов не сохраняются)");
             }
-            var manifest=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(stage,"Состав_выпуска.json"));
+            var manifest=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(stage,"Состав_выпуска.json"));
             File.WriteAllText(manifest,JsonSerializer.Serialize(new
             {
                 act=PtoRules.Text(p,"number"),packageId=p.Id,revision=p.Revision,
@@ -329,8 +329,8 @@ public sealed class PtoArchive
                 snapshot=p,warnings=results.Warnings,files
             },new JsonSerializerOptions(PtoRules.Json){WriteIndented=true}),System.Text.Encoding.UTF8);
             var hash=Sha(manifest);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(stage);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(published);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(stage);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(published);
             Directory.Move(stage,published);
             try
             {
@@ -342,12 +342,12 @@ public sealed class PtoArchive
             }
             catch
             {
-                if(Directory.Exists(published))GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(published);
+                if(Directory.Exists(published))GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(published);
                 throw;
             }
             return new Delivery(published,hash,names);
         }
-        finally{if(Directory.Exists(stage))GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(stage);}
+        finally{if(Directory.Exists(stage))GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(stage);}
     }
 
     public Dictionary<string,string> CustomTemplates()
@@ -368,14 +368,14 @@ public sealed class PtoArchive
         var target=FilePath("templates/"+kind+".xlsx");
         if(File.Exists(target))throw new InvalidOperationException(
             "Пользовательский шаблон уже существует. Сначала сохраните резервную копию и удалите прежний файл.");
-        var staged=GmcSmeta.Core.Demo.DemoMode.ProfilePath(target+".temp-"+Guid.NewGuid().ToString("N")+".xlsx");
+        var staged=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target+".temp-"+Guid.NewGuid().ToString("N")+".xlsx");
         try
         {
             PtoExcel.CleanCustomTemplate(kind,source,staged);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(staged);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(target);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(staged);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target);
             File.Move(staged,target,overwrite:false);
         }
-        finally { if(File.Exists(staged))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(staged)); }
+        finally { if(File.Exists(staged))File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(staged)); }
     }
 }

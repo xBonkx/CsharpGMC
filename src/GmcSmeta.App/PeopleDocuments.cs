@@ -22,19 +22,19 @@ public static class PeopleDocuments
     // The letterhead's official requisites copied from Python people.py (not synthetic data).
     public const string GmcRequisites = AccessListLetterhead.GmcRequisites;
 
-    public static string TemplatesFolder => GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(
-        GmcSmeta.Core.Demo.DemoMode.ApplicationData,
+    public static string TemplatesFolder => GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(
+        GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData,
         "GMC-Smeta-Next", "Шаблоны приказов"));
 
     public static IReadOnlyList<string> Templates()
     {
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(TemplatesFolder);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(TemplatesFolder);
         var assembly = typeof(PeopleDocuments).Assembly;
         foreach (var name in assembly.GetManifestResourceNames().Where(x =>
             x.StartsWith("GmcSmeta.App.OrderTemplates.", StringComparison.Ordinal) &&
             x.EndsWith(".docx", StringComparison.OrdinalIgnoreCase)))
         {
-            var file = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(TemplatesFolder, name["GmcSmeta.App.OrderTemplates.".Length..]));
+            var file = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(TemplatesFolder, name["GmcSmeta.App.OrderTemplates.".Length..]));
             if (File.Exists(file)) continue; // Never overwrite user-edited Word templates.
             using var source = assembly.GetManifestResourceStream(name)
                 ?? throw new InvalidDataException("Не найден встроенный Word-шаблон.");
@@ -43,7 +43,7 @@ public static class PeopleDocuments
         }
         return Directory.EnumerateFiles(TemplatesFolder, "*.docx")
             .Where(x => !Path.GetFileName(x).StartsWith("~$", StringComparison.Ordinal))
-            .Select(GmcSmeta.Core.Demo.DemoMode.ProfilePath)
+            .Select(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath)
             .OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
     public static string TemplateTitle(string path) =>
@@ -240,7 +240,7 @@ public static class PeopleDocuments
         ws.PageSetup.PrintAreas.Add("A1:D" + (row + 1));
         // Direct CreateNew prevents accidental overwrite of a list already issued.
         // A failed write is rolled back at the filesystem level before SQL registration.
-        if (GmcSmeta.Core.Demo.DemoMode.Active)
+        if (GmcSmeta.Core.Isolation.IsolatedProfile.Active)
         {
             if (proof) throw new InvalidOperationException("Выдача S-01 недоступна в демо-режиме.");
             using var prepared = GmcSmeta.Core.ExportFilePublication.Stage(path, stream => book.SaveAs(stream));
@@ -364,13 +364,13 @@ public static class PeopleDocuments
 
     public static void FillDocx(string template, string path, IReadOnlyDictionary<string, string> mapping)
     {
-        template = GmcSmeta.Core.Demo.DemoMode.ProfilePath(template);
-        path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+        template = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(template);
+        path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path);
         if (!File.Exists(template)) throw new FileNotFoundException("Отсутствует Word-шаблон.", template);
         using var source = ZipFile.OpenRead(template);
         if (source.GetEntry("word/document.xml") is null)
             throw new InvalidDataException("Шаблон не является DOCX-документом Word.");
-        var temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + ".tmp-" + Guid.NewGuid().ToString("N"));
+        var temporary = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path + ".tmp-" + Guid.NewGuid().ToString("N"));
         bool ownsTemporary = false;
         try
         {
@@ -405,22 +405,22 @@ public static class PeopleDocuments
         }
                 output.Flush(true);
             }
-            File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary), GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), overwrite: false);
+            File.Move(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temporary), GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path), overwrite: false);
         }
         finally
         {
             if (ownsTemporary && File.Exists(temporary))
-                try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary)); } catch (IOException) { /* preserve original failure */ }
+                try { File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temporary)); } catch (IOException) { /* preserve original failure */ }
         }
     }
     public static string UniquePath(string folder, string stem, string ext)
     {
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(folder);
         var safe = PeopleRules.SafeFileName(stem);
         if (safe.Length == 0) safe = "Документ";
         for (var i = 1; i < 10000; i++)
         {
-            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder, safe + (i == 1 ? "" : " (" + i + ")") + ext));
+            var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(folder, safe + (i == 1 ? "" : " (" + i + ")") + ext));
             if (!File.Exists(path)) return path;
         }
         throw new IOException("Слишком много файлов с одним именем.");

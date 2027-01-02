@@ -8,7 +8,7 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -217,7 +217,7 @@ internal static class RuntimeRetiredCompanyTotalsChecks
             Need(lease.Documents.Any(d=>d.Id==document&&d.CompanyId==company&&d.Name==title&&d.Kind=="kp"&&
                 !d.Locked&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived&&d.BaseContractId is null&&
                 d.LegalIdentity is {AgreementId:null,AnnexNumber:""}),"workspace exact owner not admitted");
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(trace,"profile-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));

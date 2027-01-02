@@ -9,7 +9,7 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App.Checks;
@@ -236,16 +236,12 @@ internal static class NavigationRelevanceMountedChecks
     }
     internal static void Run(string database)
     {
-        // Program already used DemoMode.ConfigureProcess with a unique random
-        // 12-hex profile label. It sets an SQL string but opens no SQL. Clear it
-        // before any MainWindow or reader is created. This label is NOT a DB.
-        Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" && DemoMode.Active &&
-            DemoMode.DatabaseFromArgs(Environment.GetCommandLineArgs().Skip(1)) == database &&
-            DemoMode.IsWithin(DemoMode.ProfileRoot, DemoMode.ApplicationData), "exact private demo profile and desktop required");
+        Need(Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1" && IsolatedProfile.Active &&
+            IsolatedProfile.IsWithin(IsolatedProfile.ProfileRoot, IsolatedProfile.ApplicationData), "exact private isolated profile and desktop required");
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", null);
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_DATABASE", null);
         var store = new WpfSettingsStore();
-        Need(DemoMode.IsWithin(DemoMode.ProfileRoot, store.FilePath) && !File.Exists(store.FilePath) && !File.Exists(store.FilePath + ".bak"),
+        Need(IsolatedProfile.IsWithin(IsolatedProfile.ProfileRoot, store.FilePath) && !File.Exists(store.FilePath) && !File.Exists(store.FilePath + ".bak"),
             "profile not new/private; refusing reused or user preferences");
         var today = DateOnly.FromDateTime(DateTime.UtcNow).DayNumber;
         NavigationUse[] seeded = [new(ProfileA, NavigationMode.Kp, 4, 2, today), new(ProfileA, NavigationMode.Kp, 5, 3, today - 14),

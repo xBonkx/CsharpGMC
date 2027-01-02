@@ -425,7 +425,7 @@ public sealed partial class CompanyWindow : Window
     }
 
     internal static OpenFileDialog CreateLogoPicker() =>
-        DemoFileDialogPolicy.Apply(new OpenFileDialog
+        IsolatedFileDialogPolicy.Apply(new OpenFileDialog
         {
             Title = "Логотип для КП",
             Filter = "Изображения (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp"

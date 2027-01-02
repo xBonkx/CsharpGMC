@@ -28,7 +28,7 @@ public partial class LettersWindow : Window
     }
     private CancellationTokenSource? _listReadCancellation;
     private static readonly string SettingsFile = Path.Combine(
-        GmcSmeta.Core.Demo.DemoMode.ApplicationData,
+        GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData,
         "GMC-Smeta-Next", "letters.settings.json");
 
     private static string? SavedRoot(bool strictRead=false)
@@ -37,7 +37,7 @@ public partial class LettersWindow : Window
         if (!string.IsNullOrWhiteSpace(fromEnvironment)) return fromEnvironment;
         try
         {
-            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(SettingsFile);
+            var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(SettingsFile);
             using var stream=File.OpenRead(path);
             using var settings=JsonDocument.Parse(stream);
             var root=settings.RootElement.GetProperty("root").GetString();
@@ -60,9 +60,9 @@ public partial class LettersWindow : Window
 
     private static void PersistRoot(string root)
     {
-        var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(SettingsFile);
-        GmcSmeta.Core.Demo.DemoMode.ProfilePath(root);
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+        var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(SettingsFile);
+        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(root);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, JsonSerializer.Serialize(new { root }));
     }
 

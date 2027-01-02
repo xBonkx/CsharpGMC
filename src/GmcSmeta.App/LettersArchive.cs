@@ -24,7 +24,7 @@ public sealed class LettersArchive
     public string Root { get; }
 
     private static string SelectedRoot(string? root)=>root ?? Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT")
-        ?? Path.Combine(GmcSmeta.Core.Demo.DemoMode.LocalData, "GMC-Smeta-Letters-Next");
+        ?? Path.Combine(GmcSmeta.Core.Isolation.IsolatedProfile.LocalData, "GMC-Smeta-Letters-Next");
 
     private static string ArchiveRoot(string root)
     {
@@ -42,8 +42,8 @@ public sealed class LettersArchive
         Root = ArchiveRoot(SelectedRoot(root));
         _connectionString = connectionString;
         Sql = new SqlServerLetters(connectionString);
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root, "files"));
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.Combine(Root, "exports"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.Combine(Root, "files"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.Combine(Root, "exports"));
     }
 
     public string Resolve(string relative, string folder)=>Resolve(Root,relative,folder);
@@ -55,7 +55,7 @@ public sealed class LettersArchive
         var path = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
         if (!path.StartsWith(basePath, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Путь выходит за пределы архива.");
-        return GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+        return GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path);
     }
 
     // Existing storage only, without the legacy constructor (which prepares
@@ -64,9 +64,9 @@ public sealed class LettersArchive
     internal static string RequireExistingOpenRoot(string? selected)
     {
         var raw=Path.TrimEndingDirectorySeparator(SelectedRoot(selected));
-        var root=GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(raw,raw);
-        root=GmcSmeta.Core.Demo.DemoMode.ProfilePath(ArchiveRoot(root));
-        var files=GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,Path.Combine(root,"files"));
+        var root=GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(raw,raw);
+        root=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(ArchiveRoot(root));
+        var files=GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(root,Path.Combine(root,"files"));
         if(!Directory.Exists(root) || !Directory.Exists(files))
             throw new DirectoryNotFoundException("Архив вложений не найден.");
         return root;
@@ -86,7 +86,7 @@ public sealed class LettersArchive
     {
         if(!IsCanonicalOpenAttachment(file))throw new InvalidDataException("Не подтверждён путь исходного вложения.");
         var safe=RequireExistingOpenRoot(root);
-        return GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(safe,Resolve(safe,file.Path,"files"));
+        return GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(safe,Resolve(safe,file.Path,"files"));
     }
 
     internal static bool HasExistingOpenAttachment(string root,LetterAttachment file)
@@ -181,8 +181,8 @@ public sealed class LettersArchive
         if(scoped && (string.IsNullOrWhiteSpace(title)||title.Length>255))throw new InvalidDataException("Недопустимое название вложения.");
         var id=Guid.NewGuid();var relative=$"files/{id:N}{ext}";
         var dest=Resolve(root,relative,"files");
-        string CheckedPath(string path)=>scoped?GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,path):
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+        string CheckedPath(string path)=>scoped?GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(root,path):
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path);
         var temporary=CheckedPath(dest+".tmp-"+Guid.NewGuid().ToString("N"));
         bool ownsTemporary=false;
         try
@@ -246,7 +246,7 @@ public sealed class LettersArchive
         }
         catch
         {
-            if(File.Exists(publication.Destination))File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));
+            if(File.Exists(publication.Destination))File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(publication.Destination));
             throw;
         }
     }
@@ -309,8 +309,8 @@ public sealed class LettersArchive
     {
         Sql.Save(letter);
         var dir = Path.Combine(Root, "exports", "preview");
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(dir);
-        var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(dir, letter.Id.ToString("N") + ".pdf"));
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(dir);
+        var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(dir, letter.Id.ToString("N") + ".pdf"));
         LettersPdf.Render(letter, path, FilePath);
         return path;
     }
@@ -325,23 +325,23 @@ public sealed class LettersArchive
         var relative = $"exports/{letter.Id:N}/{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}-{Guid.NewGuid():N}";
         var destination = Resolve(relative, "exports");
         var parent = Path.GetDirectoryName(destination)!;
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(parent);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(parent);
         var staging = Path.Combine(parent, ".stage-" + Guid.NewGuid().ToString("N"));
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(staging);
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(staging);
         var published = false;
         var releaseCount = letter.Releases.Count;
         try
         {
             LettersPdf.Render(letter, Path.Combine(staging, "Письмо.pdf"), FilePath);
-            File.WriteAllText(GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(staging, "Письмо.html")), LettersPdf.Html(letter), new UTF8Encoding(false));
+            File.WriteAllText(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(staging, "Письмо.html")), LettersPdf.Html(letter), new UTF8Encoding(false));
             var appDir = Path.Combine(staging, "Приложения");
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(appDir);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(appDir);
             var parts = new List<string> { Path.Combine(staging, "Письмо.pdf") };
             for (var i = 0; i < included.Length; i++)
             {
                 var item = included[i];
                 var title = $"{i + 1:00}_{LettersRules.SafeName(item.Title)}";
-                var copy = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(appDir, title + Path.GetExtension(originals[i]).ToLowerInvariant()));
+                var copy = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(appDir, title + Path.GetExtension(originals[i]).ToLowerInvariant()));
                 File.Copy(originals[i], copy, overwrite: false);
                 using (var stream = File.OpenRead(copy))
                 {
@@ -365,7 +365,7 @@ public sealed class LettersArchive
                 JsonSerializer.Serialize(letter, LettersRules.Json), LettersRules.Json)!;
             snapshot.Releases.Add(relative);
             var list = new List<object>();
-            foreach (var file in GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(staging))
+            foreach (var file in GmcSmeta.Core.Isolation.IsolatedArchivePaths.EnumerateProfileFiles(staging))
             {
                 using var stream = File.OpenRead(file);
                 list.Add(new
@@ -381,10 +381,10 @@ public sealed class LettersArchive
                 combined = combine,
                 files = list
             }, new JsonSerializerOptions(LettersRules.Json) { WriteIndented = true });
-            var manifestPath = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(staging, "Состав.json"));
+            var manifestPath = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(staging, "Состав.json"));
             File.WriteAllText(manifestPath, manifest, new UTF8Encoding(false));
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(staging);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(staging);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(destination);
             Directory.Move(staging, destination);
             published = true;
             string manifestHash;
@@ -400,16 +400,16 @@ public sealed class LettersArchive
         catch
         {
             while (letter.Releases.Count > releaseCount) letter.Releases.RemoveAt(letter.Releases.Count - 1);
-            if (published && Directory.Exists(destination)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(destination);
+            if (published && Directory.Exists(destination)) GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(destination);
             throw;
         }
-        finally { if (Directory.Exists(staging)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(staging); }
+        finally { if (Directory.Exists(staging)) GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(staging); }
     }
 
     public string ReleasePath(string relative)
     {
         var folder = Resolve(relative, "exports");
-        var manifest = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder, "Состав.json"));
+        var manifest = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(folder, "Состав.json"));
         if (!File.Exists(manifest)) throw new InvalidDataException("Опись выпуска отсутствует.");
         using var doc = JsonDocument.Parse(File.ReadAllText(manifest, Encoding.UTF8));
         foreach (var entry in doc.RootElement.GetProperty("files").EnumerateArray())
@@ -424,7 +424,7 @@ public sealed class LettersArchive
             var file = Path.GetFullPath(Path.Combine(folder, normalized.Replace('/', Path.DirectorySeparatorChar)));
             if (!file.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Опись выходит из выпуска.");
-            using var stream = File.OpenRead(GmcSmeta.Core.Demo.DemoMode.ProfilePath(file));
+            using var stream = File.OpenRead(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(file));
             if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Файл выпуска изменён: " + path);
         }
@@ -585,7 +585,7 @@ public sealed class LettersArchive
     {
         ValidateRestoreZip(zipPath);
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        destination = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar));
+        destination = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar));
         var executableDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
         if (destination.Equals(executableDir, StringComparison.OrdinalIgnoreCase) ||
             destination.StartsWith(executableDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -599,7 +599,7 @@ public sealed class LettersArchive
         var restoredSql = false;
         try
         {
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(staging);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(staging);
             using var zip = ZipFile.OpenRead(zipPath);
             // Validation above rejected traversal, absolute paths, NTFS drive paths and links.
             foreach (var entry in zip.Entries)
@@ -609,8 +609,8 @@ public sealed class LettersArchive
                 var target = Path.GetFullPath(Path.Combine(staging, relative));
                 if (!target.StartsWith(staging + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Путь ZIP выходит из каталога.");
-                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
-                entry.ExtractToFile(GmcSmeta.Core.Demo.DemoMode.ProfilePath(target));
+                GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
+                entry.ExtractToFile(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target));
             }
             var docs = JsonSerializer.Deserialize<List<LetterDocument>>(
                 File.ReadAllText(Path.Combine(staging, "letters.json")), LettersRules.Json)
@@ -693,8 +693,8 @@ public sealed class LettersArchive
                     throw new InvalidDataException("Файлы выпусков не совпадают с SQL-описью резервной копии.");
                 releases = expectedReceipts; // restore the captured SQL values, not reconstructed receipts
             }
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(staging);
-            GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(staging);
+            GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(destination);
             Directory.Move(staging, destination);
             published = true;
             SqlServerLettersBackup.Restore(connectionString, docs, history, releases);
@@ -711,11 +711,11 @@ public sealed class LettersArchive
         }
         catch
         {
-            if (published && Directory.Exists(destination)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(destination);
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(destination);
+            if (published && Directory.Exists(destination)) GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(destination);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(destination);
             throw;
         }
-        finally { if (Directory.Exists(staging)) GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(staging); }
+        finally { if (Directory.Exists(staging)) GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(staging); }
     }
 
 }

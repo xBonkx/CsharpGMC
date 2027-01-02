@@ -195,10 +195,10 @@ internal static class DocumentHeaderGlyphChecks
                 Require(chrome.Background is SolidColorBrush fill && fill.Color.A == 0 &&
                     chrome.BorderBrush is SolidColorBrush border && border.Color.A == 0, "Edit button should be transparent.");
                 CheckToolGlyph(edit, "Edit");
-                PairedSurfaceDump.Force(edit, "IsMouseOverPropertyKey", true);
+                ControlVisualStates.Force(edit, "IsMouseOverPropertyKey", true);
                 host.UpdateLayout();
                 Require(chrome.Background is SolidColorBrush hover && hover.Color.A == 255, "Edit button should respond to hover.");
-                PairedSurfaceDump.Force(edit, "IsMouseOverPropertyKey", false);
+                ControlVisualStates.Force(edit, "IsMouseOverPropertyKey", false);
                 host.UpdateLayout();
                 Require(chrome.Background is SolidColorBrush reset && reset.Color.A == 0, "Edit button hover did not reset.");
                 Capture(content, output, $"title-{width}-{longTitle}");
@@ -211,7 +211,7 @@ internal static class DocumentHeaderGlyphChecks
                 foreach (var state in new[] { "normal", "hover", "disabled" })
                 {
                     button.IsEnabled = state != "disabled";
-                    PairedSurfaceDump.Force(button, "IsMouseOverPropertyKey", state == "hover");
+                    ControlVisualStates.Force(button, "IsMouseOverPropertyKey", state == "hover");
                     host.UpdateLayout();
                     CheckToolGlyph(button, glyph, hovered: state == "hover");
                     var caption = Below(button).OfType<TextBlock>().Single();
@@ -241,10 +241,10 @@ internal static class DocumentHeaderGlyphChecks
     {
         host.Activate();
         Require(control.Focus() && control.IsKeyboardFocused, "Cannot focus " + control.Name);
-        PairedSurfaceDump.ShowFocusVisual(control);
+        ControlVisualStates.ShowFocusVisual(control);
         var layer = AdornerLayer.GetAdornerLayer(control) ?? throw new InvalidOperationException("No adorner layer.");
         if ((layer.GetAdorners(control)?.Length ?? 0) == 0)
-            PairedSurfaceDump.MountFocusVisual(layer, control);
+            ControlVisualStates.MountFocusVisual(layer, control);
         host.UpdateLayout();
         var adorners = layer.GetAdorners(control) ?? [];
         Require(adorners.Length == 1, "Keyboard focus must show one separate frame: " + control.Name);

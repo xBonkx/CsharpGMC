@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 namespace GmcSmeta.App.Checks;
 
 /// <summary>
-/// Measured geometry of a real WPF tree in the schema of tools/local-qa/paired_qt_reference.py:
+/// Measured geometry of a real WPF tree for visual comparison:
 /// every element with root coordinates, font, colours and margins; realized items and cells of
 /// item controls; one PNG per dump. Coordinates are DIP relative to the dumped root.
 /// </summary>

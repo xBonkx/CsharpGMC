@@ -18,7 +18,7 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -113,7 +113,7 @@ internal static class OwnedKsOpeningChecks
                 Need(lease.Documents.Single(d=>d.Id==child) is {Kind:"kp",StageRest:false,StageNo:1,BaseContractId:null} stage &&
                     stage.StageOf==document && stage.ObjectId==doc.ObjectId && stage.LegalIdentity?.AgreementId==agreement &&
                     stage.Positions==roots,"expected a real fixed child of the selected act owner");
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication();
             GridEditInteraction.Install();

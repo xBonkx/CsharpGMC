@@ -40,7 +40,7 @@ public partial class MainWindow
     }
 
     internal static Microsoft.Win32.OpenFileDialog CreateExcelCreatePicker() =>
-        DemoFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog
+        IsolatedFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog
         {
             Title = "Импорт КП и смет из Excel",
             Filter = "Книги Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",

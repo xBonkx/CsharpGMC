@@ -1,18 +1,18 @@
 using GmcSmeta.Core;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Win32;
 
 namespace GmcSmeta.App;
 
-/// <summary>Isolate implicit DEMO picker defaults, without restricting explicit file choices.</summary>
-internal static class DemoFileDialogPolicy
+/// <summary>Isolate isolated picker defaults, without restricting explicit file choices.</summary>
+internal static class IsolatedFileDialogPolicy
 {
     internal static T Apply<T>(T dialog) where T : CommonItemDialog
     {
-        if (DemoMode.Active)
+        if (IsolatedProfile.Active)
         {
             // Avoid the last office directory and the Windows Recent Documents list.
-            dialog.InitialDirectory = AppConfig.DemoWorkspaceDirectory();
+            dialog.InitialDirectory = AppConfig.IsolatedWorkspaceDirectory();
             dialog.AddToRecent = false;
         }
         return dialog;

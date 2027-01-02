@@ -13,7 +13,7 @@ internal static class SummaryRoundTripExportChecks
         bool staleCalculation=Environment.GetEnvironmentVariable("GMC_686_STALE_CALC_EXPORT")=="1";
         if(staleCalculation && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")) ||
-            GmcSmeta.Core.Demo.DemoMode.Active))
+            GmcSmeta.Core.Isolation.IsolatedProfile.Active))
             throw new InvalidOperationException("686 requires isolated test process without SQL/demo profile.");
         var material = new CostSummaryRow(7, 8, "=Материал", "шт", 2m, "=Поставщик",
             13.01m, 20m, 0m, 6.01m, false, false, true, false,

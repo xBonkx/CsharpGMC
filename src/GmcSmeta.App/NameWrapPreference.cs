@@ -30,12 +30,12 @@ public sealed class NameWrapPreference : INotifyPropertyChanged
     {
         try
         {
-            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(FilePath);
+            var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(FilePath);
             if (File.Exists(path) && bool.TryParse(File.ReadAllText(path), out var enabled))
                 return enabled;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-            (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
+            (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException))
         {
             // Fall back to the original estimate preference.
         }
@@ -50,14 +50,14 @@ public sealed class NameWrapPreference : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EditorWrapping)));
         try
         {
-            var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(FilePath);
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
-            var temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + ".tmp");
+            var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(FilePath);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+            var temporary = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path + ".tmp");
             File.WriteAllText(temporary, enabled.ToString());
-            File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary), GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), overwrite: true);
+            File.Move(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temporary), GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path), overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-            (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
+            (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException))
         {
             // UI preferences are best effort; never block document editing.
         }

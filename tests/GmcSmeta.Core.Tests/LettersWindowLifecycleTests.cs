@@ -272,7 +272,7 @@ public sealed class LettersWindowLifecycleTests
         AssertBefore(add, "public LetterAttachment AddFile(", "letter.Files.Add(item);", "try { Sql.Save(letter); }");
         // The inner uncertain catch must rethrow without removing membership.
         AssertBefore(add, "try { Sql.Save(letter);", "catch(LetterCommitUncertainException){throw;}", "catch {letter.Files.Remove(item);throw;}");
-        AssertUnknownArchiveAttemptBeforeCleanup(add, "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));");
+        AssertUnknownArchiveAttemptBeforeCleanup(add, "File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(publication.Destination));");
         var build = ArchiveSection(archive, "public string Build(", "public string ReleasePath(");
         AssertBefore(build, "public string Build(", "Directory.Move(staging, destination);", "Sql.Save(letter, new LetterRelease(");
         AssertBefore(build, "public string Build(", "using (var ms = File.OpenRead(Path.Combine(destination,", "Sql.Save(letter, new LetterRelease(");
@@ -300,7 +300,7 @@ public sealed class LettersWindowLifecycleTests
         var archive = Source("LettersArchive.cs");
         var attachment = ArchiveSection(archive, "public LetterAttachment AddFile(", "internal sealed class ScopedPublishedAppend");
         var release = ArchiveSection(archive, "public string Build(", "public string ReleasePath(");
-        AssertUnknownArchiveAttemptBeforeCleanup(attachment, "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(publication.Destination));");
+        AssertUnknownArchiveAttemptBeforeCleanup(attachment, "File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(publication.Destination));");
         AssertUnknownArchiveAttemptBeforeCleanup(release, "DeleteProfileTree(destination);");
         Assert.DoesNotContain("Sql.Save(", history);
         Assert.DoesNotContain("TrySaveAsync()", history);

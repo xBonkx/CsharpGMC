@@ -63,12 +63,12 @@ public sealed class OrderIssueLifecycleTests
     public void DemoOrderPublicationChecksFolderTemplateAndCleanup()
     {
         var source = Source("OrderIssueService.cs");
-        Assert.Contains("DemoMode.EnsureProfileDirectory(request.Folder)", source);
-        Assert.Contains("DemoMode.ProfilePath(choice.Path)", source);
-        Assert.Contains("DemoMode.ProfilePath(path); if (File.Exists(path)) File.Delete(path)", source);
+        Assert.Contains("IsolatedProfile.EnsureProfileDirectory(request.Folder)", source);
+        Assert.Contains("IsolatedProfile.ProfilePath(choice.Path)", source);
+        Assert.Contains("IsolatedProfile.ProfilePath(path); if (File.Exists(path)) File.Delete(path)", source);
         var documents = Source("PeopleDocuments.cs");
-        Assert.Contains("DemoMode.ProfilePath(template)", documents);
-        Assert.Contains("DemoMode.ProfilePath(temporary)", documents);
+        Assert.Contains("IsolatedProfile.ProfilePath(template)", documents);
+        Assert.Contains("IsolatedProfile.ProfilePath(temporary)", documents);
     }
 
 }

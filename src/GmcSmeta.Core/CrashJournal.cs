@@ -23,7 +23,7 @@ public sealed class CrashJournal
     private readonly ConditionalWeakTable<Exception, CrashJournalReceipt> _written = new();
     private readonly string _version;
     public string DirectoryPath { get; }
-    public static string DefaultDirectory => Path.Combine(Demo.DemoMode.ApplicationData,
+    public static string DefaultDirectory => Path.Combine(Isolation.IsolatedProfile.ApplicationData,
         "GMC-Smeta-Next", "logs", "crashes");
 
     public CrashJournal(string version, string? directory = null)
@@ -46,8 +46,8 @@ public sealed class CrashJournal
                     $"crash-{now:yyyyMMddTHHmmssfffffffZ}-{Environment.ProcessId}-{id:N}.json");
                 var entry = new CrashEntry(now, id, _version, Environment.MachineName,
                     Environment.ProcessId, origin.ToString(), terminating, Evidence(error));
-                Demo.DemoMode.EnsureProfileDirectory(DirectoryPath);
-                using (var stream = new FileStream(Demo.DemoMode.ProfilePath(path), FileMode.CreateNew,
+                Isolation.IsolatedProfile.EnsureProfileDirectory(DirectoryPath);
+                using (var stream = new FileStream(Isolation.IsolatedProfile.ProfilePath(path), FileMode.CreateNew,
                     FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough))
                 {
                     using var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true);
@@ -101,7 +101,7 @@ public sealed class CrashJournal
             foreach (var path in Directory.EnumerateFiles(DirectoryPath, "crash-*.json")
                 .OrderByDescending(Path.GetFileName, StringComparer.Ordinal).Skip(RetainedReports))
             {
-                try { File.Delete(Demo.DemoMode.ProfilePath(path)); }
+                try { File.Delete(Isolation.IsolatedProfile.ProfilePath(path)); }
                 catch (Exception) { /* Another process may still be reading its report. */ }
             }
         }

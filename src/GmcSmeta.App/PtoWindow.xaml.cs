@@ -286,7 +286,7 @@ public partial class PtoWindow : Window
 public static class PtoUserSettings
 {
     private static readonly string PathName=Path.Combine(
-        GmcSmeta.Core.Demo.DemoMode.ApplicationData,
+        GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData,
         "GMC-Smeta-Next","pto.settings.json");
     public static string? Root
     {
@@ -296,7 +296,7 @@ public static class PtoUserSettings
             if(!string.IsNullOrWhiteSpace(env))return env;
             try
             {
-                var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
+                var path=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(PathName);
                 if(File.Exists(path))
                     return JsonDocument.Parse(File.ReadAllText(path))
                         .RootElement.GetProperty("root").GetString();
@@ -306,28 +306,28 @@ public static class PtoUserSettings
         }
         set
         {
-            var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
-            if(value is not null) GmcSmeta.Core.Demo.DemoMode.ProfilePath(value);
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+            var path=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(PathName);
+            if(value is not null) GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(value);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path,JsonSerializer.Serialize(new{root=value}));
         }
     }
     private static readonly string ModePath=Path.Combine(
-        GmcSmeta.Core.Demo.DemoMode.ApplicationData,
+        GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData,
         "GMC-Smeta-Next","pto-mode.json");
     public static bool Enabled
     {
         get
         {
-            try {var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(ModePath);
+            try {var path=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(ModePath);
                 return File.Exists(path)&&JsonDocument.Parse(File.ReadAllText(path))
                 .RootElement.GetProperty("enabled").GetBoolean();}
             catch(Exception){return false;}
         }
         set
         {
-            var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(ModePath);
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+            var path=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(ModePath);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path,JsonSerializer.Serialize(new{enabled=value}));
         }
     }

@@ -67,8 +67,8 @@ public static class RemoteSqlProfileStore
     {
         get
         {
-            var appData = GmcSmeta.Core.Demo.DemoMode.ApplicationData;
-            return GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(appData, "GMC-Smeta-Next", "sql-profiles.json"));
+            var appData = GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData;
+            return GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(appData, "GMC-Smeta-Next", "sql-profiles.json"));
         }
     }
 
@@ -90,17 +90,17 @@ public static class RemoteSqlProfileStore
     {
         foreach (var profile in profiles) profile.Validate();
         var target = FilePath;
-        GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
-        var temp = GmcSmeta.Core.Demo.DemoMode.ProfilePath(target + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(target)!);
+        var temp = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(profiles,
                 new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
-            File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp), GmcSmeta.Core.Demo.DemoMode.ProfilePath(target), overwrite: true);
+            File.Move(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temp), GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(target), overwrite: true);
         }
         finally
         {
-            if (File.Exists(temp)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp));
+            if (File.Exists(temp)) File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temp));
         }
     }
 

@@ -171,30 +171,30 @@ public sealed class ExportFilePublicationTests : IDisposable
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
     [Fact]
-    public void DemoExportDoesNotReplaceExistingExternalFile()
+    public void IsolatedExportDoesNotReplaceExistingExternalFile()
     {
         var profile = Path.Combine(_folder, "demo");
         Directory.CreateDirectory(profile);
         var external = Path.Combine(_folder, "office.xlsx");
         File.WriteAllText(external, "office");
         Assert.Throws<IOException>(() =>
-            ExportFilePublication.StageForDemoProfile(profile, external, s => s.WriteByte(1)));
+            ExportFilePublication.StageForIsolatedProfile(profile, external, s => s.WriteByte(1)));
         Assert.Equal("office", File.ReadAllText(external));
         Assert.Empty(Directory.GetFiles(_folder, ".gmc-export-*"));
     }
 
     [Fact]
-    public void DemoExportCreatesNewExternalFileButRejectsLateCollision()
+    public void IsolatedExportCreatesNewExternalFileButRejectsLateCollision()
     {
         var profile = Path.Combine(_folder, "demo");
         Directory.CreateDirectory(profile);
         var created = Path.Combine(_folder, "new.xlsx");
-        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, created, s => s.WriteByte(42)))
+        using (var prepared = ExportFilePublication.StageForIsolatedProfile(profile, created, s => s.WriteByte(42)))
             prepared.Publish();
         Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(created));
 
         var collision = Path.Combine(_folder, "collision.xlsx");
-        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, collision, s => s.WriteByte(1)))
+        using (var prepared = ExportFilePublication.StageForIsolatedProfile(profile, collision, s => s.WriteByte(1)))
         {
             File.WriteAllText(collision, "other");
             Assert.Throws<IOException>(prepared.Publish);
@@ -204,13 +204,13 @@ public sealed class ExportFilePublicationTests : IDisposable
     }
 
     [Fact]
-    public void DemoExportCanReplaceOwnUnredirectedFile()
+    public void IsolatedExportCanReplaceOwnUnredirectedFile()
     {
         var profile = Path.Combine(_folder, "demo");
         Directory.CreateDirectory(profile);
         var path = Path.Combine(profile, "own.xlsx");
         File.WriteAllText(path, "old");
-        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, path, s => s.WriteByte(42)))
+        using (var prepared = ExportFilePublication.StageForIsolatedProfile(profile, path, s => s.WriteByte(42)))
             prepared.Publish();
         Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(path));
     }
@@ -219,7 +219,7 @@ public sealed class ExportFilePublicationTests : IDisposable
     [InlineData("GMC-Smeta-Next")]
     [InlineData("GMC-Smeta")]
     [InlineData("other-demo-profile")]
-    public void DemoExportRejectsNewFilesInProtectedDataRootBeforeRendering(string child)
+    public void IsolatedExportRejectsNewFilesInProtectedDataRootBeforeRendering(string child)
     {
         var data = Directory.CreateDirectory(Path.Combine(_folder, "local-data")).FullName;
         var profile = Directory.CreateDirectory(Path.Combine(data, "demo")).FullName;
@@ -227,7 +227,7 @@ public sealed class ExportFilePublicationTests : IDisposable
         var target = Path.Combine(protectedFolder, "new.xlsx");
         var rendered = false;
         Assert.Throws<InvalidOperationException>(() =>
-            ExportFilePublication.StageForDemoProfile(profile, target, s =>
+            ExportFilePublication.StageForIsolatedProfile(profile, target, s =>
             {
                 rendered = true;
                 s.WriteByte(42);
@@ -237,44 +237,44 @@ public sealed class ExportFilePublicationTests : IDisposable
     }
 
     [Fact]
-    public void DemoExportAllowsOwnProfileWithinProtectedRootAndOrdinaryExternalFolder()
+    public void IsolatedExportAllowsOwnProfileWithinProtectedRootAndOrdinaryExternalFolder()
     {
         var data = Directory.CreateDirectory(Path.Combine(_folder, "local-data")).FullName;
         var roaming = Directory.CreateDirectory(Path.Combine(_folder, "roaming-data")).FullName;
         var profile = Directory.CreateDirectory(Path.Combine(data, "demo")).FullName;
         var own = Path.Combine(profile, "own.xlsx");
         File.WriteAllText(own, "old");
-        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, own,
+        using (var prepared = ExportFilePublication.StageForIsolatedProfile(profile, own,
             s => s.WriteByte(42), data, roaming))
             prepared.Publish();
         Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(own));
 
         var ordinary = Directory.CreateDirectory(Path.Combine(_folder, "local-data-documents")).FullName;
         var external = Path.Combine(ordinary, "new.xlsx");
-        using (var prepared = ExportFilePublication.StageForDemoProfile(profile, external,
+        using (var prepared = ExportFilePublication.StageForIsolatedProfile(profile, external,
             s => s.WriteByte(7), data, roaming))
             prepared.Publish();
         Assert.Equal(new byte[] { 7 }, File.ReadAllBytes(external));
 
         Assert.Throws<InvalidOperationException>(() =>
-            ExportFilePublication.StageForDemoProfile(profile, Path.Combine(roaming, "new.xlsx"),
+            ExportFilePublication.StageForIsolatedProfile(profile, Path.Combine(roaming, "new.xlsx"),
                 s => s.WriteByte(1), data, roaming));
         Assert.Empty(Directory.GetFiles(roaming));
     }
 
     [Fact]
-    public void DemoExportRejectsRelativeProtectedRootBeforeRendering()
+    public void IsolatedExportRejectsRelativeProtectedRootBeforeRendering()
     {
         var profile = Directory.CreateDirectory(Path.Combine(_folder, "demo")).FullName;
         var target = Path.Combine(_folder, "new.xlsx");
         Assert.Throws<ArgumentException>(() =>
-            ExportFilePublication.StageForDemoProfile(profile, target, s => s.WriteByte(1), "relative"));
+            ExportFilePublication.StageForIsolatedProfile(profile, target, s => s.WriteByte(1), "relative"));
         Assert.False(File.Exists(target));
         Assert.Empty(Directory.GetFiles(_folder, ".gmc-export-*"));
     }
 
     [Fact]
-    public void DemoExportRejectsRedirectedExternalAndInternalTargets()
+    public void IsolatedExportRejectsRedirectedExternalAndInternalTargets()
     {
         if (OperatingSystem.IsWindows()) return; // Windows junction fixture requires local acceptance.
         var profile = Path.Combine(_folder, "demo");
@@ -285,7 +285,7 @@ public sealed class ExportFilePublicationTests : IDisposable
         {
             Directory.CreateSymbolicLink(link, office);
             Assert.Throws<InvalidOperationException>(() =>
-                ExportFilePublication.StageForDemoProfile(profile, Path.Combine(link, "new.xlsx"), s => s.WriteByte(1)));
+                ExportFilePublication.StageForIsolatedProfile(profile, Path.Combine(link, "new.xlsx"), s => s.WriteByte(1)));
         }
         Assert.Empty(Directory.GetFiles(office));
     }

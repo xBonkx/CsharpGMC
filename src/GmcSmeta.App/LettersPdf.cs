@@ -210,8 +210,8 @@ public static class LettersPdf
 
     private static void SavePdf(PdfDocument book,string output)
     {
-        if (GmcSmeta.Core.Demo.DemoMode.Active)
-            GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Demo.DemoMode.ProfilePath(output),stream=>book.Save(stream,false));
+        if (GmcSmeta.Core.Isolation.IsolatedProfile.Active)
+            GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(output),stream=>book.Save(stream,false));
         else book.Save(output);
     }
 
@@ -224,30 +224,30 @@ public static class LettersPdf
             var files = scans.Select(locate).ToArray();
             if (files.Length == 1 && Path.GetExtension(files[0]).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
             {
-                if (GmcSmeta.Core.Demo.DemoMode.Active)
-                    GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Demo.DemoMode.ProfilePath(output), stream =>
+                if (GmcSmeta.Core.Isolation.IsolatedProfile.Active)
+                    GmcSmeta.Core.ExportFilePublication.Write(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(output), stream =>
                     {
-                        using var source = File.OpenRead(GmcSmeta.Core.Demo.DemoMode.ProfilePath(files[0]));
+                        using var source = File.OpenRead(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(files[0]));
                         source.CopyTo(stream);
                     });
                 else File.Copy(files[0], output, true);
                 return;
             }
             var conversionDir = Path.Combine(Path.GetTempPath(), "gmc-letter-" + Guid.NewGuid().ToString("N"));
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(conversionDir);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(conversionDir);
             try
             {
                 for (var i = 0; i < files.Length; i++)
                 {
                     if (Path.GetExtension(files[i]).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) continue;
-                    var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(conversionDir, i + ".pdf"));
+                    var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(conversionDir, i + ".pdf"));
                     ImagePage(files[i], path);
                     files[i] = path;
                 }
                 Merge(files, output);
                 return;
             }
-            finally { GmcSmeta.Core.Demo.DemoArchivePaths.DeleteProfileTree(conversionDir); }
+            finally { GmcSmeta.Core.Isolation.IsolatedArchivePaths.DeleteProfileTree(conversionDir); }
         }
         RenderText(letter,output,ReadBody(letter.Body));
     }
@@ -290,7 +290,7 @@ public static class LettersPdf
                 {
                     foreach(var scan in scans)
                     {
-                        var copy=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(Path.GetDirectoryName(output)!,scan.Id.ToString("N")+Path.GetExtension(scan.Path)));
+                        var copy=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(Path.GetDirectoryName(output)!,scan.Id.ToString("N")+Path.GetExtension(scan.Path)));
                         using var destination=new FileStream(copy,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                         copies.Add(scan.Id,copy);
                         verified[scan.Id].CopyCurrentTo(root,scan,destination);
@@ -306,8 +306,8 @@ public static class LettersPdf
 
     private static string CreateScopedPreview(Action<string> render)
     {
-        var folder=GmcSmeta.Core.Demo.DemoArchivePaths.CreateTemporaryDirectory("gmc-letter-preview-");
-        var path=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,"preview.pdf"));
+        var folder=GmcSmeta.Core.Isolation.IsolatedArchivePaths.CreateTemporaryDirectory("gmc-letter-preview-");
+        var path=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(folder,"preview.pdf"));
         try {render(path);return path;}
         catch {DiscardScopedTextPreview(path);throw;}
     }
@@ -318,7 +318,7 @@ public static class LettersPdf
         // an archive tree or a file held by another operation/viewer.
         try
         {
-            var full=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.GetFullPath(path));
+            var full=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.GetFullPath(path));
             var folder=Path.GetDirectoryName(full)!;
             var temp=Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
             if(Path.GetFileName(full)!="preview.pdf" || !Path.GetFileName(folder).StartsWith("gmc-letter-preview-",StringComparison.Ordinal) ||

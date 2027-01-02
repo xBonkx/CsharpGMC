@@ -1,6 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Tests;
@@ -553,7 +553,7 @@ public sealed class SqlWriteClientAdmissionTests
         const string nonce = "90abcdef1234567890abcdef12345678";
         const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
         var launch = new SqlWriteFeedCursor(Guid.NewGuid(), 20, 10, 12);
-        var binding = new DemoMode.OwnedSessionBinding(cs, nonce, launch);
+        var binding = new IsolatedProfile.OwnedSessionBinding(cs, nonce, launch);
         binding.RequireTarget(new SqlConnectionStringBuilder(cs));
         binding.RequireTarget(new SqlConnectionStringBuilder(cs)
         {
@@ -582,7 +582,7 @@ public sealed class SqlWriteClientAdmissionTests
         const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
         var epoch = Guid.NewGuid();
         var launch = new SqlWriteFeedCursor(epoch, 20, 10, 12);
-        var binding = new DemoMode.OwnedSessionBinding(cs, nonce, launch);
+        var binding = new IsolatedProfile.OwnedSessionBinding(cs, nonce, launch);
         binding.RequireEpoch(epoch);
         Assert.Throws<InvalidOperationException>(() => binding.RequireEpoch(Guid.NewGuid()));
         Assert.True(binding.AllowsCursor(launch));
@@ -592,7 +592,7 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.False(binding.AllowsCursor(new SqlWriteFeedCursor(Guid.NewGuid(), 21, 10, 12)));
         Assert.False(binding.AllowsCursor(new SqlWriteFeedCursor(epoch, 21, 11, 12)));
         Assert.False(binding.AllowsCursor(new SqlWriteFeedCursor(epoch, 21, 10, 13)));
-        Assert.Throws<InvalidOperationException>(() => new DemoMode.OwnedSessionBinding(cs, nonce,
+        Assert.Throws<InvalidOperationException>(() => new IsolatedProfile.OwnedSessionBinding(cs, nonce,
             new SqlWriteFeedCursor(epoch, 20, 10, 12, 22, 21, Guid.NewGuid())));
     }
 

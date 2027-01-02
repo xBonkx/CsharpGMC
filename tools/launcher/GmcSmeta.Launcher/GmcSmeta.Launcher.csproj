@@ -23,7 +23,7 @@
   </ItemGroup>
 
   <!-- Only the explicitly built Office release embeds the administrator's
-       exported password-free binding; development/strict/demo builds do not. -->
+       exported password-free binding; development/strict builds do not. -->
   <ItemGroup Condition="'$(S01OfficeRelease)' == 'true' and '$(S01OfficeBindingResource)' != ''">
     <EmbeddedResource Include="$(S01OfficeBindingResource)" LogicalName="GmcSmeta.OfficeRuntimeBinding.json" />
   </ItemGroup>

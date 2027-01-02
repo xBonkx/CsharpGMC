@@ -70,7 +70,7 @@ public static class ContractDocumentSave
     {
         var safe = string.Concat(suggested.Select(ch =>
             Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
-        return DemoFileDialogPolicy.Apply(new SaveFileDialog
+        return IsolatedFileDialogPolicy.Apply(new SaveFileDialog
         {
             Title = title, Filter = filter, DefaultExt = extension,
             FileName = safe, AddExtension = true, OverwritePrompt = true

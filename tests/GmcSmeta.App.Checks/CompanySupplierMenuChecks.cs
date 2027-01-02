@@ -7,7 +7,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
@@ -65,7 +65,7 @@ internal static class CompanySupplierMenuChecks
                 (!components || d.Name==(largeComponents?"S1 ordinary large component supplier KP ":"S1 ordinary component supplier KP ")+nonce&&
                     d.LegalIdentity?.AgreementId is null)),
                 "exact standalone unsigned owner KP");
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(Path.GetTempPath(),"gmc-company-supplier-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));

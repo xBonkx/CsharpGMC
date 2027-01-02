@@ -1,6 +1,6 @@
 # Текущая работа S‑01
 
-- 02.01 — Forge: уточнены статусы [S2-01…08](docs/S2_LEGACY_TODO.md) и [DEMO-08](docs/DEMO_MODE_TODO_20261128.md#demo-08-code-ready-0106). Все девять задач открыты.
+- 02.01 — По решению владельца снят временный деморежим, удалены его лаунчер и очередь. Сохранены рабочий запуск и изоляция S‑01. Статусы [S2](docs/S2_LEGACY_TODO.md) уточнены.
 - 01.01 — DEV-DISPATCH-15: автообновление Forge, проверка второго ПК открыта. [Подробности](docs/DEVTOOLS_TODO.md).
 - 01.01 — DEV-TEST-STAND-02: штатный runner пары Материалов, офлайн 40/40, отдельный desktop preflight и Job проверены. Live HOLD на независимом checkpoint, #974/#980 открыты. Продолжение в [DEVTOOLS_TODO](docs/DEVTOOLS_TODO.md).
 

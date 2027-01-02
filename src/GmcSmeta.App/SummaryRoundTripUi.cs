@@ -72,7 +72,7 @@ internal static class SummaryRoundTripUi
         if (token.IsCancellationRequested || !isCurrent()) return null;
         var picker = new OpenFileDialog { Title = "Загрузить изменения сводной",
             Filter = "Excel (*.xlsx)|*.xlsx", CheckFileExists = true, Multiselect = false };
-        DemoFileDialogPolicy.Apply(picker);
+        IsolatedFileDialogPolicy.Apply(picker);
         if ((owner is null ? picker.ShowDialog() : picker.ShowDialog(owner)) != true ||
             token.IsCancellationRequested || !isCurrent()) return null;
         var path = picker.FileName;

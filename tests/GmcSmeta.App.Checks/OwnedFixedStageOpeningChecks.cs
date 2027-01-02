@@ -15,7 +15,7 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -144,7 +144,7 @@ internal static class OwnedFixedStageOpeningChecks
             },default);
             step="startup";
             NativeRead(null);
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication();GridEditInteraction.Install();
             Exception? uiError=null;

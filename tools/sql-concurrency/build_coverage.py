@@ -283,7 +283,7 @@ RULES = [
     ("src/GmcSmeta.Core/Db/MigrationFinanceSnapshot.cs", None, "reads", READS, "", None),
     ("src/GmcSmeta.Core/Db/RemoteSqlProfiles.cs", None, "reads", READS, "", None),
     ("src/GmcSmeta.Core/Db/SqlReadCancellation.cs", None, "reads", READS, "", None),
-    ("src/GmcSmeta.Core/Demo/*", None, "reads", READS, "", None),
+    ("src/GmcSmeta.Core/Isolation/*", None, "reads", READS, "", None),
     ("src/GmcSmeta.Core/Domain/Estimate*.cs", None, "cells", "23", "", None),
     ("src/GmcSmeta.Core/Domain/Finance*.cs", None, "acts", "32", "", None),
     ("src/GmcSmeta.Core/Domain/TagRules.cs", None, "cards", "33", "", None),

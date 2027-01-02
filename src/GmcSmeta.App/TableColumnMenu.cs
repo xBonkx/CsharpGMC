@@ -84,7 +84,7 @@ public static class TableColumnMenu
     // uses the existing per-user location; this hook is internal and process-local.
     internal static string? TestProfileDirectory { get; set; }
     private static string ProfileDirectory => TestProfileDirectory ?? Path.Combine(
-        GmcSmeta.Core.Demo.DemoMode.ApplicationData, "GMC-Smeta-Next", "column-layouts");
+        GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData, "GMC-Smeta-Next", "column-layouts");
 
     internal static void RefreshDynamic(DataGrid grid, string key, bool ownHeaderMenu)
     {
@@ -444,7 +444,7 @@ public static class TableColumnMenu
         {
             try
             {
-                var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
+                var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(PathName);
                 if (!File.Exists(path)) return new();
                 var value = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path)) ?? new();
                 value.Hidden ??= new();
@@ -454,7 +454,7 @@ public static class TableColumnMenu
                 return value;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException ||
-                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException))
+                (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException))
             { return new(); }
         }
 
@@ -467,20 +467,20 @@ public static class TableColumnMenu
                 // Merge only the field changed by the current action.
                 var latest = Read();
                 change(latest);
-                var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(PathName);
-                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
-                temporary = GmcSmeta.Core.Demo.DemoMode.ProfilePath(path + "." + Guid.NewGuid().ToString("N") + ".tmp");
+                var path = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(PathName);
+                GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(path)!);
+                temporary = GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path + "." + Guid.NewGuid().ToString("N") + ".tmp");
                 File.WriteAllText(temporary, JsonSerializer.Serialize(latest));
-                File.Move(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary), GmcSmeta.Core.Demo.DemoMode.ProfilePath(path), overwrite: true);
+                File.Move(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temporary), GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path), overwrite: true);
                 _prefs = latest;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException)) { }
+                (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException)) { }
             finally
             {
-                try { if (temporary is not null && File.Exists(temporary)) File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(temporary)); }
+                try { if (temporary is not null && File.Exists(temporary)) File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(temporary)); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException ||
-                (GmcSmeta.Core.Demo.DemoMode.Active && ex is InvalidOperationException)) { }
+                (GmcSmeta.Core.Isolation.IsolatedProfile.Active && ex is InvalidOperationException)) { }
             }
         }
 

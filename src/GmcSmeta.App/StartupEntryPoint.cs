@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.RuntimeLaunch;
 
 namespace GmcSmeta.App;
@@ -42,15 +42,14 @@ internal static class StartupEntryPoint
                 return RunOwnedApplication(nonce!, epoch);
             return OwnedWorkspaceStartupProbe.Run(args);
         }
-        var demo = DemoMode.IsRequested(args);
-        var smoke = DemoMode.IsSmokeRequested(args);
+        if (IsolatedProfile.IsRetiredLaunch(args)) return 2;
         try
         {
             var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             RequireExplicitHomeRuntimeLaunch();
             // Old Office launcher starts the new executable without runtime args.
             // Never use inherited legacy connection settings for a released S-01 app.
-            if (!demo && TryReadOfficeReleaseProfile(args, localData) is { } profile)
+            if (TryReadOfficeReleaseProfile(args, localData) is { } profile)
             {
                 // The old application may already have closed for a background
                 // updater restart. Wait for that exact process before any SQL
@@ -65,18 +64,12 @@ internal static class StartupEntryPoint
                 // the old optional --open ID is not a trusted navigation lease.
                 return RunRuntimeApplication(deployment!, epoch, version, runtimeArgs, args);
             }
-            DemoMode.RequireNotOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory);
-            DemoMode.RequireExplicitLaunch(args, localData, Environment.ProcessPath);
-            if (demo)
-            {
-                DemoMode.ConfigureProcess(args);
-                if (smoke) DemoMode.ResetSmokeReport();
-            }
+            IsolatedProfile.RequireNotOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory);
+            IsolatedProfile.RequireExplicitLaunch(args, localData, Environment.ProcessPath);
         }
         catch (Exception ex)
         {
-            if (smoke) DemoMode.ReportSmokeFailure("configure-demo", ex);
-            else MessageBox.Show(ex.Message, "ГМЦ-Смета — ТЕСТ", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(ex.Message, "ГМЦ-Смета", MessageBoxButton.OK, MessageBoxImage.Warning);
             return 1;
         }
         return RunApplication();
@@ -185,7 +178,7 @@ internal static class StartupEntryPoint
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease
                 .ReadForLaunchAsync(connectionString, nonce, epoch, timeout.Token).GetAwaiter().GetResult();
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             return RunApplication(lease);
         }
         catch (Exception ex)

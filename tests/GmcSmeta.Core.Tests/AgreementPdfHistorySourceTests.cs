@@ -25,7 +25,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor",sql);
         Assert.Contains("AgreementPdfIntegrity.Verify(selected.Path,Convert.FromHexString(selected.Hash!))",sql);
         var owned = sql[sql.IndexOf("internal static async Task<string> VerifySelectedOwnedSchema32Async",StringComparison.Ordinal)..];
-        owned = owned[..owned.IndexOf("internal static string DemoSignedFolder",StringComparison.Ordinal)];
+        owned = owned[..owned.IndexOf("internal static string IsolatedSignedFolder",StringComparison.Ordinal)];
         Assert.DoesNotContain("SqlServerDatabase.Revision",owned);
         Assert.DoesNotContain("SqlServerDatabase.Open(",owned);
         Assert.True(owned.IndexOf("var before = await ReadSelected(original.Cursor)",StringComparison.Ordinal) <
@@ -117,11 +117,11 @@ public sealed class AgreementPdfHistorySourceTests
     public void DemoSignedPdfUsesPrivateAgreementFolder()
     {
         var root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
-        var first=GmcSmeta.Core.Db.SqlServerAgreementFiles.DemoSignedFolder(root,12);
+        var first=GmcSmeta.Core.Db.SqlServerAgreementFiles.IsolatedSignedFolder(root,12);
         Assert.Equal(Path.Combine(root,"workspace","signed-agreements","12"),first);
-        Assert.NotEqual(first,GmcSmeta.Core.Db.SqlServerAgreementFiles.DemoSignedFolder(root,13));
+        Assert.NotEqual(first,GmcSmeta.Core.Db.SqlServerAgreementFiles.IsolatedSignedFolder(root,13));
         Assert.Throws<ArgumentOutOfRangeException>(()=>
-            GmcSmeta.Core.Db.SqlServerAgreementFiles.DemoSignedFolder(root,0));
+            GmcSmeta.Core.Db.SqlServerAgreementFiles.IsolatedSignedFolder(root,0));
         Assert.False(Directory.Exists(root));
     }
 
@@ -129,9 +129,9 @@ public sealed class AgreementPdfHistorySourceTests
     public void DemoAuxiliaryWritersUseProfileGuardAtPublication()
     {
         var agreement=ReadSource("src/GmcSmeta.Core/Db/SqlServerAgreementFiles.cs");
-        Assert.Contains("DemoMode.ProfilePath(path);",agreement);
-        Assert.Contains("DemoMode.ProfilePath(destination)",agreement);
-        Assert.Contains("DemoSignedFolder(",agreement);
+        Assert.Contains("IsolatedProfile.ProfilePath(path);",agreement);
+        Assert.Contains("IsolatedProfile.ProfilePath(destination)",agreement);
+        Assert.Contains("IsolatedSignedFolder(",agreement);
         Assert.Contains("using(var conn=SqlServerDatabase.Open(connection))",agreement);
         Assert.Contains("objectFolder=SqlServerWorkspace.ReadObject(conn,objectId).Folder;",agreement);
         Assert.Contains("PublishPdf(agreementId,sourceFile,folder,pdf=>",agreement);
@@ -166,11 +166,11 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.DoesNotContain("BumpPositionRevision",scoped);
         Assert.DoesNotContain("LockRevision",scoped);
         var docx=ReadSource("src/GmcSmeta.App/DocxTemplateParity.cs");
-        Assert.Contains("DemoMode.ProfilePath(candidate)",docx);
+        Assert.Contains("IsolatedProfile.ProfilePath(candidate)",docx);
         var backup=ReadSource("src/GmcSmeta.Core/Db/BackupPilotPackage.cs");
-        Assert.Contains("DemoArchivePaths.EnumerateProfileFiles(source)",backup);
-        Assert.Contains("DemoMode.ProfilePath(target)",backup);
-        Assert.Contains("DemoArchivePaths.DeleteProfileTree(staging)",backup);
+        Assert.Contains("IsolatedArchivePaths.EnumerateProfileFiles(source)",backup);
+        Assert.Contains("IsolatedProfile.ProfilePath(target)",backup);
+        Assert.Contains("IsolatedArchivePaths.DeleteProfileTree(staging)",backup);
     }
 
 

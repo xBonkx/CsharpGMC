@@ -33,10 +33,10 @@ internal static class OrderIssueService
                 !db.Companies().SequenceEqual(request.Companies))
                 throw new System.Data.DBConcurrencyException("Сотрудники, объект или реквизиты изменились. Перезапустите окно.");
 
-            GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(request.Folder);
+            GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(request.Folder);
             foreach (var choice in request.Templates)
             {
-                GmcSmeta.Core.Demo.DemoMode.ProfilePath(choice.Path);
+                GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(choice.Path);
                 if (!File.Exists(choice.Path))
                     throw new FileNotFoundException("Не найден Word-шаблон.", choice.Path);
                 var name = PeopleRules.SafeFileName("Приказ №" +
@@ -46,7 +46,7 @@ internal static class OrderIssueService
                     request.Day, number, request.Contract, request.SiteName);
                 PeopleDocuments.FillDocx(choice.Path, current, mapping);
                 generated.Add(current); // only files successfully published by this operation
-                using (var docx = ZipFile.OpenRead(GmcSmeta.Core.Demo.DemoMode.ProfilePath(current)))
+                using (var docx = ZipFile.OpenRead(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(current)))
                     if (docx.GetEntry("word/document.xml") is null)
                         throw new InvalidDataException("Word-документ повреждён.");
                 number = PeopleRules.NextNumber(number);
@@ -57,7 +57,7 @@ internal static class OrderIssueService
             // SQL registration has not started: clean up only our own published files.
             foreach (var path in generated)
             {
-                try { GmcSmeta.Core.Demo.DemoMode.ProfilePath(path); if (File.Exists(path)) File.Delete(path); }
+                try { GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path); if (File.Exists(path)) File.Delete(path); }
                 catch { /* preserve original failure */ }
             }
             throw;

@@ -44,7 +44,6 @@ internal sealed class AppInstaller
     {
         if (!AppVersion.CanOfferRelease(null, release.Version))
             throw new InvalidOperationException("Некорректная версия выпуска.");
-        if (_paths.IsDemo) DemoReleasePolicy.RequireSmokeValidator(validateCandidate);
         var preferred = allowFramework ? PreferredFlavor : "sc";
         var asset = release.Assets.FirstOrDefault(a =>
             string.Equals(a.Name, AssetNameFor(preferred), StringComparison.OrdinalIgnoreCase));
@@ -75,9 +74,8 @@ internal sealed class AppInstaller
         // installation or another attempt's temporary files.
         var attempt = Guid.NewGuid().ToString("N");
         // A verified release hash identifies an immutable package. Ordinary
-        // launches serialize access with the update mutex; demo attempts retain
-        // their separate temporary files and validation flow.
-        var resume = !_paths.IsDemo && asset.Size > 0;
+        // launches serialize access with the update mutex.
+        var resume = asset.Size > 0;
         var zip = Path.Combine(_paths.Downloads, resume
             ? expected!.ToUpperInvariant() + "-" + flavor + ".partial.zip"
             : attempt + "-" + asset.Name);
@@ -141,11 +139,7 @@ internal sealed class AppInstaller
             };
             using (StartupTrace.Measure("launcher_install_pointer_publish"))
             {
-                if (_paths.IsDemo)
-                    DemoReleasePolicy.PublishVerifiedCandidate(installed, _paths.Apps,
-                        _paths.StateFile, _paths.PreviousStateFile);
-                else
-                    installed.Save(_paths);
+                installed.Save(_paths);
             }
             published = true;
             return installed;

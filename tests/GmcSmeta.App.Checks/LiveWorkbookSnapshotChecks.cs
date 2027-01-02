@@ -7,11 +7,11 @@ internal static class LiveWorkbookSnapshotChecks
 {
     internal static void Run()
     {
-        // В демо-режиме (--demo) выгрузки разрешены только внутри профиля: общий temp попадает
+        // В изолированном профиле выгрузки разрешены только внутри профиля: общий temp попадает
         // в защищённые корни, поэтому каталог фикстуры создаём в temp профиля.
         var folder = Directory.CreateDirectory(Path.Combine(
-            GmcSmeta.Core.Demo.DemoMode.Active
-                ? GmcSmeta.Core.Demo.DemoMode.ProfileRoot : Path.GetTempPath(),
+            GmcSmeta.Core.Isolation.IsolatedProfile.Active
+                ? GmcSmeta.Core.Isolation.IsolatedProfile.ProfileRoot : Path.GetTempPath(),
             "temp", "gmc-live-export-" + Guid.NewGuid().ToString("N"))).FullName;
         try
         {

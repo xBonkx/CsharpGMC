@@ -11,7 +11,7 @@ using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -180,7 +180,7 @@ internal static class RuntimeNativeDelChecks
                 }
                 var launch=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(connection,bulk.Nonce,scope.ProtocolEpoch,default).GetAwaiter().GetResult();
                 Need(launch.Cursor.IsSameCompletedCheckpoint(bulk.Cursor),"fresh_startup_checkpoint");
-                DemoMode.ConfigureOwnedProcess(launch);
+                IsolatedProfile.ConfigureOwnedProcess(launch);
                 return launch;
             }
             using var lease=Launch();

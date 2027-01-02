@@ -87,11 +87,11 @@ Assert.Contains("_allowClose=true;",code);
     {
         var code=Source("PtoEditorWindow.xaml.cs");
         Assert.Contains("File.Copy(source,path,overwrite:false)",code);
-        Assert.Contains("DemoMode.ProfilePath(path);",code);
+        Assert.Contains("IsolatedProfile.ProfilePath(path);",code);
         Assert.Contains("new PtoVorWindow(path)",code);
         Assert.Contains("_archive.AddVor(_data,path,",code);
-        Assert.Contains("DemoArchivePaths.CreateTemporaryDirectory(\"gmc-pto-vor-\")",code);
-        Assert.Contains("DemoArchivePaths.DeleteProfileTree(folder)",code);
+        Assert.Contains("IsolatedArchivePaths.CreateTemporaryDirectory(\"gmc-pto-vor-\")",code);
+        Assert.Contains("IsolatedArchivePaths.DeleteProfileTree(folder)",code);
         Assert.DoesNotContain("new PtoVorWindow(picker.FileName)",code);
     }
 

@@ -73,7 +73,7 @@ public static class SqlServerAgreementFiles
         var hash=Convert.FromHexString(file.Hash!);
         if (!string.Equals(path,expectedPath,StringComparison.Ordinal))
             throw new InvalidOperationException("Подписанный PDF изменился. Откройте карточку заново.");
-        GmcSmeta.Core.Demo.DemoMode.ProfilePath(path);
+        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path);
         AgreementPdfIntegrity.Verify(path,hash);
         if (before != SqlServerDatabase.Revision(conn))
             throw new InvalidOperationException("Карточка изменилась во время проверки PDF.");
@@ -158,7 +158,7 @@ public static class SqlServerAgreementFiles
         var before = await ReadSelected(original.Cursor).ConfigureAwait(false);
         if(before.File!=selected) throw new SqlWriteDependencyException("Выбранный PDF изменился.");
         token.ThrowIfCancellationRequested();
-        GmcSmeta.Core.Demo.DemoMode.ProfilePath(selected.Path);
+        GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(selected.Path);
         // Existing hash verification runs outside the SQL snapshot; no new SQL worker.
         await Task.Run(()=>AgreementPdfIntegrity.Verify(selected.Path,Convert.FromHexString(selected.Hash!)),token)
             .ConfigureAwait(false);
@@ -169,10 +169,10 @@ public static class SqlServerAgreementFiles
         return selected.Path;
     }
 
-    internal static string DemoSignedFolder(string root,long agreementId)
+    internal static string IsolatedSignedFolder(string root,long agreementId)
     {
         if(agreementId<=0)throw new ArgumentOutOfRangeException(nameof(agreementId));
-        return GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,Path.Combine(root,"workspace","signed-agreements",
+        return GmcSmeta.Core.Isolation.IsolatedProfile.RequireUnredirectedProfilePath(root,Path.Combine(root,"workspace","signed-agreements",
             agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
@@ -236,10 +236,10 @@ public static class SqlServerAgreementFiles
 
     private static string SignedFolder(long agreementId,string objectFolder)
     {
-        if(!GmcSmeta.Core.Demo.DemoMode.Active && (string.IsNullOrWhiteSpace(objectFolder) || !Path.IsPathFullyQualified(objectFolder)))
+        if(!GmcSmeta.Core.Isolation.IsolatedProfile.Active && (string.IsNullOrWhiteSpace(objectFolder) || !Path.IsPathFullyQualified(objectFolder)))
             throw new InvalidOperationException("Сначала укажите абсолютную папку документов объекта (локальную или UNC).");
-        return GmcSmeta.Core.Demo.DemoMode.Active
-            ? DemoSignedFolder(GmcSmeta.Core.Demo.DemoMode.ProfileRoot,agreementId)
+        return GmcSmeta.Core.Isolation.IsolatedProfile.Active
+            ? IsolatedSignedFolder(GmcSmeta.Core.Isolation.IsolatedProfile.ProfileRoot,agreementId)
             : Path.GetFullPath(Path.Combine(objectFolder,"Договоры",agreementId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
@@ -309,7 +309,7 @@ public static class SqlServerAgreementFiles
         AgreementPdfIntegrity.RequirePdfPath(sourceFile);
         var original=Path.GetFileName(sourceFile);
         if(original.Length==0 || original.Length>255)throw new ArgumentException("Некорректное имя PDF (до 255 символов).");
-        var destination=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf"));
+        var destination=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf"));
         if(destination.Length>2000) throw new ArgumentException("Слишком длинный путь PDF (до 2000 символов).");
         FileStream? output=null;
         var createAttempted=false;
@@ -321,8 +321,8 @@ public static class SqlServerAgreementFiles
             // source before SQL; keep the exact copied file locked through registration.
             using(var input=new FileStream(sourceFile,FileMode.Open,FileAccess.Read,FileShare.Read))
             {
-                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
-                var target=GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination);
+                GmcSmeta.Core.Isolation.IsolatedProfile.EnsureProfileDirectory(folder);
+                var target=GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(destination);
                 createAttempted=true;
                 output=new FileStream(target,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
                 input.CopyTo(output);
@@ -347,7 +347,7 @@ public static class SqlServerAgreementFiles
             failure=AttachmentFileRecovery.FinishCopies(
                 output is null ? [] : [(destination,output)],
                 output is null ? [] : [destination],retainFile,failure,
-                path=>File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)));
+                path=>File.Delete(GmcSmeta.Core.Isolation.IsolatedProfile.ProfilePath(path)));
         }
         if(failure is not null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();

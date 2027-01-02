@@ -85,7 +85,7 @@ public partial class EstimateView
                 if(importing)
                 {
                     var pick=new OpenFileDialog{Title="Загрузить изменения расчётной сводной",Filter="Excel (*.xlsx)|*.xlsx",CheckFileExists=true};
-                    DemoFileDialogPolicy.Apply(pick);
+                    IsolatedFileDialogPolicy.Apply(pick);
                     if(pick.ShowDialog(window)!=true || !Current())return;
                     path=pick.FileName;
                 }

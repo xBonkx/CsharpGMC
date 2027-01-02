@@ -10,7 +10,7 @@ using System.Windows.Controls;
 using ClosedXML.Excel;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
@@ -275,7 +275,7 @@ internal static class RuntimeOwnedOrderInvoiceSheetChecks
                 d.Name==OwnerTitle(nonce,sameSet,duePair,notePair,costPair)&&!d.IsStage&&!d.StageRest&&!d.IsKpArchived&&!d.Locked&&
                 d.BaseContractId is null&&d.LegalIdentity?.AgreementId is null),"exact ordinary owner");
             Phase("fresh_owner_lease");
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(Path.GetTempPath(),"order-invoice-sheet-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
             app=Program.CreateApplication();GridEditInteraction.Install();Phase("application_created");

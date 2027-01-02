@@ -1,5 +1,5 @@
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -18,7 +18,7 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         var startup = Source("StartupEntryPoint.cs");
         var gate = startup.IndexOf("return OwnedWorkspaceStartupProbe.Run(args);", StringComparison.Ordinal);
         Assert.True(gate >= 0);
-        Assert.True(gate < startup.IndexOf("DemoMode.IsRequested", StringComparison.Ordinal));
+        Assert.True(gate < startup.IndexOf("IsolatedProfile.IsRetiredLaunch", StringComparison.Ordinal));
         Assert.True(startup.IndexOf("return RunApplication();", StringComparison.Ordinal) > gate);
         var probe = Source("OwnedWorkspaceStartupProbe.cs");
         var parse = probe.IndexOf("SqlWorkspaceStartupAdmission.TryParseOwnedProbe", StringComparison.Ordinal);
@@ -37,10 +37,10 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         var app = Source("App.xaml.cs");
         var directGate = app.IndexOf("SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args)", StringComparison.Ordinal);
         Assert.True(directGate >= 0);
-        Assert.True(directGate < app.IndexOf("DemoMode.IsRequested(e.Args)", StringComparison.Ordinal));
-        Assert.True(directGate < app.IndexOf("InstallWindowBranding(demo", StringComparison.Ordinal));
+        Assert.True(directGate < app.IndexOf("IsolatedProfile.IsRetiredLaunch(e.Args)", StringComparison.Ordinal));
+        Assert.True(directGate < app.IndexOf("InstallWindowBranding(owned", StringComparison.Ordinal));
         Assert.True(directGate < app.IndexOf("window = new MainWindow();", StringComparison.Ordinal));
-        Assert.Contains("Shutdown(2);", app[directGate..app.IndexOf("DemoMode.IsRequested(e.Args)", StringComparison.Ordinal)]);
+        Assert.Contains("Shutdown(2);", app[directGate..app.IndexOf("IsolatedProfile.IsRetiredLaunch(e.Args)", StringComparison.Ordinal)]);
     }
 
     [Fact]
@@ -48,9 +48,9 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     {
         var entry = Source("StartupEntryPoint.cs");
         AssertOrdered(entry, "return OwnedWorkspaceStartupProbe.Run(args);",
-            "DemoMode.RequireNotOwnedShellInstallation(", "DemoMode.RequireExplicitLaunch(", "return RunApplication();");
+            "IsolatedProfile.RequireNotOwnedShellInstallation(", "IsolatedProfile.RequireExplicitLaunch(", "return RunApplication();");
         var app = Source("App.xaml.cs");
-        AssertOrdered(app, "DemoMode.IsOwnedShellInstallation(", "Shutdown(2);",
+        AssertOrdered(app, "IsolatedProfile.IsOwnedShellInstallation(", "Shutdown(2);",
             "UpdateRestartCoordinator.WaitForPreviousProcess", "OfficeTaskbarLaunch.TryRedirect()",
             "window = new MainWindow();", "UpdateRestartCoordinator.Attach(window)");
         // The ordinary updater does not carry an owned startup lease. Both
@@ -75,12 +75,12 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         var office = Path.Combine(local, "GMC-Smeta-Office", "apps", "release");
         var ordinaryDemo = Path.Combine(testRoot, "apps", "demo");
         Assert.Throws<InvalidOperationException>(() =>
-            DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(owned, "app.exe"), office));
+            IsolatedProfile.RequireNotOwnedShellInstallation(local, Path.Combine(owned, "app.exe"), office));
         Assert.Throws<InvalidOperationException>(() =>
-            DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(office, "dotnet.exe"), owned));
-        DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(office, "app.exe"), office);
-        DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(ordinaryDemo, "app.exe"), ordinaryDemo);
-        DemoMode.RequireNotOwnedShellInstallation(local, null, Path.Combine(testRoot, "owned-s01-other"));
+            IsolatedProfile.RequireNotOwnedShellInstallation(local, Path.Combine(office, "dotnet.exe"), owned));
+        IsolatedProfile.RequireNotOwnedShellInstallation(local, Path.Combine(office, "app.exe"), office);
+        IsolatedProfile.RequireNotOwnedShellInstallation(local, Path.Combine(ordinaryDemo, "app.exe"), ordinaryDemo);
+        IsolatedProfile.RequireNotOwnedShellInstallation(local, null, Path.Combine(testRoot, "owned-s01-other"));
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     public void ProbeWaitsForOwnedSnapshotTransportCleanupBeforeReportingSuccess()
     {
         var probe = Source("OwnedWorkspaceStartupProbe.cs");
-        AssertOrdered(probe, "DemoMode.IsOwnedShellInstallation(", "ReadForShellAsync(",
+        AssertOrdered(probe, "IsolatedProfile.IsOwnedShellInstallation(", "ReadForShellAsync(",
             ".GetAwaiter().GetResult();", "else", "ReadForProbeAsync(", ".GetAwaiter().GetResult();",
             "PASS owned_schema32_startup_admission");
         var snapshot = Source("SqlPositionFeedBootstrap.cs", "GmcSmeta.Core", "Db");
@@ -157,13 +157,13 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         var install = Path.Combine(owned, "candidate");
         var missing = Path.Combine(install, "app.exe");
         Assert.Throws<InvalidOperationException>(() =>
-            DemoMode.RequireOwnedShellInstallation(local, office, install));
+            IsolatedProfile.RequireOwnedShellInstallation(local, office, install));
         Assert.Throws<InvalidOperationException>(() =>
-            DemoMode.RequireOwnedShellInstallation(local, missing, Path.Combine(local, "office")));
+            IsolatedProfile.RequireOwnedShellInstallation(local, missing, Path.Combine(local, "office")));
         Assert.Throws<InvalidOperationException>(() =>
-            DemoMode.RequireOwnedShellInstallation(local, missing, Path.Combine(owned, "other")));
+            IsolatedProfile.RequireOwnedShellInstallation(local, missing, Path.Combine(owned, "other")));
         Assert.Throws<InvalidOperationException>(() =>
-            DemoMode.RequireOwnedShellInstallation(local, missing, install));
+            IsolatedProfile.RequireOwnedShellInstallation(local, missing, install));
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
             var install = local.CreateSubdirectory(Path.Combine("GMC-Smeta-Demo", "CSharp", "owned-s01", "apps", "candidate"));
             var exe = Path.Combine(install.FullName, "app.exe");
             File.WriteAllBytes(exe, []);
-            Assert.Equal(install.FullName, DemoMode.RequireOwnedShellInstallation(local.FullName, exe, install.FullName));
+            Assert.Equal(install.FullName, IsolatedProfile.RequireOwnedShellInstallation(local.FullName, exe, install.FullName));
         }
         finally { local.Delete(recursive: true); }
     }
@@ -207,28 +207,28 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         AssertOrdered(entry, "TryParseOwnedLaunch(args", "return RunOwnedApplication(nonce!, epoch);",
             "return OwnedWorkspaceStartupProbe.Run(args);");
         AssertOrdered(entry, "private static int RunOwnedApplication(", "using var lease",
-            ".ReadForLaunchAsync(", "DemoMode.ConfigureOwnedProcess(lease);", "return RunApplication(lease);");
+            ".ReadForLaunchAsync(", "IsolatedProfile.ConfigureOwnedProcess(lease);", "return RunApplication(lease);");
     }
 
     [Fact]
     public void OwnedShellPublishesPinnedNonceAndCursorBeforeNavigationWithoutLegacyRetry()
     {
         var app = Source("App.xaml.cs");
-        Assert.Contains("!DemoMode.OwnedShellActive || !lease.HasRetainedTransport", app);
+        Assert.Contains("!IsolatedProfile.OwnedShellActive || !lease.HasRetainedTransport", app);
         AssertOrdered(app, "if ((_officeLaunchArgs is null) != (_officeInvocationArgs is null)",
             "!OfficeRuntimeLaunchProfile.IsOfficeTransitionArguments(e.Args)", "!e.Args.SequenceEqual(_officeInvocationArgs, StringComparer.Ordinal)",
-            "!DemoMode.OwnedShellActive || !lease.HasRetainedTransport", "SqlRuntimeAdmission.TryParseCurrent(_officeLaunchArgs ?? e.Args", "nonce != lease.Nonce");
+            "!IsolatedProfile.OwnedShellActive || !lease.HasRetainedTransport", "SqlRuntimeAdmission.TryParseCurrent(_officeLaunchArgs ?? e.Args", "nonce != lease.Nonce");
         Assert.Contains("nonce != lease.Nonce || epoch != lease.Cursor.ProtocolEpoch || lease.Cursor.IsPartial", app);
         Assert.Contains("if (owned) window = new MainWindow(_ownedStartupLease!);", app);
-        Assert.Contains("if (!demo && !owned && !UpdateRestartCoordinator.WaitForPreviousProcess", app);
-        Assert.Contains("if (!demo && !owned) OfficeTaskbarLaunch.Attach(window);", app);
-        Assert.Contains("if (!demo && !owned) UpdateRestartCoordinator.Attach(window);", app);
+        Assert.Contains("if (!owned && !UpdateRestartCoordinator.WaitForPreviousProcess", app);
+        Assert.Contains("if (!owned) OfficeTaskbarLaunch.Attach(window);", app);
+        Assert.Contains("if (!owned) UpdateRestartCoordinator.Attach(window);", app);
         Assert.Contains("InitializeWorkspaceAsync(offerRetry: !owned)", app);
         var shell = Source("MainWindow.xaml.cs");
         AssertOrdered(shell, "internal MainWindow(SqlWorkspaceStartupAdmission.OwnedStartupLease lease)",
             "_sqlConnectionString = lease.ConnectionString;", "_ownedShellNonce = lease.Nonce;",
             "_ownedShellCursor = lease.Cursor;", "_ownedStartupLease = lease;", "InitializeStartupShell();");
-        AssertOrdered(shell, "if (_ownedShellNonce is not null || DemoMode.OwnedShellActive)",
+        AssertOrdered(shell, "if (_ownedShellNonce is not null || IsolatedProfile.OwnedShellActive)",
             "throw new InvalidOperationException", "SqlServerDatabase.OpenAsync(cs, token)");
         AssertOrdered(shell, "_serverConn = loaded.Connection;", "if (_ownedShellNonce is not null)",
             "Undo = null!;", "else", "Undo = new UndoManager(");
@@ -247,21 +247,22 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     [Fact]
     public void OwnedProcessReusesIsolatedProfileAndRefusesLegacySqlOpener()
     {
-        var demo = Source("DemoMode.cs", "GmcSmeta.Core", "Demo");
+        var demo = Source("IsolatedProfile.cs", "GmcSmeta.Core", "Isolation");
         AssertOrdered(demo, "ConfigureOwnedProcess(", "!lease.HasRetainedTransport",
             "RequireOwnedShellInstallation(", "RequireTarget(lease.ConnectionString",
             "owned-s01-profiles", "_ = ProtectedExportRoots;",
             "_ownedProfileRoot = RequireUnredirectedProfilePath(", "ConfigureIsolatedProfile(lease.ConnectionString);");
-        Assert.Contains("ProfileRoot => _ownedProfileRoot ?? DemoProfileRoot.Value;", demo);
-        Assert.Contains("Active => _ownedProfileRoot is not null || IsRequested", demo);
+        Assert.Contains("ProfileRoot => _ownedProfileRoot ?? throw new InvalidOperationException", demo);
+        Assert.Contains("Active => _ownedProfileRoot is not null;", demo);
         Assert.Contains("OwnedShellActive => _ownedProfileRoot is not null || SqlRuntimeAdmission.Active", demo);
         Assert.Contains("_ownedBinding = new OwnedSessionBinding(lease.ConnectionString, lease.Nonce, lease.Cursor);", demo);
         Assert.Contains("RequireOwnedProcessTarget(builder);", demo);
         Assert.Contains("!expected.EquivalentTo(ComparableTarget(candidate))", demo);
         var database = Source("SqlServerDatabase.cs", "GmcSmeta.Core", "Db");
-        AssertOrdered(database, "private static SqlConnectionStringBuilder BuildGuardedConnectionString(",
-            "if (GmcSmeta.Core.Demo.DemoMode.OwnedShellActive)",
-            "throw new InvalidOperationException", "var builder = new SqlConnectionStringBuilder");
+        AssertOrdered(database, "private static void RequireLegacySession(",
+            "if (GmcSmeta.Core.Isolation.IsolatedProfile.OwnedShellActive)",
+            "throw new InvalidOperationException", "private static SqlConnectionStringBuilder BuildGuardedConnectionString(",
+            "RequireLegacySession();", "var builder = new SqlConnectionStringBuilder");
     }
 
     [Fact]
@@ -269,11 +270,11 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     {
         var admission = Source("SqlWriteClientAdmission.cs", "GmcSmeta.Core", "Db");
         AssertOrdered(admission, "private static void RequireScopedPilot(SqlConnectionStringBuilder builder)",
-            "DemoMode.RequireOwnedProcessTarget(builder);");
+            "IsolatedProfile.RequireOwnedProcessTarget(builder);");
         AssertOrdered(admission, "internal static void RequireScopedPilot(SqlConnection connection)",
-            "RequireScopedPilot(builder);", "DemoMode.OwnedShellActive && (builder.Pooling || builder.ConnectRetryCount != 0",
+            "RequireScopedPilot(builder);", "IsolatedProfile.OwnedShellActive && (builder.Pooling || builder.ConnectRetryCount != 0",
             "builder.Enlist || builder.MultipleActiveResultSets", "connection.State != ConnectionState.Open");
-        AssertOrdered(admission, "internal static void RequireOwnedFixtureTarget(", "DemoMode.RequireOwnedProcessNonce(nonce);",
+        AssertOrdered(admission, "internal static void RequireOwnedFixtureTarget(", "IsolatedProfile.RequireOwnedProcessNonce(nonce);",
             "RequireScopedPilot(builder);");
         foreach (var method in new[] { "public static void RequireLegacyWriteAdmission(",
             "internal static string? LockLegacyRevision(", "internal static string ReadLegacyRevision(",
@@ -285,7 +286,7 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         var startup = Source("SqlWorkspaceStartupAdmission.cs", "GmcSmeta.Core", "Db");
         AssertOrdered(startup, "case SqlWorkspaceStartupProtocol.Legacy when", "RequireLegacyProcess();",
             "case SqlWorkspaceStartupProtocol.OwnedSchema32 when", "RequireOwnedFixtureTarget(connectionString, ownedNonce);",
-            "DemoMode.RequireOwnedProcessEpoch(epoch);");
+            "IsolatedProfile.RequireOwnedProcessEpoch(epoch);");
     }
 
     [Fact]
@@ -296,19 +297,19 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
             "tx.IsolationLevel == IsolationLevel.Snapshot", "SqlWriteProtocolAdmission.BindOwnedLaunchGeneration(identity)",
             "identity.ExecuteScalar()");
         var protocol = Source("SqlWriteProtocolAdmission.cs", "GmcSmeta.Core", "Db");
-        AssertOrdered(protocol, "internal static void AppendRequireEpoch(", "DemoMode.RequireOwnedProcessEpoch(epoch);",
+        AssertOrdered(protocol, "internal static void AppendRequireEpoch(", "IsolatedProfile.RequireOwnedProcessEpoch(epoch);",
             "BindOwnedLaunchGeneration(command)", "command.Parameters.Add(\"@epoch\"");
         AssertOrdered(protocol, "internal static void AppendEnter(", "if (schema32FixtureNonce is null) SqlWriteClientAdmission.RequireLegacyProcess();",
-            "else DemoMode.RequireOwnedProcessNonce(schema32FixtureNonce);", "AppendRequireEpoch(command, intent);");
+            "else IsolatedProfile.RequireOwnedProcessNonce(schema32FixtureNonce);", "AppendRequireEpoch(command, intent);");
         var preparation = Source("SqlWritePreparation.cs", "GmcSmeta.Core", "Db");
         AssertOrdered(preparation, "SqlWriteReceiptStore.AppendLookup(command, intent, kpCopy);",
             "command.CommandText += \"IF @@ROWCOUNT=0 BEGIN \"", "SqlWriteProtocolAdmission.AppendEnter(command, intent",
             "SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);", "command.CommandText += \" END; \"");
         var feed = Source("SqlWriteNotificationFeed.cs", "GmcSmeta.Core", "Db");
-        AssertOrdered(feed, "private static SqlWriteFeedPage ReadCore(", "if (!DemoMode.OwnedProcessCursorAllowed(cursor))",
+        AssertOrdered(feed, "private static SqlWriteFeedPage ReadCore(", "if (!IsolatedProfile.OwnedProcessCursorAllowed(cursor))",
             "reason: \"StartupGenerationChanged\"", "var metadata = ReadMetadata(");
-        AssertOrdered(feed, "private static Metadata ReadMetadata(", "reader.NextResult()", "DemoMode.OwnedShellActive",
-            "DemoMode.OwnedProcessCursorAllowed(", "return metadata with { Ready = false };", "return metadata;");
+        AssertOrdered(feed, "private static Metadata ReadMetadata(", "reader.NextResult()", "IsolatedProfile.OwnedShellActive",
+            "IsolatedProfile.OwnedProcessCursorAllowed(", "return metadata with { Ready = false };", "return metadata;");
     }
 
     [Fact]

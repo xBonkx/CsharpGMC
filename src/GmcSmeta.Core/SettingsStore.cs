@@ -83,7 +83,7 @@ public sealed class WpfSettingsStore
     public WpfSettingsStore(string? filePath = null)
     {
         FilePath = filePath ?? Path.Combine(
-            GmcSmeta.Core.Demo.DemoMode.ApplicationData,
+            GmcSmeta.Core.Isolation.IsolatedProfile.ApplicationData,
             "GMC-Smeta-Next", "settings.json");
         if (string.IsNullOrWhiteSpace(FilePath))
             throw new ArgumentException("Путь настроек не задан.", nameof(filePath));
@@ -92,12 +92,12 @@ public sealed class WpfSettingsStore
 
     public WpfSettingsLoad Load()
     {
-        Demo.DemoMode.ProfilePath(FilePath);
+        Isolation.IsolatedProfile.ProfilePath(FilePath);
         if (!File.Exists(FilePath))
         {
             // A previous recovery may have quarantined settings.json without
             // saving again. Keep using the valid backup on subsequent launches.
-            var backup = Demo.DemoMode.ProfilePath(FilePath + ".bak");
+            var backup = Isolation.IsolatedProfile.ProfilePath(FilePath + ".bak");
             if (File.Exists(backup))
             {
                 try { return new(ReadValidFile(backup), true, null); }
@@ -113,9 +113,9 @@ public sealed class WpfSettingsStore
         catch (Exception ex) when (ex is JsonException or InvalidDataException)
         {
             // A malformed file is evidence. Preserve it before using defaults or a .bak.
-            var quarantine = Demo.DemoMode.ProfilePath(FilePath + ".corrupt-" + Guid.NewGuid().ToString("N"));
+            var quarantine = Isolation.IsolatedProfile.ProfilePath(FilePath + ".corrupt-" + Guid.NewGuid().ToString("N"));
             File.Move(FilePath, quarantine);
-            var backup = Demo.DemoMode.ProfilePath(FilePath + ".bak");
+            var backup = Isolation.IsolatedProfile.ProfilePath(FilePath + ".bak");
             if (File.Exists(backup))
             {
                 try { return new(ReadValidFile(backup), true, quarantine); }
@@ -132,9 +132,9 @@ public sealed class WpfSettingsStore
     {
         ArgumentNullException.ThrowIfNull(settings);
         settings.Validate();
-        Demo.DemoMode.ProfilePath(FilePath);
-        var dir = Demo.DemoMode.EnsureProfileDirectory(Path.GetDirectoryName(FilePath)!);
-        var temp = Demo.DemoMode.ProfilePath(Path.Combine(dir, "." + Path.GetFileName(FilePath) +
+        Isolation.IsolatedProfile.ProfilePath(FilePath);
+        var dir = Isolation.IsolatedProfile.EnsureProfileDirectory(Path.GetDirectoryName(FilePath)!);
+        var temp = Isolation.IsolatedProfile.ProfilePath(Path.Combine(dir, "." + Path.GetFileName(FilePath) +
             "." + Guid.NewGuid().ToString("N") + ".tmp"));
         try
         {
@@ -145,22 +145,22 @@ public sealed class WpfSettingsStore
                 output.Flush(flushToDisk: true);
             }
 
-            Demo.DemoMode.ProfilePath(FilePath);
-            Demo.DemoMode.ProfilePath(temp);
+            Isolation.IsolatedProfile.ProfilePath(FilePath);
+            Isolation.IsolatedProfile.ProfilePath(temp);
             if (File.Exists(FilePath))
-                File.Replace(temp, FilePath, Demo.DemoMode.ProfilePath(FilePath + ".bak"));
+                File.Replace(temp, FilePath, Isolation.IsolatedProfile.ProfilePath(FilePath + ".bak"));
             else
                 File.Move(temp, FilePath);
         }
         finally
         {
-            if (File.Exists(temp)) File.Delete(Demo.DemoMode.ProfilePath(temp));
+            if (File.Exists(temp)) File.Delete(Isolation.IsolatedProfile.ProfilePath(temp));
         }
     }
 
     private static WpfSettings ReadValidFile(string path)
     {
-        var settings = JsonSerializer.Deserialize<WpfSettings>(File.ReadAllText(Demo.DemoMode.ProfilePath(path)), JsonOptions)
+        var settings = JsonSerializer.Deserialize<WpfSettings>(File.ReadAllText(Isolation.IsolatedProfile.ProfilePath(path)), JsonOptions)
             ?? throw new InvalidDataException("Пустые настройки.");
         settings.Validate();
         return settings;

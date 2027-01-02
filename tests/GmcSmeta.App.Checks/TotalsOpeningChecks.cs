@@ -4,7 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using GmcSmeta.Core;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -53,13 +53,13 @@ internal static class TotalsOpeningChecks
     // Dedicated presentation acceptance. The ordinary --totals-rows-check
     // also runs a legacy constructor with a local SQL address; a private
     // launcher may call just this entry point after setting the isolated
-    // DEMO profile and clearing its SQL environment. No native SQL proof.
+    // isolated profile and clearing its SQL environment. No native SQL proof.
     internal static void RunBadgeAcceptance()
     {
-        if (!DemoMode.Active || Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
+        if (!IsolatedProfile.Active || Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP")!="1" ||
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
-            throw new InvalidOperationException("A1346 requires a private desktop, isolated DEMO profile and no SQL target.");
-        _ = DemoMode.ProfilePath(System.IO.Path.GetTempPath());
+            throw new InvalidOperationException("A1346 requires a private desktop, isolated profile and no SQL target.");
+        _ = IsolatedProfile.ProfilePath(System.IO.Path.GetTempPath());
         GridEditInteraction.Install();
         foreach (var mode in new[] { "sum", "pos", "percent", "systems" })
             CheckOpening("confirm", mode, 2601, badgeAcceptance:true);
@@ -87,7 +87,7 @@ internal static class TotalsOpeningChecks
         internal TextBlock Status => (TextBlock)shell.FindName("StatusText");
         internal MountedStatusShell(ScopedEnterHarness h)
         {
-            if (!DemoMode.Active || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
+            if (!IsolatedProfile.Active || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")))
                 throw new InvalidOperationException("A1346 shell must have no SQL target and an isolated profile.");
             shell = new MainWindow { WindowState=WindowState.Normal, ShowActivated=true, ShowInTaskbar=false,
                 Width=1250, Height=820, Left=20, Top=20, WindowStartupLocation=WindowStartupLocation.Manual };

@@ -418,7 +418,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 void CheckPdf(string path)
                 {
                     Need(paths.Add(path)&&File.Exists(path)&&Path.GetFileName(path)=="preview.pdf"&&Path.GetDirectoryName(Path.GetDirectoryName(path))==temp&&
-                        GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(temp,path)&&Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Count()==1,"preview left copied originals or reused a path");
+                        GmcSmeta.Core.Isolation.IsolatedProfile.IsUnredirectedProfilePath(temp,path)&&Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Count()==1,"preview left copied originals or reused a path");
                     using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(path,PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
                     Need(pdf.PageCount==2&&Math.Abs(pdf.Pages[0].Width.Point-420)<1&&Math.Abs(pdf.Pages[1].Width.Point-595)<1,"actual scan preview lost physical order/pages (including excluded scan)");
                     OriginalProof();
@@ -462,7 +462,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 {
                     Need(paths.Add(path)&&File.Exists(path)&&
                         Path.GetFileName(path)=="preview.pdf"&&Path.GetDirectoryName(Path.GetDirectoryName(path))==temp&&
-                        GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(temp,path),"preview did not use a distinct exact private local file");
+                        GmcSmeta.Core.Isolation.IsolatedProfile.IsUnredirectedProfilePath(temp,path),"preview did not use a distinct exact private local file");
                     using var pdf=PdfSharp.Pdf.IO.PdfReader.Open(path,PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
                     Need(pdf.PageCount>0&&pdf.Info.Title==FromRaw(raw).Subject,"real preview PDF lost exact native subject/pages");
                     Need(!Directory.Exists(absentArchive)&&ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company,"preview touched archive or foreign owner");

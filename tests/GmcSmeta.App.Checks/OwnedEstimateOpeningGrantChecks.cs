@@ -11,7 +11,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -169,7 +169,7 @@ internal static class OwnedEstimateOpeningGrantChecks
             var doc=lease.Documents.Single(d=>d.Id==id);
             Need(ExactOwner(doc) && lease.Objects.Single(o=>o.Id==doc.ObjectId).Archived==false,
                 "The explicit document is not a current standalone unsigned KP.");
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             EstimateUiSettings.CheckProfileDirectory=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
                 "gmc-owned-opening-grant-"+Guid.NewGuid().ToString("N"))).FullName;
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));

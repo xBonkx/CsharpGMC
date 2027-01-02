@@ -7,7 +7,7 @@ using System.Windows.Input;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
@@ -67,7 +67,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
-        if (DemoMode.OwnedShellActive)
+        if (IsolatedProfile.OwnedShellActive)
             throw new InvalidOperationException("Owned shell requires an admitted startup lease.");
         _sqlConnectionString = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");
         BeginEarlyStartupRead();
@@ -77,7 +77,7 @@ public partial class MainWindow : Window
 
     internal MainWindow(SqlWorkspaceStartupAdmission.OwnedStartupLease lease)
     {
-        if (!DemoMode.OwnedShellActive || !lease.HasRetainedTransport || lease.Cursor.IsPartial)
+        if (!IsolatedProfile.OwnedShellActive || !lease.HasRetainedTransport || lease.Cursor.IsPartial)
             throw new InvalidOperationException("Owned shell startup admission is incomplete.");
         _sqlConnectionString = lease.ConnectionString;
         _ownedShellNonce = lease.Nonce;
@@ -98,7 +98,7 @@ public partial class MainWindow : Window
         Closing += GuardShellTrashClose;
         Closing += GuardOwnedObjectHeaderClose;
         Title = WindowTitle + " — C#" +
-            (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" : "");
+            (GmcSmeta.Core.Isolation.IsolatedProfile.Active ? " · ТЕСТОВЫЙ РЕЖИМ" : "");
         _navigationSearchTimer = GridSearchDebounce.Create(ApplyNavigationFilter,
             () => _ready && !_startupClosed, delayMs: 180);
         InitializeEstimateCacheTrim();
@@ -119,7 +119,7 @@ public partial class MainWindow : Window
             _pendingGmcs = intent.LinkPath;
         }
         RootLayout.IsEnabled = false;
-        DatabaseLabel.Text = GmcSmeta.Core.Demo.DemoMode.Active
+        DatabaseLabel.Text = GmcSmeta.Core.Isolation.IsolatedProfile.Active
             ? "ТЕСТ · локальный SQL Server · подключение…" : "SQL Server · подключение…";
         ShowStartupMessage("Загрузка объектов и документов…");
     }
@@ -145,7 +145,7 @@ public partial class MainWindow : Window
     {
         token.ThrowIfCancellationRequested();
         if (_startupClosed) throw new OperationCanceledException();
-        if (_ownedShellNonce is not null || DemoMode.OwnedShellActive)
+        if (_ownedShellNonce is not null || IsolatedProfile.OwnedShellActive)
             throw new InvalidOperationException("Owned startup cannot read through the legacy protocol.");
         var cs = _sqlConnectionString;
         if (string.IsNullOrWhiteSpace(cs))
@@ -212,13 +212,13 @@ public partial class MainWindow : Window
                             (id, target, expected, undo) => SqlServerUndo.Apply(_sqlConnectionString!, id, target, expected, undo),
                             (id, target, expected, undo) => SqlServerUndo.ApplyLocal(_sqlConnectionString!, id, target, expected, undo));
                         var schema31Preview = SqlSchemaCompatibility.IsPreviewDatabase(_serverConn.Database);
-                        Title = GmcSmeta.Core.Demo.DemoMode.Active
+                        Title = GmcSmeta.Core.Isolation.IsolatedProfile.Active
                             ? WindowTitle + " — C# · ТЕСТОВЫЙ РЕЖИМ"
                             : schema31Preview
                                 ? WindowTitle + " — C# · схема 31 · ТОЛЬКО ЧТЕНИЕ · суммы не проверены"
                                 : WindowTitle + " — C# · SQL Server";
                         DatabaseLabel.Text = SqlServerWorkspace.DescribeConnection(_sqlConnectionString!)
-                            + (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" :
+                            + (GmcSmeta.Core.Isolation.IsolatedProfile.Active ? " · ТЕСТОВЫЙ РЕЖИМ" :
                                 schema31Preview ? " · ПРОСМОТР v31 (не для расчётов и экспорта)" : "");
                     }
                     NewObjectButton.IsEnabled = SqlWritesEnabled || CanOfferOwnedObjectCreate;
@@ -268,7 +268,6 @@ public partial class MainWindow : Window
                     _objectNodes.Clear();
                     _pendingNavigationDocuments.Clear();
                     StartupTrace.Mark("main_initialization_error");
-                    GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("workspace-initialization", e);
                     try
                     {
                         File.WriteAllText(DiagnosticLogPath("GmcSmeta-Next-startup-error.txt"),
@@ -2152,11 +2151,6 @@ public partial class MainWindow : Window
             if (_startupClosed || (request >= 0 &&
                 (request != _estimateOpenGeneration || _openDocumentId != contractId))) return;
             LogError(ex);
-            if (GmcSmeta.Core.Demo.DemoMode.SmokeTest)
-            {
-                GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("open-estimate", ex);
-                return;
-            }
             if (cached is not null && request >= 0)
             {
                 // Fail closed: stale rows cannot be edited or exported.
@@ -2374,7 +2368,7 @@ public partial class MainWindow : Window
         {
             var nonce=ScopedShellNonce;
             var mode=nonce is null
-                ? SqlRuntimeAdmission.Active || DemoMode.OwnedShellActive
+                ? SqlRuntimeAdmission.Active || IsolatedProfile.OwnedShellActive
                     ? "S-01: сессия не подтверждена" : "Обычный режим (не S-01)"
                 : SqlRuntimeAdmission.Active ? "S-01: runtime" : "S-01: изолированный стенд";
             var editor=PageHost.Content is EstimateView page
@@ -2504,8 +2498,8 @@ public partial class MainWindow : Window
     }
 
 
-    private static string DiagnosticLogPath(string fileName) => DemoMode.Active
-        ? DemoMode.ProfilePath(Path.Combine(DemoMode.ProfileRoot, fileName))
+    private static string DiagnosticLogPath(string fileName) => IsolatedProfile.Active
+        ? IsolatedProfile.ProfilePath(Path.Combine(IsolatedProfile.ProfileRoot, fileName))
         : Path.Combine(Path.GetTempPath(), fileName);
 
     /// <summary>Технический лог ошибок: %TEMP%\gmcsmeta-next.log (для разбора, пользователю не нужен).</summary>

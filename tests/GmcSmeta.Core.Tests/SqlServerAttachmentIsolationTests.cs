@@ -44,11 +44,11 @@ public sealed class SqlServerAttachmentIsolationTests
     public void DemoAttachmentFolderIsContractScopedAndNeedsNoNetworkShare()
     {
         var root = Path.Combine(Path.GetTempPath(), "gmc-demo-" + Guid.NewGuid().ToString("N"));
-        var first = SqlServerAttachments.DemoStorageFolder(root, 12);
-        var second = SqlServerAttachments.DemoStorageFolder(root, 13);
+        var first = SqlServerAttachments.IsolatedStorageFolder(root, 12);
+        var second = SqlServerAttachments.IsolatedStorageFolder(root, 13);
         Assert.Equal(Path.Combine(root, "workspace", "attachments", "12"), first);
         Assert.NotEqual(first, second);
-        Assert.Throws<ArgumentOutOfRangeException>(() => SqlServerAttachments.DemoStorageFolder(root, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlServerAttachments.IsolatedStorageFolder(root, 0));
         Assert.False(Directory.Exists(root));
     }
 

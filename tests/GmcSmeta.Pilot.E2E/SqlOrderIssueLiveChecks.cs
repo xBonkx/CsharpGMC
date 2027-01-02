@@ -68,7 +68,7 @@ internal static class SqlOrderIssueLiveChecks
             {
                 if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
                     Directory.Exists(UiFixtureRoot) || File.Exists(UiFixtureRoot) ||
-                    !GmcSmeta.Core.Demo.DemoMode.IsUnredirectedProfilePath(@"D:\",Path.GetDirectoryName(UiFixtureRoot)!))
+                    !GmcSmeta.Core.Isolation.IsolatedProfile.IsUnredirectedProfilePath(@"D:\",Path.GetDirectoryName(UiFixtureRoot)!))
                     throw new InvalidOperationException("Exact new private order UI fixture required; do not retry an old seed.");
                 Directory.CreateDirectory(UiFixtureRoot);
                 using var marker=new FileStream(Path.Combine(UiFixtureRoot,"seed-attempt.json"),FileMode.CreateNew,FileAccess.Write,FileShare.None);

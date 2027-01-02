@@ -6,7 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Isolation;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
@@ -164,7 +164,7 @@ internal static class RuntimeBulkResponsibleChecks
                 !File.Exists(marker),"fresh one-shot marker required");
             using(var once=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             { using var writer=new StreamWriter(once);writer.Write($"{guid:D} {nonce} {epoch:D} {document}"); }
-            DemoMode.ConfigureOwnedProcess(lease);
+            IsolatedProfile.ConfigureOwnedProcess(lease);
             EstimateUiSettings.CheckProfileDirectory=Path.Combine(Path.GetTempPath(),kind.ToLowerInvariant()+"-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(EstimateUiSettings.CheckProfileDirectory);
             app=Program.CreateApplication();GridEditInteraction.Install();
