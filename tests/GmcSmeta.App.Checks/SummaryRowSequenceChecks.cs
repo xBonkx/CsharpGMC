@@ -415,10 +415,15 @@ internal static class SummaryRowSequenceChecks
                     }
                     Require(OpeningGridRows.MeasuredViewportBudget(grid) == budget && grid.ItemsSource is null &&
                         input.Data.Rows.Count == 10043 && expected.Shown == 10043 &&
-                        input.Data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(input.Data),
+                        input.Data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(input.Data) &&
+                        owned.For(1) == (0, 3) && owned.For(2) == (3, 2000) && owned.For(3) == (2003, 8040),
                         "The mounted native first-frame fixture is not the exact 10043-row/16+4 owner.");
 
-                    var offered = new TaskCompletionSource<Row[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var offered = new TaskCompletionSource<(Row[] Rows, Row[] Headers)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    // Each real aggregateReady event follows preparation of that
+                    // native system's records and complete monetary group.
+                    var aggregates = new List<Row>();
+                    Row? totalAggregate = null;
                     int callbacks = 0;
                     var dispatcherThread = Environment.CurrentManagedThreadId;
                     var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -440,15 +445,38 @@ internal static class SummaryRowSequenceChecks
                             Require(Environment.CurrentManagedThreadId != dispatcherThread &&
                                 Interlocked.Increment(ref callbacks) == 1 && rows.Length == budget,
                                 "The native projection must offer one exact first frame on its worker.");
-                            offered.TrySetResult(rows);
+                            var headers = aggregates.ToArray();
+                            Require(totalAggregate is null && headers.Select(h => h.SystemId).SequenceEqual(new long[] { 1, 2 }) &&
+                                headers.Select(h => h.MemberIds.Length).SequenceEqual(new[] { 3, 2000 }),
+                                "The third native aggregate was already prepared before the first frame.");
+                            offered.TrySetResult((rows, headers));
                             if (!releaseWorker.Wait(TimeSpan.FromSeconds(45), cancel.Token))
                                 throw new TimeoutException("The real first frame did not release its worker.");
+                        };
+                        Action<Row> aggregateReady = header =>
+                        {
+                            Require(Environment.CurrentManagedThreadId != dispatcherThread,
+                                "Native group aggregation must run on its worker.");
+                            if (header.IsSystemHeader)
+                            {
+                                Require(totalAggregate is null, "A system aggregate arrived after the terminal total.");
+                                aggregates.Add(header);
+                            }
+                            else
+                            {
+                                // The same production callback publishes ИТОГО
+                                // once after all native groups are prepared.
+                                Require(header.IsTotalRow && totalAggregate is null &&
+                                    aggregates.Select(h => h.SystemId).SequenceEqual(new long[] { 1, 2, 3 }),
+                                    "Only the final total may follow all three native group aggregates.");
+                                totalAggregate = header;
+                            }
                         };
                         object prepared;
                         try
                         {
                             prepared = prepare.Invoke(null, [input.Data, options, cancel.Token, null, firstRows,
-                                budget, true, null, true, null, null, null])!;
+                                budget, true, null, true, aggregateReady, null, null])!;
                         }
                         catch (TargetInvocationException ex) when (ex.InnerException is not null)
                         {
@@ -465,7 +493,7 @@ internal static class SummaryRowSequenceChecks
                     Program.PumpUntil(() => offered.Task.IsCompleted || worker.IsCompleted, "854 actual native prefix offered");
                     Require(offered.Task.IsCompletedSuccessfully && !worker.IsCompleted,
                         "The complete projection arrived before the passive native first frame.");
-                    var prefix = offered.Task.GetAwaiter().GetResult();
+                    var (prefix, preparedAtFirstFrame) = offered.Task.GetAwaiter().GetResult();
                     async Task<IReadOnlyList<Row>> Full() => (await worker).Rows;
                     binding = OpeningGridRows.Bind(grid, prefix, () => !cancel.IsCancellationRequested && window.IsVisible,
                         undo, Full, () => retained, static rows => new EstimateGridRowUpdates.BatchRows<Row>(rows),
@@ -492,7 +520,9 @@ internal static class SummaryRowSequenceChecks
                     var group = groups.First();
                     var position = shown.First(r => r.IsPositionRow);
                     var expectedGroup = expected.Rows.Single(r => r.IsSystemHeader && r.SystemId == group.SystemId);
-                    Require(groups.Length >= 2 && groups.All(g => g.MemberIds.Length > 0 &&
+                    Require(groups.Length == 2 && groups.Zip(preparedAtFirstFrame).All(p => ReferenceEquals(p.First, p.Second)) &&
+                        source.All(r => r.SystemId != 3) &&
+                        groups.All(g => g.MemberIds.Length > 0 &&
                         g.MemberIds.SequenceEqual(expected.Rows.Single(r => r.IsSystemHeader && r.SystemId == g.SystemId).MemberIds)) &&
                         group.MemberIds.SequenceEqual(expectedGroup.MemberIds) &&
                         HasText(group, "name", group.PreviewIdentityName) &&
@@ -515,7 +545,7 @@ internal static class SummaryRowSequenceChecks
                             "A real editor must be refused while the native first frame is passive.");
                     }
                     finally { grid.BeginningEdit -= countEdit; }
-                    Console.WriteLine($"854_MOUNTED phase={phase} native={input.Data.Rows.Count} visible={shown.Length} prefix={source.Count} group_ids={string.Join(",", groups.Select(g => g.MemberIds.Length))} worker_held=true real_edit_refused=true");
+                    Console.WriteLine($"854_MOUNTED phase={phase} native={input.Data.Rows.Count} visible={shown.Length} prefix={source.Count} group_ids={string.Join(",", groups.Select(g => g.MemberIds.Length))} worker_held=true real_edit_refused=true prepared_groups={string.Join(",", preparedAtFirstFrame.Select(g => g.SystemId))} deferred_group=3");
 
                     if (phase == "complete")
                     {
@@ -525,12 +555,18 @@ internal static class SummaryRowSequenceChecks
                         retained = binding.GetAwaiter().GetResult();
                         Require(retained && callbacks == 1 && ReferenceEquals(grid.ItemsSource, source) &&
                             full.Shown == 10043 && source.Count == full.Rows.Count &&
+                            aggregates.Select(h => h.SystemId).SequenceEqual(new long[] { 1, 2, 3 }) &&
+                            aggregates.Select(h => h.MemberIds.Length).SequenceEqual(new[] { 3, 2000, 8040 }) &&
+                            aggregates.Take(2).Zip(preparedAtFirstFrame).All(p => ReferenceEquals(p.First, p.Second)) &&
+                            aggregates.All(h => full.Rows.Any(row => ReferenceEquals(row, h)) &&
+                                h.MemberIds.SequenceEqual(expected.Rows.Single(r => r.IsSystemHeader && r.SystemId == h.SystemId).MemberIds)) &&
+                            totalAggregate is { IsTotalRow: true } && ReferenceEquals(totalAggregate, full.Rows[^1]) &&
                             source.Count(row => row.IsPositionRow) == 10043 &&
                             source.Zip(full.Rows).All(pair => ReferenceEquals(pair.First, pair.Second)) &&
                             SummaryRowSequence.Same(source, expected.Rows) && grid.SelectedCells.Contains(cell) &&
                             ReferenceEquals(grid.CurrentCell.Item, position),
                             "The final native projection did not retain the first frame and complete exact ordered rows.");
-                        Console.WriteLine($"854_COMPLETE phase={phase} mounted={source.Count} native={full.Shown} exact_same_rows=true selection=true callback={callbacks}");
+                        Console.WriteLine($"854_COMPLETE phase={phase} mounted={source.Count} native={full.Shown} exact_same_rows=true selection=true callback={callbacks} prepared_groups={string.Join(",", aggregates.Select(g => g.SystemId))} deferred_members={aggregates[2].MemberIds.Length} footer_after_groups=true");
                     }
                     else
                     {
@@ -539,14 +575,16 @@ internal static class SummaryRowSequenceChecks
                         if (phase == "replace") grid.ItemsSource = replacement;
                         cancel.Cancel();
                         Program.PumpUntil(() => worker.IsCompleted && binding.IsCompleted, "854 cancel paused worker");
-                        Require(worker.IsCanceled && binding.IsCanceled && callbacks == 1,
-                            "Cancellation did not stop the exact native projection and pending UI tail.");
+                        Require(worker.IsCanceled && binding.IsCanceled && callbacks == 1 &&
+                            aggregates.Count == 2 && totalAggregate is null &&
+                            aggregates.Zip(preparedAtFirstFrame).All(p => ReferenceEquals(p.First, p.Second)),
+                            "Cancellation did not stop the exact native projection before the third group and pending UI tail.");
                         while (undo.TryPop(out var action)) action();
                         Require(source.Count == budget &&
                             (phase == "replace" ? ReferenceEquals(grid.ItemsSource, replacement) && replacement.Count == 1
                                 : grid.ItemsSource is null),
                             "Cancelling a passive native first frame cleared a foreign source or kept its own stale rows.");
-                        Console.WriteLine($"854_CANCEL phase={phase} callback={callbacks} same_prefix={source.Count} cleared_own={phase == "cancel"} preserved_foreign={phase == "replace"}");
+                        Console.WriteLine($"854_CANCEL phase={phase} callback={callbacks} same_prefix={source.Count} cleared_own={phase == "cancel"} preserved_foreign={phase == "replace"} prepared_groups={string.Join(",", aggregates.Select(g => g.SystemId))} deferred_group_unprepared=true footer_unprepared=true");
                     }
                 }
                 finally
@@ -567,7 +605,7 @@ internal static class SummaryRowSequenceChecks
             TableColumnMenu.TestProfileDirectory = oldProfile;
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
-        Console.WriteLine("PASS #854 SUMMARY_NATIVE_FIRST_FRAME: actual WPF 10043 native rows, 16+4, real labels/member IDs, passive edit refusal, exact full tail and cancellation (no SQL; no timing claim).");
+        Console.WriteLine("PASS #854 SUMMARY_NATIVE_FIRST_FRAME: actual WPF 10043 native rows, 16+4, real labels/member IDs, third native aggregate deferred, passive edit refusal, exact full tail and cancellation (no SQL; no timing claim).");
     }
 
     private static void CheckKpGroupProjection()
@@ -625,11 +663,12 @@ internal static class SummaryRowSequenceChecks
             }
             catch (OperationCanceledException) when (afterFirstRows.IsCancellationRequested) { }
         }
-        // A large native section supplies the same priced header/rows before the search index.
-        var rawOpening = Enumerable.Range(1, 10043).Select(i => Make(i, i <= 3 ? 1 : 2,
+        // The first two native groups fill the first viewport; the final
+        // contiguous group must remain unprepared until the worker resumes.
+        var rawOpening = Enumerable.Range(1, 10043).Select(i => Make(i, i <= 3 ? 1 : i <= 2003 ? 2 : 3,
             $"Позиция {i}", i, i + 1) with { Qty = i / 3m }).ToList();
-        var cold = data with { Rows = rawOpening, Systems = [(8, "Пустой", false), .. data.Systems],
-            SystemParents = new Dictionary<long, long> { [2] = 1 } };
+        var cold = data with { Rows = rawOpening, Systems = [(8, "Пустой", false), .. data.Systems, (3, "П3", false)],
+            SystemParents = new Dictionary<long, long> { [2] = 1, [3] = 1 } };
         cold = SqlServerCostSummary.FinalizePrivateSummaryRows(rawOpening, default, openingBounds: true)!.Attach(cold);
         var coldLabels = SummarySystemSelection.Labels(cold.Systems.Select(s => (s.Id, s.Label)), cold.SystemParents);
         var fullCold = Build(Input(cold) with { Labels = coldLabels });

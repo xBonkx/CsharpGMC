@@ -1,7 +1,13 @@
 using System.Data;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.App;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+
+using Row = GmcSmeta.App.EstimateView.SummaryRow;
 
 namespace GmcSmeta.App.Checks;
 
@@ -77,6 +83,194 @@ internal static class SummaryMaterialRenamePreviewChecks
             !before.Rows.Where(r => r.IsPositionRow).All(r => order.Any(p => ReferenceEquals(r, p))))
             throw new Exception("Reverse rename lost the exact order, matching sums, queue owners or original.");
         RunFilteredCompleteGroup();
+        MountedReverse(data);
+    }
+
+    // Same exact local worker and mounted FIFO used by the ordinary Summary.
+    // The test owns a deliberately nonexistent transport and refuses the
+    // real prepared command; it does not invent a successful catalog receipt.
+    private static void MountedReverse(CostSummaryData data)
+    {
+        const int contract = 12, obj = 14, system = 8;
+        const string oldName = "Монтаж щита", renamed = "Коробка",
+            otherName = "Монтаж узла", otherInput = "Монтаж узла новый";
+        static void Need(bool condition, string detail)
+        {
+            if (!condition) throw new InvalidOperationException("#811 mounted: " + detail);
+        }
+        GridEditInteraction.Install();
+        var roots = data.Rows.Select(r => new EstimateRow(RowKind.Position, 1, (int)r.Id, (int)r.Id, false,
+            r.Id.ToString(), r.Name, r.Unit, r.Qty, r.UPrice, r.MSell, r.UCost, false, "")
+            { SystemId = (int)r.SystemId, WorkPrice = r.UWsell }).ToArray();
+        var doc = new EstimateDocument(contract, "КП", "КП", "", "", "kp", 0m, false, false, "", 1,
+            roots.Length, roots, roots, data.DocumentTotals!)
+            { RoundRows = true, SmrMode = "sum", Statistics = new(30m, 24m, 0m) };
+        using var h = new ScopedEnterHarness(doc);
+        var page = h.Page;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        object? Call(string method, params object?[] args) =>
+            typeof(EstimateView).GetMethod(method, flags)!.Invoke(page, args);
+        object? Member(object value, string name) =>
+            value.GetType().GetField(name, flags)?.GetValue(value) ?? value.GetType().GetProperty(name, flags)?.GetValue(value);
+        static SqlWriteValue V(object? v) => SqlWriteValue.From(v);
+        var owner = new SqlSectionIdentity(contract, obj, h.Cursor.ProtocolEpoch, "kp", "kp", null,
+            null, null, "", null, null, null, false, true);
+        var native = new SqlEstimateIdentityOriginal(h.Nonce, owner, roots.Select(r =>
+            new SqlEstimateIdentityOriginal.Row(r.Id, system, null, null, false, V(r.Name), V(r.Unit),
+                V((long)r.Id + 100), V(2d), V(null), V(null), V(null))).ToArray()) { EstimateCells = true };
+        var panel = EstimateView.EnsureSummaryView((Border)page.FindName("SummaryPanel"), page);
+        h.Set("_estimate", null);
+        page.RetentionCostMode("summary");
+        h.WaitMountedCostGrid(panel.SummaryGrid);
+        h.Set("_estimate", doc);
+        var grid = panel.SummaryGrid;
+        var numbers = new Dictionary<(long,string), SqlScopedNumericCell>();
+        foreach (var r in roots)
+            foreach (var (field, val) in new (string,double?)[] {
+                ("qty",2d), ("price",5d), ("purchase_price",2d), ("work_price",4d), ("area_manual",null) })
+                numbers.Add((r.Id, field), ScopedEnterHarness.Number(h.Cursor, contract, obj, r, field, val, form:"kp"));
+        Need(SqlServerCostSummary.MatchesSummaryWorkRenameSource(native, numbers[(1,"qty")], 1, system, oldName, "шт") &&
+            SqlServerCostSummary.MatchesSummaryWorkRenameSource(native, numbers[(2,"qty")], 2, system, otherName, "шт"),
+            "native quantity and identity witness do not match the two work roots");
+        var factory = typeof(EstimateView).GetNestedType("ScopedCells", BindingFlags.NonPublic)!
+            .GetConstructors(flags).Single(c => c.GetParameters().Length == 3);
+        var cells = factory.Invoke([new Dictionary<long,SqlNoteWriteBaseline>(), numbers,
+            new Dictionary<(long,string),SqlNoteWriteBaseline>()]);
+        h.Set("_scopedCells", cells);
+        h.Set("_scopedSummaryNumbers", cells);
+        h.Set("_scopedEstimateIdentity", native);
+        h.Set("_scopedIdentityCursor", h.Cursor);
+        h.Set("_scopedStructureIdentity", owner);
+        h.Set("_scopedSummarySuppliers", roots.ToDictionary(r => (long)r.Id, r =>
+            new SqlServerCostSummary.SummarySupplierWitness(0, null, "", null, system, obj, r.Name, r.Unit, "kp", (long)r.Id + 100)));
+        h.Set("_summaryMode", "kp");
+        h.Set("_summarySort", "kp");
+        h.Set("_costSummaryData", data);
+        foreach (var key in new[] { "_scopedSummaryOwner", "_scopedSummaryCursor", "_summaryFeedObserved", "_summaryFeedBasis" })
+            h.Set(key, h.Cursor);
+        h.Set("_summaryFeedKinds", h.Get("_scopedFeedKinds"));
+        h.Set("_summaryRevision", h.Get("_serverRevision"));
+        Call("SummaryRebuild", false, null);
+        h.Window.Activate();
+        h.Window.UpdateLayout();
+
+        Row[] Rows() => grid.Items.OfType<Row>().ToArray();
+        long[] Positions() => Rows().Where(r => r.IsPositionRow).Select(r => r.PositionId).ToArray();
+        bool Tiles(decimal mc, decimal ms, decimal wc, decimal ws) =>
+            panel.SummaryTileMatValue.Text == Money.Format(ms) &&
+            panel.SummaryTileWorkValue.Text == Money.Format(ws) &&
+            panel.SummaryTileCostValue.Text == Money.Format(mc + wc) &&
+            panel.SummaryTileSellValue.Text == Money.Format(ms + ws);
+        bool ConfirmedNote() => panel.SummaryNote.Text ==
+            "Показано по фильтру: 2 поз. из 3; транспорт и прочие затраты не входят.";
+        bool PendingNote() => panel.SummaryNote.Text ==
+            "Под фильтр подходит: 1 поз. из 3; сейчас в таблице: 2.";
+        CostTabToolbarChecks.Choose(panel.SummarySortButton, "По названию");
+        panel.SummarySearch.Text = "монтаж";
+        ScopedEnterHarness.Wait(() => (string?)h.Get("_summarySort") == "name" &&
+            Positions().SequenceEqual([2L,1L]) && ConfirmedNote() && Tiles(8m,20m,12m,16m),
+            "#811 actual sorted work filter");
+        var source = grid.ItemsSource;
+        var a = Rows().Single(r => r.PositionId == 1);
+        var b = Rows().Single(r => r.PositionId == 2);
+        var column = grid.Columns.Single(c => c.SortMemberPath == "name");
+        Need(source is not null && a.IsWork && b.IsWork && ReferenceEquals(h.Get("_costSummaryData"), data) &&
+            h.Submitted.Length == 0, "sorted opening does not own the original two work rows");
+
+        void EnterName(Row row, string input)
+        {
+            grid.ScrollIntoView(row, column);
+            h.Window.UpdateLayout();
+            Need(ScopedEnterHarness.VisibleCell(grid, row, column) is not null, "exact name cell not physically visible");
+            var editor = ScopedEnterHarness.Begin(grid, row, column);
+            Need(editor is not null && ReferenceEquals(grid.CurrentCell.Item, row) &&
+                ReferenceEquals(grid.CurrentCell.Column, column), "actual typed name editor refused");
+            editor!.Text = input;
+            ScopedEnterHarness.Enter(grid);
+            h.Window.UpdateLayout();
+            ScopedEnterHarness.Wait(() => !GridEditInteraction.HasLayoutBlockingEdit(grid), "#811 retire actual Enter editor");
+        }
+        bool PendingFrame() => ReferenceEquals(grid.ItemsSource, source) &&
+            Rows().Count(r => r.Kind == "pending") == 1 && Rows().Length >= 3 &&
+            Rows()[^3].Kind == "pending" && ReferenceEquals(Rows()[^2], a) && Rows()[^1].IsTotalRow &&
+            ReferenceEquals(Rows().SingleOrDefault(r => r.IsPositionRow && r.PositionId == 2), b) &&
+            Positions().SequenceEqual([2L,1L]) &&
+            Rows().Where(r => r.IsSystemHeader).ToArray() is [var header] && header.MemberIds.SequenceEqual([2L]) &&
+            PendingNote() && Tiles(4m,10m,6m,8m);
+        EnterName(a, renamed);
+        ScopedEnterHarness.Wait(() => h.Submitted.Length == 1 && a.PreviewIdentityName == renamed && PendingFrame(),
+            "#811 actual reverse rename, active filter and pinned owner");
+        var first = h.Submitted.Single();
+        Need(first.Adapter is SqlEstimateIdentityCommand { IsCostTabRootText: true } &&
+            first.Intent.Changes is [{ Target.Id: 1, Target.Field: "name" } change] &&
+            Equals(change.Expected.Value, oldName) && Equals(change.Desired.Value, renamed) &&
+            first.Intent.ClientSessionId == h.Session && first.Intent.ProtocolEpoch == h.Cursor.ProtocolEpoch,
+            "first native command targets another work identity");
+        // Verify the same production classification function against the
+        // actual admitted command and its witnessed quantity, not a second
+        // invented edit or a replacement of the confirmed mounted row.
+        var image = SqlServerCostSummary.PreparedSummaryTextRows(data, first.Intent.Changes,
+            (SqlEstimateIdentityCommand)first.Adapter, workQuantity:numbers[(1,"qty")]);
+        var old = data.Rows.Single(r => r.Id == 1);
+        Need(image is { Count: 1 } && image.TryGetValue(1, out var material) &&
+            material == (old with { Name = renamed, Work = false }) && old.Work && old.Name == oldName &&
+            data.Rows.Single(r => r.Id == 1) == old && ReferenceEquals(data.DocumentTotals, doc.Totals),
+            "actual native command did not classify exactly its original work row as a material");
+        Console.WriteLine("#811_MOUNTED_PENDING full_matches=1 visible=2 sorted_owner=true exact_qty_catalog=true reverse_role=true money=true");
+
+        EnterName(b, otherInput);
+        var burst = h.Get("_scopedCellBurst");
+        Need(burst is not null, "next independent input lost the owned FIFO");
+        bool ExactNext(bool report = false)
+        {
+            var accepted = ((System.Collections.IEnumerable)Member(burst!, "Accepted")!).Cast<object>().ToArray();
+            var firstAccepted = accepted.Length > 0 ? Member(accepted[0], "Command") as SqlWritePreparedCommand : null;
+            var next = accepted.Length > 1 ? Member(accepted[1], "Command") as SqlWritePreparedCommand : null;
+            bool sameBurst = ReferenceEquals(h.Get("_scopedCellBurst"), burst);
+            bool firstRef = ReferenceEquals(firstAccepted, first);
+            bool typed = next?.Adapter is SqlEstimateIdentityCommand { IsCostTabRootText: true };
+            bool target = next?.Intent.Changes is [{ Target.Id: 2, Target.Field: "name" }];
+            bool before = next?.Intent.Changes is [var prior] && Equals(prior.Expected.Value, otherName);
+            bool desired = next?.Intent.Changes is [var change] && Equals(change.Desired.Value, otherInput);
+            bool session = next?.Intent.ClientSessionId == h.Session;
+            bool cursor = next?.Intent.ProtocolEpoch == h.Cursor.ProtocolEpoch;
+            bool dispatched = h.Submitted.Length == 1;
+            bool preview = b.PreviewIdentityName == otherInput;
+            bool shape = PendingFrame();
+            int failureCount = ((CellEditRecoveryLedger)h.Get("_cellRecovery")!).Count;
+            if (report)
+                Console.WriteLine($"#811_NEXT_OWNER burst={sameBurst} accepted={accepted.Length} first_ref={firstRef} typed={typed} target={target} before={before} desired={desired} session={session} epoch={cursor} submitted={h.Submitted.Length} preview={preview} shape={shape} failures={failureCount} positions={string.Join(",", Positions())} pending={Rows().Count(r => r.Kind == "pending")} note={panel.SummaryNote.Text}");
+            return sameBurst && accepted.Length == 2 && firstRef && typed && target && before && desired &&
+                session && cursor && dispatched && preview && shape && failureCount == 0;
+        }
+        // Enter retires its editor before the next detached Summary worker
+        // necessarily publishes the newest frame. Require all exact typed
+        // FIFO and mounted projection witnesses together; never advance A
+        // or infer success from the typed text while this worker settles.
+        _ = ExactNext(report:true);
+        var nextDeadline = System.Diagnostics.Stopwatch.StartNew();
+        Program.PumpUntil(() => ExactNext() || nextDeadline.Elapsed >= TimeSpan.FromSeconds(8),
+            "#811 bounded next exact typed FIFO and latest projection");
+        Need(ExactNext(report:true),
+            "next real typed input did not own exactly its separate work while the first command was held");
+
+        h.RejectNext(false);
+        var ledger = (CellEditRecoveryLedger)h.Get("_cellRecovery")!;
+        ScopedEnterHarness.Wait(() => h.Get("_scopedWritePending") is false &&
+            h.Submitted.Length == 1 && ledger.Count == 2 && !Rows().Any(r => r.Kind == "pending") &&
+            Positions().SequenceEqual([2L,1L]) && ConfirmedNote() && Tiles(8m,20m,12m,16m),
+            "#811 actual refusal restored the sorted work filter without dispatching B");
+        var failures = ledger.Snapshot();
+        Need(failures.Length == 2 && failures.All(f => !f.UnknownCommit && f.Edit.Field == "name") &&
+            failures[0].Edit.PositionIds.SequenceEqual([1L]) && failures[0].Edit.Input == renamed &&
+            failures[1].Edit.PositionIds.SequenceEqual([2L]) && failures[1].Edit.Input == otherInput &&
+            a.PreviewIdentityName == oldName && b.PreviewIdentityName == otherName && a.IsWork && b.IsWork &&
+            ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(Rows().Single(r => r.PositionId == 1), a) &&
+            ReferenceEquals(Rows().Single(r => r.PositionId == 2), b) &&
+            ReferenceEquals(h.Get("_costSummaryData"), data) && data.Rows.Single(r => r.Id == 1) == old,
+            "refused reverse classification or queued text remained confirmed or replayed");
+        ledger.Acknowledge(failures); // Only this synthetic fixture's captured recovery.
+        Console.WriteLine("PASS #811 MOUNTED_WORK_TO_MATERIAL exact_qty_identity=true sorted_filter=true reverse_role=true next_typed_owner=true refusal=true submitted=1 no_replay=true sql=NONE");
     }
 
     private static void RunFilteredCompleteGroup()
