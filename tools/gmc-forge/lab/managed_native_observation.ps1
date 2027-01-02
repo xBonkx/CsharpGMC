@@ -188,7 +188,10 @@ function Get-ManagedCheckPairStarts([int]$A,[int]$B,[string]$Exe,[string]$Sha,[l
 function Confirm-ManagedCheckPhase($Phase,[int]$ExpectedPid,[int]$PeerPid,[bool]$IncludeRoster,
     [string]$CheckExe,[string]$CheckExeSha256,[long]$ExpectedStartUtcTicks,[long]$PeerStartUtcTicks,
     [Nullable[long]]$BaselineCT,$Owner) {
-    $outer=$Phase -in @('checkpoint','closed')
+    # ARMED is a real two-client startup-native snapshot before target
+    # selection. It uses the same independent inner roster oracle.
+    if($Phase -cnotin @('checkpoint','armed','mounted','observed','closed')){Refuse-ManagedJournal 'INVALID_CHECK_PHASE'}
+    $outer=$Phase -cin @('checkpoint','closed')
     if(($Phase -ceq 'checkpoint') -ne ($null -eq $BaselineCT)){Refuse-ManagedJournal 'PHASE_BASELINE_REQUIRED'}
     $null=Confirm-ManagedNativeOwnerDescriptor $Owner
     if($outer){
@@ -201,6 +204,7 @@ function Confirm-ManagedCheckPhase($Phase,[int]$ExpectedPid,[int]$PeerPid,[bool]
     [bool]$outer
 }
 function Confirm-ManagedCheckPhaseReadOnly($Phase,$Start,$End,$Journal) {
+    if($Phase -cnotin @('checkpoint','armed','mounted','observed','closed')){Refuse-ManagedJournal 'INVALID_CHECK_PHASE'}
     if($Journal.Status -cne 'NATIVE_JOURNAL_OBSERVED' -or $Journal.Operations.Count -ne 0 -or
        $Journal.BaseCT -ne $Journal.CT -or $Journal.PrefixCount -ne $Journal.Journal -or
        $Start.OtherSessions -ne 0 -or $End.OtherSessions -ne 0){Refuse-ManagedJournal 'PHASE_READONLY_DRIFT'}
@@ -426,7 +430,7 @@ function Read-ManagedOwnerCollateralInSnapshot($Connection,$Transaction,$Core,$O
 function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
     [Nullable[long]]$BaselineCT=$null,[Nullable[long]]$BaselineJournal=$null,
     [string]$BaselinePrefixSha256='', [int]$PeerPid=0, [switch]$IncludeReadOnlyRoster,
-    [ValidateSet('','checkpoint','mounted','observed','closed')][string]$ManagedCheckPhase='',
+    [ValidateSet('','checkpoint','armed','mounted','observed','closed')][string]$ManagedCheckPhase='',
     [string]$CheckExe='', [string]$CheckExeSha256='', [long]$ExpectedStartUtcTicks=0, [long]$PeerStartUtcTicks=0, $Owner=$null) {
     # Caller supplies artifacts already verified by reviewed warm admission.
     $phase=$ManagedCheckPhase -ne ''; $outer=$false

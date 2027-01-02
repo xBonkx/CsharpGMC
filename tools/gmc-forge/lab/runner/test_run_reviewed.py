@@ -338,7 +338,8 @@ class ManagedAdapter(Adapter):
         assert [h.role for h in handles]==["a","b"]
         self.events.append("live-pair")
         self.role_results=dict(self.extra_results)
-        self.native_hashes={}
+        self.native_hashes=dict(checkpoint=H("5"),armed=H("6"),mounted=H("7"),observed=H("8"))
+        self.hashes={(role,"observe-start"):H(c) for role,c in (("a","a"),("b","b"))}
         if self.unknown:
             raise r.Refused("FOREIGN_CHILD")
 
@@ -346,7 +347,9 @@ class ManagedAdapter(Adapter):
         self.events.append("exit-"+handle.role)
         role=handle.role
         if role in self.report_status:
-            self.role_results[role]={"synthetic":True,"status":self.report_status[role]}
+            self.role_results[role]={"synthetic":True,"status":self.report_status[role],
+                "observeStartSha256":self.hashes[role,"observe-start"],
+                "nativeArmedProofSha256":self.native_hashes["armed"]}
         return dict(role=role,completed=True,exitCode=self.exit_codes[role],runId={"a":"2","b":"3"}[role]*32) | self.wait_overrides.get(role,{})
 
     def managed_postflight(self,a,marker_sha):
@@ -372,6 +375,7 @@ class ManagedRunTest(unittest.TestCase):
         a=case.admission
         a.manifest.write_text(json.dumps(meta))
         case.pin.update(case=r.OPENING.case,fixedMode=r.OPENING.mode,variantSelector=r.OPENING.selector,
+            managedOpeningProtocol=r.OPENING.protocol,requiredRoles=list(r.OPENING.roles),
             repoSha=meta["productSha"],manifestSha256=r.rr.digest(a.manifest),roleTargets=r.OPENING.targets(),
             expectedJournal=295,expectedPositionAudit=0,reviewedEvidenceSha256={"approvedTarget":H("b")})
         case.admission=replace(a,case=r.OPENING.case,identity=tuple(target[k] for k in ("databaseGuid","deployment","epoch")),
@@ -463,6 +467,10 @@ class ManagedRunTest(unittest.TestCase):
         evidence=json.loads((self.case.admission.run_dir/"terminal-evidence-summary.json").read_bytes())
         self.assertEqual((evidence["journalCount"],evidence["ctVersion"],evidence["writes"]),(295,295,0))
         self.assertFalse(evidence["taskAcceptanceVerified"])
+        self.assertEqual(evidence["managedOpeningProtocol"],r.OPENING.protocol)
+        self.assertEqual(evidence["nativeProofs"],dict(checkpoint=H("5"),armed=H("6"),mounted=H("7"),
+            observed=H("8"),closed=H("4")))
+        self.assertEqual(out["nativeArmedProofSha256"],H("6"))
         self.assertFalse(self.case.execute()["attemptConsumedByThisRun"])
         self.assertEqual(self.case.adapter.events.count("live-pair"),1)
 
@@ -518,6 +526,9 @@ class ManagedRunTest(unittest.TestCase):
                 self.assertFalse(summary["accepted"])
                 self.assertFalse(summary["taskAcceptanceVerified"])
                 self.assertEqual(summary["nativeProofs"]["closed"],H("4"))
+                self.assertEqual(summary["nativeProofs"]["armed"],H("6"))
+                self.assertEqual(summary["managedOpeningProtocol"],r.OPENING.protocol)
+                self.assertEqual(out["nativeArmedProofSha256"],H("6"))
                 self.assertEqual(summary["independentNativeProofSha256"],H("4"))
                 self.assertEqual(summary["sessions"],["2"*32,"3"*32])
                 self.assertEqual({role:row["status"] for role,row in summary["roles"].items()},case.adapter.timing)
@@ -646,6 +657,83 @@ class ManagedRunTest(unittest.TestCase):
                     self.assertEqual(evidence.read_bytes(),b"preserved terminal evidence")
                 else:
                     self.assertFalse(case.admission.run_dir.exists())
+
+    def test_managed_v2_recipe_required_before_attempt_and_h_pin_unchanged(self):
+        for value in (None,"gmc-forge.managed-readonly.v1","unknown"):
+            case=self.new_case()
+            if value is None:del case.pin["managedOpeningProtocol"]
+            else:case.pin["managedOpeningProtocol"]=value
+            out=case.execute()
+            self.assertEqual((out["status"],out["reason"]),("BLOCKED_BEFORE_ATTEMPT","MANAGED_RECIPE_MISMATCH"),out)
+            self.assertFalse(case.marker.exists())
+            self.assertEqual(case.adapter.events,[])
+        ordinary=MachineTest();ordinary.setUp();self.addCleanup(ordinary.tearDown)
+        ordinary.select_three()
+        # The H and all unrelated recipe digests retain the exact old projection.
+        original=r.recipe_pin(ordinary.pin)
+        self.assertEqual(original,r.recipe_pin(dict(ordinary.pin,managedOpeningProtocol=r.OPENING.protocol)))
+
+    def test_armed_native_and_exact_start_grants_required_before_role_results(self):
+        for problem,reason in (
+            ("missing-armed","MANAGED_ARMED_NATIVE_PROOF_REQUIRED"),
+            ("foreign-phase","MANAGED_ARMED_NATIVE_PROOF_REQUIRED"),
+            ("wrong-checkpoint","MANAGED_ARMED_NATIVE_PROOF_REQUIRED"),
+            ("duplicate-phase","MANAGED_ARMED_NATIVE_PROOF_REQUIRED"),
+            ("non-sha","MANAGED_ARMED_NATIVE_PROOF_REQUIRED"),
+            ("missing-grant","MANAGED_OBSERVE_START_PROOF_REQUIRED"),
+            ("duplicate-grant","MANAGED_OBSERVE_START_PROOF_REQUIRED")):
+            with self.subTest(problem=problem):
+                case=self.new_case();adapter=case.adapter
+                old=adapter.observe_pair
+                def mutate(*args):
+                    old(*args)
+                    if problem=="missing-armed":del adapter.native_hashes["armed"]
+                    elif problem=="foreign-phase":adapter.native_hashes["foreign"]=H("9")
+                    elif problem=="wrong-checkpoint":adapter.native_hashes["checkpoint"]=H("9")
+                    elif problem=="duplicate-phase":adapter.native_hashes["armed"]=adapter.native_hashes["mounted"]
+                    elif problem=="non-sha":adapter.native_hashes["armed"]="bad"
+                    elif problem=="missing-grant":del adapter.hashes["a","observe-start"]
+                    else:adapter.hashes["a","observe-start"]=adapter.hashes["b","observe-start"]
+                with patch.object(adapter,"observe_pair",side_effect=mutate):
+                    self.assert_managed_hold(case,reason)
+                self.assertNotIn("exit-a",adapter.events)
+
+    def test_role_result_must_bind_armed_native_and_unique_observe_start_before_closed(self):
+        for field in ("observeStartSha256","nativeArmedProofSha256"):
+            with self.subTest(field=field):
+                case=self.new_case();self.diagnostic(case,"a");adapter=case.adapter
+                old=adapter.wait_role
+                def mutate(*args):
+                    result=old(*args)
+                    adapter.role_results[args[0].role][field]=H("9")
+                    return result
+                with patch.object(adapter,"wait_role",side_effect=mutate):
+                    self.assert_managed_hold(case,"MANAGED_OBSERVE_START_PROOF_CHANGED")
+
+    def test_closed_proof_cannot_rewrite_armed_native_or_start_grant(self):
+        for problem,reason in (
+            ("armed","MANAGED_ARMED_NATIVE_PROOF_CHANGED"),
+            ("mounted","MANAGED_ARMED_NATIVE_PROOF_CHANGED"),
+            ("grant","MANAGED_OBSERVE_START_PROOF_CHANGED"),
+            ("role-native","MANAGED_OBSERVE_START_PROOF_CHANGED"),
+            ("closed-duplicates","MANAGED_TERMINAL_REQUIRED")):
+            with self.subTest(problem=problem):
+                case=self.new_case();self.diagnostic(case,"a");adapter=case.adapter
+                old=adapter.managed_postflight
+                def mutate(*args):
+                    proof=old(*args)
+                    if problem=="armed":adapter.native_hashes["armed"]=H("9")
+                    elif problem=="mounted":adapter.native_hashes["mounted"]=H("9")
+                    elif problem=="grant":
+                        adapter.hashes["a","observe-start"]=H("9")
+                        adapter.role_results["a"]["observeStartSha256"]=H("9")
+                    elif problem=="role-native":adapter.role_results["b"]["nativeArmedProofSha256"]=H("9")
+                    else:
+                        proof=adapter.native_hashes["armed"]
+                        adapter.native_hashes["closed"]=proof
+                    return proof
+                with patch.object(adapter,"managed_postflight",side_effect=mutate):
+                    self.assert_managed_hold(case,reason,postflight=True)
 
     def test_diagnostic_timing_does_not_skip_harmless_preflight(self):
         self.diagnostic(self.case,"a","b")

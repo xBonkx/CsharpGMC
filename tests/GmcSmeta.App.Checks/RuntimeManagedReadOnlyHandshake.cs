@@ -28,6 +28,8 @@ internal sealed class RuntimeManagedReadOnlyHandshake
 {
     private const int MaxBytes=65536;
     private const string Prefix="gmc-forge.managed-readonly-";
+    // Active role protocol only. Static owner payloads and historical receipts retain their own v1 schema.
+    private const string ActiveEnvelopeVersion=".v2";
     private const string Catalog="GmcSmetaPilot_Test_Home_20261224_153318";
     private const string HomeServer="WIN-PJILKU9M5U1";
     private const string Pc2Machine="WIN-03810OJ4GLM";
@@ -43,6 +45,8 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     private string? hostProofSha;
     private string? hostAttemptPath;
     private string? hostAttemptSha;
+    private string? hostAdmitSha, armedSha, startGrantSha, mountedSha, observeGrantSha;
+    private string? armedNativeSha, mountedNativeSha;
     private int hostPid;
     private long hostTicks;
     private DateTimeOffset hostDeadline;
@@ -79,11 +83,12 @@ internal sealed class RuntimeManagedReadOnlyHandshake
         string h=S(e,k);Need(Sha(h),"SHA_REQUIRED");return h.ToLowerInvariant();
     }
     private static bool HexId(string s)=>Regex.IsMatch(s,"^[0-9a-f]{32}$")&&s!=new string('0',32);
-    private static DateTimeOffset Deadline(JsonElement e)
+    private static DateTimeOffset Deadline(JsonElement e,int maxSeconds)
     {
+        var now=DateTimeOffset.UtcNow;
         Need(DateTimeOffset.TryParse(S(e,"deadlineUtc"),System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None,out var d) && d.Offset==TimeSpan.Zero &&
-            d>DateTimeOffset.UtcNow && d<DateTimeOffset.UtcNow.AddMinutes(10),"DEADLINE_REQUIRED");
+            d>now && d<=now.AddSeconds(maxSeconds),"DEADLINE_REQUIRED");
         return d;
     }
     private static string Now()=>DateTimeOffset.UtcNow.ToString("O");
@@ -277,7 +282,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             try { CreatePrivateDirectory(dir,sid); }
             catch(Win32Exception ex) when(ex.NativeErrorCode==183) { duplicateDir=true; }
             Need(duplicateDir,"PRIVATE_DIRECTORY_DUPLICATE_ACCEPTED");
-            foreach(string suffix in new[]{"ready","mounted","observed"})
+            foreach(string suffix in new[]{"ready","armed","mounted","observed"})
             {
                 string dest=Path.Combine(dir,"synthetic."+suffix+".json");
                 files.Add(dest);
@@ -304,7 +309,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             // Only our known synthetic names in the exact freshly created directory.
             foreach(string file in files) File.Delete(file);
             Directory.Delete(dir,false);created=false;
-            Console.WriteLine("MANAGED_PRIVATE_PUBLICATION_PASS owner=current_sid dacl=protected_user_system phases=3 duplicate_create=true duplicate_publish=true duplicate_move=true hash_exact=true no_sql=true no_wpf=true");
+            Console.WriteLine("MANAGED_PRIVATE_PUBLICATION_PASS owner=current_sid dacl=protected_user_system phases=4 duplicate_create=true duplicate_publish=true duplicate_move=true hash_exact=true no_sql=true no_wpf=true");
             return 0;
         }
         catch(Exception ex)
@@ -327,13 +332,13 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     }
     private Dictionary<string,object?> Envelope(string suffix)=>new()
     {
-        ["schema"]=Prefix+suffix+".v1",["runId"]=run,["role"]=role,["casePayloadSha256"]=payloadSha,
+        ["schema"]=Prefix+suffix+ActiveEnvelopeVersion,["runId"]=run,["role"]=role,["casePayloadSha256"]=payloadSha,
         ["childPid"]=pid,["childStartUtcTicks"]=ticks,["childNonce"]=nonce
     };
     private void VerifyEnvelope(JsonElement e,string suffix,params string[] extra)
     {
         Fields(e,new[]{"schema","runId","role","casePayloadSha256","childPid","childStartUtcTicks","childNonce"}.Concat(extra).ToArray());
-        Need(S(e,"schema")==Prefix+suffix+".v1"&&S(e,"runId")==run&&S(e,"role")==role&&
+        Need(S(e,"schema")==Prefix+suffix+ActiveEnvelopeVersion&&S(e,"runId")==run&&S(e,"role")==role&&
             Same(H(e,"casePayloadSha256"),payloadSha)&&L(e,"childPid")==pid&&L(e,"childStartUtcTicks")==ticks&&
             S(e,"childNonce")==nonce,"FOREIGN_CHILD_GRANT");
     }
@@ -416,7 +421,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     private void VerifyHost(JsonElement admit)
     {
         hostPid=checked((int)L(admit,"hostPid"));hostTicks=L(admit,"hostStartUtcTicks");
-        hostDeadline=Deadline(admit);
+        hostDeadline=Deadline(admit,180);
         using var host=Process.GetProcessById(hostPid);
         using var child=Process.GetCurrentProcess();
         string winps=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
@@ -445,11 +450,27 @@ internal sealed class RuntimeManagedReadOnlyHandshake
         hostProofPath=gatePath;hostProofSha=gate.Sha;
         Need(Current(),"HOST_LOST");
     }
+    private string NativeProofPath(string phase)
+    {
+        Need(phase is "armed" or "mounted" or "observed","EXACT_NATIVE_PHASE_REQUIRED");
+        return Path.Combine(directory,"native-"+phase+".json");
+    }
+    private void VerifyNativeProof(string phase,string expected) =>
+        Need(Same(FileHash(NativeProofPath(phase)),expected),"NATIVE_PHASE_PROOF_CHANGED");
+
     private void VerifyStable()
     {
         Need(Current()&&hostProofPath is not null&&Same(FileHash(hostProofPath),hostProofSha)&&
             hostAttemptPath is not null&&Same(FileHash(hostAttemptPath),hostAttemptSha)&&
-            Same(FileHash(path),payloadSha),"ADMISSION_LOST");
+            Same(FileHash(path),payloadSha)&&
+            (hostAdmitSha is null||Same(FileHash(FileName("admit")),hostAdmitSha))&&
+            (armedSha is null||Same(FileHash(FileName("armed")),armedSha))&&
+            (startGrantSha is null||Same(FileHash(FileName("observe-start")),startGrantSha))&&
+            (mountedSha is null||Same(FileHash(FileName("mounted")),mountedSha))&&
+            (observeGrantSha is null||Same(FileHash(FileName("observe")),observeGrantSha)),
+            "ADMISSION_LOST");
+        if(armedNativeSha is not null)VerifyNativeProof("armed",armedNativeSha);
+        if(mountedNativeSha is not null)VerifyNativeProof("mounted",mountedNativeSha);
     }
     private RuntimeManagedReadOnlyHandshake(string file,string expected)
     {
@@ -475,7 +496,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             HexId(run)&&role is "a" or "b"&&Path.GetFileName(path)=="owner-"+role+".json"&&
             S(payload,"forgeClaimId")==run&&S(payload,"standLeaseId")==run&&
             Regex.IsMatch(S(payload,"repoSha"),"^[0-9a-f]{40}$"),"STATIC_OWNER_REQUIRED");
-        foreach(string suffix in new[]{"ready","admit","mounted","observe","observed","close"})
+        foreach(string suffix in new[]{"ready","admit","armed","observe-start","mounted","observe","observed","close"})
             Need(!File.Exists(FileName(suffix))&&!Directory.Exists(FileName(suffix)),"CONSUMED_ATTEMPT");
         using var process=Process.GetCurrentProcess();
         ticks=process.StartTime.ToUniversalTime().Ticks;nonce=Guid.NewGuid().ToString("N");
@@ -573,14 +594,21 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             VerifyEnvelope(admit,"admit","status","readySha256","manifestSha256","attemptSha256","gateSha256","gateTokenSha256",
                 "hostPid","hostStartUtcTicks","leaseProofSha256","nativeBeforeSha256","deadlineUtc");
             Need(S(admit,"status")=="ADMITTED"&&Same(H(admit,"readySha256"),readySha),"EXACT_ADMIT_REQUIRED");
-            VerifyHost(admit);VerifyStable();
+            VerifyHost(admit);hostAdmitSha=admitSha;VerifyStable();
             var cs=Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")??"";
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
             ReadNativePreflight(cs,owner,timeout.Token);VerifyStable();
             var target=payload.GetProperty("target");
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,S(target,"deployment"),
                 owner.Cursor.ProtocolEpoch,timeout.Token,1).GetAwaiter().GetResult();
-            Need(lease.HasRetainedTransport&&lease.Cursor.IsSameCompletedCheckpoint(owner.Cursor),"EXACT_RUNTIME_LEASE_REQUIRED");
+            Need(lease.HasRetainedTransport&&lease.Cursor.IsSameCompletedCheckpoint(owner.Cursor)&&
+                lease.Nonce==S(target,"deployment"),"EXACT_RUNTIME_LEASE_REQUIRED");
+            // Keep the actual retained connection reference, not a string or new connection.
+            const BindingFlags privateFields=BindingFlags.Instance|BindingFlags.NonPublic;
+            object? LeaseTransport()=>typeof(SqlWorkspaceStartupAdmission.OwnedStartupLease)
+                .GetField("_connection",privateFields)?.GetValue(lease);
+            var retainedTransport=LeaseTransport() as SqlConnection;
+            Need(retainedTransport is {State:System.Data.ConnectionState.Open},"RETAINED_STARTUP_TRANSPORT_REQUIRED");
             var document=lease.Documents.SingleOrDefault(d=>d.Id==owner.DocumentId);
             Need(document is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null}&&
                 document.ObjectId==owner.ObjectId&&document.Positions==owner.PositionIds.Length&&
@@ -595,32 +623,82 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             Program.PumpUntil(()=>init.IsCompleted||!Current(),"managed read-only workspace");
             VerifyStable();Need(init.GetAwaiter().GetResult(),"WORKSPACE_NOT_READY");
             var (_,host,nodes)=RuntimeOpeningOverlapChecks.ResolveRealTreeTargets(window,[document!],allowSingleManaged:true);
-            var node=nodes.Single();node.IsSelected=true;
-            Program.PumpUntil(()=>!Current()||host.Content is EstimateView p&&p.MatchesDocumentIdentity(document!)&&
-                !p.CacheReadOrWriteInProgress&&!p.HasUnsettledCacheWrites&&!string.IsNullOrEmpty(p.ServerRevision),"managed exact owner");
+            var node=nodes.Single();
+            object? ShellField(string name)=>typeof(MainWindow).GetField(name,privateFields)?.GetValue(window);
+            void VerifyShellBeforeSelection()
+            {
+                // A previously opened and left KP may be unselected with an empty
+                // host yet retain a warm cached editor. Never reset that cache or
+                // label it a cold opening; refuse the attempt before START.
+                Need(!node.IsSelected&&host.Content is not EstimateView&&
+                    typeof(MainWindow).GetField("_openDocumentId",privateFields) is {} openDocument&&
+                    openDocument.FieldType==typeof(int?)&&openDocument.GetValue(window) is null&&
+                    ShellField("_estimateCache") is Dictionary<int,EstimateView> cache&&!cache.ContainsKey(owner.DocumentId)&&
+                    node.Tag is DocRow admitted&&admitted.Id==owner.DocumentId&&admitted.ObjectId==owner.ObjectId&&
+                    !lease.HasRetainedTransport&&LeaseTransport() is null&&
+                    typeof(MainWindow).GetField("_ownedStartupLease",privateFields) is {} startup&&startup.GetValue(window) is null&&
+                    ReferenceEquals(ShellField("_serverConn"),retainedTransport)&&
+                    retainedTransport is {State:System.Data.ConnectionState.Open}&&
+                    ShellField("_ownedShellNonce") is string shellNonce&&shellNonce==lease.Nonce&&
+                    ShellField("_ownedShellBindingInvalid") is false&&
+                    ShellField("_ownedShellCursor") is SqlWriteFeedCursor shellCursor&&
+                    ReferenceEquals(shellCursor,lease.Cursor)&&shellCursor.IsSameCompletedCheckpoint(owner.Cursor),
+                    "EXACT_UNSELECTED_OWNED_STARTUP_REQUIRED");
+            }
+            object Checkpoint(SqlWriteFeedCursor cursor)=>new{epoch=cursor.ProtocolEpoch.ToString("D"),
+                ctVersion=cursor.Version,trackingBegin=cursor.TrackingStartVersion,
+                journalTableObjectId=cursor.JournalTableObjectId,complete=!cursor.IsPartial};
+            VerifyShellBeforeSelection();VerifyStable();
+            var hwnd=new WindowInteropHelper(window).Handle;
+            Need(hwnd!=IntPtr.Zero&&window.IsLoaded&&window.IsVisible,"REAL_STARTUP_WINDOW_REQUIRED");
+            var armed=Envelope("armed");armed["status"]="ARMED";armed["admitSha256"]=admitSha;
+            armed["checkpoint"]=Checkpoint((SqlWriteFeedCursor)ShellField("_ownedShellCursor")!);
+            armed["documentId"]=owner.DocumentId;armed["objectId"]=owner.ObjectId;
+            armed["windowHandle"]=hwnd.ToInt64();armed["createdAtUtc"]=Now();
+            armedSha=Publish("armed",armed);
+            // The host independently verifies the live startup pair and native no-write
+            // checkpoint on these owned processes before either role may select its KP.
+            var (startOpening,startSha)=Wait("observe-start",DateTimeOffset.UtcNow.AddSeconds(180),true);
+            VerifyEnvelope(startOpening,"observe-start","status","armedSha256","nativeArmedProofSha256",
+                "leaseProofSha256","registrySnapshotSha256","deadlineUtc");
+            Need(S(startOpening,"status")=="OBSERVE_START"&&Same(H(startOpening,"armedSha256"),armedSha)&&
+                Same(H(startOpening,"leaseProofSha256"),H(admit,"leaseProofSha256")),
+                "EXACT_OBSERVE_START_REQUIRED");
+            _=H(startOpening,"registrySnapshotSha256");
+            armedNativeSha=H(startOpening,"nativeArmedProofSha256");startGrantSha=startSha;
+            VerifyStable();VerifyShellBeforeSelection();
+            Need(new WindowInteropHelper(window).Handle==hwnd,"STARTUP_WINDOW_CHANGED");
+            hostDeadline=Deadline(startOpening,300);
             VerifyStable();
-            var page=(EstimateView)host.Content;
-            var sessionField=typeof(EstimateView).GetField("_scopedSession",BindingFlags.Instance|BindingFlags.NonPublic);
-            Need(sessionField?.GetValue(page) is Guid session&&session!=Guid.Empty,"RUNTIME_SESSION_REQUIRED");
-            var actualSession=(Guid)sessionField!.GetValue(page)!;
-            var hwnd=new WindowInteropHelper(window).Handle;Need(hwnd!=IntPtr.Zero,"REAL_WINDOW_REQUIRED");
-            var mounted=Envelope("mounted");mounted["status"]="MOUNTED";mounted["admitSha256"]=admitSha;
-            var checkpoint=payload.GetProperty("checkpoint");
-            mounted["checkpoint"]=new{epoch=owner.Cursor.ProtocolEpoch.ToString("D"),ctVersion=owner.Cursor.Version,
-                trackingBegin=L(checkpoint,"trackingBegin"),journalTableObjectId=L(checkpoint,"journalTableObjectId"),complete=true};
-            mounted["runtimeSessionId"]=actualSession.ToString("N");mounted["windowHandle"]=hwnd.ToInt64();mounted["createdAtUtc"]=Now();
-            string mountedSha=Publish("mounted",mounted);
-            var (observe,observeSha)=Wait("observe",DateTimeOffset.UtcNow.AddSeconds(90),true);
-            VerifyEnvelope(observe,"observe","status","mountedSha256","nativeMountedProofSha256","deadlineUtc");
-            Need(S(observe,"status")=="OBSERVE"&&Same(H(observe,"mountedSha256"),mountedSha),"EXACT_OBSERVE_REQUIRED");
-            _=H(observe,"nativeMountedProofSha256");hostDeadline=Deadline(observe);VerifyStable();
+
+            void PublishMounted(EstimateView page)
+            {
+                // Local observation has its own exact parent/cursor/roster gate. This
+                // callback publishes real owner/session identity without waiting for
+                // the later host proof, so it cannot hide the natural first click.
+                VerifyStable();
+                Need(mountedSha is null&&node.IsSelected&&ReferenceEquals(host.Content,page)&&
+                    page.MatchesDocumentIdentity(document!)&&ReferenceEquals(Window.GetWindow(page),window)&&
+                    !page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&
+                    !string.IsNullOrEmpty(page.ServerRevision)&&new WindowInteropHelper(window).Handle==hwnd,
+                    "EXACT_REAL_MOUNT_REQUIRED");
+                var cursor=typeof(EstimateView).GetField("_scopedCursor",privateFields)?.GetValue(page) as SqlWriteFeedCursor;
+                Need(cursor is not null&&cursor.IsSameCompletedCheckpoint(owner.Cursor),"MOUNTED_NATIVE_CURSOR_REQUIRED");
+                var sessionValue=typeof(EstimateView).GetField("_scopedSession",privateFields)?.GetValue(page);
+                Need(sessionValue is Guid session&&session!=Guid.Empty,"RUNTIME_SESSION_REQUIRED");
+                var mounted=Envelope("mounted");mounted["status"]="MOUNTED";mounted["admitSha256"]=admitSha;
+                mounted["observeStartSha256"]=startSha;mounted["checkpoint"]=Checkpoint(cursor!);
+                mounted["runtimeSessionId"]=((Guid)sessionValue!).ToString("N");mounted["windowHandle"]=hwnd.ToInt64();
+                mounted["createdAtUtc"]=Now();
+                mountedSha=Publish("mounted",mounted);
+            }
             Observation result;
             var console=Console.Out;var captured=new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
             string status;
             try
             {
                 Console.SetOut(captured);
-                result=RuntimeCostOpeningReadOnlyChecks.RunManaged(host,node,cs,document!,owner,Current);
+                result=RuntimeCostOpeningReadOnlyChecks.RunManagedEarly(host,node,cs,document!,owner,Current,PublishMounted);
                 status=result.FullCriterion?"WITNESSED":"NOT_WITNESSED_TIMING";
             }
             catch(Exception e)
@@ -629,16 +707,31 @@ internal sealed class RuntimeManagedReadOnlyHandshake
                 result=new(new(false,false,false,false,false,false,false,false,false,false),false);status="FAILED";
             }
             finally{Console.SetOut(console);}
+            // The observer ran continuously under OBSERVE_START. A final grant
+            // follows the independent MOUNTED proof, not a preliminary wait that
+            // lets hidden prewarm complete before the actual click.
+            Need(mountedSha is not null,"REAL_MOUNTED_WITNESS_REQUIRED");
+            var (observe,observeSha)=Wait("observe",DateTimeOffset.UtcNow.AddSeconds(300),true);
+            VerifyEnvelope(observe,"observe","status","mountedSha256","nativeMountedProofSha256",
+                "observeStartSha256","leaseProofSha256","deadlineUtc");
+            Need(S(observe,"status")=="OBSERVE"&&Same(H(observe,"mountedSha256"),mountedSha)&&
+                Same(H(observe,"observeStartSha256"),startSha)&&
+                Same(H(observe,"leaseProofSha256"),H(admit,"leaseProofSha256")),
+                "EXACT_OBSERVE_REQUIRED");
+            mountedNativeSha=H(observe,"nativeMountedProofSha256");observeGrantSha=observeSha;
+            VerifyStable();hostDeadline=Deadline(observe,300);VerifyStable();
+
             string report=captured.ToString().Replace("\r\n","\n");
             Console.WriteLine("MANAGED_READONLY_REPORT_BEGIN");Console.Write(report);Console.WriteLine("MANAGED_READONLY_REPORT_END");
             VerifyStable();var observed=Envelope("observed");observed["status"]=status;observed["observeSha256"]=observeSha;
+            observed["observeStartSha256"]=startSha;
             observed["reportSha256"]=Hash(Encoding.UTF8.GetBytes(report));
             observed["criteria"]=JsonSerializer.SerializeToElement(result.Criteria,new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase});
             observed["createdAtUtc"]=Now();string observedSha=Publish("observed",observed);
             var (close,_)=Wait("close",DateTimeOffset.UtcNow.AddSeconds(90),true);
             VerifyEnvelope(close,"close","status","observedSha256","terminalProofSha256","leaseProofSha256","deadlineUtc");
             Need(Same(H(close,"observedSha256"),observedSha)&&Same(H(close,"leaseProofSha256"),H(admit,"leaseProofSha256")),"EXACT_TERMINAL_REQUIRED");
-            _=H(close,"terminalProofSha256");_=Deadline(close);
+            VerifyNativeProof("observed",H(close,"terminalProofSha256"));_=Deadline(close,90);
             VerifyStable();Need(S(close,"status") is "TERMINAL_OK" or "ABORT","TERMINAL_STATUS_REQUIRED");
             return S(close,"status")=="TERMINAL_OK"&&status=="WITNESSED"?0:status=="NOT_WITNESSED_TIMING"?2:1;
         }

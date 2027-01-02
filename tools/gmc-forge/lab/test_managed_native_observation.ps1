@@ -116,11 +116,20 @@ Must-Hold {Confirm-ManagedNativeOwnerDescriptor $badOwner} 'existing owner canno
 Need-Test (Confirm-ManagedCheckPhase checkpoint 0 0 $false '' '' 0 0 $null $owner) 'checkpoint zero-client'
 Need-Test (Confirm-ManagedCheckPhase closed 0 0 $false '' '' 0 0 295L $owner) 'closed zero-client'
 Need-Test (-not (Confirm-ManagedCheckPhase mounted 12 13 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 295L $owner)) 'mounted exact pair shape'
+Need-Test (-not (Confirm-ManagedCheckPhase armed 12 13 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 295L $owner)) 'armed exact inner pair shape'
+Must-Hold {Confirm-ManagedCheckPhase armed 0 0 $false '' '' 0 0 295L $owner} 'armed cannot use outer/zero-client proof'
+Must-Hold {Confirm-ManagedCheckPhase armed 12 12 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 295L $owner} 'armed requires independent pair'
+Must-Hold {Confirm-ManagedCheckPhase armed 12 13 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 0 295L $owner} 'armed requires both process starts'
+Must-Hold {Confirm-ManagedCheckPhase armed 12 13 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 $null $owner} 'armed baseline mandatory'
+Must-Hold {Confirm-ManagedCheckPhase 'unknown' 12 13 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 295L $owner} 'unknown inner phase refused'
 Must-Hold {Confirm-ManagedCheckPhase checkpoint 12 0 $false '' '' 0 0 $null $owner} 'checkpoint PID refused'
 Must-Hold {Confirm-ManagedCheckPhase closed 0 0 $false '' '' 0 0 $null $owner} 'closed baseline required'
 Must-Hold {Confirm-ManagedCheckPhase mounted 12 12 $false 'C:\owned\GmcSmeta.App.Checks.exe' $h 1 2 295L $owner} 'pair same PID refused'
 $zero=Clone-Record $ro;$zero.OwnSessions=0;$zero.PeerSessions=0
 Confirm-ManagedCheckPhaseReadOnly checkpoint $zero $zero $start
+Confirm-ManagedCheckPhaseReadOnly armed $ro $ro $start
+Must-Hold {Confirm-ManagedCheckPhaseReadOnly armed $ro $ro $observed} 'armed cannot tolerate any native operation'
+Must-Hold {Confirm-ManagedCheckPhaseReadOnly 'unknown' $ro $ro $start} 'unknown native phase refused'
 Must-Hold {Confirm-ManagedCheckPhaseReadOnly closed $zero $ro $start} 'outer native session drift'
 Must-Hold {Confirm-ManagedCheckPhaseReadOnly observed $ro $ro $observed} 'read-only managed phase no journal delta'
 

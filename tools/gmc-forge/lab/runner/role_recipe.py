@@ -177,6 +177,7 @@ def managed_recipe(repo,manifest,preflight,role):
                 additionalObservedHashes=dict(extra,toolingSha=meta["toolingSha"]),
                 reviewedEvidenceSha256={"approvedTarget":meta["target"]["approvedTargetSha256"]},
                 fixedMode=OPENING.mode,variantSelector=OPENING.selector,requiredRoles=list(OPENING.roles),
+                managedOpeningProtocol=OPENING.protocol,
                 expectedJournal=meta["roles"][role]["baseline"]["journalCount"],expectedPositionAudit=0,
                 roleTargets=OPENING.targets(),roleLog=f"role-{role}.log",roleTrace=f"trace-{role}",
                 nativeRoleClaim=f"{role}-claimed",nativeProfile=f"profile-{role}")

@@ -58,6 +58,9 @@ class ManagedOpening:
     roles: tuple = ("a","b")
     tasks: tuple = ("974","980")
     mode: str = "--runtime-input-burst-check"
+    # This is the active exact role-envelope workflow, not the static owner
+    # manifest or historic reconciliation schema.
+    protocol: str = "gmc-forge.managed-readonly.v2"
 
     def targets(self):
         return [dict(role=r,taskId=t) for r,t in zip(self.roles,self.tasks)]

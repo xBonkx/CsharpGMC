@@ -125,6 +125,9 @@ def recipe_pin(r):
     keys=("repoSha","case","manifestSha256","preflightResultSha256","preflightBoundHashes",
           "additionalObservedHashes","reviewedEvidenceSha256","fixedMode","variantSelector",
           "requiredRoles","expectedJournal","expectedPositionAudit","roleTargets")
+    if r.get("case")==OPENING.case:
+        need(r.get("managedOpeningProtocol")==OPENING.protocol,"MANAGED_ROLE_PROTOCOL_REQUIRED")
+        keys+=("managedOpeningProtocol",)
     return canonical_digest({k:r[k] for k in keys})
 
 
@@ -216,6 +219,8 @@ def verify_recipes(a,provider):
             need(r.get("executionAllowed") is False and r.get("status")=="RECIPE_FOR_REVIEW_ONLY" and
                  r["case"]==a.case and r["role"]==role and r["fixedMode"]==policy.mode and
                  r["variantSelector"]==policy.selector and r["roleTargets"]==policy.targets() and
+                 r.get("managedOpeningProtocol")==policy.protocol and
+                 r.get("requiredRoles")==list(policy.roles) and rr.managed.same(r.get("expectedPositionAudit"),0) and
                  r["repoSha"]==a.repo_sha and r["manifestSha256"]==a.manifest_sha and
                  r["preflightResultSha256"]==a.preflight_sha and recipe_pin(r)==a.recipe_pin_sha and
                  r["expectedJournal"]==meta["roles"][role]["baseline"]["journalCount"],"MANAGED_RECIPE_MISMATCH")
@@ -369,6 +374,39 @@ def managed_role_exit(a,adapter,role,result):
     return result["runId"],status
 
 
+def managed_armed_bindings(adapter,checkpoint):
+    # Freeze the independently observed v2 phases and role-specific START grants.
+    native=getattr(adapter,"native_hashes",None)
+    hashes=getattr(adapter,"hashes",None)
+    phases={"checkpoint","armed","mounted","observed"}
+    wanted={(role,"observe-start") for role in OPENING.roles}
+    need(isinstance(native,dict) and set(native)==phases and
+         all(sha(value) for value in native.values()) and len(set(native.values()))==len(phases) and
+         rr.managed.same(native["checkpoint"],checkpoint),"MANAGED_ARMED_NATIVE_PROOF_REQUIRED")
+    need(isinstance(hashes,dict) and wanted.issubset(hashes) and
+         all(sha(hashes[key]) for key in wanted) and len({hashes[key] for key in wanted})==len(wanted),
+         "MANAGED_OBSERVE_START_PROOF_REQUIRED")
+    return dict(native),{role:hashes[role,"observe-start"] for role in OPENING.roles}
+
+
+def verify_managed_armed_roles(adapter,baseline,grants,closed=None):
+    # The final receipts cannot replace, omit or re-label the earlier native/start proof.
+    native=getattr(adapter,"native_hashes",None)
+    hashes=getattr(adapter,"hashes",None)
+    results=getattr(adapter,"role_results",None)
+    expected=dict(baseline)
+    if closed is not None:
+        need(sha(closed) and closed not in baseline.values(),"MANAGED_TERMINAL_REQUIRED")
+        expected["closed"]=closed
+    need(isinstance(native,dict) and rr.managed.same(native,expected),"MANAGED_ARMED_NATIVE_PROOF_CHANGED")
+    need(isinstance(hashes,dict) and isinstance(results,dict) and set(results)==set(OPENING.roles) and
+         all(isinstance(results[role],dict) and
+             rr.managed.same(hashes.get((role,"observe-start")),grants[role]) and
+             rr.managed.same(results[role].get("observeStartSha256"),grants[role]) and
+             rr.managed.same(results[role].get("nativeArmedProofSha256"),baseline["armed"])
+             for role in OPENING.roles),"MANAGED_OBSERVE_START_PROOF_CHANGED")
+
+
 def require_managed_role_set(adapter,verified):
     timing=getattr(adapter,"timing",None)
     results=getattr(adapter,"role_results",None)
@@ -462,6 +500,7 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
         deadline=time.monotonic()+(600 if managed else TIMEOUT_SECONDS)
         if managed:
             adapter.observe_pair(a,tuple(own),marker_sha,deadline)
+            armed_native,observe_grants=managed_armed_bindings(adapter,live)
             log_event(log,"BOTH_OWNED_WPF_CLIENTS_OBSERVED")
         sessions=[]
         verified_timing={}
@@ -481,11 +520,13 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
         need(len(sessions)==len(policy.roles) and len(set(sessions))==len(policy.roles),"ROLE_SESSIONS_NOT_DISTINCT")
         if managed:
             require_managed_role_set(adapter,verified_timing)
+            verify_managed_armed_roles(adapter,armed_native,observe_grants)
             terminal=adapter.managed_postflight(a,marker_sha)
             native=getattr(adapter,"native_hashes",None)
             need(sha(terminal) and isinstance(native,dict) and
                  rr.managed.same(native.get("closed"),terminal),"MANAGED_TERMINAL_REQUIRED")
             require_managed_role_set(adapter,verified_timing)
+            verify_managed_armed_roles(adapter,armed_native,observe_grants,terminal)
             baseline=managed_metadata(a)["roles"]["a"]["baseline"]
             counts={"journalCount":baseline["journalCount"],"ctVersion":baseline["ctVersion"],"writes":0}
         else:
@@ -497,6 +538,7 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
             # Successful orchestration is never a full product acceptance.
             accepted=False
             counts.update(roles=adapter.role_results,taskAcceptanceVerified=False,
+                          managedOpeningProtocol=policy.protocol,
                           nativeProofs=adapter.native_hashes,productSha=a.repo_sha,
                           toolingSha=managed_metadata(a)["toolingSha"])
             if "NOT_WITNESSED_TIMING" in verified_timing.values():
@@ -510,7 +552,9 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
         return {**base,"status":status,
                 "accepted":accepted,"attemptConsumed":True,"attemptConsumedByThisRun":True,"wpfProcessesStarted":0 if a.simulated else started,
                 "simulatedRoleStarts":started if a.simulated else 0,
-                "independentNativeProofSha256":terminal,"attemptSha256":marker_sha}
+                "independentNativeProofSha256":terminal,"attemptSha256":marker_sha,
+                **({"nativeArmedProofSha256":armed_native["armed"],"managedOpeningProtocol":policy.protocol}
+                   if managed else {})}
     except (Exception,KeyboardInterrupt) as exc:
         # Only stop handles returned by this invocation that have not been proven complete.
         for handle in own:

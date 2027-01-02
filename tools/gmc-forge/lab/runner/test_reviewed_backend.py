@@ -362,10 +362,37 @@ class ManagedBackendTest(unittest.TestCase):
             self.assertEqual({r["owner"] for r in row["sharedCohort"]["participants"]},{"pc2"})
         backend._match_pair(proof,False)
         import copy
+        armed_window=dict(window,Phase="armed",ExecutionAllowed=False,CurrentPass=False,
+            ReadOnlyRoster=dict(window["ReadOnlyRoster"],ExecutionAllowed=False,CurrentPass=False,Role="App.Checks"))
+        armed=backend._pair_proof(armed_window,"armed",H("d"),H("5"))
+        self.assertEqual(set(armed),{"window","snapshotDigest","armedCohort"})
+        backend._match_armed_pair(armed)
+        for changes in (dict(ExecutionAllowed=True),dict(CurrentPass=True),dict(Role="StockWindow")):
+            bad=copy.deepcopy(armed)
+            bad["window"]["ReadOnlyRoster"].update(changes)
+            with self.assertRaises(m.Refused):backend._match_armed_pair(bad)
+        backend._match_armed_continuity(proof,False)
+        # Native roster may evolve with actual selection, not the owner/PID
+        # identity. Existing mounted -> terminal roster equality stays intact.
+        evolved=copy.deepcopy(proof)
+        evolved["observed"]["a"]["sharedCohort"]["participants"][0]["nativeSessions"][0]["sessionId"]+=10
+        backend._match_armed_continuity(evolved,False)
+        evolved["observed"]["a"]["sharedCohort"]["participants"][0]["processStartUtcTicks"]+=1
+        with self.assertRaises(m.Refused):backend._match_armed_continuity(evolved,False)
+        for changes in (dict(observed={}),dict(runtimeSessionId="a"*32),dict(terminal={})):
+            with self.assertRaises(m.Refused):backend._match_armed_pair(dict(armed,**changes))
+        for changes in (dict(authenticatedOwner="pc1"),dict(noTargetWriter=False),dict(complete=False),dict(registryProofSha256=H("9"))):
+            bad=dict(armed,armedCohort=dict(armed["armedCohort"],**changes))
+            with self.assertRaises(m.Refused):backend._match_armed_pair(bad)
+        for changes in (dict(Journal=296),dict(CT=296),dict(PriorJournalPrefixSha256=H("0")),dict(Operations=[1])):
+            with self.assertRaises(m.Refused):backend._pair_proof(dict(armed_window,**changes),"armed",H("d"),H("5"))
+        with self.assertRaises(m.Refused):
+            backend._pair_proof(dict(armed_window,OwnerObservation=dict(owner,BusinessTableCount=39)),"armed",H("d"),H("5"))
         for changes in (dict(processId=99),dict(processStartUtcTicks=99),dict(principalSha256=H("0"))):
             bad=copy.deepcopy(window)
             bad["ReadOnlyRoster"]["Participants"][0].update(changes)
             with self.assertRaises(m.Refused):backend._pair_proof(bad,"mounted",H("d"),H("5"))
+            with self.assertRaises(m.Refused):backend._pair_proof(dict(bad,Phase="armed"),"armed",H("d"),H("5"))
         for field,changes in (("lease",dict(owner="pc1")),("registry",dict(authenticatedOwner="pc1")),
                               ("build",dict(toolingSha="9"*40)),("target",dict(profileSha256=H("0")))):
             bad=copy.deepcopy(proof)
@@ -484,7 +511,7 @@ class ManagedBackendTest(unittest.TestCase):
         backend.children={h.token:(SimpleNamespace(role="a"),child)}
         backend._verify_process=lambda handle:self.assertEqual(handle,h)
         row=self.meta["roles"]["a"]
-        ready=dict(schema="gmc-forge.managed-readonly-ready.v1",runId=row["runId"],role="a",
+        ready=dict(schema="gmc-forge.managed-readonly-ready.v2",runId=row["runId"],role="a",
             casePayloadSha256=H("a"),childPid=151,childStartUtcTicks=155,childNonce="b"*32,
             executableSha256=H("f"),assemblySha256=H("1"),status="READY_NO_SQL",
             createdAtUtc=m.time_utc().isoformat(),deadlineUtc=(m.time_utc()+m.timedelta(seconds=60)).isoformat())
@@ -495,10 +522,133 @@ class ManagedBackendTest(unittest.TestCase):
             backend._receive(h,"ready",b.time.monotonic()+1)
             self.assertEqual(backend.hashes["a","ready"],digest)
             for change in (dict(role="b"),dict(childNonce="0"*32),dict(extra=1),dict(assemblySha256=H("9")),
-                           dict(deadlineUtc=backend.started.isoformat()),dict(casePayloadSha256=H("9"))):
+                           dict(deadlineUtc=backend.started.isoformat()),dict(casePayloadSha256=H("9")),
+                           dict(schema="gmc-forge.managed-readonly-ready.v1")):
                 path.write_bytes(m.record_bytes(dict(ready,**change)))
                 with self.assertRaises(ValueError):
                     backend._receive(h,"ready",b.time.monotonic()+1)
+
+
+    def test_v2_armed_exact_signal_and_mounted_start_binding(self):
+        from types import SimpleNamespace
+        backend=object.__new__(b.ReviewedBackend)
+        backend.simulated=True
+        backend.meta=self.meta
+        backend.started=m.time_utc()-timedelta(seconds=5)
+        backend.hashes,backend.expires,backend.witness={},{},{}
+        backend.armed_windows,backend.windows,backend.desktops={},{},{}
+        backend.grant_issued,backend.grant_deadlines={},{}
+        h=m.OwnHandle("a","token")
+        child=SimpleNamespace(process=SimpleNamespace(poll=lambda:None))
+        backend.children={h.token:(SimpleNamespace(role="a"),child)}
+        backend._verify_process=lambda handle:self.assertEqual(handle,h)
+        row=self.meta["roles"]["a"]
+        w=dict(runId=row["runId"],role="a",casePayloadSha256=row["casePayload"]["sha256"],
+               childPid=151,childStartUtcTicks=155,childNonce="b"*32)
+        backend.witness["a"]=w
+        backend.hashes["a","admit"]=H("a")
+        backend.hashes["a","observe-start"]=H("c")
+        for phase in ("admit","observe-start"):
+            backend.grant_issued["a",phase]=m.time_utc()-timedelta(seconds=2)
+            backend.grant_deadlines["a",phase]=m.time_utc()+timedelta(seconds=60)
+        checkpoint={k:row["baseline"][k] for k in ("ctVersion","trackingBegin","journalTableObjectId","complete")}
+        checkpoint["epoch"]=self.meta["target"]["epoch"]
+        armed=dict(w,schema="gmc-forge.managed-readonly-armed.v2",status="ARMED",
+            createdAtUtc=m.time_utc().isoformat(),admitSha256=H("a"),checkpoint=checkpoint,
+            documentId=row["baseline"]["owner"]["documentIds"][0],objectId=row["baseline"]["owner"]["objectId"],windowHandle=987)
+        with tempfile.TemporaryDirectory() as d:
+            backend.fixture=Path(d)
+            path=backend._signal("a","armed")
+            m.write_new(path,armed)
+            backend._receive(h,"armed",b.time.monotonic()+1)
+            self.assertEqual(backend.armed_windows,{"a":987})
+            self.assertEqual(backend.windows,{})
+            for change in (dict(runtimeSessionId="a"*32),dict(admitSha256=H("9")),dict(objectId=999),
+                           dict(documentId=999),dict(childPid=152),dict(childNonce="f"*32),
+                           dict(schema="gmc-forge.managed-readonly-armed.v1"),
+                           dict(checkpoint=dict(checkpoint,ctVersion=999)),
+                           dict(createdAtUtc=(backend.grant_issued["a","admit"]-timedelta(seconds=1)).isoformat())):
+                path.write_bytes(m.record_bytes(dict(armed,**change)))
+                with self.assertRaises(ValueError):backend._receive(h,"armed",b.time.monotonic()+1)
+            path.write_bytes(m.record_bytes(armed))
+            backend._receive(h,"armed",b.time.monotonic()+1)
+            mounted=dict(w,schema="gmc-forge.managed-readonly-mounted.v2",status="MOUNTED",
+                         createdAtUtc=m.time_utc().isoformat(),admitSha256=H("a"),checkpoint=checkpoint,
+                         runtimeSessionId="d"*32,windowHandle=987,observeStartSha256=H("c"))
+            path=backend._signal("a","mounted")
+            m.write_new(path,mounted)
+            backend._receive(h,"mounted",b.time.monotonic()+1)
+            self.assertEqual(backend.windows,{"a":(987,"d"*32)})
+            for change in (dict(windowHandle=988),dict(observeStartSha256=H("9")),
+                           dict(schema="gmc-forge.managed-readonly-mounted.v1")):
+                path.write_bytes(m.record_bytes(dict(mounted,**change)))
+                with self.assertRaises(ValueError):backend._receive(h,"mounted",b.time.monotonic()+1)
+
+    def test_v2_start_grant_rechecks_entire_armed_chain_before_any_publish(self):
+        from types import SimpleNamespace
+        backend=object.__new__(b.ReviewedBackend)
+        backend.simulated=True
+        backend.meta=self.meta
+        backend.policy=b.OPENING
+        backend.lease_pin=H("e")
+        backend.armed_snapshot=H("d")
+        backend._snapshot=lambda:backend.armed_snapshot
+        backend._verify_process=lambda handle:None
+        backend.armed_windows={"a":987,"b":988}
+        backend.desktops={"a":"private-a","b":"private-b"}
+        backend.grant_issued,backend.grant_deadlines,backend.admit_hosts={},{},{}
+        backend.expires,backend.gate_hashes,backend.witness,backend.hashes,backend.native_hashes={},{},{},{},{}
+        handles=tuple(m.OwnHandle(role,role) for role in b.OPENING.roles)
+        backend.children={}
+        with tempfile.TemporaryDirectory() as d:
+            backend.fixture=Path(d)
+            backend.a=SimpleNamespace(run_dir=backend.fixture/"forge-run-test")
+            backend.marker_sha=m.write_new(backend.fixture/rr.ATTEMPT_NAME,{"once":True})
+            for phase in ("checkpoint","armed"):
+                backend.native_hashes[phase]=m.write_new(backend.fixture/f"native-{phase}.json",{"phase":phase})
+            for i,h in enumerate(handles):
+                role=h.role
+                row=self.meta["roles"][role]
+                backend.witness[role]=dict(runId=row["runId"],role=role,childPid=100+i,
+                    childStartUtcTicks=200+i,childNonce=str(i+1)*32,casePayloadSha256=row["casePayload"]["sha256"])
+                host=SimpleNamespace(pid=300+i)
+                backend.children[h.token]=(SimpleNamespace(role=role),SimpleNamespace(process=host))
+                backend.admit_hosts[role]=(host.pid,host.pid+100)
+                backend.grant_deadlines[role,"admit"]=m.time_utc()+timedelta(seconds=90)
+                backend.gate_hashes[role]=m.write_new(backend._gate_path("role",role),{"gateToken":str(i)})
+                for phase in ("ready","admit","armed"):
+                    backend.hashes[role,phase]=m.write_new(backend._signal(role,phase),{"role":role,"phase":phase})
+            with patch.object(b,"host_start_ticks",side_effect=lambda host:host.pid+100):
+                with self.assertRaises(m.Refused):backend._publish(handles[:1],"observe-start")
+                backend.armed_windows["b"]=987
+                with self.assertRaises(m.Refused):backend._publish(handles,"observe-start")
+                backend.armed_windows["b"]=988
+                backend._snapshot=lambda:H("9")
+                with self.assertRaises(m.Refused):backend._publish(handles,"observe-start")
+                backend._snapshot=lambda:backend.armed_snapshot
+                # A defect in the second role must not release the first.
+                for path in (backend._signal("b","armed"),backend._signal("b","admit"),
+                             backend._gate_path("role","b"),backend.fixture/"native-armed.json"):
+                    old=path.read_bytes()
+                    path.write_bytes(b"tamper")
+                    with self.assertRaises(m.Refused):backend._publish(handles,"observe-start")
+                    self.assertTrue(all(not backend._signal(h.role,"observe-start").exists() for h in handles))
+                    path.write_bytes(old)
+                backend.grant_deadlines["b","admit"]=m.time_utc()-timedelta(seconds=1)
+                with self.assertRaises(m.Refused):backend._publish(handles,"observe-start")
+                self.assertTrue(all(not backend._signal(h.role,"observe-start").exists() for h in handles))
+                backend.grant_deadlines["b","admit"]=m.time_utc()+timedelta(seconds=90)
+                backend._publish(handles,"observe-start")
+            for h in handles:
+                role=h.role
+                path=backend._signal(role,"observe-start")
+                value=json.loads(path.read_bytes())
+                want=dict(backend.witness[role],schema="gmc-forge.managed-readonly-observe-start.v2",status="OBSERVE_START",
+                          deadlineUtc=value["deadlineUtc"],armedSha256=backend.hashes[role,"armed"],
+                          nativeArmedProofSha256=backend.native_hashes["armed"],leaseProofSha256=backend.lease_pin,
+                          registrySnapshotSha256=backend.armed_snapshot)
+                self.assertEqual(value,want)
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),backend.hashes[role,"observe-start"])
 
 
 

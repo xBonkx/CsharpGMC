@@ -205,6 +205,41 @@ class ManagedRecipeTest(unittest.TestCase):
                     self.assertEqual(payload["forgeClaimId"],meta["roles"][role]["runId"])
                     self.assertEqual(payload["target"]["server"],r.managed.SERVER)
                     self.assertNotIn("childPid",payload)
+                    self.assertEqual(payload["schema"],"gmc-forge.managed-readonly-owner.v1")
+
+    def test_active_recipe_pins_v2_without_changing_static_owner_payload(self):
+        import run_reviewed as machine
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            repo=root/"repo"; repo.mkdir()
+            fixture=root/"fixture";fixture.mkdir()
+            manifest=fixture/r.lab.MANIFEST
+            preflight=fixture/"forge-launcher-preflight-test";preflight.mkdir()
+            exe=repo/r.lab.EXECUTABLE;exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"synthetic executable not runnable")
+            exe.with_suffix(".dll").write_bytes(b"synthetic managed DLL")
+            meta=managed_fixture("pc2")
+            meta.update(executableSha256=r.digest(exe),assemblySha256=r.digest(exe.with_suffix(".dll")))
+            # Static payload is the original exact owner shape, not live authority.
+            for role in r.OPENING.roles:
+                owner=fixture/f"owner-{role}.json"
+                owner.write_text(json.dumps(r.owner_payload(meta,role)),encoding="utf-8")
+                meta["roles"][role]["casePayload"]["sha256"]=r.digest(owner)
+            manifest.write_text(json.dumps(meta),encoding="utf-8")
+            with patch.object(r.lab,"_repo_pin"),patch.object(r,"preflight_proof",
+                    return_value=({"manifestSha256":r.digest(manifest)},{"test":"synthetic"},"d"*64)):
+                a=r.managed_recipe(repo,manifest,preflight,"a")
+                b=r.managed_recipe(repo,manifest,preflight,"b")
+            self.assertEqual(a["managedOpeningProtocol"],"gmc-forge.managed-readonly.v2")
+            self.assertEqual(machine.recipe_pin(a),machine.recipe_pin(b))
+            self.assertFalse(a["executionAllowed"]);self.assertFalse(b["accepted"])
+            for wrong in (None,"gmc-forge.managed-readonly.v1","arbitrary",True):
+                altered=dict(a,managedOpeningProtocol=wrong)
+                with self.subTest(wrong=wrong),self.assertRaisesRegex(machine.Refused,"MANAGED_ROLE_PROTOCOL_REQUIRED"):
+                    machine.recipe_pin(altered)
+            missing=dict(a);del missing["managedOpeningProtocol"]
+            with self.assertRaisesRegex(machine.Refused,"MANAGED_ROLE_PROTOCOL_REQUIRED"):
+                machine.recipe_pin(missing)
 
     def test_reject_unreviewed_client_or_mismatched_endpoint(self):
         cases=(("pc2","endpoint","localhost"),("pc2","endpoint","tcp:localhost,1433"),
