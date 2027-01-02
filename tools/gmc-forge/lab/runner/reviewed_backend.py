@@ -922,14 +922,422 @@ def _closed_window(meta,window,phase):
         "RECONCILIATION_NATIVE_AUTHORITY_REFUSED")
 
 
+
+# Exact fourth historical case: both clients observed and received CLOSE, but the
+# coordinator did not prove their exits. The historic exit code is UNKNOWN,
+# including when the current handshake would return diagnostic exit 2. This
+# is never a runner terminal report, product acceptance, or a retry.
+OBSERVED_CLOSE_KIND="exact_pc2_observed_close_no_write"
+OBSERVED_CLOSE_APPROVAL_SCHEMA="gmc-forge.reviewed-exact-observed-close-reconciliation.v1"
+OBSERVED_CLOSE_PROOF="pc2-974-980-53d5abd2-closed-after-hold-observed.json"
+OBSERVED_CLOSE_SNAPSHOT="observed-close-snapshot-before-release.json"
+OBSERVED_CLOSE_CRITERIA="viewportPlus4 portionsLe64 sameCollection exactHeaderSums selectionRetained focusRetained scrollRetained earlyEditFenceWitnessed hiddenPrewarmWitnessed staleFailedOwnerWitnessed"
+
+
+@dataclass(frozen=True)
+class ReviewedObservedCloseCase:
+    fixture: Path
+    run_name: str
+    repo_sha: str
+    claims: tuple
+    files: tuple # (relative path, sha256, legacy admin ACL)
+    dirs: tuple # (relative path, legacy admin ACL)
+    inventory_sha: str
+    snapshot_digest: str
+    snapshot_utc: str
+    review_id: str
+    approval_scope: str
+    approval_sha: str | None=None # separately authorized and pinned, never self-approve
+
+    def pin(self,name):
+        return next(digest for path,digest,_ in self.files if path==name)
+
+
+OBSERVED_CLOSE_CASE=ReviewedObservedCloseCase(
+    fixture=Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-managed-lab-evidence\fixture-f66a5740b087416db963e90aa2a941e4"),
+    run_name="forge-run-32356871ce9245ef9b99dc87c6237dbd",
+    repo_sha="53d5abd226ea8bc1fa4d9c24dee048edc96cb3e6",
+    claims=("1aeeecec09dd4816adb5ddc05fa99139","0afc41fc9873412a8b351e7e6791bdfe"),
+    files=(
+        ('admission-approval.json', '2a2f71672f09f9dd186b47208515be888de975383654838a9200622598698e8c', False),
+        ('approved-target.json', '905dc495300f2281c20eccf7d2462b8709162903458b8dccc55d46ee6a82d805', False),
+        ('coordinator-one-shot.log', '21e49c82e83038ef479bc07d3e5020f76fe48de5096a6b3436aed9bf5cc49e8e', True),
+        ('forge-checkpoint-gate-forge-run-32356871ce9245ef9b99dc87c6237dbd.json', '2c08ecaf71953d56c90fe66d120bc2b6442d443b13c0fb4401d43675ab6cab8a', False),
+        ('forge-harmless-gate-forge-run-32356871ce9245ef9b99dc87c6237dbd-a.json', 'e9d49547ce2ebb4d0599e1bdf978360810939cbe2c1ccdd8251744928d67e829', False),
+        ('forge-harmless-gate-forge-run-32356871ce9245ef9b99dc87c6237dbd-a.owner-proof', '617b8cc72e333db935d61d709d00081eb7d1ef7d7de27db70a2edc536cbd2b8d', False),
+        ('forge-harmless-gate-forge-run-32356871ce9245ef9b99dc87c6237dbd-b.json', 'f4e5b43e8cb1c2145364880a57f9e09d2a163a9e2e485eed608b7ad3dd6000c3', False),
+        ('forge-harmless-gate-forge-run-32356871ce9245ef9b99dc87c6237dbd-b.owner-proof', 'a13229d4be930150f78ecdaec219973822999e370283b62e44aa0c3115a7068e', False),
+        ('forge-lab-attempt.json', '9d4fbc1b7e2c349f27e500684861de20023d36b6fa1c6b5b489c4ed52da8fb2e', False),
+        ('forge-lab-manifest.json', 'b15fca08312791f651967c4b0a100a789405354535558adde876563a909bb8d4', False),
+        ('forge-launcher-preflight-53d5abd2/echo.log', '1dbe6a86eeadf7b849bf70652fa25da5384133599390694c4dda1f7c741886c2', True),
+        ('forge-launcher-preflight-53d5abd2/preflight-result.json', '9adcad4137c73a6acabbf41df06f5bbf3f89ed2ca19d5f2d942a5f6c68e661f5', True),
+        ('forge-mounted-gate-forge-run-32356871ce9245ef9b99dc87c6237dbd.json', 'c9e14e6432b97fc3ec6b3eb150f5c4f72145a49c9f742d4d9c628fe30a1d2a8f', False),
+        ('forge-observed-gate-forge-run-32356871ce9245ef9b99dc87c6237dbd.json', '528c5a25c19f8531ec7743eb537dbeb4313ee8625de215a91a09005d2f66855e', False),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd/role-a-start.json', '2d19a62effd18d85b73ed071eb79a546b34e8c227c0a4596dfaa7a0c1b50121c', False),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd/role-a.log', '5f406933914e069c5a11631fb0a49bfc20b627310bc05184f19e11006e33cebf', False),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd/role-b-start.json', 'ff0d08768f14fdee52adc262a8980b8df438280ade56abe5106ade5807890a9e', False),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd/role-b.log', '9ceddb3d84ec015da9c59d1dc7200d12b0b2642407fbe08849eb4262abd29c00', False),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd/state.jsonl', '3dad54de014fd4caa05b301e064b5dce9927504be96b0a735715bebd5720692d', False),
+        ('independent-closed-after-observed.ps1', '191f4a4ac3a3b237478fa1220522de047d2050cf23d38cfc56a4a65450b3d5ab', True),
+        ('managed-runtime.json', '594abc60d1bc337e3619228510fddcb8d72811332d1116d8c3b0f02e2e4771a4', False),
+        ('native-checkpoint.json', 'bbe1b771c1ae412bbee7d4fb9fe32fca8cdc91618199c56f3caf9a122de39158', False),
+        ('native-mounted.json', '62f966fb1950d27d4db6491f44b443035256fc9373cd0d73d31a81dcb50267ff', False),
+        ('native-observed.json', '2e854472054dfedb8f76fe42ff179a631f74d6b8f09b238f5a0cd88492253767', False),
+        ('observed-close-snapshot-before-release.json', '8a0a29ae8b573a5360de0e82c07991e1e898aa5684a0a69665d2c991a6c3a3b1', False),
+        ('owner-a.json', 'b3af5b7dac042672119e14f3c53911def2074d417333d43d420cca936e6a8b53', False),
+        ('owner-a.json.admit.json', '2028f04af1b2be8b8c223479c987f7114443d908faacc0a8f179ea099a47309b', False),
+        ('owner-a.json.close.json', '364aff9cbce4941038d32723a5586a414602e62487f050500c65625665b5dc20', False),
+        ('owner-a.json.mounted.json', '4470d14146253087ea5b5bf4d74c5573b79402fabf5bf161a31c8b1f984dcb29', False),
+        ('owner-a.json.observe.json', '14455c05066e1d97bee22b16ad22271322ac1c03ed47a8ed62f0ec9c97cd736d', False),
+        ('owner-a.json.observed.json', '9d47391ae898d912a86f1462f47f2582f408536e848b6dafdb3fe5799b347f46', False),
+        ('owner-a.json.ready.json', 'eebdd7ee9367630bfd3e812633bde9b35f14239cb81acff170a0a94344c535a0', False),
+        ('owner-b.json', 'f1a4b01d1f3a43dc7058ac38bc6a5931bdf7889ed2d272ce77876cb5c83307e7', False),
+        ('owner-b.json.admit.json', '835ce14cd290df0068360a38b5f0fedbb2c4c98ea5ca1629c05521bff8d3bcb5', False),
+        ('owner-b.json.close.json', '9719e8895d788fee753db290f8f18f2ac7976acb003fc98243c084b602e1d3b7', False),
+        ('owner-b.json.mounted.json', 'be9b886122863ce8822dd632a51131081c86c0fe128543b1ecb0a4e214b8489e', False),
+        ('owner-b.json.observe.json', '711813192bd246f01e25ac348c851caa4e1c0a7b4642be4d214ad0c34716630b', False),
+        ('owner-b.json.observed.json', '7c9e66463fdc7d6af471f35d6ef34c9f96dc87d616dd0e2c38e33a945a953cc4', False),
+        ('owner-b.json.ready.json', '66e51f86666aa99d1cb037ec86f32ce87e3676e66af565f09eb7563024df72d5', False),
+        ('pc2-974-980-53d5abd2-closed-after-hold-observed.json', '9dc9456a6111997f5973d3d80ac80e40ac8524a1999f4d15695b8ca93a1cca12', False),
+        ('pc2-974-980-53d5abd2-closed-after-hold-status.txt', '6a081e530e4d65ffac7bf6db8e01e2dd10098b9971b8c5992b229d5cde10744e', False),
+        ('preliminary-native-observation.json', '9dc9456a6111997f5973d3d80ac80e40ac8524a1999f4d15695b8ca93a1cca12', False),
+        ('reviewed_managed_53d5abd2.py', '3523eb58ca6185b2c52b73ebd624fd5ce484806b8713c3b872c832e63b48247f', False),
+        ('role-a-gate.json', 'f94e11e024d0329fccd44e38d0d0270a86083b043f54593e772b583fa6ff5ec9', False),
+        ('role-b-gate.json', '0fce62fb3d61a25fb985130dc46e61c6769989f61dbf2f443614faee99421f0d', False),
+        ('run-attempt.json', 'fed461cc1fa63063e2f071f60f161e1335097a459b8e39cb3c201b2da5904d00', False),
+        ('start-exact-reviewed-pair.ps1', 'cc91fd7c38e5fcda9e90023dd3130341b700d7d993508e4c0d153ceda28ba8c0', False),
+    ),
+    dirs=(
+        ('forge-launcher-preflight-53d5abd2', True),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd', False),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd/trace-a', False),
+        ('forge-run-32356871ce9245ef9b99dc87c6237dbd/trace-b', False),
+        ('profile-a', False),
+        ('profile-b', False),
+    ),
+    inventory_sha="cd91f2c4804044b37160947a7f70bd4cbeb6e0b2e729f0911827c4b24d140924",
+    snapshot_digest="7264969fda3d5e3ec941fa3b4fbc89d381ebcc44c06c713907f5ac41f8d7db8a",
+    snapshot_utc="2027-01-02T02:49:07.632878+00:00",
+    review_id="pc2-53d5abd2-974-980-observed-close-20270102",
+    approval_sha="54b873e1b2b11cc665eed1aba7dcefb22218112d1dd482c5c9de5326ba4fc936",
+    approval_scope="Owner explicitly approves reconciliation of this exact stopped observed-close attempt, using independently unchanged native owner and collateral, zero operations and closed sessions. Historical role exit codes are unverified. Preserve all old evidence, never repeat old attempt, no product acceptance or future-launch authority by this receipt alone.",
+)
+
+
+
+def _observed_close_path(fixture):
+    case=OBSERVED_CLOSE_CASE
+    if fixture==case.fixture or fixture.name==case.fixture.name:
+        machine.need(fixture==case.fixture,"OBSERVED_CLOSE_EXACT_FIXTURE_REQUIRED")
+        return case
+    return None
+
+
+def _observed_close_legacy_reader(case,private,client,pairing):
+    sid=pairing.current_user_sid()
+    machine.need(sid is not None,"OBSERVED_CLOSE_LOCAL_OWNER_UNKNOWN")
+    private(case.fixture,directory=True)
+    permitted_files={name for name,_,legacy in case.files if legacy}
+    permitted_dirs={name for name,legacy in case.dirs if legacy}
+    def verify(path,directory=False):
+        private(case.fixture,directory=True)
+        rr.lab._no_reparse(path)
+        machine.need(path.is_relative_to(case.fixture) and
+                     path.relative_to(case.fixture).as_posix() in (permitted_dirs if directory else permitted_files) and
+                     (path.is_dir() if directory else path.is_file()) and
+                     _pre_admit_legacy_acl(client.windows_sddl(path),sid,directory),
+                     "OBSERVED_CLOSE_HISTORICAL_ACL_REFUSED")
+    return verify
+
+
+def _observed_close_contents(case,private,legacy):
+    machine.need(legacy is not None and _observed_close_path(case.fixture)==case,
+                 "OBSERVED_CLOSE_EXACT_READER_REQUIRED")
+    machine.need(machine.canonical_digest(dict(files=case.files,dirs=case.dirs))==case.inventory_sha,
+                 "OBSERVED_CLOSE_INVENTORY_PIN_CHANGED")
+    private(case.fixture,directory=True)
+    dirs={name:old_acl for name,old_acl in case.dirs}
+    files={name:(pin,old_acl) for name,pin,old_acl in case.files}
+    machine.need(len(dirs)==len(case.dirs) and len(files)==len(case.files) and
+                 not set(dirs).intersection(files),"OBSERVED_CLOSE_INVENTORY_INVALID")
+    receipt=case.run_name+"/"+RECONCILIATION_NAME
+    # The only legal additions to this exact historical inventory are the
+    # separately reviewed private approval and exclusive private receipt.
+    for name in ("",*dirs):
+        parent=case.fixture/name
+        rr.lab._no_reparse(parent)
+        (legacy if dirs.get(name) else private)(parent,directory=True)
+        children={p.relative_to(case.fixture).as_posix() for p in parent.iterdir()}
+        expected={x for x in set(dirs)|set(files) if Path(x).parent.as_posix()==(name or ".")}
+        for added,where in ((RECONCILIATION_APPROVAL,""),(receipt,case.run_name)):
+            if name==where and added in children:
+                path=case.fixture/added
+                rr.lab._no_reparse(path);private(path)
+                machine.need(path.is_file(),"OBSERVED_CLOSE_UNEXPECTED_ARTIFACT")
+                expected.add(added)
+        machine.need(children==expected,"OBSERVED_CLOSE_UNEXPECTED_OR_MISSING_ARTIFACT")
+    result={}
+    for name,(pin,old_acl) in files.items():
+        path=case.fixture/name
+        verify=legacy if old_acl else private
+        rr.lab._no_reparse(path);verify(path)
+        with path.open("rb") as handle: raw=handle.read(rr.lab.MAX_METADATA+1)
+        rr.lab._no_reparse(path);verify(path)
+        machine.need(len(raw)<=rr.lab.MAX_METADATA and hashlib.sha256(raw).hexdigest()==pin,
+                     "OBSERVED_CLOSE_HISTORICAL_PIN_CHANGED")
+        result[name]=raw
+    return result
+
+
+def _observed_close_json(raw):
+    value=json.loads(raw.decode("utf-8-sig"),object_pairs_hook=rr.lab._unique_pairs)
+    machine.need(type(value) is dict,"OBSERVED_CLOSE_OBJECT_REQUIRED")
+    return value
+
+
+def _observed_close_approval(case,private,bindings,observed_at):
+    # Until a separately authorized exact approval's bytes have been pinned,
+    # even a perfectly private caller-created JSON cannot authorize a receipt.
+    machine.need(machine.sha(case.approval_sha),"OBSERVED_CLOSE_EXPLICIT_APPROVAL_REQUIRED")
+    approval,approval_sha=_reconciliation_json(case.fixture/RECONCILIATION_APPROVAL,private)
+    p=rr.managed
+    machine.need(approval_sha==case.approval_sha,"OBSERVED_CLOSE_APPROVAL_PIN_CHANGED")
+    approved=_reconciliation_utc(approval.get("userApprovalUtc"))
+    expected=dict(schema=OBSERVED_CLOSE_APPROVAL_SCHEMA,fixtureName=case.fixture.name,runName=case.run_name,
+        reviewId=case.review_id,bindingsSha256=machine.canonical_digest(bindings),
+        attemptSha256=case.pin(rr.ATTEMPT_NAME),manifestSha256=case.pin(rr.lab.MANIFEST),
+        historicalRegistryArtifactSha256=case.pin(OBSERVED_CLOSE_SNAPSHOT),
+        independentNativeClosedSha256=case.pin(OBSERVED_CLOSE_PROOF),historicalRoleExitVerified=False,
+        historicalNoWrite=True,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+        userApprovalScope=case.approval_scope,userApprovalUtc=approval["userApprovalUtc"])
+    machine.need(p.same(approval,expected) and approved>=observed_at,
+                 "OBSERVED_CLOSE_EXACT_APPROVAL_REQUIRED")
+    return approval,approval_sha,approved
+
+
+def _observed_close_native(meta,windows,witness):
+    p=rr.managed
+    keys="Status ExecutionAllowed CurrentPass Journal CT TrackingBegin JournalObject MinValidCT BaseCT PrefixCount PriorJournalPrefixSha256 Operations Phase OwnerObservation ReadOnlyRoster"
+    for phase,window in windows.items():
+        p.fields(window,keys,"OBSERVED_CLOSE_NATIVE_SCHEMA")
+        owner=p.fields(window["OwnerObservation"],"Status ExecutionAllowed CurrentPass OwnerNamespaceProofSha256 OwnerFingerprintSha256 TargetRowsSha256 CollateralSha256 BusinessTableCount Complete",
+                       "OBSERVED_CLOSE_OWNER_SCHEMA")
+        machine.need(owner["Status"]=="NATIVE_READONLY_OWNER_OBSERVED" and
+            window["ExecutionAllowed"] is False and window["CurrentPass"] is False and
+            window["ReadOnlyRoster"]["ExecutionAllowed"] is False and window["ReadOnlyRoster"]["CurrentPass"] is False and
+            all(p.same(window[k],windows["checkpoint"][k]) for k in ("MinValidCT","BaseCT","PrefixCount","PriorJournalPrefixSha256")) and
+            type(window["MinValidCT"]) is int and 0<=window["MinValidCT"]<=window["BaseCT"],"OBSERVED_CLOSE_NATIVE_CHANGED")
+        if phase in ("checkpoint","closed"):
+            p.fields(window["ReadOnlyRoster"],"Status ExecutionAllowed CurrentPass Journal CT TrackingBegin JournalObject Participants","OBSERVED_CLOSE_ROSTER_SCHEMA")
+            _closed_window(meta,window,phase)
+            continue
+        roster=p.fields(window["ReadOnlyRoster"],"Status ExecutionAllowed CurrentPass Journal CT TrackingBegin JournalObject Participants Role ServerLoginTimeZone ServerLoginTimeZoneSource ServerUtcOffsetMinutes","OBSERVED_CLOSE_ROSTER_SCHEMA")
+        participants=roster["Participants"]
+        machine.need(roster["Role"]=="App.Checks" and roster["ServerLoginTimeZone"]=="Vladivostok Standard Time" and
+            roster["ServerLoginTimeZoneSource"]=="SQL_CURRENT_TIMEZONE_ID" and p.same(roster["ServerUtcOffsetMinutes"],600) and
+            type(participants) is list and len(participants)==2,"OBSERVED_CLOSE_NATIVE_ROSTER_REQUIRED")
+        session_ids=set()
+        actual=set()
+        for row in participants:
+            p.fields(row,"processId processStartUtcTicks principalSha256 nativeSessions","OBSERVED_CLOSE_PARTICIPANT_SCHEMA")
+            p.pin(row["principalSha256"],64,"OBSERVED_CLOSE_PRINCIPAL_REQUIRED")
+            p.number(row["processId"],1,"OBSERVED_CLOSE_PROCESS_REQUIRED")
+            p.number(row["processStartUtcTicks"],1,"OBSERVED_CLOSE_PROCESS_REQUIRED")
+            actual.add((row["processId"],row["processStartUtcTicks"]))
+            sessions=row["nativeSessions"]
+            machine.need(type(sessions) is list and len(sessions)==1,"OBSERVED_CLOSE_EXACT_SESSION_REQUIRED")
+            session=p.fields(sessions[0],"sessionId loginUtcTicks","OBSERVED_CLOSE_SESSION_SCHEMA")
+            p.number(session["sessionId"],1,"OBSERVED_CLOSE_SESSION_REQUIRED")
+            p.number(session["loginUtcTicks"],1,"OBSERVED_CLOSE_SESSION_REQUIRED")
+            machine.need(session["sessionId"] not in session_ids and session["loginUtcTicks"]>=row["processStartUtcTicks"],
+                         "OBSERVED_CLOSE_SESSION_IDENTITY")
+            session_ids.add(session["sessionId"])
+        expected={(w["childPid"],w["childStartUtcTicks"]) for w in witness.values()}
+        machine.need(actual==expected and len(actual)==2 and len({row["principalSha256"] for row in participants})==1,
+                     "OBSERVED_CLOSE_NATIVE_PROCESS_BINDING")
+        check_window(meta,window,participants);check_owner(meta,window,phase)
+    machine.need(p.same(windows["mounted"]["ReadOnlyRoster"],windows["observed"]["ReadOnlyRoster"]),
+                 "OBSERVED_CLOSE_PARTICIPANTS_CHANGED")
+
+
+def _observed_close_evidence(case,private,legacy):
+    """Read-only validation of the exact evidence and pre-approval bindings.
+
+    This permits an independent review to present the exact digest for owner
+    approval. It cannot authorize or write an approval, receipt, or new slot.
+    """
+    p=rr.managed
+    raw=_observed_close_contents(case,private,legacy)
+    def read(name):return _observed_close_json(raw[name])
+    def pin(name):return case.pin(name)
+    meta=rr.managed_pair(read(rr.lab.MANIFEST));target=meta["target"]
+    ident=[target[k] for k in ("databaseGuid","deployment","epoch")]
+    claims=[meta["roles"][role]["runId"] for role in OPENING.roles]
+    before=meta["roles"]["a"]["baseline"]
+    marker=pin(rr.ATTEMPT_NAME);manifest=pin(rr.lab.MANIFEST)
+    record=read(rr.ATTEMPT_NAME)
+    p.fields(record,"approvedTargetSha256 case claims consumedAtUtc exactWrapperSha256 harmlessRoleProofs identityGuidDeploymentEpoch liveCheckpointSha256 manifestSha256 nativeOracleSha256 once preflightResultSha256 recipePinSha256 repoSha reviewedApprovalSha256 roleTargets roles runDirectoryName synthetic terminalOracleSha256","OBSERVED_CLOSE_ATTEMPT_SCHEMA")
+    machine.need(_target_owner(meta)=="pc2" and meta["productSha"]==meta["toolingSha"]==case.repo_sha and
+        claims==list(case.claims) and p.same(before,meta["roles"]["b"]["baseline"]) and
+        record["case"]==OPENING.case and record["once"] is True and record["synthetic"] is False and
+        p.same(record["roles"],list(OPENING.roles)) and p.same(record["roleTargets"],OPENING.targets()) and
+        record["repoSha"]==case.repo_sha and record["manifestSha256"]==manifest and
+        p.same(record["identityGuidDeploymentEpoch"],ident) and p.same(record["claims"],claims) and
+        record["runDirectoryName"]==case.run_name and rr.lab.RUN_NAME.fullmatch(case.run_name) and
+        record["approvedTargetSha256"]==target["approvedTargetSha256"]==pin("approved-target.json") and
+        record["liveCheckpointSha256"]==pin("native-checkpoint.json") and
+        record["reviewedApprovalSha256"]==pin("admission-approval.json"),
+        "OBSERVED_CLOSE_ATTEMPT_MISMATCH")
+    projection=read("run-attempt.json")
+    machine.need(p.same(projection,dict(Case=OPENING.case,DatabaseGuid=ident[0],DeploymentId=ident[1],Epoch=ident[2],
+        OuterAttemptSha256=marker,ManifestSha256=manifest,RepoSha=case.repo_sha,
+        PreflightSha256=record["preflightResultSha256"],Roles=list(OPENING.roles),RoleTargets=OPENING.targets())),
+        "OBSERVED_CLOSE_PROJECTION_MISMATCH")
+    state_name=case.run_name+"/state.jsonl"
+    events=[json.loads(line,object_pairs_hook=rr.lab._unique_pairs) for line in raw[state_name].splitlines()]
+    steps=[("ATTEMPT_CONSUMED",None),("ROLE_START_REQUESTED","a"),("ROLE_STARTED","a"),
+        ("ROLE_START_REQUESTED","b"),("ROLE_STARTED","b"),("BOTH_OWNED_WPF_CLIENTS_OBSERVED",None),("HOLD_CONSUMED_NO_RETRY",None)]
+    machine.need(len(events)==len(steps) and all(type(e) is dict and set(e)==
+        ({"state","utc"} if role is None else {"state","utc","role"}) and
+        (e["state"],e.get("role"))==(step,role) for e,(step,role) in zip(events,steps)),
+        "OBSERVED_CLOSE_STATE_MISMATCH")
+    times=[_reconciliation_utc(e["utc"]) for e in events]
+    historical=read(OBSERVED_CLOSE_SNAPSHOT)
+    observed_at=_reconciliation_utc(case.snapshot_utc)
+    machine.need(_reconciliation_utc(record["consumedAtUtc"])<=times[0] and times==sorted(times) and
+                 times[-1]<=observed_at,"OBSERVED_CLOSE_TIMELINE_MISMATCH")
+    coordinator=read("coordinator-one-shot.log")
+    machine.need(p.same(coordinator,dict(status="HOLD_CONSUMED_UNKNOWN",accepted=False,attemptConsumed=True,
+        wpfProcessesStarted=2,executionAllowed=False,synthetic=False,retryAllowed=False,
+        attemptConsumedByThisRun=True,simulatedRoleStarts=0,reason="MANAGED_ROLE_EXIT_UNPROVEN",retainEvidence=True)),
+        "OBSERVED_CLOSE_COORDINATOR_RESULT_MISMATCH")
+    witness={};processes=[];windows_seen=[];nonces=[];roles={};lease=None
+    for role in OPENING.roles:
+        row=meta["roles"][role];base=row["casePayload"]["basename"]
+        owner=read(base)
+        machine.need(pin(base)==row["casePayload"]["sha256"] and p.same(owner,rr.owner_payload(meta,role)) and
+            row["baseline"]["owner"]["synthetic"] is False,"OBSERVED_CLOSE_OWNER_PAYLOAD_CHANGED")
+        phase={key:read(base+"."+key+".json") for key in ("ready","admit","mounted","observe","observed","close")}
+        def signal_sha(key):return pin(base+"."+key+".json")
+        ready,admit,mounted,observe,observed,close=(phase[k] for k in ("ready","admit","mounted","observe","observed","close"))
+        env="schema runId role casePayloadSha256 childPid childStartUtcTicks childNonce"
+        schemas={"ready":"status executableSha256 assemblySha256 createdAtUtc deadlineUtc",
+                 "admit":"status readySha256 manifestSha256 attemptSha256 gateSha256 gateTokenSha256 hostPid hostStartUtcTicks leaseProofSha256 nativeBeforeSha256 deadlineUtc",
+                 "mounted":"status admitSha256 checkpoint runtimeSessionId windowHandle createdAtUtc",
+                 "observe":"status mountedSha256 nativeMountedProofSha256 deadlineUtc",
+                 "observed":"status observeSha256 reportSha256 criteria createdAtUtc",
+                 "close":"status observedSha256 terminalProofSha256 leaseProofSha256 deadlineUtc"}
+        w={k:ready[k] for k in env.split() if k!="schema"}
+        witness[role]=w
+        for key in schemas:
+            d=p.fields(phase[key],env+" "+schemas[key],"OBSERVED_CLOSE_SIGNAL_SCHEMA")
+            machine.need(d["schema"]==f"gmc-forge.managed-readonly-{key}.v1" and
+                all(p.same(d[k],v) for k,v in w.items()),"OBSERVED_CLOSE_SIGNAL_IDENTITY")
+        p.number(ready["childPid"],1,"OBSERVED_CLOSE_PID")
+        p.number(ready["childStartUtcTicks"],1,"OBSERVED_CLOSE_PID")
+        p.number(admit["hostPid"],1,"OBSERVED_CLOSE_PID")
+        p.number(admit["hostStartUtcTicks"],1,"OBSERVED_CLOSE_PID")
+        p.pin(ready["childNonce"],32,"OBSERVED_CLOSE_NONCE")
+        p.pin(admit["leaseProofSha256"],64,"OBSERVED_CLOSE_LEASE")
+        p.pin(mounted["runtimeSessionId"],32,"OBSERVED_CLOSE_RUNTIME_SESSION")
+        p.number(mounted["windowHandle"],1,"OBSERVED_CLOSE_WINDOW")
+        machine.need(0<mounted["windowHandle"]<2**64,"OBSERVED_CLOSE_WINDOW")
+        gate_name=f"role-{role}-gate.json";gate=read(gate_name)
+        p.fields(gate,"protocol purpose gateToken case role repoSha manifestSha256 attemptSha256","OBSERVED_CLOSE_GATE_SCHEMA")
+        p.pin(gate["gateToken"],32,"OBSERVED_CLOSE_GATE_TOKEN")
+        checkpoint=dict({k:before[k] for k in ("ctVersion","trackingBegin","journalTableObjectId","complete")},epoch=target["epoch"])
+        report=opening_report(raw[case.run_name+f"/role-{role}.log"].decode("utf-8-sig"))
+        criteria=p.fields(observed["criteria"],OBSERVED_CLOSE_CRITERIA,"OBSERVED_CLOSE_CRITERIA")
+        machine.need(all(v is False for v in criteria.values()),"OBSERVED_CLOSE_TIMING_NOT_WITNESSED")
+        machine.need(ready["status"]=="READY_NO_SQL" and ready["runId"]==row["runId"] and ready["role"]==role and
+            ready["casePayloadSha256"]==pin(base) and ready["executableSha256"]==meta["executableSha256"] and
+            ready["assemblySha256"]==meta["assemblySha256"] and
+            admit["status"]=="ADMITTED" and admit["readySha256"]==signal_sha("ready") and
+            admit["manifestSha256"]==manifest and admit["attemptSha256"]==marker and
+            admit["gateSha256"]==pin(gate_name) and admit["nativeBeforeSha256"]==pin("native-checkpoint.json") and
+            admit["gateTokenSha256"]==hashlib.sha256(gate["gateToken"].encode("ascii")).hexdigest() and
+            gate["protocol"]==PROTOCOL and gate["purpose"]=="role" and gate["case"]==OPENING.case and
+            gate["role"]==role and gate["repoSha"]==case.repo_sha and gate["manifestSha256"]==manifest and gate["attemptSha256"]==marker and
+            mounted["status"]=="MOUNTED" and mounted["admitSha256"]==signal_sha("admit") and
+            p.same(mounted["checkpoint"],checkpoint) and
+            observe["status"]=="OBSERVE" and observe["mountedSha256"]==signal_sha("mounted") and
+            observe["nativeMountedProofSha256"]==pin("native-mounted.json") and
+            observed["status"]=="NOT_WITNESSED_TIMING" and observed["observeSha256"]==signal_sha("observe") and observed["reportSha256"]==report and
+            close["status"]=="TERMINAL_OK" and close["observedSha256"]==signal_sha("observed") and
+            close["terminalProofSha256"]==pin("native-observed.json") and close["leaseProofSha256"]==admit["leaseProofSha256"] and
+            (lease is None or lease==admit["leaseProofSha256"]) and
+            p.same(read(case.run_name+f"/role-{role}-start.json"),dict(role=role,attemptSha256=marker)),
+            "OBSERVED_CLOSE_SIGNAL_CHAIN_MISMATCH")
+        lease=admit["leaseProofSha256"]
+        ready_t,mounted_t,observed_t=(_reconciliation_utc(d["createdAtUtc"]) for d in (ready,mounted,observed))
+        machine.need(times[0]<=ready_t<=mounted_t<=observed_t<=times[-2] and
+            ready_t<_reconciliation_utc(ready["deadlineUtc"]) and
+            mounted_t<_reconciliation_utc(admit["deadlineUtc"]) and
+            observed_t<_reconciliation_utc(observe["deadlineUtc"]) and
+            times[-2]<_reconciliation_utc(close["deadlineUtc"]),"OBSERVED_CLOSE_SIGNAL_TIMELINE")
+        processes.extend([dict(role=role,kind="child",pid=ready["childPid"],startUtcTicks=ready["childStartUtcTicks"],exitedOrReused=True),
+                          dict(role=role,kind="host",pid=admit["hostPid"],startUtcTicks=admit["hostStartUtcTicks"],exitedOrReused=True)])
+        windows_seen.append((mounted["windowHandle"],mounted["runtimeSessionId"]))
+        nonces.append(ready["childNonce"])
+        roles[role]=dict(taskId=row["taskId"],claimId=row["runId"],ownerPayloadSha256=pin(base),gateSha256=pin(gate_name),
+            signals={key:signal_sha(key) for key in schemas},logSha256=pin(case.run_name+f"/role-{role}.log"),
+            reportSha256=report,observedStatus=observed["status"],criteria=criteria,closeStatus=close["status"],
+            childPid=ready["childPid"],childStartUtcTicks=ready["childStartUtcTicks"],
+            hostPid=admit["hostPid"],hostStartUtcTicks=admit["hostStartUtcTicks"])
+    machine.need(len({r["pid"] for r in processes})==4 and all(r["pid"]<2**32 for r in processes) and
+        len(set(nonces))==2 and all(len(set(values))==2 for values in zip(*windows_seen)),
+        "OBSERVED_CLOSE_DISTINCT_OWNED_IDENTITIES")
+    windows={phase:read(name) for phase,name in (("checkpoint","native-checkpoint.json"),
+        ("mounted","native-mounted.json"),("observed","native-observed.json"),("closed",OBSERVED_CLOSE_PROOF))}
+    _observed_close_native(meta,windows,witness)
+    p.fields(historical,"acceptanceVerified attemptSha256 closedSha256 observedUtc processes productSha purpose snapshot status","OBSERVED_CLOSE_SNAPSHOT_SCHEMA")
+    snapshot=historical["snapshot"]
+    machine.need(historical["acceptanceVerified"] is False and historical["attemptSha256"]==marker and
+        historical["closedSha256"]==pin(OBSERVED_CLOSE_PROOF) and historical["observedUtc"]==case.snapshot_utc and
+        historical["productSha"]==case.repo_sha and historical["status"]=="NO_WRITE_OBSERVED" and
+        historical["purpose"]=="Independent observed-close diagnostic; not runner terminal, reconciliation receipt or task acceptance" and
+        p.same(historical["processes"],processes) and
+        snapshot["executionAllowed"] is False and snapshot["currentPass"] is False and
+        p.same(snapshot["snapshotClaimCount"],2) and verified_pair(meta,snapshot)==case.snapshot_digest and
+        case.snapshot_digest!=lease,"OBSERVED_CLOSE_HISTORICAL_REGISTRY_MISMATCH")
+    bindings=dict(historicalEvidenceKind=OBSERVED_CLOSE_KIND,attemptSha256=marker,manifestSha256=manifest,
+        productSha=case.repo_sha,toolingSha=case.repo_sha,identityGuidDeploymentEpoch=ident,claims=claims,
+        historicalRoleExitVerified=False,nativeNoWrite=True,ownerBaselineSha256=machine.canonical_digest(before),
+        stateSha256=pin(state_name),coordinatorLogSha256=pin("coordinator-one-shot.log"),
+        projectionSha256=pin("run-attempt.json"),nativeCheckpointSha256=pin("native-checkpoint.json"),
+        nativeMountedSha256=pin("native-mounted.json"),nativeObservedSha256=pin("native-observed.json"),
+        independentNativeProofSha256=pin(OBSERVED_CLOSE_PROOF),historicalRegistryArtifactSha256=pin(OBSERVED_CLOSE_SNAPSHOT),
+        historicalRegistrySnapshotSha256=case.snapshot_digest,historicalRegistryObservedUtc=case.snapshot_utc,
+        historicalRegistryObservationPhase="after_hold_before_release",historicalLeaseScopeSha256=lease,
+        historicalArtifactsSha256=case.inventory_sha,processes=processes,roles=roles)
+    return case.fixture/case.run_name,meta,bindings,[(r["pid"],r["startUtcTicks"]) for r in processes],observed_at
+
+
+def _observed_close_history(case,private,legacy):
+    run,meta,bindings,processes,observed_at=_observed_close_evidence(case,private,legacy)
+    approval,approval_sha,approved=_observed_close_approval(case,private,bindings,observed_at)
+    bindings.update(approvalSha256=approval_sha,reviewId=approval["reviewId"],userApprovalUtc=approval["userApprovalUtc"])
+    return run,meta,bindings,processes,approved
+
+
+def _validate_observed_close_ledger_receipt(case,runs,private,legacy):
+    machine.need(not runs.intersection(case.claims),"CLAIM_ALREADY_CONSUMED")
+    receipt=case.fixture/case.run_name/RECONCILIATION_NAME
+    machine.need(receipt.is_file() and not receipt.is_symlink(),"PREVIOUS_ATTEMPT_UNRESOLVED")
+    return _read_reconciliation_receipt(case.fixture,private,legacy)
+
+
 def _reconciliation_history(fixture,private,legacy=None):
     """Recheck immutable historical evidence; never infer missing facts or run SQL."""
     exact=_pre_admit_path(fixture)
     if exact is not None:return _pre_admit_history(exact,private,legacy)
+    observed=_observed_close_path(fixture)
+    if observed is not None:return _observed_close_history(observed,private,legacy)
     p=rr.managed
     marker=fixture/rr.ATTEMPT_NAME
     record,attempt_sha=_reconciliation_json(marker,private)
     machine.need(attempt_sha!=PRE_ADMIT_CASE.pin(rr.ATTEMPT_NAME),"PRE_ADMIT_EXACT_FIXTURE_REQUIRED")
+    machine.need(attempt_sha!=OBSERVED_CLOSE_CASE.pin(rr.ATTEMPT_NAME),"OBSERVED_CLOSE_EXACT_FIXTURE_REQUIRED")
     meta,manifest_sha=_reconciliation_json(fixture/rr.lab.MANIFEST,private)
     meta=rr.managed_pair(meta)
     claims=[meta["roles"][role]["runId"] for role in OPENING.roles]
@@ -1200,10 +1608,12 @@ def reconcile_consumed_readonly(fixture,store,current_sha):
     machine.need(os.name=="nt" and isinstance(store,IndexStore),"RECONCILIATION_HOST_ONLY")
     fixture=rr.lab._no_reparse(Path(fixture))
     exact=_pre_admit_path(fixture)
-    machine.need((exact is not None or re.fullmatch(r"fixture-[a-f0-9]{32}",fixture.name)) and not fixture.is_relative_to(Path(store.repo)),
+    observed=_observed_close_path(fixture)
+    machine.need((exact is not None or observed is not None or re.fullmatch(r"fixture-[a-f0-9]{32}",fixture.name)) and not fixture.is_relative_to(Path(store.repo)),
                  "RECONCILIATION_PRIVATE_FIXTURE")
     private=_reconciliation_private(fixture,Path(store.repo),client,pairing)
-    legacy=_pre_admit_legacy_reader(exact,private,client,pairing) if exact else None
+    legacy=(_pre_admit_legacy_reader(exact,private,client,pairing) if exact else
+            _observed_close_legacy_reader(observed,private,client,pairing) if observed else None)
     run,meta,bindings,processes,observed_at=_reconciliation_history(fixture,private,legacy)
     # Historical PID evidence is meaningful only on the owning client host.
     _local_target_owner(meta)
@@ -1211,7 +1621,7 @@ def reconcile_consumed_readonly(fixture,store,current_sha):
     machine.need(not receipt_path.exists() and not receipt_path.is_symlink(),"RECONCILIATION_ALREADY_RECORDED")
     machine.need(observed_at<=machine.time_utc(),"RECONCILIATION_TIME")
     snapshot=client.read_verified_snapshot(store,current_sha)
-    snapshot_check=_pre_admit_current_snapshot if exact else _reconciliation_snapshot
+    snapshot_check=_pre_admit_current_snapshot if exact or observed else _reconciliation_snapshot
     digest=snapshot_check(meta,snapshot,current_sha)
     machine.need(all(_process_exited_or_reused(pid,start) for pid,start in processes) and
                  (exact is None or _pre_admit_current_processes(exact)),
@@ -1220,8 +1630,8 @@ def reconcile_consumed_readonly(fixture,store,current_sha):
     # recording the receipt; no process is ever killed and no claim is released.
     machine.need(_reconciliation_history(fixture,private,legacy)[2]==bindings and
         snapshot_check(meta,client.read_verified_snapshot(store,current_sha),current_sha)==digest and
-        (exact is None or (all(_process_exited_or_reused(pid,start) for pid,start in processes) and
-                           _pre_admit_current_processes(exact))),
+        (not (exact or observed) or (all(_process_exited_or_reused(pid,start) for pid,start in processes) and
+                                    (exact is None or _pre_admit_current_processes(exact)))),
         "RECONCILIATION_EVIDENCE_OR_SCOPE_CHANGED")
     receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
         case=OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
@@ -1853,6 +2263,8 @@ class ReviewedBackend:
         if self.fixture.parent==PRE_ADMIT_CASE.fixture.parent:
             # Missing/renamed exact historical case cannot become an empty ledger.
             machine.need(PRE_ADMIT_CASE.fixture.is_dir(),"PRE_ADMIT_EXACT_FIXTURE_REQUIRED")
+        if self.fixture.parent==OBSERVED_CLOSE_CASE.fixture.parent:
+            machine.need(OBSERVED_CLOSE_CASE.fixture.is_dir(),"OBSERVED_CLOSE_EXACT_FIXTURE_REQUIRED")
         for entry in self.fixture.parent.iterdir():
             if not entry.is_dir():
                 continue
@@ -1865,10 +2277,19 @@ class ReviewedBackend:
                 legacy=_pre_admit_legacy_reader(exact,private,client,pairing)
                 _validate_pre_admit_ledger_receipt(exact,runs,private,legacy)
                 continue
+            observed=_observed_close_path(entry)
+            if observed:
+                client=forge_client();_,pairing=client.installed()
+                private=_reconciliation_private(entry,self.a.repo,client,pairing)
+                legacy=_observed_close_legacy_reader(observed,private,client,pairing)
+                _validate_observed_close_ledger_receipt(observed,runs,private,legacy)
+                continue
             if marker.exists() or marker.is_symlink():
                 record=rr.lab._json_evidence(marker)
                 machine.need(rr.digest(marker,65536)!=PRE_ADMIT_CASE.pin(rr.ATTEMPT_NAME),
                              "PRE_ADMIT_EXACT_FIXTURE_REQUIRED")
+                machine.need(rr.digest(marker,65536)!=OBSERVED_CLOSE_CASE.pin(rr.ATTEMPT_NAME),
+                             "OBSERVED_CLOSE_EXACT_FIXTURE_REQUIRED")
                 machine.need(not runs.intersection(record.get("claims",[])),"CLAIM_ALREADY_CONSUMED")
                 if record["identityGuidDeploymentEpoch"][0]==rr.managed.DB_GUID:
                     name=record["runDirectoryName"]

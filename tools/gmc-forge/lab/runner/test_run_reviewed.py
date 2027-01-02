@@ -313,6 +313,17 @@ class MachineTest(unittest.TestCase):
 
 
 class ManagedAdapter(Adapter):
+    def __init__(self):
+        super().__init__()
+        self.timing={"a":"WITNESSED","b":"WITNESSED"}
+        self.report_status=dict(self.timing)
+        self.exit_codes={"a":0,"b":0}
+        self.wait_overrides={}
+        self.extra_results={}
+        self.terminal=H("4")
+        self.closed_proof=H("4")
+        self.refuse_postflight=False
+
     def managed_checkpoint(self,a):
         self.events.append("native-baseline")
         return H("5")
@@ -326,23 +337,32 @@ class ManagedAdapter(Adapter):
     def observe_pair(self,a,handles,marker_sha,deadline):
         assert [h.role for h in handles]==["a","b"]
         self.events.append("live-pair")
-        self.role_results={}
+        self.role_results=dict(self.extra_results)
         self.native_hashes={}
         if self.unknown:
             raise r.Refused("FOREIGN_CHILD")
 
     def wait_role(self,handle,seconds):
         self.events.append("exit-"+handle.role)
-        self.role_results[handle.role]={"synthetic":True}
-        return dict(role=handle.role,completed=True,exitCode=0,runId={"a":"2","b":"3"}[handle.role]*32)
+        role=handle.role
+        if role in self.report_status:
+            self.role_results[role]={"synthetic":True,"status":self.report_status[role]}
+        return dict(role=role,completed=True,exitCode=self.exit_codes[role],runId={"a":"2","b":"3"}[role]*32) | self.wait_overrides.get(role,{})
 
     def managed_postflight(self,a,marker_sha):
         self.events.append("closed")
-        return H("4")
+        if self.refuse_postflight:
+            raise r.Refused("MANAGED_NATIVE_CLOSED_REFUSED")
+        if self.closed_proof is not None:
+            self.native_hashes["closed"]=self.closed_proof
+        return self.terminal
 
 
 class ManagedRunTest(unittest.TestCase):
     def setUp(self):
+        self.case=self.new_case()
+
+    def new_case(self):
         from test_role_recipe import managed_fixture
         case=MachineTest()
         case.setUp()
@@ -358,7 +378,7 @@ class ManagedRunTest(unittest.TestCase):
             repo_sha=meta["productSha"],native_j0_sha=None,approved_target_sha=H("b"),
             recipe_pin_sha=r.recipe_pin(case.pin),manifest_sha=case.pin["manifestSha256"])
         case.adapter=ManagedAdapter()
-        self.case=case
+        return case
 
     def test_live_managed_name_is_exact_and_synthetic_path_unchanged(self):
         a=self.case.admission
@@ -445,6 +465,199 @@ class ManagedRunTest(unittest.TestCase):
         self.assertFalse(evidence["taskAcceptanceVerified"])
         self.assertFalse(self.case.execute()["attemptConsumedByThisRun"])
         self.assertEqual(self.case.adapter.events.count("live-pair"),1)
+
+    def diagnostic(self,case,*roles):
+        for role in roles:
+            case.adapter.timing[role]=case.adapter.report_status[role]="NOT_WITNESSED_TIMING"
+            case.adapter.exit_codes[role]=2
+
+    def assert_managed_hold(self,case,reason="MANAGED_ROLE_EXIT_UNPROVEN",*,postflight=False):
+        out=case.execute()
+        self.assertEqual((out["status"],out["reason"]),("HOLD_CONSUMED_UNKNOWN",reason),out)
+        self.assertFalse(out["accepted"])
+        self.assertFalse(out["taskAcceptanceVerified"])
+        self.assertFalse(out["retryAllowed"])
+        self.assertTrue(out["attemptConsumedByThisRun"])
+        self.assertTrue(case.marker.is_file())
+        self.assertEqual("closed" in case.adapter.events,postflight)
+        self.assertFalse((case.admission.run_dir/"terminal-evidence-summary.json").exists())
+        before=case.marker.read_bytes()
+        events=list(case.adapter.events)
+        stopped=list(case.adapter.stopped)
+        # A run directory was created during this attempt. The earlier exact
+        # path guard must refuse it before the later marker-only guard.
+        self.assertTrue(case.admission.run_dir.is_dir())
+        again=case.execute()
+        self.assertFalse(again["attemptConsumedByThisRun"])
+        self.assertEqual(again["reason"],"REVIEWED_EXACT_PATH_REQUIRED")
+        self.assertFalse(again["accepted"])
+        self.assertFalse(again["taskAcceptanceVerified"])
+        self.assertFalse(again["retryAllowed"])
+        self.assertEqual(again["wpfProcessesStarted"],0)
+        self.assertEqual(again["simulatedRoleStarts"],0)
+        self.assertEqual(case.adapter.events,events)
+        self.assertEqual(case.adapter.stopped,stopped)
+        self.assertEqual(case.marker.read_bytes(),before)
+        self.assertFalse((case.admission.run_dir/"terminal-evidence-summary.json").exists())
+
+    def test_diagnostic_pair_exit_two_and_mixed_exits_preserve_closed_proof_without_acceptance(self):
+        for roles in (("a","b"),("a",),("b",)):
+            with self.subTest(roles=roles):
+                case=self.new_case()
+                self.diagnostic(case,*roles)
+                out=case.execute()
+                self.assertEqual(out["status"],"NOT_WITNESSED_TIMING",out)
+                self.assertFalse(out["accepted"])
+                self.assertFalse(out["taskAcceptanceVerified"])
+                self.assertTrue(out["synthetic"])
+                self.assertTrue(out["attemptConsumedByThisRun"])
+                self.assertEqual(out["independentNativeProofSha256"],H("4"))
+                self.assertEqual(case.adapter.events[-3:],["exit-a","exit-b","closed"])
+                summary=json.loads((case.admission.run_dir/"terminal-evidence-summary.json").read_bytes())
+                self.assertEqual(summary["status"],"NOT_WITNESSED_TIMING")
+                self.assertFalse(summary["accepted"])
+                self.assertFalse(summary["taskAcceptanceVerified"])
+                self.assertEqual(summary["nativeProofs"]["closed"],H("4"))
+                self.assertEqual(summary["independentNativeProofSha256"],H("4"))
+                self.assertEqual(summary["sessions"],["2"*32,"3"*32])
+                self.assertEqual({role:row["status"] for role,row in summary["roles"].items()},case.adapter.timing)
+                self.assertEqual((summary["journalCount"],summary["ctVersion"],summary["writes"]),(295,295,0))
+                self.assertEqual(case.adapter.stopped,[])
+                marker_before=case.marker.read_bytes()
+                evidence_path=case.admission.run_dir/"terminal-evidence-summary.json"
+                evidence_before=evidence_path.read_bytes()
+                events=list(case.adapter.events)
+                again=case.execute()
+                self.assertFalse(again["attemptConsumedByThisRun"])
+                self.assertEqual(again["reason"],"REVIEWED_EXACT_PATH_REQUIRED")
+                self.assertFalse(again["accepted"])
+                self.assertFalse(again["taskAcceptanceVerified"])
+                self.assertFalse(again["retryAllowed"])
+                self.assertEqual(again["simulatedRoleStarts"],0)
+                self.assertEqual(case.adapter.events,events)
+                self.assertEqual(case.marker.read_bytes(),marker_before)
+                self.assertEqual(evidence_path.read_bytes(),evidence_before)
+                self.assertEqual(case.adapter.events.count("closed"),1)
+
+    def test_exits_must_match_report_bound_timing_with_exact_integer_type(self):
+        for status,exit_code in (("WITNESSED",2),("WITNESSED",False),("WITNESSED",0.0),
+                ("NOT_WITNESSED_TIMING",0),("NOT_WITNESSED_TIMING",1),("NOT_WITNESSED_TIMING",3),
+                ("NOT_WITNESSED_TIMING",-1),("NOT_WITNESSED_TIMING",2.0),("NOT_WITNESSED_TIMING","2")):
+            with self.subTest(status=status,exit=exit_code):
+                case=self.new_case()
+                case.adapter.timing["a"]=case.adapter.report_status["a"]=status
+                case.adapter.exit_codes["a"]=exit_code
+                self.assert_managed_hold(case)
+
+    def test_report_and_timing_must_agree_and_cover_exact_roles(self):
+        for invalid in ("missing_timing","missing_report","unknown_status","wrong_status_type",
+                        "mismatch","foreign_timing","foreign_report"):
+            with self.subTest(invalid=invalid):
+                case=self.new_case()
+                self.diagnostic(case,"a","b")
+                adapter=case.adapter
+                if invalid=="missing_timing":
+                    del adapter.timing["a"]
+                elif invalid=="missing_report":
+                    del adapter.report_status["b"]
+                elif invalid=="unknown_status":
+                    adapter.timing["a"]=adapter.report_status["a"]="REFUSED"
+                elif invalid=="wrong_status_type":
+                    adapter.timing["a"]=adapter.report_status["a"]=2
+                elif invalid=="mismatch":
+                    adapter.report_status["a"]="WITNESSED"
+                elif invalid=="foreign_timing":
+                    adapter.timing["c"]="WITNESSED"
+                else:
+                    adapter.extra_results["c"]={"status":"WITNESSED"}
+                self.assert_managed_hold(case)
+
+    def test_diagnostic_exit_still_requires_exact_role_completion_and_run_id(self):
+        for override in ({"completed":False},{"completed":1},{"role":"b"},
+                        {"runId":None},{"runId":"3"*32},{"runId":2}):
+            with self.subTest(override=override):
+                case=self.new_case()
+                self.diagnostic(case,"a","b")
+                case.adapter.wait_overrides["a"]=override
+                self.assert_managed_hold(case)
+
+    def test_exit_two_without_closed_native_proof_holds_consumed(self):
+        for problem in ("refusal","missing_closed","mismatch_closed","wrong_digest"):
+            with self.subTest(problem=problem):
+                case=self.new_case()
+                self.diagnostic(case,"a","b")
+                if problem=="refusal":
+                    case.adapter.refuse_postflight=True
+                elif problem=="missing_closed":
+                    case.adapter.closed_proof=None
+                elif problem=="mismatch_closed":
+                    case.adapter.closed_proof=H("6")
+                else:
+                    case.adapter.terminal="not-a-proof"
+                self.assert_managed_hold(case,"MANAGED_NATIVE_CLOSED_REFUSED" if problem=="refusal"
+                                         else "MANAGED_TERMINAL_REQUIRED",postflight=True)
+
+    def test_closed_proof_cannot_relabel_the_verified_role_status(self):
+        for mutation in ("timing","report","both","missing","extra"):
+            with self.subTest(mutation=mutation):
+                case=self.new_case()
+                self.diagnostic(case,"a")
+                adapter=case.adapter
+                closed=adapter.managed_postflight
+
+                def mutate_after_close(*args):
+                    proof=closed(*args)
+                    if mutation in ("timing","both"):
+                        adapter.timing["a"]="WITNESSED"
+                    if mutation in ("report","both"):
+                        adapter.role_results["a"]["status"]="WITNESSED"
+                    if mutation=="missing":
+                        del adapter.role_results["b"]
+                    if mutation=="extra":
+                        adapter.timing["c"]="WITNESSED"
+                        adapter.role_results["c"]={"status":"WITNESSED"}
+                    return proof
+
+                with patch.object(adapter,"managed_postflight",side_effect=mutate_after_close):
+                    self.assert_managed_hold(case,postflight=True)
+                self.assertEqual(adapter.native_hashes["closed"],H("4"))
+                self.assertEqual(adapter.stopped,[])
+
+    def test_existing_marker_and_run_directory_refusal_order_never_replays(self):
+        for has_run in (False,True):
+            with self.subTest(has_run=has_run):
+                case=self.new_case()
+                case.marker.write_bytes(b"already consumed")
+                if has_run:
+                    case.admission.run_dir.mkdir()
+                    evidence=case.admission.run_dir/"terminal-evidence-summary.json"
+                    evidence.write_bytes(b"preserved terminal evidence")
+                out=case.execute()
+                expected="REVIEWED_EXACT_PATH_REQUIRED" if has_run else "ATTEMPT_ALREADY_CONSUMED"
+                self.assertEqual(out["reason"],expected)
+                self.assertFalse(out["accepted"])
+                self.assertFalse(out["taskAcceptanceVerified"])
+                self.assertFalse(out["retryAllowed"])
+                self.assertFalse(out["attemptConsumedByThisRun"])
+                self.assertEqual(out["simulatedRoleStarts"],0)
+                self.assertEqual(case.adapter.events,[])
+                self.assertEqual(case.marker.read_bytes(),b"already consumed")
+                if has_run:
+                    self.assertEqual(evidence.read_bytes(),b"preserved terminal evidence")
+                else:
+                    self.assertFalse(case.admission.run_dir.exists())
+
+    def test_diagnostic_timing_does_not_skip_harmless_preflight(self):
+        self.diagnostic(self.case,"a","b")
+        self.case.adapter.harmless_ok=False
+        out=self.case.execute()
+        self.assertEqual(out["status"],"BLOCKED_BEFORE_ATTEMPT")
+        self.assertEqual(out["reason"],"ROLE_HARMLESS_PREFLIGHT_UNPROVEN")
+        self.assertFalse(out["accepted"])
+        self.assertFalse(out["taskAcceptanceVerified"])
+        self.assertFalse(self.case.marker.exists())
+        self.assertFalse(self.case.admission.run_dir.exists())
+        self.assertNotIn("start-a",self.case.adapter.events)
 
     def test_pair_refusal_stops_only_own_handles_no_retry(self):
         self.case.adapter.unknown=True

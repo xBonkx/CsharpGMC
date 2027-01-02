@@ -346,6 +346,38 @@ def terminal_session(role,result,policy=PAIR):
     return m.group(2)
 
 
+# The backend binds each role status to the reviewed observer report in wait_role.
+# An exit 2 is diagnostic (not a success); it is only admissible when that
+# exact role's bound report explicitly says NOT_WITNESSED_TIMING.
+_MANAGED_ROLE_EXIT = {"WITNESSED":0,"NOT_WITNESSED_TIMING":2}
+
+
+def managed_role_exit(a,adapter,role,result):
+    timing=getattr(adapter,"timing",None)
+    results=getattr(adapter,"role_results",None)
+    need(isinstance(timing,dict) and isinstance(results,dict) and
+         role in OPENING.roles and isinstance(results.get(role),dict),
+         "MANAGED_ROLE_EXIT_UNPROVEN")
+    status=timing.get(role)
+    need(type(status) is str and status in _MANAGED_ROLE_EXIT and
+         rr.managed.same(results[role].get("status"),status) and
+         isinstance(result,dict) and rr.managed.same(result.get("role"),role) and
+         result.get("completed") is True and
+         rr.managed.same(result.get("exitCode"),_MANAGED_ROLE_EXIT[status]) and
+         rr.managed.same(result.get("runId"),managed_metadata(a)["roles"][role]["runId"]),
+         "MANAGED_ROLE_EXIT_UNPROVEN")
+    return result["runId"],status
+
+
+def require_managed_role_set(adapter,verified):
+    timing=getattr(adapter,"timing",None)
+    results=getattr(adapter,"role_results",None)
+    need(set(verified)==set(OPENING.roles) and rr.managed.same(timing,verified) and
+         isinstance(results,dict) and set(results)==set(OPENING.roles) and
+         all(isinstance(results[role],dict) and rr.managed.same(results[role].get("status"),verified[role])
+             for role in OPENING.roles),"MANAGED_ROLE_EXIT_UNPROVEN")
+
+
 def verify_postflight(a,p,sessions):
     policy=case_policy(a.case)
     need(len(sessions)==len(policy.roles) and len(set(sessions))==len(policy.roles),"ROLE_SESSIONS_NOT_DISTINCT")
@@ -383,6 +415,8 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
     started=0
     try:
         policy=case_policy(a.case)
+        if policy==OPENING:
+            base["taskAcceptanceVerified"]=False
         marker=validate_admission(a,adapter)
         save_record,create_directory,open_state=artifact_creators(a,adapter)
         verify_recipes(a,recipe_provider)
@@ -430,6 +464,7 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
             adapter.observe_pair(a,tuple(own),marker_sha,deadline)
             log_event(log,"BOTH_OWNED_WPF_CLIENTS_OBSERVED")
         sessions=[]
+        verified_timing={}
         for handle in own:
             remaining=deadline-time.monotonic()
             need(remaining>0,"ROLE_WAIT_TIMEOUT")
@@ -437,18 +472,20 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
             if isinstance(result,dict) and result.get("completed") is True:
                 finished.add(handle.token)
             if managed:
-                need(result.get("role")==handle.role and result.get("completed") is True and
-                     rr.managed.same(result.get("exitCode"),0) and
-                     result.get("runId")==managed_metadata(a)["roles"][handle.role]["runId"],
-                     "MANAGED_ROLE_EXIT_UNPROVEN")
-                sessions.append(result["runId"])
+                session,status=managed_role_exit(a,adapter,handle.role,result)
+                sessions.append(session)
+                verified_timing[handle.role]=status
             else:
                 sessions.append(terminal_session(handle.role,result,policy))
             log_event(log,"ROLE_EXIT_AND_MARKERS_MATCHED",handle.role)
         need(len(sessions)==len(policy.roles) and len(set(sessions))==len(policy.roles),"ROLE_SESSIONS_NOT_DISTINCT")
         if managed:
+            require_managed_role_set(adapter,verified_timing)
             terminal=adapter.managed_postflight(a,marker_sha)
-            need(sha(terminal),"MANAGED_TERMINAL_REQUIRED")
+            native=getattr(adapter,"native_hashes",None)
+            need(sha(terminal) and isinstance(native,dict) and
+                 rr.managed.same(native.get("closed"),terminal),"MANAGED_TERMINAL_REQUIRED")
+            require_managed_role_set(adapter,verified_timing)
             baseline=managed_metadata(a)["roles"]["a"]["baseline"]
             counts={"journalCount":baseline["journalCount"],"ctVersion":baseline["ctVersion"],"writes":0}
         else:
@@ -462,9 +499,10 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
             counts.update(roles=adapter.role_results,taskAcceptanceVerified=False,
                           nativeProofs=adapter.native_hashes,productSha=a.repo_sha,
                           toolingSha=managed_metadata(a)["toolingSha"])
-            if not a.simulated:
-                status=("NOT_WITNESSED_TIMING" if "NOT_WITNESSED_TIMING" in adapter.timing.values()
-                        else "MANAGED_OPENING_OBSERVED")
+            if "NOT_WITNESSED_TIMING" in verified_timing.values():
+                status="NOT_WITNESSED_TIMING"
+            elif not a.simulated:
+                status="MANAGED_OPENING_OBSERVED"
         log_event(log,"INDEPENDENT_NATIVE_TERMINAL_PROOF_MATCHED")
         save_record(a.run_dir/"terminal-evidence-summary.json",{"case":policy.case,"attemptSha256":marker_sha,"status":status,
                   "independentNativeProofSha256":terminal,"sessions":sessions,**counts,

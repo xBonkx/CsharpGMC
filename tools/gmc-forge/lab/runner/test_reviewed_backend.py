@@ -1225,5 +1225,240 @@ class PreAdmitReconciliationTest(unittest.TestCase):
             with self.assertRaises(m.Refused):b._pre_admit_process_rows_clear(self.case,[bad])
 
 
+
+class ObservedCloseReconciliationTest(unittest.TestCase):
+    """Only fabricated local records; no historical write, SQL or live launch."""
+    def setUp(self):
+        from test_role_recipe import managed_fixture
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.fixture=Path(self.temp.name).resolve()/("fixture-"+"e"*32)
+        self.fixture.mkdir()
+        self.run=self.fixture/("forge-run-"+"f"*32);self.run.mkdir()
+        (self.fixture/"preflight").mkdir()
+        self.files=[];self.dirs=((self.run.name,False),("preflight",True))
+        self.private=lambda *_args,**_kwargs:None
+        self.legacy=lambda *_args,**_kwargs:None
+        def hist(name,data,legacy=False):
+            raw=data if isinstance(data,bytes) else m.record_bytes(data)
+            (self.fixture/name).write_bytes(raw)
+            sha=hashlib.sha256(raw).hexdigest();self.files.append((name,sha,legacy))
+            return sha
+        self.hist=hist
+        self.meta=managed_fixture(owner="pc2")
+        self.meta["productSha"]=self.meta["toolingSha"]
+        self.meta["roles"]["b"]["baseline"]=self.meta["roles"]["a"]["baseline"]
+        target=self.meta["target"];target["approvedTargetSha256"]=hist("approved-target.json",{"test":True})
+        review_sha=hist("admission-approval.json",{"syntheticTest":True})
+        for role,row in self.meta["roles"].items():
+            row["casePayload"]["sha256"]=hist(row["casePayload"]["basename"],rr.owner_payload(self.meta,role))
+        manifest=hist(rr.lab.MANIFEST,self.meta)
+        baseline=self.meta["roles"]["a"]["baseline"]
+        cursor=dict(Journal=baseline["journalCount"],CT=baseline["ctVersion"],TrackingBegin=baseline["trackingBegin"],
+                    JournalObject=baseline["journalTableObjectId"])
+        owner=dict(Status="NATIVE_READONLY_OWNER_OBSERVED",Complete=True,BusinessTableCount=40,
+            ExecutionAllowed=False,CurrentPass=False,
+            **{k[0].upper()+k[1:]:baseline[k] for k in ("ownerNamespaceProofSha256","ownerFingerprintSha256","targetRowsSha256","collateralSha256")})
+        roster=dict(cursor,Status="NATIVE_READONLY_SESSION_ROSTER_OBSERVED",CurrentPass=False,ExecutionAllowed=False,Participants=[])
+        self.window=dict(cursor,Status="NATIVE_JOURNAL_OBSERVED",OwnerObservation=owner,
+            Phase="checkpoint",ExecutionAllowed=False,CurrentPass=False,MinValidCT=0,BaseCT=cursor["CT"],
+            PrefixCount=cursor["Journal"],PriorJournalPrefixSha256=baseline["priorJournalPrefixSha256"],Operations=[],ReadOnlyRoster=roster)
+        before=hist("native-checkpoint.json",self.window)
+        native_roster=dict(roster,Role="App.Checks",ServerLoginTimeZone="Vladivostok Standard Time",
+            ServerLoginTimeZoneSource="SQL_CURRENT_TIMEZONE_ID",ServerUtcOffsetMinutes=600,Participants=[
+                dict(processId=100+i,processStartUtcTicks=1000+i,principalSha256=H("a"),
+                     nativeSessions=[dict(sessionId=80+i,loginUtcTicks=2000+i)]) for i in range(2)])
+        mounted_native=hist("native-mounted.json",dict(self.window,Phase="mounted",ReadOnlyRoster=native_roster))
+        observed_native=hist("native-observed.json",dict(self.window,Phase="observed",ReadOnlyRoster=native_roster))
+        closed=hist(b.OBSERVED_CLOSE_PROOF,dict(self.window,Phase="closed"))
+        self.claims=[row["runId"] for row in self.meta["roles"].values()]
+        ident=[target[k] for k in ("databaseGuid","deployment","epoch")]
+        now=datetime(2027,1,1,5,45,0,tzinfo=timezone.utc)
+        self.stamp=lambda n:(now+timedelta(seconds=n)).isoformat()
+        repo_sha=self.meta["toolingSha"]
+        preflight=hist("preflight/preflight-result.json",{"test":True},True)
+        marker=hist(rr.ATTEMPT_NAME,dict(approvedTargetSha256=target["approvedTargetSha256"],
+            case=m.OPENING.case,claims=self.claims,consumedAtUtc=self.stamp(0),exactWrapperSha256=H("1"),
+            harmlessRoleProofs=dict(a=H("2"),b=H("3")),identityGuidDeploymentEpoch=ident,
+            liveCheckpointSha256=before,manifestSha256=manifest,nativeOracleSha256=H("4"),once=True,
+            preflightResultSha256=preflight,recipePinSha256=H("5"),repoSha=repo_sha,reviewedApprovalSha256=review_sha,
+            roleTargets=m.OPENING.targets(),roles=list(m.OPENING.roles),runDirectoryName=self.run.name,
+            synthetic=False,terminalOracleSha256=H("6")))
+        hist("run-attempt.json",dict(Case=m.OPENING.case,DatabaseGuid=ident[0],DeploymentId=ident[1],Epoch=ident[2],
+            ManifestSha256=manifest,OuterAttemptSha256=marker,PreflightSha256=preflight,RepoSha=repo_sha,
+            RoleTargets=m.OPENING.targets(),Roles=list(m.OPENING.roles)))
+        events=[("ATTEMPT_CONSUMED",None),("ROLE_START_REQUESTED","a"),("ROLE_STARTED","a"),
+                ("ROLE_START_REQUESTED","b"),("ROLE_STARTED","b"),("BOTH_OWNED_WPF_CLIENTS_OBSERVED",None),("HOLD_CONSUMED_NO_RETRY",None)]
+        hist(self.run.name+"/state.jsonl",b"".join(m.record_bytes(dict(state=step,utc=self.stamp(seconds),
+            **({"role":role} if role else {}))) for (step,role),seconds in zip(events,(1,2,3,4,5,20,21))))
+        self.coordinator=dict(status="HOLD_CONSUMED_UNKNOWN",accepted=False,attemptConsumed=True,wpfProcessesStarted=2,
+            executionAllowed=False,synthetic=False,retryAllowed=False,attemptConsumedByThisRun=True,
+            simulatedRoleStarts=0,reason="MANAGED_ROLE_EXIT_UNPROVEN",retainEvidence=True)
+        hist("coordinator-one-shot.log",self.coordinator,True)
+        lease=H("f");processes=[];claims=[]
+        checkpoint=dict({k:baseline[k] for k in ("ctVersion","trackingBegin","journalTableObjectId","complete")},epoch=target["epoch"])
+        report=("MANAGED_READONLY_REPORT_BEGIN\nMATERIALS_CASCADE_WITNESS first_visible=0 current_pass=false\n"
+                "COST_OPENING_READONLY mode=materials same_packet=True provider_failed=0 provider_unfinished=0 provider_complete=True exact_tiles=True clean=True\nMANAGED_READONLY_REPORT_END\n").encode()
+        for i,role in enumerate(m.OPENING.roles):
+            row=self.meta["roles"][role];base=row["casePayload"]["basename"]
+            env=dict(runId=row["runId"],role=role,casePayloadSha256=row["casePayload"]["sha256"],childPid=100+i,
+                     childStartUtcTicks=1000+i,childNonce=str(i+4)*32)
+            def signal(key,**values):
+                return hist(base+"."+key+".json",dict(env,schema=f"gmc-forge.managed-readonly-{key}.v1",**values))
+            ready=signal("ready",status="READY_NO_SQL",executableSha256=self.meta["executableSha256"],
+                assemblySha256=self.meta["assemblySha256"],createdAtUtc=self.stamp(6),deadlineUtc=self.stamp(90))
+            token=str(i+6)*32
+            gate=hist(f"role-{role}-gate.json",dict(protocol=b.PROTOCOL,purpose="role",gateToken=token,
+                case=m.OPENING.case,role=role,repoSha=repo_sha,manifestSha256=manifest,attemptSha256=marker))
+            admit=signal("admit",status="ADMITTED",readySha256=ready,manifestSha256=manifest,attemptSha256=marker,
+                gateSha256=gate,gateTokenSha256=hashlib.sha256(token.encode()).hexdigest(),hostPid=102+i,
+                hostStartUtcTicks=998+i,leaseProofSha256=lease,nativeBeforeSha256=before,deadlineUtc=self.stamp(92))
+            mounted=signal("mounted",status="MOUNTED",admitSha256=admit,checkpoint=checkpoint,
+                runtimeSessionId=str(i+8)*32,windowHandle=500+i,createdAtUtc=self.stamp(8))
+            observe=signal("observe",status="OBSERVE",mountedSha256=mounted,nativeMountedProofSha256=mounted_native,
+                deadlineUtc=self.stamp(300))
+            observed=signal("observed",status="NOT_WITNESSED_TIMING",observeSha256=observe,
+                reportSha256=b.opening_report(report.decode()),criteria=dict.fromkeys(b.OBSERVED_CLOSE_CRITERIA.split(),False),
+                createdAtUtc=self.stamp(12))
+            signal("close",status="TERMINAL_OK",observedSha256=observed,terminalProofSha256=observed_native,
+                leaseProofSha256=lease,deadlineUtc=self.stamp(100))
+            hist(self.run.name+f"/role-{role}-start.json",dict(role=role,attemptSha256=marker))
+            hist(self.run.name+f"/role-{role}.log",report)
+            processes.extend([dict(role=role,kind="child",pid=100+i,startUtcTicks=1000+i,exitedOrReused=True),
+                              dict(role=role,kind="host",pid=102+i,startUtcTicks=998+i,exitedOrReused=True)])
+            claims.append(dict(id=row["taskId"],claimId=row["runId"],repoSha=repo_sha,domain="acceptance",
+                owner="pc2",scopeConfirmed=True,writeMechanisms=[],readMechanisms=[rr.managed.MECHANISM,
+                    f"qa-testhome-193-doc{row['baseline']['owner']['documentIds'][0]}"]))
+        snap=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,configuredOwner="pc2",
+            repoSha=repo_sha,snapshotClaimCount=2,claims=claims,snapshotDigest=H("d"),currentPass=False,executionAllowed=False)
+        hist(b.OBSERVED_CLOSE_SNAPSHOT,dict(acceptanceVerified=False,attemptSha256=marker,closedSha256=closed,
+            observedUtc=self.stamp(30),processes=processes,productSha=repo_sha,status="NO_WRITE_OBSERVED",snapshot=snap,
+            purpose="Independent observed-close diagnostic; not runner terminal, reconciliation receipt or task acceptance"))
+        self.case=replace(b.OBSERVED_CLOSE_CASE,fixture=self.fixture,run_name=self.run.name,repo_sha=repo_sha,
+            claims=tuple(self.claims),files=tuple(self.files),dirs=self.dirs,
+            inventory_sha=m.canonical_digest(dict(files=self.files,dirs=self.dirs)),snapshot_digest=snap["snapshotDigest"],
+            snapshot_utc=self.stamp(30),review_id="review-test",approval_scope="synthetic test only",approval_sha=None)
+        self.patcher=patch.object(b,"OBSERVED_CLOSE_CASE",self.case);self.patcher.start();self.addCleanup(self.patcher.stop)
+        # Pure read-only binding review, independent of any approval. The
+        # exact historical entry point still refuses a receipt until separately pinned.
+        _,_,captured,_,_=b._observed_close_evidence(self.case,self.private,self.legacy)
+        with self.assertRaisesRegex(m.Refused,"OBSERVED_CLOSE_EXPLICIT_APPROVAL_REQUIRED"):
+            self.history()
+        self.approval=dict(schema=b.OBSERVED_CLOSE_APPROVAL_SCHEMA,fixtureName=self.fixture.name,runName=self.run.name,
+            reviewId=self.case.review_id,bindingsSha256=m.canonical_digest(captured),attemptSha256=marker,manifestSha256=manifest,
+            historicalRegistryArtifactSha256=self.case.pin(b.OBSERVED_CLOSE_SNAPSHOT),
+            independentNativeClosedSha256=closed,historicalRoleExitVerified=False,historicalNoWrite=True,accepted=False,
+            taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,userApprovalScope=self.case.approval_scope,
+            userApprovalUtc=self.stamp(40))
+        self.approval_path=self.fixture/b.RECONCILIATION_APPROVAL
+        approval_sha=m.write_new(self.approval_path,self.approval)
+        self.case=replace(self.case,approval_sha=approval_sha)
+        self.approval_patch=patch.object(b,"OBSERVED_CLOSE_CASE",self.case);self.approval_patch.start()
+        self.addCleanup(self.approval_patch.stop)
+
+    def history(self):
+        return b._reconciliation_history(self.fixture,self.private,self.legacy)
+
+    def test_exact_historical_observed_close_receipt_not_acceptance(self):
+        run,meta,bindings,processes,approved=self.history()
+        self.assertEqual((run,meta,processes),(self.run,self.meta,[(100,1000),(102,998),(101,1001),(103,999)]))
+        self.assertFalse(bindings["historicalRoleExitVerified"])
+        self.assertTrue(bindings["nativeNoWrite"])
+        self.assertNotEqual(bindings["historicalLeaseScopeSha256"],bindings["historicalRegistrySnapshotSha256"])
+        self.assertEqual({v["observedStatus"] for v in bindings["roles"].values()},{"NOT_WITNESSED_TIMING"})
+        self.assertEqual({v["closeStatus"] for v in bindings["roles"].values()},{"TERMINAL_OK"})
+        receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
+            case=m.OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+            bindings=bindings,reviewRegistryRepoSha="9"*40,reviewRegistrySnapshotSha256=H("8"),recordedUtc=self.stamp(45))
+        path=run/b.RECONCILIATION_NAME
+        with self.assertRaisesRegex(m.Refused,"PREVIOUS_ATTEMPT_UNRESOLVED"):
+            b._validate_observed_close_ledger_receipt(self.case,{"new-role"},self.private,self.legacy)
+        m.write_new(path,receipt)
+        self.assertEqual(b._validate_observed_close_ledger_receipt(self.case,{"new-role"},self.private,self.legacy),receipt)
+        with self.assertRaisesRegex(m.Refused,"CLAIM_ALREADY_CONSUMED"):
+            b._validate_observed_close_ledger_receipt(self.case,{self.claims[0]},self.private,self.legacy)
+        for key in ("accepted","taskAcceptanceVerified","retryAllowed","synthetic"):
+            path.write_bytes(m.record_bytes(dict(receipt,**{key:True})))
+            with self.subTest(key=key),self.assertRaises(m.Refused):b._read_reconciliation_receipt(self.fixture,self.private,self.legacy)
+        path.write_bytes(m.record_bytes(receipt))
+        with self.assertRaises(FileExistsError):m.write_new(path,receipt)
+        self.assertFalse((run/"terminal-evidence-summary.json").exists())
+
+    def test_exact_approval_required_never_self_approved(self):
+        with patch.object(b,"OBSERVED_CLOSE_CASE",replace(self.case,approval_sha=None)):
+            with self.assertRaisesRegex(m.Refused,"OBSERVED_CLOSE_EXPLICIT_APPROVAL_REQUIRED"):self.history()
+        raw=self.approval_path.read_bytes()
+        for changed in (dict(historicalRoleExitVerified=True),dict(accepted=True),dict(retryAllowed=True),
+                        dict(userApprovalScope="all future tasks"),dict(userApprovalUtc=self.stamp(20)),dict(bindingsSha256=H("5"))):
+            value=m.record_bytes(dict(self.approval,**changed));self.approval_path.write_bytes(value)
+            with self.subTest(changed=changed),self.assertRaises(m.Refused):self.history()
+            # Even test-only re-pinning must not authorize altered approval scope.
+            with patch.object(b,"OBSERVED_CLOSE_CASE",replace(self.case,approval_sha=hashlib.sha256(value).hexdigest())):
+                with self.assertRaises(m.Refused):self.history()
+        self.approval_path.unlink()
+        with self.assertRaises((m.Refused,rr.lab.Blocked,FileNotFoundError)):self.history()
+        self.approval_path.write_bytes(raw)
+
+    def test_exact_path_no_extra_or_changed_historical_artifacts(self):
+        with self.assertRaises(m.Refused):b._observed_close_path(self.fixture.parent/"other"/self.fixture.name)
+        moved=self.fixture.parent/("fixture-"+"d"*32);moved.mkdir()
+        (moved/rr.ATTEMPT_NAME).write_bytes((self.fixture/rr.ATTEMPT_NAME).read_bytes())
+        with self.assertRaisesRegex(m.Refused,"OBSERVED_CLOSE_EXACT_FIXTURE_REQUIRED"):
+            b._reconciliation_history(moved,self.private)
+        for name,_,_ in self.case.files:
+            path=self.fixture/name;raw=path.read_bytes();path.write_bytes(raw+b" ")
+            with self.subTest(name=name),self.assertRaises(m.Refused):self.history()
+            path.write_bytes(raw)
+        for path in (self.run/"terminal-evidence-summary.json",self.fixture/"native-closed.json",self.fixture/"owner-a.json.close.tmp"):
+            path.write_bytes(b"{}")
+            with self.subTest(path=path.name),self.assertRaises(m.Refused):self.history()
+            path.unlink()
+        unexpected=self.fixture/"new-directory";unexpected.mkdir()
+        with self.assertRaises(m.Refused):self.history()
+        unexpected.rmdir()
+
+    def test_semantic_refusals_even_if_test_only_inventory_repinned(self):
+        for name,transform in (
+            ("coordinator-one-shot.log",lambda d:dict(d,reason="OTHER_REASON")),
+            ("owner-a.json.observed.json",lambda d:dict(d,status="WITNESSED")),
+            ("owner-a.json.close.json",lambda d:dict(d,status="ABORT")),
+            ("owner-b.json.close.json",lambda d:dict(d,leaseProofSha256=H("4"))),
+            (b.OBSERVED_CLOSE_SNAPSHOT,lambda d:dict(d,processes=d["processes"][:1])),
+            (b.OBSERVED_CLOSE_PROOF,lambda d:dict(d,Operations=[{}])),
+            (b.OBSERVED_CLOSE_PROOF,lambda d:dict(d,OwnerObservation=dict(d["OwnerObservation"],BusinessTableCount=39))),
+            (b.OBSERVED_CLOSE_PROOF,lambda d:dict(d,ReadOnlyRoster=dict(d["ReadOnlyRoster"],Participants=[{}]))),
+            ("native-observed.json",lambda d:dict(d,ReadOnlyRoster=dict(d["ReadOnlyRoster"],Participants=[{}]))),
+            ("owner-b.json.ready.json",lambda d:dict(d,childPid=100))):
+            path=self.fixture/name;raw=path.read_bytes()
+            value=m.record_bytes(transform(b._observed_close_json(raw)));path.write_bytes(value)
+            file_table=tuple((n,hashlib.sha256(value).hexdigest() if n==name else h,legacy) for n,h,legacy in self.case.files)
+            changed=replace(self.case,files=file_table,inventory_sha=m.canonical_digest(dict(files=file_table,dirs=self.case.dirs)))
+            with patch.object(b,"OBSERVED_CLOSE_CASE",changed),patch.object(b,"_observed_close_approval") as approval:
+                with self.subTest(name=name),self.assertRaises((m.Refused,rr.managed.Refused)):
+                    self.history()
+                approval.assert_not_called()
+            path.write_bytes(raw)
+
+    def test_legacy_acl_whitelist_and_future_scope(self):
+        sid="S-1-5-21-1-2-3-4"
+        from unittest.mock import Mock
+        pairing=Mock();pairing.current_user_sid.return_value=sid
+        client=Mock();client.windows_sddl.return_value=f"O:BAD:(A;ID;FA;;;{sid})(A;ID;FA;;;SY)"
+        verify=b._observed_close_legacy_reader(self.case,self.private,client,pairing)
+        verify(self.fixture/"coordinator-one-shot.log")
+        with self.assertRaises(m.Refused):verify(self.fixture/"owner-a.json.close.json")
+        client.windows_sddl.return_value+= "(A;ID;FA;;;WD)"
+        with self.assertRaises(m.Refused):verify(self.fixture/"coordinator-one-shot.log")
+        current="9"*40
+        snap=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,
+            configuredOwner="pc2",repoSha=current,snapshotClaimCount=0,claims=[],snapshotDigest=H("e"))
+        self.assertEqual(b._pre_admit_current_snapshot(self.meta,snap,current),H("e"))
+        for bad in (dict(snap,claimsComplete=False),dict(snap,configuredOwner="pc1"),
+                    dict(snap,snapshotClaimCount=1,claims=[dict(claimId="9"*32,readMechanisms=[],
+                        writeMechanisms=[rr.managed.MECHANISM])])):
+            with self.assertRaises(m.Refused):b._pre_admit_current_snapshot(self.meta,bad,current)
+
+
+
 if __name__=="__main__":
     unittest.main()
