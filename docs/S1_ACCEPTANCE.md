@@ -929,8 +929,8 @@
 - 01.3/01.4/01.5 Company Materials cost_note mixed · [№A1427](S1_ACCEPT_A1000.md#s01-accept-a1427)
 - 02.6 Exact group ownership · [№A1428](S1_ACCEPT_A1000.md#s01-accept-a1428)
 - 06.3/06.4 Private payable act deletion · [№A1429](S1_ACCEPT_A1000.md#s01-accept-a1429)
-- 12.6.2 Filter/sort cold portions · [№A1431](S1_ACCEPT_A1000.md#s01-accept-a1431)
-- 12.6.3 Borrowed/non-native source · [№A1432](S1_ACCEPT_A1000.md#s01-accept-a1432)
+- <a id="s01-accept-a1431"></a>[№A1431 · 12.6.2 Filter/sort cold portions](S1_ACCEPT_A1000.md#s01-accept-a1431)
+- <a id="s01-accept-a1432"></a>[№A1432 · 12.6.3 Borrowed/non-native source](S1_ACCEPT_A1000.md#s01-accept-a1432)
 - 14.4.1 First section local formulas · [№A1433](S1_ACCEPT_A1000.md#s01-accept-a1433)
 
 - 01.3/01.5 Company numeric reservation→note · [№A1434](S1_ACCEPT_A1000.md#s01-accept-a1434)
@@ -947,7 +947,7 @@
 
 - 01.3/01.5 company same-row own ACK pair · [№A1447](S1_ACCEPT_A1000.md#s01-accept-a1447)
 - 03.6 purchase price/formula transfer · [№A1448](S1_ACCEPT_A1000.md#s01-accept-a1448)
-- 12.7.1/2 opening financial sum reuse · [№A1449](S1_ACCEPT_A1000.md#s01-accept-a1449)
+- <a id="s01-accept-a1449"></a>[№A1449 · Повторное использование финансовых сумм открытия](S1_ACCEPT_A1000.md#s01-accept-a1449)
 - 13.6.3 linked act exact legal witness · [№A1450](S1_ACCEPT_A1000.md#s01-accept-a1450)
 - 14.5.1 partial family clipboard · [№A1451](S1_ACCEPT_A1000.md#s01-accept-a1451)
 - 16.4.5.1 ordinary markup basis reuse · [№A1452](S1_ACCEPT_A1000.md#s01-accept-a1452)
