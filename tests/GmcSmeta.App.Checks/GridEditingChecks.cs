@@ -479,29 +479,120 @@ internal static class GridEditingChecks
 
     private static void RunProcurementOrderSupplierList()
     {
-        var row = new ProcurementPreviewRow { PositionId = 1, Name = "Позиция", Unit = "шт", Qty = "1", Supplier = "Бета" };
-        var dialog = new ProcurementOrderDialog(new[] { row }, new[] { " Бета ", "Альфа", "альфа", "", "Beta" });
-        var box = (ComboBox)typeof(ProcurementOrderDialog)
-            .GetField("_supplier", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-            .GetValue(dialog)!;
-        var items = box.Items.Cast<string>().ToArray();
-        Require(box.ItemsSource is string[] && items.Length == 3 &&
-            items.Contains(" Бета ") && items.Contains("Альфа") && items.Contains("Beta") &&
-            box.Text == "Бета", "Order dialog assigns distinct sorted suppliers as one ItemsSource and keeps text");
-        var largeNames = Enumerable.Range(0, 100).Reverse().Select(i => $"Поставщик {i:000}").ToArray();
-        var large = new ProcurementOrderDialog(new[] { row }, largeNames) { ShowActivated = false, ShowInTaskbar = false };
+        var row = new ProcurementPreviewRow { PositionId = 1, Name = "Смета", Unit = "шт", Qty = "1", Supplier = "ООО" };
+        var supplierField = typeof(ProcurementOrderDialog)
+            .GetField("_supplier", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+        ComboBox SupplierBox(ProcurementOrderDialog dialog) => (ComboBox)supplierField.GetValue(dialog)!;
+        string[] Source(ComboBox box) => box.ItemsSource as string[]
+            ?? throw new Exception("Order dialog must bind one supplier array.");
+        void ExactItems(ComboBox box, IEnumerable<string> expected, string context)
+        {
+            var wanted = expected.ToArray();
+            Require(Source(box).SequenceEqual(wanted) && box.Items.Cast<string>().SequenceEqual(wanted), context);
+        }
+
+        // Exercise the real order window, not just the list normalizer.
+        var small = new ProcurementOrderDialog(new[] { row }, new[] { " Бета ", "Альфа", "альфа", "", "Beta" })
+            { ShowActivated = false, ShowInTaskbar = false };
         try
         {
-            large.Show();
-            var largeBox = (ComboBox)typeof(ProcurementOrderDialog)
-                .GetField("_supplier", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-                .GetValue(large)!;
-            Program.PumpUntil(() => largeBox.ItemsSource is string[] { Length: 100 }, "background order supplier list");
-            var sorted = ((string[])largeBox.ItemsSource!).ToArray();
-            Require(sorted[0] == "Поставщик 000" && sorted[^1] == "Поставщик 099" && largeBox.Text == "Бета",
-                "Order dialog prepares the full sorted supplier list in the background");
+            small.Show();
+            small.UpdateLayout();
+            var box = SupplierBox(small);
+            ExactItems(box, new[] { " Бета ", "Альфа", "Beta" }.Order(StringComparer.CurrentCultureIgnoreCase),
+                "Order dialog assigns distinct sorted suppliers as one ItemsSource");
+            Require(small.IsLoaded && small.IsVisible && box.Text == row.Supplier,
+                "The real order dialog keeps the existing supplier text");
         }
-        finally { large.Close(); }
+        finally { small.Close(); }
+
+        var sourceChange = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(ComboBox))!;
+        foreach (var count in new[] { 100, 2501 })
+        {
+            var names = Enumerable.Range(0, count).Reverse().Select(i => $"Поставщик {i:0000}").ToArray();
+            var noisy = count == 2501;
+            var input = noisy
+                ? new[] { names[0], "", names[0].ToLowerInvariant(), " \t" }.Concat(names.Skip(1)).ToArray()
+                : names;
+            // Three noisy entries occupy the initial input slice, not three
+            // additional accepted names. Full normalization must keep the original spelling.
+            var expectedPrefix = names.Take(noisy ? 29 : 32).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+            var expectedFull = names.Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var large = new ProcurementOrderDialog(new[] { row }, input) { ShowActivated = false, ShowInTaskbar = false };
+            var box = SupplierBox(large);
+            var initial = Source(box);
+            int replacements = 0;
+            EventHandler onReplace = (_, _) => replacements++;
+            sourceChange.AddValueChanged(box, onReplace);
+            try
+            {
+                ExactItems(box, expectedPrefix, "The initial order suggestions are bounded, deduplicated and sorted");
+                Require(box.Text == row.Supplier, "Initial order suggestions changed the existing supplier");
+                large.Show();
+                large.UpdateLayout();
+                var openedMs = stopwatch.Elapsed.TotalMilliseconds;
+                Require(large.IsLoaded && large.IsVisible && ReferenceEquals(initial, Source(box)),
+                    "Real order opening must retain the bounded initial supplier array before dispatch");
+
+                box.ApplyTemplate();
+                var editor = box.Template.FindName("PART_EditableTextBox", box) as TextBox
+                    ?? throw new Exception("Live order ComboBox lacks its editable text box.");
+                var typed = $"Свободное имя {count}";
+                editor.Text = typed;
+                Require(box.Text == typed && large.Supplier == typed,
+                    "Free supplier input in the loaded order editor must be accepted");
+
+                Program.PumpUntil(() => Source(box).Length == count, "background order supplier list");
+                var readyMs = stopwatch.Elapsed.TotalMilliseconds;
+                ExactItems(box, expectedFull, "The complete supplier list must be exact and sorted");
+                Require(replacements == 1 && !ReferenceEquals(initial, Source(box)),
+                    "The live order ComboBox must replace its initial array once, not append individual items");
+                Require(box.Text == typed && editor.Text == typed && large.Supplier == typed,
+                    "Late supplier suggestions must not overwrite text typed in the live order dialog");
+
+                Console.WriteLine($"PASS ORDER_SUPPLIERS {count}: opening={openedMs:F1}ms full={readyMs:F1}ms initial={expectedPrefix.Length} replacements={replacements} freeText=retained");
+            }
+            finally
+            {
+                sourceChange.RemoveValueChanged(box, onReplace);
+                large.Close();
+            }
+
+            // Close a second actual window before processing the queued
+            // async result; any late ItemsSource mutation will be observed.
+            var closed = new ProcurementOrderDialog(new[] { row }, input)
+                { ShowActivated = false, ShowInTaskbar = false };
+            var closedBox = SupplierBox(closed);
+            var closedInitial = Source(closedBox);
+            var closedRaised = false;
+            closed.Closed += (_, _) => closedRaised = true;
+            int lateReplacements = 0;
+            EventHandler onLateReplace = (_, _) => lateReplacements++;
+            sourceChange.AddValueChanged(closedBox, onLateReplace);
+            try
+            {
+                closed.Show();
+                Require(closed.IsVisible && ReferenceEquals(closedInitial, Source(closedBox)),
+                    "Early-close witness must have opened with only the initial array");
+                closed.Close();
+                Require(closedRaised && !closed.IsVisible, "The early-close window did not actually close");
+                var observation = System.Diagnostics.Stopwatch.StartNew();
+                Program.PumpUntil(() => observation.ElapsedMilliseconds >= 350, "observe late supplier callback after Close");
+                Pump();
+                Require(lateReplacements == 0 && ReferenceEquals(closedInitial, Source(closedBox)),
+                    "A closed order dialog must not receive the background supplier list");
+                ExactItems(closedBox, expectedPrefix, "Closed order suggestions must remain the original bounded list");
+                Console.WriteLine($"PASS ORDER_SUPPLIERS_CLOSE {count}: observed={observation.ElapsedMilliseconds}ms lateReplacements={lateReplacements}");
+            }
+            finally
+            {
+                sourceChange.RemoveValueChanged(closedBox, onLateReplace);
+                if (closed.IsVisible) closed.Close();
+            }
+        }
     }
 
     internal static void Run()
