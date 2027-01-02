@@ -108,8 +108,9 @@ def managed_pair(meta):
     p=managed
     p.fields(meta,"case target productSha toolingSha executableSha256 assemblySha256 roles","PAIR_SCHEMA")
     p.need(meta["case"]==OPENING.case,"PAIR_CASE")
-    p.target(meta["target"])
-    p.need(meta["target"]["clientMachine"]==p.SERVER,"LOCAL_PAIR_REQUIRED")
+    # Both processes must use the same reviewed client/endpoint. LAN ownership
+    # and the actual local process identity are checked again by the backend.
+    p.owner_for_target(meta["target"])
     for k in ("productSha","toolingSha","executableSha256","assemblySha256"):
         p.pin(meta[k],40 if k.endswith("Sha") else 64,"PAIR_BUILD_PIN")
     rows=p.fields(meta["roles"],"a b","EXACT_PAIR_REQUIRED")

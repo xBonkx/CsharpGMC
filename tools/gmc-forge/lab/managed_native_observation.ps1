@@ -63,9 +63,30 @@ function Confirm-ManagedJournalWindow($Start,$End,$Native,$Rows,
         JournalObject=[int]$Native.JournalObject;MinValidCT=[long]$Native.MinValidCT;BaseCT=[long]$Native.BaseCT
         PrefixCount=[long]$Native.PrefixCount;PriorJournalPrefixSha256=$prefix;Operations=@($Rows)}
 }
-function ConvertTo-ManagedLoginUtcTicks([datetime]$NativeLocal,[TimeZoneInfo]$Zone=[TimeZoneInfo]::Local) {
-    # sys.dm_exec_sessions.login_time is the local server datetime. This route
-    # is restricted to that same machine; never guess across a DST fold/gap.
+function Confirm-ManagedCheckClientHost([string]$MachineName) {
+    # Do not widen the legacy stock-app roster path. Only the reviewed App.Checks
+    # phases may use the nominated second PC against the same SQL server.
+    if($MachineName -notin @('WIN-PJILKU9M5U1','WIN-03810OJ4GLM')){
+        Refuse-ManagedJournal 'EXACT_CHECK_CLIENT_HOST_REQUIRED'
+    }
+    [bool]($MachineName -ieq 'WIN-03810OJ4GLM')
+}
+function Resolve-ManagedServerLoginZone([string]$ZoneId,$ServerNow) {
+    # The identifier and offset must be read from the exact server in the
+    # journal/roster snapshot; never substitute the observer's local zone.
+    if([string]::IsNullOrWhiteSpace($ZoneId) -or $ZoneId.Length -gt 128 -or
+       $ServerNow -isnot [DateTimeOffset]){Refuse-ManagedJournal 'SQL_SERVER_TIME_ZONE_REQUIRED'}
+    try {$zone=[TimeZoneInfo]::FindSystemTimeZoneById($ZoneId)}
+    catch {Refuse-ManagedJournal 'SQL_SERVER_TIME_ZONE_REQUIRED'}
+    if($zone.Id -cne $ZoneId -or $zone.GetUtcOffset($ServerNow.UtcDateTime) -ne $ServerNow.Offset){
+        Refuse-ManagedJournal 'SQL_SERVER_TIME_ZONE_OFFSET_MISMATCH'
+    }
+    $zone
+}
+function ConvertTo-ManagedLoginUtcTicks([datetime]$NativeLocal,[TimeZoneInfo]$Zone) {
+    # sys.dm_exec_sessions.login_time is the server wall clock, not the
+    # observer's. The caller must pass the verified zone explicitly.
+    if($null -eq $Zone){Refuse-ManagedJournal 'SQL_SERVER_TIME_ZONE_REQUIRED'}
     $local=[DateTime]::SpecifyKind($NativeLocal,[DateTimeKind]::Unspecified)
     if($Zone.IsAmbiguousTime($local) -or $Zone.IsInvalidTime($local)){Refuse-ManagedJournal 'AMBIGUOUS_LOCAL_SQL_LOGIN_TIME'}
     $ticks=[TimeZoneInfo]::ConvertTimeToUtc($local,$Zone).Ticks
@@ -144,7 +165,8 @@ function Confirm-ManagedReadOnlyRoster($Start,$End,$Journal,$Rows,[int]$Expected
 # windows. Astra's Job/window proof is separate; map only exact local PIDs,
 # binary pin and starts here, before/after the same native observation.
 function Get-ManagedCheckPairStarts([int]$A,[int]$B,[string]$Exe,[string]$Sha,[long]$ATicks,[long]$BTicks) {
-    if([Environment]::MachineName -ne 'WIN-PJILKU9M5U1' -or $A -le 0 -or $B -le 0 -or $A -eq $B -or
+    $null=Confirm-ManagedCheckClientHost ([Environment]::MachineName)
+    if($A -le 0 -or $B -le 0 -or $A -eq $B -or
        $ATicks -le 0 -or $BTicks -le 0 -or ![IO.Path]::IsPathFullyQualified($Exe) -or
        [IO.Path]::GetFileName($Exe) -cne 'GmcSmeta.App.Checks.exe'){Refuse-ManagedJournal 'CHECK_PAIR_IDENTITY_REFUSED'}
     $file=Get-Item -LiteralPath $Exe -ErrorAction Stop
@@ -408,7 +430,10 @@ function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
     [string]$CheckExe='', [string]$CheckExeSha256='', [long]$ExpectedStartUtcTicks=0, [long]$PeerStartUtcTicks=0, $Owner=$null) {
     # Caller supplies artifacts already verified by reviewed warm admission.
     $phase=$ManagedCheckPhase -ne ''; $outer=$false
+    $clientMachine=[Environment]::MachineName
+    $remoteCheck=$false
     if($phase){
+        $remoteCheck=Confirm-ManagedCheckClientHost $clientMachine
         $outer=Confirm-ManagedCheckPhase $ManagedCheckPhase $ExpectedPid $PeerPid ([bool]$IncludeReadOnlyRoster) $CheckExe $CheckExeSha256 $ExpectedStartUtcTicks $PeerStartUtcTicks $BaselineCT $Owner
         if($outer){Assert-ManagedProcessSet @(Get-ManagedLocalApps) @()}else{$IncludeReadOnlyRoster=$true}
     } elseif($null -ne $Owner -or $CheckExe -or $CheckExeSha256 -or $ExpectedStartUtcTicks -or $PeerStartUtcTicks){
@@ -418,6 +443,7 @@ function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
        -not (Get-Command Assert-ManagedConnection -ErrorAction SilentlyContinue) -or
        -not (Get-Command Set-ManagedGuardTransport -ErrorAction SilentlyContinue)){Refuse-ManagedJournal 'REVIEWED_WARM_API_REQUIRED'}
     $processStarts=$null
+    $remoteRoster=[bool]($IncludeReadOnlyRoster -and $remoteCheck)
     if($IncludeReadOnlyRoster){
         $processStarts=if($phase){Get-ManagedCheckPairStarts $ExpectedPid $PeerPid $CheckExe $CheckExeSha256 $ExpectedStartUtcTicks $PeerStartUtcTicks}else{Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid}
     }
@@ -430,10 +456,11 @@ function Read-ManagedJournalWindow($Profile,$Core,[int]$ExpectedPid,
     if($null -ne $BaselineCT){$null=ConvertTo-ManagedJournalHash $BaselinePrefixSha256}
     $before=Read-ManagedNative $Profile $Core $ExpectedPid $PeerPid
     $builder=[Microsoft.Data.SqlClient.SqlConnectionStringBuilder]::new($Profile.ConnectionString)
-    Assert-ManagedConnection $builder ([Environment]::MachineName)
+    Assert-ManagedConnection $builder $clientMachine
     Set-ManagedGuardTransport $builder
     $conn=[Microsoft.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
     $tx=$null;$cmd=$null;$reader=$null;$ownerObservation=$null
+    $loginZone=$null;$serverNow=$null
     try {
         $conn.Open();$tx=$conn.BeginTransaction([Data.IsolationLevel]::Snapshot)
         $cmd=$conn.CreateCommand();$cmd.Transaction=$tx;$cmd.CommandTimeout=30
@@ -480,7 +507,21 @@ SELECT TOP(101) d.operation_id,o.client_session_id,d.SYS_CHANGE_VERSION,d.SYS_CH
 FROM CHANGETABLE(CHANGES dbo.gmc_write_operations,@base) d
 LEFT JOIN dbo.gmc_write_operations o ON o.operation_id=d.operation_id
 ORDER BY d.SYS_CHANGE_VERSION,d.operation_id;
--- Optional local shared-reader roster in this same bounded observation.
+-- Remote App.Checks sessions use the exact SQL server time zone identifier.
+-- Dynamic SELECT keeps the same-host PC1 route independent of SQL 2022's
+-- CURRENT_TIMEZONE_ID function. Unsupported remote servers fail closed.
+IF @remoteRoster=1
+ BEGIN
+  BEGIN TRY
+   EXEC sys.sp_executesql N'SELECT CONVERT(nvarchar(128),CURRENT_TIMEZONE_ID()),SYSDATETIMEOFFSET();';
+  END TRY
+  BEGIN CATCH
+   -- SQL Server before 2022: explicit missing witness, never guess a zone.
+   IF ERROR_NUMBER()<>195 THROW;
+   SELECT CONVERT(nvarchar(128),NULL),CONVERT(datetimeoffset,NULL);
+  END CATCH;
+ END;
+-- Optional local-client shared-reader roster in this same bounded observation.
 -- Never return raw login_name or ORIGINAL_LOGIN() to the process/log.
 IF @includeRoster=1
  SELECT TOP(65) session_id,host_process_id,login_time,
@@ -492,7 +533,8 @@ IF @includeRoster=1
 '@
         $cmd.Parameters.Add('@baseline',[Data.SqlDbType]::BigInt).Value=if($null -eq $BaselineCT){[DBNull]::Value}else{[long]$BaselineCT}
         $cmd.Parameters.Add('@includeRoster',[Data.SqlDbType]::Bit).Value=[bool]$IncludeReadOnlyRoster
-        $cmd.Parameters.Add('@clientHost',[Data.SqlDbType]::NVarChar,128).Value=[Environment]::MachineName
+        $cmd.Parameters.Add('@remoteRoster',[Data.SqlDbType]::Bit).Value=$remoteRoster
+        $cmd.Parameters.Add('@clientHost',[Data.SqlDbType]::NVarChar,128).Value=$clientMachine
         $reader=$cmd.ExecuteReader()
         if(-not $reader.Read() -or $reader.FieldCount -ne 17){Refuse-ManagedJournal 'NATIVE_SHAPE_REFUSED'}
         $epoch=[Guid]::ParseExact($Profile.Epoch,'N')
@@ -524,12 +566,24 @@ IF @includeRoster=1
         }
         $sessionRows=[Collections.Generic.List[object]]::new()
         if($IncludeReadOnlyRoster){
+            if($remoteRoster){
+                if(-not $reader.NextResult() -or $reader.FieldCount -ne 2 -or -not $reader.Read() -or
+                   $reader.IsDBNull(0) -or $reader.IsDBNull(1)){Refuse-ManagedJournal 'SQL_SERVER_TIME_ZONE_REQUIRED'}
+                $serverNow=$reader.GetDateTimeOffset(1)
+                $loginZone=Resolve-ManagedServerLoginZone ($reader.GetString(0)) $serverNow
+                if($reader.Read()){Refuse-ManagedJournal 'SQL_SERVER_TIME_ZONE_REQUIRED'}
+            } else {
+                # The stock/local route retains its original same-host witness.
+                # A non-PC1 client can never reach the local-zone conversion.
+                if($clientMachine -ine 'WIN-PJILKU9M5U1'){Refuse-ManagedJournal 'SQL_SERVER_TIME_ZONE_REQUIRED'}
+                $loginZone=[TimeZoneInfo]::Local
+            }
             if(-not $reader.NextResult() -or $reader.FieldCount -ne 6){Refuse-ManagedJournal 'READONLY_NATIVE_ROSTER_MISSING'}
             while($reader.Read()){
                 if($sessionRows.Count -ge 64 -or @(0..5|Where-Object {$reader.IsDBNull($_)}).Count -gt 0){
                     Refuse-ManagedJournal 'READONLY_NATIVE_ROSTER_BOUNDED_OR_NULL'}
                 $sessionRows.Add([pscustomobject]@{SessionId=[int]$reader.GetValue(0);ProcessId=[int]$reader.GetValue(1)
-                    LoginUtcTicks=ConvertTo-ManagedLoginUtcTicks ($reader.GetDateTime(2))
+                    LoginUtcTicks=ConvertTo-ManagedLoginUtcTicks ($reader.GetDateTime(2)) $loginZone
                     PrincipalSha256=$reader.GetString(3);OriginalPrincipalSha256=$reader.GetString(4)
                     HostExact=($reader.GetInt32(5) -eq 1)})
             }
@@ -561,6 +615,11 @@ IF @includeRoster=1
         $finalStarts=if($phase){Get-ManagedCheckPairStarts $ExpectedPid $PeerPid $CheckExe $CheckExeSha256 $ExpectedStartUtcTicks $PeerStartUtcTicks}else{Get-ManagedReadOnlyProcessStarts $ExpectedPid $PeerPid}
         $roster=Confirm-ManagedReadOnlyRoster $before $after $journal ($sessionRows.ToArray()) $ExpectedPid $PeerPid $processStarts $finalStarts
         if($phase){$roster|Add-Member -NotePropertyName Role -NotePropertyValue 'App.Checks'}
+        if($remoteRoster){
+            $roster|Add-Member -NotePropertyName ServerLoginTimeZone -NotePropertyValue $loginZone.Id
+            $roster|Add-Member -NotePropertyName ServerLoginTimeZoneSource -NotePropertyValue 'SQL_CURRENT_TIMEZONE_ID'
+            $roster|Add-Member -NotePropertyName ServerUtcOffsetMinutes -NotePropertyValue ([int]$serverNow.Offset.TotalMinutes)
+        }
         $journal|Add-Member -NotePropertyName ReadOnlyRoster -NotePropertyValue $roster
     }
     $journal

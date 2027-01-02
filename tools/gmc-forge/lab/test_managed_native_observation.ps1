@@ -78,7 +78,27 @@ Must-Hold {Confirm-ManagedReadOnlyRoster $ro $badCounts $start @($row1,$row2) 12
 Must-Hold {Confirm-ManagedReadOnlyRoster $ro $ro $observed @($row1,$row2) 12345 12346 $starts $starts} 'nonzero journal delta'
 $utc=[TimeZoneInfo]::Utc;$known=[datetime]'2026-01-01T12:00:00'
 Need-Test ((ConvertTo-ManagedLoginUtcTicks $known $utc) -eq [datetime]::SpecifyKind($known,[DateTimeKind]::Utc).Ticks) 'exact UTC ticks'
-$dst=[TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
+Need-Test (-not (Confirm-ManagedCheckClientHost 'WIN-PJILKU9M5U1')) 'PC1 reviewed local check route'
+Need-Test (Confirm-ManagedCheckClientHost 'WIN-03810OJ4GLM') 'PC2 reviewed remote check route'
+Must-Hold {Confirm-ManagedCheckClientHost 'WIN-OTHER'} 'foreign local host'
+Must-Hold {Confirm-ManagedCheckClientHost 'WIN-03810OJ4GLM.evil'} 'host suffix not exact'
+Must-Hold {Confirm-ManagedCheckClientHost ''} 'unknown local host'
+Must-Hold {ConvertTo-ManagedLoginUtcTicks $known $null} 'login conversion requires explicit zone'
+$serverNow=[DateTimeOffset]::Parse('2026-01-01T10:00:00-05:00',[Globalization.CultureInfo]::InvariantCulture)
+$dst=Resolve-ManagedServerLoginZone 'Eastern Standard Time' $serverNow
+Need-Test ($dst.Id -ceq 'Eastern Standard Time' -and
+    (ConvertTo-ManagedLoginUtcTicks $known $dst) -eq ([datetime]'2026-01-01T17:00:00').Ticks) 'explicit remote server wall clock'
+$serverSummer=[DateTimeOffset]::Parse('2026-07-01T10:00:00-04:00',[Globalization.CultureInfo]::InvariantCulture)
+Need-Test ((Resolve-ManagedServerLoginZone 'Eastern Standard Time' $serverSummer).Id -ceq $dst.Id) 'remote daylight offset matches'
+Must-Hold {Resolve-ManagedServerLoginZone '' $serverNow} 'missing server timezone'
+Must-Hold {Resolve-ManagedServerLoginZone 'not-a-server-timezone' $serverNow} 'unknown server timezone'
+Must-Hold {Resolve-ManagedServerLoginZone 'UTC' $serverNow} 'remote offset mismatch'
+Must-Hold {Resolve-ManagedServerLoginZone 'Eastern Standard Time' $null} 'missing native server time offset'
+Must-Hold {Resolve-ManagedServerLoginZone 'Eastern Standard Time' $serverSummer.UtcDateTime} 'server time without native offset rejected'
+# Even exact process ID and matching start must not admit a different host.
+$foreign=Clone-Record $row1;$foreign.ProcessId=[int]$foreign.ProcessId;$foreign.SessionId=[int]$foreign.SessionId;$foreign.LoginUtcTicks=[long]$foreign.LoginUtcTicks;$foreign.HostExact=$false
+Must-Hold {Confirm-ManagedReadOnlyRoster $ro $ro $start @($foreign,$row2) 12345 12346 $starts $starts} 'foreign host with same PID/start'
+
 Must-Hold {ConvertTo-ManagedLoginUtcTicks ([datetime]'2026-11-01T01:30:00') $dst} 'ambiguous DST'
 Must-Hold {ConvertTo-ManagedLoginUtcTicks ([datetime]'2026-03-08T02:30:00') $dst} 'invalid DST'
 Must-Hold {Read-ManagedJournalWindow $null $null 1 -PeerPid 1 -IncludeReadOnlyRoster} 'invalid roster pair'

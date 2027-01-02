@@ -27,8 +27,12 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     private const int MaxBytes=65536;
     private const string Prefix="gmc-forge.managed-readonly-";
     private const string Catalog="GmcSmetaPilot_Test_Home_20261224_153318";
+    private const string HomeServer="WIN-PJILKU9M5U1";
+    private const string Pc2Machine="WIN-03810OJ4GLM";
     private static readonly Guid DatabaseGuid=Guid.Parse("8e351f6a-2b90-4dc4-be79-558d3593a4b7");
     private readonly string path, directory, payloadSha, run, role, nonce;
+    private readonly string approvedProfilePath;
+    private readonly bool remoteClient;
     private readonly long ticks;
     private readonly int pid=Environment.ProcessId;
     private readonly JsonElement payload;
@@ -255,6 +259,17 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     private RuntimeManagedReadOnlyHandshake(string file,string expected)
     {
         RequireDesktop();
+        // Select the reviewed profile from the actual Windows host, not from
+        // an environment-supplied path or a caller-supplied machine name.
+        string machine=Environment.MachineName;
+        Need(machine==HomeServer||machine==Pc2Machine,"REVIEWED_CLIENT_MACHINE_REQUIRED");
+        remoteClient=machine==Pc2Machine;
+        var profileRoot=Environment.GetFolderPath(remoteClient?
+            Environment.SpecialFolder.LocalApplicationData:Environment.SpecialFolder.CommonApplicationData);
+        Need(!string.IsNullOrEmpty(profileRoot),"APPROVED_PROFILE_ROOT_REQUIRED");
+        approvedProfilePath=remoteClient?
+            Path.Combine(profileRoot,"GMCForgeClient","managed-home","runtime-launch.json"):
+            Path.Combine(profileRoot,"GmcSmetaS01Home","runtime-launch.json");
         path=file;directory=Path.GetDirectoryName(file)!;
         PrivateDirectory(directory);
         var read=Read(path);payload=read.Json;payloadSha=read.Sha;
@@ -274,7 +289,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     {
         var t=payload.GetProperty("target");var o=payload.GetProperty("owner");var c=payload.GetProperty("checkpoint");
         Fields(t,"server","catalog","databaseId","databaseGuid","deployment","epoch","runtimeContractVersion","profileSha256","principalSha256");
-        Need(Same(S(t,"server"),"WIN-PJILKU9M5U1")&&S(t,"catalog")==Catalog&&L(t,"databaseId")==193&&
+        Need(Same(S(t,"server"),HomeServer)&&S(t,"catalog")==Catalog&&L(t,"databaseId")==193&&
             Guid.Parse(S(t,"databaseGuid"))==DatabaseGuid&&L(t,"runtimeContractVersion")==1&&HexId(S(t,"deployment")),"EXACT_TEST_HOME_REQUIRED");
         _=H(t,"profileSha256");_=H(t,"principalSha256");
         Fields(o,"namespace","kind","fixtureId","ownerMarker","synthetic","objectId","documentIds","systemIds","positionIds","ownerFingerprintSha256","targetRowsSha256","collateralSha256");
@@ -300,9 +315,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     private void ReadNativePreflight(string cs,Owner owner,CancellationToken token)
     {
         var t=payload.GetProperty("target");
-        string profilePath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "GmcSmetaS01Home","runtime-launch.json");
-        var approved=Read(profilePath,approvedProfile:true);
+        var approved=Read(approvedProfilePath,approvedProfile:true);
         var profileFields=approved.Json.EnumerateObject().Select(x=>x.Name).ToArray();
         Need(Same(approved.Sha,H(t,"profileSha256"))&&profileFields.Distinct(StringComparer.Ordinal).Count()==profileFields.Length&&
             new[]{"ConnectionString","Deployment","Epoch"}.All(profileFields.Contains)&&
@@ -314,7 +327,12 @@ internal sealed class RuntimeManagedReadOnlyHandshake
         var expected=new SqlConnectionStringBuilder(S(approved.Json,"ConnectionString"));
         Need(b.ConnectionString==expected.ConnectionString&&b.InitialCatalog==Catalog&&b.IntegratedSecurity&&!b.TrustServerCertificate&&
             b.Encrypt.ToString() is "Mandatory" or "Strict" or "True" &&
-            !string.IsNullOrEmpty(b.DataSource)&&string.IsNullOrEmpty(b.UserID)&&string.IsNullOrEmpty(b.Password)&&
+            // IP and host forms remain subject to the same actual SqlClient TLS
+            // validation above, with no alternate certificate name or retry.
+            (remoteClient?
+                b.DataSource=="tcp:"+HomeServer+",1433"||b.DataSource=="tcp:192.168.101.13,1433":
+                b.DataSource=="localhost"||b.DataSource=="tcp:localhost,1433")&&
+            string.IsNullOrEmpty(b.UserID)&&string.IsNullOrEmpty(b.Password)&&
             !b.MultipleActiveResultSets&&!b.UserInstance&&string.IsNullOrEmpty(b.AttachDBFilename)&&
             string.IsNullOrEmpty(b.FailoverPartner)&&!b.PersistSecurityInfo&&b.ApplicationIntent==ApplicationIntent.ReadWrite,
             "EXACT_TLS_PROFILE_REQUIRED");
@@ -326,7 +344,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
             cmd.CommandTimeout=10;
             cmd.CommandText="SELECT CONVERT(nvarchar(128),@@SERVERNAME),DB_NAME(),DB_ID(),rs.database_guid,r.deployment_id,r.epoch,r.contract_version,CHANGE_TRACKING_CURRENT_VERSION(),ct.begin_version,ct.object_id,(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations),CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),ORIGINAL_LOGIN())),2) FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id JOIN sys.database_recovery_status rs ON rs.database_id=DB_ID() JOIN sys.change_tracking_tables ct ON ct.object_id=p.journal_table_object_id AND ct.begin_version=p.journal_tracking_begin_version WHERE r.id=1";
             using var reader=cmd.ExecuteReader();
-            Need(reader.Read()&&Same(reader.GetString(0),"WIN-PJILKU9M5U1")&&reader.GetString(1)==Catalog&&Convert.ToInt32(reader.GetValue(2),System.Globalization.CultureInfo.InvariantCulture)==193&&
+            Need(reader.Read()&&Same(reader.GetString(0),HomeServer)&&reader.GetString(1)==Catalog&&Convert.ToInt32(reader.GetValue(2),System.Globalization.CultureInfo.InvariantCulture)==193&&
                 reader.GetGuid(3)==DatabaseGuid&&reader.GetString(4)==S(t,"deployment")&&reader.GetGuid(5)==owner.Cursor.ProtocolEpoch&&
                 Convert.ToInt32(reader.GetValue(6),System.Globalization.CultureInfo.InvariantCulture)==1&&reader.GetInt64(7)==owner.Cursor.Version&&reader.GetInt64(8)==L(c,"trackingBegin")&&
                 reader.GetInt32(9)==L(c,"journalTableObjectId")&&reader.GetInt64(10)==L(c,"journalCount")&&

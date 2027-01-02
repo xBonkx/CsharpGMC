@@ -2,8 +2,8 @@
 import copy
 import unittest
 from managed_target_policy import (
-    DB_GUID, DB_ID, CATALOG, SERVER, SCHEMA, SCHEMA_SHARED, MECHANISM,
-    validate_review_only, compare_terminal
+    DB_GUID, DB_ID, CATALOG, SERVER, PC2_CLIENT, SCHEMA, SCHEMA_SHARED, MECHANISM,
+    Refused, owner_for_target, validate_review_only, compare_terminal
 )
 H=lambda c:c*64
 S=lambda c:c*40
@@ -58,7 +58,19 @@ def terminal(m):
         leaseExclusiveHeld=True,terminalProofSha256=H("a"),receipts=receipts,
         **{k:b[k] for k in ("priorJournalPrefixSha256","ownerFingerprintSha256","targetRowsSha256","collateralSha256")})
 
-def shared_fixture():
+def bind_pc2(m,o,endpoint="tcp:192.168.101.13,1433"):
+    m["target"].update(clientMachine=PC2_CLIENT,endpoint=endpoint)
+    m["lease"]["owner"]="pc2"
+    for k in ("target","lease"):
+        o[k]=copy.deepcopy(m[k])
+    o["registry"]["authenticatedOwner"]="pc2"
+    if "sharedCohort" in m:
+        cohort=m["sharedCohort"]
+        cohort["authenticatedOwner"]="pc2"
+        for row in cohort["participants"]:row["owner"]="pc2"
+        o["sharedCohort"]=copy.deepcopy(cohort)
+
+def shared_fixture(owner="pc1",endpoint=None):
     m,o=fixture()
     m["schema"]=SCHEMA_SHARED;m["lease"]["exclusive"]=False
     m["build"]["peerQualifiedProcessId"]=12346
@@ -73,6 +85,10 @@ def shared_fixture():
         participants=[participant(m["runId"],m["taskId"],12345,20,90),participant(U("3"),"A1147",12346,21,91)])
     for k in ("lease","build","sharedCohort"):o[k]=copy.deepcopy(m[k])
     o["runtime"]["peerWpfQualified"]=True
+    if owner=="pc2":
+        bind_pc2(m,o,endpoint if endpoint is not None else "tcp:192.168.101.13,1433")
+    elif owner!="pc1" or endpoint is not None:
+        raise ValueError("fixture requires one exact reviewed client")
     return m,o
 
 
@@ -160,13 +176,73 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(k=k):
                 m,o=fixture();m["target"][k]=v;o["target"]=copy.deepcopy(m["target"])
                 self.assert_status(validate_review_only(m,o),"HOLD")
-    def test_remote_localhost_and_exact_endpoint(self):
-        m,o=fixture();m["target"]["clientMachine"]="PC2";o["target"]=copy.deepcopy(m["target"])
+    def test_exact_client_and_endpoint(self):
+        local=fixture()[0]["target"]
+        for endpoint in ("localhost","tcp:localhost,1433"):
+            self.assertEqual(owner_for_target(dict(local,endpoint=endpoint)),"pc1")
+        for endpoint in ("tcp:192.168.101.13,1433","tcp:"+SERVER+",1433"):
+            m,o=fixture();bind_pc2(m,o,endpoint)
+            self.assertEqual(owner_for_target(m["target"]),"pc2")
+            self.assert_status(validate_review_only(m,o),"READY_FOR_REVIEW")
+            self.assert_status(compare_terminal(m,o,terminal(m)),"TERMINAL_METADATA_MATCHED")
+        for client,endpoint in ((SERVER,"tcp:192.168.101.13,1433"),
+                                (PC2_CLIENT,"localhost"),(PC2_CLIENT,"tcp:localhost,1433"),
+                                ("PC2","tcp:192.168.101.13,1433"),
+                                ("FOREIGN-PC","tcp:192.168.101.13,1433"),
+                                (PC2_CLIENT.lower(),"tcp:192.168.101.13,1433"),
+                                (PC2_CLIENT,"tcp:192.168.101.12,1433"),
+                                (PC2_CLIENT,"tcp:192.168.101.13,1444"),
+                                (PC2_CLIENT,"tcp:"+SERVER+",1433;TrustServerCertificate=True")):
+            with self.subTest(client=client,endpoint=endpoint):
+                m,o=fixture();bind_pc2(m,o,endpoint)
+                m["target"]["clientMachine"]=client;o["target"]=copy.deepcopy(m["target"])
+                with self.assertRaises(Refused):owner_for_target(m["target"])
+                self.assert_status(validate_review_only(m,o),"HOLD")
+        m,o=fixture();bind_pc2(m,o)
+        m["lease"]["owner"]="pc1";o["lease"]=copy.deepcopy(m["lease"])
         self.assert_status(validate_review_only(m,o),"HOLD")
-        m["target"]["endpoint"]="tcp:192.168.101.13,1433";o["target"]=copy.deepcopy(m["target"])
+        m,o=fixture();bind_pc2(m,o);o["registry"]["authenticatedOwner"]="pc1"
         self.assert_status(validate_review_only(m,o),"HOLD")
-        m["lease"]["owner"]="pc2";o["lease"]=copy.deepcopy(m["lease"]);o["registry"]["authenticatedOwner"]="pc2"
-        self.assert_status(validate_review_only(m,o),"READY_FOR_REVIEW")
+        m,o=fixture("mutating_reversible");bind_pc2(m,o)
+        self.assertEqual(validate_review_only(m,o)["reason"],"REMOTE_READ_ONLY_REQUIRED")
+        self.assert_status(validate_review_only(m,o),"HOLD")
+
+    def test_shared_pc2_readonly_and_terminal_are_metadata_only(self):
+        for endpoint in ("tcp:192.168.101.13,1433","tcp:"+SERVER+",1433"):
+            m,o=shared_fixture(owner="pc2",endpoint=endpoint)
+            result=validate_review_only(m,o)
+            self.assert_status(result,"READY_FOR_REVIEW")
+            self.assertEqual(result["leaseMode"],"shared_read_only")
+            self.assertIs(result["nativeBackendApproved"],False)
+            self.assert_status(compare_terminal(m,o,shared_terminal(m)),"TERMINAL_METADATA_MATCHED")
+
+    def test_shared_pc2_rejects_mixed_owner_target_and_processes(self):
+        for part,key,value in (
+            ("target","clientMachine","FOREIGN-PC"),
+            ("target","endpoint","localhost"),
+            ("lease","owner","pc1"),
+            ("registry","authenticatedOwner","pc1"),
+            ("sharedCohort","authenticatedOwner","pc1"),
+            ("participant","owner","pc1"),
+            ("participant","processId",12345),
+            ("participant","processId",65432),
+            ("participant","principalSha256",H("d")),
+            ("participant","profileSha256",H("d")),
+            ("participant","writeMechanisms",[MECHANISM]),
+            ("participant","nativeSessions",[dict(sessionId=90,loginUtcTicks=1091)])):
+            with self.subTest(part=part,key=key):
+                m,o=shared_fixture(owner="pc2")
+                if part=="registry":
+                    o[part][key]=value
+                elif part=="participant":
+                    m["sharedCohort"]["participants"][1][key]=value
+                    o["sharedCohort"]=copy.deepcopy(m["sharedCohort"])
+                else:
+                    m[part][key]=value;o[part]=copy.deepcopy(m[part])
+                self.assert_status(validate_review_only(m,o),"HOLD")
+        m,o=shared_fixture(owner="pc2")
+        t=shared_terminal(m);t["sharedCohort"]["participants"][1]["owner"]="pc1"
+        self.assert_status(compare_terminal(m,o,t),"HOLD")
     def test_stale_and_extra_credentials(self):
         for part,k,v in (("target","deployment",U("f")),("baseline","journalCount",296),("baseline","ctVersion",295.0),
                          ("build","qualifiedProcessId",1),("evidence","nativeBeforeSha256",H("d")),("casePayload","sha256",H("f"))):

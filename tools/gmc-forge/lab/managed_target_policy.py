@@ -10,6 +10,7 @@ import re
 SCHEMA = "gmc-forge.managed-target.v1"
 SCHEMA_SHARED = "gmc-forge.managed-target.v2-readonly-shared"
 SERVER = "WIN-PJILKU9M5U1"
+PC2_CLIENT = "WIN-03810OJ4GLM"
 CATALOG = "GmcSmetaPilot_Test_Home_20261224_153318"
 DB_ID = 193
 DB_GUID = "8e351f6a-2b90-4dc4-be79-558d3593a4b7"
@@ -59,7 +60,8 @@ def same(a, b):
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a,b))
     return a == b
 
-def target(v):
+def owner_for_target(v):
+    """Validate metadata and identify the exact reviewed client, not its live identity."""
     fields(v,"serverMachine serverInstance database databaseId databaseGuid clientMachine endpoint contractVersion deployment epoch profileSha256 approvedTargetSha256 principalSha256","TARGET_SCHEMA")
     need(v["serverMachine"] == SERVER and v["serverInstance"]=="default"
          and v["database"]==CATALOG and same(v["databaseId"],DB_ID) and v["databaseGuid"]==DB_GUID,
@@ -68,13 +70,20 @@ def target(v):
     # Canonical endpoint values from the reviewed local profile, not a connection string.
     if client == SERVER:
         need(v["endpoint"] in ("localhost","tcp:localhost,1433"),"OWNER_LOCAL_ENDPOINT_REQUIRED")
+        owner="pc1"
     else:
-        need(v["endpoint"]=="tcp:192.168.101.13,1433","REMOTE_OWNER_ENDPOINT_REQUIRED")
+        need(client==PC2_CLIENT,"REVIEWED_CLIENT_MACHINE_REQUIRED")
+        need(v["endpoint"] in ("tcp:192.168.101.13,1433","tcp:"+SERVER+",1433"),"REMOTE_OWNER_ENDPOINT_REQUIRED")
+        owner="pc2"
     # Current approved runtime is specifically v1. A v2 profile needs its own review.
     need(same(v["contractVersion"],1),"REVIEWED_RUNTIME_CONTRACT_REQUIRED")
     pin(v["deployment"],32,"DEPLOYMENT_REQUIRED"); guid(v["epoch"],"EPOCH_REQUIRED")
     for k in ("profileSha256","approvedTargetSha256","principalSha256"):
         pin(v[k],64,"TARGET_PIN_REQUIRED")
+    return owner
+
+def target(v):
+    owner_for_target(v)
 
 def build(v):
     fields(v,"productSha toolingSha executableSha256 assemblySha256 qualifiedProcessId peerQualifiedProcessId warmRuntime","BUILD_SCHEMA")
@@ -135,19 +144,20 @@ def baseline(v, mode):
              and o["fixtureId"] is None and o["ownerMarker"] is None,"SYNTHETIC_OWNER_REQUIRED")
 
 def shared_cohort(v, m):
-    """Metadata for exactly two current local read-only participants, never a launch grant.
+    """Metadata for two read-only participants on the same reviewed client.
 
     The reviewed observer must independently authenticate the complete central
     registry and native SQL session/process identities. Repeated user fields
     are not that proof. A writer or uncertain outcome remains globally exclusive.
     """
+    owner=owner_for_target(m["target"])
     fields(v,"snapshotDigest registryProofSha256 complete authenticatedOwner exactRepoPin noTargetWriter participants","SHARED_COHORT_SCHEMA")
     pin(v["snapshotDigest"],64,"SHARED_SNAPSHOT_DIGEST_REQUIRED")
     need(v["registryProofSha256"]==m["evidence"]["registryProofSha256"] and v["complete"] is True
-         and v["authenticatedOwner"]=="pc1" and v["exactRepoPin"]==m["lease"]["repoSha"]
+         and v["authenticatedOwner"]==owner and v["exactRepoPin"]==m["lease"]["repoSha"]
          and v["noTargetWriter"] is True,"SHARED_VERIFIED_REGISTRY_REQUIRED")
-    need(m["target"]["clientMachine"]==SERVER and m["lease"]["owner"]=="pc1"
-         and m["build"]["peerQualifiedProcessId"] is not None,"SHARED_LOCAL_QUALIFIED_PAIR_REQUIRED")
+    need(m["lease"]["owner"]==owner and m["build"]["peerQualifiedProcessId"] is not None,
+         "SHARED_LOCAL_QUALIFIED_PAIR_REQUIRED")
     rows=v["participants"]
     need(type(rows) is list and len(rows)==2,"SHARED_EXACT_TWO_PARTICIPANTS_REQUIRED")
     seen_claims=set(); seen_tasks=set(); seen_pids=set(); seen_sessions=set()
@@ -158,7 +168,7 @@ def shared_cohort(v, m):
         task=token(row["taskId"],"SHARED_TASK_REQUIRED")
         pid=number(row["processId"],1,"SHARED_PROCESS_ID_REQUIRED")
         number(row["processStartUtcTicks"],1,"SHARED_PROCESS_START_REQUIRED")
-        need(row["owner"]=="pc1" and claim not in seen_claims and task not in seen_tasks and pid not in seen_pids
+        need(row["owner"]==owner and claim not in seen_claims and task not in seen_tasks and pid not in seen_pids
              and row["executableSha256"]==m["build"]["executableSha256"]
              and row["profileSha256"]==m["target"]["profileSha256"]
              and row["principalSha256"]==m["target"]["principalSha256"],"SHARED_DISTINCT_EXACT_PROCESSES_REQUIRED")
@@ -197,11 +207,13 @@ def validate_review_only(manifest, observed):
         run=pin(m["runId"],32,"RUN_ID_REQUIRED")
         a=fields(m["approval"],"managedSingleDatabase reviewed","APPROVAL_SCHEMA")
         need(a["managedSingleDatabase"] is True and type(a["reviewed"]) is bool,"MANAGED_ONLY_REQUIRED")
-        target(m["target"]); build(m["build"]); scenario(m["scenario"]); baseline(m["baseline"],m["scenario"]["mode"])
+        owner=owner_for_target(m["target"])
+        build(m["build"]); scenario(m["scenario"]); baseline(m["baseline"],m["scenario"]["mode"])
         if shared:need(m["scenario"]["mode"]=="read_only","SHARED_READ_ONLY_REQUIRED")
+        if owner=="pc2":need(m["scenario"]["mode"]=="read_only","REMOTE_READ_ONLY_REQUIRED")
         l=fields(m["lease"],"forgeClaimId standLeaseId owner repoSha targetGuid runId mechanism exclusive scopeConfirmed","LEASE_SCHEMA")
         need(l["forgeClaimId"]==l["standLeaseId"]==l["runId"]==run and l["mechanism"]==MECHANISM
-             and l["owner"]==("pc1" if m["target"]["clientMachine"]==SERVER else "pc2")
+             and l["owner"]==owner
              and l["repoSha"]==m["build"]["toolingSha"] and l["targetGuid"]==DB_GUID and
              l["exclusive"] is (not shared) and l["scopeConfirmed"] is True,"EXACT_SHARED_OR_EXCLUSIVE_LEASE_REQUIRED" if shared else "EXACT_EXCLUSIVE_LEASE_REQUIRED")
         e=fields(m["evidence"],"approvedTargetSha256 nativeBeforeSha256 buildReviewSha256 leaseProofSha256 registryProofSha256","EVIDENCE_SCHEMA")

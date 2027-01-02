@@ -1,4 +1,5 @@
 """Synthetic fixtures only. No product executable, SQL, restore or real fixture access."""
+import copy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -170,12 +171,12 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(result.stdout.decode().strip(),hashlib.sha256(harmless.read_bytes()).hexdigest())
 
 
-def managed_fixture():
+def managed_fixture(owner="pc1", endpoint=None):
     from test_managed_target_policy import shared_fixture
-    m,_=shared_fixture()
+    m,_=shared_fixture(owner=owner, endpoint=endpoint)
     roles={}
     for role,task,entry in zip(r.OPENING.roles,r.OPENING.tasks,m["sharedCohort"]["participants"]):
-        baseline=shared_fixture()[0]["baseline"]
+        baseline=copy.deepcopy(m["baseline"])
         baseline["owner"].update(kind="kp",documentIds=entry["documentIds"])
         roles[role]=dict(taskId=task,runId=entry["claimId"],baseline=baseline,
             casePayload=dict(m["casePayload"],basename=f"owner-{role}.json",sha256=role*64))
@@ -185,30 +186,56 @@ def managed_fixture():
 
 class ManagedRecipeTest(unittest.TestCase):
     def test_existing_owner_and_nonzero_checkpoint(self):
-        meta=r.managed_pair(managed_fixture())
-        for role in r.OPENING.roles:
-            env=dict(r.managed_environment(Path.cwd()/"manifest.json",role,meta))
-            self.assertEqual(len(env),3)
-            self.assertEqual(env[r.OPENING.selector],"1")
-            self.assertTrue(all(k.startswith("GMC_INPUT_MANAGED_") for k in env))
-            payload=r.owner_payload(meta,role)
-            self.assertEqual(payload["checkpoint"]["journalCount"],295)
-            self.assertEqual(payload["forgeClaimId"],meta["roles"][role]["runId"])
-            self.assertNotIn("childPid",payload)
+        for owner,endpoint in (("pc1","localhost"),("pc1","tcp:localhost,1433"),
+                               ("pc2","tcp:192.168.101.13,1433"),
+                               ("pc2","tcp:"+r.managed.SERVER+",1433")):
+            with self.subTest(owner=owner,endpoint=endpoint):
+                fixture=managed_fixture(owner,endpoint if owner=="pc2" else None)
+                if owner=="pc1":
+                    fixture["target"]["endpoint"]=endpoint
+                meta=r.managed_pair(fixture)
+                self.assertEqual(r.managed.owner_for_target(meta["target"]),owner)
+                for role in r.OPENING.roles:
+                    env=dict(r.managed_environment(Path.cwd()/"manifest.json",role,meta))
+                    self.assertEqual(len(env),3)
+                    self.assertEqual(env[r.OPENING.selector],"1")
+                    self.assertTrue(all(k.startswith("GMC_INPUT_MANAGED_") for k in env))
+                    payload=r.owner_payload(meta,role)
+                    self.assertEqual(payload["checkpoint"]["journalCount"],295)
+                    self.assertEqual(payload["forgeClaimId"],meta["roles"][role]["runId"])
+                    self.assertEqual(payload["target"]["server"],r.managed.SERVER)
+                    self.assertNotIn("childPid",payload)
+
+    def test_reject_unreviewed_client_or_mismatched_endpoint(self):
+        cases=(("pc2","endpoint","localhost"),("pc2","endpoint","tcp:localhost,1433"),
+               ("pc2","endpoint","tcp:192.168.101.13,1434"),
+               ("pc2","clientMachine","UNREVIEWED-PC"),
+               ("pc2","clientMachine",r.managed.SERVER),
+               ("pc1","endpoint","tcp:192.168.101.13,1433"),
+               ("pc1","clientMachine",r.managed.PC2_CLIENT))
+        for owner,key,value in cases:
+            meta=managed_fixture(owner)
+            meta["target"][key]=value
+            with self.subTest(owner=owner,key=key,value=value),self.assertRaises(r.managed.Refused):
+                r.managed_pair(meta)
 
     def test_reject_foreign_owner_duplicate_claim_drift_and_write(self):
-        for path,value in [(("target","databaseId"),194),(("roles","a","taskId"),"980"),
-                (("roles","b","runId"),"2"*32),(("roles","a","baseline","ctVersion"),296),
-                (("roles","b","baseline","owner","synthetic"),True),
-                (("roles","b","casePayload","basename"),"../owner-b.json"),
-                (("roles","b","casePayload","schema"),"gmc-forge.managed-group-owner.v1")]:
-            meta=managed_fixture()
-            obj=meta
-            for key in path[:-1]:
-                obj=obj[key]
-            obj[path[-1]]=value
-            with self.subTest(path=path),self.assertRaises(r.managed.Refused):
-                r.managed_pair(meta)
+        for owner in ("pc1","pc2"):
+            for path,value in [(("target","databaseId"),194),(("roles","a","taskId"),"980"),
+                    (("roles","b","runId"),"2"*32),(("roles","a","baseline","ctVersion"),296),
+                    (("roles","b","baseline","owner","synthetic"),True),
+                    (("roles","b","casePayload","basename"),"../owner-b.json"),
+                    (("roles","b","casePayload","schema"),"gmc-forge.managed-group-owner.v1"),
+                    (("roles","b","casePayload","sha256"),"a"*64),
+                    (("productSha",),"not-a-build-pin"),
+                    (("assemblySha256",),"b"*63)]:
+                meta=managed_fixture(owner)
+                obj=meta
+                for key in path[:-1]:
+                    obj=obj[key]
+                obj[path[-1]]=value
+                with self.subTest(owner=owner,path=path),self.assertRaises(r.managed.Refused):
+                    r.managed_pair(meta)
 
 
 if __name__=="__main__":

@@ -207,6 +207,171 @@ class ManagedBackendTest(unittest.TestCase):
             b.verified_pair(self.meta,dict(self.snapshot,snapshotClaimCount=3,
                 claims=self.rows+[dict(self.rows[0],claimId="4"*32,writeMechanisms=[rr.managed.MECHANISM])]))
 
+    def test_pc2_pair_uses_only_exact_target_owner_and_pinned_snapshot(self):
+        from test_role_recipe import managed_fixture
+        for endpoint in ("tcp:192.168.101.13,1433","tcp:"+rr.managed.SERVER+",1433"):
+            meta=managed_fixture(owner="pc2",endpoint=endpoint)
+            rows=[dict(row,owner="pc2") for row in self.rows]
+            snapshot=dict(self.snapshot,configuredOwner="pc2",claims=rows)
+            self.assertEqual(b.verified_pair(meta,snapshot),H("e"))
+            for changes in (dict(configuredOwner="pc1"),dict(repoSha="9"*40),
+                            dict(snapshotVerified=False),dict(snapshotClaimCount=1),
+                            dict(claims=[dict(rows[0],owner="pc1"),rows[1]]),
+                            dict(claims=[dict(rows[0],repoSha="9"*40),rows[1]]),
+                            dict(claims=[dict(rows[0],readMechanisms=[]),rows[1]]),
+                            dict(snapshotClaimCount=3,claims=rows+[dict(rows[0],claimId="9"*32,
+                                owner="pc1",writeMechanisms=[rr.managed.MECHANISM])])):
+                with self.subTest(endpoint=endpoint,changes=changes),self.assertRaises(m.Refused):
+                    b.verified_pair(meta,dict(snapshot,**changes))
+            for change in (dict(clientMachine="OTHERHOST"),dict(endpoint="localhost"),
+                           dict(databaseId=192),dict(databaseGuid="00000000-0000-0000-0000-000000000000"),
+                           dict(profileSha256="broken")):
+                with self.subTest(change=change),self.assertRaises(m.Refused):
+                    b.verified_pair(dict(meta,target=dict(meta["target"],**change)),snapshot)
+            with self.assertRaises(m.Refused):
+                b.verified_pair(self.meta,snapshot)
+
+    def test_local_client_host_and_independent_profile_bytes(self):
+        from test_role_recipe import managed_fixture
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            pc1=root/"pc1-profile.json"
+            pc2=root.joinpath(*b.MANAGED_PC2_PROFILE_PARTS)
+            pc2.parent.mkdir(parents=True)
+            raw=b'{"synthetic":"profile metadata only"}'
+            pc1.write_bytes(raw)
+            pc2.write_bytes(raw)
+            for owner,profile in (("pc1",pc1),("pc2",pc2)):
+                meta=managed_fixture(owner=owner)
+                meta["target"]["profileSha256"]=sha256(raw).hexdigest()
+                with patch.object(b.os,"name","nt"),patch.object(b.socket,"gethostname",
+                        return_value=meta["target"]["clientMachine"].lower()):
+                    self.assertEqual(b._local_target_owner(meta),owner)
+                    with patch.object(b,"MANAGED_PC1_PROFILE",pc1),patch.object(b,"_known_local_appdata",return_value=root):
+                        self.assertEqual(b._verify_profile_pin(meta),profile)
+                        with self.assertRaisesRegex(m.Refused,"MANAGED_PROFILE_PIN_MISMATCH"):
+                            b._verify_profile_pin(dict(meta,target=dict(meta["target"],profileSha256=H("9"))))
+                other=rr.managed.SERVER if owner=="pc2" else rr.managed.PC2_CLIENT
+                for host in (other,"FOREIGNHOST"):
+                    with patch.object(b.os,"name","nt"),patch.object(b.socket,"gethostname",return_value=host), \
+                         patch.object(b,"_known_local_appdata") as known, \
+                         self.assertRaisesRegex(m.Refused,"MANAGED_CLIENT_MACHINE_MISMATCH"):
+                        b._verify_profile_pin(meta)
+                    known.assert_not_called()
+
+    def test_pc2_known_folder_profile_ignores_environment_and_same_hash_alias(self):
+        from test_role_recipe import managed_fixture
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as d:
+            known=Path(d)/"known"
+            alternate=Path(d)/"alternate"
+            canonical=known.joinpath(*b.MANAGED_PC2_PROFILE_PARTS)
+            alias=alternate.joinpath(*b.MANAGED_PC2_PROFILE_PARTS)
+            for path in (canonical,alias):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"synthetic profile - identical bytes")
+            meta=managed_fixture(owner="pc2")
+            meta["target"]["profileSha256"]=sha256(canonical.read_bytes()).hexdigest()
+            with patch.object(b.os,"name","nt"),patch.object(b.socket,"gethostname",return_value=rr.managed.PC2_CLIENT), \
+                 patch.object(b,"_known_local_appdata",return_value=known), \
+                 patch.dict(b.os.environ,{"LOCALAPPDATA":str(alternate)}):
+                self.assertEqual(b._managed_profile_path(meta),canonical)
+                self.assertEqual(b._verify_profile_pin(meta),canonical)
+                canonical.unlink()
+                with self.assertRaisesRegex(m.Refused,"MANAGED_PROFILE_PIN_MISMATCH"):
+                    b._verify_profile_pin(meta)
+                # Same reviewed SHA at an arbitrary alternate path is not a fallback.
+                self.assertEqual(sha256(alias.read_bytes()).hexdigest(),meta["target"]["profileSha256"])
+
+    def test_native_driver_binds_remote_endpoint_and_os_before_sql(self):
+        # Build/inspect the fixed argument vector only. Never invoke PowerShell,
+        # read a live profile, run native SQL or open WPF here.
+        import base64
+        from types import SimpleNamespace
+        from test_role_recipe import managed_fixture
+        backend=object.__new__(b.ReviewedBackend)
+        backend.simulated=True
+        backend.a=SimpleNamespace(repo=Path.cwd(),manifest=Path.cwd()/"manifest.json",
+                                  manifest_sha=H("a"))
+        backend.fixture=Path.cwd()
+        backend.pins=SimpleNamespace(pwsh=Path.cwd()/"pwsh.exe",pwsh_sha=H("d"),warm_sha=H("e"),
+                                     observer_sha=H("f"),runtime_sha=H("7"))
+        backend.witness={}
+        record=dict(purpose="checkpoint",role=None,attemptSha256=None)
+        for owner in ("pc1","pc2"):
+            meta=managed_fixture(owner=owner)
+            known=Path.cwd()/"mock-known-folder"
+            with patch.object(b.machine,"managed_metadata",return_value=meta), \
+                 patch.object(rr,"digest",return_value=H("d")), \
+                 patch.object(b,"_known_local_appdata",return_value=known):
+                argv=backend._managed_argv(b.NATIVE_PS,Path.cwd()/"gate.json",record)
+            source=base64.b64decode(argv[-1]).decode("utf-16le")
+            encoded=source.split("FromBase64String('",1)[1].split("')",1)[0]
+            args=json.loads(base64.b64decode(encoded))
+            self.assertEqual(args["clientMachine"],meta["target"]["clientMachine"])
+            self.assertEqual(args["profileHash"],meta["target"]["profileSha256"])
+            self.assertEqual(args["endpoint"],meta["target"]["endpoint"])
+            self.assertEqual(Path(args["profile"]),b.MANAGED_PC1_PROFILE if owner=="pc1" else
+                             known.joinpath(*b.MANAGED_PC2_PROFILE_PARTS))
+            self.assertLess(source.index("$clientMachine -cne $p.clientMachine"),
+                            source.index("Read-ManagedJournalWindow @options"))
+            self.assertLess(source.index("    CheckManagedProfile\n"),source.index("Read-ManagedJournalWindow @options"))
+            # The role and native gate share the same exact path verifier.
+            self.assertTrue(b.ROLE_PS.startswith(b.GATE_PS) and b.NATIVE_PS.startswith(b.GATE_PS))
+            self.assertIn("GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)",b.GATE_PS)
+            self.assertIn("[IO.FileAttributes]::ReparsePoint",b.GATE_PS)
+            self.assertIn("CheckFile $profilePath $p.profileHash",b.GATE_PS)
+            self.assertLess(source.index("Assert-ManagedConnection $builder"),
+                            source.index("Read-ManagedJournalWindow @options"))
+            self.assertLess(source.index("$builder.DataSource -cne $p.endpoint"),
+                            source.index("Read-ManagedJournalWindow @options"))
+
+    def test_pc2_native_pair_projection_checks_roster_principal_and_expected_pins(self):
+        from types import SimpleNamespace
+        from test_role_recipe import managed_fixture
+        from test_managed_target_policy import shared_fixture
+        meta=managed_fixture(owner="pc2")
+        meta["roles"]["b"]["baseline"]=meta["roles"]["a"]["baseline"]
+        backend=object.__new__(b.ReviewedBackend)
+        backend.meta=meta
+        backend.a=SimpleNamespace(approved_target_sha=meta["target"]["approvedTargetSha256"],recipe_pin_sha=H("1"))
+        backend.native_hashes={"checkpoint":H("5")}
+        backend.registry_before=shared_fixture(owner="pc2")[1]["registry"]
+        backend.bound={}
+        backend.witness={}
+        roster=[]
+        for i,role in enumerate(("a","b")):
+            backend.witness[role]=dict(childPid=30+i,childStartUtcTicks=100+i)
+            roster.append(dict(processId=30+i,processStartUtcTicks=100+i,principalSha256=meta["target"]["principalSha256"],
+                               nativeSessions=[dict(sessionId=50+i,loginUtcTicks=120+i)]))
+        cursor=dict(Journal=295,CT=295,TrackingBegin=0,JournalObject=1070626857)
+        owner=dict(Complete=True,BusinessTableCount=40,ExecutionAllowed=False,CurrentPass=False,
+            OwnerNamespaceProofSha256=H("a"),OwnerFingerprintSha256=H("6"),TargetRowsSha256=H("7"),CollateralSha256=H("8"))
+        window=dict(cursor,Phase="mounted",Status="NATIVE_JOURNAL_OBSERVED",OwnerObservation=owner,
+            Operations=[],PrefixCount=295,BaseCT=295,PriorJournalPrefixSha256=H("5"),
+            ReadOnlyRoster=dict(cursor,Status="NATIVE_READONLY_SESSION_ROSTER_OBSERVED",Participants=roster))
+        b.check_owner(meta,window,"mounted")
+        proof=backend._pair_proof(window,"mounted",H("d"),H("5"))
+        for row in proof["observed"].values():
+            self.assertEqual(row["lease"]["owner"],"pc2")
+            self.assertEqual(row["registry"]["authenticatedOwner"],"pc2")
+            self.assertEqual(row["sharedCohort"]["authenticatedOwner"],"pc2")
+            self.assertEqual({r["owner"] for r in row["sharedCohort"]["participants"]},{"pc2"})
+        backend._match_pair(proof,False)
+        import copy
+        for changes in (dict(processId=99),dict(processStartUtcTicks=99),dict(principalSha256=H("0"))):
+            bad=copy.deepcopy(window)
+            bad["ReadOnlyRoster"]["Participants"][0].update(changes)
+            with self.assertRaises(m.Refused):backend._pair_proof(bad,"mounted",H("d"),H("5"))
+        for field,changes in (("lease",dict(owner="pc1")),("registry",dict(authenticatedOwner="pc1")),
+                              ("build",dict(toolingSha="9"*40)),("target",dict(profileSha256=H("0")))):
+            bad=copy.deepcopy(proof)
+            bad["observed"]["a"][field].update(changes)
+            with self.assertRaises(m.Refused):backend._match_pair(bad,False)
+        for changes in (dict(Journal=296),dict(CT=296),dict(PriorJournalPrefixSha256=H("0"))):
+            with self.assertRaises(m.Refused):b.check_window(meta,dict(window,**changes))
+
     def test_exact_native_and_terminal_pair(self):
         from test_managed_target_policy import shared_fixture,shared_terminal
         import copy
@@ -610,6 +775,18 @@ class ReconciliationTest(unittest.TestCase):
         # Existing v1 refusal cannot reconcile a mounted child, regardless of log.
         approval.write_bytes(m.record_bytes(self.approval))
         with self.assertRaises((m.Refused,rr.managed.Refused)):self.history()
+
+    def test_pc2_reconciliation_snapshot_refuses_foreign_registry_or_target_claim(self):
+        from test_role_recipe import managed_fixture
+        meta=managed_fixture(owner="pc2")
+        current="9"*40
+        snapshot=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,
+            configuredOwner="pc2",repoSha=current,snapshotClaimCount=0,claims=[],snapshotDigest=H("e"))
+        self.assertEqual(b._reconciliation_snapshot(meta,snapshot,current),H("e"))
+        for bad in (dict(snapshot,configuredOwner="pc1"),dict(snapshot,repoSha="8"*40),
+                    dict(snapshot,snapshotClaimCount=1,claims=[dict(claimId="9"*32,
+                        readMechanisms=[],writeMechanisms=[rr.managed.MECHANISM])])):
+            with self.assertRaises(m.Refused):b._reconciliation_snapshot(meta,bad,current)
 
     def test_current_authenticated_scope_refuses_foreign_target(self):
         current="9"*40

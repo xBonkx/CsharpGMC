@@ -16,6 +16,7 @@ import uuid
 import base64
 import hashlib
 import os
+import socket
 import ctypes
 from ctypes import wintypes
 import sys
@@ -31,6 +32,8 @@ from owned_winps import OwnedChild, OwnedProcessError
 BASENAME=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\Z")
 HARMLESS_MARKER="FORGE_REVIEWED_ROLE_HARMLESS_PASS role={role} portable_sha=True child_env_ready=True gate_verified=True no_app=True no_sql=True"
 PROTOCOL="forge-reviewed-gated-winps-v1"
+MANAGED_PC1_PROFILE=Path("C:/ProgramData/GmcSmetaS01Home/runtime-launch.json")
+MANAGED_PC2_PROFILE_PARTS=("GMCForgeClient","managed-home","runtime-launch.json")
 
 
 @dataclass(frozen=True)
@@ -71,12 +74,36 @@ function CheckFile($path,$hash) {
     try {if ([BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') -ine $hash) {throw 'pin'}}
     finally {$sha.Dispose();$stream.Dispose()}
 }
+function CheckManagedProfile {
+    $clientMachine=[Environment]::MachineName
+    if ($clientMachine -cne $p.clientMachine) {throw 'target'}
+    if ($clientMachine -ceq 'WIN-PJILKU9M5U1') {
+        $profilePath='C:\ProgramData\GmcSmetaS01Home\runtime-launch.json'
+    } elseif ($clientMachine -ceq 'WIN-03810OJ4GLM') {
+        $localData=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if ([String]::IsNullOrWhiteSpace($localData)) {throw 'profile'}
+        $profilePath=Join-Path $localData 'GMCForgeClient\managed-home\runtime-launch.json'
+    } else {throw 'target'}
+    # No aliases, user-provided path, drive reassignment or reparse traversal.
+    if (![String]::Equals($p.profile,$profilePath,[StringComparison]::OrdinalIgnoreCase)) {throw 'profile'}
+    $root=[IO.Path]::GetPathRoot($profilePath)
+    if ($root -notmatch '^[a-zA-Z]:\\$' -or ([IO.DriveInfo]::new($root)).DriveType -ne [IO.DriveType]::Fixed) {throw 'profile'}
+    $info=[IO.FileInfo]::new($profilePath)
+    if (!$info.Exists -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'profile'}
+    $dir=$info.Directory
+    while ($null -ne $dir) {
+        if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'profile'}
+        $dir=$dir.Parent
+    }
+    CheckFile $profilePath $p.profileHash
+}
 try {
     $limit=[DateTime]::UtcNow.AddSeconds(10)
     while (![IO.File]::Exists($p.gate) -and [DateTime]::UtcNow -lt $limit) {Start-Sleep -Milliseconds 20}
     CheckFile $p.gate $p.gateHash
     CheckFile $p.manifest $p.manifestHash
     if ($p.attemptHash) {CheckFile $p.marker $p.attemptHash}
+    CheckManagedProfile
 """
 ROLE_PS=GATE_PS+r"""
     CheckFile $p.portable $p.portableHash
@@ -123,6 +150,9 @@ NATIVE_PS=GATE_PS+r"""
     $profile=Read-ManagedProfile (Read-ManagedJson $ps 65536)
     if ($profile.Deployment -cne $p.deployment -or [Guid]$profile.Epoch -ne [Guid]$p.epoch) {throw 'target'}
     $context=Open-ManagedDriverContext $dir $m
+    $builder=[Microsoft.Data.SqlClient.SqlConnectionStringBuilder]::new($profile.ConnectionString)
+    Assert-ManagedConnection $builder ([Environment]::MachineName)
+    if ($builder.DataSource -cne $p.endpoint) {throw 'target'}
     $options=@{Profile=$profile;Core=$context.Core;ExpectedPid=0;PeerPid=0;ManagedCheckPhase=$p.phase;
         BaselineCT=$p.ct;BaselineJournal=$p.journal;BaselinePrefixSha256=$p.prefix}
     if ($p.phase -in 'mounted','observed') {
@@ -198,13 +228,82 @@ def forge_client():
         sys.path.pop(0)
 
 
+def _target_owner(meta):
+    try:
+        return rr.managed.owner_for_target(meta["target"])
+    except (ValueError,TypeError,KeyError):
+        raise machine.Refused("MANAGED_TARGET_UNVERIFIED") from None
+
+
+def _local_target_owner(meta):
+    owner=_target_owner(meta)
+    # OS hostname, not a requester-controlled COMPUTERNAME override. The
+    # native guards independently verify the same host and each SQL session.
+    machine.need(os.name=="nt" and socket.gethostname().upper()==meta["target"]["clientMachine"],
+                 "MANAGED_CLIENT_MACHINE_MISMATCH")
+    return owner
+
+
+def _known_local_appdata():
+    # Resolve the current Windows user's known folder, never LOCALAPPDATA from
+    # a caller-controlled environment. No directory creation or profile copy.
+    machine.need(os.name=="nt","MANAGED_LOCAL_APPDATA_UNAVAILABLE")
+    class FolderId(ctypes.Structure):
+        _fields_=[("a",ctypes.c_uint32),("b",ctypes.c_uint16),("c",ctypes.c_uint16),
+                  ("d",ctypes.c_ubyte*8)]
+    folder_id=FolderId.from_buffer_copy(uuid.UUID("f1b32785-6fba-4fcf-9d55-7b8e7f157091").bytes_le)
+    result=ctypes.c_void_p()
+    try:
+        get=ctypes.WinDLL("shell32",use_last_error=True).SHGetKnownFolderPath
+        get.argtypes=[ctypes.POINTER(FolderId),wintypes.DWORD,wintypes.HANDLE,ctypes.POINTER(ctypes.c_void_p)]
+        get.restype=ctypes.c_long
+        release=ctypes.WinDLL("ole32",use_last_error=True).CoTaskMemFree
+        release.argtypes=[ctypes.c_void_p]
+        release.restype=None
+        try:
+            machine.need(get(ctypes.byref(folder_id),0,None,ctypes.byref(result))==0 and result.value,
+                         "MANAGED_LOCAL_APPDATA_UNAVAILABLE")
+            path=Path(ctypes.wstring_at(result.value))
+        finally:
+            if result.value:release(result)
+        drive_type=ctypes.WinDLL("kernel32",use_last_error=True).GetDriveTypeW
+        drive_type.argtypes=[wintypes.LPCWSTR]
+        drive_type.restype=wintypes.UINT
+        machine.need(path.is_absolute() and re.fullmatch(r"[a-zA-Z]:",path.drive) and path.anchor==path.drive+"\\" and
+                     drive_type(path.anchor)==3,"MANAGED_LOCAL_APPDATA_UNAVAILABLE")
+        return path
+    except (OSError,AttributeError):
+        raise machine.Refused("MANAGED_LOCAL_APPDATA_UNAVAILABLE") from None
+
+
+def _managed_profile_path(meta):
+    if _target_owner(meta)=="pc1":
+        return MANAGED_PC1_PROFILE
+    return _known_local_appdata().joinpath(*MANAGED_PC2_PROFILE_PARTS)
+
+
+def _verify_profile_pin(meta):
+    # The backend may not supply a different profile or connection string.
+    # Check only its immutable digest; the pinned driver reads its exact bytes,
+    # validates the provider connection, and witnesses the native server.
+    _local_target_owner(meta)
+    profile=_managed_profile_path(meta)
+    try:
+        digest=rr.digest(profile,65536)
+    except (OSError,ValueError,rr.lab.Blocked):
+        raise machine.Refused("MANAGED_PROFILE_PIN_MISMATCH") from None
+    machine.need(digest==meta["target"]["profileSha256"],"MANAGED_PROFILE_PIN_MISMATCH")
+    return profile
+
+
 def verified_pair(meta,snapshot):
     """Match the exact LAN claims, not a subset of a truncated claims_status."""
     p=rr.managed
+    owner=_target_owner(meta)
     rows=snapshot.get("claims")
     machine.need(snapshot.get("status")=="VERIFIED_INTERNAL_SNAPSHOT" and
         snapshot.get("claimsComplete") is True and snapshot.get("snapshotVerified") is True and
-        snapshot.get("repoSha")==meta["toolingSha"] and snapshot.get("configuredOwner")=="pc1" and
+        snapshot.get("repoSha")==meta["toolingSha"] and snapshot.get("configuredOwner")==owner and
         type(rows) is list and p.same(snapshot.get("snapshotClaimCount"),len(rows)) and
         machine.sha(snapshot.get("snapshotDigest")),"COMPLETE_VERIFIED_SNAPSHOT_REQUIRED")
     expected={r["runId"]:r for r in meta["roles"].values()}
@@ -219,7 +318,7 @@ def verified_pair(meta,snapshot):
         row=expected[cid]
         doc=row["baseline"]["owner"]["documentIds"][0]
         machine.need(claim["scopeConfirmed"] is True and claim["repoSha"]==meta["toolingSha"] and
-            claim["owner"]=="pc1" and claim["id"]==row["taskId"] and claim["domain"]=="acceptance" and
+            claim["owner"]==owner and claim["id"]==row["taskId"] and claim["domain"]=="acceptance" and
             writes==[] and sorted(reads)==sorted([p.MECHANISM,f"qa-testhome-193-doc{doc}"]),
             "EXACT_READ_ONLY_LEASE_REQUIRED")
         seen.add(cid)
@@ -575,9 +674,10 @@ def _process_exited_or_reused(pid,start):
 
 
 def _reconciliation_snapshot(meta,snapshot,current_sha):
+    owner=_target_owner(meta)
     rows=snapshot.get("claims")
     machine.need(snapshot.get("status")=="VERIFIED_INTERNAL_SNAPSHOT" and snapshot.get("claimsComplete") is True
-        and snapshot.get("snapshotVerified") is True and snapshot.get("configuredOwner")=="pc1"
+        and snapshot.get("snapshotVerified") is True and snapshot.get("configuredOwner")==owner
         and snapshot.get("repoSha")==current_sha and type(rows) is list
         and rr.managed.same(snapshot.get("snapshotClaimCount"),len(rows))
         and machine.sha(snapshot.get("snapshotDigest")),"RECONCILIATION_SNAPSHOT_REQUIRED")
@@ -624,6 +724,8 @@ def reconcile_consumed_readonly(fixture,store,current_sha):
                  "RECONCILIATION_PRIVATE_FIXTURE")
     private=_reconciliation_private(fixture,Path(store.repo),client,pairing)
     run,meta,bindings,processes,observed_at=_reconciliation_history(fixture,private)
+    # Historical PID evidence is meaningful only on the owning client host.
+    _local_target_owner(meta)
     receipt_path=run/RECONCILIATION_NAME
     machine.need(not receipt_path.exists() and not receipt_path.is_symlink(),"RECONCILIATION_ALREADY_RECORDED")
     machine.need(observed_at<=machine.time_utc(),"RECONCILIATION_TIME")
@@ -884,13 +986,14 @@ class ReviewedBackend:
     def _managed_argv(self,script,gate,record):
         a=self.a
         meta=machine.managed_metadata(a)
+        profile=_managed_profile_path(meta) if self.simulated else _verify_profile_pin(meta)
         phase,role=record["purpose"],record["role"]
         exe=a.repo/rr.lab.EXECUTABLE
         params=dict(gate=str(gate),gateHash=hashlib.sha256(machine.record_bytes(record)).hexdigest(),
                     manifest=str(a.manifest),manifestHash=a.manifest_sha,marker=str(self.fixture/rr.ATTEMPT_NAME),
                     attemptHash=record["attemptSha256"],exe=str(exe),exeHash=meta["executableSha256"])
-        params.update(profile=str(Path("C:/ProgramData/GmcSmetaS01Home/runtime-launch.json")),
-                      profileHash=meta["target"]["profileSha256"])
+        params.update(profile=str(profile),profileHash=meta["target"]["profileSha256"],
+                      clientMachine=meta["target"]["clientMachine"])
         if script==ROLE_PS:
             machine.need(phase in ("harmless","role") and role in OPENING.roles,"INVALID_ROLE_PHASE")
             spec=machine.role_specs(a)[OPENING.roles.index(role)]
@@ -917,6 +1020,7 @@ class ReviewedBackend:
             warmHash=self.pins.warm_sha,observer=str(rr.LAB/"managed_native_observation.ps1"),
             observerHash=self.pins.observer_sha,runtime=str(self.fixture/"managed-runtime.json"),
             runtimeHash=self.pins.runtime_sha,deployment=target["deployment"],epoch=target["epoch"],
+            endpoint=target["endpoint"],
             journal=b["journalCount"],ct=b["ctVersion"],prefix=b["priorJournalPrefixSha256"],
             output=str(self.fixture/f"native-{phase}.json"))
         if phase in ("mounted","observed"):
@@ -1064,6 +1168,8 @@ class ReviewedBackend:
 
     def _snapshot(self):
         machine.need(self.claims_store is not None,"VERIFIED_FORGE_STORE_REQUIRED")
+        if not self.simulated:
+            _verify_profile_pin(self.meta)
         snapshot=forge_client().read_verified_snapshot(self.claims_store,self.meta["toolingSha"])
         digest=verified_pair(self.meta,snapshot)
         # Re-acquisition always creates a new UUID. Both original claim IDs
@@ -1106,19 +1212,22 @@ class ReviewedBackend:
         # missing permissions and no sessions outside these two PIDs.
         meta=self.meta
         p=rr.managed
+        owner=_target_owner(meta)
         roster=window["ReadOnlyRoster"]["Participants"]
         machine.need(len(roster)==2,"ROSTER_PAIR_REQUIRED")
         participants=[]
         for role,row in meta["roles"].items():
             pid=self.witness[role]["childPid"]
             native=next((v for v in roster if v["processId"]==pid),None)
-            machine.need(native is not None,"CHILD_MISSING_FROM_ROSTER")
+            machine.need(native is not None and
+                p.same(native["processStartUtcTicks"],self.witness[role]["childStartUtcTicks"]) and
+                native["principalSha256"]==meta["target"]["principalSha256"],"CHILD_MISSING_FROM_ROSTER")
             docs=row["baseline"]["owner"]["documentIds"]
-            participants.append(dict(claimId=row["runId"],taskId=row["taskId"],owner="pc1",
+            participants.append(dict(claimId=row["runId"],taskId=row["taskId"],owner=owner,
                 executableSha256=meta["executableSha256"],profileSha256=meta["target"]["profileSha256"],
                 documentIds=docs,readMechanisms=sorted([p.MECHANISM,f"qa-testhome-193-doc{docs[0]}"]),
                 writeMechanisms=[],**native))
-        cohort=dict(snapshotDigest=digest,registryProofSha256=digest,complete=True,authenticatedOwner="pc1",
+        cohort=dict(snapshotDigest=digest,registryProofSha256=digest,complete=True,authenticatedOwner=owner,
             exactRepoPin=meta["toolingSha"],noTargetWriter=True,participants=sorted(participants,key=lambda r:r["claimId"]))
         proof=dict(window=window,snapshotDigest=digest,observed={},terminal={})
         for role,row in meta["roles"].items():
@@ -1128,7 +1237,7 @@ class ReviewedBackend:
                 build={k:meta[k] for k in ("productSha","toolingSha","assemblySha256","executableSha256")}
                 build.update(warmRuntime=True,qualifiedProcessId=self.witness[role]["childPid"],
                              peerQualifiedProcessId=self.witness[peer]["childPid"])
-                lease=dict(forgeClaimId=run,standLeaseId=run,runId=run,mechanism=p.MECHANISM,owner="pc1",
+                lease=dict(forgeClaimId=run,standLeaseId=run,runId=run,mechanism=p.MECHANISM,owner=owner,
                            repoSha=meta["toolingSha"],targetGuid=p.DB_GUID,exclusive=False,scopeConfirmed=True)
                 evidence=dict(approvedTargetSha256=self.a.approved_target_sha,nativeBeforeSha256=self.native_hashes["checkpoint"],
                               buildReviewSha256=self.a.recipe_pin_sha,leaseProofSha256=digest,registryProofSha256=digest)
@@ -1155,6 +1264,7 @@ class ReviewedBackend:
     def managed_checkpoint(self,a):
         self._same(a)
         self.meta=machine.managed_metadata(a)
+        owner=_target_owner(self.meta)
         machine.need(rr.managed.same(self.meta["roles"]["a"]["baseline"],self.meta["roles"]["b"]["baseline"]),
                      "SHARED_EXACT_KP_BASELINE_REQUIRED")
         machine.need(machine.canonical_digest({r:v["baseline"] for r,v in self.meta["roles"].items()})
@@ -1198,7 +1308,7 @@ class ReviewedBackend:
         _,digest=self._observe_native("checkpoint")
         machine.need(not (self.fixture/rr.ATTEMPT_NAME).exists(),"MARKER_ALREADY_EXISTS")
         self.registry_before=dict(complete=True,markerAbsent=True,thisRunRecorded=False,unresolvedOnTarget=False,
-            authenticatedOwner="pc1",exactRepoPin=self.meta["toolingSha"])
+            authenticatedOwner=owner,exactRepoPin=self.meta["toolingSha"])
         self.native_hashes={"checkpoint":digest}
         self.started=machine.time_utc()
         return digest
