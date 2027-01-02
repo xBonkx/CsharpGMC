@@ -67,10 +67,19 @@ internal static class MaterialsCheckedOpeningChecks
                 var selected = new DataGridCellInfo(first[1], column);
                 grid.CurrentCell = selected;
                 if (!grid.SelectedCells.Contains(selected)) grid.SelectedCells.Add(selected);
-                var newer = new ObservableCollection<Row>();
-                if (replace) source.CollectionChanged += (_, _) =>
+                var newerRow = new Row { PositionId = 99999, SystemId = 1, Name = "replacement witness" };
+                var newer = new ObservableCollection<Row> { newerRow };
+                int rowsAtRetire = -1, addsAfterRetire = 0;
+                bool sourceAtRetire = false, noEditorAtRetire = false, pendingAtRetire = false;
+                if (replace) source.CollectionChanged += (_, e) =>
                 {
+                    if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Add) return;
+                    if (rowsAtRetire >= 0) { addsAfterRetire += e.NewItems!.Count; return; }
                     if (source.Count != count + 3) return;
+                    rowsAtRetire = source.Count;
+                    sourceAtRetire = ReferenceEquals(grid.ItemsSource, source);
+                    noEditorAtRetire = GridEditInteraction.EditingCellContent(grid) is null;
+                    pendingAtRetire = !painting.IsCompleted;
                     live = false;
                     grid.ItemsSource = newer;
                 };
@@ -78,13 +87,26 @@ internal static class MaterialsCheckedOpeningChecks
                 var frame = new DispatcherFrame();
                 _ = painting.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)), TaskScheduler.Default);
                 Dispatcher.PushFrame(frame);
-                if (painting.GetAwaiter().GetResult() == replace) throw new Exception("Superseded grid lease");
+                bool completed = painting.GetAwaiter().GetResult();
+                if (completed == replace) throw new Exception("Superseded grid lease");
                 retain = !replace;
                 while (undo.TryPop(out var close)) close();
                 if (replace ? !ReferenceEquals(grid.ItemsSource, newer) || source.Count != count + 3 :
                     !ReferenceEquals(grid.ItemsSource, source) || !source.SequenceEqual(complete) ||
                     !grid.SelectedCells.Contains(selected) || !ReferenceEquals(grid.CurrentCell.Item, first[1]))
                     throw new Exception("Append or cleanup replaced the grid, its selection or a newer owner's rows");
+                if (replace)
+                {
+                    // This is the detached BindOpeningRows control, not the
+                    // independently mounted Materials opening or a native SQL read.
+                    RuntimeCostOpeningReadOnlyChecks.RecordControlledOwner(new(
+                        resized ? "replace-resized" : "replace-bounded", "detached-bind",
+                        count, rowsAtRetire, source.Count, addsAfterRetire, false,
+                        sourceAtRetire, noEditorAtRetire, pendingAtRetire,
+                        !completed && release.Task.IsCompletedSuccessfully,
+                        ReferenceEquals(grid.ItemsSource, newer) && newer.Count == 1 &&
+                            ReferenceEquals(newer[0], newerRow), !owner.HasUnsettledCacheWrites));
+                }
             }
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }

@@ -28,6 +28,27 @@ internal static class RuntimeCostOpeningReadOnlyChecks
     private static string Sum(decimal amount)=>Math.Abs(amount)>=0.005m?Money.Format(amount):"";
 
 
+    // Separate controlled WPF evidence; a faulted/cancelled TaskCompletionSource and
+    // replaced collection exercise UI fences, not a native SQL server failure.
+    internal sealed record ControlledOwnerEvidence(string Scenario, string ControlScope,
+        int InitialRows, int RowsAtSignal, int TerminalRows, int AddsAfterSignal,
+        bool Mounted, bool SourceOwnedAtSignal, bool NoEditorAtSignal,
+        bool PendingAtSignal, bool ExpectedTerminal, bool ExactCleanup, bool NoPendingWrites)
+    {
+        public bool Witnessed => InitialRows > 0 && RowsAtSignal > 0 &&
+            TerminalRows == RowsAtSignal && AddsAfterSignal == 0 &&
+            (ControlScope == "detached-bind" || Mounted) && SourceOwnedAtSignal &&
+            NoEditorAtSignal && PendingAtSignal && ExpectedTerminal && ExactCleanup &&
+            NoPendingWrites;
+    }
+
+    internal static void RecordControlledOwner(ControlledOwnerEvidence evidence)
+    {
+        Console.WriteLine("MATERIALS_CONTROLLED_OWNER_WITNESS " +
+            System.Text.Json.JsonSerializer.Serialize(evidence));
+        Need(evidence.Witnessed, "controlled WPF owner witness incomplete: " + evidence.Scenario);
+    }
+
     internal const string ManagedOpeningFlag="GMC_INPUT_MANAGED_COST_OPENING_READONLY";
     internal const string ManagedOwnerManifest="GMC_INPUT_MANAGED_READONLY_OWNER_MANIFEST";
     internal const string ManagedOwnerManifestSha="GMC_INPUT_MANAGED_READONLY_OWNER_SHA256";
@@ -363,6 +384,10 @@ internal static class RuntimeCostOpeningReadOnlyChecks
         {
             Need(Current()&&!page.HasUnsettledCacheWrites&&GridEditInteraction.EditingCellContent(mg) is null,
                 "managed observer left a pending edit");
+            // The independently run controlled WPF fixture reports typed fault,
+            // cancellation and replacement observations. They are not a native
+            // SQL failure or an owned managed observation; never infer that
+            // this positive run witnessed them merely from a fixture PASS.
             // Single positive owner does not exercise canceled/stale replacement.
             // Keep the exact missing criterion open; the host must independently
             // prove terminal J/CT/prefix/owner/collateral and receipt absence.

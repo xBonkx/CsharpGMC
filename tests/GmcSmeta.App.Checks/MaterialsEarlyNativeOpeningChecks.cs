@@ -65,11 +65,14 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 new CostMaterialsPosition(i, 1, null, $"P{i}", "шт", 2m, 5m, 3m, null, "", "", "", false)).ToArray();
             var data = new CostMaterialsData([(1L, "Система", false, null)], raw, 0m, null, false);
             var labels = MaterialsProjection.SystemLabels(data.Systems);
-            foreach (var (grouping, sorting, query, fail, changeFilter) in new[] {
-                ("kp", "kp", "", false, false), ("kp", "kp", "", true, false),
-                ("sup", "name", "P2", false, false), ("kp", "name", "P2", false, false), ("kp", "kp", "P2", false, false),
-                ("kp", "kp", "", false, true), ("kp", "kp", "P2", false, true), ("same", "name", "P2", false, false) })
+            foreach (var (grouping, sorting, query, outcome, changeFilter) in new[] {
+                ("kp", "kp", "", "complete", false), ("kp", "kp", "", "fault", false),
+                ("kp", "kp", "", "cancel", false), ("kp", "kp", "", "replace", false),
+                ("sup", "name", "P2", "complete", false), ("kp", "name", "P2", "complete", false), ("kp", "kp", "P2", "complete", false),
+                ("kp", "kp", "", "complete", true), ("kp", "kp", "P2", "complete", true), ("same", "name", "P2", "complete", false) })
             {
+                bool fail = outcome == "fault", cancel = outcome == "cancel", replace = outcome == "replace";
+                bool ownerCurrent = true;
                 bool changeSort = changeFilter && query == "P2";
                 loading.SetValue(page, false);
                 dirty.SetValue(page, false);
@@ -95,12 +98,37 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 var descriptor = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
                 ObservableCollection<Row>? source = null;
                 int firstCount = 0, firstTailCount = -1, firstTailShown = -1;
+                int rowsAtSignal = -1, addsAfterSignal = 0;
+                bool mountedAtSignal = false, ownedAtSignal = false, noEditorAtSignal = false, pendingAtSignal = false;
+                var newerRow = new Row { PositionId = 99999, SystemId = 1, Name = "replacement witness" };
+                ObservableCollection<Row>? replacement = null;
+                void Signal()
+                {
+                    if (source is null || rowsAtSignal >= 0)
+                        throw new Exception("Controlled owner signal did not own a unique source.");
+                    rowsAtSignal = source.Count;
+                    mountedAtSignal = grid.IsLoaded && grid.IsVisible;
+                    ownedAtSignal = ReferenceEquals(grid.ItemsSource, source);
+                    noEditorAtSignal = GridEditInteraction.EditingCellContent(grid) is null;
+                    pendingAtSignal = !native.Task.IsCompleted;
+                }
                 void ObserveRows(object? sender, NotifyCollectionChangedEventArgs e)
                 {
-                    if(e.Action==NotifyCollectionChangedAction.Add && firstTailCount<0)
+                    if (e.Action != NotifyCollectionChangedAction.Add) return;
+                    if (rowsAtSignal >= 0) { addsAfterSignal += e.NewItems!.Count; return; }
+                    if (firstTailCount < 0)
                     {
-                        firstTailCount=source!.Count-1;
-                        firstTailShown=GridViewportOffsets.VisibleItems(grid).Count();
+                        firstTailCount = source!.Count - 1;
+                        firstTailShown = GridViewportOffsets.VisibleItems(grid).Count();
+                    }
+                    if (replace)
+                    {
+                        // Retire this real mounted source during its first tail
+                        // callback while the independent native task is held.
+                        Signal();
+                        ownerCurrent = false;
+                        replacement = new ObservableCollection<Row> { newerRow };
+                        grid.ItemsSource = replacement;
                     }
                 }
                 void Observe(object? sender, EventArgs e)
@@ -113,7 +141,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 {
                     var projection = (Task)Call("PrepareCheckedMaterialsGridAsync", data,
                         Call("CaptureMaterialsProjectionOptions"), capturedFilter, generation,
-                        (Func<bool>)(() => !native.Task.IsFaulted), stop.Token, true, native.Task)!;
+                        (Func<bool>)(() => ownerCurrent && !native.Task.IsFaulted && !native.Task.IsCanceled), stop.Token, true, native.Task)!;
                     Until(() => pending.GetValue(page) is not null || projection.IsCompleted);
                     if (grid.ItemsSource is not null || projection.IsCompleted)
                         throw new Exception("Hidden prewarm mounted rows or dropped its first-click handoff");
@@ -137,7 +165,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     }
                     var first = source[1];
                     DataGridColumn FocusNameColumn()=>grid.Columns.Single(c=>c.ClipboardContentBinding is System.Windows.Data.Binding { Path: { Path: "Name" } });
-                    var stableFocus = !fail && !changeFilter && grouping=="kp" && query=="" &&
+                    var stableFocus = !fail && !cancel && !replace && !changeFilter && grouping=="kp" && query=="" &&
                         A1358FocusWitness.Enabled ? A1358FocusWitness.Capture(grid, first,FocusNameColumn(), "Materials") : null;
                     stableFocus?.ArmA1359("checked-opening",true);
                     A1358FocusWitness? filterFocus = null;
@@ -174,13 +202,35 @@ internal static class MaterialsEarlyNativeOpeningChecks
                             !ReferenceEquals(grid.CurrentCell.Item, row))
                             throw new Exception("Changing the cold filter discarded real rows or the selected cell.");
                     }
+                    if (fail || cancel) Signal();
+                    if (replace) Until(() => replacement is not null);
                     if (fail) native.SetException(new InvalidOperationException("Synthetic read failure"));
+                    else if (cancel)
+                    {
+                        stop.Cancel();
+                        native.TrySetCanceled(stop.Token);
+                    }
                     else native.SetResult(true);
                     Until(() => projection.IsCompleted);
-                    if (fail)
+                    if (fail || cancel || replace)
                     {
-                        if (projection.Exception?.GetBaseException().Message != "Synthetic read failure" || grid.ItemsSource is not null)
-                            throw new Exception("Failed evidence retained the early collection");
+                        // Drain WPF callbacks before recording the stale source's
+                        // final row count. The fault/cancel is a controlled task,
+                        // not an injected failure of any real SQL connection.
+                        page.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                        page.UpdateLayout();
+                        bool terminal = fail ? native.Task.IsFaulted && projection.IsFaulted &&
+                            projection.Exception?.GetBaseException().Message == "Synthetic read failure" :
+                            cancel ? native.Task.IsCanceled && projection.IsCanceled :
+                            native.Task.IsCompletedSuccessfully && projection.IsCompletedSuccessfully;
+                        bool exactCleanup = type.GetField("_checkedMaterialsOpening", flags)!.GetValue(page) is null &&
+                            pending.GetValue(page) is null && GridEditInteraction.EditingCellContent(grid) is null &&
+                            (replace ? replacement is { Count: 1 } && ReferenceEquals(grid.ItemsSource, replacement) &&
+                                ReferenceEquals(replacement[0], newerRow) : grid.ItemsSource is null);
+                        RuntimeCostOpeningReadOnlyChecks.RecordControlledOwner(new(
+                            outcome, "mounted-materials", firstCount, rowsAtSignal, source.Count,
+                            addsAfterSignal, mountedAtSignal, ownedAtSignal, noEditorAtSignal,
+                            pendingAtSignal, terminal, exactCleanup, !page.HasUnsettledCacheWrites));
                     }
                     else if (changeFilter)
                     {
@@ -230,10 +280,9 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     if(source is not null) source.CollectionChanged -= ObserveRows;
                     Call("HideMaterialsOpeningViewport", generation);
                     if (changeFilter)
-                    {
                         visibleIndex.SetValue(page, previousIndex);
+                    if (changeFilter || replace)
                         grid.ItemsSource = null;
-                    }
                 }
             }
             CheckPublicationEditorFence(page, view);
