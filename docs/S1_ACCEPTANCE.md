@@ -64,12 +64,10 @@
 - <a id="s01-accept-552"></a>[№552 · R58.21](S1_ACCEPT_500.md#s01-accept-552)
 - <a id="s01-accept-554"></a>[№554 · R27.03](S1_ACCEPT_500.md#s01-accept-554)
 - <a id="s01-accept-555"></a>[№555 · R54.06](S1_ACCEPT_500.md#s01-accept-555)
-- <a id="s01-accept-556"></a>[№556 · R59.07](S1_ACCEPT_500.md#s01-accept-556)
 - <a id="s01-accept-557"></a>[№557 · R53.04](S1_ACCEPT_500.md#s01-accept-557)
 - <a id="s01-accept-558"></a>[№558 · R32.01](S1_ACCEPT_500.md#s01-accept-558)
 - <a id="s01-accept-559"></a>[№559 · R43.20](S1_ACCEPT_500.md#s01-accept-559)
 - <a id="s01-accept-560"></a>[№560 · R41.23](S1_ACCEPT_500.md#s01-accept-560)
-- <a id="s01-accept-561"></a>[№561 · R59.07](S1_ACCEPT_500.md#s01-accept-561)
 - <a id="s01-accept-562"></a>[№562 · R58.06](S1_ACCEPT_500.md#s01-accept-562)
 - <a id="s01-accept-563"></a>[№563 · R25.21](S1_ACCEPT_500.md#s01-accept-563)
 - <a id="s01-accept-564"></a>[№564 · R22.23](S1_ACCEPT_500.md#s01-accept-564)
@@ -1033,7 +1031,6 @@
 - 05.5 linked/legal sale workbook · [№A1515](S1_ACCEPT_A1000.md#s01-accept-a1515)
 
 - КС · денежный остаток, цена единицы и сумма выделения · [№A1516](S1_ACCEPT_A1000.md#s01-accept-a1516)
-- <a id="s01-accept-a1517"></a>[№A1517 · КС · отдельный фильтр «Остатки вне акта»](S1_ACCEPT_A1000.md#s01-accept-a1517)
 - Сводная · exact opening native capture · [№A1519](S1_ACCEPT_A1000.md#s01-accept-a1519)
 
 - 14.4.4.1 direct system-mode exact readback · [№A1521](S1_ACCEPT_A1000.md#s01-accept-a1521)

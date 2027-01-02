@@ -1920,11 +1920,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **A1516 — КС: сводная по выполнению, денежный остаток и нижние итоги (пожелание владельца 25.12 16:10) — CODE READY.** Existing loaded p.Price as «Цена за ед., ₽» and existing raw LeftSum as «Σ Остаток, ₽», numeric sorting and same LeftSum profile ID; old progress profile order inserts Price only if absent. Existing theme/local KsFooterTile-derived cards and shared panel; selection amount from raw LeftSum of unique actual current physical positions, signed/zero and no section duplicates, reset on hide/filter/rebind. No SQL or amount rule changes. Live WPF separately.
 
-<a id="s01-accept-a1517"></a>
-
-- [ ] **A1517 — КС: отдельный фильтр «Остатки вне акта» (пожелание владельца 25.12 16:15) — CODE READY.** New positive RestRaw>1e-6 AND !InAct only, existing «Остатки» and «В акте» unchanged, «Все» clears all retaining search. Existing common BuildActRowFilter, exact ActFilterState across opening/prefix/viewport/queue/readback; partial marked/corrected positions hidden, ancestor sections only. Preserve pending editor/native receipt and neighboring selection. No SQL or financial changes. Live WPF separately.
-
-
 <a id="s01-accept-a1519"></a>
 
 - [ ] **A1519 — Summary opening regression + native capture — CODE READY.** Actual owner-scoped opening call with three enabled kinds passed direct ClientCapture and was unconditionally rejected. Use same OpeningClientInputs native row capture and finish exactly once, metadata or direct (both refused); preserve native work/price/qty, same canonical header, missing-term full fallback, no extra position scan. All 4 SMR modes and both capture callers. Other 11.3.3/4 exact cost scalar/supplier/component maps remain.
