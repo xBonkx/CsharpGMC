@@ -61,6 +61,7 @@ internal static class Program
         if (args is ["--runtime-materials-company-exclusion-check",var companyExclusionManifest]) return RuntimeMaterialsCompanyExclusionChecks.Run(companyExclusionManifest);
         if (args is ["--runtime-materials-company-note-json-check",var companyNoteJsonManifest]) return RuntimeMaterialsCompanyMaterialNoteJsonChecks.Run(companyNoteJsonManifest);
         if (args is ["--runtime-finalqa-kp-copy-check"]) return RuntimeFinalQaKpCopyChecks.Run();
+        if (args is ["--rest-copy-admission-check"]) { var app=CreateApplication(); try { RestCopyAdmissionChecks.Run(); return 0; } finally { app.Shutdown(); } }
         if (args is ["--runtime-finalqa-excel-admission-check"]) return RuntimeFinalQaExcelAdmissionChecks.Run();
         if (args is ["--runtime-finalqa-identity-escape-check",var escapeManifest]) return RuntimeFinalQaIdentityEscapeChecks.Run(escapeManifest);
         if (args is ["--runtime-finalqa-kp-phase-gate-check",var phaseManifest]) return RuntimeFinalQaKpPhaseGateChecks.Run(phaseManifest);
