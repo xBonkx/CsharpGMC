@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -61,6 +63,37 @@ internal static class Ks2SelectionPopupChecks
             if (passes()!=count) throw new Exception("KS popup: refused click attempted to resolve selection.");
         }
 
+        void CheckRemovalMenus(MenuItem rowAction, bool enabled)
+        {
+            void CheckIcon(MenuItem item)
+            {
+                item.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                item.UpdateLayout();
+                if (!item.IsVisible || item.IsEnabled != enabled || !ContextMenuIcons.GetIsDangerAction(item) ||
+                    item.ReadLocalValue(Control.ForegroundProperty) != DependencyProperty.UnsetValue ||
+                    item.Icon is not Viewbox { Child: Canvas canvas, IsVisible: true } ||
+                    canvas.Children[0] is not System.Windows.Shapes.Path path ||
+                    !ReferenceEquals(path.Data, item.FindResource("GlyphX")) ||
+                    path.Stroke is not SolidColorBrush brush || brush.Color != Color.FromRgb(220, 38, 38) ||
+                    item.Template.FindName("ItemChrome", item) is not FrameworkElement chrome ||
+                    Math.Abs(chrome.Opacity - (enabled ? 1 : 0.6)) > 0.001)
+                    throw new InvalidOperationException($"KS-2 removal style mismatch: {item.Header}, enabled={enabled}");
+            }
+
+            CheckIcon(rowAction);
+            Close();
+            var button = (Button)view.FindName("CloseVolumesButton");
+            var menu = button.ContextMenu;
+            menu.PlacementTarget = button;
+            try
+            {
+                menu.IsOpen = true;
+                CheckIcon(menu.Items.OfType<MenuItem>().Single(i => i.Name == "ClearButton"));
+            }
+            finally { menu.IsOpen = false; }
+            Console.WriteLine($"CTX-038 KS-2: both mounted removal commands, red X, enabled={enabled}");
+        }
+
         try
         {
             Select(row);
@@ -69,6 +102,7 @@ internal static class Ks2SelectionPopupChecks
             if (!fill.IsEnabled || !clear.IsEnabled || passes()!=pre)
                 throw new Exception("KS popup: expected native commands disabled or full scan on opening.");
             Console.WriteLine("KS-2 keyboard menu on 2500 rows: no full position pass before popup, fill/clear enabled.");
+            CheckRemovalMenus(clear, true);
 
             // A newly published but unprepared sheet has the same exact native
             // membership, not the identity used to prepare the original index.
@@ -97,6 +131,7 @@ internal static class Ks2SelectionPopupChecks
             if(signed.Fill.IsEnabled || signed.Clear.IsEnabled || passes()!=pre)
                 throw new Exception("KS popup: signed section enabled an action or unnecessarily resolved positions.");
             EnsureRefused(signed.Fill,signed.Clear);
+            CheckRemovalMenus(signed.Clear, false);
             signedField.SetValue(view,originalSigned);
 
             // An obsolete popup cannot act on a different accepted image.
