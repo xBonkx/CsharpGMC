@@ -1916,10 +1916,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общая проверка A1510–A1515: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 686/689, все 3 исходных source failures воспроизведены на прежнем main (имена и причины совпали). Все новые проверки прошли. После восстановления облака код базы не менялся, рабочая БД не открывалась. Живой WPF/SQL отдельно. A1514 не закрывает весь 09.7.1 до доказательства actual held pair; A1515 дополнительно требует raw NativeDecimal СМР/transport для распределённых актов из того же native witness.
 
-<a id="s01-accept-a1516"></a>
-
-- [ ] **A1516 — КС: сводная по выполнению, денежный остаток и нижние итоги (пожелание владельца 25.12 16:10) — CODE READY.** Existing loaded p.Price as «Цена за ед., ₽» and existing raw LeftSum as «Σ Остаток, ₽», numeric sorting and same LeftSum profile ID; old progress profile order inserts Price only if absent. Existing theme/local KsFooterTile-derived cards and shared panel; selection amount from raw LeftSum of unique actual current physical positions, signed/zero and no section duplicates, reset on hide/filter/rebind. No SQL or amount rule changes. Live WPF separately.
-
 <a id="s01-accept-a1519"></a>
 
 - [ ] **A1519 — Summary opening regression + native capture — CODE READY.** Actual owner-scoped opening call with three enabled kinds passed direct ClientCapture and was unconditionally rejected. Use same OpeningClientInputs native row capture and finish exactly once, metadata or direct (both refused); preserve native work/price/qty, same canonical header, missing-term full fallback, no extra position scan. All 4 SMR modes and both capture callers. Other 11.3.3/4 exact cost scalar/supplier/component maps remain.
@@ -1930,11 +1926,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1521"></a>
 
 - [ ] **A1521 — №14.4.4.1 — standalone systems-mode direct SMR/transfer exact readback — CODE READY (узкий набор).** Existing exact typed structural receipt + complete own-only event window retains previous native graph after full current system terms and canonical SMR equality check, 7→3 graph sets, direct/in-mode own inverse; full KP identity/document read remains. Company/linked/legal/other-mode inverse and uncertain/foreign event full fallback.
-
-<a id="s01-accept-a1522"></a>
-
-- [ ] **A1522 — Новая КС-2: общий стиль диалога (пожелание владельца 25.12 16:27) — CODE READY.** Existing DynamicFormLayout/common button styling; contract + muted hint, act date and period, centered compact form with explicit Create, no default creation on Enter in date fields (999790dd7, KsCreationPeriodTests), cancel Esc and proper initial focus. Shared named UiDateField extracted unchanged from existing ShipmentDateField (explicit opt-in both consumers; no implicit global theme), native calendar/date tracking and validation/create logic unchanged. Live WPF separately.
-
 
 <a id="s01-accept-a1524"></a>
 
