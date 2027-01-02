@@ -1024,11 +1024,11 @@
 - 09.7.1 plan + positional SMR warm pair · [№A1514](S1_ACCEPT_A1000.md#s01-accept-a1514)
 - 05.5 linked/legal sale workbook · [№A1515](S1_ACCEPT_A1000.md#s01-accept-a1515)
 
-- КС · денежный остаток, цена единицы и сумма выделения · [№A1516](S1_ACCEPT_A1000.md#s01-accept-a1516)
+- <a id="s01-accept-a1516"></a>[№A1516 · КС · денежный остаток, цена единицы и сумма выделения](S1_ACCEPT_A1000.md#s01-accept-a1516)
 - Сводная · exact opening native capture · [№A1519](S1_ACCEPT_A1000.md#s01-accept-a1519)
 
 - 14.4.4.1 direct system-mode exact readback · [№A1521](S1_ACCEPT_A1000.md#s01-accept-a1521)
-- Новая КС-2 · общий стиль и поля дат · [№A1522](S1_ACCEPT_A1000.md#s01-accept-a1522)
+- <a id="s01-accept-a1522"></a>[№A1522 · Новая КС-2 · общий стиль и поля дат](S1_ACCEPT_A1000.md#s01-accept-a1522)
 - 14.4.4.2 exact linked single root sale readback · [№A1524](S1_ACCEPT_A1000.md#s01-accept-a1524)
 
 - 06.4 exact native single-stage late restore receipt · [№A1526](S1_ACCEPT_A1000.md#s01-accept-a1526)
