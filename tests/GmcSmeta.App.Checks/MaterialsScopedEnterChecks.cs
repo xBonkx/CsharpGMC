@@ -375,8 +375,233 @@ internal static class MaterialsScopedEnterChecks
 
     internal static void CheckWaitingInput() => Scenario(null,waitingText:true);
 
+
+    // #809: one actual direct child editor and the same complete native family
+    // retained in both read checkpoints. The real FIFO is held at its transport;
+    // a forecast is never a successful SQL receipt, readback or Undo.
+    private static void RunComponentContractPreview(bool unknown)
+    {
+        const int contract=41,obj=14,system=7,parentId=1,childId=2;
+        const decimal oldQty=2m,newQty=5.555m,childPlan=2.755m;
+        bool vatTop=!unknown,roundRows=!unknown;
+        string mode=unknown?"pos":"percent";
+        using var settings=new DataTable();
+        settings.Columns.Add("key");settings.Columns.Add("rules");
+        settings.Rows.Add("kp",roundRows?"""{"round_rows":true,"vat_top":true}""":"{}");
+        using var ruleReader=settings.CreateDataReader();
+        var rules=TagRules.Read(ruleReader);
+        var terms=new TotalsContract(contract,"kp","kp",22m,mode,0m,9.125m,4.5m,7.25m,2.5m);
+        TotalsSystem[] systems=[new(system,0m)];
+        EstimateRow Row(int id,string name,int? parent,decimal qty,decimal price,decimal plan,decimal work) =>
+            new EstimateRow(RowKind.Position,parent.HasValue?2:1,id,id,parent.HasValue,id.ToString(),name,"u",qty,price,
+                Money.Round2(qty*price),plan,false,"") {SystemId=system,ParentPositionId=parent,WorkPrice=work}
+            .CaptureNativeSaleInputs(Totals.NativeClientValues.Read((double)qty,(double)price,(double)work));
+        EstimateRow[] rows=[Row(parentId,"Parent family",null,3m,27.015m,7.125m,1.375m),
+            Row(childId,"Component alpha",parentId,oldQty,77m,childPlan,40m),
+            Row(3,"Other root",null,4m,11.015m,3.5m,.375m)];
+        ContractTotals Canonical(IEnumerable<EstimateRow> r)=>Totals.CalculateOne(rules,terms,systems,
+            r.Select(p=>new TotalsPosition(p.SystemId,p.Qty,p.Price,p.WorkPrice!.Value,p.OutOfKp,p.IsSub)).ToArray(),rows.Length);
+        var before=Canonical(rows);
+        var after=Canonical(rows.Select(r=>r.Id==childId?r with {Qty=newQty}:r));
+        var section=new EstimateRow(RowKind.System,0,0,0,false,"","System","",0,0,before.Materials,null,false,""){SystemId=system};
+        var doc=new EstimateDocument(contract,"Test","KP","","","kp",terms.VatRate,vatTop,false,"",1,rows.Length,
+            [section,..rows],rows,before)
+        {
+            RoundRows=roundRows,RowRounding=rules.RowRounding("kp"),SmrMode=mode,SmrPercent=terms.SmrPercent,
+            Statistics=new(before.Materials,before.Smr,0m),
+            NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
+            NativeSectionSources=new Dictionary<int,long?>{[system]=null},
+            NativePositionOrders=rows.ToDictionary(r=>r.Id,r=>(system,r.ParentPositionId,(int?)(r.Id-1),(long?)null,(bool?)false))
+        };
+        // Decode exact FLOAT/NULL operands, including the child's real parent,
+        // with the same mapper used by the native Materials reader.
+        CostMaterialsPosition Native(EstimateRow row)
+        {
+            using var table=new DataTable();
+            for(int i=0;i<15;i++)table.Columns.Add("c"+i,typeof(object));
+            table.Rows.Add((long)row.Id,(long)system,(object?)(long?)row.ParentPositionId??DBNull.Value,row.Name,row.Unit,
+                (double)row.Qty,(double)row.Price,(double)row.PurchasePrice!.Value,DBNull.Value,"","","","",DBNull.Value,DBNull.Value);
+            using var reader=table.CreateDataReader();
+            if(!reader.Read())throw new InvalidOperationException("#809 missing native row");
+            return SqlServerCostSummary.ReadMaterialsPosition(reader,new(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14),true);
+        }
+        var original=rows.Select(Native).ToArray();
+        const decimal transportCost=2.25m;
+        var data=new CostMaterialsData([(system,"System",false,null)],original,terms.Transport,transportCost,false)
+            {NativeRowRounding=new("kp",rules.RowRounding("kp"))};
+        var changed=original.Select(r=>r.Id==childId?r with {Qty=newQty}:r).ToArray();
+        var beforeSystem=MaterialsTileTotals.Count(original);var afterSystem=MaterialsTileTotals.Count(changed);
+        var beforeTiles=MaterialsTileTotals.IncludeTransport(beforeSystem,data.TransportAmount,data.TransportCost);
+        var afterTiles=MaterialsTileTotals.IncludeTransport(afterSystem,data.TransportAmount,data.TransportCost);
+        var totals=SqlServerCostTotals.ProjectTotals(new(0,0,0,0,0,0,after.Materials,after.Smr),
+            after,0,vatTop,false,false,0,terms.Pnr,transportCost,terms.Transport,0,0,0);
+        string Margin((decimal Rev,decimal Cost,decimal Cov) t)=>
+            $"{Money.Format(t.Cov-t.Cost)}  ·  {((t.Cov-t.Cost)/t.Cov*100m).ToString("0.0",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))}%";
+        void Need(bool b,string why)
+        {if(!b)throw new InvalidOperationException("#809 "+mode+"/"+(unknown?"unknown":"reject")+": "+why);}
+        Need(before==after&&afterTiles.Rev==beforeTiles.Rev&&afterTiles.Cov==beforeTiles.Cov&&
+            afterTiles.Cost-beforeTiles.Cost==(newQty-oldQty)*childPlan&&afterTiles.Cost!=beforeTiles.Cost&&
+            Margin(beforeTiles)!=Margin(afterTiles)&&after.Smr>0&&after.Vat>0&&after.DiscountAmount>0&&
+            totals.Total==before.Total&&totals.Vat==SqlServerCostTotals.DisplayVat(before,vatTop)&&
+            totals.DiscountPercent==before.DiscountPercent&&totals.Lines.Single(l=>l.Key=="smr").Sell==before.Smr&&
+            totals.Lines.Single(l=>l.Key=="mat").Sell==before.Materials&&totals.Lines.Single(l=>l.Key=="trans").Sell==before.Transport,
+            "nontrivial complete canonical contract/cost/margin fixture was not exact");
+        var family=SqlServerCostSummary.ReadOrdinaryMaterialFamilies(doc,data,new HashSet<long>{parentId},default);
+        Need(family is {Count:2}&&family.Keys.Order().SequenceEqual([1L,2L])&&
+            ReferenceEquals(family[parentId],original[0])&&ReferenceEquals(family[childId],original[1])&&data.MatchesRowRounding(doc),
+            "complete ordinary singleton family/checkpoint does not match");
+        using var h=new ScopedEnterHarness(doc);
+        // Distinct completed native checkpoints, same generation/version.
+        var matCursor=new SqlWriteFeedCursor(h.Cursor.ProtocolEpoch,h.Cursor.Version,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId);
+        var observed=new SqlWriteFeedCursor(h.Cursor.ProtocolEpoch,h.Cursor.Version,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId);
+        Need(!ReferenceEquals(matCursor,h.Cursor)&&!ReferenceEquals(observed,matCursor)&&
+            matCursor.IsSameCompletedCheckpoint(h.Cursor)&&observed.IsSameCompletedCheckpoint(matCursor),
+            "parent and Materials do not own separately captured matching complete checkpoints");
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+        object? Call(string method,params object?[] args)=>typeof(EstimateView).GetMethod(method,flags)!.Invoke(h.Page,args);
+        static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        var owner=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var identity=new SqlEstimateIdentityOriginal(h.Nonce,owner,rows.Select(r=>new SqlEstimateIdentityOriginal.Row(
+            r.Id,system,r.ParentPositionId,null,false,V(r.Name),V(r.Unit),V((long)r.Id+100),V((double)r.Qty),V(null),V(null),V(null))))
+            {EstimateCells=true};
+        // The Estimate numeric map normally has no component quantity. The
+        // Materials reader captures that exact typed child key and parent.
+        var kpNumbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var row in rows.Where(r=>!r.IsSub))
+            foreach(var (field,value) in new (string,double?)[]{("price",(double)row.Price),("qty",(double)row.Qty),
+                ("purchase_price",(double)row.PurchasePrice!.Value),("work_price",(double)row.WorkPrice!.Value),("area_manual",null)})
+                kpNumbers.Add((row.Id,field),ScopedEnterHarness.Number(h.Cursor,contract,obj,row,field,value,form:"kp"));
+        var matNumbers=new Dictionary<(long,string),SqlScopedNumericCell>(kpNumbers);
+        foreach(var child in rows.Where(r=>r.IsSub))
+        {
+            using var native=new DataTable();
+            object[] values=[h.Cursor.ProtocolEpoch,(long)system,(long)obj,child.Name,child.Unit,(long)child.Id+100,
+                "","Test","System","kp",(long)child.ParentPositionId!.Value];
+            foreach(var value in values)native.Columns.Add("c"+native.Columns.Count,value.GetType());
+            native.Rows.Add(values);using var rdr=native.CreateDataReader();
+            Need(rdr.Read(),"native component cell absent");
+            var key=new SqlNoteWriteBaseline(rdr,contract,child.Id,true,parentOrdinal:10,componentNumeric:true);
+            matNumbers.Add((child.Id,"qty"),new(key,SqlPositionNumericField.Quantity,V((double)child.Qty),V(null)));
+        }
+        Need(matNumbers[(childId,"qty")].Identity is {ComponentNumeric:true,ParentId:parentId,StageSourceId:null}&&
+            identity.HasChildren(parentId)&&!identity.HasChildren(childId)&&!kpNumbers.ContainsKey((childId,"qty")),
+            "native typed component owner was not retained separately");
+        var factory=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
+            .GetConstructors(flags).Single(c=>c.GetParameters().Length==3);
+        object Cells(Dictionary<(long,string),SqlScopedNumericCell> numbers)=>factory.Invoke([new Dictionary<long,SqlNoteWriteBaseline>(),
+                numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()]);
+        Call("InitializeScopedEstimateFeed");
+        ((System.Windows.Threading.DispatcherTimer)h.Get("_scopedEstimatePollTimer")!).Stop();
+        h.Set("_scopedEstimatePollTimer",null);
+        Call("EnsureMaterialsView");
+        h.Set("_estimate",null);((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+        var panel=(EstimateMaterialsPanel)((Border)h.Page.FindName("MaterialsPanel")).Child;
+        var grid=panel.MaterialsGrid;h.WaitMountedCostGrid(grid);h.Set("_estimate",doc);
+        h.Set("_scopedEstimateIdentity",identity);h.Set("_scopedStructureIdentity",owner);h.Set("_scopedIdentityCursor",h.Cursor);
+        h.Set("_scopedCells",Cells(kpNumbers));h.Set("_scopedMaterialsCells",Cells(matNumbers));
+        h.Set("_scopedMaterialsCursor",matCursor);h.Set("_materialsFeedBasis",matCursor);h.Set("_materialsFeedObserved",observed);
+        h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_materialsRevision",h.Get("_serverRevision"));
+        h.Set("_materialsMode","kp");h.Set("_materialsData",data);
+        Call("MaterialsPrepareCache");Call("MaterialsRebuild",false,false);
+        h.Window.Activate();h.Window.UpdateLayout();
+        var parent=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==parentId&&!r.IsSystemHeader);
+        var childRow=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==childId&&!r.IsSystemHeader);
+        var header=grid.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.IsSystemHeader&&r.SystemId==system);
+        bool Header((decimal Rev,decimal Cost,decimal Cov,int Missing,int NoPrice) counts)=>
+            header.PendingAmountText==Money.Format(counts.Rev)&&header.PendingPurchaseAmount==Money.Format(Money.Round2(counts.Cost))&&
+            header.PendingMarginText==Money.Format(Money.Round2(counts.Cov-counts.Cost));
+        var source=grid.ItemsSource;var label=panel.MatContractPreview;
+        var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+        var ownParentAmount=parent.PendingAmountText;var ownParentPurchase=parent.PendingPurchaseAmount;
+        var ownParentMargin=parent.PendingMarginText;var oldChildCost=childRow.PendingPurchaseAmount;
+        bool Original()=>ReferenceEquals(h.Get("_estimate"),doc)&&ReferenceEquals(h.Get("_materialsData"),data)&&
+            ReferenceEquals(data.Positions,original)&&ReferenceEquals(parent.Source,original[0])&&ReferenceEquals(childRow.Source,original[1])&&
+            doc.Totals==before&&rows[1].Qty==oldQty&&original[1].Qty==oldQty&&
+            rows[0].Qty==3m&&original[0].Qty==3m&&matNumbers[(childId,"qty")].Value.MatchesNative((double)oldQty)&&history.Count==0;
+        bool ConfirmedQty()=>childRow.QtyText==NumberText.QtyText(oldQty)&&
+            childRow.QtyRaw==oldQty.ToString("0.############################",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+        bool MoneyBaseline()=>childRow.PendingPurchaseAmount==oldChildCost&&
+            parent.PendingAmountText==ownParentAmount&&parent.PendingPurchaseAmount==ownParentPurchase&&
+            parent.PendingMarginText==ownParentMargin&&Header(beforeSystem)&&panel.MatTileRevValue.Text==Money.Format(beforeTiles.Rev)&&
+            panel.MatTileCostValue.Text==Money.Format(beforeTiles.Cost)&&panel.MatTileMarginValue.Text==Margin(beforeTiles)&&
+            label.Visibility==Visibility.Collapsed&&string.IsNullOrEmpty(label.Text)&&label.ToolTip is null;
+        bool Baseline()=>ConfirmedQty()&&childRow.PreviewQtyText==NumberText.QtyText(oldQty)&&MoneyBaseline();
+        bool ComponentGate()=>Call("MaterialsComponentBurstReady",childRow) is true;
+        Need(grid.IsVisible&&h.Get("_visibleEstimateMode") is "materials"&&
+            childRow.IsSub&&!childRow.HasChildren&&!childRow.IsGroup&&parent.HasChildren&&ReferenceEquals(childRow.Parent,parent)&&
+            Original()&&Baseline()&&ComponentGate(),"actual mounted singleton component and exact checkpoint gate missing");
+        // That stronger forecast admission does not treat a later observed
+        // checkpoint as a same-checkpoint proof (an unsubmitted CAS editor can
+        // have a separate policy).
+        h.Set("_materialsFeedObserved",new SqlWriteFeedCursor(h.Cursor.ProtocolEpoch,h.Cursor.Version+1,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId));
+        try {Need(!ComponentGate()&&Baseline()&&h.Submitted.Length==0,"different checkpoint lent the component forecast");}
+        finally {h.Set("_materialsFeedObserved",observed);}
+        Need(ComponentGate(),"exact checkpoint did not recover its actual component gate");
+        var column=grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="qty");
+        var editor=ScopedEnterHarness.Begin(grid,childRow,column)??throw new InvalidOperationException("#809 actual child quantity editor refused");
+        editor.Text="5.555";ScopedEnterHarness.Enter(grid);
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"#809 real child writer held");
+        var cmd=h.Submitted.Single();
+        Need(cmd.Adapter is SqlPurchasePriceKeyCommand number&&ReferenceEquals(number.Intent,cmd.Intent)&&
+            SqlServerCostSummary.LiteralMaterialComponent(number)==(childId,parentId)&&
+            SqlServerCostSummary.MatchesComponentSnapshot(cmd,original[1])&&cmd.Intent.AtomicGroupId is null&&
+            cmd.Intent.ProtocolEpoch==h.Cursor.ProtocolEpoch&&cmd.Intent.ClientSessionId==h.Session&&
+            cmd.Intent.Changes.Count==2&&cmd.Intent.Changes.All(c=>c.Target.Id==childId)&&
+            cmd.Intent.Changes.Single(c=>c.Target.Field=="qty") is { } qty&&qty.Expected.MatchesNative((double)oldQty)&&qty.Desired.MatchesNative((double)newQty)&&
+            cmd.Intent.Changes.Single(c=>c.Target.Field=="formula_qty") is { } formula&&formula.Expected.Value is null&&formula.Desired.Value is null,
+            "not the exact sole native child qty/formula CAS and parent witness");
+        var text=$"К оплате без изменения: {Money.Format(totals.Total)} ₽ · предварительно";
+        var vat=vatTop?"НДС сверху":"в том числе НДС";
+        var tip=$"{text}\nДо сверки с SQL Server: СМР {Money.Format(after.Smr)} ₽, {vat} {Money.Format(after.Vat)} ₽, скидка {Money.Format(after.DiscountAmount)} ₽.";
+        bool Pending()=>label.Visibility==Visibility.Visible&&label.Text==text&&Equals(label.ToolTip,tip)&&
+            childRow.PreviewQtyText==NumberText.QtyText(newQty)&&childRow.PendingPurchaseAmount==Money.Format(newQty*childPlan)&&
+            parent.PendingAmountText==ownParentAmount&&parent.PendingPurchaseAmount==ownParentPurchase&&
+            parent.PendingMarginText==ownParentMargin&&Header(afterSystem)&&panel.MatTileRevValue.Text==Money.Format(afterTiles.Rev)&&
+            panel.MatTileCostValue.Text==Money.Format(afterTiles.Cost)&&panel.MatTileMarginValue.Text==Margin(afterTiles);
+        ScopedEnterHarness.Wait(Pending,"#809 actual worker child qty, purchase, margin and unchanged contractual payable");
+        Need(Original()&&ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(h.Get("_scopedCursor"),h.Cursor)&&
+            ReferenceEquals(h.Get("_scopedMaterialsCursor"),matCursor)&&ReferenceEquals(h.Get("_materialsFeedBasis"),matCursor)&&
+            ReferenceEquals(h.Get("_materialsFeedObserved"),observed)&&h.Submitted.Length==1&&h.Get("_scopedWritePending") is true,
+            "forecast replaced confirmed DTO/owner/Undo or completed held writer");
+        Console.WriteLine($"PASS #809 COMPONENT_PRE_ACK mode={mode} vatTop={vatTop} child={childId} parent={parentId} family=2 qty={oldQty}->{newQty} cost={beforeTiles.Cost:F2}->{afterTiles.Cost:F2} margin={beforeTiles.Cov-beforeTiles.Cost:F2}->{afterTiles.Cov-afterTiles.Cost:F2} payable_unchanged={totals.Total:F2} smr={after.Smr:F2} vat={after.Vat:F2} discount={after.DiscountAmount:F2} system_header_exact=true margin_percent_exact=true two_completed_checkpoints=true checkpoint_refused=true submitted=1 no_receipt=true");
+        // The product keeps the exact uncertain raw edit for recovery rather
+        // than falsely calling it rejected or exposing its forecast. Observe
+        // the actual owned slot/token without altering either.
+        var quantitySlots=(System.Runtime.CompilerServices.ConditionalWeakTable<object,PendingCellDisplay>)
+            typeof(EstimateView).GetField("QuantityPreviews",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
+        Need(quantitySlots.TryGetValue(childRow,out var heldSlot)&&heldSlot.Current is not null&&heldSlot.HasForecast&&
+            heldSlot.Text==NumberText.QtyText(newQty),"actual pending raw quantity slot/token missing");
+        var heldToken=heldSlot!.Current;
+        bool UncertainQty()=>quantitySlots.TryGetValue(childRow,out var slot)&&ReferenceEquals(slot,heldSlot)&&
+            ReferenceEquals(slot.Current,heldToken)&&slot.Text==NumberText.QtyText(newQty)&&
+            childRow.PreviewQtyText==NumberText.QtyText(newQty)&&!slot.HasForecast&&slot.ForecastText is null&&
+            slot.Status=="Исход неизвестен"&&ConfirmedQty();
+        bool UnresolvedOwner()=>h.Get("_scopedUnresolved") is { } unresolved&&
+            ReferenceEquals(unresolved.GetType().GetProperty("Command",flags)?.GetValue(unresolved)??
+                unresolved.GetType().GetField("Command",flags)?.GetValue(unresolved),cmd);
+        h.RejectNext(unknown);
+        ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"#809 actual terminal collector");
+        bool Terminal()=>unknown?UncertainQty()&&MoneyBaseline()&&UnresolvedOwner():Baseline();
+        var terminalDeadline=System.Diagnostics.Stopwatch.StartNew();
+        Program.PumpUntil(()=>Terminal()||terminalDeadline.Elapsed>=TimeSpan.FromSeconds(8),"#809 terminal real UI witnesses");
+        Console.WriteLine($"#809_TERMINAL_DETAIL unknown={unknown} confirmed_qty={ConfirmedQty()} displayed_qty={childRow.PreviewQtyText} raw_slot_uncertain={UncertainQty()} unresolved_same_command={UnresolvedOwner()} child_cost={childRow.PendingPurchaseAmount==oldChildCost} parent_sale={parent.PendingAmountText==ownParentAmount} parent_cost={parent.PendingPurchaseAmount==ownParentPurchase} parent_margin={parent.PendingMarginText==ownParentMargin} system={Header(beforeSystem)} tile_sale={panel.MatTileRevValue.Text==Money.Format(beforeTiles.Rev)} tile_cost={panel.MatTileCostValue.Text==Money.Format(beforeTiles.Cost)} tile_margin={panel.MatTileMarginValue.Text==Margin(beforeTiles)} label_hidden={label.Visibility==Visibility.Collapsed} label_empty={string.IsNullOrEmpty(label.Text)} tooltip_cleared={label.ToolTip is null}");
+        Need(Terminal(),"actual terminal failed to restore money/confirmed qty or preserve its exact uncertain raw token");
+        Need(Original()&&h.Submitted.Length==1&&h.Get("_serverConflict") is true&&
+            h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs&&proofs.Count==0&&
+            (!unknown||UnresolvedOwner()),
+            "refused/unknown component invented a readback, Undo, replay or confirmed value");
+        Console.WriteLine($"PASS #809 COMPONENT_TERMINAL unknown={unknown} money_restored=true confirmed_qty_unchanged=true raw_uncertain_retained={unknown} no_receipt=true no_undo=true no_replay=true sql=NONE");
+        h.FinishLinkedQuantityFixture();
+    }
+
     internal static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GMC_MATERIALS_COMPONENT_CONTRACT") == "single")
+        {
+            RunComponentContractPreview(false);
+            RunComponentContractPreview(true);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("GMC_990_WARM_REGROUP") == "1")
         {
             MaterialsWarmRegroupMountedChecks.Run();
