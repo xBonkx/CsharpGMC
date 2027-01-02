@@ -1036,7 +1036,6 @@
 - 14.4.4.1 direct system-mode exact readback · [№A1521](S1_ACCEPT_A1000.md#s01-accept-a1521)
 - Новая КС-2 · общий стиль и поля дат · [№A1522](S1_ACCEPT_A1000.md#s01-accept-a1522)
 - 14.4.4.2 exact linked single root sale readback · [№A1524](S1_ACCEPT_A1000.md#s01-accept-a1524)
-- <a id="s01-accept-a1525"></a>[№A1525 · КС · общая группировка одинаковых позиций](S1_ACCEPT_A1000.md#s01-accept-a1525)
 
 - 06.4 exact native single-stage late restore receipt · [№A1526](S1_ACCEPT_A1000.md#s01-accept-a1526)
 - 14.4.4.1 direct company system exact readback · [№A1527](S1_ACCEPT_A1000.md#s01-accept-a1527)

@@ -2,6 +2,10 @@
 
 [S1_ACCEPTANCE](S1_ACCEPTANCE.md) | [S1_START](S1_START.md)
 
+**Архив до приёмки A1525**
+
+Общая проверка A1520–A1525: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 324/326, оба прежних source failures воспроизведены на прежнем main (exact same test names). Исправлено имя новой локальной переменной и строковая проверка exact system fallback chain. Все новые проверки прошли. Три пользовательских изменения КС на живом WPF ещё не проверены. Рабочая БД не открывалась.
+
 <a id="s01-accept-a1002"></a>
 
 - [ ] **№A1002 Независимая пометка после скидки с фиксированной СМР (№11/17.3) - CODE READY, live acceptance NOT RUN.** КП → тёплые Материалы: одна пометка другой неизменённой ordinary корневой позиции допускается пока выполняется forward fixed-sum graph. AcceptedMoneyImage проверяет native original/intent/владельца, общий FIFO резервирует отдельную запись сразу, штатный collector и две квитанции/свой Undo в порядке. При отказе/unknown нет повторного COMMIT, фактический ввод сохранён для восстановления. Денежные, холодные/другие режимы не расширены.
@@ -1939,12 +1943,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1524"></a>
 
 - [ ] **A1524 — №14.4.4.2 — exact single linked native root sale readback — CODE READY (узкий набор).** Existing full graph writer/one own ACK and inverse, ordinary non-company linked root with actual stage own copy/money/unsigned act updates; same WarmLinkedTermsSql/decoder for exact contracts/systems/acts/lines/tags and bounded changed native position packet, retains expected untouched rows, no full position result. No extra write admission, full fallback for company/legal/partial/foreign/silent/multiroot; quantity/other shapes remain.
-
-<a id="s01-accept-a1525"></a>
-
-- [ ] **A1525 — КС: «Одинаковые вместе», раскрываемые группы (пожелание владельца 25.12 16:24) — CODE READY.** Same canonical physical rows, shared CostViewGroups.InFirstSeenOrder + MaterialsMerge.IdentityKey(native name/unit), after existing search/physical eligibility; ordinary duplicates across systems, extras/singletons separate. Native WPF view grouping, read-only virtualized group disclosure, raw aggregate qty/left/actual line amount; no invented unit price, no synthetic writer or redistribution. Actual expanded rows only selection/keyboard/export/batch, viewport/owner fences retained. Header aggregates actual native/legacy projected and confirmed raw source; transient scoped editor text is not parsed as confirmed, live accepted pending aggregate still subject to separate proof. Live WPF separately.
-
-Общая проверка A1520–A1525: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 324/326, оба прежних source failures воспроизведены на прежнем main (exact same test names). Исправлено имя новой локальной переменной и строковая проверка exact system fallback chain. Все новые проверки прошли. Три пользовательских изменения КС на живом WPF ещё не проверены. Рабочая БД не открывалась.
 
 <a id="s01-accept-a1526"></a>
 
