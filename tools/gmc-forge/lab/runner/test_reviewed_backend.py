@@ -514,7 +514,7 @@ class PrivateManagedOutputTest(unittest.TestCase):
         self.repo.mkdir()
         self.client=b.forge_client()
         _,self.pairing=self.client.installed()
-        self.pairing.create_private_directory(self.fixture)
+        b._create_private_directory(self.fixture,self.pairing)
         self.verify=self.client.private_verifier(self.fixture,self.repo,self.pairing)
         self.verify(self.fixture,directory=True)
         self.a=SimpleNamespace(run_dir=self.fixture/("forge-run-"+"a"*32),approval_sha=H("a"))
@@ -529,6 +529,19 @@ class PrivateManagedOutputTest(unittest.TestCase):
         # invoke a backend constructor or execute any admission/SQL/WPF route.
         self.enterContext(patch.object(m,"LIVE_ADMISSIONS",[self.a]))
         self.enterContext(patch.object(m,"LIVE_ADAPTER_FACTORIES",{self.a.approval_sha:None}))
+
+    def test_lab_private_directory_creator_refuses_existing_or_missing_owner(self):
+        target=self.fixture/"new-private"
+        b._create_private_directory(target,self.pairing)
+        self.verify(target,directory=True)
+        before=self.client.windows_sddl(target)
+        with self.assertRaises((FileExistsError,OSError)):
+            b._create_private_directory(target,self.pairing)
+        self.assertEqual(self.client.windows_sddl(target),before)
+        with patch.object(self.pairing,"current_user_sid",return_value=None):
+            with self.assertRaises(m.Refused):
+                b._create_private_directory(self.fixture/"must-not-exist",self.pairing)
+        self.assertFalse((self.fixture/"must-not-exist").exists())
 
     def test_exact_record_state_and_run_directories_are_private_at_creation(self):
         marker=self.fixture/rr.ATTEMPT_NAME

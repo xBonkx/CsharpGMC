@@ -275,6 +275,39 @@ def _require_new_private_path(path,private):
     machine.need(not path.exists() and not path.is_symlink(),"PRIVATE_ARTIFACT_ALREADY_EXISTS")
 
 
+def _create_private_directory(path,pairing):
+    """Managed Lab only; exclusive native explicit owner/DACL on a NEW directory.
+
+    Pairing's original file creator stays shared with the host without any
+    host runtime policy change. Directory ACL is complete at creation, not
+    repaired afterwards; no inherited/default fallback.
+    """
+    machine.need(os.name=="nt","MANAGED_PRIVATE_DIRECTORY_WINDOWS_REQUIRED")
+    sid=pairing.current_user_sid()
+    machine.need(sid is not None,"MANAGED_PRIVATE_DIRECTORY_OWNER_REQUIRED")
+    class Attributes(ctypes.Structure):
+        _fields_=[("length",wintypes.DWORD),("descriptor",ctypes.c_void_p),("inherit",wintypes.BOOL)]
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    convert=ctypes.WinDLL("advapi32",use_last_error=True).ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes=[wintypes.LPCWSTR,wintypes.DWORD,ctypes.POINTER(ctypes.c_void_p),ctypes.POINTER(wintypes.DWORD)]
+    convert.restype=wintypes.BOOL
+    create=kernel.CreateDirectoryW
+    create.argtypes=[wintypes.LPCWSTR,ctypes.POINTER(Attributes)]
+    create.restype=wintypes.BOOL
+    kernel.LocalFree.argtypes=[ctypes.c_void_p]
+    kernel.LocalFree.restype=ctypes.c_void_p
+    sd=ctypes.c_void_p()
+    sddl=f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)"
+    if not convert(sddl,1,ctypes.byref(sd),None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attrs=Attributes(ctypes.sizeof(Attributes),sd,False)
+        if not create(str(path),ctypes.byref(attrs)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(sd)
+
+
 def _new_private_stream(path,pairing,private):
     # CREATE_NEW plus explicit owner/DACL on the original handle. The stock
     # verifier can read security metadata even while this handle is exclusive.
@@ -1436,7 +1469,7 @@ class ReviewedBackend:
         machine.need(path in {self.a.run_dir,*(self.a.run_dir/f"trace-{role}" for role in OPENING.roles)},
                      "MANAGED_PRIVATE_DIRECTORY_PATH_REFUSED")
         _require_new_private_path(path,self.private)
-        self._private_pairing.create_private_directory(path)
+        _create_private_directory(path,self._private_pairing)
         self.private(path,directory=True)
 
     def open_private_state(self,path):

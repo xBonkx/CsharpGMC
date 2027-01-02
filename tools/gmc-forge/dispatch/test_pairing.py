@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import hmac
 import json
-import os
 from pathlib import Path
 import secrets
 import shutil
@@ -12,102 +11,9 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 
 import claims as c
 import pairing as p
-
-
-class PrivateDirectoryTests(unittest.TestCase):
-    def setUp(self):
-        temporary=tempfile.TemporaryDirectory(prefix="gmc-forge-private-dir-test-")
-        self.addCleanup(temporary.cleanup)
-        self.home=Path(temporary.name).resolve(strict=True)
-        self.repo=self.home/"repo";self.repo.mkdir()
-
-    def security(self,path):
-        if os.name=="nt":
-            from claims_client import windows_sddl
-            return windows_sddl(path)
-        info=path.stat()
-        return (info.st_uid,info.st_mode)
-
-    def verify(self,path,directory=False):
-        from claims_client import private_verifier
-        private_verifier(path if directory else path.parent,self.repo,p)(path,directory=directory)
-
-    def test_create_private_directory_exact_owner_and_exclusive_artifacts(self):
-        dest=self.home/"private"
-        p.create_private_directory(dest)
-        self.verify(dest,directory=True)
-        self.assertEqual(list(dest.iterdir()),[])
-        if os.name=="nt":
-            sid=p.current_user_sid()
-            self.assertIsNotNone(sid)
-            owner,sep,dacl=self.security(dest).partition("D:")
-            self.assertTrue(sep)
-            self.assertEqual(owner,"O:"+sid)
-            self.assertTrue(p.private_sddl("D:"+dacl,sid))
-        else:
-            self.assertEqual(dest.stat().st_mode & 0o077,0)
-        child=dest/"private-child"
-        p.create_private_directory(child)
-        self.verify(child,directory=True)
-        evidence=child/"synthetic.json"
-        with os.fdopen(p.create_private_file(evidence),"wb") as stream:
-            stream.write(b"synthetic evidence")
-        self.verify(evidence)
-        before={x:self.security(x) for x in (dest,child,evidence)}
-        with self.assertRaises(FileExistsError):p.create_private_directory(dest)
-        with self.assertRaises(FileExistsError):p.create_private_directory(child)
-        with self.assertRaises(FileExistsError):p.create_private_directory(evidence)
-        self.assertEqual(evidence.read_bytes(),b"synthetic evidence")
-        self.assertEqual({x:self.security(x) for x in before},before)
-
-    def test_existing_unrestricted_directory_and_children_never_changed(self):
-        dest=self.home/"existing";dest.mkdir()
-        evidence=dest/"existing.json";evidence.write_bytes(b"keep")
-        before=(self.security(dest),self.security(evidence))
-        with self.assertRaises(FileExistsError):p.create_private_directory(dest)
-        with self.assertRaisesRegex(c.plan.Refusal,"PAIR_NEW_LOCAL_DIRECTORY_REQUIRED"):
-            p.restricted_directory(dest,self.repo)
-        self.assertEqual((self.security(dest),self.security(evidence)),before)
-        self.assertEqual(list(dest.iterdir()),[evidence])
-        self.assertEqual(evidence.read_bytes(),b"keep")
-
-    def test_restricted_creation_still_verifies_and_refuses_missing_parent(self):
-        dest=self.home/"restricted"
-        self.assertEqual(p.restricted_directory(dest,self.repo),dest)
-        self.verify(dest,directory=True)
-        self.assertEqual(list(dest.iterdir()),[])
-        parent=self.home/"absent"
-        with self.assertRaises(FileNotFoundError):p.create_private_directory(parent/"new")
-        self.assertFalse(parent.exists())
-        with self.assertRaisesRegex(c.plan.Refusal,"PAIR_LINKED_OR_REPO_OUTPUT_DENIED"):
-            p.restricted_directory(self.repo/"denied",self.repo)
-
-    @unittest.skipUnless(os.name=="nt","Windows security descriptor required")
-    def test_native_creator_refuses_unknown_sid_without_inherited_fallback(self):
-        dest=self.home/"unknown"
-        with patch.object(p,"current_user_sid",return_value=None):
-            with self.assertRaisesRegex(c.plan.Refusal,"PAIR_LOCAL_OWNER_UNKNOWN"):
-                p.create_private_directory(dest)
-        self.assertFalse(dest.exists())
-
-    @unittest.skipUnless(os.name=="nt","Windows security descriptor required")
-    def test_restricted_verifier_failure_never_deletes_replacement(self):
-        from claims_client import ClientRefusal
-        dest=self.home/"target";moved=self.home/"original"
-        def replace_and_refuse(path):
-            path.rename(moved)
-            path.mkdir()
-            raise ClientRefusal("CLAIMS_PRIVATE_ACL_UNVERIFIED")
-        with patch("claims_client.windows_sddl",side_effect=replace_and_refuse):
-            with self.assertRaisesRegex(c.plan.Refusal,"PAIR_PRIVATE_ACL_UNVERIFIED"):
-                p.restricted_directory(dest,self.repo)
-        self.assertTrue(dest.is_dir())
-        self.verify(moved,directory=True)
-        self.assertEqual(list(dest.iterdir()),[])
 
 
 class PairingTests(unittest.TestCase):

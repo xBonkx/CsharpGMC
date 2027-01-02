@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 from collections import deque
-from contextlib import contextmanager
 import hashlib
 import hmac
 import http.client
@@ -298,34 +297,6 @@ def current_user_sid():
     return match.group().decode("ascii") if match else None
 
 
-@contextmanager
-def _private_win_attributes(directory):
-    """Allocate the complete explicit security descriptor for a single NEW object."""
-    import ctypes as ct
-    from ctypes import wintypes as wt
-
-    class Attributes(ct.Structure):
-        _fields_ = [("length", wt.DWORD), ("descriptor", ct.c_void_p), ("inherit", wt.BOOL)]
-
-    sid = current_user_sid()
-    require(sid is not None, "PAIR_LOCAL_OWNER_UNKNOWN")
-    flags = "OICI" if directory else ""
-    sddl = f"O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)"
-    kernel = ct.WinDLL("kernel32", use_last_error=True)
-    convert = ct.WinDLL("advapi32", use_last_error=True).ConvertStringSecurityDescriptorToSecurityDescriptorW
-    convert.argtypes = [wt.LPCWSTR, wt.DWORD, ct.POINTER(ct.c_void_p), ct.POINTER(wt.DWORD)]
-    convert.restype = wt.BOOL
-    kernel.LocalFree.argtypes = [ct.c_void_p]
-    kernel.LocalFree.restype = ct.c_void_p
-    descriptor = ct.c_void_p()
-    if not convert(sddl, 1, ct.byref(descriptor), None):
-        raise ct.WinError(ct.get_last_error())
-    try:
-        yield kernel, Attributes(ct.sizeof(Attributes), descriptor, False)
-    finally:
-        kernel.LocalFree(descriptor)
-
-
 def create_private_file(path):
     """Exclusive creation with explicit owner and protected DACL before any write."""
     if os.name != "nt":
@@ -334,12 +305,28 @@ def create_private_file(path):
     from ctypes import wintypes as wt
     import msvcrt
 
-    with _private_win_attributes(directory=False) as (kernel, attrs):
-        create = kernel.CreateFileW
-        create.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ct.POINTER(type(attrs)),
-                           wt.DWORD, wt.DWORD, wt.HANDLE]
-        create.restype = wt.HANDLE
-        kernel.CloseHandle.argtypes = [wt.HANDLE]
+    class Attributes(ct.Structure):
+        _fields_ = [("length", wt.DWORD), ("descriptor", ct.c_void_p), ("inherit", wt.BOOL)]
+
+    sid = current_user_sid()
+    require(sid is not None, "PAIR_LOCAL_OWNER_UNKNOWN")
+    sddl = f"O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)"
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    convert = ct.WinDLL("advapi32", use_last_error=True).ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wt.LPCWSTR, wt.DWORD, ct.POINTER(ct.c_void_p), ct.POINTER(wt.DWORD)]
+    convert.restype = wt.BOOL
+    create = kernel.CreateFileW
+    create.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ct.POINTER(Attributes),
+                       wt.DWORD, wt.DWORD, wt.HANDLE]
+    create.restype = wt.HANDLE
+    kernel.LocalFree.argtypes = [ct.c_void_p]
+    kernel.LocalFree.restype = ct.c_void_p
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    descriptor = ct.c_void_p()
+    if not convert(sddl, 1, ct.byref(descriptor), None):
+        raise ct.WinError(ct.get_last_error())
+    try:
+        attrs = Attributes(ct.sizeof(Attributes), descriptor, False)
         # GENERIC_WRITE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL.
         handle = create(str(path), 0x40000000, 0, ct.byref(attrs), 1, 0x80, None)
         if handle == wt.HANDLE(-1).value:
@@ -349,22 +336,8 @@ def create_private_file(path):
         except BaseException:
             kernel.CloseHandle(handle)
             raise
-
-
-def create_private_directory(path):
-    """Create exactly one NEW directory; never repair or reuse an existing ACL."""
-    if os.name != "nt":
-        os.mkdir(path, mode=0o700)
-        return
-    import ctypes as ct
-    from ctypes import wintypes as wt
-
-    with _private_win_attributes(directory=True) as (kernel, attrs):
-        create = kernel.CreateDirectoryW
-        create.argtypes = [wt.LPCWSTR, ct.POINTER(type(attrs))]
-        create.restype = wt.BOOL
-        if not create(str(path), ct.byref(attrs)):
-            raise ct.WinError(ct.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
 
 
 def restricted_directory(output,repo):
@@ -375,35 +348,31 @@ def restricted_directory(output,repo):
     if os.name=="nt":
         import ctypes
         require(ctypes.windll.kernel32.GetDriveTypeW(str(p.anchor))==3,"PAIR_LOCAL_FIXED_DISK_REQUIRED")
-    # Exclusive creation happens before the cleanup block: a competing existing
-    # directory is never touched, and the protection exists before any content.
-    create_private_directory(p)
-    created=p.lstat()
+    # Windows 0o700 adds explicit Administrator rules; create empty inherited
+    # directory then replace inheritance/allow-list, before any secret is written.
+    p.mkdir(mode=0o777 if os.name=="nt" else 0o700)
     try:
         require(p.resolve(strict=True)==p and not p.is_symlink() and not getattr(p,"is_junction",lambda:False)(),"PAIR_LINKED_OUTPUT_DENIED")
         if os.name=="nt":
-            from claims_client import ClientRefusal, windows_sddl
             sid=current_user_sid()
             require(sid is not None,"PAIR_LOCAL_OWNER_UNKNOWN")
+            subprocess.run(["icacls",str(p),"/inheritance:r","/grant:r",f"*{sid}:(OI)(CI)F","*S-1-5-18:(OI)(CI)F"],capture_output=True,check=True,timeout=15)
+            # Verify actual inherited-file/dir ACL via native icacls SDDL;
+            # no localized display-name parsing or PowerShell module dependency.
+            acl=p/".forge-acl-verify"
             try:
-                descriptor=windows_sddl(p)
-            except ClientRefusal:
-                plan.fail("PAIR_PRIVATE_ACL_UNVERIFIED")
-            owner,sep,dacl=descriptor.partition("D:")
-            require(sep and owner=="O:"+sid and private_sddl("D:"+dacl,sid),"PAIR_PRIVATE_ACL_UNVERIFIED")
+                subprocess.run(["icacls",str(p),"/save",str(acl)],capture_output=True,check=True,timeout=15)
+                with acl.open("rb") as f:raw_acl=f.read(16385)
+                require(len(raw_acl)<=16384,"PAIR_PRIVATE_ACL_UNVERIFIED")
+                lines=raw_acl.decode("utf-16-le").lstrip("\ufeff").splitlines()
+                require(len(lines)==2 and lines[0]==p.name and private_sddl(lines[1],sid),"PAIR_PRIVATE_ACL_UNVERIFIED")
+            finally:
+                if acl.exists():acl.unlink()
         else:
             st=p.stat();require(st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)&0o077==0,"PAIR_PRIVATE_ACL_UNVERIFIED")
         return p
     except BaseException:
-        # Only clean up a still-identical empty directory we created. On a
-        # changed/linked path, or uncertain cleanup, fail closed and retain it.
-        try:
-            if (stat.S_ISDIR(created.st_mode) and p.resolve(strict=True)==p and not p.is_symlink()
-                    and not getattr(p,"is_junction",lambda:False)() and os.path.samestat(created,p.lstat())):
-                p.rmdir()
-        except OSError:
-            pass
-        raise
+        p.rmdir();raise
 
 
 def enroll(code,repo,sha,output):
