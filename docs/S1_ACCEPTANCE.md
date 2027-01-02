@@ -141,7 +141,6 @@
 - <a id="s01-accept-636"></a>[№636 · R59.08](S1_ACCEPT_500.md#s01-accept-636)
 - <a id="s01-accept-637"></a>[№637 · R32.01](S1_ACCEPT_500.md#s01-accept-637)
 - <a id="s01-accept-638"></a>[№638 · R41.20–21](S1_ACCEPT_500.md#s01-accept-638)
-- <a id="s01-accept-639"></a>[№639 · R59.08](S1_ACCEPT_500.md#s01-accept-639)
 - <a id="s01-accept-640"></a>[№640 · R28.21](S1_ACCEPT_500.md#s01-accept-640)
 - <a id="s01-accept-641"></a>[№641 · R59.06/.08](S1_ACCEPT_500.md#s01-accept-641)
 - <a id="s01-accept-642"></a>[№642 · R24.01/.02](S1_ACCEPT_500.md#s01-accept-642)
