@@ -38,7 +38,8 @@ internal static class SummaryRetailMenuChecks
         bool a1258 = Environment.GetEnvironmentVariable("GMC_A1258_MOUNTED") == "1";
         bool a1262 = Environment.GetEnvironmentVariable("GMC_A1262_MOUNTED") == "1";
         bool a1268 = Environment.GetEnvironmentVariable("GMC_A1268_MOUNTED") == "1";
-        if ((a1258 || a1262 || a1268) && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
+        bool a1432 = Environment.GetEnvironmentVariable("GMC_A1432_MOUNTED") == "1";
+        if ((a1258 || a1262 || a1268 || a1432) && (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION"))))
             throw new InvalidOperationException("Staged Summary acceptance requires isolated test desktop and no configured SQL connection.");
         var previous = EstimateUiSettings.CheckProfileDirectory;
@@ -102,7 +103,7 @@ internal static class SummaryRetailMenuChecks
             }
             finally { systems.Enumerating = null; descriptor.RemoveValueChanged(grid, Changed); }
             var pickerData = a1268 ? RunA1268Picker(page, panel, window) : null;
-            if (a1258 || a1262 || a1268)
+            if (a1258 || a1262 || a1268 || a1432)
             {
                 // The old warm-menu regression is done. It must not lend a
                 // writable or current data owner to any cold opening below.
@@ -117,6 +118,9 @@ internal static class SummaryRetailMenuChecks
                         RunStagedMounted(page, panel, window, scenario);
                 if (pickerData is not null)
                     foreach (var scenario in SummaryWideProjectionChecks.A1268Cases(pickerData))
+                        RunStagedMounted(page, panel, window, scenario);
+                if (a1432)
+                    foreach (var scenario in SummaryWideProjectionChecks.A1432Cases())
                         RunStagedMounted(page, panel, window, scenario);
             }
         }
@@ -223,12 +227,22 @@ internal static class SummaryRetailMenuChecks
         var input = (EstimateView.SummaryProjectionInput)Property(prepared, "Input")!;
         var requested = (HashSet<long>)Property(Property(prepared, "RequestedOptions")!, "Systems")!;
         var reconciled = (HashSet<long>)Property(Property(prepared, "Options")!, "Systems")!;
+        var exactNative = input.Index.OwnsOpening(input.Data, input.Labels, default);
+        bool exactOpening = scenario.Id != "A1432" ? exactNative :
+            !exactNative && input.Data.Rows is not SqlServerCostSummary.OpeningRows &&
+            input.CheckedOpeningPicker && input.OpeningSource is { } borrowed &&
+            ReferenceEquals(input.Data, borrowed.Data) && ReferenceEquals(input.Index, borrowed.Search) &&
+            ReferenceEquals(input.Labels, borrowed.Labels) &&
+            scenario.Input.Labels.Count == input.Labels.Count &&
+            scenario.Input.Labels.All(p => input.Labels.TryGetValue(p.Key, out var label) && label == p.Value) &&
+            input.Index.Filter(input.Search, input.SystemIds, false, CostMissingPrice.None, default, input.Data)
+                .SequenceEqual(scenario.NativeMatches, ReferenceEqualityComparer.Instance);
         if (!ReferenceEquals(input.Data, scenario.Input.Data) || !requested.SetEquals(scenario.RequestedSystems!) ||
             !reconciled.SetEquals(scenario.ReconciledSystems!) ||
             (scenario.Input.SystemIds is null ? input.SystemIds is not null : input.SystemIds is null || !input.SystemIds.SetEquals(scenario.Input.SystemIds)) ||
             input.Mode != scenario.Input.Mode || input.Sort != scenario.Input.Sort || input.Search != scenario.Input.Search ||
-            !input.Index.OwnsOpening(input.Data, input.Labels, default))
-            throw new Exception("A1268 " + scenario.Name + ": actual preparation lost raw/reconciled picker or exact native index owner.");
+            !exactOpening)
+            throw new Exception(scenario.Id + " " + scenario.Name + ": actual preparation lost raw/reconciled picker or exact index owner.");
     }
 
     private static void CheckA1268Latest(EstimateView page, DataGrid grid, SummaryWideProjectionChecks.StagedSummaryCase scenario,
@@ -286,7 +300,8 @@ internal static class SummaryRetailMenuChecks
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         bool NoEditableOwner() => typeof(EstimateView).GetField("_costSummaryData", flags)!.GetValue(page) is null &&
             !(bool)typeof(EstimateView).GetProperty("SummarySnapshotReady", flags)!.GetValue(page)!;
-        object? options = null, lease = null, prepared = null;
+        object? options = null, lease = null, prepared = null, replacementLease = null;
+        SqlWriteFeedCursor? replacementCursor = null;
         SqlWriteFeedCursor? leaseCursor = null;
         var leaseField = PageField("_summaryOpening");
         if (scenario.RequestedSystems is { } raw)
@@ -305,6 +320,18 @@ internal static class SummaryRetailMenuChecks
             scenario = scenario with { Input = input, Expected = EstimateView.BuildSummaryProjection(input with
                 { Data = input.Data with { Rows = input.Data.Rows }, OpeningSource = null }, default) };
             leaseCursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
+            if (scenario.Id == "A1432")
+            {
+                var equalCheckpoint = new SqlWriteFeedCursor(leaseCursor.ProtocolEpoch, 12, 1, 8);
+                var later = new SqlWriteFeedCursor(leaseCursor.ProtocolEpoch, 13, 1, 8);
+                var foreign = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
+                var otherTable = new SqlWriteFeedCursor(leaseCursor.ProtocolEpoch, 12, 1, 9);
+                var partial = new SqlWriteFeedCursor(leaseCursor.ProtocolEpoch, 12, 1, 8, 14, 13, Guid.NewGuid());
+                if (!equalCheckpoint.IsSameCompletedCheckpoint(leaseCursor) || !later.IsCompletedContinuationOf(leaseCursor) ||
+                    later.IsSameCompletedCheckpoint(leaseCursor) || foreign.IsSameCompletedCheckpoint(leaseCursor) ||
+                    otherTable.IsSameCompletedCheckpoint(leaseCursor) || partial.IsSameCompletedCheckpoint(leaseCursor))
+                    throw new Exception("A1432 loan requires an exact completed cursor; later, foreign, journal and partial checkpoints are not equivalent.");
+            }
             lease = leaseField.FieldType.GetConstructors(flags | BindingFlags.Public).Single().Invoke([scenario.Input.Data, leaseCursor]);
             leaseField.SetValue(page, lease);
         }
@@ -349,7 +376,8 @@ internal static class SummaryRetailMenuChecks
             ReferenceEquals(lease.GetType().GetField("Source", flags)!.GetValue(lease), source) &&
             ReferenceEquals(lease.GetType().GetField("Rows", flags)!.GetValue(lease), rows) &&
             (bool)lease.GetType().GetField("Retain", flags)!.GetValue(lease)! == keep;
-        bool stale = scenario.Name.EndsWith("stale-source", StringComparison.Ordinal);
+        bool staleCursor = scenario.Id == "A1432" && scenario.Name.EndsWith("stale-cursor", StringComparison.Ordinal);
+        bool stale = staleCursor || scenario.Name.EndsWith("stale-source", StringComparison.Ordinal);
         try
         {
             Program.PumpUntil(() => offered.Task.IsCompleted || worker.IsCompleted, scenario.Id + " native formatter first offer");
@@ -406,6 +434,18 @@ internal static class SummaryRetailMenuChecks
             int changes = 0;
             actualSource.CollectionChanged += (_, e) => { if (e.Action == NotifyCollectionChangedAction.Add) changes += e.NewItems!.Count; };
             var fresh = new EstimateGridRowUpdates.BatchRows<Row>([new Row { PositionId = 9999, Name = "Новый источник", MemberIds = [9999] }]);
+            if (staleCursor)
+            {
+                Need(lease is not null && leaseCursor is not null, "stale cursor requires an actual mounted opening lease");
+                replacementCursor = new SqlWriteFeedCursor(leaseCursor!.ProtocolEpoch,
+                    leaseCursor.Version + 1, leaseCursor.TrackingStartVersion, leaseCursor.JournalTableObjectId);
+                Need(replacementCursor.IsCompletedContinuationOf(leaseCursor) &&
+                    !replacementCursor.IsSameCompletedCheckpoint(leaseCursor), "new cursor must retire the old loan");
+                replacementLease = leaseField.FieldType.GetConstructors(flags | BindingFlags.Public).Single()
+                    .Invoke([scenario.Input.Data, replacementCursor]);
+                replacementLease.GetType().GetField("Source", flags)!.SetValue(replacementLease, fresh);
+                leaseField.SetValue(page, replacementLease);
+            }
             if (stale) grid.ItemsSource = fresh;
             formatterRelease.Set();
             Program.PumpUntil(() => tilesReady.Task.IsCompleted || binding.IsCompleted || worker.IsFaulted, scenario.Id + " exact amount publication");
@@ -437,6 +477,33 @@ internal static class SummaryRetailMenuChecks
                         panel.SummaryTileSellDetail.Text == "По позициям фильтра", "filtered tiles leaked document extras or lost exact match count");
                 }
             }
+            if (scenario.Id == "A1432" && scenario.Name == "kp-name-selected")
+            {
+                // Use the actual prepared capture while the original prefix
+                // is still mounted. A foreign data/index/label/picker cannot
+                // produce a borrowed first frame or displace its real source.
+                var exactInput = (EstimateView.SummaryProjectionInput)Property(prepared!, "Input")!;
+                var refused = new (string Name, EstimateView.SummaryProjectionInput Input)[]
+                {
+                    ("clone-owner", exactInput with { Data = exactInput.Data with { } }),
+                    ("foreign-index", exactInput with { SearchIndex = new CostSummarySearchIndex(exactInput.Data.Rows.ToArray(), exactInput.Labels) }),
+                    ("equal-label-copy", exactInput with { Labels = new(exactInput.Labels) }),
+                    ("changed-label", exactInput with { Labels = new(exactInput.Labels) { [1] = "Чужая метка" } }),
+                    ("unchecked-picker", exactInput with { CheckedOpeningPicker = false }),
+                    ("no-capture", exactInput with { OpeningSource = null }),
+                };
+                var negative = Task.Run(() =>
+                {
+                    foreach (var rejected in refused)
+                        EstimateView.BuildSummaryProjection(rejected.Input, default,
+                            _ => throw new Exception($"A1432 {rejected.Name}: foreign borrowed prefix published."), budget);
+                });
+                Program.PumpUntil(() => negative.IsCompleted, "A1432 foreign opening fallback");
+                negative.GetAwaiter().GetResult();
+                Need(Owns() && LeaseExact(false, null) && NoEditableOwner() && actualSource.Count == first &&
+                    changes == 0 && !binding.IsCompleted, "foreign projection changed the actual mounted exact source");
+                Console.WriteLine($"A1432_FOREIGN_PASS cases={refused.Length} no_prefix=true exact_mounted_source_unchanged=true sql=NONE");
+            }
             tailRelease.TrySetResult(true);
             Program.PumpUntil(() => binding.IsCompleted, scenario.Id + " actual staged tail");
             retained = binding.GetAwaiter().GetResult();
@@ -453,7 +520,13 @@ internal static class SummaryRetailMenuChecks
             else
                 Need(retained && Owns() && actualSource.Count == result.Rows.Count && changes == result.Rows.Count - first &&
                     actualSource.Select((r, i) => ReferenceEquals(r, result.Rows[i])).All(x => x), "confirmed tail replaced/reordered same source");
-            Need(LeaseExact(retained, retained ? result.Rows : null), "terminal lease data/cursor/source/rows/retain changed");
+            if (staleCursor)
+                Need(!retained && ReferenceEquals(leaseField.GetValue(page), replacementLease) &&
+                    ReferenceEquals(replacementLease!.GetType().GetField("Cursor", flags)!.GetValue(replacementLease), replacementCursor) &&
+                    ReferenceEquals(replacementLease.GetType().GetField("Source", flags)!.GetValue(replacementLease), fresh) &&
+                    replacementLease.GetType().GetField("Rows", flags)!.GetValue(replacementLease) is null,
+                    "obsolete loan replaced the newly mounted cursor/source");
+            else Need(LeaseExact(retained, retained ? result.Rows : null), "terminal lease data/cursor/source/rows/retain changed");
             if (scenario.Name == "parent-retail" && prepared is not null && retained)
             {
                 CheckA1268Latest(page, grid, scenario, prepared, () => Owns() && LeaseExact(true, result.Rows));
@@ -468,7 +541,9 @@ internal static class SummaryRetailMenuChecks
             formatterRelease.Set(); tailRelease.TrySetResult(true);
             Program.PumpUntil(() => worker.IsCompleted && (binding?.IsCompleted ?? true), scenario.Id + " settle fixture");
             while (undo.TryPop(out var release)) release();
-            if (lease is not null && ReferenceEquals(leaseField.GetValue(page), lease)) leaseField.SetValue(page, null);
+            if ((lease is not null && ReferenceEquals(leaseField.GetValue(page), lease)) ||
+                (replacementLease is not null && ReferenceEquals(leaseField.GetValue(page), replacementLease)))
+                leaseField.SetValue(page, null);
             grid.ItemsSource = null;
             panel.SummaryOpeningTiles.Visibility = Visibility.Visible;
         }

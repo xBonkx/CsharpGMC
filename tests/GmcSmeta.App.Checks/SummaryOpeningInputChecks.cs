@@ -50,12 +50,16 @@ internal static class SummaryOpeningInputChecks
         var profile = Path.Combine(Path.GetTempPath(), "summary-input-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         EstimateUiSettings.CheckProfileDirectory = profile;
-        try { Scenario(leave: false); Scenario(leave: true); Scenario(leave: false, reentrant: true); }
+        try
+        {
+            Scenario(leave: false); Scenario(leave: true); Scenario(leave: false, reentrant: true);
+            Scenario(leave: false, smallMatches: 1); Scenario(leave: false, smallMatches: 0);
+        }
         finally { EstimateUiSettings.CheckProfileDirectory = old; Directory.Delete(profile, true); }
         Console.WriteLine("Summary opening input: real prefix retained; latest filter + fold, exact totals and stale-owner cancellation (no SQL).");
     }
 
-    private static void Scenario(bool leave, bool reentrant = false)
+    private static void Scenario(bool leave, bool reentrant = false, int? smallMatches = null)
     {
         // The Estimate constructor's ordinary guarded opener rejects master before OpenAsync.
         const string connection = "Data Source=invalid.invalid;Initial Catalog=master;Integrated Security=true";
@@ -75,9 +79,15 @@ internal static class SummaryOpeningInputChecks
             Program.PumpUntil(() => !(bool)Field("_refreshing").GetValue(page)!, "closed offline constructor");
             var grid = panel.SummaryGrid;
             var raw = Enumerable.Range(1, 3300).Select(i => new CostSummaryRow(i, i <= 1800 ? 1 : 2,
-                i % 3 == 0 ? $"Искомый {i}" : $"Прочий {i}", "шт", 1, "", 1, 3, 0, 0, false, false, false, false,
+                smallMatches.HasValue && i == 3 ? "A1431ONLY" : i % 3 == 0 ? $"Искомый {i}" : $"Прочий {i}",
+                "шт", 1, "", 1, 3, 0, 0, false, false, false, false,
                 1, 3, 0, 0, false, 1, false, false)).ToArray();
             var data = new CostSummaryData(systems, raw, [], [], 0);
+            if (smallMatches is int matches)
+            {
+                CheckSmallStagedOutput(page, panel, window, data, matches);
+                return;
+            }
             var options = Call("CaptureSummaryProjectionOptions")!;
             var original = typeof(EstimateView).GetMethod("PrepareSummaryProjection", BindingFlags.Static | BindingFlags.NonPublic)!
                 .Invoke(null, [data, options, CancellationToken.None, null, null, 0, false, null, false, null, null, null])!;
@@ -224,6 +234,196 @@ internal static class SummaryOpeningInputChecks
             systems.Release.Set();
             window.Content = null; window.Close();
             systems.Started.Dispose(); systems.Release.Dispose();
+        }
+    }
+
+    // The real producer can offer its complete filtered frame even when fewer
+    // rows than a viewport fit. Exercise that same callback and opening binder
+    // (not a fabricated prefix), including the zero-match total-only frame.
+    private static void CheckSmallStagedOutput(EstimateView page, EstimateSummaryPanel panel, Window window,
+        CostSummaryData data, int matches)
+    {
+        FieldInfo Field(string name) => typeof(EstimateView).GetField(name, Flags)!;
+        object? Call(string name, params object?[] values) => typeof(EstimateView).GetMethod(name, Flags)!.Invoke(page, values);
+        static object? Property(object value, string name) => value.GetType().GetProperty(name, Flags)!.GetValue(value);
+        void Layout() { window.UpdateLayout(); page.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle); window.UpdateLayout(); }
+
+        var grid = panel.SummaryGrid;
+        var query = matches == 1 ? "A1431ONLY" : "A1431NORESULT";
+        var expected = data.Rows.Where(r => r.Name.Contains(query, StringComparison.Ordinal)).ToArray();
+        Check(expected.Length == matches, "A1431 independent raw filter fixture differs.");
+        Field("_summaryLoading").SetValue(page, true);
+        panel.SummarySearch.Text = query;
+        // Sorting is deliberately refused before the first owned prefix.
+        // The existing reentrant scenario exercises the real sort menu
+        // after mounting; here exercise the real first offer under the
+        // current view, without bypassing the pre-offer command fence.
+        Check(Call("SummaryViewChangeAllowed") is false, "A1431 pre-offer view change must be refused.");
+        var options = Call("CaptureSummaryProjectionOptions")!;
+        Layout();
+        int budget = OpeningGridRows.MeasuredViewportBudget(grid);
+        Check(budget > 3 && grid.ItemsSource is null && grid.IsVisible &&
+            Property(options, "Search") is string actualQuery && actualQuery == query &&
+            Property(options, "Mode") is "kp",
+            "A1431 small-frame fixture needs a real empty cold viewport and actual filter.");
+
+        var offer = new TaskCompletionSource<Row[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Offered(Row[] rows)
+        {
+            Check(offer.TrySetResult(rows), "A1431 repeated first-frame offer.");
+            release.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        }
+        var prepare = typeof(EstimateView).GetMethod("PrepareSummaryProjection", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var worker = Task.Run(() => prepare.Invoke(null,
+            [data, options, CancellationToken.None, null, (Action<Row[]>)Offered, budget, true, null, false, null, null, null])!);
+
+        var leaseType = Field("_summaryOpening").FieldType;
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
+        var lease = leaseType.GetConstructors(Flags).Single().Invoke([data, cursor]);
+        Field("_summaryOpening").SetValue(page, lease);
+        var undo = (Stack<Action>)leaseType.GetField("Undo", Flags)!.GetValue(lease)!;
+        var sourceField = leaseType.GetField("Source", Flags)!;
+        bool NoEditableOwner() => Field("_costSummaryData").GetValue(page) is null && Property(page, "SummarySnapshotReady") is false;
+        bool Current() => ReferenceEquals(Field("_summaryOpening").GetValue(page), lease) &&
+            ReferenceEquals(leaseType.GetField("Data", Flags)!.GetValue(lease), data) &&
+            ReferenceEquals(leaseType.GetField("Cursor", Flags)!.GetValue(lease), cursor) &&
+            leaseType.GetField("ViewChanged", Flags)!.GetValue(lease) is false &&
+            Call("SummaryOptionsStillCurrent", options) is true && NoEditableOwner();
+        bool Owns() => Current() && sourceField.GetValue(lease) is { } source && ReferenceEquals(grid.ItemsSource, source);
+        bool retained = false;
+        try
+        {
+            Program.PumpUntil(() => offer.Task.IsCompleted || worker.IsCompleted, "A1431 small production offer");
+            Check(offer.Task.IsCompletedSuccessfully && !worker.IsCompleted, "A1431 small formatter did not offer before returning.");
+            var prefix = offer.Task.GetAwaiter().GetResult();
+            Check(prefix.Length == (matches == 1 ? 3 : 1) && prefix.Length < budget &&
+                prefix[^1].IsTotalRow && prefix.Count(r => r.IsSystemHeader) == matches &&
+                prefix.Where(r => r.IsPositionRow).Select(r => r.PositionId).SequenceEqual(expected.Select(r => r.Id)) &&
+                !prefix.Any(r => r.IsExtraRow), "A1431 small exact frame contains wrong members.");
+            if (matches == 1)
+                Check(prefix[0].MemberIds.SequenceEqual(expected.Select(r => r.Id)), "A1431 narrow group contains another member.");
+
+            decimal mc = expected.Sum(r => r.MCost), ms = expected.Sum(r => r.MSell),
+                wc = expected.Sum(r => r.WCost), ws = expected.Sum(r => r.WSell);
+            EstimateView.SummaryProjection? full = null;
+            async Task<IReadOnlyList<Row>> Complete()
+            {
+                var prepared = await worker;
+                var result = (EstimateView.SummaryProjection)Property(prepared, "Result")!;
+                Check(Owns() && ReferenceEquals(Property(Property(prepared, "Input")!, "Data"), data) &&
+                    ReferenceEquals(result.AmountSnapshot.Data, data) && result.Filtered &&
+                    result.Shown == matches && result.MCost == mc && result.MSell == ms &&
+                    result.WCost == wc && result.WSell == ws && result.Rows.SequenceEqual(prefix, ReferenceEqualityComparer.Instance),
+                    "A1431 complete exact filtered result differs from the offered frame or raw sums.");
+                var missing = (CostMissingPriceIndex)Property(prepared, "Missing")!;
+                typeof(EstimateView).GetMethod("HoldSummaryOpeningTiles", BindingFlags.Static | BindingFlags.NonPublic)!
+                    .Invoke(null, [panel, lease, (Func<bool>)Owns]);
+                Check(Call("SummaryFillTiles", result.MCost, result.MSell, result.WCost, result.WSell,
+                    data, result.Amounts, result.Filtered,
+                    missing.CountAny(CostMissingPrice.MaterialCost), result.FoldedVisible ?? result.Shown, data.Rows.Count,
+                    result.FoldedVisible.HasValue ? result.Shown : (int?)null, (Func<bool>)Owns, null) is true && Owns(),
+                    "A1431 exact filtered tiles rejected their own opening source.");
+                panel.SummaryOpeningTiles.Visibility = Visibility.Visible;
+                full = result;
+                return result.Rows;
+            }
+
+            var tiles = panel.SummaryOpeningTiles.Visibility;
+            panel.SummaryOpeningTiles.Visibility = Visibility.Hidden;
+            undo.Push(() => { if (!retained) panel.SummaryOpeningTiles.Visibility = tiles; });
+            var binding = page.BindOpeningRows(grid, prefix, Current, undo, Complete, () => retained,
+                static rows => new EstimateGridRowUpdates.BatchRows<Row>(rows), measuredPrefix: budget,
+                mounted: source => sourceField.SetValue(lease, source));
+            Layout();
+            // The measured budget includes four spare rows and is not a
+            // promise that every offered row intersects the physical viewport.
+            // Keep the entire offered collection exact, and independently
+            // witness the real visible rows and the actual narrow editor cell.
+            var visible = GridViewportOffsets.VisibleItems(grid).ToArray();
+            bool leaseExact = ReferenceEquals(Field("_summaryOpening").GetValue(page), lease);
+            bool dataExact = ReferenceEquals(leaseType.GetField("Data", Flags)!.GetValue(lease), data);
+            bool cursorExact = ReferenceEquals(leaseType.GetField("Cursor", Flags)!.GetValue(lease), cursor);
+            bool unchangedView = leaseType.GetField("ViewChanged", Flags)!.GetValue(lease) is false;
+            bool optionsCurrent = Call("SummaryOptionsStillCurrent", options) is true;
+            bool readOnlyOwner = NoEditableOwner();
+            bool exactSource = sourceField.GetValue(lease) is { } mountedOwner && ReferenceEquals(grid.ItemsSource, mountedOwner);
+            bool exactItems = grid.Items.Count == prefix.Length &&
+                grid.Items.Cast<object>().SequenceEqual(prefix, ReferenceEqualityComparer.Instance);
+            bool visibleExact = visible.Length > 0 &&
+                visible.All(item => prefix.Any(r => ReferenceEquals(r, item)));
+            bool tilesHidden = panel.SummaryOpeningTiles.Visibility == Visibility.Hidden;
+            var viewport = GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid));
+            Console.WriteLine(FormattableString.Invariant(
+                $"A1431_SMALL_MOUNT matches={matches} budget={budget} viewport={viewport?.ActualHeight:F2} leased={leaseExact} data={dataExact} cursor={cursorExact} view={unchangedView} options={optionsCurrent} readonly={readOnlyOwner} source={exactSource} binder={binding.Status} worker={worker.Status} items={grid.Items.Count}/{prefix.Length} refs={exactItems} visible={visible.Length} visible_refs={visibleExact} tiles_hidden={tilesHidden}"));
+            Check(leaseExact && dataExact && cursorExact && unchangedView && optionsCurrent && readOnlyOwner && Owns(),
+                "A1431 pending small frame lost its exact read-only lease.");
+            Check(exactSource && exactItems, "A1431 pending small frame did not mount every offered row reference.");
+            Check(!binding.IsCompleted && !worker.IsCompleted, "A1431 held producer or binder completed before release.");
+            Check(visibleExact, "A1431 pending small frame had no real intersecting row or a foreign visible row.");
+            Check(tilesHidden, "A1431 pending small frame exposed premature tiles.");
+            if (matches == 1)
+            {
+                var leaf = prefix.Single(r => r.IsPositionRow);
+                var qty = grid.Columns.Single(c => c.SortMemberPath == "qty");
+                grid.ScrollIntoView(leaf, qty);
+                Layout();
+                var cell = new DataGridCellInfo(leaf, qty);
+                grid.CurrentCell = cell;
+                if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+                Layout();
+                var realized = grid.ItemContainerGenerator.ContainerFromItem(leaf) as DataGridRow;
+                var nativeCell = ScopedEnterHarness.VisibleCell(grid, leaf, qty);
+                bool physicallyMounted = realized is { IsLoaded: true, IsVisible: true } &&
+                    ReferenceEquals(realized.Item, leaf) && nativeCell is { IsLoaded: true, IsVisible: true } &&
+                    ReferenceEquals(nativeCell.DataContext, leaf) &&
+                    GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, leaf));
+                Console.WriteLine($"A1431_SMALL_EDITOR realized={physicallyMounted} current={ReferenceEquals(grid.CurrentCell.Item, leaf)} column={ReferenceEquals(grid.CurrentCell.Column, qty)} selected={grid.SelectedCells.Contains(cell)} owns={Owns()} pending={!binding.IsCompleted && !worker.IsCompleted}");
+                Check(physicallyMounted && ReferenceEquals(grid.CurrentCell.Item, leaf) &&
+                    ReferenceEquals(grid.CurrentCell.Column, qty) && grid.SelectedCells.Contains(cell) &&
+                    Owns() && !binding.IsCompleted && !worker.IsCompleted &&
+                    grid.Items.Cast<object>().SequenceEqual(prefix, ReferenceEqualityComparer.Instance),
+                    "A1431 pending narrow frame did not realize its exact selected editor cell.");
+                Check(!qty.IsReadOnly && !grid.BeginEdit() && NoEditableOwner(), "A1431 pending narrow frame admitted an editor.");
+            }
+            var mounted = (System.Collections.ObjectModel.ObservableCollection<Row>)grid.ItemsSource;
+            int mutations = 0;
+            mounted.CollectionChanged += (_, _) => ++mutations;
+            int replacements = 0;
+            var descriptor = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
+            void Changed(object? _, EventArgs __) => ++replacements;
+            descriptor.AddValueChanged(grid, Changed);
+            try
+            {
+                release.SetResult(true);
+                Program.PumpUntil(() => binding.IsCompleted, "A1431 small staged completion");
+                retained = binding.GetAwaiter().GetResult();
+                Check(retained && Owns() && full is not null && mutations == 0 && replacements == 0 &&
+                    mounted.SequenceEqual(prefix, ReferenceEqualityComparer.Instance) &&
+                    panel.SummaryOpeningTiles.Visibility == Visibility.Visible &&
+                    panel.SummaryTileMatValue.Text == Money.Format(ms) && panel.SummaryTileWorkValue.Text == Money.Format(ws) &&
+                    panel.SummaryTileCostValue.Text == Money.Format(mc + wc) && panel.SummaryTileSellValue.Text == Money.Format(ms + ws) &&
+                    panel.SummaryNote.Text == $"Показано по фильтру: {matches} поз. из {data.Rows.Count}; транспорт и прочие затраты не входят.",
+                    "A1431 small final collection or physical filtered totals differ.");
+                leaseType.GetField("Rows", Flags)!.SetValue(lease, full!.Rows);
+                // No native editable admission is fabricated: the completed
+                // read-only source stays exact while its lease is current and
+                // is retired normally when that lease is cleared.
+                Check(Owns() && NoEditableOwner(), "A1431 small completed frame gained a native writer.");
+                retained = false;
+                Call("ClearSummaryOpening");
+                Layout();
+                Check(grid.ItemsSource is null && mutations == 0 && replacements == 1 &&
+                    Field("_summaryOpening").GetValue(page) is null && NoEditableOwner(),
+                    "A1431 small lease did not retire its read-only frame.");
+            }
+            finally { descriptor.RemoveValueChanged(grid, Changed); }
+            Console.WriteLine($"A1431_SMALL_STAGED_PASS matches={matches} rows={prefix.Length} budget={budget} same_collection=true read_only=true exact_tiles=true sql=NONE");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            if (ReferenceEquals(Field("_summaryOpening").GetValue(page), lease)) Call("ClearSummaryOpening");
         }
     }
 

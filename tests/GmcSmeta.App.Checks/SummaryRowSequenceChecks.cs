@@ -1,3 +1,11 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GmcSmeta.App.Checks;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -359,6 +367,209 @@ internal static class SummaryRowSequenceChecks
             "Duplicate fallback must replace both ambiguous identities.");
     }
 
+    // The exact native-range fixture must exercise the production preparation
+    // worker and real SummaryGrid, not merely a detached projection.
+    private static void CheckMountedNativePrefix(EstimateView.SummaryProjectionInput input,
+        EstimateView.SummaryProjection expected)
+    {
+        const int visible = 16, budget = visible + 4;
+        var oldProfile = TableColumnMenu.TestProfileDirectory;
+        var directory = Path.Combine(Path.GetTempPath(), "summary-native-prefix-" + Guid.NewGuid().ToString("N"));
+        TableColumnMenu.TestProfileDirectory = directory;
+        try
+        {
+            foreach (var phase in new[] { "complete", "cancel", "replace" })
+            {
+                var panel = new EstimateSummaryPanel();
+                var grid = panel.SummaryGrid;
+                grid.RowHeight = 27; // fixed-height viewport, exactly 16 physical rows + four spare
+                var window = new Window
+                {
+                    Width = 1800, Height = 750, Content = panel, ShowActivated = false,
+                    ShowInTaskbar = false, Left = -10000, Top = -10000,
+                    WindowStartupLocation = WindowStartupLocation.Manual
+                };
+                using var cancel = new CancellationTokenSource();
+                using var releaseWorker = new ManualResetEventSlim(false);
+                var undo = new Stack<Action>();
+                var retained = false;
+                Task<EstimateView.SummaryProjection>? worker = null;
+                Task<bool>? binding = null;
+                try
+                {
+                    void Layout()
+                    {
+                        window.UpdateLayout();
+                        window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                        window.UpdateLayout();
+                    }
+                    window.Show();
+                    Layout();
+                    // Size the real native scroll viewport, not a fictitious row count.
+                    for (int attempt = 0; attempt < 5 && OpeningGridRows.MeasuredViewportBudget(grid) != budget; ++attempt)
+                    {
+                        var viewport = GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid))
+                            ?? throw new InvalidOperationException("Missing actual Summary scroll viewport.");
+                        window.Height += visible * grid.RowHeight - .75 - viewport.ActualHeight;
+                        Layout();
+                    }
+                    Require(OpeningGridRows.MeasuredViewportBudget(grid) == budget && grid.ItemsSource is null &&
+                        input.Data.Rows.Count == 10043 && expected.Shown == 10043 &&
+                        input.Data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(input.Data),
+                        "The mounted native first-frame fixture is not the exact 10043-row/16+4 owner.");
+
+                    var offered = new TaskCompletionSource<Row[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    int callbacks = 0;
+                    var dispatcherThread = Environment.CurrentManagedThreadId;
+                    var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var type = typeof(EstimateView);
+                    var optionsType = type.GetNestedType("SummaryProjectionOptions", BindingFlags.NonPublic)!;
+                    var ctor = optionsType.GetConstructors(flags).Single(c => c.GetParameters().Length == 9);
+                    var options = ctor.Invoke([input.Search, input.Mode, input.Sort, input.MissingOnly,
+                        input.MissingMask, input.MarkKinds, input.SystemIds ?? new HashSet<long>(),
+                        input.CollapsedSystems, input.CollapsedSuppliers]);
+                    var prepare = type.GetMethod("PrepareSummaryProjection", BindingFlags.Static | BindingFlags.NonPublic)
+                        ?? throw new InvalidOperationException("Missing production Summary preparation.");
+                    // Block inside the real firstRows callback. The current native
+                    // early path calls this while preparing indices, before its
+                    // complete view is returned. No SQL or write witness is simulated.
+                    worker = Task.Run(() =>
+                    {
+                        Action<Row[]> firstRows = rows =>
+                        {
+                            Require(Environment.CurrentManagedThreadId != dispatcherThread &&
+                                Interlocked.Increment(ref callbacks) == 1 && rows.Length == budget,
+                                "The native projection must offer one exact first frame on its worker.");
+                            offered.TrySetResult(rows);
+                            if (!releaseWorker.Wait(TimeSpan.FromSeconds(45), cancel.Token))
+                                throw new TimeoutException("The real first frame did not release its worker.");
+                        };
+                        object prepared;
+                        try
+                        {
+                            prepared = prepare.Invoke(null, [input.Data, options, cancel.Token, null, firstRows,
+                                budget, true, null, true, null, null, null])!;
+                        }
+                        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+                        {
+                            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                            throw;
+                        }
+                        var preparedInput = (EstimateView.SummaryProjectionInput)prepared.GetType()
+                            .GetProperty("Input", flags)!.GetValue(prepared)!;
+                        Require(ReferenceEquals(preparedInput.Data, input.Data) && preparedInput.SearchIndex is not null,
+                            "The completed preparation must own the same native data and its full search index.");
+                        return (EstimateView.SummaryProjection)prepared.GetType()
+                            .GetProperty("Result", flags)!.GetValue(prepared)!;
+                    }, cancel.Token);
+                    Program.PumpUntil(() => offered.Task.IsCompleted || worker.IsCompleted, "854 actual native prefix offered");
+                    Require(offered.Task.IsCompletedSuccessfully && !worker.IsCompleted,
+                        "The complete projection arrived before the passive native first frame.");
+                    var prefix = offered.Task.GetAwaiter().GetResult();
+                    async Task<IReadOnlyList<Row>> Full() => (await worker).Rows;
+                    binding = OpeningGridRows.Bind(grid, prefix, () => !cancel.IsCancellationRequested && window.IsVisible,
+                        undo, Full, () => retained, static rows => new EstimateGridRowUpdates.BatchRows<Row>(rows),
+                        measuredPrefix: budget);
+                    Layout();
+                    var source = grid.ItemsSource as EstimateGridRowUpdates.BatchRows<Row>
+                        ?? throw new InvalidOperationException("Missing the production Summary BatchRows.");
+                    var shown = GridViewportOffsets.VisibleItems(grid).OfType<Row>().ToArray();
+                    Require(!binding.IsCompleted && !worker.IsCompleted && source.Count == budget &&
+                        shown.Length == visible && shown.SequenceEqual(source.Take(visible), ReferenceEqualityComparer.Instance) &&
+                        prefix.Zip(source).All(pair => ReferenceEquals(pair.First, pair.Second)) &&
+                        SummaryRowSequence.Same(source, expected.Rows.Take(budget).ToArray()),
+                        "The actual first frame did not retain exactly 16+4 canonical native rows.");
+                    IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+                    {
+                        if (root is T match) yield return match;
+                        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); ++i)
+                            foreach (var item in Descendants<T>(VisualTreeHelper.GetChild(root, i))) yield return item;
+                    }
+                    DataGridColumn Column(string key) => grid.Columns.Single(c => c.SortMemberPath == key);
+                    bool HasText(Row row, string key, string text) => Column(key).GetCellContent(row) is { } content &&
+                        Descendants<TextBlock>(content).Any(block => block.Text == text);
+                    var groups = shown.Where(r => r.IsSystemHeader).ToArray();
+                    var group = groups.First();
+                    var position = shown.First(r => r.IsPositionRow);
+                    var expectedGroup = expected.Rows.Single(r => r.IsSystemHeader && r.SystemId == group.SystemId);
+                    Require(groups.Length >= 2 && groups.All(g => g.MemberIds.Length > 0 &&
+                        g.MemberIds.SequenceEqual(expected.Rows.Single(r => r.IsSystemHeader && r.SystemId == g.SystemId).MemberIds)) &&
+                        group.MemberIds.SequenceEqual(expectedGroup.MemberIds) &&
+                        HasText(group, "name", group.PreviewIdentityName) &&
+                        HasText(position, "name", position.PreviewIdentityName) &&
+                        HasText(position, "unit", position.PreviewIdentityUnit) &&
+                        HasText(position, "qty", position.PreviewQtyText) &&
+                        new[] { "name", "unit", "qty" }.All(key => Descendants<DataGridColumnHeader>(grid)
+                            .Any(header => ReferenceEquals(header.Column, Column(key)) && header.IsLoaded && header.IsVisible)),
+                        "The realized Summary header, name/unit/quantity bindings or complete group IDs differ.");
+
+                    var cell = new DataGridCellInfo(position, Column("name"));
+                    grid.CurrentCell = cell;
+                    if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+                    int editAttempts = 0;
+                    EventHandler<DataGridBeginningEditEventArgs> countEdit = (_, _) => ++editAttempts;
+                    grid.BeginningEdit += countEdit;
+                    try
+                    {
+                        Require(!grid.IsReadOnly && !Column("name").IsReadOnly && !grid.BeginEdit() && editAttempts == 1,
+                            "A real editor must be refused while the native first frame is passive.");
+                    }
+                    finally { grid.BeginningEdit -= countEdit; }
+                    Console.WriteLine($"854_MOUNTED phase={phase} native={input.Data.Rows.Count} visible={shown.Length} prefix={source.Count} group_ids={string.Join(",", groups.Select(g => g.MemberIds.Length))} worker_held=true real_edit_refused=true");
+
+                    if (phase == "complete")
+                    {
+                        releaseWorker.Set();
+                        Program.PumpUntil(() => binding.IsCompleted, "854 full native Summary tail");
+                        var full = worker.GetAwaiter().GetResult();
+                        retained = binding.GetAwaiter().GetResult();
+                        Require(retained && callbacks == 1 && ReferenceEquals(grid.ItemsSource, source) &&
+                            full.Shown == 10043 && source.Count == full.Rows.Count &&
+                            source.Count(row => row.IsPositionRow) == 10043 &&
+                            source.Zip(full.Rows).All(pair => ReferenceEquals(pair.First, pair.Second)) &&
+                            SummaryRowSequence.Same(source, expected.Rows) && grid.SelectedCells.Contains(cell) &&
+                            ReferenceEquals(grid.CurrentCell.Item, position),
+                            "The final native projection did not retain the first frame and complete exact ordered rows.");
+                        Console.WriteLine($"854_COMPLETE phase={phase} mounted={source.Count} native={full.Shown} exact_same_rows=true selection=true callback={callbacks}");
+                    }
+                    else
+                    {
+                        var replacement = new EstimateGridRowUpdates.BatchRows<Row>(new[]
+                            { new Row { PositionId = 99999, Name = "Independent presentation", MemberIds = [99999] } });
+                        if (phase == "replace") grid.ItemsSource = replacement;
+                        cancel.Cancel();
+                        Program.PumpUntil(() => worker.IsCompleted && binding.IsCompleted, "854 cancel paused worker");
+                        Require(worker.IsCanceled && binding.IsCanceled && callbacks == 1,
+                            "Cancellation did not stop the exact native projection and pending UI tail.");
+                        while (undo.TryPop(out var action)) action();
+                        Require(source.Count == budget &&
+                            (phase == "replace" ? ReferenceEquals(grid.ItemsSource, replacement) && replacement.Count == 1
+                                : grid.ItemsSource is null),
+                            "Cancelling a passive native first frame cleared a foreign source or kept its own stale rows.");
+                        Console.WriteLine($"854_CANCEL phase={phase} callback={callbacks} same_prefix={source.Count} cleared_own={phase == "cancel"} preserved_foreign={phase == "replace"}");
+                    }
+                }
+                finally
+                {
+                    cancel.Cancel();
+                    releaseWorker.Set();
+                    if (worker is not null && !worker.IsCompleted)
+                        Program.PumpUntil(() => worker.IsCompleted, "854 settle worker");
+                    if (binding is not null && !binding.IsCompleted)
+                        Program.PumpUntil(() => binding.IsCompleted, "854 settle binding");
+                    while (undo.TryPop(out var action)) action();
+                    window.Close();
+                }
+            }
+        }
+        finally
+        {
+            TableColumnMenu.TestProfileDirectory = oldProfile;
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+        Console.WriteLine("PASS #854 SUMMARY_NATIVE_FIRST_FRAME: actual WPF 10043 native rows, 16+4, real labels/member IDs, passive edit refusal, exact full tail and cancellation (no SQL; no timing claim).");
+    }
+
     private static void CheckKpGroupProjection()
     {
         CostSummaryRow Make(long id, long system, string name, decimal cost, decimal sell) =>
@@ -437,6 +648,7 @@ internal static class SummaryRowSequenceChecks
         Require(((SqlServerCostSummary.OpeningRows)cold.Rows).IsOwner(cold) &&
             !((SqlServerCostSummary.OpeningRows)cold.Rows).IsOwner(cold with { }),
             "An equal replacement must not inherit another snapshot's native ranges.");
+        CheckMountedNativePrefix(coldInput, fullCold);
         using (var stopBeforeIndices = new System.Threading.CancellationTokenSource())
         {
             try

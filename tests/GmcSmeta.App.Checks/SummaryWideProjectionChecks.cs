@@ -294,6 +294,53 @@ internal static class SummaryWideProjectionChecks
         }
     }
 
+
+    internal static IEnumerable<StagedSummaryCase> A1432Cases()
+    {
+        // Use the same literal financial rows but a deliberately interleaved,
+        // non-native snapshot. Neither equal IDs nor the old native object can
+        // supply contiguous ranges for this publication.
+        var native = StagedSummaryData(filtered: true);
+        var rows = native.Rows.OrderBy(r => (r.Id - 1) % 1100).ThenBy(r => r.SystemId).ToArray();
+        var data = native with { Rows = rows };
+        var indices = EstimateView.RefreshSummaryIndices(data, null, default);
+        if (rows.Length != 3300 || rows.Take(9).Select(r => r.SystemId).Distinct().Count() != 3 ||
+            rows[0].SystemId != rows[3].SystemId || rows[0].SystemId == rows[1].SystemId ||
+            data.Rows is SqlServerCostSummary.OpeningRows ||
+            !ReferenceEquals(indices.Data, data) || indices.Search.OwnsOpening(data, indices.Labels, default))
+            throw new Exception("A1432 fixture must have exact non-native indices and no contiguous opening ranges.");
+        var plain = new EstimateView.SummaryProjectionInput(data, indices.Search, indices.Labels, null, "", "kp", "name", false,
+            CostMissingPrice.None, new(), new(), new(), CheckedOpeningPicker: true, OpeningSource: indices);
+        foreach (var (name, requested, expanded, mode, sort, search) in
+            new (string, long[], long[]?, string, string, string)[]
+        {
+            ("kp-name-selected", [1], [1,2], "kp", "name", ""),
+            ("kp-retail-all", [], null, "kp", "sell", ""),
+            ("supplier-cost-label", [2,3], [2,3], "sup", "cost", "Искомая"),
+            ("same-margin-label", [1,3], [1,2,3], "same", "margin", "Искомая"),
+        })
+        {
+            var route = plain with { Mode = mode, Sort = sort, Search = search, SystemIds = expanded?.ToHashSet() };
+            // These are literal expected memberships, independent of the
+            // search/label index and picker expansion implementation.
+            var matches = rows.Where(r => (expanded is null || expanded.Contains(r.SystemId)) &&
+                (search.Length == 0 || r.SystemId == 3 || r.Name.StartsWith("Искомая ", StringComparison.Ordinal))).ToArray();
+            if (matches.Length <= 200 || search.Length > 0 &&
+                !matches.Any(r => r.SystemId == 3 && r.Name.StartsWith("Прочая ", StringComparison.Ordinal)) ||
+                !indices.Search.Filter(search, route.SystemIds, false, CostMissingPrice.None, default, data)
+                    .SequenceEqual(matches, ReferenceEqualityComparer.Instance))
+                throw new Exception($"A1432 {name}: exact non-native text/label/system membership missing.");
+            var expected = EstimateView.BuildSummaryProjection(route with { OpeningSource = null }, default);
+            var scenario = new StagedSummaryCase("A1432", name, route, expected, matches, requested, requested);
+            yield return scenario;
+            if (name == "supplier-cost-label")
+            {
+                yield return scenario with { Name = name + "-stale-source" };
+                yield return scenario with { Name = name + "-stale-cursor" };
+            }
+        }
+    }
+
     internal static void CheckStagedRowMoney(StagedSummaryCase scenario, IEnumerable<EstimateView.SummaryRow> rows)
     {
         var data = scenario.Input.Data;
