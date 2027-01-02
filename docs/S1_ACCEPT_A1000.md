@@ -1466,10 +1466,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **A1404 — №01.6 — обычная финансовая серия: две реальные writer sessions, потерянный ACK и средний конфликт — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP20066 roots56948/56949, positive confirmed B while A observed native blocked, scope48/48 A647,4/B150ms. Own repeated qty/sale/purchase, stale overlap, foreign Undo, lost ACK recovered durable receipt without replay, independent peer preserved. Mixed actual journal refused own-only sparse publication; full graph preserves both terminal receipts. Middle peer quantity conflict rejected, later reservation and stale own Undo denied, missing exact intent fenced. Runtime exit0. Other modes/fields and active cross rejection remain separate.
 
-<a id="s01-accept-a1405"></a>
-
-- [ ] **A1405 — №01.7 — устранён повторный запрос фокуса уже сфокусированного штатного редактора — 25.12.2026 — CODE DONE (узкий сценарий).** Existing exact editor identity and reentrant guards preserved; opt-in in-memory first-input phases, no normal timer/file IO/allocation, grid-edit-entry-check exit0 real routed direct entry/cancel/adjacent/repeated/refusal. No-trace actual repeated series 90/90 and 6/6 own history; initial KP first symbol34,4→23,5ms in comparable two runs, next p95 50,7→48,6, KP28/30 strict (cold Enter50,5,next102,8), Mat30/30 next45,6, Summary29/30 next48,0. Not a claim of overall ≤50ms max; native first Enter/scroll remain.
-
 <a id="s01-accept-a1406"></a>
 
 - [ ] **A1406 — №01.3/01.4 — единый первый parent projection и Materials sparse source — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP20066 source57957→different Materials57973 under actual held source native SQL. One immutable shared parent task per burst, reused warm proof, exact sparse source group and joint money/tiles before SQL, native receipts/journal and own history exact. Selection22.7ms activation161.4ms; not ≤50ms. Summary equivalent source fallback is not accepted as sparse.
@@ -1747,10 +1743,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 Общая проверка A1468–A1473: App.Checks Release (cross-target) 0 ошибок; Core.Tests 522/531, все 9 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). All new checks pass; native owned sparse proof and plain full fallback separately verified. Живой WPF/SQL отдельно.
 
-<a id="s01-accept-a1474"></a>
-
-- [ ] **A1474 — №10.7.2 — ordinary Summary↔Totals confirming return — CODE READY (узкий набор).** Existing AcceptedCostVisits exact source/frame/owner/cursor/receipt, reuse computed aggregate when source hidden and current visit returns; failed hidden source withdraws exact old Summary baseline and Totals pending scalar token. Company FinancialRoot Summary pinned (Totals excluded); complex group/linked no cross-tab native witness remain. WPF cases added, not run.
-
 <a id="s01-accept-a1475"></a>
 
 - [ ] **A1475 — №15.8.2 — native canonical signed parent guard during allocation — CODE READY (узкий набор).** Existing canonical parent before/after journal/late native receipt, exact signed peer contribution and all material percent tags under existing scopes; reject stale parent and changed untouched part even equal aggregate. No extra unsigned read or DML. Legitimate changing contribution needs protected atomic parent sync; stage full VAT/discount display remains 15.8.1.
@@ -1775,10 +1767,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 
 
-
-<a id="s01-accept-a1483"></a>
-
-- [ ] **A1483 — №10.7.3 — real embedded KS↔KP workspace radio return during readback — CODE READY.** Actual SetContractWorkspace/BindOwnedKs2 launch no longer refuses same active owner required read when compatible parent floor advances; mandatory read consumes latest exact floor, stale result discarded, no rebind/intent replay. Existing actual detached linked display is read-only, defensive unexpected active write still pinned. WPF radio/held reply test added, live separately.
 
 <a id="s01-accept-a1484"></a>
 
@@ -2407,10 +2395,6 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1684"></a>
 
 - [ ] **A1684 - Actual clean large ordinary KP input under held native writer.** Exact fresh isolated 2547-root ordinary KP, actual routed WPF direct selection/typing+Enter (not OS physical input), app diagnostic trace off. 30 distinct literal qty/price all accepted before first SQL ACK, exact native typed same FIFO, row displayed amount immediate30, group total immediate0/before next29, final group/header preACK true, local money final after timed series22ms. 30 confirmed actual native receipts, all30 own Undo and exact original native restore, journal60. First Enter78.6ms/max78.6/p95 27.7, next max132.6/p95 57.7 (28 visible, one scroll), strict≤50 false; test exits1 for strict budget, not native failure. No SQL wait for independent next input. Next repeated full accepted fold and all19 groups/header publish; use existing exact incremental RootSaleProjection with actual typed PreparedNumber, not reparsed input, one background frozen same-owner base, separate guards retained.
-
-<a id="s01-accept-a1689"></a>
-
-- [ ] **A1689 - Unsupported ORDINARY same-target repeat remains explicit.** Two pure existing queue tests: held first work_cost/work_sell native NULL→27, independent distinct root accepted, repeated exact own positive A 27→31 via existing estimate-number successor refused before dispatch, no replay/unsent Undo. Original own inverse still exact. Separate shape does not authorize unsafe same-target predecessor; no production change.
 
 <a id="s01-accept-a1690"></a>
 

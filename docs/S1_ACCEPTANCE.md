@@ -481,7 +481,6 @@
 - <a id="s01-accept-882"></a>[№882 · Копия дерева системы и м²](S1_ACCEPT_662.md#s01-accept-882)
 - <a id="s01-accept-884"></a>[№884 · Копирование системы с этапами, м² и формулами](S1_ACCEPT_662.md#s01-accept-884)
 - <a id="s01-accept-885"></a>[№885 · Подстановка пустых закупочных цен на стандартной схеме](S1_ACCEPT_662.md#s01-accept-885)
-- <a id="s01-accept-889"></a>[№889 · Список поставщиков в диалоге «Заказ / оплата»](S1_ACCEPT_662.md#s01-accept-889)
 - <a id="s01-accept-892"></a>[№892 · Кэш заголовков полос Сводной](S1_ACCEPT_662.md#s01-accept-892)
 - <a id="s01-queue-r62"></a>[s01-queue-r62](S1_ACCEPT_500.md#s01-queue-r62)
 - <a id="s01-queue-r63"></a>[s01-queue-r63](S1_ACCEPT_500.md#s01-queue-r63)
@@ -906,7 +905,6 @@
 - 01.1 Эталон старого/нового purchase graph и точный inverse · [№A1361](S1_ACCEPT_A1000.md#s01-accept-a1361)
 - 01.2 Адресный typed core writer и два независимых SQL клиента · [№A1362](S1_ACCEPT_A1000.md#s01-accept-a1362)
 
-- <a id="s01-accept-a1405"></a>[№A1405 · Штатный редактор без повторного запроса фокуса](S1_ACCEPT_A1000.md#s01-accept-a1405)
 - 01.3/01.4 Historical КП independent client-price burst · [№A1415](S1_ACCEPT_A1000.md#s01-accept-a1415)
 - 01.3/01.4 Материалы same-row qty → name/unit after ACK · [№A1416](S1_ACCEPT_A1000.md#s01-accept-a1416)
 
@@ -981,14 +979,12 @@
 - 14.9.2 source links own Undo/Redo · [№A1472](S1_ACCEPT_A1000.md#s01-accept-a1472)
 - 09.6 history-only native merge · [№A1473](S1_ACCEPT_A1000.md#s01-accept-a1473)
 
-- <a id="s01-accept-a1474"></a>[№A1474 · 10.7.2 ordinary Summary↔Totals confirming return](S1_ACCEPT_A1000.md#s01-accept-a1474)
 - 15.8.2 canonical signed parent stage verification · [№A1475](S1_ACCEPT_A1000.md#s01-accept-a1475)
 - 10.6.1/2/3 accepted cold preview and authoritative handoff · [№A1476](S1_ACCEPT_A1000.md#s01-accept-a1476)
 - 13.7.1/2/10.7.3 KS unknown recovery · [№A1477](S1_ACCEPT_A1000.md#s01-accept-a1477)
 - 14.8.1 collapsed stage order exact family · [№A1478](S1_ACCEPT_A1000.md#s01-accept-a1478)
 - 04.5.2 reviewed native direct family import · [№A1479](S1_ACCEPT_A1000.md#s01-accept-a1479)
 
-- <a id="s01-accept-a1483"></a>[№A1483 · 10.7.3 actual embedded KS return](S1_ACCEPT_A1000.md#s01-accept-a1483)
 - 14.4.2 native section/subsection clipboard · [№A1484](S1_ACCEPT_A1000.md#s01-accept-a1484)
 - 16.4.3.1 duplicate first KP SQL removed · [№A1485](S1_ACCEPT_A1000.md#s01-accept-a1485)
 
@@ -1126,7 +1122,6 @@
 
 
 - 01.3/01.7 large30 clean routed exact held/native restore, strict group/latency remains. - [A1684](S1_ACCEPT_A1000.md#s01-accept-a1684)
-- <a id="s01-accept-a1689"></a>[№A1689 · Явный отказ неподдерживаемого повторного ввода по той же строке](S1_ACCEPT_A1000.md#s01-accept-a1689)
 
 26.12.2026 · прежние №02–05 переведены в Code Done: [A1768–A1771](S1_ACCEPT_A1000.md#s01-accept-a1768). Проверки Windows/SQL выполнены адресно, двухклиентская пользовательская приёмка и живые замеры остаются отдельно.
 
