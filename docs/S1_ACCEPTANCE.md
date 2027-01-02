@@ -966,14 +966,14 @@
 - 10.3.2 warm distinct root tails · [№A1460](S1_ACCEPT_A1000.md#s01-accept-a1460)
 
 - 13.7.3 expired history corrected parent floor · [№A1461](S1_ACCEPT_A1000.md#s01-accept-a1461)
-- 15.4.1/2/3 partial ordinary group money · [№A1462](S1_ACCEPT_A1000.md#s01-accept-a1462)
+- <a id="s01-accept-a1462"></a>[№A1462 · 15.4.1/2/3 partial ordinary group money](S1_ACCEPT_A1000.md#s01-accept-a1462)
 - 12.3.3 remaining KS/report/history viewport · [№A1463](S1_ACCEPT_A1000.md#s01-accept-a1463)
 - 12.7.3 same-snapshot KS financial read model · [№A1464](S1_ACCEPT_A1000.md#s01-accept-a1464)
 - 14.8.2 atomic volume move between stages · [№A1465](S1_ACCEPT_A1000.md#s01-accept-a1465)
 - **№12 parent** unified actual viewport cascade · [№A1467](S1_ACCEPT_A1000.md#s01-accept-a1467); live acceptance remains separate.
 
 - 13.7.1/2 ordinary recovery · [№A1468](S1_ACCEPT_A1000.md#s01-accept-a1468)
-- 15.7.2 native component parent sums · [№A1469](S1_ACCEPT_A1000.md#s01-accept-a1469)
+- <a id="s01-accept-a1469"></a>[№A1469 · 15.7.2 native component parent sums](S1_ACCEPT_A1000.md#s01-accept-a1469)
 - 10.5.1/2/3 works/system/actual fact · [№A1470](S1_ACCEPT_A1000.md#s01-accept-a1470)
 - 06.3/4 private native allocated extra deletion · [№A1471](S1_ACCEPT_A1000.md#s01-accept-a1471)
 - 14.9.2 source links own Undo/Redo · [№A1472](S1_ACCEPT_A1000.md#s01-accept-a1472)
