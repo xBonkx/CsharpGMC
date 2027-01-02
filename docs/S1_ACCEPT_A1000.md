@@ -48,10 +48,6 @@ Windows Release: первичная общая сборка выявила C# 14
 
 - [ ] **№A1014 Независимый первый факт по счёту после скидки с фиксированной СМР (№11/16) - CODE READY, live acceptance NOT RUN.** Forward fixed-SMR КП → тёплые Материалы → первый положительный Факт по счёту другой неизменённой ordinary корневой позиции с существующей закупкой. Две настоящие FIFO ticket и отдельные собственные Undo. Exact native plan/qty/price+procurement ID/NULL/field, disjoint scopes; старые Prepare/ApplyAndRecord/ReadRequestReceiptValues, MaterialMoneyBatch/ProjectMaterialsAggregate и collector. Общий граф+факт для видимых сумм, оба native readback в одной Snapshot. Отказ/unknown без replay. PLAN не независим (входит в financial_graph), остаётся запрещён.
 
-<a id="s01-accept-a1015"></a>
-
-- [ ] **№A1015 Точечная сверка собственного Undo/Redo клиентских ПНР и транспорта (№14) - CODE READY, live acceptance NOT RUN.** Одна собственная обратная/повторная запись из видимых Итогов ordinary unsigned standalone sum КП использует существующие TryReadOwnArticle→ProjectPublication и PublishScopedTotals без двух полных чтений. Точный history-top, исходные snapshot/native owner/cursor и nonce, собственная прямая квитанция, полный журнал без peer и raw postimage обязательны. Unknown/несовпадение или иной сложный граф — прежний полный путь.
-
 <a id="s01-accept-a1016"></a>
 
 - [ ] **№A1016 Ctrl+V нескольких полных формульных семейств в существующий раздел (№15) - CODE READY, live acceptance NOT RUN.** Несколько complete native families одного Ctrl+C, в том числе из разных исходных разделов; локальные формулы прямых детей. Один существующий batch/receipt/Undo/Redo, per-family actual source IDs+ordinal и generated target indices связаны в intent. При том же документе заново сверяются родственные связи и native значения. Чужой снимок, устаревшие/перекрывающиеся семейства, межстрочные ссылки и перестановка детей отклоняются. Старые формат/route без изменений; multi Ctrl+D остаётся.
